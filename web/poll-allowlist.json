@@ -57,6 +57,11 @@
       "reason": "Workspace stream fallback: after a failed refresh, and once when a client-clock activity claim goes stale."
     },
     {
+      "file": "src/features/speed/SpeedPage.tsx",
+      "refetchInterval": 1,
+      "reason": "Speed dashboard reads minute rollups; a 30 s refresh while visible matches the data's own resolution."
+    },
+    {
       "file": "src/features/timeline/SessionsPage.tsx",
       "refetchInterval": 1,
       "reason": "Reconciliation behind the timeline stream; faster only while summaries are still being written."

@@ -27,7 +27,6 @@ export const QUERY_KEY_ROOTS = [
   "client-render-beacons",
   "current-user",
   "device-tokens",
-  "launch-machines",
   "launch-workspaces",
   "machine-directory",
   "machine-summaries",
@@ -39,6 +38,7 @@ export const QUERY_KEY_ROOTS = [
   "session-inputs",
   "session-lock",
   "session-subagents",
+  "speed",
 ] as const;
 
 export type QueryKeyRoot = (typeof QUERY_KEY_ROOTS)[number];
