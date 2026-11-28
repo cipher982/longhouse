@@ -21,6 +21,7 @@ describe("getNavItems", () => {
     expect(getNavItems()).toEqual([
       { label: "Timeline", href: "/timeline", testId: "global-timeline-tab" },
       { label: "Machines", href: "/machines", testId: "global-machines-tab" },
+      { label: "Speed", href: "/speed", testId: "global-speed-tab" },
     ]);
   });
 
@@ -30,6 +31,7 @@ describe("getNavItems", () => {
     expect(getNavItems().map((item) => item.href)).toEqual([
       "/timeline",
       "/machines",
+      "/speed",
     ]);
   });
 

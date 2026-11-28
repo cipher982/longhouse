@@ -43,6 +43,7 @@ import { getRowStatus } from "@/features/timeline/SessionRow";
 import { needsSessionAttention, sessionHasFailedRun } from "@/shared/session/sessionRuntime";
 import { buildInboxLayout, historySortKey, isAutomationSession } from "@/features/timeline/timelineInboxModel";
 import { useTimelineSessionStream } from "@/features/timeline/useTimelineSessionStream";
+import { useTimelinePaintCommit } from "@/features/timeline/timelinePaintBeacon";
 import { getProjectLabel, getSessionCardText } from "@/shared/session/sessionLabels";
 import {
   SessionRailContext,
@@ -296,7 +297,9 @@ function SessionRail({
     enabled: Boolean(data),
     // The REST read just painted this list; the stream only sends changes.
     skipInitialReplay: true,
+    paintView: "rail",
   });
+  useTimelinePaintCommit("rail", data);
   const [switcherOpen, setSwitcherOpenState] = useState(false);
   const switcherLabel = mac ? "⌘K" : "Ctrl+K";
   // Focus goes back where it was before the switcher opened (the composer,

@@ -727,18 +727,23 @@ export interface TimelineSessionUpsertEvent {
   session: TimelineSessionCard;
   total?: number;
   has_real_sessions?: boolean;
+  /** Server wall clock when the frame was written (ms epoch). */
+  server_now_ms?: number;
 }
 
 export interface TimelineSessionRemoveEvent {
   thread_id: string;
+  session_id?: string;
   total?: number;
   has_real_sessions?: boolean;
+  server_now_ms?: number;
 }
 
 export interface TimelineSessionStreamConnected {
   stream_epoch?: string;
   runtime_epoch?: string;
   admission?: RuntimeAdmission;
+  server_now_ms?: number;
 }
 
 export interface TimelineSessionStreamHandlers {

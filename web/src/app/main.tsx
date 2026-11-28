@@ -10,8 +10,12 @@ import { loadRouteChunks } from "./routeChunks";
 import "./styles/app.css";
 import { AppContent, AppProviders } from "./AppRoot";
 import { installVitePreloadRecovery } from "@/shared/lib/vitePreloadRecovery";
+import { startWebVitalsReporting } from "./webVitals";
 
 installVitePreloadRecovery();
+if (!config.demoMode) {
+  startWebVitalsReporting();
+}
 
 // Umami analytics is driven by runtime config.js.
 // Vite env fallback remains only for older standalone frontend deployments.

@@ -10113,14 +10113,14 @@ export interface components {
             /** Accepting */
             accepting?: boolean | null;
             /** @description Over the window, from speed.db */
-            queue_wait?: components["schemas"]["SpeedPercentiles"];
+            queue_wait: components["schemas"]["SpeedPercentiles"];
             /** @description Over the window, from speed.db */
-            exec?: components["schemas"]["SpeedPercentiles"];
+            exec: components["schemas"]["SpeedPercentiles"];
             /**
              * Slowest Labels
              * @description Live rolling window, slowest exec p99 first
              */
-            slowest_labels?: components["schemas"]["SpeedWriterLabel"][];
+            slowest_labels: components["schemas"]["SpeedWriterLabel"][];
         };
         /** SpeedExemplar */
         SpeedExemplar: {
@@ -10187,16 +10187,12 @@ export interface components {
             /**
              * Minutes
              * @description Distinct stored minutes
-             * @default 0
              */
             minutes: number;
         };
         /** SpeedPercentiles */
         SpeedPercentiles: {
-            /**
-             * N
-             * @default 0
-             */
+            /** N */
             n: number;
             /** P50 Ms */
             p50_ms?: number | null;

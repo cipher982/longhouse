@@ -24,6 +24,7 @@ import { useResumeRevalidation } from "@/shared/hooks/useResumeRevalidation";
 import { useWallClock } from "@/shared/hooks/useWallClock";
 import { useActivityExpiryClock } from "@/shared/hooks/useActivityExpiryClock";
 import { useTimelineSessionStream } from "./useTimelineSessionStream";
+import { useTimelinePaintCommit } from "./timelinePaintBeacon";
 import { plural } from "@/shared/lib/plural";
 import { useReadinessFlag } from "@/shared/lib/readiness-contract";
 import {
@@ -305,7 +306,9 @@ export default function SessionsPage() {
   useTimelineSessionStream(filters, {
     enabled: timelineStreamEnabled,
     skipInitialReplay: skipInitialTimelineReplay,
+    paintView: "timeline",
   });
+  useTimelinePaintCommit("timeline", timelineResult.data);
 
   const threadCards = sessions;
 

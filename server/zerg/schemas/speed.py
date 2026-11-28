@@ -16,7 +16,7 @@ class SpeedLedgerInfo(BaseModel):
     start_id: str | None = Field(None, description="Process start id stamped on rows this process wrote")
     oldest_minute: int | None = Field(None, description="Unix seconds of the oldest stored minute")
     newest_minute: int | None = Field(None, description="Unix seconds of the newest stored minute")
-    minutes: int = Field(0, description="Distinct stored minutes")
+    minutes: int = Field(..., description="Distinct stored minutes")
 
 
 class SpeedSloResult(BaseModel):
@@ -77,7 +77,7 @@ class SpeedWebVital(BaseModel):
 
 
 class SpeedPercentiles(BaseModel):
-    n: int = 0
+    n: int
     p50_ms: float | None = None
     p95_ms: float | None = None
     p99_ms: float | None = None
@@ -100,9 +100,9 @@ class SpeedCatalogWriter(BaseModel):
     rejected_busy: int | None = None
     expired_before_execution: int | None = None
     accepting: bool | None = None
-    queue_wait: SpeedPercentiles = Field(default_factory=SpeedPercentiles, description="Over the window, from speed.db")
-    exec: SpeedPercentiles = Field(default_factory=SpeedPercentiles, description="Over the window, from speed.db")
-    slowest_labels: list[SpeedWriterLabel] = Field(default_factory=list, description="Live rolling window, slowest exec p99 first")
+    queue_wait: SpeedPercentiles = Field(..., description="Over the window, from speed.db")
+    exec: SpeedPercentiles = Field(..., description="Over the window, from speed.db")
+    slowest_labels: list[SpeedWriterLabel] = Field(..., description="Live rolling window, slowest exec p99 first")
 
 
 class SpeedCanary(BaseModel):

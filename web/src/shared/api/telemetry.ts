@@ -1,4 +1,4 @@
-import { request } from "./base";
+import { buildUrl, request } from "./base";
 
 export interface ClientRenderBeaconItem {
   session_id: string | null;
@@ -61,4 +61,46 @@ export function fetchRecentClientRenderBeacons(
     `/telemetry/client-render/recent?${params.toString()}`,
     { method: "GET" },
   );
+}
+
+/**
+ * Fire-and-forget POST for latency beacons. sendBeacon survives page unload;
+ * fetch with keepalive is the fallback. Never throws, never retries.
+ */
+function postBeacon(path: string, payload: unknown): void {
+  try {
+    const url = buildUrl(path);
+    const body = JSON.stringify(payload);
+    if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+      if (navigator.sendBeacon(url, new Blob([body], { type: "application/json" }))) return;
+    }
+    void fetch(url, { method: "POST", body, keepalive: true, headers: { "Content-Type": "application/json" } }).catch(() => {});
+  } catch {
+    // Beacons are best-effort.
+  }
+}
+
+export interface TimelinePaintSample {
+  view: "rail" | "timeline";
+  session_id: string | null;
+  arrival_to_paint_ms: number;
+  server_now_ms: number | null;
+  painted_at_ms: number;
+}
+
+export function sendTimelinePaintBeacon(batch: {
+  surface: "web";
+  clock_skew_ms: number;
+  samples: TimelinePaintSample[];
+}): void {
+  postBeacon("/telemetry/timeline-paint", batch);
+}
+
+export interface WebVitalSample {
+  name: "LCP" | "INP" | "TTFB" | "CLS";
+  value: number;
+}
+
+export function sendWebVitalsBeacon(batch: { page: string; vitals: WebVitalSample[] }): void {
+  postBeacon("/telemetry/web-vitals", batch);
 }

@@ -1,0 +1,333 @@
+/* /speed: a dense operator page. Pass/fail colours are the signal tokens (tokens.css). */
+
+.speed-page {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding-top: var(--space-10);
+  padding-bottom: var(--space-16);
+}
+
+.speed-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-5);
+  margin-bottom: var(--space-6);
+}
+
+.speed-title {
+  margin: 0;
+  font: 500 2rem/1.1 var(--font-family-serif);
+  letter-spacing: -0.015em;
+  color: var(--color-text-primary);
+}
+
+.speed-summary {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text-secondary);
+  font-size: 0.875rem;
+}
+
+.speed-loading {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-16) 0;
+}
+
+.speed-note {
+  margin: 0 0 var(--space-4);
+  color: var(--color-signal-attention-text);
+  font-size: 0.875rem;
+}
+
+.speed-section {
+  margin-bottom: var(--space-8);
+}
+
+.speed-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.speed-section-title {
+  margin: 0 0 var(--space-3);
+  font-size: 0.8125rem;
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-secondary);
+}
+
+.speed-section-title--spaced {
+  margin-top: var(--space-6);
+}
+
+.speed-section-note {
+  margin: calc(-1 * var(--space-2)) 0 var(--space-3);
+  color: var(--color-text-muted);
+  font-size: 0.78rem;
+}
+
+.speed-muted {
+  color: var(--color-text-muted);
+  font-size: 0.8125rem;
+}
+
+.speed-bad {
+  color: var(--color-signal-fault-text);
+}
+
+.speed-tag {
+  margin-left: var(--space-2);
+  padding: 0 var(--space-1-5);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+  font-size: 0.6875rem;
+  font-weight: var(--font-weight-medium);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+/* ---------- segmented control ---------- */
+
+.speed-segmented {
+  display: inline-flex;
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.speed-segment {
+  padding: var(--space-1-5) var(--space-3);
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.speed-segment + .speed-segment {
+  border-left: 1px solid var(--color-border-primary);
+}
+
+.speed-segment--on {
+  background: var(--color-surface-elevated);
+  color: var(--color-text-primary);
+}
+
+/* ---------- SLO tiles ---------- */
+
+.speed-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.speed-tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border-subtle);
+  border-left-width: 3px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-card);
+}
+
+.speed-tile--pass {
+  border-left-color: var(--color-signal-live);
+}
+
+.speed-tile--fail {
+  border-left-color: var(--color-signal-fault);
+}
+
+.speed-tile--no_data {
+  border-left-color: var(--color-signal-quiet);
+}
+
+.speed-tile-title {
+  color: var(--color-text-secondary);
+  font-size: 0.8125rem;
+}
+
+.speed-tile-value {
+  color: var(--color-text-primary);
+  font-family: var(--font-family-mono);
+  font-size: 1.375rem;
+}
+
+.speed-tile-meta {
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+}
+
+.speed-tile-status {
+  font-size: 0.75rem;
+  font-weight: var(--font-weight-semibold);
+}
+
+.speed-tile--pass .speed-tile-status {
+  color: var(--color-signal-live-text);
+}
+
+.speed-tile--fail .speed-tile-status {
+  color: var(--color-signal-fault-text);
+}
+
+.speed-tile--no_data .speed-tile-status {
+  color: var(--color-signal-quiet-text);
+}
+
+/* ---------- waterfall ---------- */
+
+.speed-waterfall {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.speed-hop {
+  display: grid;
+  grid-template-columns: 180px 1fr 170px;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-1-5) 0;
+  border-bottom: 1px solid var(--color-border-muted);
+  font-size: 0.8125rem;
+}
+
+.speed-hop-title {
+  color: var(--color-text-secondary);
+}
+
+.speed-hop-track {
+  position: relative;
+  height: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-well);
+}
+
+.speed-hop-p95,
+.speed-hop-p50 {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: var(--radius-sm);
+}
+
+.speed-hop-p95 {
+  background: var(--color-signal-attention-soft);
+  border: 1px solid var(--color-signal-attention);
+}
+
+.speed-hop-p50 {
+  background: var(--color-signal-attention);
+}
+
+.speed-hop-values {
+  color: var(--color-text-primary);
+  font-family: var(--font-family-mono);
+  font-size: 0.78rem;
+  text-align: right;
+}
+
+/* ---------- tables ---------- */
+
+.speed-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+
+.speed-table th {
+  padding: var(--space-1-5) var(--space-2);
+  border-bottom: 1px solid var(--color-border-primary);
+  color: var(--color-text-muted);
+  font-weight: var(--font-weight-medium);
+  text-align: left;
+}
+
+.speed-table td {
+  padding: var(--space-1-5) var(--space-2);
+  border-bottom: 1px solid var(--color-border-muted);
+  color: var(--color-text-primary);
+}
+
+.speed-num {
+  text-align: right;
+  font-family: var(--font-family-mono);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.speed-table th.speed-num {
+  font-family: inherit;
+}
+
+.speed-route {
+  font-family: var(--font-family-mono);
+  font-size: 0.78rem;
+  word-break: break-all;
+}
+
+.speed-method {
+  color: var(--color-text-muted);
+}
+
+.speed-columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-8);
+}
+
+.speed-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-1-5) var(--space-4);
+  margin: 0 0 var(--space-4);
+  font-size: 0.8125rem;
+}
+
+.speed-facts dt {
+  color: var(--color-text-muted);
+}
+
+.speed-facts dd {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-family: var(--font-family-mono);
+  font-size: 0.78rem;
+}
+
+.speed-canary {
+  margin-top: var(--space-4);
+}
+
+@media (max-width: 767px) {
+  .speed-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .speed-hop {
+    grid-template-columns: 1fr;
+    gap: var(--space-1);
+  }
+
+  .speed-hop-values {
+    text-align: left;
+  }
+
+  .speed-columns {
+    grid-template-columns: 1fr;
+  }
+}

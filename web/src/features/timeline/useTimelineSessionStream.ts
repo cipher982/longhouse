@@ -10,6 +10,11 @@ import {
   type TimelineSessionRemoveEvent,
   type TimelineSessionUpsertEvent,
 } from "@/shared/api/agents";
+import {
+  noteTimelineFrameArrival,
+  recordTimelineStreamSkew,
+  type TimelinePaintView,
+} from "./timelinePaintBeacon";
 
 function sessionAnchorMillis(card: TimelineSessionCard): number {
   return new Date(getTimelineCardAnchor(card)).getTime();
@@ -56,6 +61,8 @@ function removeTimelineSession(
 export interface UseTimelineSessionStreamOptions {
   enabled?: boolean;
   skipInitialReplay?: boolean;
+  /** The view that paints this list; its paint latency is beaconed (timelinePaintBeacon.ts). */
+  paintView?: TimelinePaintView;
 }
 
 export function useTimelineSessionStream(
@@ -68,6 +75,7 @@ export function useTimelineSessionStream(
   const skipInitialReplay = options.skipInitialReplay === true;
   const skipInitialReplayRef = useRef(skipInitialReplay);
   skipInitialReplayRef.current = skipInitialReplay;
+  const paintView = options.paintView;
 
   useEffect(() => {
     if (!enabled || typeof EventSource === "undefined") {
@@ -78,6 +86,7 @@ export function useTimelineSessionStream(
       filters,
       {
         onConnected: (data) => {
+          recordTimelineStreamSkew(data.server_now_ms);
           const previousEpoch = streamEpochRef.current;
           const nextEpoch = data.stream_epoch ?? null;
           streamEpochRef.current = nextEpoch;
@@ -88,12 +97,18 @@ export function useTimelineSessionStream(
           }
         },
         onSessionUpsert: (event) => {
+          if (paintView) {
+            noteTimelineFrameArrival(paintView, { sessionId: event.session.head.id, serverNowMs: event.server_now_ms });
+          }
           queryClient.setQueryData<TimelineSessionsListResponse>(
             ["agent-sessions", filters],
             (current) => (current ? upsertTimelineSession(current, event, filters.limit) : current),
           );
         },
         onSessionRemove: (event) => {
+          if (paintView) {
+            noteTimelineFrameArrival(paintView, { sessionId: event.session_id ?? null, serverNowMs: event.server_now_ms });
+          }
           queryClient.setQueryData<TimelineSessionsListResponse>(
             ["agent-sessions", filters],
             (current) => (current ? removeTimelineSession(current, event) : current),
@@ -102,5 +117,5 @@ export function useTimelineSessionStream(
       },
       { skipInitialReplay: skipInitialReplayRef.current },
     );
-  }, [enabled, filters, queryClient]);
+  }, [enabled, filters, queryClient, paintView]);
 }
