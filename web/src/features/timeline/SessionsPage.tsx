@@ -22,6 +22,7 @@ import {
 import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
 import { useResumeRevalidation } from "@/shared/hooks/useResumeRevalidation";
 import { useWallClock } from "@/shared/hooks/useWallClock";
+import { useActivityExpiryClock } from "@/shared/hooks/useActivityExpiryClock";
 import { useTimelineSessionStream } from "./useTimelineSessionStream";
 import { plural } from "@/shared/lib/plural";
 import { useReadinessFlag } from "@/shared/lib/readiness-contract";
@@ -207,7 +208,7 @@ export default function SessionsPage() {
   );
 
   const documentVisible = useDocumentVisible();
-  const relativeNowMs = useWallClock(documentVisible, 60_000);
+  const wallNowMs = useWallClock(documentVisible, 60_000);
   const debouncedQuery = useDebouncedValue(searchQuery, aiSearch ? 700 : 300);
   const aiSearchPending = aiSearch && searchQuery !== debouncedQuery;
 
@@ -270,6 +271,8 @@ export default function SessionsPage() {
   }, [timelineStreamBootstrapKey, timelineStreamEnabled]);
 
   const sessions = useMemo(() => data?.sessions || [], [data?.sessions]);
+  // Working state goes out when its evidence window does, not at the next minute.
+  const relativeNowMs = Math.max(wallNowMs, useActivityExpiryClock(data?.sessions));
   // Phase 4 (Instruments): activity sparkline beside search, bucketed from
   // the loaded sessions' last_activity_at — no extra fetch.
   const activityBuckets = useMemo(

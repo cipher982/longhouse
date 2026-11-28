@@ -1,0 +1,40 @@
+import { useEffect, useMemo, useState } from "react";
+import type { TimelineSessionCard } from "@/shared/api/agents";
+
+// Re-render a beat after the deadline so `now > valid_until` holds on the tick.
+const EXPIRY_SLACK_MS = 50;
+
+function earliestFutureDeadlineMs(cards: readonly TimelineSessionCard[] | undefined, nowMs: number): number | null {
+  let earliest: number | null = null;
+  for (const card of cards ?? []) {
+    const state = card.head?.session_state;
+    for (const validUntil of [state?.activity?.valid_until, state?.delegation?.valid_until]) {
+      if (!validUntil) continue;
+      const deadline = Date.parse(validUntil);
+      if (Number.isNaN(deadline) || deadline <= nowMs) continue;
+      if (earliest === null || deadline < earliest) earliest = deadline;
+    }
+  }
+  return earliest;
+}
+
+/**
+ * A clock that ticks when the earliest activity or delegation window among
+ * `cards` expires, so a working flame goes out when its evidence does instead
+ * of at the next minute tick. Silence cannot be pushed: the server stops
+ * re-asserting work and the reader's clock retires the claim at `valid_until`.
+ *
+ * Returns a timestamp; combine with a wall clock as `Math.max(wall, expiry)`.
+ */
+export function useActivityExpiryClock(cards: readonly TimelineSessionCard[] | undefined): number {
+  const [tickMs, setTickMs] = useState(() => Date.now());
+  const deadline = useMemo(() => earliestFutureDeadlineMs(cards, Date.now()), [cards, tickMs]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (deadline === null) return;
+    const timer = window.setTimeout(() => setTickMs(Date.now()), Math.max(0, deadline - Date.now()) + EXPIRY_SLACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [deadline]);
+
+  return tickMs;
+}

@@ -31,6 +31,7 @@ import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
 import { useResumeRevalidation } from "@/shared/hooks/useResumeRevalidation";
 import { useStoredState } from "@/shared/hooks/useStoredState";
 import { useWallClock } from "@/shared/hooks/useWallClock";
+import { useActivityExpiryClock } from "@/shared/hooks/useActivityExpiryClock";
 import type { StatusLampState } from "@/shared/instruments/StatusLamp";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { PlusIcon, SearchIcon, XIcon } from "@/shared/ui/icons";
@@ -275,7 +276,7 @@ function SessionRail({
   const navigate = useNavigate();
   const location = useLocation();
   const onNewSession = location.pathname === NEW_SESSION_PATH;
-  const nowMs = useWallClock(true);
+  const wallNowMs = useWallClock(true);
   const mac = useMemo(isMacPlatform, []);
   const newSessionKey = newSessionHotkeyLabel(mac);
   const documentVisible = useDocumentVisible();
@@ -288,6 +289,8 @@ function SessionRail({
   useResumeRevalidation(documentVisible, refetch, {
     enabled: Boolean(data),
   });
+  // A flame goes out when its evidence window does, not at the next minute.
+  const nowMs = Math.max(wallNowMs, useActivityExpiryClock(data?.sessions));
   // Connected while hidden: the app-wide attention cue reads this list.
   useTimelineSessionStream(RAIL_SESSION_FILTERS, {
     enabled: Boolean(data),
