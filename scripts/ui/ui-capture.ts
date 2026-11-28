@@ -98,6 +98,7 @@ import {
   type SessionTone,
 } from "../ui-fixtures/sessionDetailStress";
 import { captureWheelMap } from "./wheel-map";
+import { SPEED_FIXTURE } from "../../web/src/features/speed/__tests__/speedFixture";
 import { buildFirstRunMachineFixture, FIRST_RUN_NOW } from "../ui-fixtures/firstRun";
 import { buildFirstRunMachinesSummary, buildMachinesFleetFixture } from "../ui-fixtures/machinesFleet";
 import { buildTimelineCardStressFixture } from "../ui-fixtures/timelineCardStress";
@@ -119,6 +120,7 @@ export const PAGE_DEFINITIONS = {
   "new-session": { path: "/timeline/new" },
   machines: { path: "/machines" },
   "machine-detail": { path: "/machines/cinder" },
+  speed: { path: "/speed" },
   settings: { path: "/settings" },
   profile: { path: "/profile" },
   integrations: { path: "/settings/integrations" },
@@ -144,6 +146,8 @@ const ALL_CAPTURE_PAGES = PAGES.filter(
 
 const SCENES = [
   "empty",
+  // The /speed dashboard on a fixture ledger (PAGE=speed).
+  "speed",
   "demo",
   "onboarding-modal",
   "missing-api-key",
@@ -423,6 +427,7 @@ function parseViewport(value: string | undefined): ViewportConfig {
 
 function sceneUsesMockApi(scene: SceneName): boolean {
   return (
+    scene === "speed" ||
     scene === "timeline-card-stress" ||
     scene === "timeline-error" ||
     scene === "timeline-hearth" ||
@@ -1453,6 +1458,10 @@ async function sealOrFallback(route: Route, scene: SceneName, pathname: string):
     // The pushed directory: fixtures hold the REST read still, so no stream.
     if (pathname === "/api/timeline/machines/stream") {
       await route.fulfill({ status: 204, body: "" });
+      return;
+    }
+    if (pathname === "/api/speed") {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(SPEED_FIXTURE) });
       return;
     }
     const subagents = pathname.match(/^\/api\/timeline\/sessions\/([^/]+)\/subagents$/);
