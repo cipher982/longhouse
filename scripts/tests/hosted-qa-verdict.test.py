@@ -26,7 +26,7 @@ sys.modules["hosted_qa_verdict"] = verdict
 SPEC.loader.exec_module(verdict)
 
 CANARY = "release-canary-a"
-ALL_GREEN = {"qa_live": "success", "hosted_shipper_bench": "success", "render_canary": "skipped", "cohort_journey": "success"}
+ALL_GREEN = {"qa_live": "success", "hosted_shipper_bench": "success", "cohort_journey": "success"}
 
 
 def sha(prefix: str) -> str:
@@ -323,7 +323,7 @@ class CommandLineTests(unittest.TestCase):
         rows = [deployment("d-new", "05bfd7be7", "2026-09-29T17:39:53", "2026-09-29T17:40:32.4")]
         code, out = self.invoke(
             served=health(sha("f4eff9d7c")),
-            steps=["qa_live=success", "hosted_shipper_bench=failure", "render_canary=skipped", "cohort_journey=skipped"],
+            steps=["qa_live=success", "hosted_shipper_bench=failure", "cohort_journey=skipped"],
             control=Control(rows),
         )
         self.assertEqual(code, 0)
@@ -334,7 +334,7 @@ class CommandLineTests(unittest.TestCase):
     def test_failed_exits_one(self) -> None:
         code, out = self.invoke(
             served=health(sha("f4eff9d7c")),
-            steps=["qa_live=failure", "hosted_shipper_bench=skipped", "render_canary=skipped", "cohort_journey=skipped"],
+            steps=["qa_live=failure", "hosted_shipper_bench=skipped", "cohort_journey=skipped"],
             control=Control([]),
         )
         self.assertEqual(code, 1)
@@ -343,7 +343,7 @@ class CommandLineTests(unittest.TestCase):
     def test_passed_exits_zero(self) -> None:
         code, out = self.invoke(
             served=health(sha("f4eff9d7c")),
-            steps=["qa_live=success", "hosted_shipper_bench=success", "render_canary=skipped", "cohort_journey=success"],
+            steps=["qa_live=success", "hosted_shipper_bench=success", "cohort_journey=success"],
             control=Control([]),
         )
         self.assertEqual(code, 0)
@@ -384,7 +384,7 @@ class ReceiptTests(unittest.TestCase):
                 code = verdict.main(argv)
             return code, json.loads(path.read_text())
 
-    green = ["qa_live=success", "hosted_shipper_bench=success", "render_canary=skipped", "cohort_journey=success"]
+    green = ["qa_live=success", "hosted_shipper_bench=success", "cohort_journey=success"]
 
     def test_passed_receipt_names_the_commit_run_and_tested_image(self) -> None:
         control = Control([])
@@ -404,7 +404,7 @@ class ReceiptTests(unittest.TestCase):
         rows = [deployment("d-new", "05bfd7be7", "2026-09-29T17:39:53", "2026-09-29T17:40:32.4")]
         code, receipt = self.receipt(
             served=health(sha("f4eff9d7c")),
-            steps=["qa_live=success", "hosted_shipper_bench=failure", "render_canary=skipped", "cohort_journey=skipped"],
+            steps=["qa_live=success", "hosted_shipper_bench=failure", "cohort_journey=skipped"],
             control=Control(rows),
         )
         self.assertEqual(code, 0)
@@ -415,7 +415,7 @@ class ReceiptTests(unittest.TestCase):
     def test_failed_receipt_is_written_too(self) -> None:
         code, receipt = self.receipt(
             served=health(sha("f4eff9d7c")),
-            steps=["qa_live=failure", "hosted_shipper_bench=skipped", "render_canary=skipped", "cohort_journey=skipped"],
+            steps=["qa_live=failure", "hosted_shipper_bench=skipped", "cohort_journey=skipped"],
             control=Control([]),
         )
         self.assertEqual(code, 1)

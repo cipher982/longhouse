@@ -1,7 +1,8 @@
 # ROLE: Hosted Live QA of one runtime image on the dedicated QA instance (HOSTED_QA_SUBDOMAIN, a tenant of the canary
-# control plane that only this check deploys to). Deploys the exact image, runs the live QA, the shipper bench, the
-# render-canary SLA check and the cohort journey, and decides passed, superseded or failed against the instance's
-# deployment receipts (scripts/qa/hosted-qa-verdict.py). A failed verdict fails the step.
+# control plane that only this check deploys to). Deploys the exact image, runs the live QA (with the rail
+# state-propagation gate, e2e/tests/live/state-propagation.spec.ts), the shipper bench (on the image's own engine) and
+# the cohort journey, and decides passed, superseded or failed against the instance's deployment receipts
+# (scripts/qa/hosted-qa-verdict.py). A failed verdict fails the step.
 #
 # Callers: .github/workflows/release.yml (job qa, for a range that touches a dogfood-sensitive path, before dogfood) and
 # .github/workflows/provider-nightly.yml (job hosted-live-qa, every night, on the newest published image).
@@ -10,7 +11,7 @@
 # current tooling checked out at `.qa-tools` (sparse, including this action), the job env below (a composite action
 # sees no `secrets` or `vars`), and then `uses: ./.qa-tools/.github/actions/hosted-live-qa`.
 #   env: CONTROL_PLANE_URL, CONTROL_PLANE_ADMIN_TOKEN, SMOKE_RUNTIME_TOKEN, LONGHOUSE_MACHINE_TOKEN (the QA token),
-#        LONGHOUSE_CANARY_TOKEN, LONGHOUSE_TEST_PULL_TOKEN, QA_INSTANCE_SUBDOMAIN, QA_ARGS_BASE, DEPLOY_CANARY_SUBDOMAIN
+#        LONGHOUSE_TEST_PULL_TOKEN, QA_INSTANCE_SUBDOMAIN, QA_ARGS_BASE, DEPLOY_CANARY_SUBDOMAIN
 name: Hosted Live QA
 description: Deploy an image to the QA instance, run the hosted live QA against it and decide a verdict
 inputs:
@@ -106,7 +107,7 @@ runs:
         echo "runtime_sha=$actual_sha" >> "$GITHUB_OUTPUT"
         echo "started_at=$started_at" >> "$GITHUB_OUTPUT"
 
-    # The four steps that touch the instance are continue-on-error: their outcomes are judged together,
+    # The three steps that touch the instance are continue-on-error: their outcomes are judged together,
     # against the instance's deployment receipts, by the verdict step.
     - name: Run hosted live QA
       id: qa_live
@@ -115,30 +116,53 @@ runs:
         QA_IMAGE: ${{ steps.prepare.outputs.image }}
       shell: bash
       run: |
+        log="$RUNNER_TEMP/qa-live.log"
+        : > "$log"
         attempts=0
-        until .qa-tools/scripts/qa/run-hosted-target.sh qa-live "CONTROL_PLANE_ADMIN_TOKEN SMOKE_RUNTIME_TOKEN LONGHOUSE_MACHINE_TOKEN"; do
+        until .qa-tools/scripts/qa/run-hosted-target.sh qa-live "CONTROL_PLANE_ADMIN_TOKEN SMOKE_RUNTIME_TOKEN LONGHOUSE_MACHINE_TOKEN" 2>&1 | tee -a "$log"; do
           attempts=$((attempts + 1))
           [[ "$attempts" -lt 2 ]] || exit 1
           echo "qa-live failed; retrying once after 5s..." >&2
           sleep 5
         done
+    # The state-propagation gate prints one `[state-propagation] <case> {json}` line per case.
+    - name: Report state propagation
+      if: always() && steps.qa_live.outcome != 'skipped'
+      shell: bash
+      run: |
+        lines="$(grep -o '\[state-propagation\] .*' "$RUNNER_TEMP/qa-live.log" || true)"
+        {
+          echo "### Rail state propagation (QA instance)"
+          if [[ -n "$lines" ]]; then
+            echo '```'
+            printf '%s\n' "$lines"
+            echo '```'
+          else
+            echo "No measurement was printed; read the Run hosted live QA log."
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
+        rm -f "$RUNNER_TEMP/qa-live.log"
+    # The bench runs the longhouse-engine the runtime image under test ships (docker/runtime.dockerfile,
+    # engine-builder stage, same commit), not a fresh cargo build.
     - name: Run hosted mixed live/archive shipper bench
       id: hosted_shipper_bench
       continue-on-error: true
       if: always() && steps.qa_live.outcome == 'success'
       env:
         QA_IMAGE: ${{ steps.prepare.outputs.image }}
-        CARGO_PROFILE: ci
+        IMAGE_UNDER_TEST: ${{ inputs.image_ref }}
+        EXPECTED_SHA: ${{ inputs.sha }}
       shell: bash
-      run: .qa-tools/scripts/qa/run-hosted-target.sh hosted-shipper-mixed-bench "CONTROL_PLANE_ADMIN_TOKEN SMOKE_RUNTIME_TOKEN"
-    - name: Run render-canary SLA check
-      id: render_canary
-      continue-on-error: true
-      if: always() && steps.qa_live.outcome == 'success' && env.LONGHOUSE_CANARY_TOKEN != ''
-      env:
-        QA_IMAGE: ${{ steps.prepare.outputs.image }}
-      shell: bash
-      run: .qa-tools/scripts/qa/run-hosted-target.sh render-canary "SMOKE_RUNTIME_TOKEN LONGHOUSE_CANARY_TOKEN"
+      run: |
+        set -euo pipefail
+        engine="$(mktemp -d "$RUNNER_TEMP/engine-under-test.XXXXXX")"
+        container="$(docker create --platform linux/amd64 "$IMAGE_UNDER_TEST")"
+        trap 'docker rm --force "$container" >/dev/null; rm -rf "$engine"' EXIT
+        docker cp "$container:/usr/local/bin/longhouse-engine" "$engine/longhouse-engine"
+        commit="$(docker run --rm --network none --entrypoint /usr/local/bin/longhouse-engine "$IMAGE_UNDER_TEST" build-identity --json | jq -r .commit)"
+        [[ "$commit" == "$EXPECTED_SHA" ]] || { echo "::error::The image's engine was built from $commit, not $EXPECTED_SHA" >&2; exit 1; }
+        .qa-tools/scripts/qa/run-hosted-target.sh hosted-shipper-mixed-bench "CONTROL_PLANE_ADMIN_TOKEN SMOKE_RUNTIME_TOKEN" \
+          --engine-binary "$engine/longhouse-engine"
     - name: Validate cohort journey contracts
       id: cohort_contracts
       # Never touches the QA instance.
@@ -174,6 +198,5 @@ runs:
           --own-deployment "$OWN_DEPLOYMENT" \
           --step "qa_live=${{ steps.qa_live.outcome }}" \
           --step "hosted_shipper_bench=${{ steps.hosted_shipper_bench.outcome }}" \
-          --step "render_canary=${{ steps.render_canary.outcome }}" \
           --step "cohort_journey=${{ steps.cohort_journey.outcome }}" \
           --step "cohort_contracts=${{ steps.cohort_contracts.outcome }}"

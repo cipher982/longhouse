@@ -111,6 +111,10 @@ LIVE = {
     "qa-landing-live",
 }
 ANONYMOUS_LIVE = {"qa-landing-live"}
+# Live targets that may run a caller-supplied engine instead of compiling one:
+# the binary from the runtime image under test (.github/actions/hosted-live-qa).
+ENGINE_BINARY_TARGETS = {"hosted-shipper-mixed-bench"}
+GUEST_ENGINE_BINARY = "/opt/longhouse-engine-under-test"
 FIXTURE_SETTINGS = {
     "ARGS",
     "UNIVERSAL_PROVIDER",
@@ -873,6 +877,13 @@ def run_container(args: argparse.Namespace, options: dict[str, str]) -> int:
         raise ValueError(
             "custom images and credentials require the explicit --live lane"
         )
+    if args.engine_binary is not None:
+        if not args.live or args.target not in ENGINE_BINARY_TARGETS:
+            raise ValueError(
+                f"--engine-binary is accepted only for live {', '.join(sorted(ENGINE_BINARY_TARGETS))}"
+            )
+        if not args.engine_binary.is_file() or args.engine_binary.is_symlink():
+            raise ValueError(f"--engine-binary {args.engine_binary} is not a regular file")
     credentials = load_credentials(args.credentials) if args.credentials else {}
     options = container_options(options)
     run_id = uuid.uuid4().hex
@@ -911,6 +922,9 @@ def run_container(args: argparse.Namespace, options: dict[str, str]) -> int:
     }
     options.setdefault("ARTIFACT", f"/work/artifacts/{args.target}.json")
     options.setdefault("EVIDENCE_ROOT", f"/work/artifacts/{args.target}")
+    if args.engine_binary is not None:
+        with args.engine_binary.open("rb") as binary:
+            receipt["engine_binary_sha256"] = hashlib.file_digest(binary, "sha256").hexdigest()
     child = None
     scratch = Path("/tmp") / name
     scratch.mkdir(mode=0o700)
@@ -962,6 +976,8 @@ def run_container(args: argparse.Namespace, options: dict[str, str]) -> int:
         (receipt_dir / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
         env = test_environment(run_id, options)
         env.update(credentials)
+        if args.engine_binary is not None:
+            env["LONGHOUSE_ENGINE_BIN"] = GUEST_ENGINE_BINARY
         env["LONGHOUSE_TEST_COMMAND"] = json.dumps(make_command(args, options))
         configuration = io.BytesIO()
         with tarfile.open(fileobj=configuration, mode="w") as archive_config:
@@ -983,6 +999,12 @@ def run_container(args: argparse.Namespace, options: dict[str, str]) -> int:
             member.size = len(data)
             member.mode = 0o600
             archive_config.addfile(member, io.BytesIO(data))
+            if args.engine_binary is not None:
+                member = tarfile.TarInfo(Path(GUEST_ENGINE_BINARY).name)
+                member.size = args.engine_binary.stat().st_size
+                member.mode = 0o755
+                with args.engine_binary.open("rb") as binary:
+                    archive_config.addfile(member, binary)
         docker(
             "create",
             "--init",
@@ -1182,6 +1204,11 @@ def main() -> int:
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--image")
     parser.add_argument("--credentials", type=Path)
+    parser.add_argument(
+        "--engine-binary",
+        type=Path,
+        help="live shipper bench only: run this longhouse-engine (the runtime image's own) instead of building one",
+    )
     parser.add_argument(
         "--set",
         action="append",

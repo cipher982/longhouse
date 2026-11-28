@@ -86,6 +86,22 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('--subdomain "$QA_INSTANCE_SUBDOMAIN"', ACTION)
         self.assertIn("python3 .qa-tools/scripts/qa/hosted-qa-verdict.py", ACTION)
 
+    def test_the_shipper_bench_runs_the_image_s_own_engine(self) -> None:
+        # A cold cargo build here cost 5 of the 8 minutes of Hosted Live QA; the image already carries the engine.
+        bench = re.search(r"- name: Run hosted mixed live/archive shipper bench\n((?:      .*\n)+)", ACTION).group(1)
+        self.assertIn('docker create --platform linux/amd64 "$IMAGE_UNDER_TEST"', bench)
+        self.assertIn("IMAGE_UNDER_TEST: ${{ inputs.image_ref }}", bench)
+        self.assertIn('[[ "$commit" == "$EXPECTED_SHA" ]]', bench)
+        self.assertIn('--engine-binary "$engine/longhouse-engine"', bench)
+        self.assertNotIn("CARGO_PROFILE", bench)
+
+    def test_every_instance_step_reaches_the_verdict(self) -> None:
+        # A step the verdict never hears about cannot fail the release; the render canary sat skipped this way.
+        self.assertNotIn("render-canary", ACTION)
+        self.assertNotIn("LONGHOUSE_CANARY_TOKEN", ACTION + QA)
+        for step_id in re.findall(r"^      id: (\w+)\n      continue-on-error: true", ACTION, re.MULTILINE):
+            self.assertIn(f'--step "{step_id}=${{{{ steps.{step_id}.outcome }}}}"', ACTION)
+
     def test_dogfood_follows_the_canary_and_only_a_passed_qa_verdict(self) -> None:
         dogfood_header = re.search(r"^  dogfood:\n((?:    .*\n)+)", WORKFLOW, re.MULTILINE).group(1)
         self.assertIn("needs: [plan, build, canary, qa]", dogfood_header)

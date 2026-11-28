@@ -91,12 +91,20 @@ echo "Resolving authenticated storage-v2 machine identity..." >&2
 SHIP_MACHINE_ID="$(resolve_ship_machine_id "$API_URL" "$LONGHOUSE_DEVICE_TOKEN")"
 
 echo "Running hosted mixed live/archive shipper bench against $API_URL" >&2
-python3 "$ROOT_DIR/scripts/build/generate_build_identity.py"
-cargo_profile="${CARGO_PROFILE:-release}"
-python3 "$ROOT_DIR/scripts/build/cargo.py" exec -- build \
-  --manifest-path "$ROOT_DIR/engine/Cargo.toml" \
-  --profile "$cargo_profile" --bin longhouse-engine
-engine_binary="$(python3 "$ROOT_DIR/scripts/build/cargo.py" artifact --profile "$cargo_profile" --bin longhouse-engine)"
+# Hosted Live QA passes the engine from the runtime image under test (built at
+# the same commit); a local run builds one.
+if [[ -n "${LONGHOUSE_ENGINE_BIN:-}" ]]; then
+  engine_binary="$LONGHOUSE_ENGINE_BIN"
+  [[ -x "$engine_binary" ]] || { echo "LONGHOUSE_ENGINE_BIN is not executable: $engine_binary" >&2; exit 1; }
+else
+  python3 "$ROOT_DIR/scripts/build/generate_build_identity.py"
+  cargo_profile="${CARGO_PROFILE:-release}"
+  python3 "$ROOT_DIR/scripts/build/cargo.py" exec -- build \
+    --manifest-path "$ROOT_DIR/engine/Cargo.toml" \
+    --profile "$cargo_profile" --bin longhouse-engine
+  engine_binary="$(python3 "$ROOT_DIR/scripts/build/cargo.py" artifact --profile "$cargo_profile" --bin longhouse-engine)"
+fi
+echo "Shipper bench engine: $("$engine_binary" --version) ($engine_binary)" >&2
 "$engine_binary" bench \
   --synthetic-files "${HOSTED_SHIPPER_BENCH_FILES:-4}" \
   --synthetic-events-per-file "${HOSTED_SHIPPER_BENCH_EVENTS_PER_FILE:-40}" \
