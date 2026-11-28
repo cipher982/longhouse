@@ -338,6 +338,68 @@ def test_unimplemented_managed_driver_is_refused_not_passed() -> None:
     )
 
 
+def test_browser_token_is_minted_in_the_container_and_revoked_after_the_run() -> None:
+    """Hosted refuses a locally signed JWT; the profiler mints and revokes an owner device token."""
+
+    import json
+    import os
+    import subprocess
+    import tempfile
+    from types import SimpleNamespace
+
+    instance = object.__new__(profiler.Profiler)
+    instance.args = argparse.Namespace(ssh_target="runtime-host")
+    instance.container = "longhouse-qa"
+    instance.run_id = "run-1"
+    instance.browser_ui_base_url = "https://qa.longhouse.ai"
+    instance._browser_session_cookie = None
+    instance._minted_browser_token = None
+
+    calls: list[dict] = []
+
+    def fake_run(cmd, *, input, **_kwargs):
+        calls.append({"cmd": cmd, "input": input})
+        if input == profiler.MINT_OWNER_DEVICE_TOKEN_SCRIPT:
+            stdout = "startup noise\n" + json.dumps({"token": "zdt_abc", "token_id": "tok-1", "owner_id": 7}) + "\n"
+            return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+        return SimpleNamespace(returncode=0, stdout='{"revoked": true}\n', stderr="")
+
+    saved_run, saved_env = subprocess.run, dict(os.environ)
+    try:
+        subprocess.run = fake_run
+        for name in ("LONGHOUSE_BROWSER_SESSION_TOKEN", "LONGHOUSE_DEVICE_TOKEN"):
+            os.environ.pop(name, None)
+        with tempfile.TemporaryDirectory() as home:
+            os.environ["HOME"] = home
+            assert instance.browser_session_cookie() == "zdt_abc"
+            # Cached: one mint per run.
+            assert instance.browser_session_cookie() == "zdt_abc"
+            assert len(calls) == 1
+            mint = calls[0]["cmd"]
+            assert mint[:7] == ["ssh", "runtime-host", "docker", "exec", "-i", "longhouse-qa", "python3"]
+            assert mint[-1] == "propagation-profiler-run-1"
+
+            assert instance.revoke_minted_browser_token() is True
+            assert calls[1]["input"] == profiler.REVOKE_OWNER_DEVICE_TOKEN_SCRIPT
+            assert calls[1]["cmd"][-2:] == ["7", "tok-1"]
+            assert instance._browser_session_cookie is None
+            assert instance._minted_browser_token is None
+            # Nothing minted, nothing to revoke.
+            assert instance.revoke_minted_browser_token() is None
+    finally:
+        subprocess.run = saved_run
+        os.environ.clear()
+        os.environ.update(saved_env)
+
+    for source in (profiler.MINT_OWNER_DEVICE_TOKEN_SCRIPT, profiler.REVOKE_OWNER_DEVICE_TOKEN_SCRIPT):
+        compile(source, "<container-script>", "exec")
+        assert "TESTING" not in source and "DATABASE_URL" not in source
+
+    assert profiler.parse_minted_device_token("") is None
+    assert profiler.parse_minted_device_token('{"token": "eyJhbGciOi", "token_id": "t", "owner_id": 7}') is None
+    assert profiler.parse_minted_device_token('{"token": "zdt_x", "token_id": "t", "owner_id": "7"}') is None
+
+
 if __name__ == "__main__":
     # Every test_ function, so a new test cannot be defined and forgotten.
     for name, test in list(globals().items()):

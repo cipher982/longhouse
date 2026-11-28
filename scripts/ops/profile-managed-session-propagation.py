@@ -49,6 +49,78 @@ HOSTED_RUNTIME_OBSERVATION_LIMIT = 200
 METRICS_SCHEMA_VERSION = 6
 BATCH_METRICS_SCHEMA_VERSION = 5
 PENDING_BROWSER_SESSION_ID = "__pending_browser_session__"
+# A hosted tenant authenticates its browser surfaces with a control-plane
+# runtime token or an owner device token (`zdt_`); it never accepts a locally
+# signed session JWT, and it reads the session cookie only under its
+# `__Host-` name. So the profiler, when it is not handed a token, mints a
+# short-lived owner device token through the tenant's own catalogd (the same
+# `auth.device.create.v2` the device-token route uses), sends it as a bearer
+# from inside the container, and revokes it when the run ends. Both scripts run
+# in the tenant container with its own environment: no settings overrides.
+MINT_OWNER_DEVICE_TOKEN_SCRIPT = r"""
+import asyncio, json, sys, uuid
+
+from zerg.catalogd.client import CatalogClient
+from zerg.routers.device_tokens import generate_device_token, hash_token
+from zerg.services.catalogd_supervisor import catalogd_paths
+
+
+async def main(device_id):
+    client = CatalogClient(catalogd_paths()[1])
+    try:
+        owner = await client.call("auth.owner.get.v2", {})
+        if owner.get("found") is not True:
+            raise SystemExit("tenant has no active owner")
+        owner_id = int(owner["owner_id"])
+        token = generate_device_token()
+        token_id = str(uuid.uuid4())
+        created = await client.call(
+            "auth.device.create.v2",
+            {"owner_id": owner_id, "token_id": token_id, "device_id": device_id, "token_hash": hash_token(token)},
+        )
+        if created.get("created") is not True or created.get("token_id") != token_id:
+            raise SystemExit("catalogd refused the profiler device token")
+    finally:
+        await client.close()
+    print(json.dumps({"token": token, "token_id": token_id, "owner_id": owner_id}))
+
+
+asyncio.run(main(sys.argv[1]))
+"""
+REVOKE_OWNER_DEVICE_TOKEN_SCRIPT = r"""
+import asyncio, json, sys
+
+from zerg.catalogd.client import CatalogClient
+from zerg.services.catalogd_supervisor import catalogd_paths
+
+
+async def main(owner_id, token_id):
+    client = CatalogClient(catalogd_paths()[1])
+    try:
+        result = await client.call("auth.device.revoke.v2", {"owner_id": owner_id, "token_id": token_id})
+    finally:
+        await client.close()
+    print(json.dumps(result, default=str))
+
+
+asyncio.run(main(int(sys.argv[1]), sys.argv[2]))
+"""
+
+
+def parse_minted_device_token(stdout: str) -> dict[str, Any] | None:
+    """The mint script's JSON line, or None when it did not mint an owner token."""
+
+    for line in reversed((stdout or "").splitlines()):
+        data = safe_json_loads(line)
+        if not isinstance(data, dict):
+            continue
+        token, token_id, owner_id = data.get("token"), data.get("token_id"), data.get("owner_id")
+        if isinstance(token, str) and token.startswith("zdt_") and isinstance(token_id, str) and token_id and type(owner_id) is int:
+            return {"token": token, "token_id": token_id, "owner_id": owner_id}
+        return None
+    return None
+
+
 BATCH_METRIC_KEYS = (
     "cold_timeline_navigation_to_card_paint_ms",
     "cold_timeline_navigation_to_close_paint_ms",
@@ -267,6 +339,8 @@ class Profiler:
         self.remote_clock_skew_ms = self.measure_remote_clock_skew_ms()
         self._observe_lock = threading.Lock()
         self._browser_session_cookie: str | None = None
+        # The owner device token this run minted, revoked by `revoke_minted_browser_token`.
+        self._minted_browser_token: dict[str, Any] | None = None
 
     def observe(
         self,
@@ -651,26 +725,6 @@ print(json.dumps(result, default=str))
                 self._browser_session_cookie = device_token
                 return self._browser_session_cookie
 
-        script = r"""
-import os
-
-# Hosted runtime API processes deliberately do not open the catalog-owned live
-# SQLite store through the retired default session factory.  This isolated
-# profiler subprocess needs the live store only to mint a browser token for
-# the real user-facing surfaces.
-os.environ["DATABASE_URL"] = "sqlite:////data/longhouse-live.db"
-os.environ["TESTING"] = "1"
-
-from zerg.auth.session_tokens import _issue_access_token
-from zerg.database import db_session
-from zerg.models.models import User
-
-with db_session() as db:
-    user = db.query(User).order_by(User.id.asc()).first()
-    if user is None:
-        raise SystemExit("no browser user found")
-    print(_issue_access_token(user.id, user.email, display_name=user.display_name, avatar_url=user.avatar_url))
-"""
         proc = subprocess.run(
             [
                 "ssh",
@@ -681,18 +735,56 @@ with db_session() as db:
                 self.container,
                 "python3",
                 "-",
+                f"propagation-profiler-{self.run_id}",
             ],
-            input=script,
+            input=MINT_OWNER_DEVICE_TOKEN_SCRIPT,
             text=True,
             capture_output=True,
             timeout=30,
             check=False,
         )
-        token = (proc.stdout or "").strip().splitlines()[-1] if proc.stdout else ""
-        if proc.returncode != 0 or not token:
+        minted = parse_minted_device_token(proc.stdout) if proc.returncode == 0 else None
+        if minted is None:
             return None
-        self._browser_session_cookie = token
-        return token
+        self._minted_browser_token = minted
+        self._browser_session_cookie = minted["token"]
+        return self._browser_session_cookie
+
+    def revoke_minted_browser_token(self) -> bool | None:
+        """Revoke the owner device token this run minted; None when it minted none."""
+
+        minted = self._minted_browser_token
+        if minted is None:
+            return None
+        proc = subprocess.run(
+            [
+                "ssh",
+                self.args.ssh_target,
+                "docker",
+                "exec",
+                "-i",
+                self.container,
+                "python3",
+                "-",
+                str(minted["owner_id"]),
+                minted["token_id"],
+            ],
+            input=REVOKE_OWNER_DEVICE_TOKEN_SCRIPT,
+            text=True,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        revoked = proc.returncode == 0
+        if revoked:
+            self._minted_browser_token = None
+            self._browser_session_cookie = None
+        else:
+            print(
+                f"warning: could not revoke profiler device token {minted['token_id']}: {(proc.stderr or '').strip()[-300:]}",
+                file=sys.stderr,
+            )
+        return revoked
 
     def timeline_session(self, session_id: str) -> dict[str, Any] | None:
         token = self.browser_session_cookie()
@@ -704,7 +796,7 @@ import json, sys, time
 import httpx
 
 token, sid, project = sys.argv[1], sys.argv[2], sys.argv[3]
-headers = {"Cookie": f"longhouse_session={token}"}
+headers = {"Authorization": f"Bearer {token}"}
 client = httpx.Client(base_url="http://127.0.0.1:8000/api", headers=headers, timeout=10.0)
 
 def get(path, **params):
@@ -788,7 +880,7 @@ import json, sys, time
 import httpx
 
 token, sid, project, provider = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-headers = {"Cookie": f"longhouse_session={token}"}
+headers = {"Authorization": f"Bearer {token}"}
 params = {"project": project, "provider": provider, "limit": "20", "hide_autonomous": "true"}
 seen = []
 events = []
@@ -1035,7 +1127,7 @@ import json, sys, time
 import httpx
 
 token, sid, project, nonce = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-headers = {"Cookie": f"longhouse_session={token}"}
+headers = {"Authorization": f"Bearer {token}"}
 params = {"skip_initial": "true"}
 event_name = None
 data_lines = []
@@ -1251,7 +1343,7 @@ import json, sys, time
 import httpx
 
 token, sid, project, provider = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-headers = {"Cookie": f"longhouse_session={token}"}
+headers = {"Authorization": f"Bearer {token}"}
 params = {
     "project": project,
     "provider": provider,
@@ -5855,6 +5947,13 @@ def run_single(args: argparse.Namespace) -> tuple[int, Path]:
     normalize_args(args)
     refuse_unimplemented_managed_driver(args)
     profiler = Profiler(args)
+    try:
+        return _run_single_profile(profiler, args)
+    finally:
+        profiler.revoke_minted_browser_token()
+
+
+def _run_single_profile(profiler: "Profiler", args: argparse.Namespace) -> tuple[int, Path]:
     profiler.observe(
         case_id="run",
         provider=args.provider,

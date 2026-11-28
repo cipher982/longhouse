@@ -536,14 +536,17 @@ try {
       });
     });
   });
+  // The server reads the session cookie under the name its scheme sets:
+  // `__Host-lh_session` over https (always, on a hosted tenant), the bare name
+  // over plain http. A `__Host-` cookie carries no Domain, so it is set by URL.
+  const secureCookie = baseUrl.protocol === "https:";
   await context.addCookies([
     {
-      name: "longhouse_session",
+      name: secureCookie ? "__Host-lh_session" : "longhouse_session",
       value: token,
-      domain: baseUrl.hostname,
-      path: "/",
+      url: baseUrl.origin,
       httpOnly: false,
-      secure: baseUrl.protocol === "https:",
+      secure: secureCookie,
       sameSite: "Lax",
     },
   ]);
