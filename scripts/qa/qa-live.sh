@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Run the canonical post-deploy QA against a Longhouse hosted instance.
 # Authenticated timeline, owned transcript/search, closed-state projection and
-# launch-picker smoke. Real managed execution belongs to the registered canaries.
+# launch-picker smoke, and the state-propagation gate (tests/live/state-propagation.spec.ts:
+# a closed Helm run leaves the rail's Live now within 2 s, pushed). Real managed
+# execution belongs to the registered canaries.
 #
 # Usage:
 #   ./scripts/qa-live.sh
@@ -66,4 +68,4 @@ unset INSTANCE_URL E2E_INSTANCE_SUBDOMAIN \
   FRONTEND_URL API_URL E2E_FRONTEND_URL E2E_API_URL
 export INSTANCE_SUBDOMAIN
 
-exec "$RUNNER" tests/live/qa-live.spec.ts --timeout=60000 --reporter=line "$@"
+exec "$RUNNER" tests/live/qa-live.spec.ts tests/live/state-propagation.spec.ts --timeout=60000 --reporter=line "$@"
