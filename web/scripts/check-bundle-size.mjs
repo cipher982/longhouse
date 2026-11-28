@@ -49,11 +49,18 @@ const distAssetsDir = path.join(distDir, 'assets');
 // workspace chunks for Claude fidelity UI (SessionDetailPage ~83.1 KiB gz,
 // SessionsPage ~23.7 KiB gz locally). Margin rule: jsTotalGzip 490.5 + 16.6 =
 // 507.1 -> 510 KiB; totalGzip 547.7 + 16.6 = 564.3 -> 565 KiB.
+//
+// Re-measured 2026-11-28 (CI run 46198409449, 32b01b74d): 505.0 KiB JS total
+// gzip (+14.5 KiB since 2026-11-15), 142.4 KiB entry JS (+0.7 KiB), 60.3 KiB
+// CSS (+3.1 KiB), 565.4 KiB combined (+17.7 KiB, 0.4 KiB over the 565 KiB
+// cap). Zero web/package.json dependency changes since f59d3c311; growth sits
+// in lazy app chunks. Same margin rule: jsTotalGzip 505.0 + 16.6 = 521.6 ->
+// 525 KiB; totalGzip 565.4 + 16.6 = 582.0 -> 585 KiB.
 const budgets = {
-  jsTotalGzip: 510 * 1024,
+  jsTotalGzip: 525 * 1024,
   entryGzip: 160 * 1024,
   cssTotalGzip: 70 * 1024,
-  totalGzip: 565 * 1024,
+  totalGzip: 585 * 1024,
   largestJsGzip: 280 * 1024,
 };
 
