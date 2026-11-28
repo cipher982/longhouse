@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSession, TimelineSessionsListResponse } from "@/shared/api/agents";
@@ -615,6 +615,26 @@ describe("rail rows follow the Timeline's tiers", () => {
     expect(railStatusFlag(byId.get("unread-failed")!)).toBe("Failed");
     expect(railStatusFlag(byId.get("stalled")!)).toBeNull();
   });
+  it("reads a listed session from its card whether or not it is open", () => {
+    // The flame used to follow selection: the open row took the page's words
+    // while every other row showed the list's copy.
+    const now = Date.parse("2026-10-06T12:30:00Z");
+    const working = card("working", {}, { activity: "thinking", access: "live_control" });
+    const closed = buildRailRows([working], now, null)[0];
+    const opened = buildRailRows([working], now, {
+      id: "working",
+      title: "Stale page words",
+      provider: "claude",
+      host: "cinder",
+      stateText: "Idle",
+      tone: "cool",
+      statusKey: "idle",
+    })[0];
+
+    expect(opened).toEqual(closed);
+    expect(opened.group).toBe("live");
+  });
+
   it("preserves explicit status when the active page replaces its list row", () => {
     const failed = buildRailRows([], Date.parse("2026-10-06T12:30:00Z"), {
       id: "failed",
@@ -757,5 +777,63 @@ describe("rail resizing", () => {
 
     fireEvent.keyDown(resizer, { key: "End" });
     expect(frame.style.getPropertyValue("--session-rail-width")).toBe(`${RAIL_WIDTH_MAX}px`);
+  });
+});
+
+
+describe("rail live list", () => {
+  class MockEventSource {
+    static instances: MockEventSource[] = [];
+    static readonly CLOSED = 2;
+    readyState = 1;
+    url: string;
+    listeners = new Map<string, EventListener[]>();
+    close = vi.fn();
+
+    constructor(url: string) {
+      this.url = url;
+      MockEventSource.instances.push(this);
+    }
+
+    addEventListener(type: string, listener: EventListener) {
+      this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+    }
+
+    emit(type: string, payload: unknown) {
+      for (const listener of this.listeners.get(type) ?? []) {
+        listener({ data: JSON.stringify(payload) } as MessageEvent);
+      }
+    }
+  }
+
+  beforeEach(() => {
+    MockEventSource.instances = [];
+    vi.stubGlobal("EventSource", MockEventSource as unknown as typeof EventSource);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("moves a session out of Live now when the stream says its run ended, without a poll", async () => {
+    const live = list(["a", "b"]);
+    live.sessions[0].head.session_state = makeSessionStateFacts({ access: "live_control", activity: "thinking" });
+    fetchAgentSessionsMock.mockReset();
+    fetchAgentSessionsMock.mockResolvedValue(live);
+    fetchWorkspaceMock.mockResolvedValue({ session: session("b", "Session b"), timeline: { events: [] } });
+
+    renderRail("b");
+    expect(await screen.findByText("Live now")).toBeTruthy();
+
+    const stream = MockEventSource.instances.find((source) => source.url.includes("/timeline/sessions/stream"));
+    expect(stream?.url).toContain("skip_initial_replay=true");
+    const ended = { ...live.sessions[0], head: { ...live.sessions[0].head } };
+    ended.head.session_state = makeSessionStateFacts({ access: "live_control", activity: "quiescent" });
+    act(() => {
+      stream!.emit("session_upsert", { session: ended });
+    });
+
+    await waitFor(() => expect(screen.queryByText("Live now")).toBeNull());
+    expect(fetchAgentSessionsMock).toHaveBeenCalledTimes(1);
   });
 });

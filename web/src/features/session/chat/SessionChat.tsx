@@ -903,16 +903,7 @@ export function SessionChat({
 
   const refreshCurrentSessionWorkspace = useCallback(async () => {
     await Promise.all([
-      queryClient.invalidateQueries({
-        queryKey: ["agent-session-thread", session.id],
-      }),
       refreshAgentSessionProjectionTail(queryClient, session.id),
-      queryClient.invalidateQueries({
-        queryKey: ["agent-session-events", session.id],
-      }),
-      queryClient.invalidateQueries({
-        queryKey: ["agent-session-events-infinite", session.id],
-      }),
       queryClient.invalidateQueries({ queryKey: ["session-inputs", session.id] }),
       queryClient.invalidateQueries({ queryKey: ["session-input", session.id] }),
       queryClient.invalidateQueries({ queryKey: ["agent-sessions"] }),

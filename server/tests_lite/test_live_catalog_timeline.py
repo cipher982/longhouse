@@ -336,7 +336,7 @@ def test_live_catalog_timeline_survives_catalog_pressure_after_headers(monkeypat
 
         async def next_message(self, *, timeout):
             assert timeout == 5.0
-            return SimpleNamespace(payload={"session_id": "changed"})
+            return SimpleNamespace(payload={"session_id": "6f0c3a52-1d7e-4c8e-9a51-0b8f2f3c9d10"})
 
         def drain_nowait(self):
             return 0
@@ -2971,3 +2971,184 @@ async def test_title_and_transcript_overlap_keeps_source_navigation(tmp_path, mo
             await search.close()
             await catalog.close()
             store.engine.dispose()
+
+
+def _storage_row(session_id: str, *, now: datetime, machine_id: str = "cinder", launch_surface: str = "terminal"):
+    return StorageSession(
+        session_id=session_id,
+        tenant_id="default",
+        owner_id="42",
+        provider="codex",
+        environment="local",
+        machine_id=machine_id,
+        project="longhouse",
+        started_at=now,
+        last_activity_at=now,
+        first_user_message_preview="Fix the timeline",
+        user_messages=1,
+        assistant_messages=1,
+        raw_state="durable",
+        render_state="ready",
+        media_state="complete",
+        origin_kind="console" if launch_surface == "test" else None,
+        hidden_from_default_timeline=0,
+        launch_actor="user" if launch_surface == "test" else "human_shell",
+        launch_surface=launch_surface,
+        commit_seq=1,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def test_timeline_session_ids_read_applies_the_same_admission(tmp_path):
+    """A targeted read answers 'does this session belong here' with the page's own rules."""
+
+    engine = make_live_engine(f"sqlite:///{tmp_path / 'targeted.db'}")
+    initialize_catalog_schema(engine)
+    LiveSession = make_sessionmaker(engine)
+    now = datetime.now(timezone.utc)
+    first, second, proof = str(uuid4()), str(uuid4()), str(uuid4())
+    with LiveSession() as db:
+        db.add(_storage_row(first, now=now))
+        db.add(_storage_row(second, now=now))
+        db.add(_storage_row(proof, now=now, machine_id="provider-factory-resume", launch_surface="test"))
+        db.commit()
+
+    params = _params()
+    targeted = CatalogStore(engine).list_session_timeline(
+        project=params.project,
+        provider=params.provider,
+        environment=params.environment,
+        include_test=params.include_test,
+        hide_autonomous=params.hide_autonomous,
+        include_automation=params.include_automation,
+        device_id=params.device_id,
+        days_back=params.days_back,
+        limit=1,
+        offset=5,
+        session_ids=[proof, second],
+    )
+
+    assert [row["facts"]["catalog"]["session_id"] for row in targeted["rows"]] == [second]
+    assert targeted["total"] == 1
+
+
+def _stream_fakes(monkeypatch, *, messages, epoch="epoch-1", latest_seq=0, gap=None):
+    class Request:
+        async def is_disconnected(self):
+            return not messages
+
+    class Subscription:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        async def next_message(self, *, timeout):
+            return messages.pop(0) if messages else None
+
+        def drain_nowait_messages(self):
+            return []
+
+    subscribed: list[int | None] = []
+
+    class Bus:
+        stream_epoch = epoch
+
+        def peek_latest_seq(self, _topic):
+            return latest_seq
+
+        def replay_gap(self, _topic, *, since_seq, stream_epoch):
+            return gap
+
+        def subscribe(self, _topic, *, since_seq):
+            subscribed.append(since_seq)
+            return Subscription()
+
+    runtime = SimpleNamespace(runtime_epoch="runtime-test", admission="open", host_lifecycle=lambda: {"state": "serving"})
+    monkeypatch.setattr(runtime_admission_module, "runtime_admission", lambda: runtime)
+    monkeypatch.setattr(live_catalog_timeline, "get_pubsub", lambda: Bus())
+    return Request(), subscribed
+
+
+def _card(session_id: str, state: str):
+    head = SimpleNamespace(id=session_id)
+    return SimpleNamespace(
+        thread_id=session_id,
+        head=head,
+        model_dump=lambda mode: {"thread_id": session_id, "head": {"id": session_id, "session_state": {"state": state}}},
+    )
+
+
+def test_live_catalog_timeline_reads_only_the_woken_session(monkeypatch):
+    open_id, closed_id = str(uuid4()), str(uuid4())
+    messages = [SimpleNamespace(seq=7, payload={"session_id": open_id}), SimpleNamespace(seq=8, payload={"session_id": closed_id})]
+    request, _subscribed = _stream_fakes(monkeypatch, messages=messages)
+    reads: list[list[str] | None] = []
+
+    def list_snapshot(*, params, owner_id, session_ids=None):
+        reads.append(session_ids)
+        if session_ids is None:
+            return SimpleNamespace(sessions=[_card(open_id, "idle"), _card(closed_id, "idle")], total=2, has_real_sessions=True)
+        # The first session started working; the second left the page.
+        return SimpleNamespace(sessions=[_card(open_id, "thinking")] if open_id in session_ids else [], total=1, has_real_sessions=True)
+
+    monkeypatch.setattr(live_catalog_timeline, "list_live_catalog_timeline", list_snapshot)
+
+    async def collect():
+        stream = live_catalog_timeline.stream_live_catalog_timeline(request, params=_params(), skip_initial_replay=True, owner_id=1)
+        return [event async for event in stream]
+
+    events = asyncio.run(collect())
+    changes = [(event["event"], event.get("id")) for event in events if event["event"].startswith("session_")]
+
+    assert reads == [None, [open_id], [closed_id]]
+    assert changes == [("session_upsert", "epoch-1:7"), ("session_remove", "epoch-1:8")]
+    upsert = json.loads(next(event for event in events if event["event"] == "session_upsert")["data"])
+    assert upsert["session"]["head"]["session_state"]["state"] == "thinking"
+    # A targeted read does not know the page total, so it does not claim one.
+    assert "total" not in upsert
+
+
+def test_live_catalog_timeline_resumes_from_last_event_id(monkeypatch):
+    request, subscribed = _stream_fakes(monkeypatch, messages=[], latest_seq=40)
+    reads = []
+    monkeypatch.setattr(
+        live_catalog_timeline,
+        "list_live_catalog_timeline",
+        lambda **kwargs: reads.append(kwargs) or SimpleNamespace(sessions=[], total=0, has_real_sessions=False),
+    )
+
+    async def collect(last_event_id):
+        stream = live_catalog_timeline.stream_live_catalog_timeline(
+            request, params=_params(), skip_initial_replay=True, owner_id=1, last_event_id=last_event_id
+        )
+        return [event async for event in stream]
+
+    asyncio.run(collect("epoch-1:33"))
+    # Same process and the wakes are still buffered: replay them, no page read.
+    assert subscribed == [33]
+    assert reads == []
+
+
+def test_live_catalog_timeline_reconnect_across_restart_replays_the_page(monkeypatch):
+    session_id = str(uuid4())
+    request, subscribed = _stream_fakes(monkeypatch, messages=[], latest_seq=40, epoch="epoch-2")
+    monkeypatch.setattr(
+        live_catalog_timeline,
+        "list_live_catalog_timeline",
+        lambda **_kwargs: SimpleNamespace(sessions=[_card(session_id, "idle")], total=1, has_real_sessions=True),
+    )
+
+    async def collect():
+        stream = live_catalog_timeline.stream_live_catalog_timeline(
+            request, params=_params(), skip_initial_replay=True, owner_id=1, last_event_id="epoch-1:33"
+        )
+        return [event async for event in stream]
+
+    events = asyncio.run(collect())
+    # The cursor belongs to another process: start fresh and send the page even
+    # though the original URL asked to skip it.
+    assert subscribed == [40]
+    assert [event["event"] for event in events if event["event"].startswith("session_")] == ["session_upsert"]

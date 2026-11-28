@@ -840,6 +840,77 @@ test.describe("Sessions Page", () => {
     await expect(rows.first()).toHaveAttribute("data-session-id", recentId);
     await expect(rows.nth(1)).toHaveAttribute("data-session-id", olderId);
   });
+
+  test("Session rail drops a session hidden elsewhere without polling", async ({
+    page,
+    request,
+  }) => {
+    // The rail beside an open session used to poll every 30-120s, so a
+    // session closed or hidden elsewhere stayed listed for minutes.
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    const suffix = randomUUID().slice(0, 8);
+    const project = `rail-stream-${suffix}`;
+    const now = new Date().toISOString();
+    const session = (text: string) => ({
+      project,
+      started_at: now,
+      ended_at: null,
+      events: [
+        {
+          role: "user",
+          content_text: text,
+          timestamp: now,
+          source_path: `/tmp/${text}.jsonl`,
+          source_offset: 0,
+        },
+      ],
+    });
+    const openId = await ingestSession(request, session(`rail-open-${suffix}`));
+    const otherId = await ingestSession(request, session(`rail-other-${suffix}`));
+
+    await page.addInitScript(() => {
+      const NativeEventSource = window.EventSource;
+      const state = window as typeof window & { __railStreamOpen?: boolean };
+      state.__railStreamOpen = false;
+      window.EventSource = class ObservedEventSource extends NativeEventSource {
+        constructor(url: string | URL, init?: EventSourceInit) {
+          super(url, init);
+          if (String(url).includes("/timeline/sessions/stream")) {
+            this.addEventListener("open", () => {
+              state.__railStreamOpen = true;
+            });
+          }
+        }
+      };
+    });
+    const listReads: string[] = [];
+    page.on("request", (pending) => {
+      const url = new URL(pending.url());
+      if (url.pathname === "/api/timeline/sessions") listReads.push(url.search);
+    });
+
+    await page.goto(`/timeline/${openId}`);
+    const otherRow = page.locator(
+      `[data-testid="session-rail-row"][data-session-id="${otherId}"]`,
+    );
+    await expect(otherRow).toBeVisible({ timeout: 15_000 });
+    await page.waitForFunction(
+      () => (window as typeof window & { __railStreamOpen?: boolean }).__railStreamOpen === true,
+      undefined,
+      { timeout: 10_000 },
+    );
+
+    const readsBeforeHide = listReads.length;
+    const hidden = await request.patch(
+      `/api/agents/sessions/${otherId}/timeline-visibility`,
+      { data: { hidden: true } },
+    );
+    expect(hidden.ok()).toBe(true);
+
+    await expect(otherRow).toHaveCount(0, { timeout: 5_000 });
+    // Pushed, not re-read: the list was not fetched again.
+    expect(listReads.length).toBe(readsBeforeHide);
+  });
 });
 
 test.describe("Filter Chips and Popover", () => {

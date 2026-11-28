@@ -1022,6 +1022,11 @@ def _working_set(
 
     if disposition.state == "closed":
         return "history"
+    # A Helm or Shadow run ends when its process exits, and nothing it
+    # observed before then (a terminal, a hook phase, a question) survives
+    # it. Console runs are per turn, so the session outlives them.
+    if mode != "console" and run is not None and run.lifecycle == "ended":
+        return "history"
     if mode == "console" and run is not None and run.lifecycle in {"starting", "running"} and not _console_evidence_expired(activity):
         return "open"
     if interaction is not None:

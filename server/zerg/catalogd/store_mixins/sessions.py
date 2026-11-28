@@ -220,8 +220,15 @@ class SessionsMixin:
         title_query: str | None = None,
         machine_activity: bool = False,
         utc_offset_minutes: int = 0,
+        session_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """Return one bounded timeline page and all raw facts in one snapshot.
+
+        ``session_ids`` asks the same admission question for only those
+        sessions: the rows that still belong on this timeline, with no page
+        cut. The live stream uses it to refresh the sessions a write touched
+        without re-reading the whole page, and without a second copy of the
+        admission rules. ``total`` then counts only those rows.
 
         ``machine_activity`` reuses this exact candidate set (same ownership,
         visibility and current-work admission) to return per-machine activity
@@ -301,6 +308,11 @@ class SessionsMixin:
             if not include_hidden:
                 legacy_where.append(card.c.user_hidden_from_timeline == 0)
                 storage_where.append(storage.c.user_hidden_from_timeline == 0)
+            if session_ids is not None:
+                legacy_where.append(card.c.session_id.in_(session_ids))
+                storage_where.append(storage.c.session_id.in_(session_ids))
+                limit = max(1, len(session_ids))
+                offset = 0
             # Storage-v2 providers do not always repeat launch identity in
             # their native transcript metadata. The live catalog is the
             # authoritative identity for a managed session, so a durable

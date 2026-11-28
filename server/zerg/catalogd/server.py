@@ -2906,8 +2906,21 @@ class CatalogDaemon:
         params = dict(request.params)
         params.setdefault("include_hidden", False)
         canonical_expected = expected | {"owner_id", "include_state_heads"}
+        session_ids = params.pop("session_ids", None)
         if set(params) not in (expected, canonical_expected):
             return self._error(request, "invalid_request", "session.timeline.list.v2 has invalid parameters")
+        if session_ids is not None:
+            if set(params) != canonical_expected:
+                return self._error(request, "invalid_request", "session_ids requires an owner-scoped canonical read")
+            if not isinstance(session_ids, list) or not 1 <= len(session_ids) <= 200:
+                return self._error(request, "invalid_request", "session_ids must list 1 to 200 session ids")
+            for value in session_ids:
+                try:
+                    canonical = str(uuid.UUID(value)) if isinstance(value, str) else None
+                except ValueError:
+                    canonical = None
+                if canonical != value:
+                    return self._error(request, "invalid_request", "session_ids must be canonical UUIDs")
         for field, maximum in (("project", 255), ("provider", 64), ("environment", 32), ("device_id", 255)):
             value = params[field]
             if value is not None and (not isinstance(value, str) or not value or len(value) > maximum):
@@ -2930,6 +2943,9 @@ class CatalogDaemon:
         # Timeline is a read-only snapshot. Keep it on the read executor so a
         # projector claim/commit cannot queue the launch visibility path behind
         # the catalog writer.
+        if session_ids is not None:
+            # Kept as a tuple so the coalescing key stays hashable.
+            params["session_ids"] = tuple(sorted(set(session_ids)))
         result = await self._coalesced_timeline_read(params)
         return CatalogRpcResponse(id=request.id, result=result)
 

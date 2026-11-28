@@ -281,7 +281,7 @@ function SessionDetailWorkspaceRoute({
       await setSessionAction(session.id, "archive");
       queryClient.invalidateQueries({ queryKey: ["agent-sessions"] });
       queryClient.invalidateQueries({
-        queryKey: ["agent-session", session.id],
+        queryKey: ["agent-session-workspace", session.id],
       });
       handleBack();
     } catch {
@@ -301,7 +301,7 @@ function SessionDetailWorkspaceRoute({
       await setSessionTimelineVisibility(session.id, hidden);
       queryClient.invalidateQueries({ queryKey: ["agent-sessions"] });
       queryClient.invalidateQueries({
-        queryKey: ["agent-session", session.id],
+        queryKey: ["agent-session-workspace", session.id],
       });
       toast.success(
         hidden
@@ -339,12 +339,6 @@ function SessionDetailWorkspaceRoute({
     (targetSessionId: string) => {
       queryClient.invalidateQueries({
         queryKey: ["agent-session-workspace", targetSessionId],
-      });
-      queryClient.invalidateQueries({
-        queryKey: ["agent-session", targetSessionId],
-      });
-      queryClient.invalidateQueries({
-        queryKey: ["agent-session-thread", targetSessionId],
       });
       queryClient.invalidateQueries({ queryKey: ["agent-sessions"] });
     },

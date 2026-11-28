@@ -627,7 +627,7 @@ def test_timeline_sessions_stream_clamps_oversized_limit(tmp_path, monkeypatch):
 
     captured: dict = {}
 
-    async def _fake_stream(request, *, params, skip_initial_replay, owner_id=None):
+    async def _fake_stream(request, *, params, skip_initial_replay, owner_id=None, last_event_id=None):
         captured["limit"] = params.limit
         # Immediately end the stream so TestClient can return headers + close.
         if False:

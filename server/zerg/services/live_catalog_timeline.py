@@ -703,8 +703,14 @@ def list_live_catalog_timeline(
     *,
     params: TimelineSessionListParams,
     owner_id: int,
+    session_ids: list[str] | None = None,
 ) -> TimelineSessionsListResponse:
-    """List timeline cards from one catalogd-owned SQLite snapshot."""
+    """List timeline cards from one catalogd-owned SQLite snapshot.
+
+    With ``session_ids``, only those sessions are read, under the same
+    admission rules and with no page cut: the cards that still belong on this
+    timeline. ``total`` then counts only those cards.
+    """
 
     if type(owner_id) is not int or owner_id <= 0:
         raise CatalogReadError("canonical_owner_required", "Canonical timeline projection requires an owner-scoped request.")
@@ -726,6 +732,8 @@ def list_live_catalog_timeline(
         "limit": params.limit,
         "offset": params.offset,
     }
+    if session_ids is not None:
+        snapshot_params["session_ids"] = list(session_ids)
     snapshot = canonical_timeline_snapshot(snapshot_params, owner_id=owner_id)
     return project_catalog_timeline_snapshot(snapshot)
 
@@ -1170,19 +1178,68 @@ async def stream_live_catalog_machine_sessions(
             }
 
 
+def _timeline_resume_seq(last_event_id: str | None, *, stream_epoch: str) -> int | None:
+    """Read the pubsub cursor out of a reconnecting browser's Last-Event-ID.
+
+    Event ids are ``<stream_epoch>:<seq>``. A cursor from another server
+    process is not comparable, so it reads as no cursor at all.
+    """
+
+    if not last_event_id:
+        return None
+    epoch, _, raw_seq = last_event_id.rpartition(":")
+    if epoch != stream_epoch or not raw_seq.isdigit():
+        return None
+    return int(raw_seq)
+
+
+def _drain_queued(subscription) -> list[Any]:
+    drain_messages = getattr(subscription, "drain_nowait_messages", None)
+    if drain_messages is not None:
+        return list(drain_messages())
+    drain = getattr(subscription, "drain_nowait", None)
+    if drain is not None:
+        drain()
+    return []
+
+
 async def stream_live_catalog_timeline(
     request,
     *,
     params: TimelineSessionListParams,
     skip_initial_replay: bool,
     owner_id: int,
+    last_event_id: str | None = None,
 ):
-    """SSE list stream driven by the existing timeline pubsub wake signal."""
+    """SSE list stream: one card read per changed session, not per page.
+
+    Every timeline wake names the session it changed. The stream re-reads only
+    those sessions through the timeline's own admission rules
+    (``session_ids``), sends an upsert for each card that changed and a remove
+    for each session that no longer belongs. A wake that names no session
+    falls back to one full page read. Writes anywhere in the catalog therefore
+    cost each subscriber one bounded read of the sessions they touched, which
+    is what lets every surface that lists sessions stay subscribed.
+
+    Event ids carry ``<stream_epoch>:<pubsub seq>``. A browser that reconnects
+    sends the last one back; while this process still buffers the wakes after
+    it, the stream replays them, and otherwise it starts with a fresh page.
+    """
 
     bus = get_pubsub()
-    sequence = bus.peek_latest_seq(TOPIC_TIMELINE)
+    stream_epoch = bus.stream_epoch
+    resume_seq = _timeline_resume_seq(last_event_id, stream_epoch=stream_epoch)
+    resuming = resume_seq is not None and bus.replay_gap(TOPIC_TIMELINE, since_seq=resume_seq, stream_epoch=stream_epoch) is None
+    sequence = resume_seq if resuming else bus.peek_latest_seq(TOPIC_TIMELINE)
+    cursor = sequence or 0
+    # A reconnect that cannot replay has missed changes, so it always gets the
+    # page, whatever the original URL asked for.
+    replay_page = not skip_initial_replay or (last_event_id is not None and not resuming)
     previous: dict[str, str] = {}
-    previous_total: int | None = None
+    thread_by_session: dict[str, str] = {}
+    pending_ids: set[str] = set()
+    # A full read is owed until one succeeds, like the ids below.
+    full_read = False
     last_heartbeat = monotonic()
     from zerg.services.runtime_admission import runtime_admission
 
@@ -1192,7 +1249,7 @@ async def stream_live_catalog_timeline(
         "data": json.dumps(
             {
                 "message": "Timeline session stream connected",
-                "stream_epoch": bus.stream_epoch,
+                "stream_epoch": stream_epoch,
                 "runtime_epoch": runtime.runtime_epoch,
                 "admission": runtime.admission,
             }
@@ -1200,42 +1257,52 @@ async def stream_live_catalog_timeline(
     }
     yield {"event": "host_lifecycle", "data": json.dumps(runtime.host_lifecycle())}
 
+    def event_id() -> str:
+        return f"{stream_epoch}:{cursor}"
+
+    def upsert(card: TimelineSessionCardResponse, response: TimelineSessionsListResponse | None) -> dict[str, Any]:
+        data: dict[str, Any] = {"session": card.model_dump(mode="json")}
+        if response is not None:
+            data["total"] = response.total
+            data["has_real_sessions"] = response.has_real_sessions
+        return {"event": "session_upsert", "id": event_id(), "data": json.dumps(data)}
+
+    def remove(thread_id: str, response: TimelineSessionsListResponse | None) -> dict[str, Any]:
+        data: dict[str, Any] = {"thread_id": thread_id}
+        if response is not None:
+            data["total"] = response.total
+            data["has_real_sessions"] = response.has_real_sessions
+        return {"event": "session_remove", "id": event_id(), "data": json.dumps(data)}
+
+    def remember(card: TimelineSessionCardResponse) -> bool:
+        """Record the card; True when it differs from what was last sent."""
+        signature = _timeline_card_signature(card)
+        thread_by_session[str(card.head.id)] = card.thread_id
+        if previous.get(card.thread_id) == signature:
+            return False
+        previous[card.thread_id] = signature
+        return True
+
     with bus.subscribe(TOPIC_TIMELINE, since_seq=sequence) as subscription:
-        # The first snapshot either seeds the signatures behind an already
-        # rendered browser snapshot or is the stream's initial replay. After
-        # that, only a real pubsub wake triggers another catalog read. A
-        # timeout is a heartbeat opportunity, not permission to rescan the
-        # entire timeline.
-        while True:
-            try:
-                response = await asyncio.to_thread(
-                    list_live_catalog_timeline,
-                    params=params,
-                    owner_id=owner_id,
-                )
-                break
-            except CatalogReadError:
-                # Headers and the connected event have already been sent. A
-                # transiently full catalog lane must keep this response valid
-                # and retry in place, rather than creating a browser reconnect
-                # loop that adds more timeline reads to the saturated lane.
-                if await request.is_disconnected():
-                    return
-                await asyncio.sleep(1.0)
-        previous = {card.thread_id: _timeline_card_signature(card) for card in response.sessions}
-        previous_total = response.total
-        if not skip_initial_replay:
+        if not resuming:
+            # The first page either seeds the signatures behind an already
+            # rendered browser snapshot or is the stream's initial replay.
+            while True:
+                try:
+                    response = await asyncio.to_thread(list_live_catalog_timeline, params=params, owner_id=owner_id)
+                    break
+                except CatalogReadError:
+                    # Headers and the connected event have already been sent. A
+                    # transiently full catalog lane must keep this response valid
+                    # and retry in place, rather than creating a browser reconnect
+                    # loop that adds more timeline reads to the saturated lane.
+                    if await request.is_disconnected():
+                        return
+                    await asyncio.sleep(1.0)
             for card in response.sessions:
-                yield {
-                    "event": "session_upsert",
-                    "data": json.dumps(
-                        {
-                            "session": card.model_dump(mode="json"),
-                            "total": response.total,
-                            "has_real_sessions": response.has_real_sessions,
-                        }
-                    ),
-                }
+                remember(card)
+                if replay_page:
+                    yield upsert(card, response)
 
         while not await request.is_disconnected():
             message = await subscription.next_message(timeout=5.0)
@@ -1244,78 +1311,81 @@ async def stream_live_catalog_timeline(
                 if now - last_heartbeat >= 30.0:
                     yield {
                         "event": "heartbeat",
-                        "data": json.dumps(
-                            {
-                                "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-                                "total": previous_total,
-                            }
-                        ),
+                        "id": event_id(),
+                        "data": json.dumps({"timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}),
                     }
                     last_heartbeat = now
                 continue
-            lifecycle_event = message.payload
-            if lifecycle_event.get("kind") == "runtime_lifecycle":
-                lifecycle = lifecycle_event.get("host_lifecycle")
-                if isinstance(lifecycle, dict):
-                    yield {"event": "host_lifecycle", "data": json.dumps(lifecycle)}
-                if lifecycle_event.get("drain_complete"):
-                    return
-                continue
 
-            # A timeline message is an invalidation, not a per-row delta. A
-            # burst of unrelated writes therefore needs one authoritative
-            # snapshot, not one catalog read per queued wake.
-            drain_messages_nowait = getattr(subscription, "drain_nowait_messages", None)
-            if drain_messages_nowait is None:
-                drain_nowait = getattr(subscription, "drain_nowait", None)
-                if drain_nowait is not None:
-                    drain_nowait()
-            else:
-                for queued_message in drain_messages_nowait():
-                    queued_event = queued_message.payload
-                    if queued_event.get("kind") != "runtime_lifecycle":
-                        continue
-                    lifecycle = queued_event.get("host_lifecycle")
+            # A burst of writes is one refresh: drain what is already queued.
+            for queued in [message, *_drain_queued(subscription)]:
+                cursor = max(cursor, int(getattr(queued, "seq", 0) or 0))
+                payload = queued.payload
+                if payload.get("kind") == "runtime_lifecycle":
+                    lifecycle = payload.get("host_lifecycle")
                     if isinstance(lifecycle, dict):
                         yield {"event": "host_lifecycle", "data": json.dumps(lifecycle)}
-                    if queued_event.get("drain_complete"):
+                    if payload.get("drain_complete"):
                         return
+                    continue
+                session_id = payload.get("session_id")
+                if isinstance(session_id, str) and session_id:
+                    pending_ids.add(session_id)
+                    parent_session_id = payload.get("parent_session_id")
+                    if isinstance(parent_session_id, str) and parent_session_id:
+                        pending_ids.add(parent_session_id)
+                else:
+                    full_read = True
+            if not full_read and not pending_ids:
+                continue
+
+            if full_read:
+                try:
+                    response = await asyncio.to_thread(list_live_catalog_timeline, params=params, owner_id=owner_id)
+                except CatalogReadError:
+                    # The next wake retries this authoritative snapshot.
+                    continue
+                full_read = False
+                pending_ids.clear()
+                current = {card.thread_id for card in response.sessions}
+                for thread_id in sorted(previous.keys() - current):
+                    previous.pop(thread_id, None)
+                    yield remove(thread_id, response)
+                for card in response.sessions:
+                    if remember(card):
+                        yield upsert(card, response)
+                continue
+
+            # catalogd reads at most 200 ids at once; the rest wait one wake.
+            pending_ids = {value for value in pending_ids if _is_uuid(value)}
+            batch = sorted(pending_ids)[:200]
+            if not batch:
+                continue
             try:
                 response = await asyncio.to_thread(
                     list_live_catalog_timeline,
                     params=params,
                     owner_id=owner_id,
+                    session_ids=batch,
                 )
             except CatalogReadError:
-                # The next invalidation will retry this authoritative snapshot.
-                # Keeping the stream open is more important than turning one
-                # missed hint into a reconnect storm.
+                # Keep the ids: the next wake retries them along with its own.
                 continue
-            current = {card.thread_id: _timeline_card_signature(card) for card in response.sessions}
-            for thread_id in sorted(previous.keys() - current.keys()):
-                yield {
-                    "event": "session_remove",
-                    "data": json.dumps(
-                        {
-                            "thread_id": thread_id,
-                            "total": response.total,
-                            "has_real_sessions": response.has_real_sessions,
-                        }
-                    ),
-                }
-            for card in response.sessions:
-                signature = current[card.thread_id]
-                if previous.get(card.thread_id) == signature:
+            pending_ids.difference_update(batch)
+            admitted = {str(card.head.id) for card in response.sessions}
+            for session_id in batch:
+                if session_id in admitted:
                     continue
-                yield {
-                    "event": "session_upsert",
-                    "data": json.dumps(
-                        {
-                            "session": card.model_dump(mode="json"),
-                            "total": response.total,
-                            "has_real_sessions": response.has_real_sessions,
-                        }
-                    ),
-                }
-            previous = current
-            previous_total = response.total
+                thread_id = thread_by_session.pop(session_id, None)
+                if thread_id is not None and previous.pop(thread_id, None) is not None:
+                    yield remove(thread_id, None)
+            for card in response.sessions:
+                if remember(card):
+                    yield upsert(card, None)
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        return str(UUID(value)) == value
+    except ValueError:
+        return False

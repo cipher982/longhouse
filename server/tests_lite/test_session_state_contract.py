@@ -1357,6 +1357,8 @@ def _working_set_facts(
     activity_state="quiescent",
     terminal_attached=None,
     interaction=None,
+    mode="unknown",
+    run_lifecycle=None,
 ):
     """Exercise the working-set rule directly, without a full facts build.
 
@@ -1368,10 +1370,13 @@ def _working_set_facts(
     from zerg.services.session_state_contract import SessionControlActions
     from zerg.services.session_state_contract import SessionControlFacts
     from zerg.services.session_state_contract import SessionDispositionFacts
+    from zerg.services.session_state_contract import SessionRunFacts
     from zerg.services.session_state_contract import _working_set
 
     unavailable = SessionActionAvailability(state="unavailable", reason="test")
     return _working_set(
+        mode=mode,
+        run=SessionRunFacts(lifecycle=run_lifecycle) if run_lifecycle else None,
         disposition=SessionDispositionFacts(state=disposition_state),
         activity=SessionActivityFacts(state=activity_state),
         control=SessionControlFacts(
@@ -1418,6 +1423,17 @@ def test_blocked_on_the_user_is_in_the_working_set():
 
     interaction = SessionPendingInteractionFacts(id="q1", kind="question")
     assert _working_set_facts(terminal_attached=None, interaction=interaction) == "open"
+
+
+@pytest.mark.parametrize("mode", ["helm", "shadow"])
+def test_ended_terminal_run_is_history_whatever_it_last_reported(mode):
+    # Ctrl-C ends a Helm run. A hook phase or attachment fact from just before
+    # the exit must not hold it on the live shelf until that fact expires.
+    assert _working_set_facts(mode=mode, run_lifecycle="ended", activity_state="executing", terminal_attached=True) == "history"
+
+
+def test_console_session_outlives_its_ended_turn():
+    assert _working_set_facts(mode="console", run_lifecycle="ended", activity_state="executing") == "open"
 
 
 def test_closed_session_is_history_even_while_attached():

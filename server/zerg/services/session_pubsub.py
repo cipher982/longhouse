@@ -310,17 +310,19 @@ def publish_session_runtime_update(
     bus.publish(TOPIC_TIMELINE, payload)
 
 
-def publish_session_read_update(*, session_id: str) -> None:
-    """Wake timeline subscribers after a mark-read write so unread clears fan out.
+def publish_session_read_update(*, session_id: str, source: str = "mark_read") -> None:
+    """Wake subscribers after a viewer preference write so it fans out.
 
-    Preference writes publish nothing by default; without this the cold
-    timeline stream would only converge on its periodic rescan.
+    Covers mark-read and the other per-viewer preferences that move a card:
+    archive, park, snooze, resume and timeline visibility. Without a wake,
+    other tabs and devices would only converge on their next reconciliation.
+    Clients read ``read_update`` as chrome, not transcript activity.
     """
     payload = {
         "kind": "read_update",
         "session_id": session_id,
         "provider": None,
-        "source": "mark_read",
+        "source": source,
         "server_fanout_at_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
     }
     bus = get_pubsub()

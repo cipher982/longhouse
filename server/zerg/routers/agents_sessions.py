@@ -1008,6 +1008,9 @@ async def set_session_action(
     preferences = await update_session_preferences(session_id, owner_id=owner_id, user_state=new_state)
     if preferences is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    from zerg.services.session_pubsub import publish_session_read_update
+
+    publish_session_read_update(session_id=str(session_id), source="session_action")
     return SessionActionResponse(session_id=str(session_id), user_state=preferences.user_state)
 
 
@@ -1083,6 +1086,9 @@ async def set_session_timeline_visibility(
     preferences = await update_session_preferences(session_id, owner_id=owner_id, user_hidden_from_timeline=bool(body.hidden))
     if preferences is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    from zerg.services.session_pubsub import publish_session_read_update
+
+    publish_session_read_update(session_id=str(session_id), source="timeline_visibility")
     return SessionTimelineVisibilityResponse(session_id=str(session_id), hidden=preferences.user_hidden_from_timeline)
 
 

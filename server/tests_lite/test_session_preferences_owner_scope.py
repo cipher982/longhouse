@@ -288,3 +288,81 @@ def test_preferences_load_never_reads_the_catalog_without_an_owner(live_catalog)
     assert load_session_preferences(UUID(session_id), owner_id=owner).user_state == "archived"
     assert load_session_preferences(UUID(session_id), owner_id=stranger).user_state == "active"
     assert load_session_preferences(UUID(session_id), owner_id=None).user_state == "active"
+
+
+@pytest.mark.parametrize(
+    "suffix,method,body,source",
+    [
+        ("action", "post", {"action": "archive"}, "session_action"),
+        ("timeline-visibility", "patch", {"hidden": True}, "timeline_visibility"),
+        ("read", "post", {"read_through": READ_THROUGH}, "mark_read"),
+    ],
+)
+def test_card_moving_preference_writes_wake_timeline_subscribers(
+    live_catalog_client,  # noqa: F811
+    scoped,
+    suffix: str,
+    method: str,
+    body: dict[str, Any],
+    source: str,
+):
+    """Archive, hide and read move a card, so every open list must hear about it.
+
+    Without a wake, another tab or the phone keeps the row until its next
+    reconciliation read.
+    """
+
+    from zerg.services.session_pubsub import TOPIC_TIMELINE
+    from zerg.services.session_pubsub import get_pubsub
+
+    bus = get_pubsub()
+    before = bus.peek_latest_seq(TOPIC_TIMELINE)
+    session_id = scoped["session_id"]
+    response = _call(
+        live_catalog_client,
+        method,
+        f"/agents/sessions/{session_id}/{suffix}",
+        body,
+        headers={"X-Agents-Token": scoped["token_a"]},
+    )
+    assert response.status_code == 200, response.text
+    with bus.subscribe(TOPIC_TIMELINE, since_seq=before) as subscription:
+        payloads = [message.payload for message in subscription.drain_nowait_messages()]
+    assert {"session_id": session_id, "kind": "read_update", "source": source}.items() <= next(
+        payload for payload in payloads if payload.get("session_id") == session_id
+    ).items()
+
+
+def test_timeline_rpc_reads_only_the_named_sessions(live_catalog):  # noqa: F811
+    """The live stream's targeted read goes through the RPC, validated, owner-scoped."""
+
+    from zerg.catalogd.client import CatalogRemoteError
+
+    owner = live_catalog.create_user(OWNER_A_EMAIL)
+    first = _console_session(live_catalog, owner_id=owner)
+    _console_session(live_catalog, owner_id=owner)
+    params = {
+        "project": None,
+        "provider": None,
+        "environment": None,
+        "include_test": False,
+        "hide_autonomous": True,
+        "include_automation": False,
+        "include_hidden": False,
+        "device_id": None,
+        "days_back": 14,
+        "limit": 20,
+        "offset": 0,
+        "owner_id": owner,
+        "include_state_heads": True,
+    }
+
+    page = live_catalog.rpc("session.timeline.list.v2", params)
+    targeted = live_catalog.rpc("session.timeline.list.v2", {**params, "session_ids": [first]})
+
+    # Same admission as the page (an empty Console shell is not on it yet);
+    # tests_lite/test_live_catalog_timeline.py proves the positive case.
+    page_ids = {row["facts"]["catalog"]["session_id"] for row in page["rows"]}
+    assert [row["facts"]["catalog"]["session_id"] for row in targeted["rows"]] == sorted({first} & page_ids)
+    with pytest.raises(CatalogRemoteError):
+        live_catalog.rpc("session.timeline.list.v2", {**params, "session_ids": ["not-a-uuid"]})

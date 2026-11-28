@@ -1139,7 +1139,10 @@ def _publish_storage_ingest_wake(
                 "dependency_session_id": session_id,
             },
         )
-    bus.publish(TOPIC_TIMELINE, payload)
+    # The parent's card carries its children's delegation state, so a list
+    # subscriber re-reads it too.
+    timeline_payload = {**payload, "parent_session_id": parent_session_id} if parent_session_id else payload
+    bus.publish(TOPIC_TIMELINE, timeline_payload)
 
 
 async def _commit_admitted_envelope(

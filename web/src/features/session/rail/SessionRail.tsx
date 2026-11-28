@@ -27,7 +27,6 @@ import type { TimelineSessionCard } from "@/shared/api/agents";
 import { useAgentSessions } from "@/shared/api/useAgentSessions";
 import { useMobileNavSlot } from "@/app/headerSlot";
 import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
-import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
 import { useResumeRevalidation } from "@/shared/hooks/useResumeRevalidation";
 import { useStoredState } from "@/shared/hooks/useStoredState";
@@ -42,6 +41,7 @@ import { delegatedWorkLabel, pendingInteractionLabel, workingStatusLabel } from 
 import { getRowStatus } from "@/features/timeline/SessionRow";
 import { needsSessionAttention, sessionHasFailedRun } from "@/shared/session/sessionRuntime";
 import { buildInboxLayout, historySortKey, isAutomationSession } from "@/features/timeline/timelineInboxModel";
+import { useTimelineSessionStream } from "@/features/timeline/useTimelineSessionStream";
 import { getProjectLabel, getSessionCardText } from "@/shared/session/sessionLabels";
 import {
   SessionRailContext,
@@ -55,6 +55,7 @@ import "./session-rail.css";
 
 /** The timeline's default first page; sharing its filters shares its cache. */
 const RAIL_SESSION_FILTERS = { limit: 50 } as const;
+const RAIL_RECONCILIATION_MS = 120_000;
 const RAIL_HOTKEY_COUNT = 9;
 export const RAIL_WIDTH_STORAGE_KEY = "longhouse.session.railWidth";
 export const RAIL_WIDTH_MIN = 200;
@@ -228,30 +229,27 @@ export function buildRailRows(
     ...layout.unread.map((card) => rowFromCard(card, "attention", nowMs)),
     ...recent.map((card) => rowFromCard(card, "recent", nowMs)),
   ];
-  if (!active) return rows;
-  // The open session's own page has the freshest state; prefer its words.
-  // Its fire keeps the listed session's counters, at the page's own mode.
-  const activeRow = (group: RailGroup, listed?: RailRow): RailRow => {
-    const lamp = LAMP_FOR_TONE[active.tone];
-    const needsUser = active.needsUser ?? false;
-    const passiveBackground = lamp === "idle" && active.statusKey === "delegated_work";
-    return {
+  // A listed session reads from its pushed card like every other row, so
+  // opening it never changes how it looks. Only a session outside the list
+  // (opened from older history) borrows the open page's own state.
+  if (!active || rows.some((row) => row.id === active.id)) return rows;
+  const lamp = LAMP_FOR_TONE[active.tone];
+  const needsUser = active.needsUser ?? false;
+  return [
+    {
       ...active,
       lamp,
       statusKey: active.statusKey ?? null,
       needsUser,
-      group,
-      hearth: listed?.hearth ? { ...listed.hearth, mode: hearthModeForLamp(lamp, { passiveBackground }) } : undefined,
+      group: "recent",
+      hearth: undefined,
       detail:
         lamp === "working" || needsUser || active.statusKey === "delegated_work"
           ? active.stateText
           : undefined,
-    };
-  };
-  const index = rows.findIndex((row) => row.id === active.id);
-  if (index === -1) return [activeRow("recent"), ...rows];
-  rows[index] = activeRow(rows[index].group, rows[index]);
-  return rows;
+    },
+    ...rows,
+  ];
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -281,16 +279,19 @@ function SessionRail({
   const mac = useMemo(isMacPlatform, []);
   const newSessionKey = newSessionHotkeyLabel(mac);
   const documentVisible = useDocumentVisible();
-  const windowActivity = useWindowActivity();
+  // The list is pushed: the timeline stream patches this same query as
+  // sessions change, so a closed run leaves Live now within a second. The
+  // slow interval only catches a connection that died without closing.
   const { data, refetch } = useAgentSessions(RAIL_SESSION_FILTERS, {
-    refetchInterval: !documentVisible
-      ? false
-      : windowActivity === "ambient"
-        ? 120_000
-        : 30_000,
+    refetchInterval: documentVisible ? RAIL_RECONCILIATION_MS : false,
   });
   useResumeRevalidation(documentVisible, refetch, {
     enabled: Boolean(data),
+  });
+  useTimelineSessionStream(RAIL_SESSION_FILTERS, {
+    enabled: documentVisible && Boolean(data),
+    // The REST read just painted this list; the stream only sends changes.
+    skipInitialReplay: true,
   });
   const [switcherOpen, setSwitcherOpenState] = useState(false);
   const switcherLabel = mac ? "⌘K" : "Ctrl+K";

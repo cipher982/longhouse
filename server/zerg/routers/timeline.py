@@ -589,6 +589,7 @@ async def stream_timeline_sessions(
         params=params,
         skip_initial_replay=skip_initial_replay,
         owner_id=caller.owner_id,
+        last_event_id=request.headers.get("last-event-id"),
     )
     sse_response = EventSourceResponse(stream)
     sse_response.headers["X-Limit-Cap"] = "100"
