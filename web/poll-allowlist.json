@@ -1,0 +1,90 @@
+{
+  "$comment": "Checked by web/scripts/check-polls.mjs (make validate-web-polls). Every web/src file with refetchInterval or setInterval( is listed with its counts and why it may poll. Live state should arrive by push; a poll here is a stream fallback, a support-tier page, a bounded wait or a clock tick.",
+  "polls": [
+    {
+      "file": "src/app/Layout.tsx",
+      "refetchInterval": 1,
+      "reason": "Machine status pill reconciliation; machine state itself is pushed."
+    },
+    {
+      "file": "src/embeds/ios-transcript/render.ts",
+      "setInterval": 1,
+      "reason": "Clock tick for running-tool elapsed timers; no network."
+    },
+    {
+      "file": "src/features/launch/useLaunchForm.ts",
+      "refetchInterval": 1,
+      "reason": "Launch sheet machine list while the sheet is open; bounded to the open sheet."
+    },
+    {
+      "file": "src/features/machines/MachineDetailPage.tsx",
+      "refetchInterval": 1,
+      "reason": "Runners list on the machine page; runners are support-tier and have no push."
+    },
+    {
+      "file": "src/features/machines/MachinesPage.tsx",
+      "refetchInterval": 1,
+      "reason": "Runners list on the Machines page; runners are support-tier and have no push."
+    },
+    {
+      "file": "src/features/machines/useMachines.ts",
+      "refetchInterval": 5,
+      "reason": "Machine directory and summaries reconciliation behind the machine stream."
+    },
+    {
+      "file": "src/features/marketing/hero-demo/LiveDemo.tsx",
+      "setInterval": 1,
+      "reason": "Marketing hero demo replays a recorded take; polls local demo state only while running."
+    },
+    {
+      "file": "src/features/runners/RunnerDetailPage.tsx",
+      "refetchInterval": 2,
+      "reason": "Runner detail and jobs; runners are support-tier and have no push."
+    },
+    {
+      "file": "src/features/runners/useRunners.ts",
+      "refetchInterval": 9,
+      "reason": "Pass-through of the caller's interval option; no interval of its own."
+    },
+    {
+      "file": "src/features/session/chat/SessionChat.tsx",
+      "refetchInterval": 3,
+      "reason": "Bounded waits: lock status while locked, queued inputs until delivered, one pending send until delivered. Each stops when the wait ends."
+    },
+    {
+      "file": "src/features/session/rail/SessionRail.tsx",
+      "refetchInterval": 1,
+      "reason": "120 s reconciliation behind the timeline stream, for a connection that died silently."
+    },
+    {
+      "file": "src/features/session/useSessionWorkspace.ts",
+      "refetchInterval": 1,
+      "reason": "Workspace stream fallback: after a failed refresh, and once when a client-clock activity claim goes stale."
+    },
+    {
+      "file": "src/features/timeline/SessionsPage.tsx",
+      "refetchInterval": 1,
+      "reason": "Reconciliation behind the timeline stream; faster only while summaries are still being written."
+    },
+    {
+      "file": "src/shared/api/useAgentSessions.ts",
+      "refetchInterval": 6,
+      "reason": "Pass-through of the caller's interval option; no interval of its own."
+    },
+    {
+      "file": "src/shared/hooks/useWallClock.ts",
+      "setInterval": 1,
+      "reason": "Clock tick for relative times and client-side fact expiry; no network."
+    },
+    {
+      "file": "src/shared/hostLink/store.ts",
+      "setInterval": 1,
+      "reason": "One-second snapshot tick of local host-link state; no network (health retry is a one-shot timeout)."
+    },
+    {
+      "file": "src/shared/ui/RelativeTime.tsx",
+      "setInterval": 1,
+      "reason": "Shared clock tick for relative time labels; no network."
+    }
+  ]
+}
