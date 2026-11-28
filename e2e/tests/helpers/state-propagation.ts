@@ -70,9 +70,9 @@ export type FlameMeasurement = {
 };
 
 const RAIL_LIST_PATH = "/api/timeline/sessions";
-/** What a human Helm launch records (managed_local_launcher.py); "test" and
- * "e2e" are kept off the default timeline, so the rail would never list it. */
-const SESSION_ENVIRONMENT = "development";
+/** The anchor's environment. The anchor is hidden and never in the rail; it
+ * only needs a page the browser can open. */
+const ANCHOR_ENVIRONMENT = "development";
 
 function railRow(page: Page, sessionId: string) {
   return page.locator(
@@ -127,7 +127,7 @@ export async function ingestAnchorSession(
   await ingestStorageV2Session(machine, {
     sessionId,
     provider: "claude",
-    environment: SESSION_ENVIRONMENT,
+    environment: ANCHOR_ENVIRONMENT,
     project,
     cwd: "/tmp/longhouse-state-propagation",
     providerSessionId: `state-propagation-anchor-${sessionId}`,
@@ -152,8 +152,8 @@ export async function ingestAnchorSession(
     .toBe(true);
 }
 
-/** Register and confirm a Helm launch the way `longhouse claude` does, then
- * ship its first prompt the way the Machine Agent does. */
+/** Register and confirm a Helm launch the way `longhouse claude` does. No
+ * transcript yet: the rail must list an empty Helm the server calls open. */
 export async function registerLiveHelmSession(
   machine: APIRequestContext,
   { sessionId, project, cwd }: { sessionId: string; project: string; cwd: string },
@@ -179,21 +179,6 @@ export async function registerLiveHelmSession(
   });
   expect(confirmed.ok(), `launch-outcome: ${confirmed.status()} ${await confirmed.text()}`).toBe(true);
   const providerSessionId = typeof body.provider_session_id === "string" ? body.provider_session_id : null;
-  const startedAt = new Date().toISOString();
-  await ingestStorageV2Session(machine, {
-    sessionId,
-    provider: "claude",
-    environment: SESSION_ENVIRONMENT,
-    project,
-    cwd,
-    providerSessionId: providerSessionId ?? `state-propagation-${sessionId}`,
-    startedAt,
-    endedAt: null,
-    originKind: "helm",
-    launchActor: "human_shell",
-    launchSurface: "terminal",
-    events: [{ role: "user", content_text: `${title}: first prompt`, timestamp: startedAt }],
-  });
   return {
     sessionId,
     runId,

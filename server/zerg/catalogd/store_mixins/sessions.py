@@ -72,6 +72,7 @@ from zerg.models.live_store import LiveDeviceToken
 from zerg.models.live_store import LiveHeartbeatStamp
 from zerg.models.live_store import LiveSession
 from zerg.models.live_store import LiveSessionCatalog
+from zerg.models.live_store import LiveSessionLaunchAttempt
 from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveSessionThreadAlias
 from zerg.models.live_store import LiveTimelineCard
@@ -417,13 +418,39 @@ class SessionsMixin:
                 if owner_id is None:
                     raise ValueError("canonical timeline projection requires owner_id")
                 owner_text = str(owner_id)
-                legacy_where.append(
+                # The detail read's ownership rule (_resolve_session_owner_id):
+                # the live-session owner when one is bound, else the one owner
+                # its Helm launch attempts name. Between launch and the Machine
+                # Agent's first lease heartbeat the attempt is the only owner a
+                # managed session has, and the detail page already serves it.
+                attempt = LiveSessionLaunchAttempt.__table__
+                live_owner_bound = (
                     select(LiveSession.session_id)
-                    .where(
-                        LiveSession.session_id == card.c.session_id,
-                        LiveSession.owner_id == owner_text,
-                    )
+                    .where(LiveSession.session_id == card.c.session_id, LiveSession.owner_id.is_not(None))
                     .exists()
+                )
+                legacy_where.append(
+                    or_(
+                        select(LiveSession.session_id)
+                        .where(
+                            LiveSession.session_id == card.c.session_id,
+                            LiveSession.owner_id == owner_text,
+                        )
+                        .exists(),
+                        and_(
+                            ~live_owner_bound,
+                            select(attempt.c.session_id)
+                            .where(attempt.c.session_id == card.c.session_id, attempt.c.owner_id == owner_id)
+                            .exists(),
+                            ~select(attempt.c.session_id)
+                            .where(
+                                attempt.c.session_id == card.c.session_id,
+                                attempt.c.owner_id.is_not(None),
+                                attempt.c.owner_id != owner_id,
+                            )
+                            .exists(),
+                        ),
+                    )
                 )
                 # Storage-v2 ingest may not carry the machine token's owner
                 # binding, while the managed lease has already bound the
