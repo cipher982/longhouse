@@ -29,7 +29,15 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/agents/control", tags=["agents"])
 
-CONTROL_HEARTBEAT_TIMEOUT_SECS = 90
+# The engine heartbeats every 10 s (engine/src/control_channel/mod.rs
+# HEARTBEAT_INTERVAL_SECS). 35 s is 3.5 missed heartbeats: enough slack for a
+# slow network or a busy engine, and short enough that a laptop that sleeps
+# without closing its socket reads offline on every surface within ~35 s,
+# because dropping the socket unregisters it and wakes the machines stream.
+# live_catalog_timeline._host_facts judges a session's host offline from
+# machine_heartbeat staleness on its own clock, so the two can disagree
+# briefly; they are not unified.
+CONTROL_HEARTBEAT_TIMEOUT_SECS = 35
 CONTROL_HELLO_TIMEOUT_SECS = 10
 CONSOLE_RECONCILE_MAX_ATTEMPTS = 3
 

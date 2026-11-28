@@ -162,7 +162,7 @@ export default function MachineDetailPage() {
   const { deviceId = "" } = useParams();
   const navigate = useNavigate();
   const { data, isLoading, isError, error, refetch } = useMachineSummaries();
-  const directory = useMachineDirectoryForSummary({ hasData: data !== undefined, isError });
+  const directory = useMachineDirectoryForSummary({ hasData: data !== undefined });
   const { data: runners } = useRunners({ refetchInterval: 30_000 });
   const directoryMachine = directory.data?.machines?.find((machine) => machine.device_id === deviceId);
   const waitingForDirectory = isError && !data && directory.isLoading;

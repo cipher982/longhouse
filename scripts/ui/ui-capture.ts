@@ -1078,6 +1078,7 @@ export async function installSceneMocks(
         if (pathname === "/api/timeline/machines/summary") return route.fulfill(json(buildFirstRunMachinesSummary(firstRun.machines)));
         if (pathname === "/api/runners/" || pathname === "/api/runners") return route.fulfill(json(firstRun.runners));
         if (pathname === "/api/timeline/sessions/stream") return route.fulfill({ status: 204, body: "" });
+        if (pathname === "/api/timeline/machines/stream") return route.fulfill({ status: 204, body: "" });
       }
       await sealOrFallback(route, scene, pathname);
     });
@@ -1447,6 +1448,11 @@ async function sealOrFallback(route: Route, scene: SceneName, pathname: string):
         contentType: "application/json",
         body: JSON.stringify({ machines: buildMachinesFleetFixture().directory.machines.slice(0, 2) }),
       });
+      return;
+    }
+    // The pushed directory: fixtures hold the REST read still, so no stream.
+    if (pathname === "/api/timeline/machines/stream") {
+      await route.fulfill({ status: 204, body: "" });
       return;
     }
     const subagents = pathname.match(/^\/api\/timeline\/sessions\/([^/]+)\/subagents$/);

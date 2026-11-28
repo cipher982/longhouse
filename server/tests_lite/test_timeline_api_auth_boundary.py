@@ -650,3 +650,48 @@ def test_timeline_sessions_stream_clamps_oversized_limit(tmp_path, monkeypatch):
     finally:
         auth_deps._strategy_cache.clear()
         api_app.dependency_overrides.clear()
+
+
+def test_timeline_machines_stream_serves_the_caller_owner(tmp_path, monkeypatch):
+    from zerg.dependencies.browser_auth import get_current_browser_user_id_short_lived
+    from zerg.dependencies.browser_auth import require_current_browser_user_short_lived
+
+    session_local = _make_db(tmp_path)
+    with session_local() as db:
+        user_id = _seed_user(db, user_id=7).id
+
+    client = _make_client(session_local)
+    api_app.dependency_overrides[get_current_browser_user_id_short_lived] = lambda: user_id
+    api_app.dependency_overrides[require_current_browser_user_short_lived] = lambda: None
+    captured: dict = {}
+
+    async def _fake_stream(request, *, owner_id, read_enrollments):
+        captured["owner_id"] = owner_id
+        yield {"event": "machines", "id": "epoch:0", "data": '{"machines":[]}'}
+
+    monkeypatch.setattr(timeline_router, "stream_machines_directory", _fake_stream)
+    try:
+        with client.stream("GET", "/timeline/machines/stream") as response:
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("text/event-stream")
+            body = b"".join(response.iter_bytes()).decode()
+        assert "event: machines" in body
+        assert captured["owner_id"] == 7
+    finally:
+        auth_deps._strategy_cache.clear()
+        api_app.dependency_overrides.clear()
+
+
+def test_timeline_machines_stream_rejects_agents_header_without_browser_session(tmp_path):
+    session_local = _make_db(tmp_path)
+    with session_local() as db:
+        _seed_user(db)
+
+    client = _make_client(session_local)
+    try:
+        with _force_browser_jwt_mode():
+            response = client.get("/timeline/machines/stream", headers={"X-Agents-Token": "dev"})
+        assert response.status_code == 401
+    finally:
+        auth_deps._strategy_cache.clear()
+        api_app.dependency_overrides.clear()

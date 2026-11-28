@@ -1,4 +1,5 @@
-import { request } from "./base";
+import { buildUrl, request } from "./base";
+import { connectEventStream, parseStreamEventData } from "./agents";
 import type { components } from "@/generated/openapi-types";
 
 export type MachineDirectoryEntry = components["schemas"]["MachineDirectoryEntry"];
@@ -6,6 +7,22 @@ export type MachineDirectoryResponse = components["schemas"]["MachineDirectoryRe
 
 export async function listMachines(): Promise<MachineDirectoryResponse> {
   return request<MachineDirectoryResponse>("/timeline/machines");
+}
+
+/**
+ * Subscribe to the pushed machine directory. Each `machines` event is the
+ * whole `listMachines` body: a snapshot on every (re)connect, then one per
+ * change (a machine connecting, dropping, or changing launch readiness).
+ */
+export function connectMachineDirectoryStream(
+  onDirectory: (directory: MachineDirectoryResponse) => void,
+): () => void {
+  return connectEventStream(buildUrl("/timeline/machines/stream"), (eventSource) => {
+    eventSource.addEventListener("machines", (event: MessageEvent) => {
+      const directory = parseStreamEventData<MachineDirectoryResponse>(event);
+      if (directory && Array.isArray(directory.machines)) onDirectory(directory);
+    });
+  });
 }
 
 export type MachinesSummaryResponse = components["schemas"]["MachinesSummaryResponse"];

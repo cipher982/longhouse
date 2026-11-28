@@ -58,8 +58,8 @@ from zerg.services.live_catalog_timeline import list_live_catalog_timeline
 from zerg.services.live_catalog_timeline import read_live_catalog_session
 from zerg.services.live_catalog_timeline import read_live_catalog_sessions
 from zerg.services.live_catalog_timeline import stream_live_catalog_timeline
-from zerg.services.machine_status import directory_entry_response
-from zerg.services.machines_directory import build_machines_directory
+from zerg.services.machines_directory_stream import machines_directory_response
+from zerg.services.machines_directory_stream import stream_machines_directory
 from zerg.services.machines_summary import build_machines_summary
 from zerg.services.session_listing import SessionListingError
 from zerg.services.session_listing import resolve_search_days_back
@@ -258,8 +258,27 @@ def list_browser_machines(
         enrollments = enrolled_machines(owner_id).get("enrollments", [])
     except CatalogReadError as exc:
         raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
-    entries = build_machines_directory(owner_id=owner_id, enrollments=enrollments)
-    return MachineDirectoryResponse(machines=[directory_entry_response(entry.to_response()) for entry in entries])
+    return machines_directory_response(owner_id=owner_id, enrollments=enrollments)
+
+
+def _read_enrollments(owner_id: int) -> list[dict]:
+    return enrolled_machines(owner_id).get("enrollments", [])
+
+
+@timeline_stream_router.get("/machines/stream")
+async def stream_browser_machines(
+    request: Request,
+    caller: Caller = Depends(get_current_browser_caller_short_lived),
+) -> EventSourceResponse:
+    """Push ``/timeline/machines`` as machines connect, change readiness or drop.
+
+    Event ``machines`` carries the same body as the REST read: a snapshot on
+    connect, then one whenever the directory changes.
+    """
+    return EventSourceResponse(
+        stream_machines_directory(request, owner_id=caller.owner_id, read_enrollments=_read_enrollments),
+        ping=15,
+    )
 
 
 @router.get("/machines/summary", response_model=MachinesSummaryResponse)

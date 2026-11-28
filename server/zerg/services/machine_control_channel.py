@@ -13,6 +13,8 @@ from typing import Mapping
 
 from fastapi import WebSocket
 
+from zerg.services.session_pubsub import publish_machines_update
+
 logger = logging.getLogger(__name__)
 
 
@@ -131,6 +133,7 @@ class MachineControlChannelRegistry:
                 send_lock=asyncio.Lock(),
             )
         logger.info("Registered machine control channel for owner=%s device=%s", owner_id, device_id)
+        publish_machines_update(owner_id=owner_id, device_id=device_id, reason="connected")
 
     async def update_capabilities(
         self,
@@ -154,18 +157,23 @@ class MachineControlChannelRegistry:
             if connection is None or connection.websocket is not websocket:
                 return False
             info = connection.info
+            next_supports = frozenset(str(item) for item in supports if str(item).strip()) if supports is not None else info.supports
+            next_readiness = _normalized_readiness(provider_readiness) if provider_readiness is not None else info.provider_readiness
+            changed = next_supports != info.supports or next_readiness != info.provider_readiness
             connection.info = MachineControlConnectionInfo(
                 owner_id=info.owner_id,
                 device_id=info.device_id,
                 machine_name=info.machine_name,
                 engine_build=info.engine_build,
-                supports=(frozenset(str(item) for item in supports if str(item).strip()) if supports is not None else info.supports),
-                provider_readiness=(
-                    _normalized_readiness(provider_readiness) if provider_readiness is not None else info.provider_readiness
-                ),
+                supports=next_supports,
+                provider_readiness=next_readiness,
                 connected_at=info.connected_at,
                 last_seen_at=_utc_now(),
             )
+        # An engine repeats its readiness when nothing moved; only a real
+        # change is worth rebuilding every open directory for.
+        if changed:
+            publish_machines_update(owner_id=owner_id, device_id=device_id, reason="capabilities")
         return True
 
     def provider_readiness_state(self, *, owner_id: int, device_id: str, provider: str) -> Mapping[str, Any] | None:
@@ -183,9 +191,11 @@ class MachineControlChannelRegistry:
             del self._connections[key]
             self._fail_pending_for_key(key, "Machine control channel disconnected")
         logger.info("Unregistered machine control channel for owner=%s device=%s", owner_id, device_id)
+        publish_machines_update(owner_id=owner_id, device_id=device_id, reason="disconnected")
         return True
 
     async def mark_seen(self, *, owner_id: int, device_id: str) -> None:
+        # Deliberately no machines wake: a heartbeat moves last_seen_at only.
         key = (owner_id, device_id)
         async with self._lock:
             connection = self._connections.get(key)

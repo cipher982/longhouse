@@ -1555,6 +1555,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/timeline/machines/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream Browser Machines
+         * @description Push ``/timeline/machines`` as machines connect, change readiness or drop.
+         *
+         *     Event ``machines`` carries the same body as the REST read: a snapshot on
+         *     connect, then one whenever the directory changes.
+         */
+        get: operations["stream_browser_machines_timeline_machines_stream_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/timeline/sessions/stream": {
         parameters: {
             query?: never;
@@ -13426,6 +13449,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_browser_machines_timeline_machines_stream_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

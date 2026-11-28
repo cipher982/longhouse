@@ -13,11 +13,11 @@ import {
   ApiError,
   createConsoleSession,
   fetchWorkspaceSuggestions,
-  listMachines,
   postSessionInput,
   type MachineDirectoryEntry,
 } from "@/shared/api/index";
 import { lastSeenLabel, unreadyProviderLabel } from "@/features/machines/machineStatus";
+import { useMachineDirectory } from "@/features/machines/useMachines";
 
 const WORKSPACE_LIMIT = 12;
 const LAST_LAUNCH_KEY = "longhouse:launch:last";
@@ -128,12 +128,9 @@ export function useLaunchForm({
   initialDeviceId?: string;
   onLaunched: (sessionId: string) => void;
 }) {
-  const machinesQuery = useQuery({
-    queryKey: ["launch-machines"],
-    queryFn: listMachines,
-    refetchOnMount: "always",
-    refetchInterval: 5000,
-  });
+  // The shared directory the machine stream keeps current: a machine that
+  // connects or signs in shows up here without a poll.
+  const machinesQuery = useMachineDirectory();
   const [last] = useState(readLastLaunch);
   const [deviceId, setDeviceId] = useState<string>("");
   const [provider, setProvider] = useState<string>("");

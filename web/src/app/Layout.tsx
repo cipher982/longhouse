@@ -16,11 +16,10 @@ import {
 import { useBodyScrollLock } from "@/shared/hooks/useBodyScrollLock";
 import { useClickOutside } from "@/shared/hooks/useClickOutside";
 import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
-import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
 import { useEscapeKey } from "@/shared/hooks/useEscapeKey";
 import { useWebClientPresence } from "./useWebClientPresence";
 import { useConfirm } from "@/shared/ui/confirm";
-import { useMachineDirectory } from "@/features/machines/useMachines";
+import { MACHINE_RECONCILIATION_MS, useMachineDirectory, useMachineDirectoryStream } from "@/features/machines/useMachines";
 import { SwarmLogo } from "@/shared/ui/SwarmLogo";
 import "./styles/layout.css";
 import { XIcon } from "@/shared/ui/icons";
@@ -428,7 +427,6 @@ function WelcomeHeader({
 // server error (see apiHealth.ts for why a 4xx never counts).
 function NavStatus({ compact = false }: { compact?: boolean }) {
   const documentVisible = useDocumentVisible();
-  const windowActivity = useWindowActivity();
   const [queryEnabled, setQueryEnabled] = useState(false);
   const apiError = useApiHealth();
 
@@ -446,14 +444,14 @@ function NavStatus({ compact = false }: { compact?: boolean }) {
     };
   }, [documentVisible]);
 
+  // Pushed: the machine stream writes this cache entry as machines connect,
+  // drop or change readiness, for this pill and every other machine surface.
+  // The interval is only a backstop for a stream that died without closing.
   const { data: directory, dataUpdatedAt, isError: directoryUnavailable, error: directoryError } = useMachineDirectory({
     enabled: queryEnabled,
-    refetchInterval: !documentVisible
-      ? false
-      : windowActivity === "ambient"
-        ? 120_000
-        : 30_000,
+    refetchInterval: MACHINE_RECONCILIATION_MS,
   });
+  useMachineDirectoryStream({ enabled: queryEnabled && documentVisible });
 
   const machines = directory?.machines ?? [];
   const online = machines.filter((machine) => machine.online).length;

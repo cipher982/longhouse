@@ -154,7 +154,7 @@ function DirectoryRow({ machine, provisional = false }: { machine: MachineDirect
 
 export default function MachinesPage() {
   const { data, isLoading, error, isError, refetch, isRefetchError } = useMachineSummaries();
-  const directory = useMachineDirectoryForSummary({ hasData: data !== undefined, isError });
+  const directory = useMachineDirectoryForSummary({ hasData: data !== undefined });
   const { data: runners } = useRunners({ refetchInterval: 30_000 });
   const [showConnect, setShowConnect] = useState(false);
   const [showQuiet, setShowQuiet] = useState(false);

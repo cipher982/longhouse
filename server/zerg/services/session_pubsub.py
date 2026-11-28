@@ -387,3 +387,24 @@ def publish_session_transcript_preview_update(
         "transcript_preview": transcript_preview,
     }
     get_pubsub().publish(topic_session(session_id), payload)
+
+
+TOPIC_MACHINES = "machines"
+
+
+def publish_machines_update(*, owner_id: int, device_id: str, reason: str) -> None:
+    """Wake machine directory streams after a control channel changed.
+
+    Published on connect, on a supports/readiness change and on disconnect,
+    never on heartbeat: ``last_seen_at`` moving alone changes no surface, and
+    a wake every 10 s per machine would rebuild every viewer's directory for
+    nothing. Subscribers filter by ``owner_id``.
+    """
+    payload = {
+        "kind": "machines",
+        "owner_id": owner_id,
+        "device_id": device_id,
+        "reason": reason,
+        "server_fanout_at_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
+    }
+    get_pubsub().publish(TOPIC_MACHINES, payload)

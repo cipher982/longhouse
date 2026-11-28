@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-
 from sqlalchemy.orm import Session
 
 from tests_lite.live_catalog_harness import provision_live_catalog
@@ -75,8 +74,12 @@ def _read_control_operation(operation_id: str) -> dict:
         engine.dispose()
 
 
-def test_control_heartbeat_timeout_is_a_watchdog_not_a_stale_socket_lease():
-    assert 30 <= CONTROL_HEARTBEAT_TIMEOUT_SECS <= 120
+def test_control_heartbeat_timeout_drops_a_sleeping_laptop_within_35_seconds():
+    # The engine heartbeats every 10 s; the watchdog must outlast three missed
+    # beats yet show a silently sleeping machine offline within ~35 s.
+    engine_heartbeat_interval_secs = 10
+    assert CONTROL_HEARTBEAT_TIMEOUT_SECS >= 3 * engine_heartbeat_interval_secs
+    assert CONTROL_HEARTBEAT_TIMEOUT_SECS <= 35
 
 
 def test_auth_disabled_control_channel_preserves_valid_device_token_identity():

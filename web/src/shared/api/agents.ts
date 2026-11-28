@@ -854,7 +854,7 @@ function buildTimelineSessionsParams(
   return params;
 }
 
-function parseStreamEventData<T>(event: MessageEvent): T | null {
+export function parseStreamEventData<T>(event: MessageEvent): T | null {
   try {
     return JSON.parse(event.data) as T;
   } catch {
@@ -862,7 +862,7 @@ function parseStreamEventData<T>(event: MessageEvent): T | null {
   }
 }
 
-function connectEventStream(
+export function connectEventStream(
   url: string,
   configure: (eventSource: EventSource) => void,
 ): () => void {
