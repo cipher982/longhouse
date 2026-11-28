@@ -14,7 +14,12 @@ from a ``SUM`` over minutes (``zerg.speed.query``).
   a reset either way. Each row carries the process ``start_id``.
 - Exemplars: ``observe(..., exemplar=(ref_kind, ref_id))`` keeps the five
   slowest per metric+labels in memory and they are written with the minute.
-- Retention: 14 days of minutes, pruned on every flush.
+- Compaction: once an hour is more than an hour old its minute rows are
+  merged into one row per series (``span`` 3600) and its exemplars cut to the
+  five slowest per series. Measured before this existed: 80 moving series
+  wrote 120 MB a week and a 7-day read took 8.7 s; the 1 h window still reads
+  minutes only. A 24 h or 7 d window starts on an hour boundary.
+- Retention: 14 days, pruned on every flush.
 """
 
 from __future__ import annotations
@@ -39,6 +44,9 @@ from typing import Mapping
 logger = logging.getLogger(__name__)
 
 RETENTION_SECONDS = 14 * 24 * 3600
+HOUR_SECONDS = 3600
+# Hours compacted per flush, so a long-idle ledger catches up in small steps.
+COMPACT_HOURS_PER_FLUSH = 6
 SCRAPE_INTERVAL_SECONDS = 60
 EXEMPLARS_PER_SERIES = 5
 INF = "+Inf"
@@ -176,7 +184,8 @@ CREATE TABLE IF NOT EXISTS speed_minute (
     labels TEXT NOT NULL,
     buckets TEXT NOT NULL,
     count INTEGER NOT NULL,
-    sum REAL NOT NULL
+    sum REAL NOT NULL,
+    span INTEGER NOT NULL DEFAULT 60
 );
 CREATE INDEX IF NOT EXISTS speed_minute_metric_minute ON speed_minute (metric, minute);
 CREATE INDEX IF NOT EXISTS speed_minute_minute ON speed_minute (minute);
@@ -247,20 +256,56 @@ class SpeedStore:
             self._conn.execute("DELETE FROM speed_minute WHERE minute < ?", (cutoff,))
             self._conn.execute("DELETE FROM speed_exemplar WHERE minute < ?", (cutoff,))
 
-    def read_merged(
-        self, *, since_minute: int, metrics: Iterable[str] | None = None
-    ) -> list[tuple[str, dict[str, str], dict[str, int], int, float]]:
-        """(metric, labels, buckets{le: n}, count, sum) per series, summed over minutes since ``since_minute``.
+    def compact(self, *, now: float) -> int:
+        """Merge the minute rows of each hour that ended over an hour ago into hour rows. Returns hours compacted."""
 
-        The merge runs in SQLite (``json_each``), so a 7-day window does not
-        parse a JSON array per stored minute in Python.
-        """
-        where = "minute >= ?"
-        args: list[Any] = [since_minute]
-        if metrics is not None:
-            names = sorted(set(metrics))
-            where += f" AND metric IN ({','.join('?' for _ in names)})"
-            args.extend(names)
+        # Hours that end at or before this stay minute-level: the 1 h window
+        # never touches a compacted row.
+        limit = (int(now) - HOUR_SECONDS) // HOUR_SECONDS * HOUR_SECONDS
+        with self._lock:
+            hours = [
+                int(hour)
+                for (hour,) in self._conn.execute(
+                    "SELECT DISTINCT (minute / ?) * ? FROM speed_minute WHERE span = 60 AND minute < ? ORDER BY 1 LIMIT ?",
+                    (HOUR_SECONDS, HOUR_SECONDS, limit - HOUR_SECONDS + 1, COMPACT_HOURS_PER_FLUSH),
+                )
+            ]
+        for hour in hours:
+            end = hour + HOUR_SECONDS
+            merged = self._merged_rows("minute >= ? AND minute < ? AND span = 60", [hour, end])
+            with self._lock, self._conn:
+                self._conn.execute("DELETE FROM speed_minute WHERE minute >= ? AND minute < ? AND span = 60", (hour, end))
+                self._conn.executemany(
+                    "INSERT INTO speed_minute (minute, start_id, metric, labels, buckets, count, sum, span) VALUES (?, 'rollup', ?, ?, ?, ?, ?, ?)",
+                    [
+                        (
+                            hour,
+                            metric,
+                            labels,
+                            json.dumps(sorted(buckets.items(), key=lambda item: float(item[0])), separators=(",", ":")),
+                            count,
+                            total,
+                            HOUR_SECONDS,
+                        )
+                        for metric, labels, buckets, count, total in merged
+                    ],
+                )
+                self._conn.execute(
+                    """
+                    DELETE FROM speed_exemplar WHERE minute >= ? AND minute < ? AND rowid NOT IN (
+                        SELECT rowid FROM (
+                            SELECT rowid, ROW_NUMBER() OVER (PARTITION BY metric, labels ORDER BY value_ms DESC) AS rank
+                            FROM speed_exemplar WHERE minute >= ? AND minute < ?
+                        ) WHERE rank <= ?
+                    )
+                    """,
+                    (hour, end, hour, end, EXEMPLARS_PER_SERIES),
+                )
+        return len(hours)
+
+    def _merged_rows(self, where: str, args: list[Any]) -> list[tuple[str, str, dict[str, int], int, float]]:
+        """(metric, labels key, buckets{le: n}, count, sum) per series over the rows ``where`` selects."""
+
         with self._lock:
             totals = self._conn.execute(
                 f"SELECT metric, labels, SUM(count), SUM(sum) FROM speed_minute WHERE {where} GROUP BY metric, labels",
@@ -275,8 +320,27 @@ class SpeedStore:
         for metric, labels, le, n in bucket_rows:
             buckets.setdefault((metric, labels), {})[str(le)] = int(n)
         return [
-            (metric, json.loads(labels), buckets.get((metric, labels), {}), int(count or 0), float(total or 0.0))
+            (metric, labels, buckets.get((metric, labels), {}), int(count or 0), float(total or 0.0))
             for metric, labels, count, total in totals
+        ]
+
+    def read_merged(
+        self, *, since_minute: int, metrics: Iterable[str] | None = None
+    ) -> list[tuple[str, dict[str, str], dict[str, int], int, float]]:
+        """(metric, labels, buckets{le: n}, count, sum) per series, summed over rows since ``since_minute``.
+
+        The merge runs in SQLite (``json_each``), not a JSON parse per stored
+        row in Python. Hour rows count when their hour starts at or after
+        ``since_minute``.
+        """
+        where = "minute >= ?"
+        args: list[Any] = [since_minute]
+        if metrics is not None:
+            names = sorted(set(metrics))
+            where += f" AND metric IN ({','.join('?' for _ in names)})"
+            args.extend(names)
+        return [
+            (metric, json.loads(labels), buckets, count, total) for metric, labels, buckets, count, total in self._merged_rows(where, args)
         ]
 
     def read_exemplars(self, *, since_minute: int, limit: int, metrics: Iterable[str] | None = None) -> list[dict[str, Any]]:
@@ -407,6 +471,7 @@ class SpeedScraper:
             exemplars = take_exemplars()
             if rows or exemplars:
                 self.store.write_minute(minute, self.start_id, rows, exemplars, now=now)
+            self.store.compact(now=now)
             return len(rows)
 
 

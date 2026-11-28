@@ -167,6 +167,31 @@ def test_rows_older_than_fourteen_days_are_pruned(tmp_path):
     assert minutes == [MINUTE + ledger.RETENTION_SECONDS + 60]
 
 
+def test_hours_older_than_an_hour_compact_to_one_row_per_series_without_losing_counts(tmp_path):
+    store = ledger.SpeedStore(tmp_path / "speed.db")
+    hour = (MINUTE // 3600) * 3600
+    labels = ledger.labels_key({"kind": "a"})
+    for offset in range(0, 3 * 3600, 60):  # three hours of minutes
+        rows = [ledger.MinuteRow(metric="probe_seconds", labels=labels, buckets=[("0.0106", 2), ("0.0138", 1)], count=3, sum=0.03)]
+        exemplars = {("probe_seconds", labels): [(0.001 * (offset // 60), "session", f"s{offset // 60}")]}
+        store.write_minute(hour + offset, "start", rows, exemplars, now=hour + offset + 1)
+
+    # Half an hour into the third hour, only the first hour ended over an hour ago.
+    now = hour + 2 * 3600 + 1800
+    assert store.compact(now=now) == 1
+    spans = store._conn.execute("SELECT span, COUNT(*) FROM speed_minute GROUP BY span ORDER BY span").fetchall()
+    assert spans == [(60, 120), (3600, 1)]
+    merged = merge(store.read_merged(since_minute=0), "probe_seconds", {"kind": "a"})
+    assert merged.count == 3 * 180 and merged.buckets == {"0.0106": 360, "0.0138": 180}
+    first_hour_exemplars = store._conn.execute("SELECT COUNT(*) FROM speed_exemplar WHERE minute < ?", (hour + 3600,)).fetchone()[0]
+    assert first_hour_exemplars == ledger.EXEMPLARS_PER_SERIES
+    assert store.read_exemplars(since_minute=0, limit=1)[0]["ref_id"] == "s179"
+    # Compacting again finds nothing new; the one-hour window never reads a rollup.
+    assert store.compact(now=now) == 0
+    recent = merge(store.read_merged(since_minute=now - 3600), "probe_seconds")
+    assert recent.count == 3 * 90  # minutes from 1:30 on, all still minute rows
+
+
 def test_percentiles_from_stored_buckets_are_within_the_bucket_error(tmp_path):
     registry = CollectorRegistry()
     histogram = _histogram(registry)
