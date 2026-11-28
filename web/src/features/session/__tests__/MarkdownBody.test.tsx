@@ -109,4 +109,18 @@ describe("MarkdownBody", () => {
       expect(copyBtn.textContent).toBe("Copied");
     });
   });
+
+  it("preserves single newlines as line breaks when preserveLineBreaks is enabled", () => {
+    const content = "1\n1\n1\n\nNow begin working\n\n```ts\nconst a = 1;\nconst b = 2;\n```";
+    const { container: preserved } = render(<MarkdownBody content={content} preserveLineBreaks />);
+    const paragraphs = preserved.querySelectorAll("p");
+    expect(paragraphs).toHaveLength(2);
+    expect(paragraphs[0].querySelectorAll("br")).toHaveLength(2);
+    expect(paragraphs[0].textContent).toBe("1\n1\n1");
+    expect(paragraphs[1].textContent).toBe("Now begin working");
+    expect(preserved.querySelector(".tl-md-fence")?.querySelectorAll("br")).toHaveLength(0);
+
+    const { container: collapsed } = render(<MarkdownBody content={"1\n1\n1"} />);
+    expect(collapsed.querySelectorAll("br")).toHaveLength(0);
+  });
 });

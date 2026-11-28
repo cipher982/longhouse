@@ -1739,6 +1739,176 @@ describe("TimelinePane outbox", () => {
     expect(screen.getAllByTestId("session-outbox-row")[0]).toHaveTextContent("Sent");
   });
 
+  it("keeps a new send below a live preview that was already on screen before the send", () => {
+    const durable = makeMessageItem("earlier turn");
+    const questionsPreview: TimelineItem = {
+      kind: "message",
+      event: {
+        ...messageItem.event,
+        id: -3,
+        role: "assistant",
+        content_text: "Question 1?\nQuestion 2?",
+        timestamp: "2026-11-28T22:32:22Z",
+      },
+    };
+    const baseProps = {
+      totalEntries: 1,
+      loadedEntries: 1,
+      abandonedEvents: 0,
+      showAbandonedBranches: false,
+      onShowAbandonedBranchesChange: vi.fn(),
+      hasPreviousPage: false,
+      isFetchingPreviousPage: false,
+      onFetchPreviousPage: vi.fn(),
+      selectedKey: null,
+      onSelectKey: vi.fn(),
+    };
+
+    const { rerender } = render(
+      <TimelinePane {...baseProps} items={[durable, questionsPreview]} outbox={[]} />,
+    );
+
+    const sendEntry = {
+      key: "pending:req-q",
+      clientRequestId: "req-q",
+      sentAt: "2026-11-28T22:32:24Z",
+      text: "1\n1\n1",
+      state: "sending" as const,
+    };
+    rerender(
+      <TimelinePane {...baseProps} items={[durable, questionsPreview]} outbox={[sendEntry]} />,
+    );
+
+    const orderWhileSending = [
+      ...document.querySelectorAll('[data-testid="session-outbox-row"], #event--3, #event-1'),
+    ].map((node) => node.getAttribute("data-outbox-state") ?? node.id);
+    expect(orderWhileSending).toEqual(["event-1", "event--3", "sending"]);
+
+    // Once the server acks the send while the old preview is still on screen, it stays below.
+    rerender(
+      <TimelinePane
+        {...baseProps}
+        items={[durable, questionsPreview]}
+        outbox={[{ ...sendEntry, state: "sent" }]}
+      />,
+    );
+    const orderWhileSent = [
+      ...document.querySelectorAll('[data-testid="session-outbox-row"], #event--3, #event-1'),
+    ].map((node) => node.getAttribute("data-outbox-state") ?? node.id);
+    expect(orderWhileSent).toEqual(["event-1", "event--3", "sent"]);
+
+    // Once the provider begins answering the new send with a fresh live preview, the send moves above the new reply.
+    const questionsDurable: TimelineItem = {
+      kind: "message",
+      event: { ...questionsPreview.event, id: 2 },
+    };
+    const nextTurnPreview: TimelineItem = {
+      kind: "message",
+      event: {
+        ...messageItem.event,
+        id: -4,
+        role: "assistant",
+        content_text: "Starting work now...",
+        timestamp: "2026-11-28T22:32:26Z",
+      },
+    };
+    rerender(
+      <TimelinePane
+        {...baseProps}
+        items={[durable, questionsDurable, nextTurnPreview]}
+        outbox={[{ ...sendEntry, state: "sent" }]}
+      />,
+    );
+    const orderOnNextTurn = [
+      ...document.querySelectorAll('[data-testid="session-outbox-row"], #event--4, #event-2, #event-1'),
+    ].map((node) => node.getAttribute("data-outbox-state") ?? node.id);
+    expect(orderOnNextTurn).toEqual(["event-1", "event-2", "sent", "event--4"]);
+  });
+
+  it("keeps a newer send below an older live preview on initial mount", () => {
+    const durable = makeMessageItem("earlier turn");
+    const olderPreview: TimelineItem = {
+      kind: "message",
+      event: {
+        ...messageItem.event,
+        id: -3,
+        role: "assistant",
+        content_text: "Questions from a minute ago",
+        timestamp: "2026-11-28T22:32:22Z",
+      },
+    };
+    render(
+      <TimelinePane
+        items={[durable, olderPreview]}
+        totalEntries={1}
+        loadedEntries={1}
+        abandonedEvents={0}
+        showAbandonedBranches={false}
+        onShowAbandonedBranchesChange={vi.fn()}
+        hasPreviousPage={false}
+        isFetchingPreviousPage={false}
+        onFetchPreviousPage={vi.fn()}
+        selectedKey={null}
+        onSelectKey={vi.fn()}
+        outbox={[
+          {
+            key: "pending:req-late",
+            clientRequestId: "req-late",
+            sentAt: "2026-11-28T22:33:26Z",
+            text: "1\n1\n1",
+            state: "sent",
+          },
+        ]}
+      />,
+    );
+
+    const order = [
+      ...document.querySelectorAll('[data-testid="session-outbox-row"], #event--3, #event-1'),
+    ].map((node) => node.getAttribute("data-outbox-state") ?? node.id);
+    expect(order).toEqual(["event-1", "event--3", "sent"]);
+  });
+
+  it("renders single newlines in user messages as line breaks for both durable and outbox rows", () => {
+    const durableUser: TimelineItem = {
+      kind: "message",
+      event: {
+        ...messageItem.event,
+        id: 10,
+        role: "user",
+        content_text: "1\n1\n1\n\nNow begin working",
+      },
+    };
+    render(
+      <TimelinePane
+        items={[durableUser]}
+        totalEntries={1}
+        loadedEntries={1}
+        abandonedEvents={0}
+        showAbandonedBranches={false}
+        onShowAbandonedBranchesChange={vi.fn()}
+        hasPreviousPage={false}
+        isFetchingPreviousPage={false}
+        onFetchPreviousPage={vi.fn()}
+        selectedKey={null}
+        onSelectKey={vi.fn()}
+        outbox={[
+          {
+            key: "pending:multiline",
+            clientRequestId: "req-multiline",
+            sentAt: "2026-11-28T22:33:26Z",
+            text: "2\n2\n2",
+            state: "sending",
+          },
+        ]}
+      />,
+    );
+
+    const durableBody = document.querySelector("#event-10 .tl-msg__body");
+    expect(durableBody?.querySelectorAll("p")[0]?.querySelectorAll("br")).toHaveLength(2);
+    const outboxBody = document.querySelector('[data-testid="session-outbox-row"] .tl-msg__body');
+    expect(outboxBody?.querySelectorAll("p")[0]?.querySelectorAll("br")).toHaveLength(2);
+  });
+
   describe("one send, one row", () => {
     const paneProps = {
       totalEntries: 1,
@@ -1858,7 +2028,12 @@ describe("TimelinePane outbox", () => {
     it("puts a send still on its way above the live thinking it started", () => {
       const thinking: TimelineItem = {
         kind: "reasoning",
-        event: { ...messageItem.event, id: -1_000_000_004, content_text: "Thinking:\nreading the turn list" },
+        event: {
+          ...messageItem.event,
+          id: -1_000_000_004,
+          timestamp: "2026-03-19T16:50:01Z",
+          content_text: "Thinking:\nreading the turn list",
+        },
       };
       render(
         <TimelinePane

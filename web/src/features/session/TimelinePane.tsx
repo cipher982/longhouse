@@ -206,19 +206,28 @@ function resolveTaskNotificationSubagentId(
   return null;
 }
 
-function timelineItemTimeMs(item: TimelineItem): number {
-  const timestamp =
-    item.kind === "seam"
-      ? item.seam.timestamp
-      : item.kind === "action"
-        ? item.action.timestamp
-        : item.kind === "tool"
-          ? item.interaction.timestamp
-          : item.kind === "activity_group"
-            ? item.group.timestamp
-            : item.event.timestamp;
-  return parseUTC(timestamp).getTime();
+function timelineItemTimestamp(item: TimelineItem): string {
+  return item.kind === "seam"
+    ? item.seam.timestamp
+    : item.kind === "action"
+      ? item.action.timestamp
+      : item.kind === "tool"
+        ? item.interaction.timestamp
+        : item.kind === "activity_group"
+          ? item.group.timestamp
+          : item.event.timestamp;
 }
+
+function timelineItemTimeMs(item: TimelineItem): number {
+  return parseUTC(timelineItemTimestamp(item)).getTime();
+}
+
+function livePreviewSignature(item: TimelineItem): string {
+  return `${timelineItemIdentity(item)}@${timelineItemTimestamp(item)}`;
+}
+
+/** Clock skew allowance when comparing a live preview's server timestamp to a send's timestamp. */
+const PREVIEW_CLOCK_SKEW_MS = 5_000;
 
 /** The React key a send and its transcript echo share. */
 function sendKey(clientRequestId: string): string {
@@ -659,7 +668,7 @@ const MessageRow = memo(function MessageRow({
           </span>
         ) : null}
         {isAssistant || isUser ? (
-          <MarkdownBody content={visible} />
+          <MarkdownBody content={visible} preserveLineBreaks={isUser} />
         ) : (
           <div className="tl-msg__plain">{visible}</div>
         )}
@@ -2079,13 +2088,68 @@ export const TimelinePane = memo(function TimelinePane({
   const isShownSend = (entry: OutboxEntry) =>
     !entry.clientRequestId || !echoedSendKeys.has(sendKey(entry.clientRequestId));
 
+  // A live preview from the *previous* turn (e.g. an open question or reply
+  // whose durable event has not landed yet) can still sit at the tail when the
+  // user submits their next message. Track which live preview rows were already
+  // committed before a send first appeared so that send stays below them
+  // instead of jumping above the message it is replying to.
+  const committedPreviewSignaturesRef = useRef<Set<string> | null>(null);
+  const preExistingPreviewsBySendRef = useRef(new Map<string, Set<string>>());
+  const livePreviewItems = hasLivePreview ? filteredItems.slice(livePreviewStart) : [];
+  const allLivePreviewSignatures = useMemo(
+    () => items.filter(isLivePreviewTimelineItem).map(livePreviewSignature),
+    [items],
+  );
+  useLayoutEffect(() => {
+    committedPreviewSignaturesRef.current = new Set(allLivePreviewSignatures);
+  }, [allLivePreviewSignatures]);
+
+  const outboxEntryIdentity = (entry: OutboxEntry) =>
+    entry.clientRequestId ? sendKey(entry.clientRequestId) : entry.key;
+  const preExistingMap = preExistingPreviewsBySendRef.current;
+  while (preExistingMap.size > FIRST_SIGHT_LIMIT) {
+    preExistingMap.delete(preExistingMap.keys().next().value!);
+  }
+  const priorCommittedPreviews = committedPreviewSignaturesRef.current;
+  for (const entry of outbox) {
+    const id = outboxEntryIdentity(entry);
+    if (!preExistingMap.has(id)) {
+      preExistingMap.set(id, new Set(priorCommittedPreviews ?? []));
+    }
+  }
+
+  let earliestPreviewMs = Number.POSITIVE_INFINITY;
+  for (const item of livePreviewItems) {
+    const ms = timelineItemTimeMs(item);
+    if (Number.isFinite(ms) && ms < earliestPreviewMs) {
+      earliestPreviewMs = ms;
+    }
+  }
+  const hasFinitePreviewMs = Number.isFinite(earliestPreviewMs);
+
   // The live preview is the provider answering now, so a send it answers came
   // before it: sending, sent and unconfirmed sends render above the preview
-  // rows, where the transcript echo will land. Queued sends wait for the next
-  // turn and failed ones sit by the composer, so those stay at the tail.
+  // rows, where the transcript echo will land, unless the preview was already
+  // on screen before this send or is older than the send (previous turn's
+  // reply or question). Queued sends wait for the next turn and failed ones
+  // sit by the composer, so those stay at the tail.
   const tailOutbox = visibleOutbox.filter((entry) => !entry.at && isShownSend(entry));
+  const previewPrecedesSend = (entry: OutboxEntry): boolean => {
+    if (!hasLivePreview) return false;
+    const preExisting = preExistingPreviewsBySendRef.current.get(outboxEntryIdentity(entry));
+    if (
+      preExisting &&
+      livePreviewItems.some((item) => preExisting.has(livePreviewSignature(item)))
+    ) {
+      return true;
+    }
+    const sendMs = entry.sentAt ? parseUTC(entry.sentAt).getTime() : Number.NaN;
+    if (!Number.isFinite(sendMs) || !hasFinitePreviewMs) return false;
+    return earliestPreviewMs < sendMs - PREVIEW_CLOCK_SKEW_MS;
+  };
   const answersThisTurn = (entry: OutboxEntry) =>
-    entry.state === "sending" || entry.state === "sent" || entry.state === "unconfirmed";
+    (entry.state === "sending" || entry.state === "sent" || entry.state === "unconfirmed") &&
+    !previewPrecedesSend(entry);
   const outboxBeforePreview = hasLivePreview
     ? tailOutbox.filter(answersThisTurn)
     : EMPTY_OUTBOX;
