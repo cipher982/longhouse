@@ -22,7 +22,6 @@ import {
 import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
 import { useResumeRevalidation } from "@/shared/hooks/useResumeRevalidation";
 import { useWallClock } from "@/shared/hooks/useWallClock";
-import { useAmbientSessionAttentionCue } from "./useAmbientSessionAttentionCue";
 import { useTimelineSessionStream } from "./useTimelineSessionStream";
 import { plural } from "@/shared/lib/plural";
 import { useReadinessFlag } from "@/shared/lib/readiness-contract";
@@ -255,7 +254,9 @@ export default function SessionsPage() {
   const resumeRevalidating = useResumeRevalidation(documentVisible, refetch, {
     enabled: !isLoading && !!data,
   });
-  const timelineStreamEnabled = timelineStreamEligible && documentVisible && !isLoading && !!data;
+  // Connected while hidden too: the app-wide attention cue reads this list,
+  // and each wake re-reads only the sessions it names.
+  const timelineStreamEnabled = timelineStreamEligible && !isLoading && !!data;
   const skipInitialTimelineReplay =
     timelineStreamEnabled &&
     !timelineStreamBootstrapKeysRef.current.has(timelineStreamBootstrapKey) &&
@@ -304,7 +305,6 @@ export default function SessionsPage() {
   });
 
   const threadCards = sessions;
-  useAmbientSessionAttentionCue(threadCards);
 
   // PageShell owns scroll detection and CSS class toggling; we only track the
   // timestamp here to gate hover-prefetch intent.

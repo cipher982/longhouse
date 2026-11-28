@@ -12,6 +12,7 @@ import TermsPage from "@/features/marketing/legal/TermsPage";
 import DemoBanner from "./DemoBanner";
 import { AuthGuard } from "@/features/auth/auth";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { AmbientSessionAttentionCue } from "@/features/timeline/useAmbientSessionAttentionCue";
 import {
   usePerformanceMonitoring,
 } from "./usePerformance";
@@ -65,6 +66,7 @@ function AuthenticatedApp() {
   return (
     <AuthGuard clientId={config.googleClientId}>
       <Layout>
+        <AmbientSessionAttentionCue />
         <PageOutlet />
       </Layout>
     </AuthGuard>
@@ -77,6 +79,7 @@ function DemoApp() {
     <>
       <DemoBanner />
       <Layout>
+        <AmbientSessionAttentionCue />
         <PageOutlet />
       </Layout>
     </>

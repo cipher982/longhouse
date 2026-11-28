@@ -936,7 +936,7 @@ describe("SessionsPage", () => {
     });
   });
 
-  it("does not re-skip timeline replay when reconnecting the same filter set", async () => {
+  it("keeps the timeline SSE stream connected while the page is hidden", async () => {
     renderSessionsPage("/timeline");
 
     await waitFor(() => {
@@ -948,37 +948,22 @@ describe("SessionsPage", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
 
-    await waitFor(() => {
-      expect(latestTimelineStreamOptions?.enabled).toBe(false);
-    });
-
-    act(() => {
-      setDocumentVisibility("visible");
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-
-    await waitFor(() => {
-      expect(latestTimelineStreamOptions?.enabled).toBe(true);
-      expect(latestTimelineStreamOptions?.skipInitialReplay).toBe(false);
-    });
+    // The app-wide attention cue reads this list while the tab is hidden.
+    expect(latestTimelineStreamOptions?.enabled).toBe(true);
+    setDocumentVisibility("visible");
   });
 
-  it("pauses the timeline SSE stream while the page is hidden", async () => {
+  it("connects the timeline SSE stream when the page loads hidden", async () => {
     setDocumentVisibility("hidden");
-    renderSessionsPage("/timeline");
+    try {
+      renderSessionsPage("/timeline");
 
-    await waitFor(() => {
-      expect(latestTimelineStreamOptions?.enabled).toBe(false);
-    });
-
-    act(() => {
+      await waitFor(() => {
+        expect(latestTimelineStreamOptions?.enabled).toBe(true);
+      });
+    } finally {
       setDocumentVisibility("visible");
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-
-    await waitFor(() => {
-      expect(latestTimelineStreamOptions?.enabled).toBe(true);
-    });
+    }
   });
 
   it("falls back to normal polling when EventSource is unavailable", async () => {

@@ -288,8 +288,9 @@ function SessionRail({
   useResumeRevalidation(documentVisible, refetch, {
     enabled: Boolean(data),
   });
+  // Connected while hidden: the app-wide attention cue reads this list.
   useTimelineSessionStream(RAIL_SESSION_FILTERS, {
-    enabled: documentVisible && Boolean(data),
+    enabled: Boolean(data),
     // The REST read just painted this list; the stream only sends changes.
     skipInitialReplay: true,
   });
