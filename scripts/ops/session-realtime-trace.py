@@ -8,7 +8,8 @@ hand-writing SQL against the tenant DB each time. It prints one merged report:
   2. engine     — when the local Machine Agent saw the file change and shipped
   3. transport  — when the hosted instance committed each transcript chunk
   4. state      — the activity-fact / runtime-state plane that drives the UI badge
-  5. served     — the exact facts the browser is handed right now
+  5. served     — the exact facts the browser is handed right now, and the
+                 server's last SSE pushes for the session (publish -> write)
   6. verdict    — the slow hop, or "no gap found"
 
 Run it on the machine that owns the session for sections 1-2; sections 3-5 come
@@ -291,14 +292,14 @@ def fetch_remote(ssh_target: str, db_path: str, session_id: str, since: str, unt
         return {"error": f"remote probe returned non-JSON output: {result.stdout[:200]!r}"}
 
 
-def fetch_served(runtime_url: str, session_id: str) -> dict[str, object]:
+def _agents_get(runtime_url: str, path: str) -> dict[str, object]:
     token = os.environ.get("LONGHOUSE_AGENTS_TOKEN", "").strip()
     if not token and DEVICE_TOKEN_PATH.is_file():
         token = DEVICE_TOKEN_PATH.read_text().strip()
     if not token:
         return {"error": "no agents token (set LONGHOUSE_AGENTS_TOKEN or install a machine device token)"}
     request = urllib.request.Request(
-        f"{runtime_url.rstrip('/')}/api/agents/sessions/{session_id}/workspace?limit=1&branch_mode=head",
+        f"{runtime_url.rstrip('/')}{path}",
         headers={"X-Agents-Token": token, "User-Agent": "longhouse-session-realtime-trace/1"},
     )
     try:
@@ -306,6 +307,15 @@ def fetch_served(runtime_url: str, session_id: str) -> dict[str, object]:
             return json.loads(response.read())
     except (urllib.error.URLError, json.JSONDecodeError) as exc:
         return {"error": str(exc)}
+
+
+def fetch_served(runtime_url: str, session_id: str) -> dict[str, object]:
+    return _agents_get(runtime_url, f"/api/agents/sessions/{session_id}/workspace?limit=1&branch_mode=head")
+
+
+def fetch_pushes(runtime_url: str, session_id: str) -> dict[str, object]:
+    """The server's last SSE pushes for the session: publish -> frame written, per stream (in memory, since restart)."""
+    return _agents_get(runtime_url, f"/api/agents/observability/sessions/{session_id}/pushes")
 
 
 def percentile(values: list[float], fraction: float) -> float | None:
@@ -470,6 +480,16 @@ def render_text(report: dict[str, object]) -> None:
         print(f"  activity: {json.dumps(state.get('activity'))}")
         print(f"  pending_interaction: {json.dumps(state.get('pending_interaction'))}")
         print(f"  transcript: {json.dumps(state.get('transcript'))}")
+    pushes = report.get("pushes") or {}
+    if pushes.get("error"):
+        print(f"  server pushes unavailable: {pushes['error']}")
+    elif not pushes.get("pushes"):
+        print("  server pushes: none recorded since the server started")
+    else:
+        print("  server pushes (publish -> SSE frame written, newest last):")
+        for push in pushes["pushes"]:
+            written = milliseconds(push.get("written_at_ms"))
+            print(f"    {iso(written) if written else '?'}  {push.get('stream'):<16} {push.get('push_ms')} ms")
 
     print("\n## verdict")
     for line in report.get("verdict", []):
@@ -545,6 +565,7 @@ def main(argv: list[str]) -> int:
         "hosted": hosted,
         "chunk_lags": build_chunk_lags(hosted.get("chunks") or []),
         "served": fetch_served(runtime_url, args.session),
+        "pushes": fetch_pushes(runtime_url, args.session),
     }
     report["verdict"] = verdict(report)
 
