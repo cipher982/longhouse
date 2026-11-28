@@ -1,7 +1,10 @@
 import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
 import {
   connectMachineDirectoryStream,
+  connectTimelineSessionsStream,
+  type TimelineSessionCard,
   listMachineSummaries,
   listMachines,
   type MachineDirectoryResponse,
@@ -44,6 +47,7 @@ export function useMachineDirectoryForSummary({ hasData }: { hasData: boolean })
  * refresh on that invalidation, on focus, and on the slow reconciliation.
  */
 export function useMachineSummaries() {
+  useSummaryRefreshOnLiveChange();
   return useQuery({
     queryKey: MACHINE_SUMMARIES_QUERY_KEY,
     queryFn: () => listMachineSummaries(14),
@@ -85,4 +89,58 @@ export function useMachineDirectoryStream({ enabled = true }: { enabled?: boolea
       }
     });
   }, [enabled, queryClient]);
+}
+
+// The summaries carry each machine's Live now count and its live sessions'
+// activity. Those move with sessions, not machines, so the session list
+// stream drives them: a card entering or leaving Live now, or changing
+// activity, refreshes the summaries (coalesced over a second). Transcript
+// previews and other card changes do not.
+const LIVE_SUMMARY_FILTERS = { limit: 50 } as const;
+const SUMMARY_REFRESH_COALESCE_MS = 1_000;
+
+function liveSignature(card: TimelineSessionCard): string {
+  const state = card.head?.session_state;
+  return `${state?.working_set ?? ""}|${state?.activity?.state ?? ""}`;
+}
+
+function useSummaryRefreshOnLiveChange() {
+  const queryClient = useQueryClient();
+  const documentVisible = useDocumentVisible();
+
+  useEffect(() => {
+    if (!documentVisible || typeof EventSource === "undefined") return;
+    const seen = new Map<string, string>();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const refreshSoon = () => {
+      if (timer !== null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        void queryClient.invalidateQueries({ queryKey: MACHINE_SUMMARIES_QUERY_KEY });
+      }, SUMMARY_REFRESH_COALESCE_MS);
+    };
+    const disconnect = connectTimelineSessionsStream(
+      LIVE_SUMMARY_FILTERS,
+      {
+        onSessionUpsert: ({ session }) => {
+          const next = liveSignature(session);
+          const previous = seen.get(session.thread_id);
+          seen.set(session.thread_id, next);
+          if (previous !== undefined && previous !== next) refreshSoon();
+          else if (previous === undefined && session.head?.session_state?.working_set === "open") refreshSoon();
+        },
+        onSessionRemove: ({ thread_id }) => {
+          if (seen.get(thread_id)?.startsWith("open|")) refreshSoon();
+          seen.delete(thread_id);
+        },
+      },
+      // No replay: the summaries query just read the same state. A card first
+      // seen live after that is one refresh, then only real changes count.
+      { skipInitialReplay: true },
+    );
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+      disconnect();
+    };
+  }, [documentVisible, queryClient]);
 }

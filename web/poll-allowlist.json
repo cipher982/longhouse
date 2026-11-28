@@ -12,11 +12,6 @@
       "reason": "Clock tick for running-tool elapsed timers; no network."
     },
     {
-      "file": "src/features/launch/useLaunchForm.ts",
-      "refetchInterval": 1,
-      "reason": "Launch sheet machine list while the sheet is open; bounded to the open sheet."
-    },
-    {
       "file": "src/features/machines/MachineDetailPage.tsx",
       "refetchInterval": 1,
       "reason": "Runners list on the machine page; runners are support-tier and have no push."
@@ -28,8 +23,8 @@
     },
     {
       "file": "src/features/machines/useMachines.ts",
-      "refetchInterval": 5,
-      "reason": "Machine directory and summaries reconciliation behind the machine stream."
+      "refetchInterval": 4,
+      "reason": "120 s reconciliation of the machine directory and summaries behind the machine stream."
     },
     {
       "file": "src/features/marketing/hero-demo/LiveDemo.tsx",

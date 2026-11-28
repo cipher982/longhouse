@@ -142,4 +142,29 @@ describe("useMachineDirectoryStream", () => {
     expect(await screen.findByText("cinder: online")).toBeTruthy();
     expect(api.listMachines).toHaveBeenCalledTimes(1);
   });
+
+  it("refreshes summaries when a session enters or leaves Live now, not on other card changes", async () => {
+    renderProbe();
+    expect(await screen.findByText("cinder: offline")).toBeTruthy();
+    await waitFor(() => expect(api.listMachineSummaries).toHaveBeenCalledTimes(1));
+    const sessions = MockEventSource.instances.find((source) => source.url.includes("/timeline/sessions/stream"));
+    if (!sessions) throw new Error("expected the session list stream");
+    const card = (workingSet: string, activity: string) => ({
+      session: { thread_id: "s1", head: { id: "s1", session_state: { working_set: workingSet, activity: { state: activity } } } },
+    });
+
+    act(() => sessions.emit("session_upsert", card("open", "executing")));
+    await waitFor(() => expect(api.listMachineSummaries).toHaveBeenCalledTimes(2), { timeout: 3000 });
+
+    // Same live state again (a transcript preview moved): no refresh.
+    act(() => sessions.emit("session_upsert", card("open", "executing")));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    });
+    expect(api.listMachineSummaries).toHaveBeenCalledTimes(2);
+
+    act(() => sessions.emit("session_remove", { thread_id: "s1" }));
+    await waitFor(() => expect(api.listMachineSummaries).toHaveBeenCalledTimes(3), { timeout: 3000 });
+    expect(api.listMachines).toHaveBeenCalledTimes(1);
+  });
 });
