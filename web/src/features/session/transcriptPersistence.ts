@@ -14,7 +14,7 @@
  *   tail refresh uses (`stitchProjectionTail`), so scrolling up reads disk
  *   before the network. Another generation or head session drops them.
  */
-import type { InfiniteData, Query, QueryClient } from "@tanstack/react-query";
+import type { InfiniteData, Query, QueryClient, QueryKey } from "@tanstack/react-query";
 import {
   agentSessionWorkspaceQueryOptions,
   stitchProjectionTail,
@@ -87,11 +87,11 @@ export function startTranscriptPersistence(
    * session), so identity can't tell the two apart; the timestamp can.
    */
   const seededAt = new Map<string, number>();
-  const fromDisk = (queryKey: readonly unknown[]): boolean => {
+  const fromDisk = (queryKey: QueryKey): boolean => {
     const query = queryClient.getQueryCache().find({ queryKey, exact: true });
     return Boolean(query && seededAt.get(query.queryHash) === query.state.dataUpdatedAt);
   };
-  const seed = (queryKey: readonly unknown[], data: unknown, updatedAt: number) => {
+  const seed = (queryKey: QueryKey, data: unknown, updatedAt: number) => {
     queryClient.setQueryData(queryKey, data, { updatedAt });
     const query = queryClient.getQueryCache().find({ queryKey, exact: true });
     if (query) seededAt.set(query.queryHash, query.state.dataUpdatedAt);
@@ -175,7 +175,7 @@ export function startTranscriptPersistence(
         readCachedTranscript<PagesRecord>(sessionId, "pages"),
       ]);
       for (const entry of bodies?.entries ?? []) {
-        const key = ["agent-session-event-bodies", sessionId, entry.cursors];
+        const key = ["agent-session-event-bodies", sessionId, entry.cursors] as const;
         if (queryClient.getQueryData(key) === undefined) queryClient.setQueryData(key, entry.response);
       }
       const current = freshSingleTail(sessionId);

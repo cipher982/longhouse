@@ -11,6 +11,7 @@ import {
   keepPreviousData,
   type InfiniteData,
   type QueryClient,
+  type QueryKey,
   type UseQueryOptions,
 } from "@tanstack/react-query";
 import {
@@ -156,7 +157,7 @@ export function useAgentSessionProjectionInfinite(
     AgentSessionProjectionResponse,
     Error,
     InfiniteData<AgentSessionProjectionResponse>,
-    unknown[],
+    QueryKey,
     ProjectionPageParam
   >({
     queryKey: ["agent-session-projection-infinite", sessionId, { limit, branch_mode }],
