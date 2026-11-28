@@ -1,12 +1,13 @@
 """Refresh god-view Prometheus gauges from current operational state.
 
-These gauges turn two classes of currently-discarded telemetry into retained
-time series:
+These gauges turn currently-discarded telemetry into retained time series:
 
-- the WriteSerializer + SQLite WAL state that today only appears in the
-  point-in-time ``/health`` JSON, and
+- catalogd's single-writer state (queue wait and exec histograms, depth,
+  refusals), read through its ``writer.stats.v2`` RPC and exported by the
+  ``zerg.speed.catalogd_stats`` collector,
+- the Live Store WAL size, and
 - the per-device shipping state that today is read latest-per-device from the
-  ``agent_heartbeats`` table and never trended.
+  heartbeat stamps and never trended.
 
 The refresh runs at scrape time (called from ``routers/metrics.py``), so we
 never sample on a timer that nobody reads and never touch the shipping hot
@@ -30,7 +31,6 @@ from zerg.utils.time import normalize_utc
 
 logger = logging.getLogger(__name__)
 
-_QUANTILE_KEYS = ("p50", "p95", "p99")
 _TRUTHY_ENV = {"1", "true", "yes", "on"}
 _LIVE_STORE_TABLE_BYTES_METRICS_ENV = "LONGHOUSE_LIVE_STORE_TABLE_BYTES_METRICS"
 _LIVE_STORE_TABLE_BYTES_DEADLINE_MS_ENV = "LONGHOUSE_LIVE_STORE_TABLE_BYTES_DEADLINE_MS"
@@ -41,75 +41,15 @@ def _mark_godview_failure() -> None:
     metrics.telemetry_health.labels(component="godview_refresh").set(0.0)
 
 
-def refresh_write_serializer_gauges() -> None:
-    """Mirror WriteSerializer.get_metrics() + WAL bytes into gauges."""
-    try:
-        from zerg.services.write_serializer import get_write_serializer
+def refresh_catalog_writer_stats() -> None:
+    """Fetch catalogd's writer stats for the collector; a miss keeps the last answer."""
+    from zerg.speed.catalogd_stats import refresh_catalogd_stats_sync
 
-        ws = get_write_serializer()
-        if not ws.is_configured:
-            return
-        m = ws.get_metrics()
-    except Exception:
+    if refresh_catalogd_stats_sync() is None:
         _mark_godview_failure()
-        logger.exception("godview: failed to read write serializer metrics")
-        return
-
-    metrics.write_serializer_queue_depth.set(float(m.get("queue_depth", 0)))
-    metrics.write_serializer_writer_active.set(1.0 if m.get("writer_active") else 0.0)
-    metrics.write_serializer_active_age_ms.set(float(m.get("active_age_ms", 0.0)))
-    metrics.write_serializer_idle_queue_stalled.set(1.0 if m.get("idle_queue_stalled") else 0.0)
-
-    rolling = m.get("rolling_by_label") or {}
-    for label, buckets in rolling.items():
-        wait = (buckets or {}).get("queue_wait_ms") or {}
-        exec_ = (buckets or {}).get("exec_ms") or {}
-        for quantile in _QUANTILE_KEYS:
-            if quantile in wait and wait[quantile] is not None:
-                metrics.write_serializer_queue_wait_ms.labels(label=label, quantile=quantile).set(float(wait[quantile]))
-            if quantile in exec_ and exec_[quantile] is not None:
-                metrics.write_serializer_exec_ms.labels(label=label, quantile=quantile).set(float(exec_[quantile]))
-
-    try:
-        from zerg.database import get_wal_bytes
-
-        wal_bytes = get_wal_bytes()
-        if wal_bytes is not None:
-            metrics.sqlite_wal_bytes.set(float(wal_bytes))
-    except Exception:
-        _mark_godview_failure()
-        logger.exception("godview: failed to read WAL bytes")
 
 
-def refresh_live_write_serializer_gauges() -> None:
-    """Mirror the Live Store WriteSerializer + WAL state into gauges."""
-    try:
-        from zerg.services.write_serializer import get_live_write_serializer
-
-        ws = get_live_write_serializer()
-        if not ws.is_configured:
-            return
-        m = ws.get_metrics()
-    except Exception:
-        _mark_godview_failure()
-        logger.exception("godview: failed to read live write serializer metrics")
-        return
-
-    metrics.live_write_serializer_queue_depth.set(float(m.get("queue_depth", 0)))
-    metrics.live_write_serializer_writer_active.set(1.0 if m.get("writer_active") else 0.0)
-    metrics.live_write_serializer_active_age_ms.set(float(m.get("active_age_ms", 0.0)))
-    metrics.live_write_serializer_idle_queue_stalled.set(1.0 if m.get("idle_queue_stalled") else 0.0)
-
-    rolling = m.get("rolling_by_label") or {}
-    for label, buckets in rolling.items():
-        wait = (buckets or {}).get("queue_wait_ms") or {}
-        exec_ = (buckets or {}).get("exec_ms") or {}
-        for quantile in _QUANTILE_KEYS:
-            if quantile in wait and wait[quantile] is not None:
-                metrics.live_write_serializer_queue_wait_ms.labels(label=label, quantile=quantile).set(float(wait[quantile]))
-            if quantile in exec_ and exec_[quantile] is not None:
-                metrics.live_write_serializer_exec_ms.labels(label=label, quantile=quantile).set(float(exec_[quantile]))
-
+def refresh_live_wal_gauge() -> None:
     try:
         from zerg.database import get_live_wal_bytes
 
@@ -305,8 +245,8 @@ def _refresh_live_device_gauges() -> None:
 def refresh_godview_gauges() -> None:
     """Refresh all god-view gauges. Safe to call at scrape time."""
     metrics.telemetry_health.labels(component="godview_refresh").set(1.0)
-    refresh_write_serializer_gauges()
-    refresh_live_write_serializer_gauges()
+    refresh_catalog_writer_stats()
+    refresh_live_wal_gauge()
     refresh_live_store_gauges()
     refresh_device_gauges()
     refresh_host_disk_gauges()

@@ -114,6 +114,9 @@ def test_live_catalog_timeline_does_not_rescan_on_pubsub_timeout(monkeypatch):
         def __exit__(self, *_args):
             return None
 
+        def take_overflow(self):
+            return False
+
         async def next_message(self, *, timeout):
             assert timeout == 5.0
             return None
@@ -192,6 +195,9 @@ def test_live_catalog_timeline_coalesces_queued_pubsub_wakes(monkeypatch):
         def __exit__(self, *_args):
             return None
 
+        def take_overflow(self):
+            return False
+
         async def next_message(self, *, timeout):
             assert timeout == 5.0
             return SimpleNamespace(payload={"wake": "first"})
@@ -269,6 +275,9 @@ def test_live_catalog_timeline_preserves_queued_lifecycle_when_coalescing(monkey
         def __exit__(self, *_args):
             return None
 
+        def take_overflow(self):
+            return False
+
         async def next_message(self, *, timeout):
             assert timeout == 5.0
             return SimpleNamespace(payload={"wake": "first"})
@@ -333,6 +342,9 @@ def test_live_catalog_timeline_survives_catalog_pressure_after_headers(monkeypat
 
         def __exit__(self, *_args):
             return None
+
+        def take_overflow(self):
+            return False
 
         async def next_message(self, *, timeout):
             assert timeout == 5.0
@@ -3044,6 +3056,9 @@ def _stream_fakes(monkeypatch, *, messages, epoch="epoch-1", latest_seq=0, gap=N
 
         def __exit__(self, *_args):
             return None
+
+        def take_overflow(self):
+            return False
 
         async def next_message(self, *, timeout):
             return messages.pop(0) if messages else None

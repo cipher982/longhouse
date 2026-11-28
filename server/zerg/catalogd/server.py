@@ -13,6 +13,7 @@ import stat
 import threading
 import time
 import uuid
+from bisect import bisect_left
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -48,6 +49,7 @@ from zerg.catalogd.store import release_human_roots_from_worker_flag_once
 from zerg.catalogd.writer_lanes import DERIVED
 from zerg.catalogd.writer_lanes import PRIMARY
 from zerg.catalogd.writer_lanes import WriterLanes
+from zerg.speed.buckets import LATENCY_BUCKETS_SECONDS
 from zerg.storage_v2.fields import bounded_text
 from zerg.storage_v2.fields import canonical_text
 from zerg.storage_v2.fields import parse_session_facts
@@ -121,6 +123,13 @@ class CatalogWriterStats:
         self._rejected_busy = 0
         self._expired_before_execution = 0
         self._accepting = os.getenv("LONGHOUSE_DEPLOYMENT_PENDING", "").strip() != "1"
+        # Lifetime histograms across all labels, on the server's log-spaced
+        # bounds: the rolling deques above cannot be merged across minutes,
+        # these can (writer.stats.v2 -> the server's speed ledger).
+        self._queue_wait_buckets = [0] * (len(LATENCY_BUCKETS_SECONDS) + 1)
+        self._exec_buckets = [0] * (len(LATENCY_BUCKETS_SECONDS) + 1)
+        self._queue_wait_sum_s = 0.0
+        self._exec_sum_s = 0.0
         self._lock = threading.Lock()
 
     def admit(
@@ -242,6 +251,12 @@ class CatalogWriterStats:
             self._counts[label] = self._counts.get(label, 0) + 1
             self._exec_total_ms[label] = self._exec_total_ms.get(label, 0.0) + exec_ms
             self._recent_exec_ms.append(exec_ms)
+            queue_wait_s = queue_wait_ms / 1000.0
+            exec_s = exec_ms / 1000.0
+            self._queue_wait_buckets[bisect_left(LATENCY_BUCKETS_SECONDS, queue_wait_s)] += 1
+            self._exec_buckets[bisect_left(LATENCY_BUCKETS_SECONDS, exec_s)] += 1
+            self._queue_wait_sum_s += queue_wait_s
+            self._exec_sum_s += exec_s
             self._active_label = None
             self._active_since = None
 
@@ -259,6 +274,15 @@ class CatalogWriterStats:
     def snapshot(self) -> dict:
         with self._lock:
             return self._snapshot_unlocked()
+
+    def histograms(self) -> dict:
+        """Per-bucket (not cumulative) counts; the last count is the overflow above the top bound."""
+        bounds = list(LATENCY_BUCKETS_SECONDS)
+        with self._lock:
+            return {
+                "queue_wait": {"bounds": bounds, "counts": list(self._queue_wait_buckets), "sum": round(self._queue_wait_sum_s, 6)},
+                "exec": {"bounds": bounds, "counts": list(self._exec_buckets), "sum": round(self._exec_sum_s, 6)},
+            }
 
 
 class CatalogDaemonError(RuntimeError):
@@ -1299,6 +1323,21 @@ class CatalogDaemon:
                         **writer,
                         "max_depth": self._writer_max_depth,
                     },
+                },
+            )
+        if request.method == "writer.stats.v2":
+            # Read-only and lock-cheap: no catalog read, so it answers even
+            # while the writer and readers are saturated, which is when it
+            # matters.
+            if request.params:
+                return self._error(request, "invalid_request", "writer.stats.v2 accepts no parameters")
+            return CatalogRpcResponse(
+                id=request.id,
+                result={
+                    "pid": os.getpid(),
+                    "runtime_boot_id": self._runtime_boot_id,
+                    "writer": {**self._writer_stats.snapshot(), "max_depth": self._writer_max_depth},
+                    "histograms": self._writer_stats.histograms(),
                 },
             )
         if request.method == "writer.admission.activation.read.v2":

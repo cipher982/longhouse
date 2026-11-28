@@ -10,8 +10,9 @@ them. It is opt-in and separate from `make dev`, which stays lean.
 
 - **Live ship path** — `event_age_at_ingest` p50/p95 (engine→server hop) and
   ingest throughput by provider.
-- **Server write pressure** — WriteSerializer queue wait/exec percentiles per
-  label, queue depth, and SQLite WAL bytes (previously `/health`-JSON only).
+- **Server write pressure** — catalogd single-writer queue wait and exec p95
+  (from its `writer.stats.v2` RPC), queue depth, busy refusals, and Live Store
+  WAL bytes. The same histograms feed the `/speed` page through `speed.db`.
 - **Per-device shipping** — ship latency, spool pending/dead, archive backlog,
   heartbeat age, offline count, consecutive failures (previously latest-only in
   the `agent_heartbeats` table).

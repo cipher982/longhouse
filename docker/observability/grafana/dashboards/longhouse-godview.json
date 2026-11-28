@@ -68,32 +68,42 @@
     },
     {
       "type": "timeseries",
-      "title": "WriteSerializer queue wait p95 by label (ms)",
+      "title": "catalogd writer queue wait and exec p95 (ms)",
       "datasource": { "type": "prometheus", "uid": "longhouse-prom" },
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 10 },
       "fieldConfig": { "defaults": { "unit": "ms" } },
       "targets": [
         {
           "refId": "A",
-          "expr": "longhouse_write_serializer_queue_wait_ms{quantile=\"p95\"}",
-          "legendFormat": "{{label}}"
+          "expr": "1000 * histogram_quantile(0.95, sum(rate(catalog_writer_queue_wait_seconds_bucket[5m])) by (le))",
+          "legendFormat": "queue wait p95"
+        },
+        {
+          "refId": "B",
+          "expr": "1000 * histogram_quantile(0.95, sum(rate(catalog_writer_exec_seconds_bucket[5m])) by (le))",
+          "legendFormat": "exec p95"
         }
       ]
     },
     {
       "type": "timeseries",
-      "title": "WriteSerializer queue depth + WAL bytes",
+      "title": "catalogd writer depth, refusals + Live Store WAL bytes",
       "datasource": { "type": "prometheus", "uid": "longhouse-prom" },
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 10 },
       "targets": [
         {
           "refId": "A",
-          "expr": "longhouse_write_serializer_queue_depth",
+          "expr": "longhouse_catalog_writer_depth",
           "legendFormat": "queue depth"
         },
         {
           "refId": "B",
-          "expr": "longhouse_sqlite_wal_bytes",
+          "expr": "increase(longhouse_catalog_writer_rejected_busy_total[5m])",
+          "legendFormat": "refused busy (5m)"
+        },
+        {
+          "refId": "C",
+          "expr": "longhouse_live_sqlite_wal_bytes",
           "legendFormat": "WAL bytes"
         }
       ]

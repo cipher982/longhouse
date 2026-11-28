@@ -135,6 +135,16 @@ async def _start_non_gating_runtime_services(app: FastAPI) -> None:
         logger.info("Storage telemetry refresh loop started")
     except Exception:
         logger.exception("Failed to start storage telemetry refresh loop (non-fatal)")
+    try:
+        from zerg.speed.ledger import run_speed_ledger_loop
+        from zerg.speed.ledger import start_speed_ledger
+
+        scraper = start_speed_ledger()
+        if scraper is not None:
+            app.state.speed_ledger_task = asyncio.create_task(run_speed_ledger_loop(scraper), name="speed-ledger")
+            logger.info("Speed ledger started")
+    except Exception:
+        logger.exception("Failed to start speed ledger (non-fatal)")
 
 
 async def _timed_shutdown_step(name: str, operation) -> None:
@@ -639,6 +649,16 @@ async def _stop_runtime_services(app: FastAPI, shutdown_started: float, *, owns_
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
+        async def stop_speed_ledger() -> None:
+            from zerg.speed.ledger import stop_speed_ledger as stop_ledger
+
+            task = getattr(app.state, "speed_ledger_task", None)
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            # The final flush keeps the minute in progress.
+            await asyncio.to_thread(stop_ledger)
+
         async def stop_render_shadow_sweep() -> None:
             from zerg.services.render_shadow import stop_render_shadow
 
@@ -706,6 +726,7 @@ async def _stop_runtime_services(app: FastAPI, shutdown_started: float, *, owns_
         if not _settings.testing or owns_test_catalog:
             await _timed_shutdown_step("storage_title_services", stop_storage_title)
             await _timed_shutdown_step("storage_telemetry", stop_storage_telemetry)
+            await _timed_shutdown_step("speed_ledger", stop_speed_ledger)
             await _timed_shutdown_step("render_shadow", stop_render_shadow_sweep)
             await _timed_shutdown_step("semantic_v2_projector", stop_semantic_projector)
             await _timed_shutdown_step("search_v2_projector", stop_search_projector)

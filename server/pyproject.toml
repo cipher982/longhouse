@@ -103,6 +103,7 @@ exclude = [
 # without requiring a sibling monorepo checkout.
 "../config/models.json" = "zerg/_config/models.json"
 "../config/tool-tiers.json" = "zerg/_config/tool-tiers.json"
+"../config/speed-slos.toml" = "zerg/_config/speed-slos.toml"
 # The Antigravity hook body; `longhouse-server onboard` installs it and the
 # native launcher embeds the same file.
 "../config/longhouse-antigravity-hook.sh" = "zerg/_config/longhouse-antigravity-hook.sh"
@@ -123,6 +124,7 @@ exclude = [
 "../desktop/LonghouseMenuBarHarness/Fixtures" = "zerg/_desktop/LonghouseMenuBarHarness/Fixtures"
 "../config/models.json" = "zerg/_config/models.json"
 "../config/tool-tiers.json" = "zerg/_config/tool-tiers.json"
+"../config/speed-slos.toml" = "zerg/_config/speed-slos.toml"
 
 [tool.uv]
 # Keep cache inside repo for hermetic test runs

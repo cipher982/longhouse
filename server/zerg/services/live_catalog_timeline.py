@@ -58,6 +58,8 @@ from zerg.services.session_views import project_compat_capabilities_from_state
 from zerg.services.timeline_session_listing import TimelineSessionCardResponse
 from zerg.services.timeline_session_listing import TimelineSessionListParams
 from zerg.services.timeline_session_listing import TimelineSessionsListResponse
+from zerg.speed.ledger import earliest_publish
+from zerg.speed.ledger import observe_push
 from zerg.utils.time import normalize_utc
 
 logger = logging.getLogger(__name__)
@@ -1091,6 +1093,24 @@ async def stream_live_catalog_machine_sessions(
     }
     yield {"event": "host_lifecycle", "data": json.dumps(runtime.host_lifecycle())}
 
+    def page_frames(response) -> list[dict[str, Any]]:
+        """Deltas for every listed session that changed, removes for every one that left."""
+        frames: list[dict[str, Any]] = []
+        listed: set[str] = set()
+        for card in response.sessions:
+            session_id = str(card.head.id)
+            listed.add(session_id)
+            delta = project_machine_session_delta(card.head, commit_seq=card.head.session_state.commit_seq, canonical=True)
+            signature = _machine_session_delta_signature(delta)
+            if previous.get(session_id) == signature:
+                continue
+            previous[session_id] = signature
+            frames.append({"event": "session_delta", "data": json.dumps(delta, sort_keys=True, separators=(",", ":"))})
+        for session_id in sorted(previous.keys() - listed):
+            previous.pop(session_id, None)
+            frames.append({"event": "session_remove", "data": json.dumps({"session_id": session_id, "source": "runtime_host"})})
+        return frames
+
     if not skip_initial_replay:
         while True:
             try:
@@ -1108,19 +1128,40 @@ async def stream_live_catalog_machine_sessions(
                 if await request.is_disconnected():
                     return
                 await asyncio.sleep(1.0)
-        for card in response.sessions:
-            initial_commit_seq = card.head.session_state.commit_seq
-            delta = project_machine_session_delta(card.head, commit_seq=initial_commit_seq, canonical=True)
-            signature = _machine_session_delta_signature(delta)
-            previous[card.head.id] = signature
-            yield {
-                "event": "session_delta",
-                "data": json.dumps(delta, sort_keys=True, separators=(",", ":")),
-            }
+        for frame in page_frames(response):
+            yield frame
 
     with bus.subscribe(TOPIC_TIMELINE, since_seq=sequence) as subscription:
+        # Set when a wake was lost (pubsub overflow); cleared by a page read.
+        resync_since = None
         while not await request.is_disconnected():
             message = await subscription.next_message(timeout=30.0)
+            if subscription.take_overflow():
+                resync_since = resync_since or (monotonic(), _now_ms())
+            if resync_since is not None:
+                # A lost wake may have named any session: compare the whole
+                # page instead of trusting the queue. Wakes already queued are
+                # older than the read, so it answers them too; only a
+                # lifecycle wake among them still needs its own frame.
+                queued = [message] if message is not None else []
+                queued.extend(_drain_queued(subscription))
+                for wake in queued:
+                    if wake.payload.get("kind") == "runtime_lifecycle":
+                        lifecycle = wake.payload.get("host_lifecycle")
+                        if isinstance(lifecycle, dict):
+                            yield {"event": "host_lifecycle", "data": json.dumps(lifecycle)}
+                        if wake.payload.get("drain_complete"):
+                            return
+                resync_since = earliest_publish(queued, resync_since)
+                try:
+                    response = await asyncio.to_thread(list_live_catalog_timeline, params=params, owner_id=owner_id)
+                except CatalogReadError:
+                    continue  # the next wake or heartbeat tick retries
+                published, resync_since = resync_since, None
+                for frame in page_frames(response):
+                    yield frame
+                    observe_push("machine_sessions", published, session_id=json.loads(frame["data"]).get("session_id"))
+                continue
             if message is None:
                 yield {
                     "event": "heartbeat",
@@ -1160,6 +1201,7 @@ async def stream_live_catalog_machine_sessions(
                         "event": "session_remove",
                         "data": json.dumps({"session_id": session_id, "source": "runtime_host"}),
                     }
+                    observe_push("machine_sessions", earliest_publish([message]), session_id=session_id)
                 continue
             delta = project_machine_session_delta(session, commit_seq=commit_seq, canonical=True)
             signature = _machine_session_delta_signature(delta)
@@ -1176,6 +1218,11 @@ async def stream_live_catalog_machine_sessions(
                 "event": "session_delta",
                 "data": json.dumps(event_delta, sort_keys=True, separators=(",", ":")),
             }
+            observe_push("machine_sessions", earliest_publish([message]), session_id=session_id)
+
+
+def _now_ms() -> int:
+    return int(datetime.now(timezone.utc).timestamp() * 1000)
 
 
 def _timeline_resume_seq(last_event_id: str | None, *, stream_epoch: str) -> int | None:
@@ -1240,6 +1287,8 @@ async def stream_live_catalog_timeline(
     pending_ids: set[str] = set()
     # A full read is owed until one succeeds, like the ids below.
     full_read = False
+    # Earliest publish among the wakes not yet answered by a frame.
+    pending_since = None
     last_heartbeat = monotonic()
     from zerg.services.runtime_admission import runtime_admission
 
@@ -1252,6 +1301,7 @@ async def stream_live_catalog_timeline(
                 "stream_epoch": stream_epoch,
                 "runtime_epoch": runtime.runtime_epoch,
                 "admission": runtime.admission,
+                "server_now_ms": _now_ms(),
             }
         ),
     }
@@ -1260,19 +1310,26 @@ async def stream_live_catalog_timeline(
     def event_id() -> str:
         return f"{stream_epoch}:{cursor}"
 
+    # Frames carry the server's wall clock at write, so a client can time
+    # server write -> paint (timeline_paint_seconds) with its connect-time skew.
     def upsert(card: TimelineSessionCardResponse, response: TimelineSessionsListResponse | None) -> dict[str, Any]:
-        data: dict[str, Any] = {"session": card.model_dump(mode="json")}
+        data: dict[str, Any] = {"session": card.model_dump(mode="json"), "server_now_ms": _now_ms()}
         if response is not None:
             data["total"] = response.total
             data["has_real_sessions"] = response.has_real_sessions
         return {"event": "session_upsert", "id": event_id(), "data": json.dumps(data)}
 
-    def remove(thread_id: str, response: TimelineSessionsListResponse | None) -> dict[str, Any]:
-        data: dict[str, Any] = {"thread_id": thread_id}
+    def remove(thread_id: str, response: TimelineSessionsListResponse | None, session_id: str | None = None) -> dict[str, Any]:
+        data: dict[str, Any] = {"thread_id": thread_id, "server_now_ms": _now_ms()}
+        if session_id:
+            data["session_id"] = session_id
         if response is not None:
             data["total"] = response.total
             data["has_real_sessions"] = response.has_real_sessions
         return {"event": "session_remove", "id": event_id(), "data": json.dumps(data)}
+
+    def session_of_thread(thread_id: str) -> str | None:
+        return next((sid for sid, tid in thread_by_session.items() if tid == thread_id), None)
 
     def remember(card: TimelineSessionCardResponse) -> bool:
         """Record the card; True when it differs from what was last sent."""
@@ -1328,6 +1385,7 @@ async def stream_live_catalog_timeline(
                     if payload.get("drain_complete"):
                         return
                     continue
+                pending_since = earliest_publish([queued], pending_since)
                 session_id = payload.get("session_id")
                 if isinstance(session_id, str) and session_id:
                     pending_ids.add(session_id)
@@ -1336,6 +1394,11 @@ async def stream_live_catalog_timeline(
                         pending_ids.add(parent_session_id)
                 else:
                     full_read = True
+            if subscription.take_overflow():
+                # A dropped wake named a session nobody will re-read: only a
+                # full page read is sure to show it.
+                full_read = True
+                pending_since = pending_since or (monotonic(), _now_ms())
             if not full_read and not pending_ids:
                 continue
 
@@ -1347,13 +1410,17 @@ async def stream_live_catalog_timeline(
                     continue
                 full_read = False
                 pending_ids.clear()
+                published, pending_since = pending_since, None
                 current = {card.thread_id for card in response.sessions}
                 for thread_id in sorted(previous.keys() - current):
                     previous.pop(thread_id, None)
-                    yield remove(thread_id, response)
+                    removed_session = session_of_thread(thread_id)
+                    yield remove(thread_id, response, removed_session)
+                    observe_push("timeline", published, session_id=removed_session)
                 for card in response.sessions:
                     if remember(card):
                         yield upsert(card, response)
+                        observe_push("timeline", published, session_id=str(card.head.id))
                 continue
 
             # catalogd reads at most 200 ids at once; the rest wait one wake.
@@ -1372,16 +1439,21 @@ async def stream_live_catalog_timeline(
                 # Keep the ids: the next wake retries them along with its own.
                 continue
             pending_ids.difference_update(batch)
+            published = pending_since
+            if not pending_ids:
+                pending_since = None
             admitted = {str(card.head.id) for card in response.sessions}
             for session_id in batch:
                 if session_id in admitted:
                     continue
                 thread_id = thread_by_session.pop(session_id, None)
                 if thread_id is not None and previous.pop(thread_id, None) is not None:
-                    yield remove(thread_id, None)
+                    yield remove(thread_id, None, session_id)
+                    observe_push("timeline", published, session_id=session_id)
             for card in response.sessions:
                 if remember(card):
                     yield upsert(card, None)
+                    observe_push("timeline", published, session_id=str(card.head.id))
 
 
 def _is_uuid(value: str) -> bool:

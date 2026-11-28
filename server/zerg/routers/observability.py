@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from uuid import UUID
 
 from fastapi import APIRouter
 from fastapi import Depends
@@ -54,6 +55,20 @@ async def read_agent_session_title_health_check(
         return build_session_title_health_check(window=window)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@agents_router.get("/sessions/{session_id}/pushes", include_in_schema=False)
+async def read_agent_session_pushes(session_id: UUID) -> dict:
+    """The last SSE pushes this process made for one session (publish -> write).
+
+    In memory only: the newest 20 per session for the most recent 512
+    sessions, gone on restart. ``scripts/ops/session-realtime-trace.py``
+    prints them under its served section.
+    """
+
+    from zerg.speed.ledger import session_pushes
+
+    return {"session_id": str(session_id), "pushes": session_pushes(str(session_id))}
 
 
 @router.get("/machines/health", response_model=MachineHealthListResponse)

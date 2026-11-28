@@ -1,0 +1,99 @@
+# Longhouse speed SLOs: the one registry. The server loads it (zerg/speed/slos.py),
+# GET /api/speed reports each entry over 1 h / 24 h / 7 d from speed.db, and
+# /api/telemetry/selfcheck fails when a non-diagnostic entry's 1 h p95 is over
+# target with at least min_samples samples.
+#
+# Fields:
+#   id           stable key
+#   title        short name shown on /speed
+#   metric       Prometheus histogram name (zerg/metrics.py or the catalogd collector)
+#   labels       every listed label must match exactly; unlisted labels merge
+#   percentile   50, 95 or 99
+#   target_ms    pass when the percentile is at or under this
+#   min_samples  fewer samples in the window read as "no data", not pass or fail
+#   diagnostic   shown, never a selfcheck failure (clock-skewed or advisory hops)
+#   description  what the number is, in a sentence
+#
+# The per-case probe budgets in session-propagation-sla.toml are a separate thing:
+# they bound scripted real-provider runs, not live traffic.
+
+[[slo]]
+id = "state_push"
+title = "State push"
+metric = "stream_push_seconds"
+labels = { stream = "timeline" }
+percentile = 95
+target_ms = 250
+min_samples = 20
+description = "Pubsub publish to the timeline/rail SSE frame being written, including the targeted catalog read."
+
+[[slo]]
+id = "workspace_push"
+title = "Workspace push"
+metric = "stream_push_seconds"
+labels = { stream = "workspace" }
+percentile = 95
+target_ms = 250
+min_samples = 20
+description = "Pubsub publish to the session workspace SSE frame being written."
+
+[[slo]]
+id = "client_paint"
+title = "Rail paint after arrival"
+metric = "timeline_paint_seconds"
+labels = { hop = "arrival" }
+percentile = 95
+target_ms = 500
+min_samples = 20
+description = "A timeline/rail stream frame arriving in the browser to the next paint that shows it."
+
+[[slo]]
+id = "hot_api"
+title = "Hot API"
+metric = "http_request_seconds"
+labels = {}
+percentile = 95
+target_ms = 250
+min_samples = 20
+description = "Every non-stream HTTP route, end to end in the server."
+
+[[slo]]
+id = "timeline_first_page"
+title = "Timeline page"
+metric = "http_request_seconds"
+labels = { route = "/api/timeline/sessions", method = "GET" }
+percentile = 95
+target_ms = 300
+min_samples = 20
+description = "GET /api/timeline/sessions, the timeline's first page read."
+
+[[slo]]
+id = "session_detail"
+title = "Session detail"
+metric = "http_request_seconds"
+labels = { route = "/api/timeline/sessions/{session_id}/workspace", method = "GET" }
+percentile = 95
+target_ms = 500
+min_samples = 20
+description = "GET of a session's workspace, the detail page's first read."
+
+[[slo]]
+id = "catalog_queue_wait"
+title = "Catalog writer queue"
+metric = "catalog_writer_queue_wait_seconds"
+labels = {}
+percentile = 95
+target_ms = 250
+min_samples = 20
+description = "Time a catalogd write waits behind other writes before it runs."
+
+[[slo]]
+id = "durable_ack"
+title = "Event age at ingest"
+metric = "event_age_at_ingest_seconds"
+labels = {}
+percentile = 95
+target_ms = 2000
+min_samples = 20
+diagnostic = true
+description = "Engine emitted_at to server receive. Machine and server clocks differ, so this is diagnostic only."

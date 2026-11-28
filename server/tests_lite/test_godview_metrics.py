@@ -65,72 +65,56 @@ def test_device_gauges_use_live_heartbeat_stamps_in_catalog_mode(tmp_path, monke
     assert _gauge_value(metrics.device_spool_pending, device="catalog-device") == 7.0
 
 
-@pytest.mark.asyncio
-async def test_write_serializer_gauges_reflect_metrics(tmp_path, monkeypatch):
-    from zerg.database import make_engine as _make_engine
-    from zerg.database import make_sessionmaker
-    from zerg.services.write_serializer import WriteSerializer
-
-    db_path = tmp_path / "ws.db"
-    engine = _make_engine(f"sqlite:///{db_path}")
-    session_factory = make_sessionmaker(engine)
-    with engine.begin() as conn:
-        conn.exec_driver_sql("CREATE TABLE writes (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT)")
-
-    serializer = WriteSerializer()
-    serializer.configure(session_factory)
-
-    def _write(db):
-        db.execute(__import__("sqlalchemy").text("INSERT INTO writes (label) VALUES ('x')"))
-        db.commit()
-
-    await serializer.execute(_write, label="ingest-live")
+def test_catalog_writer_stats_reach_the_registry_as_histograms_and_gauges(monkeypatch):
+    from prometheus_client import REGISTRY
 
     import zerg.services.godview_metrics as godview
+    from zerg.speed import catalogd_stats
+    from zerg.speed.buckets import LATENCY_BUCKETS_SECONDS
 
-    monkeypatch.setattr(godview, "get_write_serializer", lambda: serializer, raising=False)
-    monkeypatch.setattr("zerg.services.write_serializer.get_write_serializer", lambda: serializer)
+    counts = [0] * (len(LATENCY_BUCKETS_SECONDS) + 1)
+    counts[3] = 4  # four writes waited between 1.69 ms and 2.2 ms
+    stats = {
+        "runtime_boot_id": "boot-1",
+        "writer": {
+            "depth": 2,
+            "peak_depth": 9,
+            "active_age_ms": 12.5,
+            "accepting": True,
+            "rejected_busy": 3,
+            "expired_before_execution": 1,
+        },
+        "histograms": {
+            "queue_wait": {"bounds": list(LATENCY_BUCKETS_SECONDS), "counts": counts, "sum": 0.01},
+            "exec": {"bounds": list(LATENCY_BUCKETS_SECONDS), "counts": counts, "sum": 0.01},
+        },
+    }
 
-    godview.refresh_write_serializer_gauges()
+    def fake_refresh():
+        catalogd_stats.update_catalogd_stats(stats)
+        return stats
 
-    # At least one write recorded; queue should be drained (depth 0) after await.
-    assert _gauge_value(metrics.write_serializer_queue_depth) == 0.0
-    # p50 exec gauge for the label should be populated (>= 0).
-    p50 = _gauge_value(metrics.write_serializer_exec_ms, label="ingest-live", quantile="p50")
-    assert p50 is not None and p50 >= 0.0
+    # The module keeps the last answer; restore it after the test.
+    monkeypatch.setattr(catalogd_stats, "_snapshot", None)
+    monkeypatch.setattr(catalogd_stats, "refresh_catalogd_stats_sync", fake_refresh)
+
+    godview.refresh_catalog_writer_stats()
+
+    assert REGISTRY.get_sample_value("catalog_writer_queue_wait_seconds_count") == 4.0
+    assert REGISTRY.get_sample_value("catalog_writer_queue_wait_seconds_bucket", {"le": "0.0022"}) == 4.0
+    assert REGISTRY.get_sample_value("catalog_writer_queue_wait_seconds_bucket", {"le": "0.00169"}) == 0.0
+    assert REGISTRY.get_sample_value("longhouse_catalog_writer_depth") == 2.0
+    assert REGISTRY.get_sample_value("longhouse_catalog_writer_rejected_busy_total") == 3.0
 
 
-@pytest.mark.asyncio
-async def test_live_write_serializer_gauges_reflect_metrics(tmp_path, monkeypatch):
-    from zerg.database import make_engine as _make_engine
-    from zerg.services.write_serializer import WriteSerializer
-
-    db_path = tmp_path / "live-ws.db"
-    engine = _make_engine(f"sqlite:///{db_path}")
-    session_factory = make_sessionmaker(engine)
-    with engine.begin() as conn:
-        conn.exec_driver_sql("CREATE TABLE live_writes (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT)")
-
-    serializer = WriteSerializer()
-    serializer.configure(session_factory)
-
-    def _write(db):
-        db.execute(__import__("sqlalchemy").text("INSERT INTO live_writes (label) VALUES ('x')"))
-        db.commit()
-
-    await serializer.execute(_write, label="heartbeat-live")
-
+def test_live_wal_gauge_reads_the_live_store_wal(monkeypatch):
     import zerg.services.godview_metrics as godview
 
-    monkeypatch.setattr("zerg.services.write_serializer.get_live_write_serializer", lambda: serializer)
     monkeypatch.setattr("zerg.database.get_live_wal_bytes", lambda: 123)
 
-    godview.refresh_live_write_serializer_gauges()
+    godview.refresh_live_wal_gauge()
 
-    assert _gauge_value(metrics.live_write_serializer_queue_depth) == 0.0
     assert _gauge_value(metrics.live_sqlite_wal_bytes) == 123.0
-    p50 = _gauge_value(metrics.live_write_serializer_exec_ms, label="heartbeat-live", quantile="p50")
-    assert p50 is not None and p50 >= 0.0
 
 
 def test_live_store_gauges_reflect_outbox_and_skip_table_bytes_by_default(tmp_path, monkeypatch):

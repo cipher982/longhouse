@@ -28,3 +28,21 @@ def test_writer_stats_does_not_grow_histograms_with_daemon_lifetime() -> None:
     assert label["n"] == 1_000
     assert label["total_exec_ms"] == 2_000.0
     assert label["exec_ms"]["p50"] == 2.0
+
+
+def test_writer_stats_histograms_bucket_every_write_on_the_shared_bounds() -> None:
+    from zerg.speed.buckets import LATENCY_BUCKETS_SECONDS
+
+    stats = CatalogWriterStats()
+    stats.record("ingest", queue_wait_ms=2.0, exec_ms=0.5)
+    stats.record("heartbeat", queue_wait_ms=90_000.0, exec_ms=1.0)
+
+    histograms = stats.histograms()
+    queue_wait = histograms["queue_wait"]
+    assert queue_wait["bounds"] == list(LATENCY_BUCKETS_SECONDS)
+    # One bucket per bound plus the overflow above 60 s.
+    assert len(queue_wait["counts"]) == len(LATENCY_BUCKETS_SECONDS) + 1
+    assert queue_wait["counts"][LATENCY_BUCKETS_SECONDS.index(0.0022)] == 1
+    assert queue_wait["counts"][-1] == 1
+    assert queue_wait["sum"] == 90.002
+    assert histograms["exec"]["counts"][0] == 2  # both under 1 ms

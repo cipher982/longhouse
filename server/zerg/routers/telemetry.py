@@ -50,12 +50,16 @@ from zerg.metrics import canary_seq_last_seen
 from zerg.metrics import event_end_to_end_latency_seconds
 from zerg.metrics import event_render_beacons_total
 from zerg.metrics import state_end_to_end_latency_seconds
+from zerg.metrics import timeline_paint_seconds
+from zerg.metrics import web_vitals_cls
+from zerg.metrics import web_vitals_seconds
 from zerg.models.agents import AgentSession
 from zerg.models.agents import SessionObservation
 from zerg.services.session_observations import OBS_KIND_CLIENT_RENDER
 from zerg.services.session_observations import SOURCE_DOMAIN_CLIENT
 from zerg.services.session_observations import record_session_observation
 from zerg.services.write_serializer import get_write_serializer
+from zerg.speed.ledger import observe
 
 
 def canary_token_matches(request: Request) -> bool:
@@ -365,6 +369,91 @@ async def recent_client_render_beacons(
     return {"items": items}
 
 
+class TimelinePaintSample(BaseModel):
+    """One timeline/rail stream frame the client applied and then painted."""
+
+    view: Literal["rail", "timeline"]
+    session_id: str | None = Field(None, max_length=128)
+    arrival_to_paint_ms: float = Field(..., ge=0, le=600_000, description="Frame arrival to the paint after commit (client clock only)")
+    server_now_ms: int | None = Field(None, description="server_now_ms the frame carried")
+    painted_at_ms: int | None = Field(None, description="Client wall clock at paint")
+
+
+class TimelinePaintBatch(BaseModel):
+    surface: Literal["web", "ios"] = "web"
+    clock_skew_ms: int = Field(0, description="Client minus server clock, measured at stream connect")
+    samples: list[TimelinePaintSample] = Field(..., max_length=100)
+
+
+@beacon_router.post("/timeline-paint", include_in_schema=False)
+async def timeline_paint_beacon(batch: TimelinePaintBatch, request: Request) -> dict:
+    """Observe timeline/rail stream -> paint latency. Histograms only; nothing is persisted.
+
+    ``hop=arrival`` uses the client clock alone. ``hop=server`` is the frame's
+    server write to paint, corrected by the connect-time skew; it is skipped
+    when the skew is implausible.
+    """
+    if not _take_token(request.client.host if request.client else "unknown", time.monotonic()):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many beacons")
+    accepted = 0
+    for sample in batch.samples:
+        exemplar = ("session", sample.session_id) if sample.session_id else None
+        observe(
+            timeline_paint_seconds,
+            sample.arrival_to_paint_ms / 1000.0,
+            {"surface": batch.surface, "view": sample.view, "hop": "arrival"},
+            exemplar=exemplar,
+        )
+        accepted += 1
+        if sample.server_now_ms is None or sample.painted_at_ms is None or abs(batch.clock_skew_ms) > _MAX_CLOCK_SKEW_MS:
+            continue
+        server_ms = (sample.painted_at_ms - batch.clock_skew_ms) - sample.server_now_ms
+        if server_ms < -500 or server_ms > _MAX_LATENCY_S * 1000:
+            continue
+        observe(
+            timeline_paint_seconds,
+            max(0.0, server_ms) / 1000.0,
+            {"surface": batch.surface, "view": sample.view, "hop": "server"},
+            exemplar=exemplar,
+        )
+    return {"accepted": accepted}
+
+
+class WebVitalSample(BaseModel):
+    name: Literal["LCP", "INP", "TTFB", "CLS"]
+    value: float = Field(..., ge=0, le=600_000, description="Milliseconds, or the unitless score for CLS")
+
+
+class WebVitalsBatch(BaseModel):
+    page: str = Field("other", max_length=256, description="location.pathname; reduced to its first segment")
+    vitals: list[WebVitalSample] = Field(..., max_length=8)
+
+
+# First path segments that become a page label; anything else is "other".
+_WEB_VITAL_PAGES = frozenset({"timeline", "sessions", "machines", "speed", "settings", "profile", "runners"})
+
+
+def web_vital_page(pathname: str) -> str:
+    segment = pathname.strip("/").split("/", 1)[0]
+    if not segment:
+        return "root"
+    return segment if segment in _WEB_VITAL_PAGES else "other"
+
+
+@beacon_router.post("/web-vitals", include_in_schema=False)
+async def web_vitals_beacon(batch: WebVitalsBatch, request: Request) -> dict:
+    """Observe one page load's web vitals. Histograms only; nothing is persisted."""
+    if not _take_token(request.client.host if request.client else "unknown", time.monotonic()):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many beacons")
+    page = web_vital_page(batch.page)
+    for vital in batch.vitals:
+        if vital.name == "CLS":
+            web_vitals_cls.labels(page=page).observe(vital.value)
+        else:
+            web_vitals_seconds.labels(name=vital.name, page=page).observe(vital.value / 1000.0)
+    return {"accepted": len(batch.vitals)}
+
+
 class ClientDiagnosticEntry(BaseModel):
     """One client-side lifecycle mark: what the app did, when, for which session."""
 
@@ -597,11 +686,23 @@ def _histogram_percentile(samples: list[float], p: float) -> float:
 
 @canary_router.get("/selfcheck", include_in_schema=False)
 async def telemetry_selfcheck(window_s: int = 900) -> dict:
-    """Report required-hop liveness, sequence correlation, and recent SSE SLA.
+    """Report required-hop liveness, sequence correlation, recent SSE SLA, and the speed verdict.
 
-    Sauron polls this canary-token-protected endpoint. It returns only the
-    bounded p95/sample-count summary used by the realtime canary watchdog.
+    Sauron polls this canary-token-protected endpoint. ``speed`` fails when a
+    non-diagnostic SLO in config/speed-slos.toml is over target over the last
+    hour with at least 20 samples (zerg/speed/query.py).
     """
+    from zerg.speed.report import speed_selfcheck
+
+    result = canary_selfcheck(window_s)
+    speed = await asyncio.to_thread(speed_selfcheck)
+    result["speed"] = speed
+    result["ok"] = bool(result["ok"] and speed["ok"])
+    return result
+
+
+def canary_selfcheck(window_s: int = 900) -> dict:
+    """Canary hop liveness, sequence gap, and SSE p95 over a bounded recent window."""
     # The latency summary below is a bounded recent view of observations that
     # were submitted through the authenticated canary observation route.
     window_s = max(30, min(int(window_s), int(_CANARY_LATENCY_WINDOW_S)))

@@ -1,0 +1,124 @@
+"""Merge ``speed.db`` minute rows back into histograms and percentiles."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable
+from collections.abc import Mapping
+from dataclasses import dataclass
+from dataclasses import field
+
+from zerg.speed.slos import SpeedSlo
+
+WINDOWS_SECONDS = {"1h": 3600, "24h": 24 * 3600, "7d": 7 * 24 * 3600}
+SELFCHECK_WINDOW = "1h"
+SELFCHECK_MIN_SAMPLES = 20
+
+Row = tuple[str, dict[str, str], dict[str, int], int, float]
+
+
+@dataclass
+class MergedHistogram:
+    buckets: dict[str, int] = field(default_factory=dict)  # upper bound text -> count
+    count: int = 0
+    sum: float = 0.0
+
+    def add(self, buckets: Mapping[str, int], count: int, total: float) -> None:
+        for le, n in buckets.items():
+            self.buckets[le] = self.buckets.get(le, 0) + n
+        self.count += count
+        self.sum += total
+
+    def quantile_seconds(self, q: float) -> float | None:
+        """Interpolated quantile. Geometric within a bucket, since the bounds are log-spaced."""
+
+        if self.count <= 0:
+            return None
+        ordered = sorted(self.buckets.items(), key=lambda item: float(item[0]))
+        rank = q * self.count
+        cumulative = 0
+        lower = 0.0
+        for le, n in ordered:
+            upper = float(le)
+            if n > 0 and cumulative + n >= rank:
+                if math.isinf(upper):
+                    return lower  # above the top bound: report the bound
+                fraction = (rank - cumulative) / n
+                if lower <= 0.0:
+                    return upper * fraction
+                return lower * (upper / lower) ** fraction
+            cumulative += n
+            if not math.isinf(upper):
+                lower = upper
+        return lower
+
+    def quantile_ms(self, q: float) -> float | None:
+        seconds = self.quantile_seconds(q)
+        return None if seconds is None else round(seconds * 1000.0, 1)
+
+
+def labels_match(labels: Mapping[str, str], wanted: Mapping[str, str]) -> bool:
+    return all(labels.get(key) == value for key, value in wanted.items())
+
+
+def merge(rows: Iterable[Row], metric: str, wanted: Mapping[str, str] | None = None) -> MergedHistogram:
+    merged = MergedHistogram()
+    for row_metric, labels, buckets, count, total in rows:
+        if row_metric == metric and labels_match(labels, wanted or {}):
+            merged.add(buckets, count, total)
+    return merged
+
+
+def group_by(rows: Iterable[Row], metric: str, keys: tuple[str, ...]) -> dict[tuple[str, ...], MergedHistogram]:
+    groups: dict[tuple[str, ...], MergedHistogram] = {}
+    for row_metric, labels, buckets, count, total in rows:
+        if row_metric != metric:
+            continue
+        key = tuple(labels.get(name, "") for name in keys)
+        groups.setdefault(key, MergedHistogram()).add(buckets, count, total)
+    return groups
+
+
+def slo_result(slo: SpeedSlo, rows: Iterable[Row]) -> dict:
+    merged = merge(rows, slo.metric, slo.labels)
+    value = merged.quantile_ms(slo.percentile / 100.0)
+    if merged.count < slo.min_samples or value is None:
+        status = "no_data"
+    elif value <= slo.target_ms:
+        status = "pass"
+    else:
+        status = "fail"
+    return {
+        "id": slo.id,
+        "title": slo.title,
+        "description": slo.description,
+        "metric": slo.metric,
+        "labels": dict(slo.labels),
+        "percentile": slo.percentile,
+        "target_ms": slo.target_ms,
+        "min_samples": slo.min_samples,
+        "diagnostic": slo.diagnostic,
+        "n": merged.count,
+        "p50_ms": merged.quantile_ms(0.50),
+        "p95_ms": merged.quantile_ms(0.95),
+        "p99_ms": merged.quantile_ms(0.99),
+        "value_ms": value,
+        "status": status,
+    }
+
+
+def speed_verdict(slos: Iterable[SpeedSlo], rows: list[Row]) -> dict:
+    """Selfcheck verdict: a non-diagnostic SLO whose 1 h value is over target with n >= 20 fails."""
+
+    results = [slo_result(slo, rows) for slo in slos if not slo.diagnostic]
+    failures = [
+        {"id": result["id"], "value_ms": result["value_ms"], "target_ms": result["target_ms"], "n": result["n"]}
+        for result in results
+        if result["status"] == "fail" and result["n"] >= SELFCHECK_MIN_SAMPLES
+    ]
+    return {
+        "ok": not failures,
+        "window": SELFCHECK_WINDOW,
+        "failures": failures,
+        "slos": [{"id": result["id"], "status": result["status"], "value_ms": result["value_ms"], "n": result["n"]} for result in results],
+    }

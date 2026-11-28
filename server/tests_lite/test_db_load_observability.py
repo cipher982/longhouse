@@ -177,7 +177,7 @@ def test_runtime_sample_persists_only_safe_health_projection(monkeypatch, tmp_pa
     monkeypatch.setattr(
         sampler,
         "docker_curl",
-        lambda _container, path, _header: "longhouse_sqlite_wal_bytes 3\nunsafe_secret_metric 9\n"
+        lambda _container, path, _header: "longhouse_live_sqlite_wal_bytes 3\nunsafe_secret_metric 9\n"
         if path == "/metrics"
         else json.dumps(health),
     )
@@ -187,4 +187,4 @@ def test_runtime_sample_persists_only_safe_health_projection(monkeypatch, tmp_pa
     assert "health" not in row
     assert "migration" not in json.dumps(row)
     assert row["catalogd"]["writer_admission"]["labels"]["ingest"]["n"] == 2
-    assert [metric["name"] for metric in row["metrics"]] == ["longhouse_sqlite_wal_bytes"]
+    assert [metric["name"] for metric in row["metrics"]] == ["longhouse_live_sqlite_wal_bytes"]

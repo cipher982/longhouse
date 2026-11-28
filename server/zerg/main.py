@@ -143,6 +143,7 @@ from zerg.routers.session_chat import agents_router as agents_session_chat_route
 from zerg.routers.session_chat import router as session_chat_router
 from zerg.routers.session_inputs_attachments import agents_router as agents_session_inputs_attachments_router
 from zerg.routers.session_inputs_attachments import router as session_inputs_attachments_router
+from zerg.routers.speed import router as speed_router
 from zerg.routers.system import router as system_router
 from zerg.routers.telemetry import admin_router as telemetry_admin_router
 from zerg.routers.telemetry import beacon_router as telemetry_beacon_router
@@ -283,6 +284,12 @@ from zerg.middleware.access_log import AccessLogMiddleware
 
 app.add_middleware(AccessLogMiddleware)
 
+from zerg.middleware.request_metrics import RequestMetricsMiddleware
+
+# Outermost, so the histogram includes every middleware's cost. It reads the
+# route template the inner routers stamp on the shared scope.
+app.add_middleware(RequestMetricsMiddleware)
+
 # ---------------------------------------------------------------------------
 # API routers
 # ---------------------------------------------------------------------------
@@ -303,6 +310,7 @@ api_app.include_router(bug_reports_router)
 api_app.include_router(agents_bug_reports_router)
 api_app.include_router(observability_router)
 api_app.include_router(agents_observability_router)
+api_app.include_router(speed_router)
 api_app.include_router(agents_media_router)
 api_app.include_router(media_router)
 api_app.include_router(session_chat_router)

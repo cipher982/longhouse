@@ -956,6 +956,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/speed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Speed
+         * @description SLOs, propagation waterfall, route table, slowest exemplars, web vitals and the catalogd writer.
+         *
+         *     Percentiles come from per-minute bucket deltas in speed.db, so the current
+         *     minute is not in them yet. The catalogd writer's depth and slowest labels
+         *     are live (``writer.stats.v2``).
+         */
+        get: operations["read_speed_speed_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents/media/claims": {
         parameters: {
             query?: never;
@@ -10054,6 +10078,250 @@ export interface components {
              */
             range_kind: "byte_offset" | "record_ordinal";
         };
+        /** SpeedCanary */
+        SpeedCanary: {
+            /** Ok */
+            ok: boolean;
+            /** Required Hops Alive */
+            required_hops_alive: boolean;
+            /** Sse P95 Ms */
+            sse_p95_ms?: number | null;
+            /**
+             * Sse Sample Count
+             * @default 0
+             */
+            sse_sample_count: number;
+        };
+        /** SpeedCatalogWriter */
+        SpeedCatalogWriter: {
+            /** Available */
+            available: boolean;
+            /** Depth */
+            depth?: number | null;
+            /** Max Depth */
+            max_depth?: number | null;
+            /** Peak Depth */
+            peak_depth?: number | null;
+            /** Active Label */
+            active_label?: string | null;
+            /** Active Age Ms */
+            active_age_ms?: number | null;
+            /** Rejected Busy */
+            rejected_busy?: number | null;
+            /** Expired Before Execution */
+            expired_before_execution?: number | null;
+            /** Accepting */
+            accepting?: boolean | null;
+            /** @description Over the window, from speed.db */
+            queue_wait?: components["schemas"]["SpeedPercentiles"];
+            /** @description Over the window, from speed.db */
+            exec?: components["schemas"]["SpeedPercentiles"];
+            /**
+             * Slowest Labels
+             * @description Live rolling window, slowest exec p99 first
+             */
+            slowest_labels?: components["schemas"]["SpeedWriterLabel"][];
+        };
+        /** SpeedExemplar */
+        SpeedExemplar: {
+            /** Metric */
+            metric: string;
+            /** Labels */
+            labels: {
+                [key: string]: string;
+            };
+            /** Value Ms */
+            value_ms: number;
+            /** Ref Kind */
+            ref_kind: string;
+            /** Ref Id */
+            ref_id: string;
+            /** Minute */
+            minute: number;
+        };
+        /** SpeedHop */
+        SpeedHop: {
+            /** Hop */
+            hop: string;
+            /** Title */
+            title: string;
+            /**
+             * Source
+             * @description Where the number comes from
+             */
+            source: string;
+            /** N */
+            n?: number | null;
+            /** P50 Ms */
+            p50_ms?: number | null;
+            /** P95 Ms */
+            p95_ms?: number | null;
+            /**
+             * Diagnostic
+             * @default false
+             */
+            diagnostic: boolean;
+        };
+        /** SpeedLedgerInfo */
+        SpeedLedgerInfo: {
+            /**
+             * Available
+             * @description False when this runtime keeps no speed.db (not file-backed)
+             */
+            available: boolean;
+            /**
+             * Start Id
+             * @description Process start id stamped on rows this process wrote
+             */
+            start_id?: string | null;
+            /**
+             * Oldest Minute
+             * @description Unix seconds of the oldest stored minute
+             */
+            oldest_minute?: number | null;
+            /**
+             * Newest Minute
+             * @description Unix seconds of the newest stored minute
+             */
+            newest_minute?: number | null;
+            /**
+             * Minutes
+             * @description Distinct stored minutes
+             * @default 0
+             */
+            minutes: number;
+        };
+        /** SpeedPercentiles */
+        SpeedPercentiles: {
+            /**
+             * N
+             * @default 0
+             */
+            n: number;
+            /** P50 Ms */
+            p50_ms?: number | null;
+            /** P95 Ms */
+            p95_ms?: number | null;
+            /** P99 Ms */
+            p99_ms?: number | null;
+        };
+        /** SpeedResponse */
+        SpeedResponse: {
+            /**
+             * Window
+             * @enum {string}
+             */
+            window: "1h" | "24h" | "7d";
+            /** Window Seconds */
+            window_seconds: number;
+            /** Generated At Ms */
+            generated_at_ms: number;
+            ledger: components["schemas"]["SpeedLedgerInfo"];
+            /** Slos */
+            slos: components["schemas"]["SpeedSloResult"][];
+            /** Waterfall */
+            waterfall: components["schemas"]["SpeedHop"][];
+            /** Routes */
+            routes: components["schemas"]["SpeedRoute"][];
+            /** Exemplars */
+            exemplars: components["schemas"]["SpeedExemplar"][];
+            /** Web Vitals */
+            web_vitals: components["schemas"]["SpeedWebVital"][];
+            catalog_writer: components["schemas"]["SpeedCatalogWriter"];
+            canary: components["schemas"]["SpeedCanary"];
+        };
+        /** SpeedRoute */
+        SpeedRoute: {
+            /** Route */
+            route: string;
+            /** Method */
+            method: string;
+            /** N */
+            n: number;
+            /** Rate Per Min */
+            rate_per_min: number;
+            /** Error Pct */
+            error_pct: number;
+            /** P50 Ms */
+            p50_ms?: number | null;
+            /** P95 Ms */
+            p95_ms?: number | null;
+            /** P99 Ms */
+            p99_ms?: number | null;
+        };
+        /** SpeedSloResult */
+        SpeedSloResult: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+            /** Metric */
+            metric: string;
+            /** Labels */
+            labels: {
+                [key: string]: string;
+            };
+            /** Percentile */
+            percentile: number;
+            /** Target Ms */
+            target_ms: number;
+            /** Min Samples */
+            min_samples: number;
+            /** Diagnostic */
+            diagnostic: boolean;
+            /** N */
+            n: number;
+            /** P50 Ms */
+            p50_ms?: number | null;
+            /** P95 Ms */
+            p95_ms?: number | null;
+            /** P99 Ms */
+            p99_ms?: number | null;
+            /**
+             * Value Ms
+             * @description The SLO's own percentile
+             */
+            value_ms?: number | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pass" | "fail" | "no_data";
+        };
+        /** SpeedWebVital */
+        SpeedWebVital: {
+            /**
+             * Name
+             * @enum {string}
+             */
+            name: "LCP" | "INP" | "TTFB" | "CLS";
+            /**
+             * Unit
+             * @enum {string}
+             */
+            unit: "ms" | "score";
+            /** N */
+            n: number;
+            /** P50 */
+            p50?: number | null;
+            /** P75 */
+            p75?: number | null;
+            /** P95 */
+            p95?: number | null;
+        };
+        /** SpeedWriterLabel */
+        SpeedWriterLabel: {
+            /** Label */
+            label: string;
+            /** N */
+            n: number;
+            /** Exec P99 Ms */
+            exec_p99_ms: number;
+            /** Queue Wait P99 Ms */
+            queue_wait_p99_ms: number;
+        };
         /**
          * StartupContextItemResponse
          * @description One recent session summary for startup continuity injection.
@@ -12358,6 +12626,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProductHealthCheckSummaryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_speed_speed_get: {
+        parameters: {
+            query?: {
+                /** @description Rollup window */
+                window?: "1h" | "24h" | "7d";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeedResponse"];
                 };
             };
             /** @description Validation Error */

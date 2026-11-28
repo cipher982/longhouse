@@ -20,6 +20,7 @@ from zerg.catalogd.protocol import ProtocolError
 from zerg.catalogd.protocol import decode_frame
 from zerg.catalogd.protocol import encode_frame
 from zerg.catalogd.protocol import read_frame
+from zerg.metrics import catalog_rpc_seconds
 
 _SAFE_RETRY_METHODS = {
     # create is an idempotent mutation keyed by caller-supplied token_id. It is
@@ -50,6 +51,7 @@ _SAFE_RETRY_METHODS = {
     "session.runtime.apply.v2",
     "ping.v2",
     "schema.v2",
+    "writer.stats.v2",
     "writer.admission.activation.read.v2",
     "writer.admission.activation.record.v2",
     "session.alias.resolve.v2",
@@ -290,6 +292,7 @@ class CatalogClient:
             raise ValueError("timeout_seconds must be positive")
         safe_to_retry = method in _SAFE_RETRY_METHODS
         deadline = asyncio.get_running_loop().time() + timeout
+        started = time.monotonic()
         try:
             # One persistent socket plus a process-wide mutex turned unrelated
             # catalog RPCs into a head-of-line queue. Slow snapshots exhausted
@@ -327,6 +330,10 @@ class CatalogClient:
                 f"catalogd deadline exceeded for {method}",
                 outcome_unknown=True,
             ) from exc
+        finally:
+            # The caller's view: admission gate, retries, transport, catalogd
+            # queue and execution. Failures count too; a timeout is the tail.
+            catalog_rpc_seconds.labels(method=method).observe(time.monotonic() - started)
         raise AssertionError("unreachable")
 
     async def _call_once(self, method: str, params: dict[str, Any], timeout_seconds: float) -> dict[str, Any]:
@@ -388,6 +395,7 @@ def call_catalogd_sync(
         params=params or {},
     )
     frame = _encode_request(request)
+    started = time.monotonic()
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(timeout_seconds)
@@ -400,6 +408,9 @@ def call_catalogd_sync(
             response = decode_frame(header + _recv_exact(connection, payload_length))
     except (EOFError, OSError, ProtocolError) as exc:
         raise CatalogUnavailable(f"catalogd unavailable for {method}") from exc
+    finally:
+        # One attempt; a gateway that retries observes each attempt.
+        catalog_rpc_seconds.labels(method=method).observe(time.monotonic() - started)
     if not isinstance(response, CatalogRpcResponse) or response.id != request.id:
         raise CatalogUnavailable("catalogd returned a mismatched response")
     if response.error is not None:

@@ -100,6 +100,8 @@ from zerg.services.timeline_session_listing import TimelineSessionCardResponse
 from zerg.services.timeline_session_listing import TimelineSessionListParams
 from zerg.services.timeline_session_listing import TimelineSessionsListResponse
 from zerg.services.timeline_session_stream import validate_timeline_stream_contract
+from zerg.speed.ledger import earliest_publish
+from zerg.speed.ledger import observe_push
 from zerg.utils.server_timing import ServerTimingRecorder
 
 logger = logging.getLogger(__name__)
@@ -1789,6 +1791,10 @@ async def _live_catalog_workspace_stream(
         delta_task_seq = 0
         delta_rerun = False
         delta_seq = 0
+        # Earliest publish behind the running delta read, and behind the rerun it owes.
+        delta_published = None
+        delta_rerun_published = None
+        push_stream = "canary" if include_canary_markers else "workspace"
         try:
             while not await request.is_disconnected():
                 if delta_task is not None and delta_task.done():
@@ -1807,11 +1813,21 @@ async def _live_catalog_workspace_stream(
                                 default=str,
                             ),
                         }
+                        observe_push(f"{push_stream}_delta", delta_published, session_id=str(session_id))
+                    delta_published = None
                     if delta_rerun and owner_id is not None:
                         delta_rerun = False
                         delta_task_seq = delta_seq
+                        delta_published, delta_rerun_published = delta_rerun_published, None
                         delta_task = asyncio.create_task(_workspace_projection_delta(session_id, owner_id))
                 message, lifecycle_message = await _wait_for_workspace_stream_messages(subscription, lifecycle_subscription, delta_task)
+                if subscription.take_overflow() or lifecycle_subscription.take_overflow():
+                    # A lost wake cannot be re-derived here. End the response:
+                    # the client reconnects with its Last-Event-ID and either
+                    # replays from the topic buffer or gets a replay_gap and
+                    # reconciles from durable state.
+                    logger.info("workspace stream overflowed session=%s; ending response for resume", session_id)
+                    return
                 if lifecycle_message is not None and lifecycle_message.payload.get("kind") == "runtime_lifecycle":
                     lifecycle = lifecycle_message.payload.get("host_lifecycle")
                     if isinstance(lifecycle, dict):
@@ -1865,9 +1881,11 @@ async def _live_catalog_workspace_stream(
                     delta_seq = message.seq
                     if delta_task is None:
                         delta_task_seq = delta_seq
+                        delta_published = earliest_publish([message])
                         delta_task = asyncio.create_task(_workspace_projection_delta(session_id, owner_id))
                     else:
                         delta_rerun = True
+                        delta_rerun_published = earliest_publish([message], delta_rerun_published)
                 yield {
                     "event": "workspace_changed",
                     "id": str(message.seq),
@@ -1888,6 +1906,7 @@ async def _live_catalog_workspace_stream(
                         }
                     ),
                 }
+                observe_push(push_stream, earliest_publish([message]), session_id=str(session_id))
         finally:
             if delta_task is not None:
                 delta_task.cancel()

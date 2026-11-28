@@ -263,6 +263,9 @@ def test_machine_stream_survives_transient_catalog_saturation(monkeypatch):
         def __exit__(self, *_args):
             return None
 
+        def take_overflow(self):
+            return False
+
         async def next_message(self, *, timeout):
             assert timeout == 30.0
             return self.messages.pop(0)

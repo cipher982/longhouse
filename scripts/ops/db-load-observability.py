@@ -34,16 +34,18 @@ PROMETHEUS_SAMPLE = re.compile(r"^(?P<name>[a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(?P<lab
 PROMETHEUS_LABEL = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:\\\\|\\\"|[^"])*)"')
 _SAFE_METRIC_NAMES = frozenset(
     {
-        "longhouse_sqlite_wal_bytes",
+        # The retired WriteSerializer gauges are gone; catalogd's writer is
+        # exported from its writer.stats.v2 RPC (zerg/speed/catalogd_stats.py).
         "longhouse_live_sqlite_wal_bytes",
-        "longhouse_write_serializer_queue_depth",
-        "longhouse_write_serializer_writer_active",
-        "longhouse_write_serializer_queue_wait_ms",
-        "longhouse_write_serializer_exec_ms",
-        "longhouse_live_write_serializer_queue_depth",
-        "longhouse_live_write_serializer_writer_active",
-        "longhouse_live_write_serializer_queue_wait_ms",
-        "longhouse_live_write_serializer_exec_ms",
+        "longhouse_catalog_writer_depth",
+        "longhouse_catalog_writer_peak_depth",
+        "longhouse_catalog_writer_active_age_ms",
+        "longhouse_catalog_writer_rejected_busy_total",
+        "longhouse_catalog_writer_expired_before_execution_total",
+        "catalog_writer_queue_wait_seconds_count",
+        "catalog_writer_queue_wait_seconds_sum",
+        "catalog_writer_exec_seconds_count",
+        "catalog_writer_exec_seconds_sum",
     }
 )
 _SAFE_ADMISSION_FIELDS = (

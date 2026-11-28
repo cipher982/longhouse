@@ -11,7 +11,15 @@ Topics:
 
 Payloads are small JSON-serializable dicts. SSE loops translate them to
 frame-specific shapes. Bounded queues drop-oldest to keep a slow subscriber
-from blocking publishers; the drop count surfaces via Prometheus.
+from blocking publishers. A drop is never silent: it counts in
+``pubsub_overflow_total{topic}`` and raises the subscription's overflow flag,
+which the consumer takes (``take_overflow``) and answers by reading the full
+state again (list streams) or by ending the response so the client resumes
+from its Last-Event-ID (workspace streams).
+
+Every message carries ``published_at`` (monotonic) and ``published_at_ms``
+(wall clock), so a stream can time publish -> SSE write
+(``stream_push_seconds``).
 
 This is a process-local pubsub. Multi-worker deployments need a cross-worker
 fan-out path (Redis, Postgres LISTEN, etc.) before this helps at scale;
@@ -22,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from collections import OrderedDict
 from collections import defaultdict
@@ -32,16 +41,24 @@ from datetime import datetime
 from datetime import timezone
 from typing import Any
 
+from zerg.metrics import pubsub_overflow_total
+
 logger = logging.getLogger(__name__)
 
 
 @dataclass
 class PubsubMessage:
-    """Lightweight envelope. `seq` is a per-topic monotonic cursor usable for Last-Event-ID."""
+    """Lightweight envelope. `seq` is a per-topic monotonic cursor usable for Last-Event-ID.
+
+    ``published_at`` is ``time.monotonic()`` at publish (0.0 when unknown, as
+    in hand-built test messages); ``published_at_ms`` is the wall clock.
+    """
 
     seq: int
     topic: str
     payload: dict[str, Any]
+    published_at: float = 0.0
+    published_at_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -56,11 +73,24 @@ class ReplayGap:
 
 
 class _Subscriber:
-    __slots__ = ("queue", "drops")
+    __slots__ = ("queue", "drops", "overflowed")
 
     def __init__(self, maxsize: int) -> None:
         self.queue: asyncio.Queue[PubsubMessage] = asyncio.Queue(maxsize=maxsize)
         self.drops: int = 0
+        # Set when a message for this subscriber was lost; cleared by take_overflow().
+        self.overflowed: bool = False
+
+
+def _topic_kind(topic: str) -> str:
+    """Bounded metric label: ``session:<id>`` -> ``session``."""
+    return topic.split(":", 1)[0]
+
+
+def _count_overflow(topic: str, sub: _Subscriber) -> None:
+    sub.drops += 1
+    sub.overflowed = True
+    pubsub_overflow_total.labels(topic=_topic_kind(topic)).inc()
 
 
 @dataclass
@@ -95,7 +125,13 @@ class SessionPubsub:
         if state.buffer.maxlen != self._buffer_size:
             # First-touch sizing for defaultdict-created states.
             state.buffer = deque(state.buffer, maxlen=self._buffer_size)
-        msg = PubsubMessage(seq=state.next_seq, topic=topic, payload=payload)
+        msg = PubsubMessage(
+            seq=state.next_seq,
+            topic=topic,
+            payload=payload,
+            published_at=time.monotonic(),
+            published_at_ms=int(time.time() * 1000),
+        )
         state.next_seq += 1
         state.buffer.append(msg)
 
@@ -103,13 +139,14 @@ class SessionPubsub:
             try:
                 sub.queue.put_nowait(msg)
             except asyncio.QueueFull:
-                # Drop-oldest: remove one, try again. If still full, count drop.
+                # Drop-oldest: remove one and enqueue the new message. Either
+                # way one message is lost to this subscriber.
                 try:
                     sub.queue.get_nowait()
                     sub.queue.put_nowait(msg)
-                    sub.drops += 1
                 except (asyncio.QueueEmpty, asyncio.QueueFull):
-                    sub.drops += 1
+                    pass
+                _count_overflow(topic, sub)
         return msg.seq
 
     # ---------------------------------------------------------------- subscribe
@@ -124,7 +161,9 @@ class SessionPubsub:
                     try:
                         sub.queue.put_nowait(msg)
                     except asyncio.QueueFull:
-                        # Replay filled the queue; caller must drain before subscribing live.
+                        # Replay does not fit: the rest of it is lost, which
+                        # the consumer learns through the overflow flag.
+                        _count_overflow(topic, sub)
                         break
 
         state.subscribers.add(sub)
@@ -204,6 +243,17 @@ class _Subscription:
     @property
     def drops(self) -> int:
         return self._sub.drops
+
+    def take_overflow(self) -> bool:
+        """True once after any message for this subscription was dropped.
+
+        The queue holds invalidations, so a lost one means the consumer's view
+        may be stale in a way no later message repairs. Taking the flag clears
+        it; the consumer then re-reads everything (or ends the stream).
+        """
+        overflowed = self._sub.overflowed
+        self._sub.overflowed = False
+        return overflowed
 
     async def next_message(self, timeout: float | None = None) -> PubsubMessage | None:
         """Wait for the next message. Returns None on timeout."""

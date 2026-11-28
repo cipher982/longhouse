@@ -277,6 +277,61 @@ try:
         buckets=(0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1_000),
     )
 
+    # ------------------------------------------------------------------
+    # Speed ledger instruments (zerg/speed). Log-spaced buckets, so every
+    # percentile read back from speed.db is within ~14 % at any scale.
+    # Labels stay bounded: route templates, RPC method names, stream kinds.
+    # ------------------------------------------------------------------
+    from zerg.speed.buckets import LATENCY_BUCKETS_SECONDS  # noqa: WPS433
+
+    http_request_seconds = Histogram(
+        "http_request_seconds",
+        "HTTP request latency by matched route template; SSE and WebSocket routes are excluded",
+        labelnames=("route", "method", "status_class"),
+        buckets=LATENCY_BUCKETS_SECONDS,
+    )
+
+    catalog_rpc_seconds = Histogram(
+        "catalog_rpc_seconds",
+        "catalogd RPC latency as the server sees it (admission, transport, queue and execution)",
+        labelnames=("method",),
+        buckets=LATENCY_BUCKETS_SECONDS,
+    )
+
+    stream_push_seconds = Histogram(
+        "stream_push_seconds",
+        "Pubsub publish to SSE frame written, from the earliest wake behind the frame",
+        labelnames=("stream",),
+        buckets=LATENCY_BUCKETS_SECONDS,
+    )
+
+    pubsub_overflow_total = Counter(
+        "pubsub_overflow_total",
+        "Pubsub messages dropped because a subscriber queue was full, by topic kind",
+        labelnames=("topic",),
+    )
+
+    timeline_paint_seconds = Histogram(
+        "timeline_paint_seconds",
+        "Timeline/rail stream frame to client paint. hop=arrival is client-only; hop=server is server write to paint",
+        labelnames=("surface", "view", "hop"),
+        buckets=LATENCY_BUCKETS_SECONDS,
+    )
+
+    web_vitals_seconds = Histogram(
+        "web_vitals_seconds",
+        "Browser web vitals (LCP, INP, TTFB) per page load",
+        labelnames=("name", "page"),
+        buckets=LATENCY_BUCKETS_SECONDS,
+    )
+
+    web_vitals_cls = Histogram(
+        "web_vitals_cls",
+        "Browser cumulative layout shift per page load (unitless)",
+        labelnames=("page",),
+        buckets=(0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.15, 0.25, 0.4, 0.6, 1.0, 2.0),
+    )
+
     build_identity_info = Gauge(
         "longhouse_build_info",
         "Runtime build identity for correlating retained telemetry with deployments",
@@ -371,83 +426,10 @@ try:
 
     # ------------------------------------------------------------------
     # God-view gauges: current operational state, refreshed at scrape time
-    # (see routers/metrics.py::_refresh_dynamic_gauges). These turn the
-    # point-in-time /health write-serializer view and the latest-per-device
-    # heartbeat snapshots into retained Prometheus time series so a single
-    # dashboard can show where time goes across devices + instance.
+    # (see routers/metrics.py::_refresh_dynamic_gauges). The catalogd writer
+    # (queue wait, exec, depth) is exported by zerg.speed.catalogd_stats as a
+    # custom collector; these cover the Live Store file and devices.
     # ------------------------------------------------------------------
-
-    # Server-side WriteSerializer current state (from get_metrics()).
-    write_serializer_queue_depth = Gauge(
-        "longhouse_write_serializer_queue_depth",
-        "WriteSerializer pending queue depth at scrape time",
-    )
-
-    write_serializer_writer_active = Gauge(
-        "longhouse_write_serializer_writer_active",
-        "Whether a WriteSerializer writer currently holds the slot (1/0)",
-    )
-
-    write_serializer_active_age_ms = Gauge(
-        "longhouse_write_serializer_active_age_ms",
-        "Age of the currently active WriteSerializer write in milliseconds",
-    )
-
-    write_serializer_idle_queue_stalled = Gauge(
-        "longhouse_write_serializer_idle_queue_stalled",
-        "Whether the WriteSerializer queue is nonempty but no writer is active (1/0)",
-    )
-
-    # Rolling per-label queue-wait / exec percentiles (p50/p95/p99).
-    write_serializer_queue_wait_ms = Gauge(
-        "longhouse_write_serializer_queue_wait_ms",
-        "Rolling WriteSerializer queue-wait latency per label and quantile (ms)",
-        labelnames=("label", "quantile"),
-    )
-
-    write_serializer_exec_ms = Gauge(
-        "longhouse_write_serializer_exec_ms",
-        "Rolling WriteSerializer exec latency per label and quantile (ms)",
-        labelnames=("label", "quantile"),
-    )
-
-    # SQLite WAL pressure: cheapest leading indicator of write backpressure.
-    sqlite_wal_bytes = Gauge(
-        "longhouse_sqlite_wal_bytes",
-        "Current SQLite WAL file size in bytes",
-    )
-
-    live_write_serializer_queue_depth = Gauge(
-        "longhouse_live_write_serializer_queue_depth",
-        "Live Store WriteSerializer pending queue depth at scrape time",
-    )
-
-    live_write_serializer_writer_active = Gauge(
-        "longhouse_live_write_serializer_writer_active",
-        "Whether the Live Store WriteSerializer writer currently holds the slot (1/0)",
-    )
-
-    live_write_serializer_active_age_ms = Gauge(
-        "longhouse_live_write_serializer_active_age_ms",
-        "Age of the currently active Live Store WriteSerializer write in milliseconds",
-    )
-
-    live_write_serializer_idle_queue_stalled = Gauge(
-        "longhouse_live_write_serializer_idle_queue_stalled",
-        "Whether the Live Store WriteSerializer queue is nonempty but no writer is active (1/0)",
-    )
-
-    live_write_serializer_queue_wait_ms = Gauge(
-        "longhouse_live_write_serializer_queue_wait_ms",
-        "Rolling Live Store WriteSerializer queue-wait latency per label and quantile (ms)",
-        labelnames=("label", "quantile"),
-    )
-
-    live_write_serializer_exec_ms = Gauge(
-        "longhouse_live_write_serializer_exec_ms",
-        "Rolling Live Store WriteSerializer exec latency per label and quantile (ms)",
-        labelnames=("label", "quantile"),
-    )
 
     live_sqlite_wal_bytes = Gauge(
         "longhouse_live_sqlite_wal_bytes",
@@ -546,6 +528,11 @@ try:
         labelnames=("device",),
     )
 
+    # catalogd's writer histograms and gauges, from its writer.stats.v2 RPC.
+    from zerg.speed.catalogd_stats import register_catalogd_collector  # noqa: WPS433
+
+    register_catalogd_collector()
+
 except ModuleNotFoundError:  # pragma: no cover – metrics disabled when lib absent
 
     class _NoopCounter:  # noqa: D401 – tiny helper
@@ -617,21 +604,15 @@ except ModuleNotFoundError:  # pragma: no cover – metrics disabled when lib ab
     canary_latency_seconds = _NoopHistogram()  # type: ignore[assignment]
     canary_observations_total = _NoopCounter()  # type: ignore[assignment]
     canary_seq_last_seen = _NoopGauge()  # type: ignore[assignment]
+    http_request_seconds = _NoopHistogram()  # type: ignore[assignment]
+    catalog_rpc_seconds = _NoopHistogram()  # type: ignore[assignment]
+    stream_push_seconds = _NoopHistogram()  # type: ignore[assignment]
+    pubsub_overflow_total = _NoopCounter()  # type: ignore[assignment]
+    timeline_paint_seconds = _NoopHistogram()  # type: ignore[assignment]
+    web_vitals_seconds = _NoopHistogram()  # type: ignore[assignment]
+    web_vitals_cls = _NoopHistogram()  # type: ignore[assignment]
 
     # God-view gauges (see the configured branch above).
-    write_serializer_queue_depth = _NoopGauge()  # type: ignore[assignment]
-    write_serializer_writer_active = _NoopGauge()  # type: ignore[assignment]
-    write_serializer_active_age_ms = _NoopGauge()  # type: ignore[assignment]
-    write_serializer_idle_queue_stalled = _NoopGauge()  # type: ignore[assignment]
-    write_serializer_queue_wait_ms = _NoopGauge()  # type: ignore[assignment]
-    write_serializer_exec_ms = _NoopGauge()  # type: ignore[assignment]
-    sqlite_wal_bytes = _NoopGauge()  # type: ignore[assignment]
-    live_write_serializer_queue_depth = _NoopGauge()  # type: ignore[assignment]
-    live_write_serializer_writer_active = _NoopGauge()  # type: ignore[assignment]
-    live_write_serializer_active_age_ms = _NoopGauge()  # type: ignore[assignment]
-    live_write_serializer_idle_queue_stalled = _NoopGauge()  # type: ignore[assignment]
-    live_write_serializer_queue_wait_ms = _NoopGauge()  # type: ignore[assignment]
-    live_write_serializer_exec_ms = _NoopGauge()  # type: ignore[assignment]
     live_sqlite_wal_bytes = _NoopGauge()  # type: ignore[assignment]
     live_archive_outbox_pending = _NoopGauge()  # type: ignore[assignment]
     live_archive_outbox_failed = _NoopGauge()  # type: ignore[assignment]
