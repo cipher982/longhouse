@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import secrets
+import select
 import socket
 import struct
 import time
@@ -265,6 +266,66 @@ class CatalogRemoteError(RuntimeError):
         self.details = response_error.details
 
 
+class _Connection:
+    """One socket to the daemon, used by one call at a time."""
+
+    __slots__ = ("loop", "reader", "socket_identity", "writer")
+
+    def __init__(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        *,
+        loop: asyncio.AbstractEventLoop,
+        socket_identity: tuple[int, int] | None,
+    ) -> None:
+        self.reader = reader
+        self.writer = writer
+        self.loop = loop
+        self.socket_identity = socket_identity
+
+    def idle_and_open(self) -> bool:
+        """Still usable: no EOF, nothing unsolicited to read, not closing.
+
+        The daemon never writes to an idle connection, so a readable socket
+        here means the peer closed it (or broke the protocol).
+        """
+
+        if self.writer.is_closing() or self.reader.at_eof() or self.reader._buffer:  # type: ignore[attr-defined]
+            return False
+        sock = self.writer.get_extra_info("socket")
+        if sock is None:
+            return False
+        try:
+            poller = select.poll()  # select() cannot take a descriptor past FD_SETSIZE
+            poller.register(sock.fileno(), select.POLLIN)
+            return not poller.poll(0)
+        except (OSError, ValueError):
+            return False
+
+    def discard(self) -> None:
+        """Drop the socket without awaiting, from any loop (its own may be closed)."""
+        try:
+            self.writer.transport.abort()
+        except RuntimeError:
+            pass
+
+    async def close(self) -> None:
+        self.writer.close()
+        try:
+            await self.writer.wait_closed()
+        except (OSError, RuntimeError):
+            pass
+
+
+def _socket_identity(socket_path: Path) -> tuple[int, int] | None:
+    try:
+        entry = os.stat(socket_path)
+    except OSError:
+        return None
+    return (entry.st_dev, entry.st_ino)
+
+
 class CatalogClient:
     def __init__(
         self,
@@ -273,7 +334,16 @@ class CatalogClient:
         default_timeout_seconds: float | None = None,
         max_concurrency: int = DEFAULT_CATALOG_RPC_MAX_CONCURRENCY,
         reader_socket_path: Path | None = None,
+        reuse_connections: bool = False,
     ) -> None:
+        """``reuse_connections`` keeps finished calls' sockets for later calls.
+
+        Only for a peer that serves many requests per connection, as catalogd
+        does. Opening a socket per call cost a connect, an accept and a new
+        handler task on the daemon's event loop for every RPC, which the
+        daemon pays under the same GIL as its writer.
+        """
+
         if max_concurrency <= 0:
             raise ValueError("max_concurrency must be positive")
         self.socket_path = socket_path
@@ -284,10 +354,69 @@ class CatalogClient:
         self.reader_socket_path = reader_socket_path
         self.default_timeout_seconds = default_catalog_rpc_timeout_seconds() if default_timeout_seconds is None else default_timeout_seconds
         self.max_concurrency = max_concurrency
+        self.reuse_connections = reuse_connections
         self._admission = asyncio.Semaphore(max_concurrency)
+        # Idle connections per socket path: a connection belongs to the
+        # process (catalogd or the reader) that accepted it.
+        self._idle: dict[Path, list[_Connection]] = {}
 
     async def close(self) -> None:
-        """Compatibility no-op; each call owns and closes its connection."""
+        """Close idle reused connections; a call in flight closes its own."""
+
+        idle = [connection for connections in self._idle.values() for connection in connections]
+        self._idle = {}
+        loop = asyncio.get_running_loop()
+        for connection in idle:
+            if connection.loop is loop:
+                await connection.close()
+            else:
+                connection.discard()
+
+    def _checkout(self, socket_path: Path) -> _Connection | None:
+        """An idle connection to the process that owns this socket now, if any.
+
+        A restart or a warm handoff replaces the socket file, so a connection
+        made to an older inode is dropped with the rest of that path's: its
+        process is gone or going, and its peers were made to the same one.
+        """
+
+        idle = self._idle.get(socket_path)
+        if not idle:
+            return None
+        loop = asyncio.get_running_loop()
+        identity = _socket_identity(socket_path)
+        while idle:
+            connection = idle.pop()
+            if connection.loop is not loop:
+                # Made on another (possibly closed) loop; it cannot be awaited here.
+                connection.discard()
+                continue
+            if identity is None or connection.socket_identity != identity:
+                for item in [connection, *idle]:
+                    item.discard()
+                idle.clear()
+                return None
+            if connection.idle_and_open():
+                return connection
+            connection.discard()
+        return None
+
+    def _keep(self, socket_path: Path, connection: _Connection) -> bool:
+        """Return a finished call's connection to its path's idle set, if it may carry another."""
+
+        idle = self._idle.setdefault(socket_path, [])
+        if not self.reuse_connections or len(idle) >= self.max_concurrency or not connection.idle_and_open():
+            return False
+        idle.append(connection)
+        return True
+
+    async def _drop_idle(self, socket_path: Path) -> None:
+        loop = asyncio.get_running_loop()
+        for connection in self._idle.pop(socket_path, []):
+            if connection.loop is loop:
+                await connection.close()
+            else:
+                connection.discard()
 
     async def call(
         self,
@@ -359,23 +488,33 @@ class CatalogClient:
             params=params,
         )
         frame = _encode_request(request)
-        writer: asyncio.StreamWriter | None = None
+        socket_path = self.socket_path_for(method)
+        connection = self._checkout(socket_path) if self.reuse_connections else None
+        reused = connection is not None
+        finished = False
         try:
-            reader, writer = await asyncio.open_unix_connection(self.socket_path_for(method))
-            writer.write(frame)
-            await writer.drain()
-            response = await read_frame(reader)
+            if connection is None:
+                identity = _socket_identity(socket_path)
+                reader, writer = await asyncio.open_unix_connection(socket_path)
+                connection = _Connection(reader, writer, loop=asyncio.get_running_loop(), socket_identity=identity)
+            connection.writer.write(frame)
+            await connection.writer.drain()
+            response = await read_frame(connection.reader)
+            if not isinstance(response, CatalogRpcResponse):
+                raise ProtocolError("invalid_request", "catalogd returned a request frame")
+            if response.id != request.id:
+                raise ProtocolError("invalid_request", "catalogd response id mismatch")
+            finished = True
+        except (OSError, EOFError, ProtocolError, asyncio.IncompleteReadError):
+            if reused:
+                # The process closed it; its other idle ones are suspect too.
+                await self._drop_idle(socket_path)
+            raise
         finally:
-            if writer is not None:
-                writer.close()
-                try:
-                    await writer.wait_closed()
-                except OSError:
-                    pass
-        if not isinstance(response, CatalogRpcResponse):
-            raise ProtocolError("invalid_request", "catalogd returned a request frame")
-        if response.id != request.id:
-            raise ProtocolError("invalid_request", "catalogd response id mismatch")
+            # Cancelled or failed mid-call, an answer may still arrive on the
+            # socket, so it can never carry another call.
+            if connection is not None and not (finished and self._keep(socket_path, connection)):
+                await connection.close()
         if response.error is not None:
             raise CatalogRemoteError(response.error)
         return response.result or {}

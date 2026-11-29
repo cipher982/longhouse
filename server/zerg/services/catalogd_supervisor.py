@@ -76,14 +76,16 @@ class CatalogdSupervisor:
         self.socket_path = socket_path
         self.status_path = socket_path.with_name("catalogd-status.json")
         # Background reads (routing.READER_METHODS) go to the read-only
-        # sibling process; everything else goes to catalogd.
+        # sibling process; everything else goes to catalogd. Both serve many
+        # requests per connection, so the clients reuse their sockets.
         self.reader_socket_path = socket_path.with_name(CATALOG_READER_SOCKET_NAME)
         self.reader_status_path = socket_path.with_name("catalogd-reader-status.json")
-        self.client = CatalogClient(socket_path, reader_socket_path=self.reader_socket_path)
+        self.client = CatalogClient(socket_path, reader_socket_path=self.reader_socket_path, reuse_connections=True)
         self.projector_client = CatalogClient(
             socket_path,
             default_timeout_seconds=CATALOGD_PROJECTOR_RPC_TIMEOUT_SECONDS,
             reader_socket_path=self.reader_socket_path,
+            reuse_connections=True,
         )
         self.reader_health_client = CatalogClient(self.reader_socket_path)
         self._task: asyncio.Task | None = None
@@ -239,8 +241,8 @@ class CatalogdSupervisor:
 
     async def stop(self) -> None:
         self._stopping = True
-        # Catalog calls own short-lived connections. Keep the compatibility
-        # close boundary before SIGTERM so future client resources drain first.
+        # Close the clients' idle connections before SIGTERM so the daemon's
+        # shutdown does not wait on them.
         await self.client.close()
         await self.projector_client.close()
         await self.reader_health_client.close()

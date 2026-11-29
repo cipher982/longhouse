@@ -286,3 +286,128 @@ async def test_sync_health_client_roundtrip(socket_path):
     finally:
         server.close()
         await server.wait_closed()
+
+
+async def _counting_server(socket_path, *, close_after_response: bool = False):
+    state = {"connections": 0, "requests": 0}
+
+    async def handle(reader, writer):
+        state["connections"] += 1
+        try:
+            while True:
+                request = await read_frame(reader)
+                assert isinstance(request, CatalogRpcRequest)
+                state["requests"] += 1
+                if request.method == "slow.v2":
+                    await asyncio.sleep(0.2)
+                await write_frame(writer, CatalogRpcResponse(id=request.id, result={"n": state["requests"]}))
+                if close_after_response:
+                    break
+        except (EOFError, asyncio.IncompleteReadError, OSError, ValueError):
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_unix_server(handle, path=socket_path)
+    return server, state
+
+
+@pytest.mark.asyncio
+async def test_reusing_client_carries_sequential_calls_on_one_connection(socket_path):
+    server, state = await _counting_server(socket_path)
+    client = CatalogClient(socket_path, reuse_connections=True)
+    try:
+        for _ in range(5):
+            await client.call("ping.v2")
+        assert state == {"connections": 1, "requests": 5}
+        # Concurrent calls each get their own socket; all of them are kept.
+        await asyncio.gather(*(client.call("slow.v2", timeout_seconds=1.0) for _ in range(3)))
+        assert state["connections"] == 3
+        await asyncio.gather(*(client.call("ping.v2") for _ in range(3)))
+        assert state["connections"] == 3
+    finally:
+        await client.close()
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_reusing_client_drops_a_connection_its_peer_closed(socket_path):
+    server, state = await _counting_server(socket_path, close_after_response=True)
+    client = CatalogClient(socket_path, reuse_connections=True)
+    try:
+        await client.call("ping.v2")
+        await asyncio.sleep(0.05)  # the peer's close reaches this side
+        # Not a retry-safe method: a stale socket would surface as unavailable.
+        assert await client.call("session.input.link_events.v2", {}) == {"n": 2}
+        assert state["connections"] == 2
+    finally:
+        await client.close()
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_reusing_client_follows_a_replaced_socket(socket_path):
+    """A restarted daemon or a warm handoff replaces the socket file; old connections are not reused."""
+
+    first, first_state = await _counting_server(socket_path)
+    client = CatalogClient(socket_path, reuse_connections=True)
+    second = None
+    try:
+        await client.call("ping.v2")
+        # The successor binds a new socket at the same path while the old
+        # daemon still holds its (now unreachable by path) connections.
+        socket_path.unlink()
+        second, second_state = await _counting_server(socket_path)
+        await client.call("ping.v2")
+        assert first_state["requests"] == 1
+        assert second_state == {"connections": 1, "requests": 1}
+    finally:
+        await client.close()
+        first.close()
+        await first.wait_closed()
+        if second is not None:
+            second.close()
+            await second.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_reusing_client_never_reuses_a_connection_whose_call_timed_out(socket_path):
+    server, state = await _counting_server(socket_path)
+    client = CatalogClient(socket_path, reuse_connections=True)
+    try:
+        with pytest.raises(CatalogUnavailable, match="deadline exceeded"):
+            await client.call("slow.v2", timeout_seconds=0.05)
+        # The late answer to the abandoned call must not be read as this one's.
+        assert await client.call("ping.v2") == {"n": 2}
+        assert state["connections"] == 2
+    finally:
+        await client.close()
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_reusing_client_keeps_one_idle_set_per_routed_socket(socket_path):
+    """Reader-routed methods and catalogd methods never share a socket."""
+
+    from zerg.catalogd.routing import READER_METHODS
+
+    reader_path = socket_path.with_name(socket_path.name + ".reader")
+    writer_server, writer_state = await _counting_server(socket_path)
+    reader_server, reader_state = await _counting_server(reader_path)
+    client = CatalogClient(socket_path, reader_socket_path=reader_path, reuse_connections=True)
+    reader_method = sorted(READER_METHODS)[0]
+    try:
+        for _ in range(3):
+            await client.call("ping.v2")
+            await client.call(reader_method, {})
+        assert writer_state == {"connections": 1, "requests": 3}
+        assert reader_state == {"connections": 1, "requests": 3}
+    finally:
+        await client.close()
+        for server in (writer_server, reader_server):
+            server.close()
+            await server.wait_closed()
+        reader_path.unlink(missing_ok=True)

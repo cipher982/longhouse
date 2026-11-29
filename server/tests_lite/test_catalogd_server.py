@@ -1366,3 +1366,19 @@ async def test_a_subagent_list_read_waits_out_a_full_read_lane(daemon_paths):
         release.set()
         await client.close()
         await daemon.close()
+
+
+@pytest.mark.asyncio
+async def test_close_does_not_wait_on_a_client_idle_between_calls(daemon_paths):
+    """Clients keep connections open between calls; shutdown closes the idle ones."""
+
+    from zerg.catalogd.client import CatalogClient
+
+    database_path, socket_path = daemon_paths
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = CatalogClient(socket_path, reuse_connections=True)
+    await client.call("ping.v2")
+    assert sum(len(idle) for idle in client._idle.values()) == 1
+    await asyncio.wait_for(daemon.close(), timeout=5.0)
+    await client.close()

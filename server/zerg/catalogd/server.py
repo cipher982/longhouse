@@ -364,6 +364,11 @@ class CatalogDaemon:
         self._lock_handle = None
         self._engine = None
         self._server: asyncio.AbstractServer | None = None
+        # Connections waiting for their next request. Clients keep sockets
+        # open between calls, and the server's wait_closed waits for every
+        # connection, so shutdown closes these and lets in-flight ones finish.
+        self._idle_connections: set[asyncio.StreamWriter] = set()
+        self._closing_connections = False
         self._published_inode: tuple[int, int] | None = None
         self._meta: CatalogMeta | None = None
         self._schema_generation = schema_generation
@@ -539,6 +544,9 @@ class CatalogDaemon:
             self._checkpoint_task = None
         if self._server is not None:
             self._server.close()
+            self._closing_connections = True
+            for idle in list(self._idle_connections):
+                idle.close()
             await self._server.wait_closed()
             self._server = None
         self._unlink_published_socket()
@@ -583,6 +591,7 @@ class CatalogDaemon:
         if len(os.fsencode(temporary_socket)) >= 104:
             raise CatalogDaemonError("catalog socket path exceeds the portable Unix limit")
         temporary_socket.unlink(missing_ok=True)
+        self._closing_connections = False
         self._server = await asyncio.start_unix_server(self._handle_connection, path=temporary_socket)
         os.chmod(temporary_socket, 0o600)
         os.replace(temporary_socket, self.socket_path)
@@ -628,8 +637,12 @@ class CatalogDaemon:
 
     async def _handle_connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
-            while True:
-                message = await read_frame(reader)
+            while not self._closing_connections:
+                self._idle_connections.add(writer)
+                try:
+                    message = await read_frame(reader)
+                finally:
+                    self._idle_connections.discard(writer)
                 if not isinstance(message, CatalogRpcRequest):
                     raise ProtocolError("invalid_request", "catalogd accepts request frames only")
                 try:
