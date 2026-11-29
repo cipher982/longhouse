@@ -798,29 +798,6 @@
    "retryable": false
   }
  },
- "machine.enrollment.rename.v2": {
-  "declared_nulls": {
-   "code": "invalid_request",
-   "details": {},
-   "message": "owner_id must be a positive integer",
-   "retry_after_ms": null,
-   "retryable": false
-  },
-  "empty": {
-   "code": "invalid_request",
-   "details": {},
-   "message": "machine.enrollment.rename.v2 has invalid parameters",
-   "retry_after_ms": null,
-   "retryable": false
-  },
-  "extra": {
-   "code": "invalid_request",
-   "details": {},
-   "message": "machine.enrollment.rename.v2 has invalid parameters",
-   "retry_after_ms": null,
-   "retryable": false
-  }
- },
  "machine.health.list.v2": {
   "declared_nulls": {
    "code": "invalid_request",

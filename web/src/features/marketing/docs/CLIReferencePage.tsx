@@ -202,12 +202,13 @@ longhouse uninstall --keep-app    # leave Longhouse.app in place (macOS)`}
       <h3>longhouse shipping</h3>
       <p>
         Inspect or discard the evidence retained for uploads that could not be
-        shipped. <code>discard</code> does nothing without{" "}
-        <code>--confirm</code>; it reports what it would remove.
+        shipped. <code>inspect</code> lists blocked and queued uploads;{" "}
+        <code>--all</code> lists every active source. <code>discard</code> does
+        nothing without <code>--confirm</code>; it reports what it would remove.
       </p>
       <CodeBlock title="terminal">
         {`longhouse shipping inspect
-longhouse shipping inspect --json
+longhouse shipping inspect --all --json
 longhouse shipping discard --source-epoch EPOCH --confirm`}
       </CodeBlock>
 

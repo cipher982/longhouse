@@ -20,6 +20,7 @@ os.environ.setdefault("FERNET_SECRET", Fernet.generate_key().decode())
 import pytest
 
 import zerg.services.agent_heartbeat_health as machine_health_service
+from tests_lite.live_catalog_harness import apply_heartbeat as _apply_heartbeat
 from tests_lite.live_catalog_harness import live_catalog  # noqa: F401
 from tests_lite.live_catalog_harness import live_catalog_client  # noqa: F401
 from zerg.database import make_engine
@@ -403,36 +404,6 @@ def test_machine_health_service_reads_bounded_live_heartbeat_stamps(tmp_path, mo
     assert catalog_summaries[0].history_import.inventory.footprint_bytes == 24149562450
 
 
-# The heartbeat stamp catalogd validates: every field is required, so the
-# defaults spell out a machine that has shipped nothing and is otherwise well.
-_HEARTBEAT_STAMP_DEFAULTS: dict[str, object] = {
-    "version": "0.6.0",
-    "last_ship_at": None,
-    "last_ship_attempt_at": None,
-    "last_ship_result": None,
-    "last_ship_latency_ms": None,
-    "last_ship_http_status": None,
-    "spool_pending": 0,
-    "spool_dead": 0,
-    "parse_errors_1h": 0,
-    "ship_attempts_1h": 0,
-    "ship_successes_1h": 0,
-    "ship_rate_limited_1h": 0,
-    "ship_server_errors_1h": 0,
-    "ship_payload_rejections_1h": 0,
-    "ship_payload_too_large_1h": 0,
-    "ship_retryable_client_errors_1h": 0,
-    "ship_connect_errors_1h": 0,
-    "ship_latency_p50_ms_1h": None,
-    "ship_latency_p95_ms_1h": None,
-    "disk_free_bytes": 100,
-    "is_offline": 0,
-    "raw_json": None,
-    "sessions_digest": None,
-    "sessions_sequence": None,
-}
-
-
 def _enroll(live_catalog, *device_ids: str) -> tuple[int, dict[str, str]]:
     """Own the machines, and hold the device token the route authenticates with.
 
@@ -446,35 +417,6 @@ def _enroll(live_catalog, *device_ids: str) -> tuple[int, dict[str, str]]:
         token = live_catalog.create_device_token(owner_id=owner_id, device_id=device_id)
         headers = headers or {"X-Agents-Token": token}
     return owner_id, headers
-
-
-def _apply_heartbeat(live_catalog, *, owner_id: int, device_id: str, received_at: datetime, **fields) -> None:
-    """Commit one heartbeat stamp through the RPC the hosted route commits with."""
-
-    heartbeat = dict(_HEARTBEAT_STAMP_DEFAULTS)
-    heartbeat.update(fields)
-    heartbeat["device_id"] = device_id
-    heartbeat["received_at"] = received_at.isoformat()
-    raw_payload = json.loads(heartbeat["raw_json"]) if heartbeat["raw_json"] is not None else {}
-    raw_payload.setdefault(
-        "shipping_progress",
-        {
-            "pending_work": False,
-            "stalled": False,
-            "seconds_without_progress": 0,
-            "observed_at": received_at.isoformat(),
-        },
-    )
-    heartbeat["raw_json"] = json.dumps(raw_payload)
-    live_catalog.rpc(
-        "machine.heartbeat.apply.v2",
-        {
-            "heartbeat": heartbeat,
-            "managed_leases": [],
-            "managed_leases_present": False,
-            "owner_id": owner_id,
-        },
-    )
 
 
 def test_machine_health_route_returns_latest_row_per_device_and_sorts_by_state(live_catalog, live_catalog_client, monkeypatch):

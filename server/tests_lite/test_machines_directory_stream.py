@@ -113,7 +113,7 @@ def _machines(event: dict) -> list[dict]:
 
 def test_stream_sends_snapshot_then_only_real_changes_for_its_owner(registry):
     enrollments = {
-        OWNER: [{"device_id": "cinder", "machine_name": "cinder", "last_used_at": "2026-11-28T10:00:00Z"}],
+        OWNER: [{"device_id": "cinder", "last_seen_at": "2026-11-28T10:00:00Z"}],
         OTHER_OWNER: [],
     }
 

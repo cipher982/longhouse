@@ -164,6 +164,7 @@ class MachineSync(UTCBaseModel):
     report_age_seconds: int
     stale: bool
     status: Literal["healthy", "degraded", "broken", "offline", "unknown"]
+    status_reason: str = Field(..., description="The machine-health reason code behind status, such as storage_v2_sources_unresolved.")
     status_summary: str
     engine_version: str | None = None
     last_upload_at: datetime | None = None
@@ -187,16 +188,6 @@ class MachinesSummaryResponse(UTCBaseModel):
     first_day: str
     last_day: str
     machines: list[MachineSummary]
-
-
-class MachineRenameRequest(UTCBaseModel):
-    machine_name: str = Field(..., min_length=1, max_length=255, description="Durable human-facing machine label.")
-
-
-class MachineRenameResponse(UTCBaseModel):
-    device_id: str
-    machine_name: str
-    changed: bool
 
 
 class WorkspaceSuggestion(UTCBaseModel):

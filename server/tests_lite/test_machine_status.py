@@ -42,12 +42,13 @@ def _activity(live: int = 0, started: int = 0) -> MachineActivity:
     return MachineActivity(sessions_started=started, daily=[], top_projects=[], live_count=live, live_sessions=[])
 
 
-def _sync(status: str, *, stale: bool) -> MachineSync:
+def _sync(status: str, *, stale: bool, reason: str = "heartbeat_fresh") -> MachineSync:
     return MachineSync(
         reported_at=datetime(2026, 10, 7, tzinfo=UTC),
         report_age_seconds=10,
         stale=stale,
         status=status,
+        status_reason=reason,
         status_summary=status,
         history=MachineHistorySync(state="current"),
     )
@@ -117,6 +118,16 @@ def test_red_is_reserved_for_faults_that_need_repair():
     assert machine_status(_machine(), sync=_sync("broken", stale=False)).tone == "fault"
     # An old broken report on a machine that has since gone quiet is not a current fault.
     assert machine_status(_offline(), sync=_sync("broken", stale=True)).tone == "off"
+
+
+def test_blocked_uploads_name_the_command_that_shows_them():
+    # The generic hint sent people to local-health, which only repeats the
+    # reason code. Blocked uploads have a command that lists them.
+    status = machine_status(_machine(), sync=_sync("broken", stale=False, reason="storage_v2_sources_unresolved"))
+    assert (status.tone, status.label) == ("fault", "Needs repair")
+    assert "longhouse shipping inspect" in status.hint
+    other = machine_status(_machine(), sync=_sync("broken", stale=False, reason="managed_launch_recovery_unreadable"))
+    assert other.hint == "Run longhouse local-health on this machine to inspect the fault"
 
 
 def test_ordinary_offline_is_gray_and_folds_away_only_when_nothing_happened():

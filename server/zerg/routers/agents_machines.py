@@ -9,8 +9,6 @@ is the raw shipping-transport view.
 
 from __future__ import annotations
 
-import asyncio
-
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import HTTPException
@@ -25,8 +23,6 @@ from zerg.schemas.machines import ArchiveBacklogControlRequest
 from zerg.schemas.machines import ArchiveBacklogControlResponse
 from zerg.schemas.machines import ArchiveBacklogResponse
 from zerg.schemas.machines import MachineDirectoryResponse
-from zerg.schemas.machines import MachineRenameRequest
-from zerg.schemas.machines import MachineRenameResponse
 from zerg.schemas.machines import MachinesSummaryResponse
 from zerg.schemas.machines import RecentModel
 from zerg.schemas.machines import RecentModelsResponse
@@ -42,7 +38,6 @@ from zerg.services.catalog_read_gateway import enrolled_machines
 from zerg.services.catalog_read_gateway import machine_heartbeats
 from zerg.services.catalog_read_gateway import machine_models
 from zerg.services.catalog_read_gateway import machine_workspaces
-from zerg.services.catalog_read_gateway import rename_machine
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
 from zerg.services.machine_status import directory_entry_response
 from zerg.services.machines_directory import build_machines_directory
@@ -102,31 +97,6 @@ def list_machine_summaries(
         return build_machines_summary(owner_id=_request_owner_id(db, device_token), days=days, utc_offset_minutes=utc_offset_minutes)
     except CatalogReadError as exc:
         raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
-
-
-@router.patch("/{device_id}", response_model=MachineRenameResponse)
-async def update_machine_name(
-    device_id: str,
-    request: MachineRenameRequest,
-    db: Session | None = Depends(no_request_db),
-    device_token: DeviceToken | None = Depends(verify_agents_caller),
-    _single: None = Depends(require_single_tenant),
-) -> MachineRenameResponse:
-    """Rename one enrolled machine without changing its routing identity."""
-    owner_id = _request_owner_id(db, device_token)
-    machine_name = request.machine_name.strip()
-    try:
-        result = await asyncio.to_thread(
-            rename_machine,
-            owner_id=owner_id,
-            device_id=device_id,
-            machine_name=machine_name,
-        )
-    except CatalogReadError as exc:
-        raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
-    if result.get("found") is not True:
-        raise HTTPException(status_code=404, detail="Machine not found")
-    return MachineRenameResponse(device_id=device_id, machine_name=machine_name, changed=result.get("changed") is True)
 
 
 @router.get("/health", response_model=MachineHealthListResponse)

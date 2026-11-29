@@ -601,13 +601,32 @@ class MachinesMixin:
         }
 
     def list_machine_enrollments(self, *, owner_id: int) -> dict[str, Any]:
+        """The owner's machines: devices with a live credential that have run a Machine Agent.
+
+        A device token is also how services (Sauron, Pepper, the canary) call the
+        API, and those never heartbeat, so a credential alone does not make a
+        machine. ``last_seen_at`` is the newest retained heartbeat: the token's
+        own ``last_used_at`` is not stamped on the agents path and says nothing
+        about when the machine was last up.
+        """
         observed_at = datetime.now(UTC)
         token = LiveDeviceToken.__table__
+        stamp = LiveHeartbeatStamp.__table__
+        devices = (
+            select(token.c.device_id)
+            .where(token.c.owner_id == owner_id, token.c.revoked_at.is_(None))
+            .distinct()
+            .subquery("enrolled_devices")
+        )
+        # One index probe per device on (device_id, received_at).
+        last_seen = (
+            select(func.max(stamp.c.received_at)).where(stamp.c.device_id == devices.c.device_id).correlate(devices).scalar_subquery()
+        )
         with _read_snapshot(self.engine) as connection:
             rows = connection.execute(
-                select(token.c.device_id, token.c.machine_name, token.c.last_used_at, token.c.created_at)
-                .where(token.c.owner_id == owner_id, token.c.revoked_at.is_(None))
-                .order_by(token.c.device_id.asc(), token.c.last_used_at.desc(), token.c.created_at.desc())
+                select(devices.c.device_id, last_seen.label("last_seen_at"))
+                .where(last_seen.is_not(None))
+                .order_by(devices.c.device_id.asc())
                 .limit(MACHINE_ENROLLMENT_LIMIT + 1)
             ).all()
             if len(rows) > MACHINE_ENROLLMENT_LIMIT:
@@ -618,28 +637,10 @@ class MachinesMixin:
                     "total": 0,
                     "limit_exceeded": True,
                 }
-            latest: dict[str, datetime | None] = {}
-            created: dict[str, datetime | None] = {}
-            names: dict[str, str | None] = {}
-            for raw_device_id, machine_name, last_used_at, created_at in rows:
-                key = str(raw_device_id or "")
-                if not key:
-                    continue
-                candidate = _as_aware_utc(last_used_at or created_at)
-                if key not in latest or (candidate is not None and (latest[key] is None or candidate > latest[key])):
-                    latest[key] = candidate
-                    created[key] = _as_aware_utc(created_at)
-                clean_name = str(machine_name or "").strip() or None
-                if clean_name is not None and key not in names:
-                    names[key] = clean_name
             enrollments = [
-                {
-                    "device_id": key,
-                    "machine_name": names.get(key),
-                    "last_used_at": _encode_datetime(latest[key]),
-                    "created_at": _encode_datetime(created[key]),
-                }
-                for key in sorted(latest)
+                {"device_id": str(device_id), "last_seen_at": _encode_datetime(_as_aware_utc(seen))}
+                for device_id, seen in rows
+                if device_id
             ]
             return {
                 "commit_seq": str(_current_commit_seq(connection)),

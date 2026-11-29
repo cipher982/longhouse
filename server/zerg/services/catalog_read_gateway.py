@@ -183,13 +183,6 @@ def provider_version_summary(*, owner_id: int, days_back: int) -> dict[str, Any]
     )
 
 
-def rename_machine(*, owner_id: int, device_id: str, machine_name: str) -> dict[str, Any]:
-    return _call(
-        "machine.enrollment.rename.v2",
-        {"owner_id": owner_id, "device_id": device_id, "machine_name": machine_name},
-    )
-
-
 def active_owner_id() -> int | None:
     result = _call("auth.owner.get.v2", {})
     owner_id = result.get("owner_id")
@@ -305,7 +298,6 @@ __all__ = [
     "owned_session_ids",
     "internal_session_batch_snapshot",
     "recent_visible_web_presence",
-    "rename_machine",
     "resolve_session_alias",
     "resolve_session_prefix",
     "session_snapshot",

@@ -1035,11 +1035,6 @@ class CatalogDaemon:
             frozenset({"days_back", "owner_id"}),
             "session.provider_versions.summary.v2 has invalid parameters",
         ),
-        "machine.enrollment.rename.v2": _Route(
-            "_rename_machine_enrollment",
-            frozenset({"device_id", "machine_name", "owner_id"}),
-            "machine.enrollment.rename.v2 has invalid parameters",
-        ),
         "machine.workspace.list.v2": _Route(
             "_list_machine_workspaces",
             frozenset({"days_back", "device_id", "limit", "owner_id"}),
@@ -3292,25 +3287,6 @@ class CatalogDaemon:
             self._store.summarize_provider_versions,
             owner_id=owner_id,
             days_back=days_back,
-        )
-        return CatalogRpcResponse(id=request.id, result=result)
-
-    async def _rename_machine_enrollment(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
-        owner_id = request.params["owner_id"]
-        device_id = request.params["device_id"]
-        machine_name = request.params["machine_name"]
-        if type(owner_id) is not int or owner_id <= 0:
-            return self._error(request, "invalid_request", "owner_id must be a positive integer")
-        if not isinstance(device_id, str) or not 1 <= len(device_id) <= 255:
-            return self._error(request, "invalid_request", "device_id must contain 1 to 255 characters")
-        if not isinstance(machine_name, str) or not 1 <= len(machine_name) <= 255 or machine_name != machine_name.strip():
-            return self._error(request, "invalid_request", "machine_name must be 1 to 255 trimmed characters")
-        assert self._store is not None
-        result = await self._run_store(
-            self._store.rename_machine,
-            owner_id=owner_id,
-            device_id=device_id,
-            machine_name=machine_name,
         )
         return CatalogRpcResponse(id=request.id, result=result)
 
