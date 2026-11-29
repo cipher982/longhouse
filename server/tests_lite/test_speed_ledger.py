@@ -405,3 +405,21 @@ def test_observe_push_times_from_the_earliest_wake(monkeypatch):
     assert REGISTRY.get_sample_value("stream_push_seconds_count", {"stream": "probe"}) == before + 1
     (push,) = ledger.session_pushes("s-9")
     assert push["stream"] == "probe" and push["push_ms"] >= 200 and push["published_at_ms"] == 111
+
+
+def test_a_wake_replayed_from_before_the_subscription_is_not_a_push(monkeypatch):
+    """A reconnect replays buffered wakes; their age is the client's absence, not push latency."""
+    from prometheus_client import REGISTRY
+
+    monkeypatch.setattr(ledger, "_pushes", type(ledger._pushes)())
+    before = REGISTRY.get_sample_value("stream_push_seconds_count", {"stream": "replay-probe"}) or 0.0
+    subscribed_at = time.monotonic()
+    replayed = (subscribed_at - 290.0, 1)
+    live = (subscribed_at + 0.001, 2)
+
+    ledger.observe_push("replay-probe", replayed, session_id="s-r", subscribed_at=subscribed_at)
+    assert (REGISTRY.get_sample_value("stream_push_seconds_count", {"stream": "replay-probe"}) or 0.0) == before
+    assert ledger.session_pushes("s-r") == []
+
+    ledger.observe_push("replay-probe", live, session_id="s-r", subscribed_at=subscribed_at)
+    assert REGISTRY.get_sample_value("stream_push_seconds_count", {"stream": "replay-probe"}) == before + 1

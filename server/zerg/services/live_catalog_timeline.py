@@ -1412,6 +1412,7 @@ async def stream_live_catalog_timeline(
         previous[card.thread_id] = signature
         return True
 
+    subscribed_at = monotonic()
     with bus.subscribe(TOPIC_TIMELINE, since_seq=sequence) as subscription:
         if not resuming:
             # The first page either seeds the signatures behind an already
@@ -1488,11 +1489,11 @@ async def stream_live_catalog_timeline(
                     previous.pop(thread_id, None)
                     removed_session = session_of_thread(thread_id)
                     yield remove(thread_id, response, removed_session)
-                    observe_push("timeline", published, session_id=removed_session)
+                    observe_push("timeline", published, session_id=removed_session, subscribed_at=subscribed_at)
                 for card in response.sessions:
                     if remember(card):
                         yield upsert(card, response)
-                        observe_push("timeline", published, session_id=str(card.head.id))
+                        observe_push("timeline", published, session_id=str(card.head.id), subscribed_at=subscribed_at)
                 continue
 
             # catalogd reads at most 200 ids at once; the rest wait one wake.
@@ -1521,11 +1522,11 @@ async def stream_live_catalog_timeline(
                 thread_id = thread_by_session.pop(session_id, None)
                 if thread_id is not None and previous.pop(thread_id, None) is not None:
                     yield remove(thread_id, None, session_id)
-                    observe_push("timeline", published, session_id=session_id)
+                    observe_push("timeline", published, session_id=session_id, subscribed_at=subscribed_at)
             for card in response.sessions:
                 if remember(card):
                     yield upsert(card, None)
-                    observe_push("timeline", published, session_id=str(card.head.id))
+                    observe_push("timeline", published, session_id=str(card.head.id), subscribed_at=subscribed_at)
 
 
 def _is_uuid(value: str) -> bool:

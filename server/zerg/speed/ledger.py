@@ -154,15 +154,29 @@ def earliest_publish(messages: Iterable[Any], current: Published | None = None) 
     return earliest
 
 
-def observe_push(stream: str, published: Published | None, *, session_id: str | None) -> None:
+def observe_push(
+    stream: str,
+    published: Published | None,
+    *,
+    session_id: str | None,
+    subscribed_at: float | None = None,
+) -> None:
     """Time publish -> SSE write for one frame, from the earliest wake behind it.
 
     Call it once the frame has been handed to the response, that is after the
     generator's ``yield`` resumes: sse-starlette sends each frame before it
     asks for the next one.
+
+    ``subscribed_at`` is the monotonic time the stream subscribed. A wake
+    published before it is a replay from the topic buffer on reconnect: its
+    age is how long the client was away (a phone in the background for five
+    minutes replayed 290 s "pushes" on david010), not push latency, so it is
+    not timed.
     """
 
     if published is None:
+        return
+    if subscribed_at is not None and published[0] < subscribed_at:
         return
     from zerg.metrics import stream_push_seconds
 

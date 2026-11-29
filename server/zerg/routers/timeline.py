@@ -1768,6 +1768,7 @@ async def _live_catalog_workspace_stream(
     yield {"event": "host_lifecycle", "data": json.dumps(runtime.host_lifecycle())}
     replay_gap = bus.replay_gap(topic, since_seq=last_event_id, stream_epoch=stream_epoch)
     subscribe_since_seq = None if replay_gap else last_event_id
+    subscribed_at = monotonic()
     with (
         bus.subscribe(topic, since_seq=subscribe_since_seq) as subscription,
         bus.subscribe(TOPIC_HOST_LIFECYCLE, since_seq=lifecycle_sequence) as lifecycle_subscription,
@@ -1840,7 +1841,7 @@ async def _live_catalog_workspace_stream(
                                 default=str,
                             ),
                         }
-                        observe_push(f"{push_stream}_delta", delta_published, session_id=str(session_id))
+                        observe_push(f"{push_stream}_delta", delta_published, session_id=str(session_id), subscribed_at=subscribed_at)
                     delta_published = None
                     if delta_rerun and owner_id is not None:
                         delta_rerun = False
@@ -1927,7 +1928,7 @@ async def _live_catalog_workspace_stream(
                             }
                         ),
                     }
-                    observe_push(push_stream, earliest_publish([message]), session_id=str(session_id))
+                    observe_push(push_stream, earliest_publish([message]), session_id=str(session_id), subscribed_at=subscribed_at)
         finally:
             if delta_task is not None:
                 delta_task.cancel()
