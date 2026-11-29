@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
+from dataclasses import field
 from datetime import UTC
 from datetime import datetime
 from typing import Any
@@ -52,6 +53,8 @@ class ValidatedEvidenceIdentity:
     dedupe_key: str
     evidence_hash: str
     value: dict[str, Any]
+    #: canonical_value_json(value), already computed to check evidence_hash.
+    value_json: str = field(compare=False, repr=False)
 
 
 def canonical_value_json(value: dict[str, Any]) -> str:
@@ -172,7 +175,8 @@ def validate_machine_evidence_identity(identity: object, families: dict[str, Any
         raise ValueError("machine evidence dedupe_key must be lowercase sha256")
     if not isinstance(evidence_hash, str) or not _SHA256_RE.fullmatch(evidence_hash):
         raise ValueError("machine evidence evidence_hash must be lowercase sha256")
-    if canonical_evidence_hash(value) != evidence_hash:
+    value_json = canonical_value_json(value)
+    if hashlib.sha256(value_json.encode()).hexdigest() != evidence_hash:
         raise ValueError("machine evidence evidence_hash does not match canonical fact content")
     return ValidatedEvidenceIdentity(
         family=family,
@@ -184,6 +188,7 @@ def validate_machine_evidence_identity(identity: object, families: dict[str, Any
         dedupe_key=dedupe_key,
         evidence_hash=evidence_hash,
         value=value,
+        value_json=value_json,
     )
 
 

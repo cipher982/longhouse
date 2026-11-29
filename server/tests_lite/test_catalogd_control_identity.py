@@ -306,3 +306,69 @@ def test_omp_control_identity_accepts_a_safe_generation_only_replacement(tmp_pat
 
     assert result["bound"] == 1
     assert result["mismatched"] == 0
+
+
+def test_one_batch_binds_several_coordinates_and_later_facts_see_earlier_binds(tmp_path):
+    """Coordinates are read once per batch, and a bind is visible to the rest of it.
+
+    The rows used to be read one fact at a time, so a second fact for a
+    coordinate the first one just bound saw the bind. Read together, the batch
+    has to carry its own writes forward or that second fact would try to bind
+    again.
+    """
+
+    engine = create_catalog_engine(tmp_path / "catalog.db")
+    initialize_catalog_schema(engine)
+    now = datetime.now(UTC)
+    coordinates = []
+    with engine.begin() as connection:
+        for _ in range(2):
+            session_id, thread_id, run_id = str(uuid4()), str(uuid4()), str(uuid4())
+            connection.execute(
+                LiveSessionThread.__table__.insert().values(
+                    id=thread_id,
+                    session_id=session_id,
+                    provider="codex",
+                    branch_kind="root",
+                    is_primary=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            connection.execute(
+                LiveSessionRun.__table__.insert().values(
+                    id=run_id, thread_id=thread_id, provider="codex", launch_origin="longhouse_spawned", started_at=now
+                )
+            )
+            connection.execute(
+                LiveSessionConnection.__table__.insert().values(
+                    run_id=run_id,
+                    control_plane="codex_bridge",
+                    acquisition_kind="spawned_control",
+                    state="attached",
+                    device_id=DEVICE_ID,
+                    acquired_at=now,
+                )
+            )
+            coordinates.append((session_id, run_id, str(uuid4()), str(uuid4())))
+
+        (first_session, first_run, first_conn, first_gen), (second_session, second_run, second_conn, second_gen) = coordinates
+        first = _control_fact(session_id=first_session, run_id=first_run, connection_id=first_conn, lease_generation=first_gen)
+        second = _control_fact(session_id=second_session, run_id=second_run, connection_id=second_conn, lease_generation=second_gen)
+        wrong_session = _control_fact(session_id=str(uuid4()), run_id=second_run, connection_id=second_conn, lease_generation=second_gen)
+        unknown_run = _control_fact(
+            session_id=first_session, run_id=str(uuid4()), connection_id=str(uuid4()), lease_generation=str(uuid4())
+        )
+
+        result = _bind_control_evidence_identities(
+            connection,
+            [first, second, first, unknown_run, wrong_session],
+            device_id=DEVICE_ID,
+        )
+        stored = {
+            row["run_id"]: (row["adapter_connection_id"], row["lease_generation"])
+            for row in connection.execute(select(LiveSessionConnection.__table__)).mappings()
+        }
+
+    assert result == {"bound": 2, "matched": 1, "unbound": 2, "mismatched": 0}
+    assert stored == {first_run: (first_conn, first_gen), second_run: (second_conn, second_gen)}

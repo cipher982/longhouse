@@ -31,6 +31,7 @@ from zerg.catalogd.models import StorageSession
 from zerg.catalogd.store import _MACHINE_HEALTH_QUERY_FIELDS
 from zerg.catalogd.store import MACHINE_ENROLLMENT_LIMIT
 from zerg.catalogd.store import MACHINE_HEALTH_LIMIT
+from zerg.catalogd.store import PreparedHeartbeatEvidence
 from zerg.catalogd.store import _apply_shadow_parity
 from zerg.catalogd.store import _apply_shadow_reducer
 from zerg.catalogd.store import _as_aware_utc
@@ -45,6 +46,7 @@ from zerg.catalogd.store import _runtime_meta_facts
 from zerg.catalogd.store import _settle_console_turns_from_runtime
 from zerg.catalogd.store import _StageTimer
 from zerg.catalogd.store import _write_transaction
+from zerg.catalogd.store import prepare_heartbeat_evidence
 from zerg.models.live_store import LiveDeviceToken
 from zerg.models.live_store import LiveHeartbeatStamp
 from zerg.models.live_store import LiveSession
@@ -69,8 +71,14 @@ class MachinesMixin:
         managed_leases_present: bool,
         owner_id: int | None,
         machine_evidence: dict[str, Any] | None = None,
+        prepared_evidence: PreparedHeartbeatEvidence | None = None,
     ) -> dict[str, Any]:
         """Atomically persist and reconcile one hosted Machine Agent heartbeat.
+
+        ``prepared_evidence`` is ``machine_evidence`` already run through
+        ``prepare_heartbeat_evidence``; catalogd does that off the writer
+        thread. Without it the evidence is prepared here, still outside the
+        write transaction.
 
         Stage-timed because knowing this call is slow was not enough to act on.
         catalogd's writer instrumentation showed it holding the single writer for
@@ -95,6 +103,7 @@ class MachinesMixin:
             managed_leases_present=managed_leases_present,
             owner_id=owner_id,
         )
+        evidence = prepared_evidence if prepared_evidence is not None else prepare_heartbeat_evidence(machine_evidence)
         stamp = LiveHeartbeatStamp.__table__
         timer = _StageTimer("apply_machine_heartbeat")
         with _write_transaction(self.engine) as connection:
@@ -215,7 +224,7 @@ class MachinesMixin:
             shadow_reducer = _apply_shadow_reducer(
                 connection,
                 heartbeat=heartbeat,
-                machine_evidence=machine_evidence,
+                evidence=evidence,
                 received_at=received_at,
                 commit_seq=commit_seq,
             )
@@ -223,7 +232,7 @@ class MachinesMixin:
             shadow_parity, next_shadow_parity_delta_count = _apply_shadow_parity(
                 connection,
                 heartbeat=heartbeat,
-                machine_evidence=machine_evidence,
+                evidence=evidence,
                 managed_leases_present=managed_leases_present,
                 received_at=received_at,
                 commit_seq=commit_seq,

@@ -9,7 +9,7 @@
     "opencode",
     "pi"
   ],
-  "file_count": 354,
+  "file_count": 355,
   "files": [
     {
       "path": "desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/ActionSink.swift",
@@ -1134,6 +1134,13 @@
         "claude",
         "codex",
         "omp"
+      ]
+    },
+    {
+      "path": "server/scripts/bench_heartbeat_apply.py",
+      "providers": [
+        "antigravity",
+        "claude"
       ]
     },
     {

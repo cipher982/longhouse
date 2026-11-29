@@ -6827,11 +6827,42 @@ def _read_snapshot(engine: Engine):
             connection.rollback()
 
 
+@dataclass(frozen=True, slots=True)
+class PreparedHeartbeatEvidence:
+    """One heartbeat's evidence, validated and reduced to facts before the writer.
+
+    Extraction checks every fact's identity and canonical hash, which is pure
+    CPU (~5 ms for a 181-fact heartbeat) and needs no catalog state, so it
+    used to be the largest piece of the writer's hold that had nothing to do
+    with the database. catalogd prepares it on another thread and hands the
+    writer the result. A refusal is kept as the exception so the writer
+    handles it exactly where and how it did when it extracted inline.
+    """
+
+    status: str
+    facts: tuple[ReducerFact, ...] = ()
+    error: Exception | None = None
+
+
+def prepare_heartbeat_evidence(machine_evidence: dict[str, Any] | None) -> PreparedHeartbeatEvidence:
+    try:
+        status, facts = _shadow_facts_from_heartbeat(machine_evidence=machine_evidence)
+    except (RecursionError, TypeError, ValueError) as exc:
+        return PreparedHeartbeatEvidence(status="refused", error=exc)
+    return PreparedHeartbeatEvidence(status=status, facts=tuple(facts))
+
+
+def _prepared_facts(evidence: PreparedHeartbeatEvidence) -> tuple[str, list[ReducerFact]]:
+    if evidence.error is not None:
+        raise evidence.error
+    return evidence.status, list(evidence.facts)
+
+
 def _apply_shadow_reducer(
     connection,
     *,
     heartbeat: dict[str, Any],
-    machine_evidence: dict[str, Any] | None,
+    evidence: PreparedHeartbeatEvidence,
     received_at: datetime,
     commit_seq: int,
 ) -> dict[str, Any]:
@@ -6840,9 +6871,7 @@ def _apply_shadow_reducer(
     timer = _StageTimer("shadow_reducer")
     try:
         with connection.begin_nested():
-            evidence_status, facts = _shadow_facts_from_heartbeat(
-                machine_evidence=machine_evidence,
-            )
+            evidence_status, facts = _prepared_facts(evidence)
             if evidence_status != "ready":
                 return {"status": evidence_status}
             timer.mark("extract_facts")
@@ -6994,26 +7023,16 @@ def _bind_control_evidence_identities(connection, facts, *, device_id: str) -> d
                     (session_id, run_id, provider, contract.control_plane),
                     set(),
                 ).add((connection_id, generation))
-    for fact in facts:
-        if fact.family != "control":
-            continue
-        value = fact.value
-        try:
-            adapter_connection_id = str(UUID(str(value.get("connection_id"))))
-            lease_generation = str(UUID(str(value.get("lease_generation"))))
-            run_id = str(UUID(str(value.get("run_id"))))
-            session_id = str(UUID(str(value.get("session_id"))))
-        except (TypeError, ValueError):
-            counts["unbound"] += 1
-            continue
-        contract = contract_for_provider(str(value.get("provider") or "").strip().lower())
-        if contract is None:
-            counts["unbound"] += 1
-            continue
-        row = (
-            connection.execute(
+
+    def coordinate_rows(where) -> dict[tuple[str, str], dict[str, Any]]:
+        return {
+            (str(row["run_id"]), str(row["control_plane"])): dict(row)
+            for row in connection.execute(
                 select(
                     connection_table.c.id,
+                    connection_table.c.run_id,
+                    connection_table.c.control_plane,
+                    thread_table.c.session_id.label("thread_session_id"),
                     run_table.c.provider,
                     connection_table.c.released_at,
                     connection_table.c.state,
@@ -7026,17 +7045,45 @@ def _bind_control_evidence_identities(connection, facts, *, device_id: str) -> d
                         thread_table, thread_table.c.id == run_table.c.thread_id
                     )
                 )
-                .where(
-                    connection_table.c.run_id == run_id,
-                    connection_table.c.control_plane == contract.control_plane,
-                    connection_table.c.device_id == device_id,
-                    thread_table.c.session_id == session_id,
-                )
-                .limit(1)
-            )
-            .mappings()
-            .first()
-        )
+                .where(connection_table.c.device_id == device_id, where)
+            ).mappings()
+        }
+
+    # Every control fact's coordinate is read in one statement. It was one
+    # SELECT per fact, and a hook scan restates ~70 control facts a minute
+    # whether or not anything moved: that loop was the largest stage of a
+    # heartbeat that changed nothing (bench_heartbeat_apply.py). (run_id,
+    # control_plane) is unique, so a run id selects at most one row per plane
+    # and the per-fact predicate becomes a dict lookup plus the session check.
+    parsed: list[tuple[ReducerFact, str, str, str, str, Any] | None] = []
+    for fact in facts:
+        if fact.family != "control":
+            continue
+        value = fact.value
+        try:
+            adapter_connection_id = str(UUID(str(value.get("connection_id"))))
+            lease_generation = str(UUID(str(value.get("lease_generation"))))
+            run_id = str(UUID(str(value.get("run_id"))))
+            session_id = str(UUID(str(value.get("session_id"))))
+        except (TypeError, ValueError):
+            parsed.append(None)
+            continue
+        contract = contract_for_provider(str(value.get("provider") or "").strip().lower())
+        if contract is None:
+            parsed.append(None)
+            continue
+        parsed.append((fact, adapter_connection_id, lease_generation, run_id, session_id, contract))
+    run_ids = sorted({item[3] for item in parsed if item is not None})
+    coordinates = coordinate_rows(connection_table.c.run_id.in_(run_ids)) if run_ids else {}
+    for item in parsed:
+        if item is None:
+            counts["unbound"] += 1
+            continue
+        fact, adapter_connection_id, lease_generation, run_id, session_id, contract = item
+        value = fact.value
+        row = coordinates.get((run_id, contract.control_plane))
+        if row is not None and row["thread_session_id"] != session_id:
+            row = None
         if row is None:
             counts["unbound"] += 1
             continue
@@ -7119,6 +7166,10 @@ def _bind_control_evidence_identities(connection, facts, *, device_id: str) -> d
                 lease_generation=lease_generation,
             )
         ).rowcount
+        # A later fact for the same coordinate must see this write, as it did
+        # when every fact re-read its row.
+        coordinates.pop((run_id, contract.control_plane), None)
+        coordinates.update(coordinate_rows(connection_table.c.id == row["id"]))
         if updated == 1:
             counts["bound"] += 1
         else:
@@ -7130,7 +7181,7 @@ def _apply_shadow_parity(
     connection,
     *,
     heartbeat: dict[str, Any],
-    machine_evidence: dict[str, Any] | None,
+    evidence: PreparedHeartbeatEvidence,
     managed_leases_present: bool,
     received_at: datetime,
     commit_seq: int,
@@ -7145,9 +7196,7 @@ def _apply_shadow_parity(
         return {"status": "legacy_unavailable"}, known_delta_count
     try:
         with connection.begin_nested():
-            evidence_status, facts = _shadow_facts_from_heartbeat(
-                machine_evidence=machine_evidence,
-            )
+            evidence_status, facts = _prepared_facts(evidence)
             if evidence_status != "ready":
                 return {"status": evidence_status}, known_delta_count
             candidates = {

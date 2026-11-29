@@ -468,3 +468,81 @@ def test_family_eviction_still_happens_and_leaves_no_orphans(tmp_path):
         assert row[1:5] in surviving, f"receipt outlived its head: {row[1:5]}"
     for row in snapshot.conflicts:
         assert row[1:5] in surviving, f"conflict outlived its head: {row[1:5]}"
+
+
+def test_receipt_bound_counts_history_already_in_the_catalog(tmp_path):
+    """The receipt bound must see receipts from earlier heartbeats.
+
+    The reducer reads only the receipts a batch's facts can match, not each
+    candidate's whole history, so whether a candidate needs pruning cannot come
+    from what it read. Here the history sits at the bound from earlier batches
+    and each new batch adds to it; a prune decided from the narrowed read alone
+    would let the candidate grow past 16.
+    """
+
+    seed_batches = [[make_fact(seq=n, payload=f"v{n}")] for n in range(1, 17)]
+    snapshot = assert_equivalent(
+        tmp_path,
+        name="receipt-bound-history",
+        seed_batches=seed_batches,
+        batch=[make_fact(seq=17, payload="v17"), make_fact(seq=18, payload="v18")],
+    )
+    assert len(snapshot.receipts) == 16
+
+
+def test_conflict_bound_counts_history_already_in_the_catalog(tmp_path):
+    """Same as the receipt bound, for conflicts recorded by earlier heartbeats."""
+
+    seed_batches = [[make_fact(seq=1, payload="head")]]
+    seed_batches += [[make_fact(seq=1, payload=f"rival-{n}")] for n in range(10)]
+    snapshot = assert_equivalent(
+        tmp_path,
+        name="conflict-bound-history",
+        seed_batches=seed_batches,
+        batch=[make_fact(seq=1, payload="rival-late"), make_fact(seq=1, payload="rival-0")],
+    )
+    assert len(snapshot.conflicts) == 8
+
+
+def test_stored_receipt_found_by_position_alone_or_by_dedupe_key_alone(tmp_path):
+    """Each lookup the fold makes has to find a stored receipt by its own key.
+
+    One fact reuses a stored position under a new dedupe key, another reuses a
+    stored dedupe key at a new position. Both receipts live in the catalog, not
+    in the batch, so each is reachable only through the read for its key.
+    """
+
+    seed_batches = [[make_fact(seq=1, dedupe="first", payload="v1"), make_fact(seq=2, dedupe="second", payload="v2")]]
+    snapshot = assert_equivalent(
+        tmp_path,
+        name="receipt-by-one-key",
+        seed_batches=seed_batches,
+        batch=[
+            make_fact(seq=1, dedupe="fresh", payload="other"),
+            make_fact(seq=5, dedupe="second", payload="v5"),
+            make_fact(seq=2, dedupe="second", payload="v2"),
+        ],
+    )
+    _commit, changed, duplicates, _stale, conflicts = snapshot.result
+    assert changed == 0
+    assert duplicates == 1
+    assert conflicts == 2
+
+
+@pytest.mark.parametrize("seed", [101, 103, 107, 109, 113, 127])
+def test_randomized_batches_over_long_history_are_equivalent(tmp_path, seed):
+    """Random batches over enough seeded history to fill the retention bounds.
+
+    The short randomized suite rarely leaves a candidate near 16 receipts or 8
+    conflicts before the batch under test; these seed it with many batches so
+    the bounds and the stored-row lookups are exercised together.
+    """
+
+    rng = random.Random(seed)
+    seed_batches = [random_batch(rng, rng.randint(6, 16)) for _ in range(rng.randint(12, 20))]
+    assert_equivalent(
+        tmp_path,
+        name=f"random-history-{seed}",
+        seed_batches=seed_batches,
+        batch=random_batch(rng, rng.randint(8, 24)),
+    )

@@ -45,6 +45,7 @@ from zerg.catalogd.schema import read_deployment_activation
 from zerg.catalogd.store import SOURCE_RESUME_MAX_SOURCES
 from zerg.catalogd.store import CatalogStore
 from zerg.catalogd.store import adopt_orphan_subagents_once
+from zerg.catalogd.store import prepare_heartbeat_evidence
 from zerg.catalogd.store import release_human_roots_from_worker_flag_once
 from zerg.catalogd.writer_lanes import DERIVED
 from zerg.catalogd.writer_lanes import INTERACTIVE
@@ -1817,10 +1818,14 @@ class CatalogDaemon:
         except ValueError as exc:
             return self._error(request, "invalid_request", str(exc))
         assert self._store is not None
+        # Validating evidence is CPU work with no catalog state; doing it here
+        # keeps it out of the single writer's hold.
+        prepared_evidence = await asyncio.to_thread(prepare_heartbeat_evidence, evidence)
         result = await self._run_store(
             self._store.apply_machine_heartbeat,
             heartbeat=parsed_heartbeat,
             machine_evidence=evidence,
+            prepared_evidence=prepared_evidence,
             managed_leases=parsed_leases,
             managed_leases_present=snapshot_present,
             owner_id=owner_id,

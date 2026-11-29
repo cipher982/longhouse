@@ -14,12 +14,14 @@ could not have corrected that: the timeline consumes these rows as the string ke
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
 import time
 from dataclasses import dataclass
+from dataclasses import field
 from datetime import UTC
 from datetime import datetime
 from typing import Any
@@ -69,6 +71,11 @@ class ReducerFact:
     session_id: str | None = None
     valid_until: datetime | None = None
     raw_locator: str | None = None
+    #: canonical_value_json(value) when whoever built the fact already had it
+    #: (machine-evidence extraction computes it to check evidence_hash).
+    #: Canonicalization is the reducer's largest CPU cost and it ran three
+    #: more times per fact inside the writer; None means compute it here.
+    value_json: str | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +118,7 @@ def reducer_facts_from_machine_evidence(evidence: object) -> list[ReducerFact]:
                 session_id=value.get("session_id") if isinstance(value.get("session_id"), str) else None,
                 valid_until=valid_until,
                 raw_locator=raw_locator if isinstance(raw_locator, str) else None,
+                value_json=identity.value_json,
             )
         )
     return facts
@@ -337,9 +345,10 @@ def _prepare_batch(
     """Canonicalize batch order and retain typed same-position conflicts."""
 
     grouped: dict[tuple[str, str, str, str, str], dict[str, ReducerFact]] = {}
+    value_json_by_fact: dict[int, str] = {}
     duplicates = 0
-    for raw_fact in facts:
-        fact = _validate_fact(raw_fact)
+    for fact in facts:
+        value_json_by_fact[id(fact)] = _validated_value_json(fact)
         key = (*_candidate_key(fact), _position_key(fact))
         values = grouped.setdefault(key, {})
         if fact.evidence_hash in values:
@@ -351,7 +360,7 @@ def _prepare_batch(
     for key in sorted(grouped):
         ordered = [fact for _hash, fact in sorted(grouped[key].items())]
         winner = ordered[0]
-        prepared.append((winner, canonical_value_json(winner.value)))
+        prepared.append((winner, value_json_by_fact[id(winner)]))
         conflicts.extend((winner, incoming) for incoming in ordered[1:])
     return prepared, duplicates, conflicts
 
@@ -513,6 +522,13 @@ def read_registry_lifecycle_heads(
 
 
 def _validate_fact(fact: ReducerFact) -> ReducerFact:
+    _validated_value_json(fact)
+    return fact
+
+
+def _validated_value_json(fact: ReducerFact) -> str:
+    """Validate one fact and return its canonical value JSON, computed once."""
+
     if not fact.family or len(fact.family) > 32:
         raise ValueError("fact family is missing or too long")
     if not fact.subject_key or len(fact.subject_key.encode()) > 1024:
@@ -529,10 +545,12 @@ def _validate_fact(fact: ReducerFact) -> ReducerFact:
         raise ValueError("fact dedupe_key must be lowercase sha256")
     if not _SHA256_RE.fullmatch(fact.evidence_hash):
         raise ValueError("fact evidence_hash must be lowercase sha256")
-    if canonical_evidence_hash(fact.value) != fact.evidence_hash:
+    value_json = fact.value_json if fact.value_json is not None else canonical_value_json(fact.value)
+    encoded = value_json.encode()
+    if hashlib.sha256(encoded).hexdigest() != fact.evidence_hash:
         raise ValueError("fact evidence_hash does not match canonical value")
     value_limit = MAX_DELEGATION_VALUE_JSON_BYTES if fact.family == "delegation" else MAX_VALUE_JSON_BYTES
-    if len(canonical_value_json(fact.value).encode()) > value_limit:
+    if len(encoded) > value_limit:
         raise ValueError("fact value exceeds reducer bound")
     if fact.raw_locator is not None and len(fact.raw_locator.encode()) > MAX_RAW_LOCATOR_BYTES:
         raise ValueError("fact raw_locator exceeds reducer bound")
@@ -540,7 +558,7 @@ def _validate_fact(fact: ReducerFact) -> ReducerFact:
         _aware(fact.observed_at, "observed_at")
     if fact.valid_until is not None:
         _aware(fact.valid_until, "valid_until")
-    return fact
+    return value_json
 
 
 def _candidate_predicates(fact: ReducerFact, table) -> tuple[Any, ...]:
@@ -722,6 +740,85 @@ def _prune_fact_family(connection: Connection, family: str, *, head_count: int |
     connection.execute(delete(heads).where(heads.c.family == family, tuple_(*candidate_columns).in_(doomed_candidates)))
 
 
+# The reducer's four prior-state reads, as fixed SQL that returns every row
+# packed into one JSON value.
+#
+# Each row a cursor steps hands the GIL back and has to win it again. With
+# catalogd's reader threads busy that costs more than the row itself: a
+# 104-row read that takes 1.5 ms alone took 11-13 ms beside four reader
+# threads (scripts/bench_heartbeat_apply.py). Packed, the writer crosses the
+# GIL once per read and json.loads rebuilds the rows in C. The statements are
+# fixed text with one JSON parameter, so they also skip SQLAlchemy's per-call
+# construction and cache-key work, which on a two-fact heartbeat cost more
+# than the reads.
+#
+# Each probe is a JSON array of [family, subject_key, source, source_epoch,
+# ...extra] rows, joined on the table's own unique index exactly as
+# `_candidate_scope` is.
+_PROBE = (
+    "SELECT json_extract(value, '$[0]') AS family, json_extract(value, '$[1]') AS subject_key, "
+    "json_extract(value, '$[2]') AS source, json_extract(value, '$[3]') AS source_epoch, "
+    "json_extract(value, '$[4]') AS extra_0, json_extract(value, '$[5]') AS extra_1 FROM json_each(?)"
+)
+_SAME_CANDIDATE = "t.family = p.family AND t.subject_key = p.subject_key AND t.source = p.source AND t.source_epoch = p.source_epoch"
+_RECEIPT_COLUMNS = "t.family, t.subject_key, t.source, t.source_epoch, t.dedupe_key, t.position_key, t.evidence_hash"
+_READ_RECEIPTS_BY_KEY = (
+    f"WITH p AS ({_PROBE}) SELECT json_group_array(json_array(family, subject_key, source, source_epoch, "
+    "dedupe_key, position_key, evidence_hash)) FROM ("
+    f"SELECT {_RECEIPT_COLUMNS} FROM p JOIN fact_receipts AS t ON {_SAME_CANDIDATE} AND t.dedupe_key = p.extra_0 "
+    f"UNION SELECT {_RECEIPT_COLUMNS} FROM p JOIN fact_receipts AS t ON {_SAME_CANDIDATE} AND t.position_key = p.extra_1)"
+)
+_READ_HEAD_POSITIONS = (
+    f"WITH p AS ({_PROBE}) SELECT json_group_array(json_array(t.family, t.subject_key, t.source, t.source_epoch, "
+    f"t.ordering_mode, t.source_seq, t.evidence_hash, t.observed_at)) FROM p JOIN fact_heads AS t ON {_SAME_CANDIDATE}"
+)
+_READ_HEAD_VALUES = (
+    f"WITH p AS ({_PROBE}) SELECT json_group_array(json_array(t.family, t.subject_key, t.source, t.source_epoch, "
+    f"t.ordering_mode, t.observed_at, t.value_json)) FROM p JOIN fact_heads AS t ON {_SAME_CANDIDATE}"
+)
+_READ_CONFLICT_MARKERS = (
+    f"WITH p AS ({_PROBE}) SELECT json_group_array(json_array(t.family, t.subject_key, t.source, t.source_epoch, "
+    "t.position_key, t.incoming_hash)) FROM p JOIN fact_conflicts AS t "
+    f"ON {_SAME_CANDIDATE} AND t.position_key = p.extra_0 AND t.incoming_hash = p.extra_1"
+)
+
+
+def _read_packed(connection: Connection, sql: str, probes: list[tuple[Any, ...]]) -> list[list[Any]]:
+    payload = json.dumps([list(probe) for probe in probes], separators=(",", ":"))
+    return json.loads(connection.exec_driver_sql(sql, (payload,)).scalar_one())
+
+
+def _head_datetime_processor(connection: Connection):
+    """How SQLAlchemy turns a stored fact_heads timestamp into the value it returns."""
+
+    column_type = FactHead.__table__.c.observed_at.type
+    return column_type.dialect_impl(connection.dialect).result_processor(connection.dialect, None)
+
+
+def _read_head_positions(connection: Connection, candidates: list[tuple[str, str, str, str]]) -> list[tuple[Any, ...]]:
+    """(family, subject_key, source, source_epoch, ordering_mode, source_seq, evidence_hash, observed_at)."""
+
+    if not candidates:
+        return []
+    to_datetime = _head_datetime_processor(connection)
+    return [
+        (*row[:7], None if row[7] is None or to_datetime is None else to_datetime(row[7]))
+        for row in _read_packed(connection, _READ_HEAD_POSITIONS, candidates)
+    ]
+
+
+def _read_head_values(connection: Connection, candidates: list[tuple[str, str, str, str]]) -> list[tuple[Any, ...]]:
+    """(family, subject_key, source, source_epoch, ordering_mode, observed_at, value_json)."""
+
+    if not candidates:
+        return []
+    to_datetime = _head_datetime_processor(connection)
+    return [
+        (*row[:5], None if row[5] is None or to_datetime is None else to_datetime(row[5]), row[6])
+        for row in _read_packed(connection, _READ_HEAD_VALUES, candidates)
+    ]
+
+
 def _current_commit_seq(connection: Connection) -> int:
     value = connection.execute(select(catalog_meta.c.commit_seq).where(catalog_meta.c.singleton == 1)).scalar_one()
     if type(value) is not int or value < 0:
@@ -817,20 +914,8 @@ def coalesce_renewals(connection: Connection, facts: list[ReducerFact]) -> tuple
     ]
     if not renewals:
         return facts, 0
-    heads = FactHead.__table__
-    scope = _candidate_scope(sorted({_candidate_key(fact) for fact in renewals}), name="renewal_scope")
     current: dict[tuple[str, str, str, str], tuple[datetime | None, str]] = {}
-    for row in connection.execute(
-        select(
-            heads.c.family,
-            heads.c.subject_key,
-            heads.c.source,
-            heads.c.source_epoch,
-            heads.c.ordering_mode,
-            heads.c.observed_at,
-            heads.c.value_json,
-        ).select_from(heads.join(scope, _candidate_scope_join(heads, scope)))
-    ):
+    for row in _read_head_values(connection, sorted({_candidate_key(fact) for fact in renewals})):
         if row[4] == "observed_at":
             current[(row[0], row[1], row[2], row[3])] = (_sqlite_datetime(row[5]), row[6])
 
@@ -920,49 +1005,39 @@ def reduce_fact_batch_setwise(
         )
 
     candidate_list = sorted(candidates)
-    candidate_scope = _candidate_scope(candidate_list, name="reducer_candidate_scope")
 
-    # Three reads for the whole batch, replacing three reads per fact.
+    # Three reads for the whole batch, replacing three reads per fact. Each
+    # reads only the rows the fold can consult: a fact looks up its own
+    # dedupe key, its own position and its own conflict marker, never the rest
+    # of its candidate's history. Reading every retained receipt (up to 16 per
+    # candidate) made a heartbeat that changed nothing fetch ~1,000 rows. No
+    # lookup below can miss a row the full read would have found, so the fold
+    # decides exactly as before; the bounds that used to count the full read
+    # are enforced after it without counting (see the prunes below).
     dedupe_index: dict[tuple[str, str, str, str], dict[str, str]] = {}
     position_index: dict[tuple[str, str, str, str], dict[str, str]] = {}
-    for row in connection.execute(
-        select(
-            receipts.c.family,
-            receipts.c.subject_key,
-            receipts.c.source,
-            receipts.c.source_epoch,
-            receipts.c.dedupe_key,
-            receipts.c.position_key,
-            receipts.c.evidence_hash,
-        ).select_from(receipts.join(candidate_scope, _candidate_scope_join(receipts, candidate_scope)))
-    ).mappings():
-        key = (row["family"], row["subject_key"], row["source"], row["source_epoch"])
-        dedupe_index.setdefault(key, {})[str(row["dedupe_key"])] = str(row["evidence_hash"])
-        position_index.setdefault(key, {})[str(row["position_key"])] = str(row["evidence_hash"])
+    receipt_probes = sorted({(*_candidate_key(fact), fact.dedupe_key, _position_key(fact)) for fact, _ in prepared})
+    for row in _read_packed(connection, _READ_RECEIPTS_BY_KEY, receipt_probes) if receipt_probes else ():
+        key = (row[0], row[1], row[2], row[3])
+        dedupe_index.setdefault(key, {})[str(row[4])] = str(row[6])
+        position_index.setdefault(key, {})[str(row[5])] = str(row[6])
 
     head_index: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-    for row in connection.execute(
-        select(heads).select_from(heads.join(candidate_scope, _candidate_scope_join(heads, candidate_scope)))
-    ).mappings():
-        key = (row["family"], row["subject_key"], row["source"], row["source_epoch"])
+    for row in _read_head_positions(connection, candidate_list):
+        key = (row[0], row[1], row[2], row[3])
         head_index[key] = {
-            "ordering_mode": str(row["ordering_mode"]),
-            "source_seq": row["source_seq"],
-            "evidence_hash": str(row["evidence_hash"]),
-            "observed_at": _sqlite_datetime(row["observed_at"]),
+            "ordering_mode": str(row[4]),
+            "source_seq": row[5],
+            "evidence_hash": str(row[6]),
+            "observed_at": _sqlite_datetime(row[7]),
         }
 
     known_conflicts: set[tuple[tuple[str, str, str, str], str, str]] = set()
-    for row in connection.execute(
-        select(
-            conflict_table.c.family,
-            conflict_table.c.subject_key,
-            conflict_table.c.source,
-            conflict_table.c.source_epoch,
-            conflict_table.c.position_key,
-            conflict_table.c.incoming_hash,
-        ).select_from(conflict_table.join(candidate_scope, _candidate_scope_join(conflict_table, candidate_scope)))
-    ):
+    conflict_probes = sorted(
+        {(*_candidate_key(fact), _position_key(fact), fact.evidence_hash) for fact, _ in prepared}
+        | {(*_candidate_key(incoming), _position_key(incoming), incoming.evidence_hash) for _winner, incoming in batch_conflicts}
+    )
+    for row in _read_packed(connection, _READ_CONFLICT_MARKERS, conflict_probes):
         known_conflicts.add(((row[0], row[1], row[2], row[3]), str(row[4]), str(row[5])))
 
     read_at = time.perf_counter()
@@ -1132,7 +1207,11 @@ def reduce_fact_batch_setwise(
     # silently change which receipts survive pruning.
     if pending_heads:
         head_rows = list(pending_heads.values())
-        statement = sqlite_insert(heads).values(head_rows)
+        # executemany of one cached statement, not a multi-row VALUES: that
+        # form is compiled afresh for every batch, and compiling a 69-row
+        # upsert cost ~17 ms of a ~20 ms write. Candidates are unique per
+        # batch, so no two rows touch the same head and order cannot matter.
+        statement = sqlite_insert(heads)
         statement = statement.on_conflict_do_update(
             index_elements=[heads.c.family, heads.c.subject_key, heads.c.source, heads.c.source_epoch],
             set_={
@@ -1151,7 +1230,7 @@ def reduce_fact_batch_setwise(
                 )
             },
         )
-        connection.execute(statement)
+        connection.execute(statement, head_rows)
     heads_written_at = time.perf_counter()
     if pending_receipts:
         connection.execute(receipts.insert(), pending_receipts)
@@ -1160,24 +1239,13 @@ def reduce_fact_batch_setwise(
         connection.execute(conflict_table.insert(), pending_conflicts)
 
     fold_finished_at = time.perf_counter()
+    # Every touched candidate is bounded, rather than only those whose full
+    # history the fold used to count. The bound keeps the newest rows, so on a
+    # candidate already within it the DELETE matches nothing: the rows that
+    # survive are the same, without reading a candidate's history to decide.
     pruned_candidates = sorted(touched_candidates)
-    pending_receipt_counts: dict[tuple[str, str, str, str], int] = {}
-    for row in pending_receipts:
-        candidate = tuple(row[column] for column in ("family", "subject_key", "source", "source_epoch"))
-        pending_receipt_counts[candidate] = pending_receipt_counts.get(candidate, 0) + 1
-    receipt_prune_candidates = [
-        candidate
-        for candidate in pruned_candidates
-        if len(dedupe_index.get(candidate, {})) + pending_receipt_counts.get(candidate, 0) > MAX_RECEIPTS_PER_CANDIDATE
-    ]
-    conflict_counts: dict[tuple[str, str, str, str], int] = {}
-    for candidate, position_marker, incoming_hash in known_conflicts:
-        conflict_counts[candidate] = conflict_counts.get(candidate, 0) + 1
-    conflict_prune_candidates = [
-        candidate for candidate in pruned_candidates if conflict_counts.get(candidate, 0) > MAX_CONFLICTS_PER_CANDIDATE
-    ]
-    _prune_candidate_rows_setwise(connection, FactReceipt.__table__, receipt_prune_candidates, MAX_RECEIPTS_PER_CANDIDATE)
-    _prune_candidate_rows_setwise(connection, FactConflict.__table__, conflict_prune_candidates, MAX_CONFLICTS_PER_CANDIDATE)
+    _prune_candidate_rows_setwise(connection, FactReceipt.__table__, pruned_candidates, MAX_RECEIPTS_PER_CANDIDATE)
+    _prune_candidate_rows_setwise(connection, FactConflict.__table__, pruned_candidates, MAX_CONFLICTS_PER_CANDIDATE)
     candidate_pruned_at = time.perf_counter()
     for family in sorted({fact.family for fact in touched_candidates.values()}):
         # The family sweep is O(family size), not O(batch): it ranks every head
