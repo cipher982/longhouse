@@ -667,13 +667,16 @@ class RawObjectWorkerPool:
         *,
         lane: str = "user",
         queue_timeout_seconds: float = 0.25,
-        operation_timeout_seconds: float = 3.0,
+        operation_timeout_seconds: float = 10.0,
     ) -> list[DecodedRawObject | RawObjectError]:
         """Read ``(object_path, object_hash, tenant_id)`` triples in one worker round trip.
 
         Each element is the decoded object or the error reading that one
         object, in input order. Callers bound the batch (count and bytes) so
         one call stays within the operation deadline and its memory bound.
+        The deadline is a single read's (10 s), not less: a batch of up to 64
+        objects / 8 MiB that overran it would restart the pool and fail the
+        whole archive export.
         """
 
         if self._closed:
