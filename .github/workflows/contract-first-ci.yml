@@ -73,7 +73,6 @@ jobs:
       schemas: ${{ steps.filter.outputs.schemas }}
       ci_plumbing: ${{ steps.filter.outputs.ci_plumbing }}
       packaging: ${{ steps.filter.outputs.packaging }}
-      runner: ${{ steps.filter.outputs.runner }}
       ios: ${{ steps.filter.outputs.ios }}
       e2e: ${{ steps.filter.outputs.e2e }}
       models: ${{ steps.filter.outputs.models }}
@@ -143,7 +142,7 @@ jobs:
   validate:
     # No path gate for `make validate` itself: it is cross-cutting by
     # construction -- it checks the engine's generated provider contract, the web
-    # capability bundle, the iOS DTOs, the public surface, the runner, and E2E
+    # capability bundle, the iOS DTOs, the public surface, and E2E
     # test patterns -- so any subset of paths is another list to drift out of
     # date, which is exactly how twelve of its members went dark. The live
     # lifecycle proof has a real dependency boundary, so it is gated and runs as
@@ -454,17 +453,17 @@ jobs:
   frontend-tests:
     timeout-minutes: 20
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.runner == 'true' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ci-fast
-    name: "Frontend + runner tests"
+    name: "Frontend tests"
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 1
 
-      - name: Run Frontend and Runner Tests in one isolated container
-        run: make test-frontend-runner
+      - name: Run Frontend Tests in one isolated container
+        run: make test-frontend
       # A failed run cannot release; if a newer main commit waits behind it,
       # let that one start now (scripts/ci/yield_failed_main_run.py).
       - name: Yield a failed main run to the newer commit waiting behind it
