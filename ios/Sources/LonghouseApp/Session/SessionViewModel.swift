@@ -101,6 +101,10 @@ final class SessionViewModel: ObservableObject {
     /// Frames received on the workspace stream, for the dock's activity strip.
     let activity = ActivityPulseStore()
     @Published var pauseResponseErrorMessage: String?
+    /// The request `pauseResponseErrorMessage` belongs to. A failed answer to
+    /// one question must not show under the next one, as the web panel clears
+    /// its error per request.
+    @Published private(set) var pauseResponseErrorRequestId: String?
     @Published var resumeIntent: SessionResumeIntent?
     @Published var branchMessage: String = ""
     @Published var isBranching = false
@@ -1778,6 +1782,12 @@ final class SessionViewModel: ObservableObject {
         try? await api.markSessionRead(id: sessionId, readThrough: readThrough)
     }
 
+    /// The answer error for this request, or nil when the error belongs to an
+    /// earlier one.
+    func pauseResponseError(for requestId: String) -> String? {
+        pauseResponseErrorRequestId == requestId ? pauseResponseErrorMessage : nil
+    }
+
     func respondToPauseRequest(
         sessionId: String,
         appState: AppState,
@@ -1787,6 +1797,7 @@ final class SessionViewModel: ObservableObject {
         content: String?,
         message: String?
     ) async -> Bool {
+        pauseResponseErrorRequestId = pauseRequest.id
         guard let api = apiFactory(appState.serverURL) else {
             pauseResponseErrorMessage = "Invalid server URL"
             return false

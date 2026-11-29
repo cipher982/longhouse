@@ -92,10 +92,10 @@ struct SessionPauseRequestCard: View {
                     .foregroundStyle(Ember.ember)
                     .frame(width: 18, height: 18)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(isPermissionPrompt ? "Permission" : "Needs answer")
+                    Text(Self.eyebrow(kind: pauseRequest.kind))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Ember.ember)
-                    Text(pauseRequest.title?.nonEmptyTrimmed ?? (isPermissionPrompt ? "Tool permission" : "Provider question"))
+                    Text(pauseRequest.title?.nonEmptyTrimmed ?? Self.fallbackTitle(kind: pauseRequest.kind))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(2)
@@ -110,7 +110,7 @@ struct SessionPauseRequestCard: View {
                 }
             }
 
-            if pauseRequest.questions.isEmpty && !isPermissionPrompt {
+            if pauseRequest.questions.isEmpty && !isPermissionPrompt && !isPlanApproval {
                 if pauseRequest.canRespond {
                     TextField("Answer", text: $fallbackText, axis: .vertical)
                         .lineLimit(1...4)
@@ -388,6 +388,25 @@ struct SessionPauseRequestCard: View {
 
     private var isPlanApproval: Bool {
         pauseRequest.kind == "plan_approval"
+    }
+
+    /// The card's eyebrow, one word for each kind, as the web panel says it:
+    /// an approve/reject plan is not a question.
+    static func eyebrow(kind: String?) -> String {
+        switch kind {
+        case "permission_prompt": return "Permission"
+        case "plan_approval": return "Plan approval"
+        default: return "Needs answer"
+        }
+    }
+
+    /// The title when the provider sent none, matching the web panel.
+    static func fallbackTitle(kind: String?) -> String {
+        switch kind {
+        case "permission_prompt": return "Tool permission"
+        case "plan_approval": return "Plan approval"
+        default: return "Provider question"
+        }
     }
 
     private var primaryActionLabel: String {

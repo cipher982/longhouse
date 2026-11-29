@@ -765,7 +765,7 @@ struct SessionView: View {
                 viewModel.errorMessage = nil
             },
             pauseIsResponding: viewModel.isRespondingToPauseRequest,
-            pauseErrorMessage: viewModel.pauseResponseErrorMessage,
+            pauseErrorMessage: pauseRequest.flatMap { viewModel.pauseResponseError(for: $0.id) },
             onPauseRespond: { decision, answers, content, message in
                 guard let pauseRequest else { return false }
                 return await viewModel.respondToPauseRequest(

@@ -2144,6 +2144,9 @@ struct SessionViewModelTests {
 
         #expect(!answered)
         #expect(model.pauseResponseErrorMessage == "This provider question has already resolved.")
+        #expect(model.pauseResponseError(for: "pause-stale") == "This provider question has already resolved.")
+        // The next question must not open under the last one's error.
+        #expect(model.pauseResponseError(for: "pause-next") == nil)
         #expect(model.detail?.activePauseRequest == nil)
         #expect(model.items.map(\.id) == ["event:11"])
         #expect(await api.workspaceRequestCount() == 2)
