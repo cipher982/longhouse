@@ -5,6 +5,7 @@ import {
   ACTIVITY_UNCERTAIN_LABEL,
   delegatedWorkLabel,
   pendingInteractionLabel,
+  servedSignal,
   sessionIsWorking,
   sessionNeedsInteraction,
   workClaimExpired,
@@ -72,8 +73,8 @@ export function getSessionHeaderState(
   turnStartMs?: number | null,
 ): SessionHeaderStateInfo {
   const facts = session.session_state;
-  const primaryTone = facts.presentation.primary?.tone ?? null;
   const primaryKey = facts.presentation.primary?.key ?? null;
+  const primaryLabel = facts.presentation.primary?.label?.trim() || null;
   const closed = facts.disposition.state === "closed";
   // A served tone is a verdict about the moment it was minted. The reader's
   // clock decides when that ended, so an expired window may not keep the
@@ -91,6 +92,11 @@ export function getSessionHeaderState(
   }
 
   if (sessionIsWorking(facts, nowMs)) {
+    // A host observed offline or stale retracts a work claim its window has not
+    // retired yet, as the runtime strip and the iOS dock already do.
+    if (facts.host?.state === "offline" || facts.host?.state === "stale") {
+      return { tone: "unknown", text: ACTIVITY_UNCERTAIN_LABEL };
+    }
     // Delegated work names the work, not the elapsed turn.
     const delegated = delegatedWorkLabel(facts, nowMs);
     if (delegated) return { tone: "live", text: delegated };
@@ -115,24 +121,36 @@ export function getSessionHeaderState(
     return { tone: "cool", text: passiveDelegated };
   }
 
-  // No fresh activity claim is not the same as no evidence. The server keeps
-  // an at-rest verdict when other evidence settles it: a Console run that
-  // ended (Console work only happens inside a run), a Console slot ready for
-  // its first turn, or a Helm idle kept by a fresh control lease. Reading
-  // "Activity uncertain" under those contradicts evidence the page holds.
-  const servedAtRest =
-    facts.activity.state === "unknown" &&
-    (primaryKey === "idle" || primaryKey === "ready" || (primaryKey === "ended" && primaryTone === "closed"));
-  if (!closed && !servedAtRest && (staleClaim || facts.activity.state === "unknown")) {
-    return { tone: "unknown", text: ACTIVITY_UNCERTAIN_LABEL };
-  }
-
   const lastMs = Date.parse(facts.last_result_at ?? "");
   const clock = formatClockTime(lastMs);
   if (closed) {
     return { tone: "cool", text: clock ? `Ended ${clock}` : "Ended" };
   }
-  return { tone: "cool", text: clock ? `Idle since ${clock}` : "Idle" };
+
+  // The client's one decision: a claim whose window has passed may not speak.
+  if (staleClaim) {
+    return { tone: "unknown", text: ACTIVITY_UNCERTAIN_LABEL };
+  }
+
+  // Everything else is the server's verdict, in the server's words, as the iOS
+  // dock and the timeline row read it. The server decides when a session is at
+  // rest (a Helm idle kept by a fresh lease, a Console slot that is ready) and
+  // when it cannot vouch for one ("Imported", "Last observed running a tool",
+  // "Activity unknown"); the header must not rewrite either into the other.
+  const signal = servedSignal(facts, nowMs);
+  if (signal === "unknown") {
+    return { tone: "unknown", text: primaryLabel ?? ACTIVITY_UNCERTAIN_LABEL };
+  }
+  if (signal === "closed") {
+    // A run that ended in a session that stays open (a Helm terminal closed,
+    // a Console turn that exited without success): "Ended", never "Idle".
+    const ended = primaryLabel ?? "Ended";
+    return { tone: "cool", text: clock ? `${ended} ${clock}` : ended };
+  }
+  if (primaryKey === "idle" || primaryLabel == null) {
+    return { tone: "cool", text: clock ? `Idle since ${clock}` : "Idle" };
+  }
+  return { tone: "cool", text: primaryLabel };
 }
 
 /**

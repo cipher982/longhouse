@@ -221,9 +221,10 @@ describe("getSessionHeaderState", () => {
     expect(state).toEqual({ tone: "unknown", text: "Activity uncertain" });
   });
 
-  it("reads a Console session whose run ended as idle, not uncertain", () => {
-    // F6: a completed Console turn has no fresh activity claim, but the
-    // ended run is itself the evidence nothing is running.
+  it("reads a run that ended in an open session as Ended, not idle or uncertain", () => {
+    // A completed Console turn is served as `idle`; `ended`/closed is a run
+    // that stopped (a Helm terminal closed). The iOS dock says "Ended" here,
+    // so the header does too, rather than inventing "Idle since".
     const state = getSessionHeaderState(
       session({
         activityState: "unknown",
@@ -235,7 +236,7 @@ describe("getSessionHeaderState", () => {
       Date.parse("2026-04-15T16:30:00Z"),
     );
     expect(state.tone).toBe("cool");
-    expect(state.text).toMatch(/^Idle since /);
+    expect(state.text).toMatch(/^Ended /);
   });
 
   it("keeps a server-kept Helm idle and a ready Console slot out of uncertain", () => {
@@ -248,17 +249,35 @@ describe("getSessionHeaderState", () => {
     }
   });
 
-  it("still reads an activity-unknown verdict as uncertain", () => {
+  it.each([
+    ["activity_unknown", "quiet", "Activity unknown"],
+    ["no_recent_activity", "quiet", "Last observed running a tool"],
+    ["imported", "inactive", "Imported"],
+  ])("reads the server's unknown verdict %s in its own words, as iOS does", (primaryKey, primaryTone, primaryLabel) => {
     const state = getSessionHeaderState(
-      session({
-        activityState: "unknown",
-        primaryKey: "activity_unknown",
-        primaryTone: "quiet",
-        primaryLabel: "Activity unknown",
-      }),
+      session({ activityState: "unknown", primaryKey, primaryTone, primaryLabel }),
       Date.now(),
     );
-    expect(state).toEqual({ tone: "unknown", text: "Activity uncertain" });
+    expect(state).toEqual({ tone: "unknown", text: primaryLabel });
+  });
+
+  it("retracts a live work claim when the host is observed offline or stale", () => {
+    const now = Date.parse("2026-04-15T16:30:00Z");
+    for (const hostState of ["offline", "stale"]) {
+      const base = session({
+        activityState: "executing",
+        observedAt: "2026-04-15T16:29:00Z",
+        validUntil: "2026-04-15T16:40:00Z",
+        primaryTone: "running",
+        primaryKey: "executing",
+        primaryLabel: "Running a command",
+      });
+      const facts = { ...base.session_state, host: { state: hostState } } as never;
+      expect(getSessionHeaderState({ session_state: facts }, now)).toEqual({
+        tone: "unknown",
+        text: "Activity uncertain",
+      });
+    }
   });
 
   it("stops claiming work when the served window has passed", () => {
@@ -334,7 +353,7 @@ describe("getSessionHeaderState", () => {
 
   it("reads an open, non-working session as idle", () => {
     const state = getSessionHeaderState(
-      session({ lastResultAt: "2026-04-15T16:12:00Z" }),
+      session({ primaryKey: "idle", primaryTone: "idle", primaryLabel: "Idle", lastResultAt: "2026-04-15T16:12:00Z" }),
       Date.now(),
     );
     expect(state.tone).toBe("cool");
@@ -343,11 +362,11 @@ describe("getSessionHeaderState", () => {
 
   it("does not invent a new idle boundary when heartbeat evidence renews", () => {
     const first = getSessionHeaderState(
-      session({ observedAt: "2026-04-15T16:12:00Z" }),
+      session({ primaryKey: "idle", primaryTone: "idle", primaryLabel: "Idle", observedAt: "2026-04-15T16:12:00Z" }),
       Date.parse("2026-04-15T16:12:00Z"),
     );
     const renewed = getSessionHeaderState(
-      session({ observedAt: "2026-04-15T16:22:00Z" }),
+      session({ primaryKey: "idle", primaryTone: "idle", primaryLabel: "Idle", observedAt: "2026-04-15T16:22:00Z" }),
       Date.parse("2026-04-15T16:22:00Z"),
     );
     expect(renewed).toEqual(first);
