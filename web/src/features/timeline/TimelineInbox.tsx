@@ -147,6 +147,45 @@ export function TimelineInbox({
     [layout.history],
   );
 
+  // A search answer is ranked by the server (relevance, or recency when the
+  // user picks it). Tiering it into Live now / Unread / History by project
+  // would bury the best match under weaker ones, so results render flat, in
+  // server order, as the iOS search list does.
+  const searching = (highlightQuery ?? "").trim().length > 0;
+  if (searching) {
+    if (sessions.length === 0) return null;
+    return (
+      <HearthProvider revalidating={revalidating}>
+        <div className="inbox" data-testid="timeline-inbox">
+          <section
+            className="inbox-tier inbox-tier--history"
+            data-testid="timeline-search-results"
+            aria-labelledby={historyHeadingId}
+          >
+            <div className="inbox-history-divider">
+              <h2 id={historyHeadingId} className="inbox-history-divider-label">Results</h2>
+              <span className="inbox-history-divider-count">{sessions.length}</span>
+            </div>
+            <div className="inbox-repo-rows">
+              {sessions.map((thread) => (
+                <SessionRow
+                  key={thread.thread_id}
+                  thread={thread}
+                  closed={isSessionClosed(thread.head)}
+                  onClick={() => onSessionClick(thread)}
+                  onPrefetch={onSessionPrefetch ? () => onSessionPrefetch(thread) : undefined}
+                  allowHoverPrefetch={allowHoverPrefetch}
+                  relativeNowMs={relativeNowMs}
+                  highlightQuery={highlightQuery}
+                />
+              ))}
+            </div>
+          </section>
+        </div>
+      </HearthProvider>
+    );
+  }
+
   if (
     layout.shelf.length === 0 &&
     layout.unread.length === 0 &&
