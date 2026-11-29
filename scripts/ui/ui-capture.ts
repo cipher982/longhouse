@@ -850,7 +850,25 @@ export async function installSceneMocks(
       }
 
       if (pathname === `/api/sessions/${fixture.session.id}/inputs` && scene === "session-input-outbox") {
-        await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+        // The image send's receipt write landed after its request gave up
+        // (2026-11-29 on dogfood), so the server holds it in delivering and
+        // nothing will deliver it. The text send left no receipt at all.
+        const orphan = {
+          id: null,
+          live_input_id: "orphan-image-receipt",
+          client_request_id: "web-ui-orphan-image",
+          text: "something broke sending you a message?",
+          intent: "auto",
+          status: "delivering",
+          disposition: "accepted",
+          delivery_status: "delivering",
+          last_error: null,
+          attachments: [],
+          created_at: "2026-04-15T16:10:30Z",
+        };
+        const requested = new URL(route.request().url()).searchParams.get("client_request_id");
+        const rows = requested && requested !== orphan.client_request_id ? [] : [orphan];
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(rows) });
         return;
       }
       if (pathname === `/api/sessions/${fixture.session.id}/inputs` && scene === "session-remote-image-outbox") {
@@ -1527,6 +1545,40 @@ async function installScenePageOverrides(page: Page, scene: SceneName, pageName:
           deliveryConfirmed: true,
         }),
       );
+      // An image send this browser still holds the bytes for (IndexedDB),
+      // whose server receipt is stuck delivering (see the /inputs route).
+      const imageRequestId = "web-ui-orphan-image";
+      const imageKey = `longhouse:session-input:${sessionId}:${imageRequestId}`;
+      window.localStorage.setItem(
+        imageKey,
+        JSON.stringify({
+          sessionId,
+          text: "something broke sending you a message?",
+          intent: "auto",
+          clientRequestId: imageRequestId,
+          model: null,
+          attachments: [{ filename: "image.png", type: "image/png", size: 68 }],
+          createdAt: Date.now(),
+        }),
+      );
+      const open = indexedDB.open("longhouse-input-outbox", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("payloads");
+      open.onsuccess = () => {
+        open.result
+          .transaction("payloads", "readwrite")
+          .objectStore("payloads")
+          .put(
+            {
+              attachments: [
+                {
+                  filename: "image.png",
+                  blob: new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" }),
+                },
+              ],
+            },
+            imageKey,
+          );
+      };
     }, SESSION_DETAIL_STRESS_SESSION_ID);
   }
 

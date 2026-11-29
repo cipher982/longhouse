@@ -192,19 +192,22 @@ extension WebTranscriptView {
 
     private nonisolated static func submittedStatus(_ phase: SubmittedInputPhase, lastError: String?) -> String {
         switch phase {
-        // One vocabulary with web: "Sending…" only while the POST is in
-        // flight. A running Console turn means the server has the input, so
-        // it reads "Sent"; turn progress belongs to the activity dock.
+        // One vocabulary with web (OUTBOX_STATE_LABEL in OutboxRow.tsx, which
+        // joins a label and its reason with ": "): "Sending…" only while the
+        // POST is in flight. A running Console turn means the server has the
+        // input, so it reads "Sent"; turn progress belongs to the activity
+        // dock. "Not confirmed" carries no reason on either platform; its
+        // Retry and Discard actions say what to do.
         case .submitting:
             if lastError == HostLinkCopy.sendQueued { return HostLinkCopy.sendQueued }
-            return lastError.map { "Sending… — \($0)" } ?? "Sending…"
+            return lastError.map { "Sending…: \($0)" } ?? "Sending…"
         case .working, .sent: return "Sent"
-        case .queued: return "Queued · sends after this turn"
+        case .queued: return "Queued for after this turn"
         case .couldNotConfirm:
             return lastError == HostLinkCopy.sendQueued ? HostLinkCopy.sendQueued : "Not confirmed"
-        case .failed: return lastError.map { "Not delivered — \($0)" } ?? "Not delivered"
+        case .failed: return lastError.map { "Not delivered: \($0)" } ?? "Not delivered"
         case .needsUserDecision:
-            return lastError.map { "Needs choice — \($0)" } ?? "Needs choice"
+            return lastError.map { "Needs choice: \($0)" } ?? "Needs choice"
         }
     }
 }

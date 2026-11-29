@@ -461,11 +461,14 @@ describe("subagents and the native bridge", () => {
     });
     expect(root().querySelector('[data-testid="session-submitted-attachments"]')?.textContent).toBe("1 image attached");
     const actions = Array.from(root().querySelectorAll<HTMLButtonElement>("[data-submitted-action]"));
-    expect(actions.map((b) => b.textContent)).toEqual(["Edit", "Discard", "Retry send"]);
+    // Same actions and names as the web row: Not confirmed offers Retry and Discard.
+    expect(actions.map((b) => b.textContent)).toEqual(["Edit", "Discard", "Retry", "Discard"]);
     actions[0].click();
     actions[2].click();
+    actions[3].click();
     expect(postMessage).toHaveBeenCalledWith({ type: "editSubmitted", clientRequestId: "ios-failed" });
     expect(postMessage).toHaveBeenCalledWith({ type: "retrySubmitted", clientRequestId: "ios-unknown" });
+    expect(postMessage).toHaveBeenCalledWith({ type: "discardSubmitted", clientRequestId: "ios-unknown" });
   });
 
   it("asks the app for a cut row's full bodies when it opens, and keeps it open when they arrive", () => {

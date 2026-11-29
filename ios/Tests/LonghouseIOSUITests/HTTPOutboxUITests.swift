@@ -7,7 +7,7 @@ import XCTest
 /// fixture, not a mocked API client or ChatUITestFixtureView. It injects no app
 /// state; the real composer selects a synthetic seeded photo through PhotosPicker.
 /// The first multipart request records the bytes and drops the acknowledgement;
-/// Retry send replays the same ID, model, and bytes while the Console turn is
+/// Retry replays the same ID, model, and bytes while the Console turn is
 /// active. After process restart, a completed server receipt settles it without
 /// a third POST.
 @MainActor
@@ -152,7 +152,7 @@ final class HTTPOutboxUITests: XCTestCase {
             "the single retained outbox row should show its bounded attachment summary"
         )
 
-        let retrySend = liveWebView.buttons["Retry send"]
+        let retrySend = liveWebView.buttons["Retry"]
         XCTAssertTrue(
             retrySend.waitToExist(timeout: Self.timeout),
             "an unconfirmed Console send needs an explicit same-operation retry"
@@ -211,7 +211,7 @@ final class HTTPOutboxUITests: XCTestCase {
             waitForWebViewText(reopenedWebView, containing: "Sent", timeout: Self.timeout),
             "completed Console receipt should show Sent briefly even without a transcript echo"
         )
-        XCTAssertFalse(reopenedWebView.buttons["Retry send"].exists)
+        XCTAssertFalse(reopenedWebView.buttons["Retry"].exists)
         let completedFrame = XCTAttachment(screenshot: app.screenshot())
         completedFrame.name = "http-outbox-console-completed-without-echo"
         completedFrame.lifetime = .keepAlways

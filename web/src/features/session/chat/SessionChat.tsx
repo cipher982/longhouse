@@ -130,13 +130,32 @@ interface ManagedSendOptions {
 // 502/503/504, a draining runtime) is re-sent under the same request ID, so
 // the server's idempotency makes it land at most once. The row keeps saying
 // "Sending…" while this runs; only an exhausted budget becomes "Not confirmed".
+// The iOS app uses the same delays (SessionViewModel.automaticResendDelays).
 const AUTO_RETRY_DELAYS_MS = [1_000, 2_000, 3_000, 5_000, 8_000, 10_000, 10_000, 15_000, 15_000, 20_000];
 const RECONNECTING_DETAIL = "reconnecting to Longhouse";
+// "Sending…" lasts only while a request is out, so a request must end. fetch
+// has no timeout of its own: a stalled upload would hang the row forever.
+// The longest server budget for one input POST is the 35 s mid-turn steer RPC.
+const SEND_REQUEST_TIMEOUT_MS = 60_000;
+
+function sendRequestSignal(): AbortSignal | undefined {
+  return typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+    ? AbortSignal.timeout(SEND_REQUEST_TIMEOUT_MS)
+    : undefined;
+}
 
 function isTransientSendFailure(error: unknown, structured: { error_code?: string } | null): boolean {
-  if (structured?.error_code === "runtime_draining") return true;
+  const code = structured?.error_code;
+  if (code === "runtime_draining" || code === "runtime_restarting") return true;
+  // Any other structured answer came from Longhouse itself and says what it
+  // knows about the operation (for example input_receipt_unknown): the row
+  // shows it as Not confirmed with Retry, as the iOS app does, instead of
+  // re-sending into the same trouble for a minute and a half.
+  if (code) return false;
   // fetch rejects with a TypeError only for a network failure; its message
   // differs by engine. Anything else is a bug and must surface, not retry.
+  // A request this page timed out (SEND_REQUEST_TIMEOUT_MS) may have landed,
+  // so it is Not confirmed, not re-sent.
   if (error instanceof TypeError && /fetch|network|load failed/i.test(error.message)) return true;
   const status = error && typeof error === "object" && "status" in error ? (error as { status: unknown }).status : null;
   return status === 502 || status === 503 || status === 504;
@@ -145,8 +164,9 @@ function isTransientSendFailure(error: unknown, structured: { error_code?: strin
 /** A delivered input keeps a lightweight row until its exact transcript echo. */
 const IDEMPOTENCY_CONFLICT_ERROR =
   "Not sent: this request ID already belongs to a different message.";
-const ATTACHMENTS_LOST_ERROR =
-  "Not confirmed, and this browser lost its images; send it again with the images.";
+const ATTACHMENTS_LOST_DETAIL =
+  "this browser lost its images; send it again with the images";
+const ATTACHMENTS_LOST_ERROR = `Not confirmed, and ${ATTACHMENTS_LOST_DETAIL}.`;
 const UNCONFIRMED_DELIVERY_ERROR =
   "Delivery is not confirmed; retry with the same request.";
 // The server keeps a Console turn fresh while its machine reports the run (a
@@ -856,11 +876,13 @@ export function SessionChat({
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
   // Automatic re-sends belong to this mounted view; a remount rehydrates the
   // stored operation instead.
-  const autoRetryTimersRef = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const autoRetryTimersRef = useRef(
+    new Map<string, ReturnType<typeof setTimeout>>(),
+  );
   useEffect(() => {
     const timers = autoRetryTimersRef.current;
     return () => {
-      for (const timer of timers) clearTimeout(timer);
+      for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
     };
   }, []);
@@ -1344,12 +1366,25 @@ export function SessionChat({
                 : "Input delivery failed."),
           };
         }
+        // "Sending…" only while this page has a request out for it (or a
+        // same-ID re-send or update wait scheduled). Otherwise a receipt that
+        // is still delivering is Not confirmed: a request that died after
+        // writing it leaves it delivering until the server's sweeper fails it.
+        const stillSending =
+          postsInFlightRef.current.has(pending.clientRequestId) ||
+          autoRetryTimersRef.current.has(pending.clientRequestId) ||
+          hostResumeRetryWaitersRef.current.has(pending.clientRequestId);
         return {
           ...pending,
           serverInputId: receipt.id ?? pending.serverInputId,
           serverLiveInputId:
             receipt.live_input_id ?? pending.serverLiveInputId,
-          phase: receipt.status === "queued" ? "queued" : "submitting",
+          phase:
+            receipt.status === "queued"
+              ? "queued"
+              : stillSending
+                ? pending.phase
+                : "unknown",
         };
       },
     );
@@ -1688,8 +1723,11 @@ export function SessionChat({
           );
           return { kind: "accepted", clientRequestId };
         }
+        // The request has answered, so this send is no longer "Sending…":
+        // a receipt still delivering (or one the server could not settle)
+        // is Not confirmed, with Retry, until its exact poll says more.
         const phase: PendingManagedLocalInput["phase"] =
-          receipt.status === "queued" ? "queued" : "submitting";
+          receipt.status === "queued" ? "queued" : "unknown";
         setPendingManagedLocalInputs((current) =>
           current.map((pending) =>
             pending.clientRequestId === clientRequestId
@@ -1746,20 +1784,29 @@ export function SessionChat({
             model,
           );
         }
+        const signal = sendRequestSignal();
         const result: SessionInputResponse = attachments.length
-          ? await postSessionInputMultipart(session.id, {
-              text: message,
-              attachments,
-              intent,
-              client_request_id: clientRequestId,
-              ...(model ? { model } : {}),
-            })
-          : await postSessionInput(session.id, {
-              text: message,
-              intent,
-              client_request_id: clientRequestId,
-              ...(model ? { model } : {}),
-            });
+          ? await postSessionInputMultipart(
+              session.id,
+              {
+                text: message,
+                attachments,
+                intent,
+                client_request_id: clientRequestId,
+                ...(model ? { model } : {}),
+              },
+              { signal },
+            )
+          : await postSessionInput(
+              session.id,
+              {
+                text: message,
+                intent,
+                client_request_id: clientRequestId,
+                ...(model ? { model } : {}),
+              },
+              { signal },
+            );
         queryClient.setQueryData<QueuedInputSummary[]>(
           ["session-inputs", session.id],
           result.queued ?? [],
@@ -1802,6 +1849,12 @@ export function SessionChat({
           const accepted = setPendingReceipt({
             ...receipt,
             turn: receipt.turn ?? result.turn,
+            // The answer says sent; a receipt list read a moment before the
+            // server settled it can still say delivering.
+            status:
+              result.outcome === "sent" && receipt.status === "delivering"
+                ? "delivered"
+                : receipt.status,
           });
           if (accepted.kind === "accepted") refreshAfterSend();
           return accepted;
@@ -1875,10 +1928,12 @@ export function SessionChat({
           return { kind: "accepted", clientRequestId };
         }
         if (disposition === "accepted" && result.outcome === "unknown") {
+          // The server holds the operation but cannot say it was delivered.
+          // Its exact receipt keeps being polled and settles the row.
           setPendingManagedLocalInputs((current) =>
             current.map((pending) =>
               pending.clientRequestId === clientRequestId
-                ? { ...pending, phase: "submitting" }
+                ? { ...pending, phase: "unknown" }
                 : pending,
             ),
           );
@@ -2042,7 +2097,7 @@ export function SessionChat({
             ),
           );
           const timer = setTimeout(() => {
-            autoRetryTimersRef.current.delete(timer);
+            autoRetryTimersRef.current.delete(clientRequestId);
             void outboxActionsRef.current.retry(message, intent, attachments, {
               existingClientRequestId: clientRequestId,
               model,
@@ -2050,7 +2105,7 @@ export function SessionChat({
               autoRetryAttempt: attempt + 1,
             });
           }, AUTO_RETRY_DELAYS_MS[attempt]);
-          autoRetryTimersRef.current.add(timer);
+          autoRetryTimersRef.current.set(clientRequestId, timer);
           return { kind: "accepted", clientRequestId };
         }
         setPendingManagedLocalInputs((current) =>
@@ -2315,6 +2370,9 @@ export function SessionChat({
     (clientRequestId: string) => {
       hostResumeRetryWaitersRef.current.get(clientRequestId)?.();
       hostResumeRetryWaitersRef.current.delete(clientRequestId);
+      const resend = autoRetryTimersRef.current.get(clientRequestId);
+      if (resend !== undefined) clearTimeout(resend);
+      autoRetryTimersRef.current.delete(clientRequestId);
       try {
         dismissInputReceipt(session.id, clientRequestId);
       } catch {
@@ -2437,6 +2495,11 @@ export function SessionChat({
       label: "Cancel",
       onClick: () => void outboxActionsRef.current.cancel(row),
     });
+    // One verb on every platform for "take this send off my screen".
+    const discardAction = (clientRequestId: string) => ({
+      label: "Discard",
+      onClick: () => outboxActionsRef.current.discard(clientRequestId),
+    });
     const failed: OutboxEntry[] = [];
     const inFlight: OutboxEntry[] = [];
     const queued: OutboxEntry[] = [];
@@ -2483,17 +2546,11 @@ export function SessionChat({
         continue;
       }
       if (hasUnknownDeliveryError(row.last_error)) {
+        // Another client's send (this browser's own are pending rows): no
+        // bytes to retry here, but it can always be discarded from view.
         const unconfirmedActions = [
           ...(row.text.trim().length > 0 ? [copyAction(row.text)] : []),
-          ...(row.status === "failed" && clientRequestId
-            ? [
-                {
-                  label: "Dismiss",
-                  onClick: () =>
-                    outboxActionsRef.current.discard(clientRequestId),
-                },
-              ]
-            : []),
+          ...(clientRequestId ? [discardAction(clientRequestId)] : []),
         ];
         inFlight.push({
           key,
@@ -2504,7 +2561,7 @@ export function SessionChat({
           state: "unconfirmed",
           detail: hasRuntimeDrainingError(row.last_error)
             ? "runtime restarting"
-            : row.last_error,
+            : null,
           actions:
             unconfirmedActions.length > 0 ? unconfirmedActions : undefined,
         });
@@ -2513,14 +2570,19 @@ export function SessionChat({
         NONTERMINAL_CONSOLE_TURN_STATES.has(turnState) &&
         row.turn?.is_fresh !== true
       ) {
+        const unconfirmed = row.status !== "delivered";
         inFlight.push({
           key,
           clientRequestId,
           sentAt: row.created_at ?? null,
           text: row.text,
           attachments,
-          state: row.status === "delivered" ? "sent" : "unconfirmed",
+          state: unconfirmed ? "unconfirmed" : "sent",
           detail: STALE_CONSOLE_TURN_DETAIL,
+          actions:
+            unconfirmed && clientRequestId
+              ? [discardAction(clientRequestId)]
+              : undefined,
         });
       } else if (turnState === "queued") {
         queued.push({
@@ -2566,13 +2628,7 @@ export function SessionChat({
           detail: lost ? "the run ended before the agent read it" : null,
           actions:
             lost && clientRequestId
-              ? [
-                  {
-                    label: "Dismiss",
-                    onClick: () =>
-                      outboxActionsRef.current.discard(clientRequestId),
-                  },
-                ]
+              ? [discardAction(clientRequestId)]
               : undefined,
         });
       } else if (
@@ -2583,15 +2639,7 @@ export function SessionChat({
           ...(!canEditInComposer && row.text.trim().length > 0
             ? [copyAction(row.text)]
             : []),
-          ...(clientRequestId
-            ? [
-                {
-                  label: "Dismiss",
-                  onClick: () =>
-                    outboxActionsRef.current.discard(clientRequestId),
-                },
-              ]
-            : []),
+          ...(clientRequestId ? [discardAction(clientRequestId)] : []),
         ];
         failed.push({
           key,
@@ -2652,11 +2700,18 @@ export function SessionChat({
           ...(!canEditInComposer && pending.text.trim().length > 0
             ? [copyAction(pending.text)]
             : []),
+          discardAction(pending.clientRequestId),
         ];
         inFlight.push({
           ...base,
           state: "unconfirmed",
-          detail: pending.detail || UNCONFIRMED_DELIVERY_ERROR,
+          // "Not confirmed" says it, and Retry is the remedy; the row adds a
+          // reason only where it changes what the user should do.
+          detail: pending.attachmentsLost
+            ? ATTACHMENTS_LOST_DETAIL
+            : pending.detail === STALE_CONSOLE_TURN_DETAIL
+              ? STALE_CONSOLE_TURN_DETAIL
+              : null,
           actions: unknownActions,
         });
       } else if (pending.phase === "failed") {
@@ -2678,11 +2733,7 @@ export function SessionChat({
               : pending.text.trim().length > 0
                 ? [copyAction(pending.text)]
                 : []),
-            {
-              label: "Discard",
-              onClick: () =>
-                outboxActionsRef.current.discard(pending.clientRequestId),
-            },
+            discardAction(pending.clientRequestId),
           ],
         });
       } else if (pending.phase === "queued") {
@@ -3328,7 +3379,7 @@ export function SessionChat({
                     {pendingInput.phase === "unknown"
                       ? pendingInput.attachmentsLost
                         ? ATTACHMENTS_LOST_ERROR
-                        : "Not confirmed — retry with the same request"
+                        : "Not confirmed"
                       : pendingInput.phase === "failed"
                         ? pendingInput.detail || "Not delivered"
                         : pendingInput.phase === "queued"
@@ -3387,9 +3438,12 @@ export function SessionChat({
                       Copy
                     </Button>
                   ) : null}
-                  {pendingInput.phase === "failed" ? (
+                  {pendingInput.phase === "failed" ||
+                  pendingInput.phase === "unknown" ? (
                     <>
-                      {isManagedLocal && !isComposerDisabled ? (
+                      {pendingInput.phase === "failed" &&
+                      isManagedLocal &&
+                      !isComposerDisabled ? (
                         <Button
                           type="button"
                           variant="secondary"

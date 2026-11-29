@@ -75,12 +75,14 @@ export async function postSessionInput(
     client_request_id: string;
     model?: string | null;
   },
+  options: { signal?: AbortSignal } = {},
 ): Promise<SessionInputResponse> {
   const payload = { ...body };
   if (!payload.model?.trim()) delete payload.model;
   return request<SessionInputResponse>(`/sessions/${sessionId}/input`, {
     method: "POST",
     body: JSON.stringify(payload),
+    ...(options.signal ? { signal: options.signal } : {}),
   });
 }
 
@@ -99,6 +101,7 @@ export async function postSessionInputMultipart(
     /** `queue` only behind a running Console turn; the server refuses it elsewhere. */
     intent?: SessionInputIntent;
   },
+  options: { signal?: AbortSignal } = {},
 ): Promise<SessionInputResponse> {
   const form = new FormData();
   form.append("text", body.text);
@@ -112,6 +115,7 @@ export async function postSessionInputMultipart(
     const result = await request<SessionInputResponse>(`/sessions/${sessionId}/inputs-multipart`, {
       method: "POST",
       body: form,
+      ...(options.signal ? { signal: options.signal } : {}),
     });
     const elapsedMs = Math.round(performance.now() - started);
     console.info(

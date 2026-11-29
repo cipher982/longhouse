@@ -74,7 +74,7 @@ final class WebTranscriptViewTests: XCTestCase {
         XCTAssertEqual(row["kind"] as? String, "submitted")
         XCTAssertEqual(row["body"] as? String, "queued text")
         XCTAssertEqual(row["status"] as? String, "queued")
-        XCTAssertEqual(row["subtitle"] as? String, "Queued \u{00B7} sends after this turn")
+        XCTAssertEqual(row["subtitle"] as? String, "Queued for after this turn")
         XCTAssertEqual(overlay.first?["placedAtSendTime"] as? Bool, false)
         XCTAssertEqual(overlay.first?["phase"] as? String, "queued")
     }
@@ -122,8 +122,9 @@ final class WebTranscriptViewTests: XCTestCase {
         XCTAssertEqual(subtitle(.couldNotConfirm), "Not confirmed")
         XCTAssertEqual(subtitle(.sent), "Sent")
         XCTAssertEqual(subtitle(.working), "Sent")
-        XCTAssertEqual(subtitle(.needsUserDecision, "The active turn already ended."), "Needs choice \u{2014} The active turn already ended.")
-        XCTAssertEqual(subtitle(.failed, "provider_auth_missing: run login"), "Not delivered \u{2014} provider_auth_missing: run login")
+        XCTAssertEqual(subtitle(.submitting, "reconnecting to Longhouse"), "Sending…: reconnecting to Longhouse")
+        XCTAssertEqual(subtitle(.needsUserDecision, "The active turn already ended."), "Needs choice: The active turn already ended.")
+        XCTAssertEqual(subtitle(.failed, "provider_auth_missing: run login"), "Not delivered: provider_auth_missing: run login")
     }
 
     func testOverlayCarriesBoundedAttachmentSummaryAndPlacementFacts() {

@@ -969,7 +969,7 @@ describe("SessionChat", () => {
     // A restart is not a failure: no "Not confirmed" and no Retry click;
     // the same operation is re-sent on its own once the runtime is back.
     expect(
-      screen.queryByText("Not confirmed — retry with the same request"),
+      screen.queryByText("Not confirmed"),
     ).not.toBeInTheDocument();
     await waitFor(() => expect(requestIds).toHaveLength(2), { timeout: 3_000 });
     expect(requestIds[1]).toBe(requestIds[0]);
@@ -1761,7 +1761,7 @@ describe("SessionChat", () => {
     first.unmount();
 
     const second = renderSessionChat({ chatMode: "managed_local", session });
-    await screen.findByText("Not confirmed — retry with the same request");
+    await screen.findByText("Not confirmed");
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(requestIds).toHaveLength(2));
     expect(requestIds[1]).toBe(requestIds[0]);
@@ -2191,7 +2191,7 @@ describe("SessionChat", () => {
       ),
     ).toBeInTheDocument();
     expect(requestId).not.toBe("");
-    expect(screen.queryByText(/Not confirmed —/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Not confirmed")).not.toBeInTheDocument();
   });
 
   it("loads a durable input failure after the Console session has ended", async () => {
@@ -2838,35 +2838,92 @@ describe("SessionChat", () => {
       await waitFor(() => expect(lastOutbox(onOutboxChange)).toEqual([]));
     });
 
-    it("shows a rehydrated send the server is delivering as sending", async () => {
+    async function seedStoredImages(key: string, filename: string) {
+      const db = await new Promise<IDBDatabase>((resolve) => {
+        const request = window.indexedDB.open("longhouse-input-outbox", 1);
+        request.onupgradeneeded = () =>
+          request.result.createObjectStore("payloads");
+        request.onsuccess = () => resolve(request.result);
+      });
+      await new Promise<void>((resolve) => {
+        const request = db
+          .transaction("payloads", "readwrite")
+          .objectStore("payloads")
+          .put(
+            {
+              attachments: [
+                {
+                  filename,
+                  blob: new Blob([new Uint8Array([137, 80, 78, 71])], {
+                    type: "image/png",
+                  }),
+                },
+              ],
+            },
+            key,
+          );
+        request.onsuccess = () => resolve();
+      });
+    }
+
+    it("recovers stuck sends on reload as Not confirmed with Retry and Discard", async () => {
+      // David's two rows (2026-11-29): a text send whose 503 left no receipt,
+      // and an image send whose receipt write landed after its request gave
+      // up, leaving the receipt delivering. On reload neither is "Sending…".
       const onOutboxChange = vi.fn();
       window.localStorage.setItem(
-        "longhouse:session-input:sess-1:web-draining-1",
+        "longhouse:session-input:sess-1:web-text-503",
         JSON.stringify({
           sessionId: "sess-1",
-          text: "on its way",
+          text: "turn it fully off, close it out.",
           intent: "auto",
-          clientRequestId: "web-draining-1",
+          clientRequestId: "web-text-503",
+          model: null,
           attachments: [],
           createdAt: 1,
         }),
       );
+      window.localStorage.setItem(
+        "longhouse:session-input:sess-1:web-image-503",
+        JSON.stringify({
+          sessionId: "sess-1",
+          text: "something broke sending you a message?",
+          intent: "auto",
+          clientRequestId: "web-image-503",
+          model: null,
+          attachments: [{ filename: "image.png", type: "image/png", size: 4 }],
+          createdAt: 2,
+        }),
+      );
+      await seedStoredImages(
+        "longhouse:session-input:sess-1:web-image-503",
+        "image.png",
+      );
+      const orphan = {
+        id: null,
+        live_input_id: "orphan-receipt",
+        client_request_id: "web-image-503",
+        text: "something broke sending you a message?",
+        intent: "auto",
+        status: "delivering",
+        disposition: "accepted",
+        delivery_status: "delivering",
+        last_error: null,
+        created_at: "2026-11-29T15:07:27Z",
+        attachments: [],
+      };
       requestMock.mockImplementation((path: string) => {
-        if (String(path).endsWith("/lock")) {
+        const requestPath = String(path);
+        if (requestPath.endsWith("/lock")) {
           return Promise.resolve({ locked: false, fork_available: false });
         }
-        if (String(path).endsWith("/inputs")) {
-          return Promise.resolve([
-            {
-              id: 3,
-              client_request_id: "web-draining-1",
-              text: "on its way",
-              intent: "auto",
-              status: "delivering",
-              created_at: null,
-            },
-          ]);
+        if (requestPath.includes("/inputs?client_request_id=web-image-503")) {
+          return Promise.resolve([orphan]);
         }
+        if (requestPath.includes("/inputs?client_request_id=")) {
+          return Promise.resolve([]);
+        }
+        if (requestPath.endsWith("/inputs")) return Promise.resolve([orphan]);
         return Promise.reject(new Error(`Unexpected request: ${path}`));
       });
       renderSessionChat({
@@ -2875,12 +2932,260 @@ describe("SessionChat", () => {
         onOutboxChange,
       });
 
+      // Let the receipt polls answer, then check nothing went back to Sending.
       await waitFor(() =>
-        expect(lastOutbox(onOutboxChange)).toMatchObject([
-          { text: "on its way", state: "sending" },
+        expect(
+          requestMock.mock.calls.some(([path]) =>
+            String(path).includes("client_request_id=web-image-503"),
+          ),
+        ).toBe(true),
+      );
+      await waitFor(() => {
+        const entries = lastOutbox(onOutboxChange);
+        expect(entries.map((entry) => [entry.text, entry.state])).toEqual([
+          ["turn it fully off, close it out.", "unconfirmed"],
+          ["something broke sending you a message?", "unconfirmed"],
+        ]);
+        for (const entry of entries) {
+          expect(entry.actions?.map((action) => action.label)).toEqual([
+            "Retry",
+            "Discard",
+          ]);
+          expect(entry.detail ?? null).toBeNull();
+        }
+      });
+
+      const image = lastOutbox(onOutboxChange).find(
+        (entry) => entry.clientRequestId === "web-image-503",
+      );
+      await act(async () => {
+        image?.actions?.find((action) => action.label === "Discard")?.onClick();
+      });
+      await waitFor(() =>
+        expect(lastOutbox(onOutboxChange).map((entry) => entry.clientRequestId)).toEqual([
+          "web-text-503",
         ]),
       );
-      expect(lastOutbox(onOutboxChange)[0].actions).toBeUndefined();
+      expect(
+        window.localStorage.getItem("longhouse:session-input:sess-1:web-image-503"),
+      ).toBeNull();
+      // The server's copy of the discarded send stays hidden too.
+      expect(
+        JSON.parse(
+          window.localStorage.getItem("longhouse:session-input-dismissals:sess-1") ?? "[]",
+        ),
+      ).toContain("web-image-503");
+    });
+
+    function attachImageSession() {
+      return makeSession({
+        provider: "claude",
+        capabilities: { attach_images: true },
+      });
+    }
+
+    async function sendImage(
+      user: ReturnType<typeof userEvent.setup>,
+      container: HTMLElement,
+      text: string,
+    ) {
+      const input = container.querySelector(
+        'input[type="file"]',
+      ) as HTMLInputElement | null;
+      expect(input).toBeTruthy();
+      await user.upload(
+        input!,
+        new File([new Uint8Array([137, 80, 78, 71])], "image.png", {
+          type: "image/png",
+        }),
+      );
+      expect(await screen.findByAltText("image.png")).toBeInTheDocument();
+      await user.type(screen.getByRole("textbox"), text);
+      await user.click(screen.getByRole("button", { name: /send/i }));
+    }
+
+    it("ends a multipart send refused with 503 in Not confirmed, then retries it under the same id", async () => {
+      const user = userEvent.setup();
+      const onOutboxChange = vi.fn();
+      const multipartIds: string[] = [];
+      let receipt: Record<string, unknown> | null = null;
+      requestMock.mockImplementation((path: string, init?: RequestInit) => {
+        const requestPath = String(path);
+        if (requestPath.endsWith("/lock")) {
+          return Promise.resolve({ locked: false, fork_available: false });
+        }
+        if (requestPath.endsWith("/inputs-multipart") && init?.method === "POST") {
+          const form = init.body as FormData;
+          const clientRequestId = String(form.get("client_request_id"));
+          multipartIds.push(clientRequestId);
+          if (multipartIds.length === 1) {
+            // The receipt write timed out behind a catalog writer backlog;
+            // it committed a moment later, so the receipt now exists and
+            // will sit in delivering until the server's sweeper fails it.
+            receipt = {
+              id: null,
+              live_input_id: "late-receipt",
+              client_request_id: clientRequestId,
+              text: "something broke sending you a message?",
+              intent: "auto",
+              status: "delivering",
+              last_error: null,
+              created_at: "2026-11-29T15:07:27Z",
+              attachments: [],
+            };
+            return Promise.reject(
+              new ApiError({
+                url: requestPath,
+                status: 503,
+                body: {
+                  detail: {
+                    error_code: "input_receipt_unknown",
+                    message:
+                      "The server could not persist this operation; retry with the same client_request_id.",
+                    disposition: "unknown",
+                    client_request_id: clientRequestId,
+                  },
+                },
+              }),
+            );
+          }
+          // The server's answer for an operation it holds but cannot settle.
+          return Promise.resolve({
+            outcome: "unknown",
+            disposition: "accepted",
+            input_id: null,
+            live_input_id: "late-receipt",
+            intent: "auto",
+            client_request_id: clientRequestId,
+            queued: [],
+          });
+        }
+        if (requestPath.includes("/inputs?client_request_id=")) {
+          return Promise.resolve(receipt ? [receipt] : []);
+        }
+        if (requestPath.endsWith("/inputs") && !init) {
+          return Promise.resolve(receipt ? [receipt] : []);
+        }
+        return Promise.reject(new Error(`Unexpected request: ${path}`));
+      });
+      const { container } = renderSessionChat({
+        chatMode: "managed_local",
+        session: attachImageSession(),
+        timelineItems: [],
+        onOutboxChange,
+      });
+
+      await sendImage(user, container, "something broke sending you a message?");
+
+      await waitFor(() => {
+        const [entry] = lastOutbox(onOutboxChange);
+        expect(entry).toMatchObject({
+          text: "something broke sending you a message?",
+          state: "unconfirmed",
+        });
+        expect(entry.attachments?.map((a) => a.filename)).toEqual(["image.png"]);
+        expect(entry.actions?.map((action) => action.label)).toEqual([
+          "Retry",
+          "Discard",
+        ]);
+      });
+      // A structured "could not record it" answer is shown, not re-sent.
+      expect(multipartIds).toHaveLength(1);
+      const sendCall = requestMock.mock.calls.find(([path]) =>
+        String(path).endsWith("/inputs-multipart"),
+      );
+      expect((sendCall?.[1] as RequestInit | undefined)?.signal).toBeInstanceOf(
+        AbortSignal,
+      );
+
+      await act(async () => {
+        lastOutbox(onOutboxChange)[0].actions?.[0].onClick();
+      });
+      await waitFor(() => expect(multipartIds).toHaveLength(2));
+      expect(multipartIds[1]).toBe(multipartIds[0]);
+      // The answer said "accepted, outcome unknown": still Not confirmed,
+      // never back to an open-ended "Sending…".
+      await waitFor(() => {
+        const [entry] = lastOutbox(onOutboxChange);
+        expect(entry.state).toBe("unconfirmed");
+        expect(entry.actions?.map((action) => action.label)).toEqual([
+          "Retry",
+          "Discard",
+        ]);
+      });
+      // Give the exact-receipt poll (still "delivering") time to answer.
+      await waitForDuration(2_500);
+      expect(lastOutbox(onOutboxChange)[0].state).toBe("unconfirmed");
+
+      await act(async () => {
+        lastOutbox(onOutboxChange)[0].actions?.[1].onClick();
+      });
+      await waitFor(() => expect(lastOutbox(onOutboxChange)).toEqual([]));
+      expect(
+        window.localStorage.getItem(
+          `longhouse:session-input:sess-1:${multipartIds[0]}`,
+        ),
+      ).toBeNull();
+    });
+
+    it("ends a multipart send the network keeps dropping in Not confirmed with Retry and Discard", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const user = userEvent.setup({
+          advanceTimers: vi.advanceTimersByTime.bind(vi),
+        });
+        const onOutboxChange = vi.fn();
+        const multipartIds: string[] = [];
+        requestMock.mockImplementation((path: string, init?: RequestInit) => {
+          const requestPath = String(path);
+          if (requestPath.endsWith("/lock")) {
+            return Promise.resolve({ locked: false, fork_available: false });
+          }
+          if (requestPath.endsWith("/inputs-multipart") && init?.method === "POST") {
+            multipartIds.push(
+              String((init.body as FormData).get("client_request_id")),
+            );
+            return Promise.reject(new TypeError("Failed to fetch"));
+          }
+          if (requestPath.includes("/inputs?client_request_id=")) {
+            return Promise.reject(new TypeError("Failed to fetch"));
+          }
+          if (requestPath.endsWith("/inputs") && !init) return Promise.resolve([]);
+          return Promise.reject(new Error(`Unexpected request: ${path}`));
+        });
+        const { container } = renderSessionChat({
+          chatMode: "managed_local",
+          session: attachImageSession(),
+          timelineItems: [],
+          onOutboxChange,
+        });
+
+        await sendImage(user, container, "look at this");
+        await waitFor(() => expect(multipartIds.length).toBeGreaterThan(0));
+        expect(lastOutbox(onOutboxChange)[0]).toMatchObject({
+          state: "sending",
+          detail: "reconnecting to Longhouse",
+        });
+
+        // Ride out the whole automatic same-ID re-send budget.
+        for (let step = 0; step < 12; step += 1) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(20_000);
+          });
+        }
+        await waitFor(() => {
+          const [entry] = lastOutbox(onOutboxChange);
+          expect(entry.state).toBe("unconfirmed");
+          expect(entry.actions?.map((action) => action.label)).toEqual([
+            "Retry",
+            "Discard",
+          ]);
+        });
+        expect(multipartIds).toHaveLength(11);
+        expect(new Set(multipartIds).size).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("keeps a cancelled queued operation editable until explicitly discarded", async () => {
@@ -2992,7 +3297,7 @@ describe("SessionChat", () => {
           state: "failed",
         });
         expect(entry.actions?.map((action) => action.label)).toEqual([
-          "Dismiss",
+          "Discard",
         ]);
       });
 
@@ -4302,6 +4607,7 @@ describe("SessionChat", () => {
       await waitFor(() =>
         expect(lastOutbox(onOutboxChange)[0]?.actions?.map((a) => a.label)).toEqual([
           "Retry",
+          "Discard",
         ]),
       );
       lastOutbox(onOutboxChange)[0].actions?.[0].onClick();
@@ -4852,12 +5158,12 @@ describe("SessionChat composer status", () => {
         state: "unconfirmed",
         text: "sure lets do it. review the plan before running it",
       });
-      expect(unconfirmed?.actions?.map((a) => a.label)).toEqual(["Copy", "Dismiss"]);
+      expect(unconfirmed?.actions?.map((a) => a.label)).toEqual(["Copy", "Discard"]);
       expect(failed).toMatchObject({
         state: "failed",
         text: "follow-up after disconnect",
       });
-      expect(failed?.actions?.map((a) => a.label)).toEqual(["Copy", "Dismiss"]);
+      expect(failed?.actions?.map((a) => a.label)).toEqual(["Copy", "Discard"]);
     });
 
     const latestEntries = (onOutboxChange.mock.calls.at(-1)?.[0] ?? []) as OutboxEntry[];

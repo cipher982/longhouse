@@ -99,10 +99,14 @@ export function submitted(item: TranscriptItem): string {
     ? `<div class="attached-thumbs" data-testid="session-submitted-thumbs">${thumbs}</div>${chip}`
     : chip;
   const id = escapeHtml(item.id);
+  // The same actions, under the same names, as the web transcript row:
+  // Not confirmed offers Retry (same request id) and Discard; Not delivered
+  // offers Edit and Discard.
   const actions =
     item.status === "couldNotConfirm"
       ? `<div class="submitted-actions">
-             <button type="button" data-submitted-action="retry" data-client-request-id="${id}">Retry send</button>
+             <button type="button" data-submitted-action="retry" data-client-request-id="${id}">Retry</button>
+             <button type="button" data-submitted-action="discard" data-client-request-id="${id}">Discard</button>
            </div>`
       : item.status === "failed" || item.status === "needsUserDecision"
         ? `<div class="submitted-actions">
