@@ -298,6 +298,54 @@ struct TimelineInboxLayoutTests {
     }
 
     @Test
+    func driftTitleIsAnEchoWhenItStartsWithATruncatedHeadline() {
+        // The same rule as web's getDriftTitle: a headline cut with "…" whose
+        // text the live title starts with says nothing new on a "now:" line.
+        func summary(title: String, drift: String?) -> SessionSummary {
+            SessionSummary(
+                id: "s",
+                title: title,
+                presenceState: "thinking",
+                provider: "codex",
+                project: "longhouse",
+                lastActivityAt: "2026-08-01T12:00:00Z",
+                summaryTitle: drift,
+                runtimeDisplay: runtimeDisplay(for: makeSessionStateFacts(activity: "thinking", workingSet: "open")),
+                stateFacts: makeSessionStateFacts(activity: "thinking", workingSet: "open")
+            )
+        }
+        #expect(summary(title: "Fix the timeline rail…", drift: "Fix the timeline rail ordering bug").driftTitle == nil)
+        #expect(summary(title: "Fix  the rail", drift: "Fix the rail").driftTitle == nil)
+        #expect(summary(title: "Fix the rail", drift: "Ship the outbox").driftTitle == "Ship the outbox")
+        #expect(summary(title: "Fix the rail", drift: "  ").driftTitle == nil)
+    }
+
+    @Test
+    func residentCapKeepsAnOlderUnreadResult() {
+        // The server admits unread results by predicate as it does open rows,
+        // and the web stream cap keeps both. A burst of newer history must not
+        // push a "New results" row off the phone's list.
+        let olderUnread = session(
+            id: "older-unread",
+            facts: makeSessionStateFacts(
+                activity: "quiescent",
+                workingSet: "history",
+                unread: true,
+                lastResultAt: "2026-08-01T10:00:00Z",
+                lastResultOutcome: "completed"
+            )
+        )
+        let history = (0..<6).map {
+            session(id: "history-\($0)", facts: makeSessionStateFacts(activity: "quiescent", workingSet: "history"))
+        }
+
+        let capped = SessionSummary.residentCap(history + [olderUnread], limit: 3)
+
+        #expect(capped.count == 3)
+        #expect(capped.map(\.id).contains("older-unread"))
+    }
+
+    @Test
     func passiveDelegatedWorkResolvesToBackgroundHearthWhileFresh() {
         let now = LonghouseDateParser.parse("2026-08-01T12:05:00Z")!
         let expired = LonghouseDateParser.parse("2026-08-01T12:30:00Z")!

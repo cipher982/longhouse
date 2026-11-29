@@ -253,11 +253,23 @@ struct SessionSummary: Identifiable, Hashable, Codable, Sendable {
 
     /// Live, drifting summary title for the subordinate "now:" drift line.
     /// Suppressed when it would just echo the frozen headline (`title`).
+    /// The headline may be truncated ("Foo bar…"), so a drift that equals or
+    /// starts with its text is an echo too, the rule web's `getDriftTitle` uses.
     var driftTitle: String? {
-        guard let drift = summaryTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !drift.isEmpty else {
-            return nil
-        }
-        return drift == title.trimmingCharacters(in: .whitespacesAndNewlines) ? nil : drift
+        let drift = Self.collapsedWhitespace(summaryTitle)
+        guard !drift.isEmpty else { return nil }
+        var head = Self.collapsedWhitespace(title)
+        while head.hasSuffix("…") { head.removeLast() }
+        if head.hasSuffix("...") { head.removeLast(3) }
+        head = head.trimmingCharacters(in: .whitespaces)
+        if !head.isEmpty, drift == head || drift.hasPrefix(head) { return nil }
+        return drift
+    }
+
+    private static func collapsedWhitespace(_ value: String?) -> String {
+        (value ?? "")
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
     }
 
     /// Decoded summary lifecycle. Falls back to inferring from `summary` when
@@ -282,11 +294,13 @@ struct SessionSummary: Identifiable, Hashable, Codable, Sendable {
     /// predicate, so dropping whichever row has the oldest anchor drops exactly
     /// the quiet-but-open session that admission exists to protect: a Helm
     /// session with a terminal attached and no transcript write for a day.
+    /// Unread results are admitted the same way, so they are kept too, as the
+    /// web stream cap (`useTimelineSessionStream.ts`) keeps them.
     static func residentCap(_ sessions: [SessionSummary], limit: Int) -> [SessionSummary] {
         guard sessions.count > limit else { return sessions }
-        let open = sessions.filter(\.isOpen)
-        let history = sessions.filter { !$0.isOpen }
-        return open + history.prefix(max(0, limit - open.count))
+        let pinned = sessions.filter { $0.isOpen || $0.stateFacts.unread }
+        let history = sessions.filter { !$0.isOpen && !$0.stateFacts.unread }
+        return pinned + history.prefix(max(0, limit - pinned.count))
     }
 }
 
