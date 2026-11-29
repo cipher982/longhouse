@@ -249,3 +249,25 @@ def test_lifespan_model_validation_raises_when_enabled(tmp_path, monkeypatch):
 
     with pytest.raises(RuntimeError, match="OPENROUTER_API_KEY"):
         lifespan._validate_models_config_startup()
+
+
+def test_shipped_models_config_needs_only_the_key_every_tenant_gets(monkeypatch):
+    """Hosted startup refuses to boot when a declared provider's key is missing.
+
+    The control plane gives every tenant OPENROUTER_API_KEY and only allowlisted
+    subdomains OPENAI_API_KEY (control-plane provisioner.py), so wiring a use case
+    in the real config/models.json to any other provider's key would take every
+    other tenant down at boot. Tests use fixture configs, so only this one reads
+    the file that ships.
+    """
+    import zerg.models_config as models_config
+
+    shipped = models_config.Path(models_config.__file__).resolve().parents[2] / "config" / "models.json"
+    monkeypatch.setenv("MODELS_CONFIG_PATH", str(shipped))
+    importlib.reload(models_config)
+
+    required = {env_var for env_var, *_ in models_config.iter_required_provider_keys()}
+    assert required <= {"OPENROUTER_API_KEY"}, (
+        f"config/models.json now requires {sorted(required - {'OPENROUTER_API_KEY'})} at boot; hosted tenants "
+        "only get OPENROUTER_API_KEY, so they would fail to start. Route the use case through OpenRouter."
+    )
