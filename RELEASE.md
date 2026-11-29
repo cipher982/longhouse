@@ -35,54 +35,19 @@ disposable worktree of the exact `origin/main` commit under `/tmp/agents`, runs
 every step there, and removes it on exit. A release therefore never sweeps
 another checkout's unpushed work into the tag.
 
-Two cases start elsewhere. A resume starts from the bump commit an earlier run
-made but did not push, kept at `refs/longhouse/release-candidates/<version>` while
-it still sits on top of `origin/main`. And the script refuses when the tag
-already exists locally or on `origin`.
-
-Steps, in order:
-
-1. **Bump.** `bump-my-version` sets the shared release version in every manifest
-   listed in `.bumpversion.toml` (`server/pyproject.toml`, `engine/Cargo.toml`,
-   `ios/XcodeHarness/Configs/Version.xcconfig`) and
-   refreshes lockfiles. This is the release version, not the per-commit build
-   identity. If the manifests already sit at that version the script reuses the
-   candidate, so a failed release is safe to rerun with the same `VERSION`.
-2. **Validate.** The bump is committed as `Bump version to X.Y.Z` and
-   `make test-ci` runs on that exact commit under the machine-wide heavy-build
-   lock (`/tmp/agents/longhouse-heavy-build.lock`; do not wrap `make release` in
-   your own `lockf`). It runs in the isolated guest at up to 8 CPU and 8 GiB
-   (`LONGHOUSE_TEST_CPUS`, `LONGHOUSE_TEST_MEMORY`) with the engine built in the
-   `ci-test` profile. If validation rewrites a tracked file, the script stops;
-   commit the generated updates and rerun. A candidate that passed with a clean
-   tree is stamped under `release-validated/<sha>` in the git common dir, and a
-   resume of the same commit skips validation. `RELEASE_REVALIDATE=1` forces it
-   and any new commit revalidates. The version-only bump skips the iOS lane and
-   the fixture-image rebuild in CI.
-3. **Push.** The candidate goes to `main` by exact SHA (nothing is pushed if it
-   is already there). If the push loses a race and the bump is the only local
-   commit, the script replays it onto the new `origin/main` and pushes again.
-   Otherwise it stops and you rerun.
-4. **Gates.** `launch-gate.yml` is dispatched at the candidate SHA if GitHub's
-   path filters skipped it. `scripts/ops/launch-readiness.py` then waits on that
-   SHA for `CI`, `Release` and `Launch Gate`, plus a matching build SHA on the
-   canary (`--skip-demo`: the public demo is not part of a release). `Release`
-   starts when CI completes green; a candidate that changes no runtime input
-   passes with its Plan job alone.
-5. **Release.** `gh release create` cuts the release against the candidate SHA,
-   with a changelog link to the previous tag. That fires `publish.yml` (wheel to
-   PyPI and the release) and `local-runtime-release.yml` (engine and facade
-   binaries for macOS and Linux, signed and notarized DMG).
-6. **Wait for the workflows.** Release-event runs can appear late, so the script
-   dispatches a workflow itself only after `DISPATCH_GRACE_SECONDS` (default 30
-   minutes) of silence. Dispatching earlier makes a duplicate run that collides
-   with the real one on asset upload.
-7. **Verify.** The release must carry `longhouse-<version>-py3-none-any.whl`,
-   `longhouse-engine-darwin-arm64`, `longhouse-engine-linux-x64`,
-   `Longhouse-macos-arm64.dmg` and `local-runtime-macos-packaging.json`. In that
-   manifest `notarization_status` and `public_download_notarization_status` must
-   both read `notarized`. Launch readiness then runs again (still `--skip-demo`)
-   with the release, package and runtime-artifact checks on.
+What it does, in order (each step's details and reasons are in the script):
+bump every manifest in `.bumpversion.toml`; commit and run `make test-ci` on that
+exact commit under the heavy-build lock (do not wrap `make release` in your own
+`lockf`); push the candidate to `main` by exact SHA; wait on `CI`, `Release` and
+`Launch Gate` for that SHA plus a matching build on the canary
+(`scripts/ops/launch-readiness.py --skip-demo`); `gh release create`, which fires
+`publish.yml` (PyPI wheel) and `local-runtime-release.yml` (engine and CLI
+binaries, signed and notarized DMG); then verify the release assets and that
+both notarization fields read `notarized`. A failed release is safe to rerun
+with the same `VERSION`: the script resumes from the unpushed bump kept at
+`refs/longhouse/release-candidates/<version>` and skips a validation that
+already passed (`RELEASE_REVALIDATE=1` forces it). It refuses when the tag
+already exists.
 
 ## Verify an install
 

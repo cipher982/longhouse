@@ -112,7 +112,9 @@ A persistent no-terminal process is not a fourth mode and not a valid Helm launc
 ## Code map
 
 Every backticked path in this section must exist; `make validate` checks them
-(`scripts/ci/check-codemap-paths.py`). Update the map when you move code.
+(`scripts/ci/check-codemap-paths.py`). Folder-level layout is left to the tree
+itself (`ls`, `rg --files`); this section keeps only what a listing cannot show:
+which paths are generated and where one concept lives across server, web and iOS.
 
 ### Top level
 
@@ -136,109 +138,6 @@ Every backticked path in this section must exist; `make validate` checks them
 | `blog/` | Static blog pages |
 | `.agents/skills/` | Repo agent skills |
 | `.github/` | Workflows, path filters, composite actions |
-
-### Web (`web/src/`)
-
-Features import across folders with `@/`; within a folder, relative.
-`web/scripts/check-layout.mjs` keeps file-type roots from coming back.
-
-| Path | What |
-| --- | --- |
-| `web/src/app/` | Entry (`main.tsx`), routes, `Layout.tsx`, error boundary, global styles and tokens |
-| `web/src/features/timeline/` | Sessions page, rows (`SessionRow.tsx`), inbox model, recall panel, timeline stream hook |
-| `web/src/features/session/` | Session detail page, `TimelinePane.tsx`, runtime strip, header state; the composer is `web/src/features/session/chat/SessionChat.tsx` |
-| `web/src/features/launch/` | New-session pane (`/timeline/new`) and its one launch hook, model picker, provider sign-in |
-| `web/src/features/machines/` | Machines page and a machine's page (`MachinesPage.tsx`, `MachineDetailPage.tsx`, status words in `machinePresentation.ts`, served by `/api/timeline/machines/summary` from `server/zerg/services/machines_summary.py`), Devices page, connect-machine flow |
-| `web/src/features/auth/` | Login, profile, settings, auth and token refresh |
-| `web/src/features/marketing/` | Landing, hero demo, remote scene, blog, docs, legal, share |
-| `web/scripts/prerender.mjs` | Build step after `vite build`: renders every sitemap route (`web/src/app/prerender.tsx`) to static HTML with its own title and meta tags; the browser hydrates it (`web/src/app/main.tsx`). `server/zerg/frontend_pages.py` serves those pages on the public site only |
-| `web/src/shared/api/` | HTTP client and typed endpoints (`agents.ts`, `useAgentSessions.ts`) |
-| `web/src/shared/session/` | Session facts used by several features: status (`sessionStatus.ts`), activity freshness, labels; `web/src/shared/session/model/` is the transcript model |
-| `web/src/shared/instruments/` | Status lamp, sparkline, Nixie, Hearth |
-| `web/src/shared/ui/` | Buttons, cards, dialogs and other primitives |
-| `web/src/shared/hooks/` | Generic React hooks |
-| `web/src/shared/lib/` | Config, dates, logging, provider metadata |
-| `web/src/shared/test/` | Vitest setup and fact builders |
-| `web/src/embeds/ios-transcript/` | Source of the iOS transcript document (TypeScript and CSS) |
-| `web/src/generated/` | Generated types (see below) |
-| `web/src/dev/` | Live-status lab (`web/live-status-lab.html`) |
-
-### iOS (`ios/`)
-
-| Path | What |
-| --- | --- |
-| `ios/Sources/LonghouseApp/App/` | App entry, root view, push notifications, Live Activity manager |
-| `ios/Sources/LonghouseApp/Inbox/` | Timeline list, rows, connectivity, `TimelineViewModel.swift` |
-| `ios/Sources/LonghouseApp/Session/` | `SessionView.swift`, `SessionViewModel.swift`; subfolders Transcript, Runtime (dock, signal field), Composer |
-| `ios/Sources/LonghouseApp/Launch/` | Launch sheet and its subviews |
-| `ios/Sources/LonghouseApp/Auth/` | Login |
-| `ios/Sources/LonghouseApp/Settings/` | Settings |
-| `ios/Sources/LonghouseApp/Diagnostics/` | Bug reports, client diagnostics, stall monitor |
-| `ios/Sources/LonghouseApp/Previews/` | SwiftUI previews rendered by `make ios-previews` |
-| `ios/Sources/LonghouseApp/Fixtures/` | UI-test fixture screens, including the transcript benchmark run |
-| `ios/Sources/LonghouseApp/DesignSystem/` | Ember chrome |
-| `ios/Sources/Shared/API/` | `LonghouseAPI.swift` and DTO adapters |
-| `ios/Sources/Shared/Models/` | Session DTOs, one file per family (`SessionStateFacts.swift`, `SessionSummary.swift`, `SessionDetail.swift`, `SessionEvent.swift`, `SessionInputModels.swift`, ...), `TimelineSignal.swift`, runtime copy, subagents |
-| `ios/Sources/Shared/Streams/` | SSE reader, timeline and workspace streams |
-| `ios/Sources/Shared/Transcript/` | Lite-body state and date parsing. Transcript rows are not built in Swift: the WebKit document runs the shared `presentTranscript` over the served events |
-| `ios/Sources/Shared/Auth/` | Hosted auth flow, keychain, shared auth store |
-| `ios/Sources/Shared/Persistence/` | Timeline cache, transcript snapshots, pending inputs |
-| `ios/Sources/Shared/LiveActivity/` | Live Activity and widget models |
-| `ios/Sources/Shared/Design/` | Ember palette, provider glyphs |
-| `ios/Sources/Shared/Support/` | Build identity, image compression, test hooks |
-| `ios/Sources/Shared/Generated/` | Generated Swift (see below) |
-| `ios/Sources/LonghouseWidget/` | Home-screen widget |
-| `ios/Resources/Transcript/` | Built transcript document (generated) |
-| `ios/Tests/LonghouseIOSTests/` | Unit tests, mirroring the source folders |
-| `ios/Tests/LonghouseIOSUITests/` | UI tests |
-| `ios/Tests/LonghouseChatStressUITests/` | Transcript stress and renderer benchmark |
-| `ios/XcodeHarness/` | Xcode project spec (`project.yml`), plist, entitlements, signing configs |
-| `ios/testflight/` | Tester-facing TestFlight text and review notes (`beta.toml`); shipped by `.github/workflows/ios-testflight.yml` via `ios/scripts/testflight-build.sh` and `scripts/ops/testflight.py` |
-
-### Server (`server/zerg/`)
-
-Python modules stay flat by design; services group by file prefix.
-
-| Path | What |
-| --- | --- |
-| `server/zerg/routers/` | Every `/api` route (mounted on `api_app`) |
-| `server/zerg/services/session_*.py` | Session state, listing, inputs, launch lifecycle, titles, turns, resume, observations |
-| `server/zerg/services/provider_*.py` | Provider capability proofs, projections, sign-in, support state |
-| `server/zerg/services/managed_*.py` | Managed (Helm/Console) local control, launcher, transport, contracts |
-| `server/zerg/services/live_*.py` | Live catalog projections, session dispatch and inputs, launch readiness |
-| `server/zerg/services/archive_*.py` | Transcript archive store, backlog, verifiers |
-| `server/zerg/services/storage_v2_*.py` | Storage-v2 export, semantics, workspace |
-| `server/zerg/services/machine_*.py`, `server/zerg/services/cursor_*.py` | Machine control channel and identity; Cursor hooks and transcript |
-| `server/zerg/services/local_health/` | Local-health classifier, per-provider liveness, engine status |
-| `server/zerg/services/agents/` | Agent kernel writes, backfills, identity resolution |
-| `server/zerg/services/session_processing/` | Pure event processing: summaries, tokens, embeddings |
-| `server/zerg/services/shipper/` | Python JSONL parser and hook helpers beside the Rust shipper |
-| `server/zerg/catalogd/` | Single-writer catalog daemon; served session facts come from its snapshots |
-| `server/zerg/catalogd/reader.py` | Read-only sibling process for catalogd's background (projector-lane) reads, so they do not share the writer's interpreter; `server/zerg/catalogd/routing.py` names the methods it serves |
-| `server/zerg/catalogd/store_mixins/` | `CatalogStore` methods by responsibility (accounts, machines, interactions, launch, inputs, sessions, ingest, storage, projectors, legacy); helpers stay in `server/zerg/catalogd/store.py`, the only import path |
-| `server/zerg/searchd/` | Search daemon |
-| `server/zerg/storage_v2/` | Raw and render object store |
-| `server/zerg/models/` | SQLAlchemy models (`AgentsBase` for agent infrastructure) |
-| `server/zerg/schemas/` | Pydantic request/response models |
-| `server/zerg/cli/` | `longhouse-server` commands |
-| `server/zerg/qa/` | Live QA producers and oracles; every producer is built in `producer_shell.py` (the command line, the result envelope, the typed failure), and what lifecycle producers share is in `live_kit.py` |
-| `server/zerg/auth/`, `server/zerg/middleware/`, `server/zerg/websocket/` | Auth, middleware, WebSocket |
-| `server/tests_lite/` | Backend tests (`make test`) |
-
-### Ship and release (`scripts/`)
-
-| Path | What |
-| --- | --- |
-| `scripts/ops/dogfood_sensitive_paths.py`, `scripts/ops/dogfood-sensitive-paths.toml` | Sensitive-path classifier: a range matching this path list takes the Hosted Live QA gate before dogfood; also names the live-preview paths that need a Terminal Truth verdict |
-| `scripts/ops/check-push-readiness.sh` | Pre-push check: stale duplicate commits on main and the verifier-boundary ratchet |
-| `scripts/ci/verifier_boundary.py`, `scripts/ci/verifier-boundary.allow` | Import boundary between the verifier (`server/zerg/qa/`) and the code it judges; the allowlist only shrinks; computes the verifier digest |
-| `scripts/ops/ship.sh`, `scripts/ops/ship-monitor.py` | `make ship` and `make ship-watch`: push an exact SHA, wait for its workflows |
-| `.github/workflows/release.yml`, `scripts/ops/release_plan.py` | The one deploy path: a green CI run on main is built once into the runtime image, archived, deployed to the canary and (sensitive ranges) Hosted Live QA, then to dogfood; `release_plan.py` holds the gates (green CI, never backwards, no-op when no runtime input changed, QA for sensitive paths, Terminal Truth for live-preview paths) |
-| `scripts/ops/install-precommit-autofix.sh` | Installs the self-staging pre-commit shims and retires only its own obsolete pre-push hook |
-| `scripts/ops/release.sh`, `scripts/ops/release-artifacts.py`, `scripts/ops/launch-readiness.py` | `make release`: bump, validate, push, exact-SHA gates, GitHub release, notarization checks |
-| `scripts/ops/remote.sh`, `scripts/ops/bench.sh` | Remote executors: heavy Docker-dispatched goals on the `ci` VM, iOS build and simulator work on the bench Mac |
-| `scripts/ci/perf-proof.py`, `scripts/ci/perf-soak.py`, `scripts/ci/perf_soak_fixtures.py`, `.github/workflows/provider-nightly.yml` (`perf` job, Tuesdays) | Weekly perf lane: throughput proof, then a steady-state soak of the engine; fails on a resource-budget breach or a regression against recent runs |
-| `scripts/ops/testflight.py`, `scripts/ops/testflight-ship.sh` | `make testflight` and `make testflight-status` (workflow `.github/workflows/ios-testflight.yml`) |
 
 ### Generated files
 
@@ -283,4 +182,4 @@ Python projector, OpenAPI and both clients.
 - [`VISION.md`](VISION.md): product thesis and invariants
 - [`docs/README.md`](docs/README.md): public docs and runbooks
 - [`docs/contracts/truth-plane.md`](docs/contracts/truth-plane.md): truth-plane contract
-- [`server/README.md`](server/README.md), [`engine/README.md`](engine/README.md): component detail
+- [`engine/README.md`](engine/README.md), [`web/README.md`](web/README.md), [`ios/README.md`](ios/README.md): build and test commands per component

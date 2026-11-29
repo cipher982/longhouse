@@ -5,7 +5,7 @@ description: Work on the landing page hero demo (real recorded provider terminal
 
 # Landing hero: recorded real-PTY demo
 
-The public site is a placeholder during the employer standoff, but the hero code
+The public site (`longhouse.ai`) is a static placeholder, but the hero code
 still builds and is tested in this repo (`/landing` renders it locally). Do not
 publish it or point QA at `longhouse.ai`.
 

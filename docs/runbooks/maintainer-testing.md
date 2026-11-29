@@ -44,41 +44,21 @@ for the exact workflow and deployment disposition and returns workflow URLs.
 ## Native lanes (iOS, macOS, installer, WebKit)
 
 Native iOS, macOS packaging, installer and WebKit onboarding fixtures run only
-for an exact pushed SHA on a native runner: the `wisp` bench Mac, a self-hosted
-Actions runner. A GitHub-hosted macOS VM is still accepted if the repository
-goes public. Credentialed macOS jobs (signing, notarization, TestFlight) run
-there too. TestFlight signs with Apple's cloud-managed certificate, so no
-signing identity lives on wisp.
+for an exact pushed SHA on the `wisp` bench Mac, a self-hosted Actions runner.
+Dispatch, locking and lane rules are in the `zerg-testing` skill. Facts the
+skill does not repeat:
 
+- Credentialed macOS jobs (signing, notarization, TestFlight) run there too.
+  TestFlight signs with Apple's cloud-managed certificate, so no signing
+  identity lives on wisp.
 - CI calls `python3 scripts/qa/native-test-bootstrap.py --target TARGET` with
-  explicit `NATIVE_OPTIONS_JSON`. It takes the bench lock (one job at a time),
-  creates a disposable home, deletes the simulators it created, and records
-  `$RUNNER_TEMP/native-isolation-evidence/`. There is no local native fallback:
-  the bootstrap refuses any other self-hosted Mac.
-- Dispatched runs leave evidence in `/tmp/longhouse-native-evidence/<request id>/`
-  on wisp, and the dispatcher copies it back over ssh. Read it and its receipt
-  when a native fixture fails.
-- Dispatching from a workstation (`make test-ios`, `make ios-previews`,
-  `make ios-ui-shot`, `make simlab-run`, `make menubar-harness`) needs an
-  authenticated `gh` on that host and ssh to `wisp`. The dispatcher proves the
-  revision is pushed, submits the workflow, reconciles its run and copies the
-  evidence back. Run these from the machine that holds the credential, never
-  through `bench.sh`, which holds the lock the dispatched job waits on.
-- The workflow definition comes from `main` while the VM checks out your
-  `source_sha`, so the run's own `head_sha` is `main`. Read the `source=<sha>`
-  line the dispatcher prints.
-- CI runs the iOS merge gate as one lane on the wisp bench runner; the matrix can
-  still split it by test class (`IOS_TEST_SCHEMES` and `IOS_TEST_FILTER`, entries
-  `Scheme:only:Id` or `Scheme:skip:Id`). `scripts/tests/ios-test-lanes.test.py`
-  fails when the lanes stop covering the merge-gate schemes in `ios/ios.mk`. `make test-ios IOS_TEST_FILTER=...` runs part
-  of the gate and says so.
-- `make ios-unit` runs the hermetic unit target on a local simulator. It is a
-  development loop, not the gate; the dispatched lane also runs the smoke
-  scheme and the fixtures that need the disposable VM.
+  explicit `NATIVE_OPTIONS_JSON`; it refuses any other self-hosted Mac and
+  records `$RUNNER_TEMP/native-isolation-evidence/`. Dispatched runs leave
+  evidence in `/tmp/longhouse-native-evidence/<request id>/` on wisp, and the
+  dispatcher copies it back over ssh. Read it and its receipt when a native
+  fixture fails.
 - iOS image-send tests assert the MIME type inside the attachment part's header
-  block, since a match anywhere in the body misses malformed parts. Console
-  send and reconciliation UI tests assert rendered row counts and statuses, then
-  attach a frame with `make ios-ui-shot TEST=<Suite>/<test>`.
+  block, since a match anywhere in the body misses malformed parts.
 
 ## Session status and motion
 
@@ -115,14 +95,10 @@ background suspension. These runs use hidden Shadow imports, not real provider
 or Console commands, and need no physical phone, provider credentials or
 personal transcripts.
 
-## Provider proofs and cleanup
+## Live proofs
 
-A hidden `launch_surface` keeps a session off the default timeline but is not a
-retirement receipt. Before sealing evidence, archive and user-hide each exact QA
-session, verify its ID is absent from the served inventory, stop owned
-processes, close tabs and simulators, and remove scratch homes. Do not make
-cleanup depend on a downstream archive, backup or ingest worker, which may be
-degraded while the proof stays valid.
+Cleanup rules for proof sessions are in the `zerg-testing` skill
+("Proof-run cleanup").
 
 Live proofs run only in a separately provisioned worker with its own isolated
 environment, deliberately supplied credentials and private inputs. They are not

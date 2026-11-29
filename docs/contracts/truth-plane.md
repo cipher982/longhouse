@@ -10,19 +10,19 @@ same backend-owned truth instead of reconstructing it differently.
 
 ## Contract Map
 
-| Contract | Product Question | Canonical Surface | Current Proof | Next Proof |
-| --- | --- | --- | --- | --- |
-| Session identity and mode | Is this Shadow, Helm, or Console, and does Longhouse own control? | `session_state.mode` plus `session_state.control.ownership`, projected from durable launch/acquisition provenance | `server/tests_lite/test_session_state_contract.py` and kernel capability tests | Project 2 stores these facts directly in the bounded catalog. |
-| Activity and presentation | What is the provider doing, and what scoped label should the user see? | `session_state.activity` plus versioned `session_state.presentation`; `runtime_display` is a deprecated facts-only alias | server property/contract tests plus web/iOS state-facts tests | Delete the alias after the compatibility window. |
-| Timeline card status | Can I trust this session at a glance? | `session_state.presentation.primary` and independent access/transcript labels | state contract truth table plus client presentation tests | Add only orthogonal fact combinations, never combined statuses. |
-| Action availability | Can this exact operation run now, and why not? | `session_state.control.actions`; legacy capability booleans are deprecated facts-only aliases | state contract and command-time exact-grant tests | Carry catalog lease generation through every command audit. |
-| Session input lifecycle | What state is a submitted user input in after send, retry, crash, or cancel? | `SessionInput.status` plus typed intent/disposition/outcome and request identity | server input API/idempotency/boot-recovery tests plus `HTTPOutboxUITests/testRealHTTPOutboxRetriesSamePhotoOperationAndSurvivesRelaunch` and web/iOS row reconciliation tests | Add end-to-end queue replay proof if recovered queued rows ever gain a separate dispatcher. |
-| Host and transport health | Is the host reachable, is the control transport alive, and are those different? | Remote `session_state.host` and `session_state.control`; local `engine-status.json.host_link` for Runtime Host update claims | `server/tests_lite/test_session_liveness_facts.py`, state-contract tests, and engine `host_link` / `device` tests | Add reason codes only from new raw evidence. |
-| Console turn lifecycle | Did a turn start, stream, finish, fail, or get interrupted? | durable Console turn/run facts projected through `session_state` and the turn APIs | Console session/turn route tests plus web/iOS composer fixtures | Extend the shared fixtures when a new turn outcome becomes user-visible. |
-| Provisional vs durable transcript | Is this text live preview, durable archive, stale preview, or superseded? | `SessionTranscriptPreview` and durable events | preview freshness tests plus shared web/iOS rendering fixtures | Keep stale/superseded render decisions backend-owned as bridge behavior changes. |
-| Clock and freshness | When does a signal expire, and which clock owns that decision? | backend freshness windows near runtime/provisional projections | `server/tests_lite/test_session_freshness_contract.py` pins backend-clock boundaries for runtime sync and provisional previews | Add cases here when a launch-critical projection introduces a new freshness window. |
-| Background work | What work continues beside the parent turn? | `session_state.delegation`: provider registry, category counts, named items and its own observation/expiry clock | `server/tests_lite/test_delegation_lifecycle.py` exercises hook ingress, replacement/empty snapshots, run fencing and exact child lineage | Provider-specific lifecycle captures establish which native updates carry the registry. |
-| Error taxonomy | Which failures are product states versus logs/debug details? | typed response fields on input/turn/runtime projections | input/send/turn/preview reason codes are typed at projection boundaries | Expand only when web, iOS, or agents branch on a new code. |
+| Contract | Product Question | Canonical Surface | Current Proof |
+| --- | --- | --- | --- |
+| Session identity and mode | Is this Shadow, Helm, or Console, and does Longhouse own control? | `session_state.mode` plus `session_state.control.ownership`, projected from durable launch/acquisition provenance | `server/tests_lite/test_session_state_contract.py` and kernel capability tests |
+| Activity and presentation | What is the provider doing, and what scoped label should the user see? | `session_state.activity` plus versioned `session_state.presentation`; `runtime_display` is a deprecated facts-only alias | server property/contract tests plus web/iOS state-facts tests |
+| Timeline card status | Can I trust this session at a glance? | `session_state.presentation.primary` and independent access/transcript labels | state contract truth table plus client presentation tests |
+| Action availability | Can this exact operation run now, and why not? | `session_state.control.actions`; legacy capability booleans are deprecated facts-only aliases | state contract and command-time exact-grant tests |
+| Session input lifecycle | What state is a submitted user input in after send, retry, crash, or cancel? | `SessionInput.status` plus typed intent/disposition/outcome and request identity | server input API/idempotency/boot-recovery tests plus `HTTPOutboxUITests/testRealHTTPOutboxRetriesSamePhotoOperationAndSurvivesRelaunch` and web/iOS row reconciliation tests |
+| Host and transport health | Is the host reachable, is the control transport alive, and are those different? | Remote `session_state.host` and `session_state.control`; local `engine-status.json.host_link` for Runtime Host update claims | `server/tests_lite/test_session_liveness_facts.py`, state-contract tests, and engine `host_link` / `device` tests |
+| Console turn lifecycle | Did a turn start, stream, finish, fail, or get interrupted? | durable Console turn/run facts projected through `session_state` and the turn APIs | Console session/turn route tests plus web/iOS composer fixtures |
+| Provisional vs durable transcript | Is this text live preview, durable archive, stale preview, or superseded? | `SessionTranscriptPreview` and durable events | preview freshness tests plus shared web/iOS rendering fixtures |
+| Clock and freshness | When does a signal expire, and which clock owns that decision? | backend freshness windows near runtime/provisional projections | `server/tests_lite/test_session_freshness_contract.py` pins backend-clock boundaries for runtime sync and provisional previews |
+| Background work | What work continues beside the parent turn? | `session_state.delegation`: provider registry, category counts, named items and its own observation/expiry clock | `server/tests_lite/test_delegation_lifecycle.py` exercises hook ingress, replacement/empty snapshots, run fencing and exact child lineage |
+| Error taxonomy | Which failures are product states versus logs/debug details? | typed response fields on input/turn/runtime projections | input/send/turn/preview reason codes are typed at projection boundaries |
 
 ## Session input lifecycle
 
@@ -130,10 +130,6 @@ session snapshot. It keeps the periodic 60-second heartbeat; meaning changes
 trigger at most one immediate heartbeat per second, while observation timestamps
 do not. Gzip is used only after the host advertises it; a 400/415/413 refusal is
 retried once as identity and disables gzip until the engine process restarts.
-
-Heartbeat shadow parity reads the bounded control heads and matching device/provider
-leases in at most two set-wise queries. It preserves candidate-level deltas and the parity
-savepoint without serializing two lookups per candidate behind the catalog writer.
 
 The status file keeps the complete machine-evidence family arrays for local
 health. Each POST includes only the rows referenced by that send's identity

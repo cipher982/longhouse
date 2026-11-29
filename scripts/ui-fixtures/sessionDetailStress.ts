@@ -2305,7 +2305,7 @@ export function buildRailSessionsFixture(active: AgentSession): JsonObject {
     },
     {
       // Started days before the others, but the owner sent it input most
-      // recently, so it leads Recent (recent-by-last-user-input spec).
+      // recently, so it leads Recent.
       id: "rail-rl-task",
       provider: "claude",
       summary_title: "RL task for AI-designed languages",

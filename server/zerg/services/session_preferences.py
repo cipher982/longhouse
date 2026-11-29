@@ -125,8 +125,7 @@ async def stamp_owner_input(session_id: UUID | str, *, owner_id: int, client_req
     """Record that the owner sent input; Recent sorts by it.
 
     Only owner-facing composer routes call this, after the route returned.
-    Machine, directed-input, wake and notice paths never do
-    (docs/specs/recent-by-last-user-input.md). The stamp is the input
+    Machine, directed-input, wake and notice paths never do. The stamp is the input
     receipt's own creation time: a request rejected before a receipt existed
     stamps nothing, and an idempotent replay re-stamps the original time,
     which the max-write ignores. Ordering is cosmetic, so a failure logs and

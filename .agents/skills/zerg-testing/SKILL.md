@@ -139,9 +139,10 @@ revision; a dirty worktree is refused and there is no local fallback.
   `simlab.py up/run`, `phone.sh`.
 - The run's `head_sha` is `main`; wisp checks out your `source_sha`. Read the
   `source=<sha>` line the dispatcher prints.
-- CI splits the merge gate over two lanes with `IOS_TEST_SCHEMES` and
-  `IOS_TEST_FILTER` (`scripts/ci/run_ios_tests.sh`). `make test-ios-helper` fails
-  when the lanes stop covering the gate. A filtered `make test-ios` says
+- CI runs the merge gate as one lane on wisp; the matrix can still split it
+  with `IOS_TEST_SCHEMES` and `IOS_TEST_FILTER` (`scripts/ci/run_ios_tests.sh`),
+  and `scripts/tests/ios-test-lanes.test.py` (run by `make test-ios-helper`)
+  fails when the lanes stop covering the gate. A filtered `make test-ios` says
   `PARTIAL run`; only the unfiltered run is the gate.
 - `make ios-unit` runs hermetic unit tests on a local simulator. It is an
   iteration loop, not the gate.

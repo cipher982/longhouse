@@ -407,8 +407,8 @@ class SessionStateFacts(_FrozenModel):
     unread: bool = False
     last_result_at: datetime | None = None
     last_result_outcome: str | None = None
-    # When the owner last sent input from a composer; Recent sorts by it
-    # (docs/specs/recent-by-last-user-input.md). Unknown is null, never inferred.
+    # When the owner last sent input from a composer; Recent sorts by it.
+    # Unknown is null, never inferred.
     last_user_input_at: datetime | None = None
     presentation: SessionPresentation
     commit_seq: int | None = None

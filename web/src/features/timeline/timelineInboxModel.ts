@@ -56,7 +56,7 @@ function isCardClosed(card: TimelineSessionCard): boolean {
  * History (Recent) order: the later of the owner's last composer input and the
  * start time (close time once closed). Rows move only when the owner acts, so
  * a session they keep talking to stays near the top without agent activity
- * reshuffling the list (control-plane docs/specs/recent-by-last-user-input.md).
+ * reshuffling the list.
  */
 export function historySortKey(card: TimelineSessionCard): number {
   const base = isCardClosed(card) ? closedAtMs(card) : startedAtMs(card);

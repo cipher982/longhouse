@@ -1,6 +1,6 @@
 """Recent sorts by the owner's last composer input.
 
-Spec: control-plane docs/specs/recent-by-last-user-input.md. Only the
+Only the
 browser-principal input routes stamp ``last_user_input_at``; it is a max-write
 and is served on ``SessionStateFacts``.
 """

@@ -32,10 +32,10 @@ set by `longhouse auth`.
 
 ## Code layout
 
-The [Code map in `ARCHITECTURE.md`](ARCHITECTURE.md#code-map) lists every
-top-level directory, the web and iOS feature folders, the server service
-families, where each generated file comes from, and where to look for common
-topics. `web/`, `ios/`, `engine/` and `scripts/` each have a short README.
+The [Code map in `ARCHITECTURE.md`](ARCHITECTURE.md#code-map) lists the
+top-level directories, where each generated file comes from, and where one
+concept lives across server, web and iOS. `web/`, `ios/`, `engine/` and
+`scripts/` each have a short README.
 
 ## Tests
 

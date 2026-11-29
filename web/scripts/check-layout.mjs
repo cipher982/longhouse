@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Guard the web/src feature-folder layout (control-plane spec
-// ui-codebase-cleanup-2026-09, P2). Source lives in app/, features/, shared/,
+// Guard the web/src feature-folder layout (adopted in the 2026-09 UI cleanup).
+// Source lives in app/, features/, shared/,
 // generated/, dev/ or embeds/; the old file-type roots (components/, pages/,
 // lib/, hooks/, services/, styles/) must not come back.
 import { readdirSync, statSync } from "node:fs";

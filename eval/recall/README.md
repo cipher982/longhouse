@@ -4,7 +4,7 @@ Measures whether recall finds evidence that exists. Latency is measured
 elsewhere; this answers the question benchmarks cannot: **when the answer is in
 history, does search return it?**
 
-That is the failure in `docs/specs/cross-session-recall-postmortem.md` — an agent
+That is the failure from the cross-session recall postmortem (a private spec, since deleted): an agent
 concluded nothing existed when the answer was sitting in an earlier session.
 
 ## Why this exists
@@ -108,7 +108,7 @@ lane behind it has embeddings to draw on.
 | supersession           | 1/10                  | 2/10                             |
 | absent                 | 1/13                  | 1/13                             |
 
-Paraphrase recall — the failure mode in `cross-session-recall-postmortem.md` —
+Paraphrase recall, the failure mode from that postmortem,
 improved 5x. Exact-match held steady, confirming dense search didn't regress
 lexical's strength on identifiers/flags. Causal and supersession moved off a
 0-signal floor. This is real, measured improvement, not a fix: paraphrase/causal
