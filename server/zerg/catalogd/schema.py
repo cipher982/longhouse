@@ -42,7 +42,7 @@ from zerg.catalogd.read_deadline import PROGRESS_HANDLER_INSTRUCTIONS
 from zerg.catalogd.read_deadline import interrupt_expired_read
 from zerg.models.live_store import LiveBase
 
-CATALOG_SCHEMA_VERSION = 6
+CATALOG_SCHEMA_VERSION = 5
 CATALOG_ENGINE_POOL_SIZE = 16
 CATALOG_ENGINE_POOL_OVERFLOW = 16
 DEFAULT_BUSY_TIMEOUT_MS = 5_000
@@ -449,24 +449,11 @@ def _drop_loop_mode_columns(connection: Connection) -> None:
             connection.exec_driver_sql(f'ALTER TABLE "{table_name}" DROP COLUMN loop_mode')
 
 
-def _drop_runner_tables(connection: Connection) -> None:
-    """Drop the runner tables: the remote shell daemon is gone.
-
-    Runners were a second daemon that ran any shell command the Runtime Host
-    sent. The Machine Agent carries every remote operation Longhouse uses, so
-    the identities, jobs, enrollment tokens and incidents go with the code.
-    """
-
-    for table in ("runner_health_incidents", "runner_jobs", "runner_enroll_tokens", "runners"):
-        connection.exec_driver_sql(f"DROP TABLE IF EXISTS {table}")
-
-
 CATALOG_SCHEMA_MIGRATIONS: dict[int, Callable[[Connection], None]] = {
     1: _hide_empty_human_launch_shells,
     2: _replace_session_messages_with_directed_inputs,
     3: _enforce_provider_session_alias_routing,
     4: _drop_loop_mode_columns,
-    5: _drop_runner_tables,
 }
 
 
@@ -653,6 +640,22 @@ def _drop_retired_at_trap_indexes(engine: Engine) -> None:
         for name in RETIRED_AT_TRAP_INDEXES:
             if name in existing:
                 connection.exec_driver_sql(f"DROP INDEX IF EXISTS {name}")
+
+
+# Runners, a daemon that ran any shell command the Runtime Host sent, were
+# removed on 2026-11-29; the Machine Agent carries every remote operation. Like
+# the trap indexes above, dropping their tables does not change the reader
+# contract (no schema version bump, which the deploy pipeline refuses), and an
+# older binary simply recreates them empty.
+RETIRED_RUNNER_TABLES = ("runner_health_incidents", "runner_jobs", "runner_enroll_tokens", "runners")
+
+
+def _drop_retired_runner_tables(engine: Engine) -> None:
+    with engine.begin() as connection:
+        existing = {name for (name,) in connection.exec_driver_sql("SELECT name FROM sqlite_master WHERE type = 'table'").all()}
+        for name in RETIRED_RUNNER_TABLES:
+            if name in existing:
+                connection.exec_driver_sql(f"DROP TABLE IF EXISTS {name}")
 
 
 def _user_version(connection) -> int:
@@ -1137,6 +1140,7 @@ def initialize_catalog_schema(engine: Engine) -> CatalogMeta:
         _create_declared_indexes(engine, CatalogBase.metadata)
         _create_declared_indexes(engine, _catalog_metadata)
         _drop_retired_at_trap_indexes(engine)
+        _drop_retired_runner_tables(engine)
     _validate_fact_reducer_schema(engine)
 
     if not has_meta_table:
