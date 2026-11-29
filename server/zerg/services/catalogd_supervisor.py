@@ -139,6 +139,7 @@ class CatalogdSupervisor:
         while asyncio.get_running_loop().time() < deadline:
             ping = await self._reader_ping()
             if ping is not None and catalog_reader_ping_is_compatible(ping):
+                self._write_reader_status("running", ping=ping, ownership=self.reader_ownership, restart_count=self._reader_restart_count)
                 return ping
             await asyncio.sleep(0.05)
         logger.warning("catalog reader not ready after %.0fs; background reads wait for it", CATALOG_READER_READINESS_TIMEOUT_SECONDS)
