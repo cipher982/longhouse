@@ -134,7 +134,6 @@ which paths are generated and where one concept lives across server, web and iOS
 | `docker/` | Runtime and test images, local observability stack |
 | `video/` | Remotion product videos |
 | `eval/` | Recall evaluation harness |
-| `labs/` | Opt-in experiments (see `labs/README.md`) |
 | `blog/` | Static blog pages |
 | `.agents/skills/` | Repo agent skills |
 | `.github/` | Workflows, path filters, composite actions |
