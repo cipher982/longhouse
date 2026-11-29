@@ -38,6 +38,7 @@ from sqlalchemy import event
 import zerg.data_plane as data_plane_module
 import zerg.database as database_module
 from tests_lite.live_catalog_harness import LiveCatalog
+from tests_lite.live_catalog_harness import apply_heartbeat
 from tests_lite.live_catalog_harness import provision_live_catalog
 from zerg.catalogd.store import CatalogStore
 
@@ -197,6 +198,9 @@ def test_hot_reads_answer_while_the_catalog_writer_is_held_by_bulk_ingest(live: 
 
     owner = live.create_user(OWNER_EMAIL)
     token = live.create_device_token(owner_id=owner, device_id=DEVICE_ID)
+    # A device is a machine once it has run a Machine Agent, so the directory
+    # read below needs one heartbeat on record.
+    apply_heartbeat(live, owner_id=owner, device_id=DEVICE_ID, received_at=datetime.now(UTC))
     seeded = live.commit_session(owner_id=owner, project=PROJECT)
     headers = {"X-Agents-Token": token}
 
