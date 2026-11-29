@@ -42,7 +42,9 @@ import { SessionStateBadge } from "./SessionStateBadge";
 import { SessionOpening } from "./SessionOpening";
 import {
   buildSessionMetaItems,
+  formatSessionCost,
   getSessionHeaderState,
+  permissionModeLabel as formatPermissionMode,
 } from "./sessionHeaderState";
 import { Sparkline } from "@/shared/instruments/Sparkline";
 import { ReadoutRail } from "@/shared/instruments/ReadoutRail";
@@ -528,10 +530,7 @@ function SessionDetailWorkspaceRoute({
       ? `${Math.round(contextFraction * 100)}% of ${formatCompactTokens(contextWindow)}`
       : null;
   const costUsd = displaySession.usage_latest?.cost_usd ?? null;
-  const costLabel =
-    typeof costUsd === "number" && Number.isFinite(costUsd) && costUsd >= 0
-      ? `$${costUsd.toFixed(2)}`
-      : null;
+  const costLabel = formatSessionCost(costUsd);
   const cumulativeDurationMs = displaySession.usage_latest?.cumulative_duration_ms ?? null;
   const cumulativeDurationLabel =
     typeof cumulativeDurationMs === "number" &&
@@ -564,14 +563,7 @@ function SessionDetailWorkspaceRoute({
     .filter(Boolean)
     .join(" ");
   const permissionModeRaw = displaySession.permission_mode?.trim() || null;
-  const permissionModeLabel =
-    permissionModeRaw === "bypassPermissions"
-      ? "bypass permissions"
-      : permissionModeRaw === "acceptEdits"
-        ? "accept edits"
-        : permissionModeRaw === "dontAsk"
-          ? "don't ask"
-          : permissionModeRaw;
+  const permissionModeLabel = formatPermissionMode(permissionModeRaw);
   const sessionCronCount = displaySession.session_crons?.length ?? 0;
   const ctxUsageSegment = usageSegments.find((segment) => /\bctx\b/i.test(segment)) ?? null;
   const usageTriggerLabel = contextPercentLabel ?? ctxUsageSegment ?? primaryModelLabel;

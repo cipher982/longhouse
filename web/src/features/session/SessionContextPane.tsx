@@ -1,6 +1,7 @@
 import { Badge, Button } from "@/shared/ui";
 import type { AgentSession } from "@/shared/api/agents";
 import { normalizeExecutionVenueLabel } from "./sessionExecutionHome";
+import { formatSessionCost } from "./sessionHeaderState";
 import { isSessionClosed } from "@/shared/session/sessionRuntime";
 import { getBranchLabel } from "@/shared/session/sessionLabels";
 import { plural } from "@/shared/lib/plural";
@@ -276,8 +277,8 @@ export function SessionContextPane({
                 value={session.worktree.name || truncatePath(session.worktree.path || "", 60)}
               />
             ) : null}
-            {session.usage_latest?.cost_usd != null ? (
-              <MetaRow label="Session cost" value={`$${session.usage_latest.cost_usd.toFixed(2)}`} />
+            {formatSessionCost(session.usage_latest?.cost_usd) ? (
+              <MetaRow label="Session cost" value={formatSessionCost(session.usage_latest?.cost_usd)!} />
             ) : null}
             {session.usage_latest?.cumulative_duration_ms != null &&
             session.usage_latest.cumulative_duration_ms > 0 ? (

@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   buildSessionMetaItems,
   formatElapsedClock,
+  formatSessionCost,
   getSessionHeaderState,
+  permissionModeLabel,
 } from "../sessionHeaderState";
 import type { AgentSession } from "@/shared/api/agents";
 import { mirrorServedSignal } from "@/shared/test/sessionState";
@@ -413,5 +415,26 @@ describe("formatElapsedClock", () => {
 
   it("formats hours:minutes:seconds past an hour", () => {
     expect(formatElapsedClock(60 * 65 + 5)).toBe("1:05:05");
+  });
+});
+
+describe("formatSessionCost", () => {
+  it("matches the iOS header: nothing at zero, three decimals under a dollar", () => {
+    expect(formatSessionCost(0)).toBeNull();
+    expect(formatSessionCost(null)).toBeNull();
+    expect(formatSessionCost(0.004)).toBe("$0.004");
+    expect(formatSessionCost(0.234)).toBe("$0.234");
+    expect(formatSessionCost(12.5)).toBe("$12.50");
+  });
+});
+
+describe("permissionModeLabel", () => {
+  it("gives no pill for the ordinary mode and words the rest as iOS does", () => {
+    expect(permissionModeLabel("default")).toBeNull();
+    expect(permissionModeLabel(null)).toBeNull();
+    expect(permissionModeLabel("plan")).toBe("plan mode");
+    expect(permissionModeLabel("bypassPermissions")).toBe("bypass permissions");
+    expect(permissionModeLabel("acceptEdits")).toBe("accept edits");
+    expect(permissionModeLabel("dontAsk")).toBe("don't ask");
   });
 });

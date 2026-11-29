@@ -181,3 +181,35 @@ export function buildSessionMetaItems({
   if (toolCalls > 0) items.push(plural(toolCalls, "tool"));
   return items;
 }
+
+/**
+ * The header's cost pill, in the iOS header's format: nothing for a session
+ * that has cost nothing, three decimals under a dollar ("$0.004", which two
+ * decimals rounded to "$0.00"), two from a dollar up.
+ */
+export function formatSessionCost(costUsd: number | null | undefined): string | null {
+  if (typeof costUsd !== "number" || !Number.isFinite(costUsd) || costUsd <= 0) return null;
+  return costUsd >= 1 ? `$${costUsd.toFixed(2)}` : `$${costUsd.toFixed(3)}`;
+}
+
+/**
+ * The header's permission-mode pill, as iOS words it. A provider's ordinary
+ * mode ("default") is not worth a pill; only a mode that changes what the
+ * agent may do without asking is.
+ */
+export function permissionModeLabel(raw: string | null | undefined): string | null {
+  const mode = raw?.trim();
+  if (!mode || mode === "default") return null;
+  switch (mode) {
+    case "bypassPermissions":
+      return "bypass permissions";
+    case "acceptEdits":
+      return "accept edits";
+    case "dontAsk":
+      return "don't ask";
+    case "plan":
+      return "plan mode";
+    default:
+      return mode;
+  }
+}
