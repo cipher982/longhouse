@@ -752,8 +752,19 @@ async def _revoke_owned_token(*, owner_id: int, token_id: UUID, db: Session | No
     Revoking an already-revoked token keeps its first revocation time and still
     reports it as found. Every revoke path (owner API, machine revoke, the
     machine's own self-revoke) goes through here so none can drift from the
-    catalog contract.
+    catalog contract, and so the agents auth cache forgets the token at once.
     """
+    from zerg.dependencies.agents_auth import invalidate_device_token_cache
+
+    try:
+        return await _revoke_owned_token_in_store(owner_id=owner_id, token_id=token_id, db=db)
+    finally:
+        # After the revoke, whatever its outcome: a check that read the token
+        # before the revoke committed is then neither cached nor stored.
+        invalidate_device_token_cache()
+
+
+async def _revoke_owned_token_in_store(*, owner_id: int, token_id: UUID, db: Session | None) -> bool:
     if _catalog_device_tokens_enabled():
         from zerg.catalogd.client import CatalogRemoteError
         from zerg.catalogd.client import CatalogUnavailable

@@ -209,6 +209,129 @@ def test_production_agents_token_validation_uses_catalogd_without_opening_db():
     assert observed["timeout_seconds"] == AUTH_CATALOG_ATTEMPT_TIMEOUT_SECONDS
 
 
+class _CatalogTokenStore:
+    """catalogd's auth.device.resolve.v2, counting calls; `revoked` answers invalid."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.revoked = False
+        self.during_call = None
+
+    def __call__(self, socket_path, method, *, params, timeout_seconds, deadline_mono_ns=None):
+        assert method == "auth.device.resolve.v2"
+        self.calls += 1
+        valid = not self.revoked
+        if self.during_call is not None:
+            self.during_call()
+        if not valid:
+            return {"valid": False, "commit_seq": "9"}
+        return {
+            "valid": True,
+            "commit_seq": "9",
+            "token": {
+                "id": "00000000-0000-4000-8000-000000000001",
+                "owner_id": 1,
+                "device_id": "cinder",
+                "created_at": datetime.now(UTC).isoformat(),
+                "last_used_at": None,
+                "revoked_at": None,
+            },
+        }
+
+
+def _production_token_validation(store: _CatalogTokenStore):
+    from contextlib import ExitStack
+
+    stack = ExitStack()
+    for target in (
+        patch("zerg.dependencies.agents_auth.live_store_configured", return_value=True),
+        patch("zerg.dependencies.agents_auth.get_settings", return_value=SimpleNamespace(testing=False)),
+        patch("zerg.auth.catalog_gateway.call_catalogd_sync", side_effect=store),
+        patch(
+            "zerg.auth.catalog_gateway.catalogd_paths",
+            return_value=(Path("/data/longhouse-live.db"), Path("/data/.catalogd/catalogd.sock")),
+        ),
+    ):
+        stack.enter_context(target)
+    return stack
+
+
+def test_a_valid_device_token_is_resolved_once_per_cache_window(monkeypatch):
+    import zerg.dependencies.agents_auth as agents_auth
+
+    agents_auth.invalidate_device_token_cache()
+    store = _CatalogTokenStore()
+    token = generate_device_token()
+    clock = [1_000.0]
+    monkeypatch.setattr(agents_auth.time, "monotonic", lambda: clock[0])
+    with _production_token_validation(store):
+        first = _validate_device_token_for_request(token)
+        second = _validate_device_token_for_request(token)
+        assert store.calls == 1
+        assert first is not second  # each request gets its own row object
+        assert (second.id, second.owner_id, second.device_id, second.token_hash) == (
+            first.id,
+            first.owner_id,
+            first.device_id,
+            hash_token(token),
+        )
+        clock[0] += agents_auth._DEVICE_TOKEN_CACHE_TTL_SECONDS
+        assert _validate_device_token_for_request(token) is not None
+        assert store.calls == 2
+        # An unknown token is never cached as valid, and its rejection is not cached either.
+        store.revoked = True
+        other = generate_device_token()
+        assert _validate_device_token_for_request(other) is None
+        assert _validate_device_token_for_request(other) is None
+        assert store.calls == 4
+
+
+def test_revoking_a_device_token_ends_its_cached_validity_at_once(tmp_path):
+    import zerg.dependencies.agents_auth as agents_auth
+
+    agents_auth.invalidate_device_token_cache()
+    factory, cleanup = _setup_app(tmp_path)
+    store = _CatalogTokenStore()
+    token = generate_device_token()
+    token_id = "00000000-0000-4000-8000-000000000001"
+
+    class _CatalogClient:
+        async def call(self, method, params, *, timeout_seconds):
+            store.revoked = True
+            return {"found": True, "changed": True, "token_id": token_id, "commit_seq": "11"}
+
+    try:
+        with _production_token_validation(store):
+            assert _validate_device_token_for_request(token) is not None
+            with (
+                patch("zerg.routers.device_tokens.live_store_configured", return_value=True),
+                patch("zerg.routers.device_tokens.get_settings", return_value=SimpleNamespace(testing=False)),
+                patch("zerg.services.catalogd_supervisor.get_catalogd_client", return_value=_CatalogClient()),
+            ):
+                response = TestClient(api_app).delete(f"/devices/tokens/{token_id}")
+            assert response.status_code == 204, response.text
+            assert _validate_device_token_for_request(token) is None
+            assert store.calls == 2
+    finally:
+        cleanup()
+
+
+def test_a_check_that_raced_a_revoke_is_not_cached():
+    import zerg.dependencies.agents_auth as agents_auth
+
+    agents_auth.invalidate_device_token_cache()
+    store = _CatalogTokenStore()
+    token = generate_device_token()
+    # The revoke commits after catalogd answered this check "valid".
+    store.during_call = agents_auth.invalidate_device_token_cache
+    with _production_token_validation(store):
+        assert _validate_device_token_for_request(token) is not None
+        store.during_call = None
+        store.revoked = True
+        assert _validate_device_token_for_request(token) is None
+        assert store.calls == 2
+
+
 def test_production_agents_token_validation_maps_catalog_failure_to_typed_503():
     from zerg.catalogd.client import CatalogUnavailable
 

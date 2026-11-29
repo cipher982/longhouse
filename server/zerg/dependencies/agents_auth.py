@@ -208,15 +208,66 @@ def _validate_device_token_for_request(token: str) -> DeviceToken | None:
         db.close()
 
 
+# A machine authenticates every heartbeat, runtime batch and storage envelope
+# with the same device token, and each check was a blocking catalogd read on a
+# fresh socket (dogfood, 2026-11-29: 51k resolves in 6 h, 19 ms mean, ahead of
+# every envelope's own catalog work). A valid answer is reused for this long.
+# Every revoke goes through `_revoke_owned_token`, which clears this cache in
+# the API process that revoked; the TTL bounds the one case it cannot see, a
+# revoke served by another API process during a warm handoff. catalogd has no
+# other path that invalidates a token (owners are never deactivated).
+_DEVICE_TOKEN_CACHE_TTL_SECONDS = 10.0
+_DEVICE_TOKEN_CACHE_MAX_ENTRIES = 1024
+_device_token_cache: dict[str, tuple[float, dict[str, object]]] = {}
+_device_token_cache_generation = 0
+_device_token_cache_lock = threading.Lock()
+
+
+def invalidate_device_token_cache() -> None:
+    """Forget every cached token check; a check already in flight is not stored."""
+
+    global _device_token_cache_generation
+    with _device_token_cache_lock:
+        _device_token_cache_generation += 1
+        _device_token_cache.clear()
+
+
+def _cached_device_token_payload(token_hash: str) -> dict[str, object] | None:
+    now = time.monotonic()
+    with _device_token_cache_lock:
+        cached = _device_token_cache.get(token_hash)
+        if cached is None:
+            return None
+        if cached[0] <= now:
+            del _device_token_cache[token_hash]
+            return None
+        return cached[1]
+
+
+def _store_device_token_payload(token_hash: str, payload: dict[str, object], *, generation: int) -> None:
+    with _device_token_cache_lock:
+        if generation != _device_token_cache_generation:
+            return  # a revoke landed while this check was in flight
+        if len(_device_token_cache) >= _DEVICE_TOKEN_CACHE_MAX_ENTRIES:
+            _device_token_cache.clear()
+        _device_token_cache[token_hash] = (time.monotonic() + _DEVICE_TOKEN_CACHE_TTL_SECONDS, payload)
+
+
 def _validate_device_token_through_catalogd(token: str) -> DeviceToken | None:
     from zerg.auth.catalog_gateway import resolve_device_record
 
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    payload = resolve_device_record(token, touch_last_used=False)
+    payload = _cached_device_token_payload(token_hash)
+    generation: int | None = None
     if payload is None:
-        return None
+        with _device_token_cache_lock:
+            generation = _device_token_cache_generation
+        resolved = resolve_device_record(token, touch_last_used=False)
+        if resolved is None:
+            return None
+        payload = dict(resolved)
     try:
-        return DeviceToken(
+        device_token = DeviceToken(
             id=payload["id"],
             owner_id=payload["owner_id"],
             device_id=payload["device_id"],
@@ -230,6 +281,9 @@ def _validate_device_token_through_catalogd(token: str) -> DeviceToken | None:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "catalog_unavailable", "message": "Catalog authentication returned an invalid response."},
         ) from exc
+    if generation is not None:
+        _store_device_token_payload(token_hash, payload, generation=generation)
+    return device_token
 
 
 def _decode_catalog_datetime(value: object) -> datetime | None:
