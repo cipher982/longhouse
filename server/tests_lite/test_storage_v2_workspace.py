@@ -11,6 +11,7 @@ os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("TESTING", "1")
 
 import zerg.routers.session_chat as session_chat_module
+import zerg.services.console_turns as console_turns_module
 import zerg.services.storage_v2_workspace as workspace_module
 from zerg.auth.media_url_tokens import MEDIA_URL_TOKEN_PARAMETER
 from zerg.auth.media_url_tokens import parse_media_url_token
@@ -581,6 +582,18 @@ async def test_empty_console_session_is_openable_before_archive_outbox_drains(mo
         return SimpleNamespace(turn_id=uuid4(), state="active", error=None)
 
     monkeypatch.setattr(session_chat_module, "enqueue_catalog_console_turn", enqueue_console)
+
+    # `auto` on Console tries the running turn first (f0591ed69): a replay
+    # lookup, then the steer target. Neither is the archive call stubbed above;
+    # with no turn running, the send starts one.
+    async def no_prior_receipt(**_kwargs):
+        return None
+
+    async def no_running_turn(**_kwargs):
+        raise console_turns_module.ConsoleTurnUnavailable("steer_requires_active_turn", "no running turn")
+
+    monkeypatch.setattr(session_chat_module, "load_live_input_receipt_by_client_request", no_prior_receipt)
+    monkeypatch.setattr(console_turns_module, "console_steer_target", no_running_turn)
     response = await session_chat_module._create_catalog_session_input_response(
         source_session=control_session,
         owner_id=1,
