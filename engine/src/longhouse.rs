@@ -1162,14 +1162,14 @@ fn refuse_history_of_another_device(
     }
 }
 
-/// Ask the Runtime Host which device this token belongs to.
+/// Ask the Runtime Host which device and tenant this token belongs to.
 ///
 /// The host binds a machine's storage identity to its token's device, so the
-/// capabilities route answers with that name. `None` means the host said it
-/// binds no name to this token: 404/501 (no storage-v2 route) or 422 (a
-/// principal that is not a device token, asked without a machine id), so no
-/// stored name can disagree with it. A 200 without a non-empty `machine_id`
-/// is a broken answer and errors, because storing a guessed name is the
+/// capabilities route answers with that name and its tenant. `None` means the
+/// host said it binds no name to this token: 404/501 (no storage-v2 route) or
+/// 422 (a principal that is not a device token, asked without a machine id),
+/// so no stored name can disagree with it. A 200 without a non-empty
+/// `machine_id` and `tenant_id` is a broken answer and errors, because storing a guessed name is the
 /// crash loop this check exists to prevent.
 async fn token_device_identity(
     client: &reqwest::Client,

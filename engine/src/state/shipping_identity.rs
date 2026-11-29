@@ -53,8 +53,8 @@ impl std::error::Error for ShippingIdentityChanged {}
 
 /// Why shipping as `machine` would split this install's history, or `None`.
 ///
-/// `tenant` is `None` when the caller does not know it (`longhouse auth`, before
-/// the engine has negotiated); then only the device is compared. A database
+/// `tenant` is `None` when the Runtime Host binds no identity to the token (a
+/// host without the storage-v2 route); then only the device is compared. A database
 /// that predates the record, or an install with no lineage yet, never conflicts.
 pub fn conflict(
     conn: &Connection,
