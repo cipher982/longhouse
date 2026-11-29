@@ -1107,13 +1107,17 @@ fn store_device_credentials(
         .map_err(connect_failure("identity_unresolved"))?;
     let machine_name = adopted_machine_name(
         requested_device,
-        token_device.as_deref(),
+        token_device.as_ref().map(|device| device.machine.as_str()),
         base,
         native_machine_name,
     )
     .map_err(connect_failure("device_mismatch"))?;
-    refuse_history_of_another_device(machine_dir, &machine_name)
-        .map_err(connect_failure("history_belongs_to_another_device"))?;
+    refuse_history_of_another_device(
+        machine_dir,
+        token_device.as_ref().map(|device| device.tenant.as_str()),
+        &machine_name,
+    )
+    .map_err(connect_failure("history_belongs_to_another_device"))?;
     let mut state = existing;
     state["schema_version"] = json!(1);
     state["runtime_url"] = json!(base);
@@ -1134,7 +1138,11 @@ fn store_device_credentials(
 /// belongs to the old one, before the working token is overwritten. The Machine
 /// Agent would refuse to start with it anyway (`shipping_identity`); refusing
 /// here keeps the way back, which is the token still on disk.
-fn refuse_history_of_another_device(machine_dir: &Path, machine_name: &str) -> anyhow::Result<()> {
+fn refuse_history_of_another_device(
+    machine_dir: &Path,
+    tenant: Option<&str>,
+    machine_name: &str,
+) -> anyhow::Result<()> {
     let Some(home) = machine_dir.parent() else {
         return Ok(());
     };
@@ -1148,7 +1156,7 @@ fn refuse_history_of_another_device(machine_dir: &Path, machine_name: &str) -> a
     )
     .with_context(|| format!("open {} to check whose history it holds", db_path.display()))?;
     conn.busy_timeout(Duration::from_secs(5))?;
-    match shipping_identity::conflict(&conn, None, machine_name)? {
+    match shipping_identity::conflict(&conn, tenant, machine_name)? {
         Some(changed) => Err(changed.into()),
         None => Ok(()),
     }
@@ -1167,7 +1175,7 @@ async fn token_device_identity(
     client: &reqwest::Client,
     base: &str,
     token: &str,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<TokenDevice>> {
     let response = client
         .get(format!("{base}/api/agents/storage/v2/capabilities"))
         .header("X-Agents-Token", token)
@@ -1186,12 +1194,26 @@ async fn token_device_identity(
         .json()
         .await
         .context("the Runtime Host sent an unreadable device identity")?;
-    body["machine_id"]
-        .as_str()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(|name| Some(name.to_string()))
-        .context("the Runtime Host answered without the token's device name; nothing was stored")
+    let field = |name: &str| {
+        body[name]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    Ok(Some(TokenDevice {
+        machine: field("machine_id").context(
+            "the Runtime Host answered without the token's device name; nothing was stored",
+        )?,
+        tenant: field("tenant_id")
+            .context("the Runtime Host answered without its tenant id; nothing was stored")?,
+    }))
+}
+
+/// The device and tenant a Runtime Host files this token's uploads under.
+struct TokenDevice {
+    machine: String,
+    tenant: String,
 }
 
 /// The machine name to store: always the token's own device when the Runtime
@@ -6250,7 +6272,8 @@ mod tests {
                     read_callback_request(&mut BufReader::new(stream.try_clone().unwrap()))
                         .unwrap();
                 let body = if request.path == "/api/agents/storage/v2/capabilities" {
-                    json!({ "protocol_version": 2, "machine_id": token_device }).to_string()
+                    json!({ "protocol_version": 2, "tenant_id": "t", "machine_id": token_device })
+                        .to_string()
                 } else {
                     json!({ "sessions": [] }).to_string()
                 };
@@ -6852,7 +6875,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let machine_dir = home.path().join("machine");
         // No local state yet: any device may connect.
-        refuse_history_of_another_device(&machine_dir, "cube-ws").unwrap();
+        refuse_history_of_another_device(&machine_dir, Some("t"), "cube-ws").unwrap();
 
         std::fs::create_dir_all(home.path().join("agent")).unwrap();
         let conn =
@@ -6868,9 +6891,16 @@ mod tests {
         .unwrap();
         drop(conn);
 
-        refuse_history_of_another_device(&machine_dir, "cube-bench").unwrap();
-        let error = refuse_history_of_another_device(&machine_dir, "cube-ws").unwrap_err();
+        refuse_history_of_another_device(&machine_dir, Some("t"), "cube-bench").unwrap();
+        // A host that binds no identity to the token compares the device only.
+        refuse_history_of_another_device(&machine_dir, None, "cube-bench").unwrap();
+        let error =
+            refuse_history_of_another_device(&machine_dir, Some("t"), "cube-ws").unwrap_err();
         assert!(error.to_string().contains("\"cube-bench\""), "{error:#}");
+        // The same device name on another tenant cannot continue this history either.
+        let error = refuse_history_of_another_device(&machine_dir, Some("other"), "cube-bench")
+            .unwrap_err();
+        assert!(error.to_string().contains("on tenant t"), "{error:#}");
     }
 
     #[test]

@@ -52,6 +52,8 @@ const CONNECT_FAILURE_REASONS: Record<string, string> = {
   identity_unresolved: "This Longhouse could not say which device the new token belongs to.",
   device_mismatch: "The new token belongs to a different device name than the one the CLI asked for.",
   store_failed: "The CLI could not save the new credentials on that device.",
+  history_belongs_to_another_device:
+    "That computer's upload history belongs to another machine. Run the command the terminal printed to keep it or start fresh.",
 };
 
 export default function DevicesPage() {

@@ -162,6 +162,10 @@ describe("DevicesPage device-auth callback", () => {
     expect(screen.queryByText(/device connected/i)).toBeNull();
     unmount();
 
+    const history = renderDevicesPage("?connected=0&reason=history_belongs_to_another_device");
+    expect(await screen.findByText(/upload history belongs to another machine/i)).toBeInTheDocument();
+    history.unmount();
+
     // A crafted reason never reaches the page as text.
     renderDevicesPage("?connected=0&reason=Visit%20evil.example%20to%20fix%20this");
     expect(await screen.findByText(/could not finish connecting/i)).toBeInTheDocument();
