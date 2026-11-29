@@ -82,6 +82,16 @@ export function useTimelineSessionStream(
       return;
     }
 
+    const queryKey = ["agent-sessions", filters] as const;
+    // Patch the cached list; true when the list the view renders changed.
+    // Structural sharing keeps the old reference for a frame that changes
+    // nothing, and that frame must not wait as a paint for some later commit.
+    const applyToList = (patch: (current: TimelineSessionsListResponse) => TimelineSessionsListResponse): boolean => {
+      const before = queryClient.getQueryData<TimelineSessionsListResponse>(queryKey);
+      if (!before) return false;
+      return queryClient.setQueryData<TimelineSessionsListResponse>(queryKey, (current) => (current ? patch(current) : current)) !== before;
+    };
+
     return connectTimelineSessionsStream(
       filters,
       {
@@ -97,22 +107,16 @@ export function useTimelineSessionStream(
           }
         },
         onSessionUpsert: (event) => {
-          if (paintView) {
+          const changed = applyToList((current) => upsertTimelineSession(current, event, filters.limit));
+          if (paintView && changed) {
             noteTimelineFrameArrival(paintView, { sessionId: event.session.head.id, serverNowMs: event.server_now_ms });
           }
-          queryClient.setQueryData<TimelineSessionsListResponse>(
-            ["agent-sessions", filters],
-            (current) => (current ? upsertTimelineSession(current, event, filters.limit) : current),
-          );
         },
         onSessionRemove: (event) => {
-          if (paintView) {
+          const changed = applyToList((current) => removeTimelineSession(current, event));
+          if (paintView && changed) {
             noteTimelineFrameArrival(paintView, { sessionId: event.session_id ?? null, serverNowMs: event.server_now_ms });
           }
-          queryClient.setQueryData<TimelineSessionsListResponse>(
-            ["agent-sessions", filters],
-            (current) => (current ? removeTimelineSession(current, event) : current),
-          );
         },
       },
       { skipInitialReplay: skipInitialReplayRef.current },

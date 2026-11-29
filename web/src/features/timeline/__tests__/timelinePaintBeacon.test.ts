@@ -9,12 +9,23 @@ vi.mock("@/shared/api/telemetry", () => ({
 import {
   markTimelineViewCommitted,
   noteTimelineFrameArrival,
+  pendingTimelineArrivalsForTest,
   recordTimelineStreamSkew,
   resetTimelinePaintBeaconForTest,
 } from "../timelinePaintBeacon";
 
 function setHidden(hidden: boolean) {
   Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+}
+
+function hideTab() {
+  setHidden(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+function showTab() {
+  setHidden(false);
+  document.dispatchEvent(new Event("visibilitychange"));
 }
 
 describe("timelinePaintBeacon", () => {
@@ -73,14 +84,55 @@ describe("timelinePaintBeacon", () => {
     expect(sent.batches).toEqual([]);
   });
 
-  it("keeps views apart and batches twenty samples into one beacon", () => {
-    for (let index = 0; index < 20; index += 1) noteTimelineFrameArrival("timeline", { sessionId: `t-${index}` });
-    noteTimelineFrameArrival("rail", { sessionId: "rail-only" });
-    markTimelineViewCommitted("timeline");
+  it("sends one sample per commit, timed from the oldest arrival it shows", () => {
+    noteTimelineFrameArrival("rail", { sessionId: "first", serverNowMs: 1 });
+    now += 30;
+    noteTimelineFrameArrival("rail", { sessionId: "second", serverNowMs: 2 });
+    now += 4;
+    markTimelineViewCommitted("rail");
     flushFrames();
+    vi.advanceTimersByTime(10_000);
+
     expect(sent.batches).toHaveLength(1);
-    const samples = (sent.batches[0] as { samples: Array<{ view: string }> }).samples;
+    const samples = (sent.batches[0] as { samples: Array<Record<string, unknown>> }).samples;
+    expect(samples).toEqual([expect.objectContaining({ session_id: "first", arrival_to_paint_ms: 50, server_now_ms: 1 })]);
+  });
+
+  it("forgets arrivals when the tab hides, so the commit after it returns is not a paint", () => {
+    noteTimelineFrameArrival("rail", { sessionId: "before-hide" });
+    hideTab();
+    expect(pendingTimelineArrivalsForTest("rail")).toBe(0);
+    now += 30_000; // away for half a minute
+    showTab();
+    markTimelineViewCommitted("rail"); // the refetch on return commits
+    flushFrames();
+    vi.advanceTimersByTime(10_000);
+    expect(sent.batches).toEqual([]);
+  });
+
+  it("drops a paint that was scheduled before the tab hid and ran after it came back", () => {
+    noteTimelineFrameArrival("rail", { sessionId: "s-1" });
+    markTimelineViewCommitted("rail");
+    hideTab();
+    now += 30_000;
+    showTab();
+    flushFrames(); // rAF resumes only now
+    vi.advanceTimersByTime(10_000);
+    expect(sent.batches).toEqual([]);
+  });
+
+  it("keeps views apart and batches twenty commits into one beacon", () => {
+    for (let index = 0; index < 20; index += 1) {
+      noteTimelineFrameArrival("timeline", { sessionId: `t-${index}` });
+      noteTimelineFrameArrival("timeline", { sessionId: `t-${index}-b` });
+      markTimelineViewCommitted("timeline");
+      flushFrames();
+    }
+    noteTimelineFrameArrival("rail", { sessionId: "rail-only" });
+    expect(sent.batches).toHaveLength(1);
+    const samples = (sent.batches[0] as { samples: Array<{ view: string; session_id: string }> }).samples;
     expect(samples).toHaveLength(20);
-    expect(new Set(samples.map((sample) => sample.view))).toEqual(new Set(["timeline"]));
+    expect(samples.map((sample) => sample.session_id)).toEqual(Array.from({ length: 20 }, (_, index) => `t-${index}`));
+    expect(pendingTimelineArrivalsForTest("rail")).toBe(1);
   });
 });

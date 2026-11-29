@@ -1,4 +1,10 @@
-"""Measure event-loop lag across a Runtime Host cutover window.
+"""Measure event-loop lag: always as a histogram, and in detail across a cutover window.
+
+``run_event_loop_lag_sampler`` runs for the life of the process and observes
+``event_loop_lag_seconds`` (how late a 50 ms timer fires) for the speed ledger
+and /speed. Its cost is one timer wake and one histogram observe every 50 ms.
+
+The deploy-window monitor below measures lag across a Runtime Host cutover window.
 
 A pending candidate is probed by the deployer while engines, desktops and
 browsers reconnect to it. Anything that blocks this process's event loop in
@@ -100,3 +106,13 @@ def deploy_window_loop_lag() -> dict[str, Any] | None:
     if _monitor is None or not _monitor.running:
         return None
     return _monitor.snapshot()
+
+
+async def run_event_loop_lag_sampler(*, interval_seconds: float = _INTERVAL_SECONDS) -> None:
+    """Observe ``event_loop_lag_seconds`` forever. A blocked loop shows as one late wake of its full length."""
+    from zerg.metrics import event_loop_lag_seconds
+
+    while True:
+        before = time.monotonic()
+        await asyncio.sleep(interval_seconds)
+        event_loop_lag_seconds.observe(max(0.0, time.monotonic() - before - interval_seconds))

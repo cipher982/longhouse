@@ -47,8 +47,29 @@ def _seed(store, now: float) -> None:
             _row("timeline_paint_seconds", {"surface": "web", "view": "rail", "hop": "arrival"}, 0.02, 25),
             _row("timeline_paint_seconds", {"surface": "web", "view": "rail", "hop": "server"}, 0.05, 25),
             _row("web_vitals_seconds", {"name": "LCP", "page": "timeline"}, 1.2, 3),
+            _row("catalog_rpc_seconds", {"method": "session.timeline.list.v2"}, 0.12, 10),
+            _row("catalog_rpc_seconds", {"method": "storage.session.title.candidates.v2"}, 0.086, 200),
+            _row("catalog_writer_label_exec_seconds", {"label": "apply_machine_heartbeat"}, 0.5, 4),
+            _row("catalog_writer_label_exec_seconds", {"label": "commit_raw_object"}, 0.01, 30),
+            _row("event_loop_lag_seconds", {}, 0.0005, 1198),
+            _row("event_loop_lag_seconds", {}, 0.3, 2),
         ],
         {("stream_push_seconds", ledger.labels_key({"stream": "timeline"})): [(0.6, "session", "11111111-1111-4111-8111-111111111111")]},
+        now=now,
+    )
+    # A second measured minute: an external poller on the machine surface, 600 fast reads.
+    store.write_minute(
+        minute + 60,
+        "test-start",
+        [
+            _row(
+                "http_request_seconds",
+                {"route": "/api/agents/sessions/{session_id}/events", "method": "GET", "status_class": "2xx"},
+                0.002,
+                600,
+            )
+        ],
+        {},
         now=now,
     )
 
@@ -77,23 +98,45 @@ def test_speed_report_over_http(live_catalog, speed_store):  # noqa: F811
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["window"] == "1h" and body["window_seconds"] == 3600
-    assert body["ledger"]["available"] is True and body["ledger"]["minutes"] == 1
+    # Two measured minutes in a one-hour window: rates divide by two, not sixty.
+    assert body["ledger"]["available"] is True and body["ledger"]["minutes"] == 2 and body["ledger"]["window_minutes"] == 2
     slos = {slo["id"]: slo for slo in body["slos"]}
     assert slos["state_push"]["status"] == "fail" and slos["state_push"]["n"] == 25
     assert slos["client_paint"]["status"] == "pass"
     assert slos["catalog_queue_wait"]["status"] == "no_data"
     assert slos["timeline_first_page"]["n"] == 40
-    routes = {(row["route"], row["method"]): row for row in body["routes"]}
-    timeline = routes[("/api/timeline/sessions", "GET")]
-    assert timeline["n"] == 40 and timeline["error_pct"] == 25.0
-    assert body["routes"][0]["route"] == "/api/timeline/sessions"  # by volume
-    hops = {hop["hop"]: hop for hop in body["waterfall"]}
-    assert [hop["hop"] for hop in body["waterfall"]] == ["machine_ship", "ingest_age", "catalog_queue", "catalog_exec", "push", "paint"]
-    assert hops["push"]["n"] == 25 and hops["paint"]["n"] == 25
-    assert hops["ingest_age"]["diagnostic"] is True
+    # Interactive routes only: the poller's 600 fast reads and /api/health stay out.
+    assert slos["hot_api"]["n"] == 40 and slos["hot_api"]["route_group"] == "interactive"
+    assert slos["hot_api"]["status"] == "fail"
+    groups = {group["id"]: group for group in body["route_groups"]}
+    assert [group["id"] for group in body["route_groups"]] == ["interactive", "other"]
+    timeline = groups["interactive"]["routes"][0]
+    assert timeline["route"] == "/api/timeline/sessions" and timeline["n"] == 40 and timeline["error_pct"] == 25.0
+    assert timeline["rate_per_min"] == 20.0
+    assert timeline["total_s"] == round(30 * 0.04 + 10 * 0.9, 1)
+    assert [row["route"] for row in groups["other"]["routes"]] == ["/api/agents/sessions/{session_id}/events", "/api/health"]
+    assert groups["other"]["rate_per_min"] == 302.5
+    write_hops = {hop["hop"]: hop for hop in body["write_path"]}
+    read_hops = {hop["hop"]: hop for hop in body["read_path"]}
+    assert [hop["hop"] for hop in body["write_path"]] == ["machine_ship", "ingest_age", "ingest_request", "catalog_queue", "catalog_exec"]
+    assert [hop["hop"] for hop in body["read_path"]] == ["timeline_read", "push", "server_paint", "arrival_paint"]
+    assert read_hops["push"]["n"] == 25 and read_hops["server_paint"]["n"] == 25 and read_hops["arrival_paint"]["n"] == 25
+    assert read_hops["timeline_read"]["n"] == 10 and read_hops["timeline_read"]["p95_ms"] is None  # under 20 samples
+    assert write_hops["ingest_age"]["diagnostic"] is True
+    # Background catalog reads, most total time first.
+    rpcs = body["catalog_rpcs"]
+    assert [row["method"] for row in rpcs["methods"]] == ["storage.session.title.candidates.v2", "session.timeline.list.v2"]
+    assert rpcs["methods"][1]["read_path"] is True and rpcs["methods"][0]["rate_per_min"] == 100.0
+    assert rpcs["seconds_per_min"] == round((200 * 0.086 + 10 * 0.12) / 2, 2)
+    assert body["event_loop"]["n"] == 1200 and body["event_loop"]["stalls"] == 2
     assert body["exemplars"][0]["ref_id"] == "11111111-1111-4111-8111-111111111111"
     vitals = {vital["name"]: vital for vital in body["web_vitals"]}
     assert vitals["LCP"]["n"] == 3 and vitals["CLS"]["n"] == 0
+    assert vitals["LCP"]["p50"] is not None and vitals["LCP"]["p95"] is None  # three loads have no p95
+    # Writer time by label comes from the window, not catalogd's last 256 writes.
+    writer_labels = body["catalog_writer"]["labels"]
+    assert [row["label"] for row in writer_labels] == ["apply_machine_heartbeat", "commit_raw_object"]
+    assert writer_labels[0]["total_s"] == 2.0 and writer_labels[0]["n"] == 4
     # The writer stats come live from catalogd.
     assert body["catalog_writer"]["available"] is True
     assert body["catalog_writer"]["max_depth"] > 0

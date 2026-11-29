@@ -196,7 +196,7 @@
 
 .speed-hop {
   display: grid;
-  grid-template-columns: 180px 1fr 170px;
+  grid-template-columns: 150px 1fr 150px;
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-1-5) 0;
@@ -205,7 +205,21 @@
 }
 
 .speed-hop-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--space-2);
   color: var(--color-text-secondary);
+}
+
+.speed-hop-title .speed-tag {
+  margin-left: 0;
+}
+
+.speed-hop-note {
+  flex-basis: 100%;
+  color: var(--color-text-muted);
+  font-size: 0.72rem;
 }
 
 .speed-hop-track {
@@ -234,10 +248,18 @@
 }
 
 .speed-hop-values {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
   color: var(--color-text-primary);
   font-family: var(--font-family-mono);
   font-size: 0.78rem;
-  text-align: right;
+  white-space: nowrap;
+}
+
+.speed-hop-samples {
+  color: var(--color-text-muted);
+  font-size: 0.72rem;
 }
 
 /* ---------- tables ---------- */
@@ -276,7 +298,17 @@
 .speed-route {
   font-family: var(--font-family-mono);
   font-size: 0.78rem;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+
+.speed-table a {
+  color: var(--color-brand-accent);
+  font-family: var(--font-family-mono);
+  font-size: 0.78rem;
+}
+
+.speed-nowrap {
+  white-space: nowrap;
 }
 
 .speed-method {
@@ -285,8 +317,65 @@
 
 .speed-columns {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--space-8);
+}
+
+.speed-subtitle {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-primary);
+  font-size: 0.875rem;
+  font-weight: var(--font-weight-semibold);
+}
+
+.speed-subtitle .speed-muted {
+  font-weight: 400;
+}
+
+.speed-row-read-path td {
+  background: var(--color-surface-well);
+}
+
+.speed-share-head {
+  width: 22%;
+}
+
+.speed-share {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.speed-share-track {
+  flex: 1;
+  height: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-well);
+  overflow: hidden;
+}
+
+.speed-share-fill {
+  display: block;
+  height: 100%;
+  background: var(--color-signal-attention);
+}
+
+.speed-share .speed-num {
+  min-width: 3ch;
+  margin-left: auto;
+}
+
+.speed-loop {
+  margin: var(--space-3) 0 0;
+  color: var(--color-text-primary);
+  font-family: var(--font-family-mono);
+  font-size: 0.78rem;
+}
+
+.speed-loop-label {
+  color: var(--color-text-muted);
+  font-family: var(--font-family-base);
+  font-size: 0.8125rem;
 }
 
 .speed-facts {
@@ -324,10 +413,24 @@
   }
 
   .speed-hop-values {
-    text-align: left;
+    flex-direction: row;
+    gap: var(--space-2);
+    align-items: baseline;
   }
 
   .speed-columns {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .speed-col-optional {
+    display: none;
+  }
+
+  .speed-share-head {
+    width: auto;
+  }
+
+  .speed-share-track {
+    display: none;
   }
 }

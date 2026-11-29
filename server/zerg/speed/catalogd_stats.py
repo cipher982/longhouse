@@ -81,6 +81,18 @@ def refresh_catalogd_stats_sync() -> dict[str, Any] | None:
     return result
 
 
+def _cumulative_buckets(bounds: list, counts: list) -> list[tuple[str, int]] | None:
+    """Per-bucket counts (last one the overflow) as Prometheus cumulative buckets."""
+    if len(counts) != len(bounds) + 1:
+        return None
+    cumulative = 0
+    buckets = []
+    for bound, count in zip([*bounds, float("inf")], counts):
+        cumulative += int(count)
+        buckets.append(("+Inf" if bound == float("inf") else repr(float(bound)), cumulative))
+    return buckets
+
+
 class CatalogdWriterCollector:
     """Yields the cached catalogd writer histograms and gauges."""
 
@@ -100,16 +112,21 @@ class CatalogdWriterCollector:
             histogram = histograms.get(key)
             if not isinstance(histogram, dict):
                 continue
-            bounds = histogram.get("bounds") or []
-            counts = histogram.get("counts") or []
-            if len(counts) != len(bounds) + 1:
+            buckets = _cumulative_buckets(histogram.get("bounds") or [], histogram.get("counts") or [])
+            if buckets is None:
                 continue
-            cumulative = 0
-            buckets = []
-            for bound, count in zip([*bounds, float("inf")], counts):
-                cumulative += int(count)
-                buckets.append(("+Inf" if bound == float("inf") else repr(float(bound)), cumulative))
             yield HistogramMetricFamily(name, documentation, buckets=buckets, sum_value=float(histogram.get("sum") or 0.0))
+        by_label = histograms.get("exec_by_label")
+        exec_bounds = (histograms.get("exec") or {}).get("bounds") or []
+        if isinstance(by_label, dict) and exec_bounds:
+            family = HistogramMetricFamily(
+                "catalog_writer_label_exec_seconds", "catalogd single-writer execution time by write label", labels=["label"]
+            )
+            for label, histogram in sorted(by_label.items()):
+                buckets = _cumulative_buckets(exec_bounds, (histogram or {}).get("counts") or [])
+                if buckets is not None:
+                    family.add_metric([str(label)], buckets, float(histogram.get("sum") or 0.0))
+            yield family
         writer = snapshot.get("writer") or {}
         for field, documentation in (
             ("depth", "catalogd writer queue depth"),

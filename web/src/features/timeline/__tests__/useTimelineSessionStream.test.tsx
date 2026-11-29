@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useTimelineSessionStream } from "../useTimelineSessionStream";
+import { pendingTimelineArrivalsForTest, resetTimelinePaintBeaconForTest } from "../timelinePaintBeacon";
 import type { AgentSessionFilters, TimelineSessionCard, TimelineSessionsListResponse } from "@/shared/api/agents";
 
 class MockEventSource {
@@ -25,13 +26,16 @@ function Harness({
   options,
 }: {
   filters: AgentSessionFilters;
-  options: { enabled?: boolean; skipInitialReplay?: boolean };
+  options: { enabled?: boolean; skipInitialReplay?: boolean; paintView?: "rail" | "timeline" };
 }) {
   useTimelineSessionStream(filters, options);
   return null;
 }
 
-function renderStream(filters: AgentSessionFilters, options: { enabled?: boolean; skipInitialReplay?: boolean }) {
+function renderStream(
+  filters: AgentSessionFilters,
+  options: { enabled?: boolean; skipInitialReplay?: boolean; paintView?: "rail" | "timeline" },
+) {
   const queryClient = new QueryClient();
   return {
     queryClient,
@@ -117,5 +121,31 @@ describe("useTimelineSessionStream", () => {
 
     const updated = queryClient.getQueryData<TimelineSessionsListResponse>(["agent-sessions", filters]);
     expect(updated?.sessions.map((s) => s.thread_id)).toEqual(["older-unread", "recent-2"]);
+  });
+
+  it("notes a paint arrival only for a frame that changed the cached list", () => {
+    resetTimelinePaintBeaconForTest();
+    const filters = { limit: 10 };
+    const { queryClient } = renderStream(filters, { enabled: true, paintView: "rail" });
+    const card = {
+      thread_id: "t-1",
+      head: { id: "s-1", started_at: "2026-11-25T10:00:00Z", last_activity_at: "2026-11-25T10:00:00Z", session_state: { working_set: "history", unread: false, disposition: { state: "open", reason: null } } },
+    } as unknown as TimelineSessionCard;
+    const upsert = MockEventSource.instances[0].addEventListener.mock.calls.find(([name]) => name === "session_upsert")![1] as (
+      event: MessageEvent,
+    ) => void;
+    const send = (session: TimelineSessionCard) =>
+      upsert(new MessageEvent("session_upsert", { data: JSON.stringify({ session, total: 1, has_real_sessions: true }) }));
+
+    send(card); // nothing cached yet: the view shows nothing new
+    expect(pendingTimelineArrivalsForTest("rail")).toBe(0);
+
+    queryClient.setQueryData<TimelineSessionsListResponse>(["agent-sessions", filters], { sessions: [card], total: 1, has_real_sessions: true });
+    send(card); // the same card again: structural sharing keeps the list, no commit will follow
+    expect(pendingTimelineArrivalsForTest("rail")).toBe(0);
+
+    send({ ...card, head: { ...card.head, last_activity_at: "2026-11-25T10:05:00Z" } } as TimelineSessionCard);
+    expect(pendingTimelineArrivalsForTest("rail")).toBe(1);
+    resetTimelinePaintBeaconForTest();
   });
 });

@@ -16,7 +16,8 @@ class SpeedLedgerInfo(BaseModel):
     start_id: str | None = Field(None, description="Process start id stamped on rows this process wrote")
     oldest_minute: int | None = Field(None, description="Unix seconds of the oldest stored minute")
     newest_minute: int | None = Field(None, description="Unix seconds of the newest stored minute")
-    minutes: int = Field(..., description="Distinct stored minutes")
+    minutes: int = Field(..., description="Minutes the ledger has data for (an hour rollup counts its own minutes)")
+    window_minutes: int = Field(0, description="Minutes with data inside the requested window; rates divide by this")
 
 
 class SpeedSloResult(BaseModel):
@@ -25,6 +26,7 @@ class SpeedSloResult(BaseModel):
     description: str
     metric: str
     labels: dict[str, str]
+    route_group: str | None = Field(None, description="Route group (config/speed-slos.toml) the SLO counts, if any")
     percentile: int
     target_ms: float
     min_samples: int
@@ -42,9 +44,10 @@ class SpeedHop(BaseModel):
     title: str
     source: str = Field(..., description="Where the number comes from")
     n: int | None = None
-    p50_ms: float | None = None
-    p95_ms: float | None = None
+    p50_ms: float | None = Field(None, description="Empty under 2 samples")
+    p95_ms: float | None = Field(None, description="Empty under 20 samples")
     diagnostic: bool = False
+    note: str | None = Field(None, description="What the hop covers, in a phrase")
 
 
 class SpeedRoute(BaseModel):
@@ -56,6 +59,45 @@ class SpeedRoute(BaseModel):
     p50_ms: float | None = None
     p95_ms: float | None = None
     p99_ms: float | None = None
+    total_s: float = Field(..., description="Server time spent on this route in the window")
+
+
+class SpeedRouteGroup(BaseModel):
+    id: str
+    title: str
+    description: str
+    n: int
+    rate_per_min: float
+    total_s: float
+    routes: list[SpeedRoute] = Field(..., description="Busiest first, at most 25")
+
+
+class SpeedCatalogRpc(BaseModel):
+    method: str
+    n: int
+    rate_per_min: float
+    p50_ms: float | None = None
+    p95_ms: float | None = None
+    p99_ms: float | None = None
+    total_s: float = Field(..., description="Time server callers waited on this method in the window")
+    share_pct: float = Field(..., description="Share of all catalog RPC time")
+    read_path: bool = Field(..., description="The timeline read behind the rail and timeline pushes")
+
+
+class SpeedCatalogRpcs(BaseModel):
+    n: int
+    total_s: float
+    seconds_per_min: float = Field(..., description="Catalog RPC wait time per measured minute, all methods")
+    methods: list[SpeedCatalogRpc] = Field(..., description="Most total time first")
+
+
+class SpeedEventLoop(BaseModel):
+    n: int
+    p50_ms: float | None = None
+    p95_ms: float | None = None
+    p99_ms: float | None = None
+    stalls: int = Field(..., description="Timer wakes at least stall_ms late: the loop was blocked")
+    stall_ms: int
 
 
 class SpeedExemplar(BaseModel):
@@ -86,8 +128,10 @@ class SpeedPercentiles(BaseModel):
 class SpeedWriterLabel(BaseModel):
     label: str
     n: int
-    exec_p99_ms: float
-    queue_wait_p99_ms: float
+    total_s: float = Field(..., description="Time this write held the catalogd writer in the window")
+    share_of_window_pct: float = Field(..., description="total_s as a share of the measured window")
+    p50_ms: float | None = None
+    p99_ms: float | None = None
 
 
 class SpeedCatalogWriter(BaseModel):
@@ -102,7 +146,7 @@ class SpeedCatalogWriter(BaseModel):
     accepting: bool | None = None
     queue_wait: SpeedPercentiles = Field(..., description="Over the window, from speed.db")
     exec: SpeedPercentiles = Field(..., description="Over the window, from speed.db")
-    slowest_labels: list[SpeedWriterLabel] = Field(..., description="Live rolling window, slowest exec p99 first")
+    labels: list[SpeedWriterLabel] = Field(..., description="Over the window, from speed.db; most writer time first")
 
 
 class SpeedCanary(BaseModel):
@@ -118,8 +162,11 @@ class SpeedResponse(BaseModel):
     generated_at_ms: int
     ledger: SpeedLedgerInfo
     slos: list[SpeedSloResult]
-    waterfall: list[SpeedHop]
-    routes: list[SpeedRoute]
+    write_path: list[SpeedHop] = Field(..., description="Machine to catalog commit")
+    read_path: list[SpeedHop] = Field(..., description="Catalog to browser paint")
+    route_groups: list[SpeedRouteGroup]
+    catalog_rpcs: SpeedCatalogRpcs
+    event_loop: SpeedEventLoop
     exemplars: list[SpeedExemplar]
     web_vitals: list[SpeedWebVital]
     catalog_writer: SpeedCatalogWriter

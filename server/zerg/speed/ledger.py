@@ -15,8 +15,8 @@ from a ``SUM`` over minutes (``zerg.speed.query``).
 - Exemplars: ``observe(..., exemplar=(ref_kind, ref_id))`` keeps the five
   slowest per metric+labels in memory and they are written with the minute.
 - Compaction: once an hour is more than an hour old its minute rows are
-  merged into one row per series (``span`` 3600) and its exemplars cut to the
-  five slowest per series. Measured before this existed: 80 moving series
+  merged into one row per series (``span`` 3600, ``minutes`` = how many of its
+  minutes had rows) and its exemplars cut to the five slowest per series. Measured before this existed: 80 moving series
   wrote 120 MB a week and a 7-day read took 8.7 s; the 1 h window still reads
   minutes only. A 24 h or 7 d window starts on an hour boundary.
 - Retention: 14 days, pruned on every flush.
@@ -52,7 +52,7 @@ EXEMPLARS_PER_SERIES = 5
 INF = "+Inf"
 
 # Families scraped from another process: a baseline on first sight.
-EXTERNAL_FAMILIES = frozenset({"catalog_writer_queue_wait_seconds", "catalog_writer_exec_seconds"})
+EXTERNAL_FAMILIES = frozenset({"catalog_writer_queue_wait_seconds", "catalog_writer_exec_seconds", "catalog_writer_label_exec_seconds"})
 
 
 def labels_key(labels: Mapping[str, str] | None) -> str:
@@ -185,7 +185,8 @@ CREATE TABLE IF NOT EXISTS speed_minute (
     buckets TEXT NOT NULL,
     count INTEGER NOT NULL,
     sum REAL NOT NULL,
-    span INTEGER NOT NULL DEFAULT 60
+    span INTEGER NOT NULL DEFAULT 60,
+    minutes INTEGER
 );
 CREATE INDEX IF NOT EXISTS speed_minute_metric_minute ON speed_minute (metric, minute);
 CREATE INDEX IF NOT EXISTS speed_minute_minute ON speed_minute (minute);
@@ -221,6 +222,10 @@ class SpeedStore:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(_SCHEMA)
+        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(speed_minute)")}
+        if "minutes" not in columns:
+            # Older ledgers: rollups written before this column read as a full hour.
+            self._conn.execute("ALTER TABLE speed_minute ADD COLUMN minutes INTEGER")
         self._conn.commit()
 
     def close(self) -> None:
@@ -273,10 +278,15 @@ class SpeedStore:
         for hour in hours:
             end = hour + HOUR_SECONDS
             merged = self._merged_rows("minute >= ? AND minute < ? AND span = 60", [hour, end])
+            with self._lock:
+                (covered,) = self._conn.execute(
+                    "SELECT COUNT(DISTINCT minute) FROM speed_minute WHERE minute >= ? AND minute < ? AND span = 60", (hour, end)
+                ).fetchone()
             with self._lock, self._conn:
                 self._conn.execute("DELETE FROM speed_minute WHERE minute >= ? AND minute < ? AND span = 60", (hour, end))
                 self._conn.executemany(
-                    "INSERT INTO speed_minute (minute, start_id, metric, labels, buckets, count, sum, span) VALUES (?, 'rollup', ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO speed_minute (minute, start_id, metric, labels, buckets, count, sum, span, minutes) "
+                    "VALUES (?, 'rollup', ?, ?, ?, ?, ?, ?, ?)",
                     [
                         (
                             hour,
@@ -286,6 +296,7 @@ class SpeedStore:
                             count,
                             total,
                             HOUR_SECONDS,
+                            int(covered),
                         )
                         for metric, labels, buckets, count, total in merged
                     ],
@@ -359,12 +370,26 @@ class SpeedStore:
             for minute, metric, labels, value_ms, ref_kind, ref_id in fetched
         ]
 
+    def covered_minutes(self, *, since_minute: int = 0) -> int:
+        """Minutes with any rows since ``since_minute``: a minute row is one, an hour row its ``minutes``.
+
+        The server writes a row whenever any histogram moved, which on a live
+        runtime is every minute it is up, so this is the measured span that
+        rates divide by, not the requested window.
+        """
+        with self._lock:
+            (covered,) = self._conn.execute(
+                "SELECT SUM(covered) FROM ("
+                " SELECT MAX(CASE WHEN span = 60 THEN 1 ELSE COALESCE(minutes, span / 60) END) AS covered"
+                " FROM speed_minute WHERE minute >= ? GROUP BY minute)",
+                (since_minute,),
+            ).fetchone()
+        return int(covered or 0)
+
     def extent(self) -> dict[str, Any]:
         with self._lock:
-            oldest, newest, minutes = self._conn.execute(
-                "SELECT MIN(minute), MAX(minute), COUNT(DISTINCT minute) FROM speed_minute"
-            ).fetchone()
-        return {"oldest_minute": oldest, "newest_minute": newest, "minutes": int(minutes or 0)}
+            oldest, newest = self._conn.execute("SELECT MIN(minute), MAX(minute) FROM speed_minute").fetchone()
+        return {"oldest_minute": oldest, "newest_minute": newest, "minutes": self.covered_minutes()}
 
 
 # ---------------------------------------------------------------------------

@@ -14,11 +14,13 @@ from zerg.speed import ledger
 from zerg.speed.buckets import LATENCY_BUCKETS_SECONDS
 from zerg.speed.query import MergedHistogram
 from zerg.speed.query import merge
+from zerg.speed.query import min_samples_for
 from zerg.speed.query import slo_result
 from zerg.speed.query import speed_verdict
 from zerg.speed.slos import SpeedSlo
 from zerg.speed.slos import load_slos
 from zerg.speed.slos import parse_slos
+from zerg.speed.slos import parse_speed_config
 
 MINUTE = 1_800_000_000  # a whole minute, in unix seconds
 
@@ -188,6 +190,10 @@ def test_hours_older_than_an_hour_compact_to_one_row_per_series_without_losing_c
     assert store.read_exemplars(since_minute=0, limit=1)[0]["ref_id"] == "s179"
     # Compacting again finds nothing new; the one-hour window never reads a rollup.
     assert store.compact(now=now) == 0
+    # An hour row counts as the minutes it merged, not as one minute.
+    assert store.covered_minutes() == 180
+    assert store.extent()["minutes"] == 180
+    assert store.covered_minutes(since_minute=hour + 3600) == 120
     recent = merge(store.read_merged(since_minute=now - 3600), "probe_seconds")
     assert recent.count == 3 * 90  # minutes from 1:30 on, all still minute rows
 
@@ -212,6 +218,85 @@ def test_values_above_the_top_bound_read_as_the_top_bound():
     merged = MergedHistogram()
     merged.add({"60.0": 1, "+Inf": 3}, 4, 400.0)
     assert merged.quantile_seconds(0.95) == 60.0
+
+
+def test_a_partial_hour_rollup_counts_only_the_minutes_it_had(tmp_path):
+    store = ledger.SpeedStore(tmp_path / "speed.db")
+    hour = (MINUTE // 3600) * 3600
+    labels = ledger.labels_key({"kind": "a"})
+    for offset in range(0, 20 * 60, 60):  # the server was up for 20 minutes of the hour
+        store.write_minute(
+            hour + offset, "start", [ledger.MinuteRow("probe_seconds", labels, [("0.0106", 1)], 1, 0.01)], {}, now=hour + offset
+        )
+    assert store.compact(now=hour + 3 * 3600) == 1
+    assert store.covered_minutes() == 20
+
+
+def test_a_ledger_from_before_the_minutes_column_is_upgraded_in_place(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "speed.db"
+    old = sqlite3.connect(path)
+    old.executescript(
+        "CREATE TABLE speed_minute (minute INTEGER NOT NULL, start_id TEXT NOT NULL, metric TEXT NOT NULL, labels TEXT NOT NULL,"
+        " buckets TEXT NOT NULL, count INTEGER NOT NULL, sum REAL NOT NULL, span INTEGER NOT NULL DEFAULT 60);"
+        "INSERT INTO speed_minute VALUES (3600, 'rollup', 'probe_seconds', '{}', '[]', 1, 0.1, 3600);"
+        "INSERT INTO speed_minute VALUES (7200, 's', 'probe_seconds', '{}', '[]', 1, 0.1, 60);"
+    )
+    old.commit()
+    old.close()
+    assert ledger.SpeedStore(path).covered_minutes() == 61  # an old rollup reads as a full hour
+
+
+def test_percentiles_are_reported_only_with_enough_samples_to_mean_something():
+    assert [min_samples_for(q) for q in (0.5, 0.75, 0.95, 0.99)] == [2, 4, 20, 100]
+    merged = MergedHistogram()
+    merged.add({"1.19": 3}, 3, 3.0)  # three page loads
+    assert merged.quantile_ms(0.95) is not None  # the raw interpolation always answers
+    assert merged.reported_ms(0.50) is not None
+    assert merged.reported_ms(0.75) is None and merged.reported_ms(0.95) is None
+    merged.add({"1.19": 17}, 17, 17.0)
+    assert merged.reported_ms(0.95) is not None and merged.reported_ms(0.99) is None
+
+
+def test_count_above_counts_whole_buckets_past_a_bound():
+    merged = MergedHistogram()
+    merged.add({"0.0106": 50, "0.112": 2, "0.146": 3, "2.02": 1, "+Inf": 1}, 57, 70.0)
+    assert merged.count_above(0.112) == 5  # (0.112, 0.146], (1.55, 2.02] and the overflow
+
+
+def test_route_groups_pick_routes_by_prefix_minus_exclusions_and_feed_an_slo():
+    config = parse_speed_config(
+        {
+            "route_group": [
+                {"id": "interactive", "title": "Interactive", "prefixes": ["/api/timeline/"], "exclude": ["/api/timeline/x/export"]}
+            ],
+            "slo": [
+                {
+                    "id": "hot",
+                    "title": "Hot",
+                    "metric": "http_request_seconds",
+                    "route_group": "interactive",
+                    "percentile": 95,
+                    "target_ms": 250,
+                }
+            ],
+        }
+    )
+    assert config.route_group_of("/api/timeline/sessions") == "interactive"
+    assert config.route_group_of("/api/timeline/x/export") == "other"
+    assert config.route_group_of("/api/agents/sessions/{session_id}/events") == "other"
+    rows = [
+        ("http_request_seconds", {"route": "/api/timeline/sessions", "method": "GET"}, {"0.0512": 20}, 20, 1.0),
+        ("http_request_seconds", {"route": "/api/agents/sessions/{session_id}/events", "method": "GET"}, {"0.0013": 500}, 500, 0.6),
+    ]
+    result = slo_result(config.slos[0], rows)
+    assert result["n"] == 20 and result["route_group"] == "interactive"
+    assert result["value_ms"] > 40  # the machine poller's 500 fast requests no longer hide it
+    with pytest.raises(ValueError, match="route_group"):
+        parse_speed_config(
+            {"slo": [{"id": "x", "title": "x", "metric": "http_request_seconds", "route_group": "nope", "percentile": 95, "target_ms": 1}]}
+        )
 
 
 def _slo(**overrides) -> SpeedSlo:
@@ -263,6 +348,16 @@ def test_the_shipped_slo_registry_loads_and_names_real_metrics():
     }
     assert {slo.metric for slo in slos} <= known
     assert next(slo for slo in slos if slo.id == "durable_ack").diagnostic is True
+    hot_api = next(slo for slo in slos if slo.id == "hot_api")
+    assert hot_api.route_group is not None and hot_api.route_group.id == "interactive"
+    for machine_route in (
+        "/api/agents/sessions/{session_id}/events",
+        "/api/agents/sessions/{session_id}/archive-bundle",
+        "/metrics",
+        "/api/health",
+    ):
+        assert not hot_api.route_group.matches(machine_route)
+    assert hot_api.route_group.matches("/api/timeline/sessions/{session_id}/workspace")
 
 
 def test_slo_registry_rejects_an_unsupported_percentile():
