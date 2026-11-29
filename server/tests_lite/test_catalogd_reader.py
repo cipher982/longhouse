@@ -37,6 +37,7 @@ from zerg.catalogd.schema import CatalogSchemaMismatchError
 from zerg.catalogd.schema import create_catalog_reader_engine
 from zerg.catalogd.server import CatalogDaemon
 from zerg.services.catalogd_supervisor import CatalogdSupervisor
+from zerg.routers.health import catalog_reader_check
 
 RPC_TIMEOUT_SECONDS = 10.0
 
@@ -270,11 +271,16 @@ async def test_supervisor_runs_routes_to_restarts_and_stops_the_reader(root):
         first_reader = supervisor._reader_process
         assert first_reader is not None and status["ping"]["pid"] == first_reader.pid
         assert (await supervisor.client.call("storage.session.owned.list.v2", _OWNED_LIST))["sessions"] == []
+        # /api/health grades the reader: pass for a reader, warn for catalogd
+        # answering on the wrong socket and for no reader at all.
+        assert (await asyncio.to_thread(catalog_reader_check, supervisor.reader_socket_path))["status"] == "pass"
+        assert (await asyncio.to_thread(catalog_reader_check, supervisor.socket_path))["status"] == "warn"
 
         # Routing is real: with the reader gone a routed read fails while
         # catalogd keeps answering everything else.
         first_reader.kill()
         await first_reader.wait()
+        assert (await asyncio.to_thread(catalog_reader_check, supervisor.reader_socket_path))["status"] == "warn"
         with pytest.raises(CatalogUnavailable):
             await supervisor.client.call("storage.session.owned.list.v2", _OWNED_LIST, timeout_seconds=0.05)
         assert (await supervisor.client.call("ping.v2"))["ready"] is True

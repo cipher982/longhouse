@@ -64,6 +64,12 @@ def catalogd_paths() -> tuple[Path, Path]:
     return database_path, socket_directory / "catalogd.sock"
 
 
+def catalog_reader_socket_path() -> Path:
+    """The read-only catalog reader's socket, beside catalogd's."""
+
+    return catalogd_paths()[1].with_name(CATALOG_READER_SOCKET_NAME)
+
+
 class CatalogdSupervisor:
     def __init__(self, *, database_path: Path, socket_path: Path, handoff: bool = False) -> None:
         self.database_path = database_path

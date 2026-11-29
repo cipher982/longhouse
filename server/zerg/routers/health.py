@@ -70,6 +70,19 @@ def _archive_wal_pressure_payload(wal_bytes: int | None) -> dict[str, object]:
     return payload
 
 
+def catalog_reader_check(socket_path) -> dict:
+    """Grade the read-only catalog reader: pass when a compatible reader answers, else warn."""
+
+    from zerg.catalogd.client import call_catalogd_sync
+    from zerg.catalogd.schema import catalog_reader_ping_is_compatible
+
+    try:
+        ping = call_catalogd_sync(socket_path, "ping.v2", timeout_seconds=CATALOG_HEALTH_TIMEOUT_SECONDS)
+    except Exception as exc:
+        return {"status": "warn", "error": type(exc).__name__}
+    return {"status": "pass" if catalog_reader_ping_is_compatible(ping) else "warn", "pid": ping.get("pid")}
+
+
 def _request_is_trusted(request: Request) -> bool:
     """Return True when the caller may see verbose, infra-revealing health detail.
 
@@ -347,6 +360,16 @@ def health_check(request: Request):
             health_status["status"] = "unhealthy"
             health_status["message"] = "Catalog service is unavailable"
             critical_failure = True
+
+        # 2b. The read-only catalog reader serves background reads (projectors,
+        # titles, render shadow, search hydration). Without it that work stops
+        # while every user path keeps working, so it degrades, never 503s.
+        from zerg.services.catalogd_supervisor import catalog_reader_socket_path
+
+        checks["catalog_reader"] = catalog_reader_check(catalog_reader_socket_path())
+        if checks["catalog_reader"]["status"] != "pass" and health_status["status"] == "healthy":
+            health_status["status"] = "degraded"
+            health_status["message"] = "Catalog reader is unavailable; background work is paused"
 
     checks["database"] = {"status": "pass", "connection": "catalogd"}
 
