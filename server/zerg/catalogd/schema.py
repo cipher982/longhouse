@@ -42,6 +42,14 @@ from zerg.catalogd.read_deadline import PROGRESS_HANDLER_INSTRUCTIONS
 from zerg.catalogd.read_deadline import interrupt_expired_read
 from zerg.models.live_store import LiveBase
 
+# Do not bump this to ship a catalog change. The release labels each image with
+# reader bounds equal to this value (scripts/ops/runtime-schema.py) and the
+# control plane refuses to deploy an image whose bounds exclude the tenant's
+# current schema, so a bump stops every canary and dogfood deploy (2026-09-29
+# and 2026-11-29). Do the change at startup instead, idempotently: drop or add
+# what is missing, or gate a one-shot pass on a catalog_meta marker column
+# (render_state_generation, fact_reducer_generation). test_catalogd_schema_pin
+# fails on a bump and says this.
 CATALOG_SCHEMA_VERSION = 5
 CATALOG_ENGINE_POOL_SIZE = 16
 CATALOG_ENGINE_POOL_OVERFLOW = 16
