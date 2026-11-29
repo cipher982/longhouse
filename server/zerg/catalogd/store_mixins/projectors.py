@@ -124,7 +124,11 @@ class ProjectorsMixin:
             raise ValueError(f"not a catalog table name: {table!r}")
         warmed = 0
         with _read_snapshot(self.engine) as connection:
-            indexes = [str(row[1]) for row in connection.exec_driver_sql(f'PRAGMA index_list("{table}")')]
+            # A partial index (index_list's `partial` column) cannot be forced
+            # with INDEXED BY for an unconditioned scan: SQLite answers "no query
+            # solution", which aborted the statistics refresh for every table
+            # after live_console_turns on each catalogd start.
+            indexes = [str(row[1]) for row in connection.exec_driver_sql(f'PRAGMA index_list("{table}")') if not row[4]]
             for index in indexes:
                 columns = [str(row[2]) for row in connection.exec_driver_sql(f'PRAGMA index_info("{index}")') if row[2] is not None]
                 if not columns or not index.replace("_", "").isalnum():

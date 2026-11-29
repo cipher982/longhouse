@@ -139,3 +139,21 @@ def test_statistics_pages_are_warmed_on_a_read_snapshot(tmp_path) -> None:
     else:
         raise AssertionError("an unsafe table name was read")
     engine.dispose()
+
+
+def test_every_statistics_table_warms_including_ones_with_partial_indexes(tmp_path) -> None:
+    """INDEXED BY a partial index has no query solution; it aborted the refresh on every catalogd start."""
+
+    engine = create_catalog_engine(tmp_path / "catalog.db")
+    initialize_catalog_schema(engine)
+    store = CatalogStore(engine)
+    with engine.connect() as connection:
+        partial = [
+            table
+            for (table,) in connection.exec_driver_sql("SELECT name FROM sqlite_master WHERE type = 'table'").all()
+            if any(row[4] for row in connection.exec_driver_sql(f'PRAGMA index_list("{table}")'))
+        ]
+    assert partial, "the catalog has no partial index, so this test proves nothing"
+    for table in {*store.planner_statistics_tables(), *partial}:
+        store.warm_table_statistics_pages(table)
+    engine.dispose()
