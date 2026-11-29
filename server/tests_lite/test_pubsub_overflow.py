@@ -166,11 +166,6 @@ def test_machine_sessions_stream_answers_an_overflow_with_a_page_comparison(monk
 
     monkeypatch.setattr(live_catalog_timeline, "list_live_catalog_timeline", list_snapshot)
     monkeypatch.setattr(live_catalog_timeline, "project_machine_session_delta", project)
-    monkeypatch.setattr(
-        live_catalog_timeline,
-        "read_machine_stream_sessions",
-        lambda *_args, **_kwargs: pytest.fail("an overflowed stream must not trust the queue"),
-    )
 
     async def collect():
         stream = live_catalog_timeline.stream_live_catalog_machine_sessions(
@@ -186,6 +181,7 @@ def test_machine_sessions_stream_answers_an_overflow_with_a_page_comparison(monk
 
     frames = asyncio.run(collect())
 
+    # Page reads only: an overflowed stream does not trust the queue.
     assert reads == [None, None]
     after = [(frame["event"], json.loads(frame["data"])["session_id"]) for frame in frames[5:]]
     assert after == [("session_delta", changed), ("session_remove", gone)]

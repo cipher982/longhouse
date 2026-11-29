@@ -3,14 +3,15 @@
 The machine sessions stream used to read one session per queued wake, serially,
 each read retrying for up to 4.25 s; on dogfood that put its push p50 near 1 s
 and let the queue overflow. The workspace stream looked up the catalog commit
-once per queued wake. Both now take a burst at once.
+once per queued wake. Both now take a burst at once, and the machine stream's
+burst read is the timeline read every list stream subscriber shares
+(test_timeline_read_hub.py).
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import math
 import os
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -32,6 +33,7 @@ from zerg.services.catalog_read_gateway import CatalogReadError  # noqa: E402
 from zerg.services.session_pubsub import TOPIC_TIMELINE  # noqa: E402
 from zerg.services.session_pubsub import SessionPubsub  # noqa: E402
 from zerg.services.session_pubsub import topic_session  # noqa: E402
+from zerg.services.timeline_session_listing import TimelineSessionListParams  # noqa: E402
 
 
 def _pushes(stream: str) -> float:
@@ -46,10 +48,30 @@ class _Request:
         return self.disconnected
 
 
+def _machine_params(device_id=None) -> TimelineSessionListParams:
+    # The machine stream's own params (routers/agents_sessions.py).
+    return TimelineSessionListParams(
+        project=None,
+        provider=None,
+        environment=None,
+        device_id=device_id,
+        days_back=14,
+        query=None,
+        limit=40,
+        offset=0,
+        sort=None,
+        mode="lexical",
+        hide_autonomous=True,
+        include_test=False,
+        include_automation=False,
+        context_mode="forensic",
+    )
+
+
 def _machine_stream(request, *, device_id=None):
     return live_catalog_timeline.stream_live_catalog_machine_sessions(
         request,
-        params=SimpleNamespace(device_id=device_id),
+        params=_machine_params(device_id),
         skip_initial_replay=True,
         owner_id=1,
     )
@@ -69,6 +91,25 @@ def _fake_projection(calls: list[str]):
     return project
 
 
+def _card(session_id: str, *, device_id: str = "cinder", state: str = "idle"):
+    head = SimpleNamespace(id=session_id, device_id=device_id, state=state, session_state=SimpleNamespace(commit_seq=7))
+    return SimpleNamespace(thread_id=session_id, head=head)
+
+
+def _targeted_reads(monkeypatch, read):
+    """Serve the machine stream's targeted timeline reads from ``read(session_ids)``; record each call."""
+
+    calls: list[dict] = []
+
+    def list_snapshot(*, params, owner_id, session_ids=None, single_attempt=False):
+        calls.append({"session_ids": session_ids, "single_attempt": single_attempt})
+        assert session_ids is not None, "the stream read a page instead of the woken sessions"
+        return SimpleNamespace(sessions=read(session_ids, params))
+
+    monkeypatch.setattr(live_catalog_timeline, "list_live_catalog_timeline", list_snapshot)
+    return calls
+
+
 async def _frames_until(stream, count: int) -> list[dict]:
     frames = []
     while len(frames) < count:
@@ -76,24 +117,13 @@ async def _frames_until(stream, count: int) -> list[dict]:
     return frames
 
 
-def test_a_burst_of_wakes_costs_one_batch_read_per_twenty_sessions(monkeypatch):
+def test_a_burst_of_wakes_costs_one_targeted_read(monkeypatch):
     bus = SessionPubsub()
     monkeypatch.setattr(live_catalog_timeline, "get_pubsub", lambda: bus)
     sessions = sorted(str(uuid4()) for _ in range(25))
     state = {session_id: "idle" for session_id in sessions}
-    reads: list[list[str]] = []
     projections: list[str] = []
-
-    def read_sessions(session_ids, *, owner_id):
-        reads.append(list(session_ids))
-        return [(SimpleNamespace(id=sid, device_id="cinder", state=state[sid]), "7") for sid in session_ids]
-
-    monkeypatch.setattr(live_catalog_timeline, "read_machine_stream_sessions", read_sessions)
-    monkeypatch.setattr(
-        live_catalog_timeline,
-        "read_live_catalog_session",
-        lambda *_a, **_k: pytest.fail("the stream must not read one session per wake"),
-    )
+    calls = _targeted_reads(monkeypatch, lambda ids, _params: [_card(sid, state=state[sid]) for sid in ids])
     monkeypatch.setattr(live_catalog_timeline, "project_machine_session_delta", _fake_projection(projections))
     before = _pushes("machine_sessions")
 
@@ -123,14 +153,13 @@ def test_a_burst_of_wakes_costs_one_batch_read_per_twenty_sessions(monkeypatch):
 
     first, second = asyncio.run(run())
 
-    # The first burst: 75 wakes, ceil(25 / 20) reads. The second burst's
-    # first batch holds the changed session (the stream closes after it).
-    assert reads == [sessions[:20], sessions[20:], sessions[:20]]
-    assert len(reads[:2]) == math.ceil(25 / 20)
+    # One single-attempt timeline read per burst, whatever the wake count.
+    assert calls == [{"session_ids": sessions, "single_attempt": True}] * 2
     deltas = [json.loads(frame["data"]) for frame in first]
     assert [frame["event"] for frame in first] == ["session_delta"] * 25
     assert sorted(delta["session_id"] for delta in deltas) == sessions
     assert {delta["server_fanout_at_ms"] for delta in deltas} == {1002}  # the newest wake's fanout
+    assert {delta["commit_seq"] for delta in deltas} == {7}  # the card's own commit coordinate
     assert second[0]["event"] == "session_delta"
     changed = json.loads(second[0]["data"])
     assert (changed["session_id"], changed["state"], changed["fanout_kind"]) == (sessions[3], "thinking", "runtime")
@@ -145,9 +174,10 @@ def test_a_burst_of_wakes_costs_one_batch_read_per_twenty_sessions(monkeypatch):
 def test_catalog_calls_for_a_burst_are_bounded_by_sessions_not_wakes(monkeypatch):
     """Counted at the catalog gateway, so it holds for any stream implementation.
 
-    Before: one ``session.shadow_state.read.v2`` per wake (75 here), each in
-    series. After: one ``session.shadow_state.read.batch.v2`` per twenty
-    distinct sessions.
+    Before batching: one ``session.shadow_state.read.v2`` per wake (75 here),
+    each in series. Then: one ``session.shadow_state.read.batch.v2`` per
+    twenty distinct sessions. Now: one ``session.timeline.list.v2`` for the
+    burst, the read every list stream subscriber shares.
     """
 
     bus = SessionPubsub()
@@ -155,19 +185,16 @@ def test_catalog_calls_for_a_burst_are_bounded_by_sessions_not_wakes(monkeypatch
     sessions = sorted(str(uuid4()) for _ in range(25))
     calls: list[tuple[str, int]] = []
 
-    def not_found(session_id):
-        return {"session_id": session_id, "found": False, "heads": [], "legacy_facts": None}
+    def timeline(params, *, owner_id, single_attempt=False):
+        calls.append(("session.timeline.list.v2", len(params["session_ids"])))
+        return {"commit_seq": "5", "observed_at": "2026-11-29T00:00:00+00:00", "rows": [], "total": 0, "has_real_sessions": True}
 
-    def single(session_id, *, owner_id, **_kwargs):
-        calls.append(("session.shadow_state.read.v2", 1))
-        return {"commit_seq": "5", "observed_at": "2026-11-29T00:00:00+00:00", **not_found(session_id)}
+    def shadow(*_args, **_kwargs):
+        pytest.fail("machine deltas come from the timeline read's cards")
 
-    def batch(session_ids, *, owner_id, **_kwargs):
-        calls.append(("session.shadow_state.read.batch.v2", len(session_ids)))
-        return {"commit_seq": "5", "observed_at": "2026-11-29T00:00:00+00:00", "sessions": [not_found(sid) for sid in session_ids]}
-
-    monkeypatch.setattr(live_catalog_timeline, "shadow_session_state_snapshot", single)
-    monkeypatch.setattr(live_catalog_timeline, "shadow_session_states_snapshot", batch)
+    monkeypatch.setattr(live_catalog_timeline, "canonical_timeline_snapshot", timeline)
+    monkeypatch.setattr(live_catalog_timeline, "shadow_session_state_snapshot", shadow)
+    monkeypatch.setattr(live_catalog_timeline, "shadow_session_states_snapshot", shadow)
 
     class DrainedRequest:
         """Disconnects once a read has happened and nothing is left queued."""
@@ -188,23 +215,24 @@ def test_catalog_calls_for_a_burst_are_bounded_by_sessions_not_wakes(monkeypatch
     frames = asyncio.run(run())
 
     assert [frame["event"] for frame in frames] == ["connected", "host_lifecycle"]
-    assert calls == [("session.shadow_state.read.batch.v2", 20), ("session.shadow_state.read.batch.v2", 5)]
+    assert calls == [("session.timeline.list.v2", 25)]
 
 
-def test_a_failed_batch_read_keeps_its_sessions_owed_and_reads_them_on_the_retry_tick(monkeypatch):
+def test_a_failed_read_keeps_its_sessions_owed_and_reads_them_on_the_retry_tick(monkeypatch):
     bus = SessionPubsub()
     monkeypatch.setattr(live_catalog_timeline, "get_pubsub", lambda: bus)
     monkeypatch.setattr(live_catalog_timeline, "MACHINE_STREAM_RETRY_SECONDS", 0.01)
     sessions = sorted(str(uuid4()) for _ in range(3))
-    reads: list[list[str]] = []
+    attempts = 0
 
-    def read_sessions(session_ids, *, owner_id):
-        reads.append(list(session_ids))
-        if len(reads) == 1:
+    def read(session_ids, _params):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
             raise CatalogReadError("resource_exhausted", "catalog read lane is full")
-        return [(SimpleNamespace(id=sid, device_id="cinder", state="idle"), "8") for sid in session_ids]
+        return [_card(sid) for sid in session_ids]
 
-    monkeypatch.setattr(live_catalog_timeline, "read_machine_stream_sessions", read_sessions)
+    calls = _targeted_reads(monkeypatch, read)
     monkeypatch.setattr(live_catalog_timeline, "project_machine_session_delta", _fake_projection([]))
 
     async def run():
@@ -222,26 +250,26 @@ def test_a_failed_batch_read_keeps_its_sessions_owed_and_reads_them_on_the_retry
 
     frames = asyncio.run(run())
 
-    assert reads == [sessions, sessions]
+    assert [call["session_ids"] for call in calls] == [sessions, sessions]
     assert sorted(json.loads(frame["data"])["session_id"] for frame in frames) == sessions
 
 
-def test_a_session_that_leaves_the_device_is_removed_and_one_bad_snapshot_spares_the_rest(monkeypatch):
+def test_a_session_the_read_no_longer_admits_is_removed_and_an_unprojectable_read_spares_the_stream(monkeypatch):
     bus = SessionPubsub()
     monkeypatch.setattr(live_catalog_timeline, "get_pubsub", lambda: bus)
     kept, moved, broken = sorted(str(uuid4()) for _ in range(3))
     device = {kept: "cinder", moved: "cinder", broken: "cinder"}
     reads = 0
 
-    def read_sessions(session_ids, *, owner_id):
+    def read(session_ids, params):
         nonlocal reads
         reads += 1
-        return [
-            None if reads > 1 and sid == broken else (SimpleNamespace(id=sid, device_id=device[sid], state="idle"), "9")
-            for sid in session_ids
-        ]
+        if reads == 2:
+            raise ValueError("catalog session facts are missing catalog")
+        # The read applies the stream's own device filter, as the page does.
+        return [_card(sid, device_id=device[sid]) for sid in session_ids if device[sid] == params.device_id]
 
-    monkeypatch.setattr(live_catalog_timeline, "read_machine_stream_sessions", read_sessions)
+    _targeted_reads(monkeypatch, read)
     monkeypatch.setattr(live_catalog_timeline, "project_machine_session_delta", _fake_projection([]))
 
     async def run():
@@ -252,10 +280,15 @@ def test_a_session_that_leaves_the_device_is_removed_and_one_bad_snapshot_spares
             for session_id in (kept, moved, broken):
                 bus.publish(TOPIC_TIMELINE, {"kind": "ingest", "session_id": session_id})
             first = await _frames_until(stream, 3)
+            # This burst's read cannot be projected: no frames, no torn response.
+            next_frame = asyncio.ensure_future(anext(stream))
+            bus.publish(TOPIC_TIMELINE, {"kind": "ingest", "session_id": broken})
+            await asyncio.sleep(0.05)
+            assert reads == 2 and not next_frame.done()
             device[moved] = "wisp"
             for session_id in (kept, moved, broken):
                 bus.publish(TOPIC_TIMELINE, {"kind": "ingest", "session_id": session_id})
-            second = await _frames_until(stream, 1)
+            second = [await asyncio.wait_for(next_frame, timeout=5.0)]
             return first, second
         finally:
             request.disconnected = True
@@ -265,17 +298,14 @@ def test_a_session_that_leaves_the_device_is_removed_and_one_bad_snapshot_spares
 
     assert [frame["event"] for frame in first] == ["session_delta"] * 3
     assert [(frame["event"], json.loads(frame["data"])["session_id"]) for frame in second] == [("session_remove", moved)]
+    assert reads == 3
 
 
 def test_the_machine_stream_still_sends_lifecycle_frames_from_inside_a_burst(monkeypatch):
     bus = SessionPubsub()
     monkeypatch.setattr(live_catalog_timeline, "get_pubsub", lambda: bus)
     session_id = str(uuid4())
-    monkeypatch.setattr(
-        live_catalog_timeline,
-        "read_machine_stream_sessions",
-        lambda session_ids, **_k: [(SimpleNamespace(id=sid, device_id="cinder", state="idle"), "1") for sid in session_ids],
-    )
+    _targeted_reads(monkeypatch, lambda ids, _params: [_card(sid) for sid in ids])
     monkeypatch.setattr(live_catalog_timeline, "project_machine_session_delta", _fake_projection([]))
 
     async def run():

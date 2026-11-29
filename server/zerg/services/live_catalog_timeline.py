@@ -8,6 +8,7 @@ import logging
 from collections.abc import Mapping
 from datetime import datetime
 from datetime import timezone
+from functools import cached_property
 from time import monotonic
 from typing import Any
 from uuid import UUID
@@ -55,6 +56,7 @@ from zerg.services.session_views import build_live_launch_placeholder_response
 from zerg.services.session_views import build_session_capabilities_response
 from zerg.services.session_views import build_session_timeline_card_response
 from zerg.services.session_views import project_compat_capabilities_from_state
+from zerg.services.timeline_read_hub import shared_reads
 from zerg.services.timeline_session_listing import TimelineSessionCardResponse
 from zerg.services.timeline_session_listing import TimelineSessionListParams
 from zerg.services.timeline_session_listing import TimelineSessionsListResponse
@@ -828,14 +830,132 @@ def _timeline_card_signature(card: TimelineSessionCardResponse) -> str:
     they simply do not force unrelated cards onto the browser stream.
     """
 
-    payload = card.model_dump(mode="json")
+    return _timeline_payload_signature(card.model_dump(mode="json"))
+
+
+def _timeline_payload_signature(payload: dict[str, Any]) -> str:
+    """``_timeline_card_signature`` of an already dumped card; leaves ``payload`` intact."""
+
     projection = payload.get("head")
     if isinstance(projection, dict):
-        projection.pop("runtime_version", None)
+        projection = {key: value for key, value in projection.items() if key != "runtime_version"}
         state = projection.get("session_state")
         if isinstance(state, dict):
-            state.pop("commit_seq", None)
+            projection["session_state"] = {key: value for key, value in state.items() if key != "commit_seq"}
+        payload = {**payload, "head": projection}
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
+# ---------------------------------------------------------------------------
+# Shared reads for the list streams
+# ---------------------------------------------------------------------------
+
+# catalogd's session.timeline.list.v2 reads at most this many session ids.
+TIMELINE_TARGETED_READ_LIMIT = 200
+
+# The listing filters a timeline read applies. A targeted read (named session
+# ids) ignores limit and offset, so subscribers with different page sizes
+# share it; a page read shares only with the same limit and offset.
+_TIMELINE_FILTER_FIELDS = (
+    "project",
+    "provider",
+    "environment",
+    "include_test",
+    "hide_autonomous",
+    "include_automation",
+    "include_hidden",
+    "device_id",
+    "days_back",
+    "query",
+)
+
+
+class _SharedCard:
+    """One projected card, dumped, signed and serialized at most once for every subscriber."""
+
+    def __init__(self, card: TimelineSessionCardResponse) -> None:
+        self.card = card
+        self.session_id = str(card.head.id)
+
+    @cached_property
+    def _payload(self) -> dict[str, Any]:
+        return self.card.model_dump(mode="json")
+
+    @cached_property
+    def timeline_signature(self) -> str:
+        return _timeline_payload_signature(self._payload)
+
+    @cached_property
+    def session_json(self) -> str:
+        return json.dumps(self._payload)
+
+    @cached_property
+    def machine_delta(self) -> tuple[dict[str, Any], str]:
+        """The machine stream's delta (without a wake's fanout) and its signature."""
+
+        head = self.card.head
+        delta = project_machine_session_delta(head, commit_seq=head.session_state.commit_seq, canonical=True)
+        return delta, _machine_session_delta_signature(delta)
+
+
+class _SharedTimelineRead:
+    def __init__(self, response: TimelineSessionsListResponse) -> None:
+        self.response = response
+        self.cards = [_SharedCard(card) for card in response.sessions]
+        self.by_session = {card.session_id: card for card in self.cards}
+
+
+def _read_timeline_for_hub(params, owner_id: int, session_ids: list[str] | None, single_attempt: bool) -> _SharedTimelineRead:
+    kwargs: dict[str, Any] = {"params": params, "owner_id": owner_id}
+    if session_ids is not None:
+        kwargs["session_ids"] = session_ids
+    if single_attempt:
+        kwargs["single_attempt"] = True
+    return _SharedTimelineRead(list_live_catalog_timeline(**kwargs))
+
+
+async def _shared_timeline_read(
+    params,
+    *,
+    owner_id: int,
+    session_ids: list[str] | None = None,
+    single_attempt: bool = False,
+) -> _SharedTimelineRead:
+    """One timeline read shared by every list stream subscriber that asks for it at once.
+
+    Subscribers woken by the same burst ask together; those with the same
+    owner and filters get one catalog call, with the union of their session
+    ids, and the same projected cards. See ``timeline_read_hub``.
+    """
+
+    filters = tuple(getattr(params, name, None) for name in _TIMELINE_FILTER_FIELDS)
+    page = None if session_ids is not None else (getattr(params, "limit", None), getattr(params, "offset", None))
+    key = ("timeline", owner_id, filters, page)
+    hub = shared_reads(id_limit=TIMELINE_TARGETED_READ_LIMIT)
+    return await hub.read(
+        key,
+        ids=session_ids,
+        single_attempt=single_attempt,
+        run=lambda ids, single: _read_timeline_for_hub(params, owner_id, ids, single),
+    )
+
+
+def _upsert_data(card: _SharedCard, response: TimelineSessionsListResponse | None, server_now_ms: int) -> str:
+    """``json.dumps`` of a session_upsert frame, reusing the card's serialized JSON."""
+
+    data = '{"session": ' + card.session_json + ', "server_now_ms": ' + json.dumps(server_now_ms)
+    if response is not None:
+        data += ', "total": ' + json.dumps(response.total) + ', "has_real_sessions": ' + json.dumps(response.has_real_sessions)
+    return data + "}"
+
+
+def _with_fanout(delta: dict[str, Any], fanout: dict[str, Any] | None) -> dict[str, Any]:
+    """``project_machine_session_delta(..., fanout=fanout)`` from the delta projected without it."""
+
+    if not fanout:
+        return delta
+    extra = {"fanout_kind": fanout.get("kind"), "server_fanout_at_ms": fanout.get("server_fanout_at_ms")}
+    return {**delta, **{key: value for key, value in extra.items() if value is not None}}
 
 
 def list_live_catalog_sessions(
@@ -903,49 +1023,6 @@ def read_live_catalog_sessions(
         )
         for item in sessions
     ]
-
-
-# catalogd's session.shadow_state.read.batch.v2 reads at most this many ids.
-SESSION_STATE_BATCH_LIMIT = 20
-
-
-def read_machine_stream_sessions(
-    session_ids: list[str],
-    *,
-    owner_id: int,
-) -> list[tuple[SessionResponse | None, str] | None]:
-    """One single-attempt batch read for the machine sessions stream, in input order.
-
-    Each session projects exactly as ``read_live_catalog_session(...,
-    include_hidden=False)`` would, but at one catalog snapshot, and a session
-    whose snapshot cannot be projected comes back as ``None`` instead of
-    failing the sessions read beside it. A catalog failure raises
-    ``CatalogReadError`` for the whole batch; the stream keeps those ids and
-    reads them again.
-    """
-
-    if type(owner_id) is not int or owner_id <= 0:
-        raise CatalogReadError("canonical_owner_required", "Canonical session detail requires an owner-scoped request.")
-    if not 1 <= len(session_ids) <= SESSION_STATE_BATCH_LIMIT:
-        raise ValueError("session_ids must hold 1 to 20 ids")
-    snapshot = shadow_session_states_snapshot(list(session_ids), owner_id=owner_id, single_attempt=True)
-    commit_seq = str(snapshot.get("commit_seq") or "0")
-    observed_at = snapshot.get("observed_at")
-    sessions = snapshot.get("sessions")
-    if not isinstance(sessions, list) or len(sessions) != len(session_ids) or any(not isinstance(item, dict) for item in sessions):
-        raise CatalogReadError("invalid_catalog_snapshot", "Catalog session batch snapshot is incomplete.")
-    results: list[tuple[SessionResponse | None, str] | None] = []
-    for item in sessions:
-        try:
-            session, _alias, item_commit_seq = _project_live_catalog_session_snapshot(
-                {**item, "commit_seq": commit_seq, "observed_at": observed_at},
-                include_hidden=False,
-            )
-        except CatalogReadError:
-            results.append(None)
-            continue
-        results.append((session, item_commit_seq))
-    return results
 
 
 def _project_live_catalog_session_snapshot(
@@ -1126,11 +1203,14 @@ async def stream_live_catalog_machine_sessions(
 
     Every timeline wake names a session. The stream takes each burst of queued
     wakes at once, keeps one entry per named session, and reads those sessions
-    in batches of up to twenty, one single-attempt catalog call per batch: a
-    burst of N wakes over K sessions costs ceil(K / 20) reads, not N serial
-    ones. A failed read keeps its sessions owed and reads them again on the
-    next wake or after ``MACHINE_STREAM_RETRY_SECONDS``. A lost wake
-    (pubsub overflow) is answered by one full page comparison instead.
+    through the timeline's own admission rules for its params, the same read
+    its page uses. The read is shared (``_shared_timeline_read``): every list
+    stream subscriber with the same owner and filters that asks in the same
+    burst gets the same catalog call and the same projected cards, and each
+    card's delta is projected once. A session the read does not admit is
+    removed if it was sent. A failed read keeps its sessions owed and reads
+    them again on the next wake or after ``MACHINE_STREAM_RETRY_SECONDS``. A
+    lost wake (pubsub overflow) is answered by one full page comparison.
     """
 
     bus = get_pubsub()
@@ -1152,20 +1232,22 @@ async def stream_live_catalog_machine_sessions(
     }
     yield {"event": "host_lifecycle", "data": json.dumps(runtime.host_lifecycle())}
 
-    def page_frames(response) -> list[dict[str, Any]]:
+    def delta_frame(card: _SharedCard, fanout: dict[str, Any] | None) -> dict[str, Any] | None:
+        """The card's delta frame, or None when it matches what was last sent."""
+        delta, signature = card.machine_delta
+        if previous.get(card.session_id) == signature:
+            return None
+        previous[card.session_id] = signature
+        return {"event": "session_delta", "data": json.dumps(_with_fanout(delta, fanout), sort_keys=True, separators=(",", ":"))}
+
+    def page_frames(shared: _SharedTimelineRead) -> list[dict[str, Any]]:
         """Deltas for every listed session that changed, removes for every one that left."""
         frames: list[dict[str, Any]] = []
-        listed: set[str] = set()
-        for card in response.sessions:
-            session_id = str(card.head.id)
-            listed.add(session_id)
-            delta = project_machine_session_delta(card.head, commit_seq=card.head.session_state.commit_seq, canonical=True)
-            signature = _machine_session_delta_signature(delta)
-            if previous.get(session_id) == signature:
-                continue
-            previous[session_id] = signature
-            frames.append({"event": "session_delta", "data": json.dumps(delta, sort_keys=True, separators=(",", ":"))})
-        for session_id in sorted(previous.keys() - listed):
+        for card in shared.cards:
+            frame = delta_frame(card, None)
+            if frame is not None:
+                frames.append(frame)
+        for session_id in sorted(previous.keys() - shared.by_session.keys()):
             previous.pop(session_id, None)
             frames.append({"event": "session_remove", "data": json.dumps({"session_id": session_id, "source": "runtime_host"})})
         return frames
@@ -1173,11 +1255,7 @@ async def stream_live_catalog_machine_sessions(
     if not skip_initial_replay:
         while True:
             try:
-                response = await asyncio.to_thread(
-                    list_live_catalog_timeline,
-                    params=params,
-                    owner_id=owner_id,
-                )
+                shared = await _shared_timeline_read(params, owner_id=owner_id)
                 break
             except CatalogReadError:
                 # The connected event has already started the response. During
@@ -1187,7 +1265,7 @@ async def stream_live_catalog_machine_sessions(
                 if await request.is_disconnected():
                     return
                 await asyncio.sleep(1.0)
-        for frame in page_frames(response):
+        for frame in page_frames(shared):
             yield frame
 
     with bus.subscribe(TOPIC_TIMELINE, since_seq=sequence) as subscription:
@@ -1236,28 +1314,23 @@ async def stream_live_catalog_machine_sessions(
                         resync_since = published
             if resync_since is not None:
                 try:
-                    response = await asyncio.to_thread(
-                        list_live_catalog_timeline,
-                        params=params,
-                        owner_id=owner_id,
-                        single_attempt=True,
-                    )
+                    shared = await _shared_timeline_read(params, owner_id=owner_id, single_attempt=True)
                 except CatalogReadError:
                     continue  # the next wake or the retry tick reads it again
                 published, resync_since = resync_since, None
                 pending.clear()
                 pending_since.clear()
-                for frame in page_frames(response):
+                for frame in page_frames(shared):
                     yield frame
                     observe_push("machine_sessions", published, session_id=json.loads(frame["data"]).get("session_id"))
                 continue
             if not pending:
                 continue
             batch = sorted(pending)
-            for start in range(0, len(batch), SESSION_STATE_BATCH_LIMIT):
-                chunk = batch[start : start + SESSION_STATE_BATCH_LIMIT]
+            for start in range(0, len(batch), TIMELINE_TARGETED_READ_LIMIT):
+                chunk = batch[start : start + TIMELINE_TARGETED_READ_LIMIT]
                 try:
-                    results = await asyncio.to_thread(read_machine_stream_sessions, chunk, owner_id=owner_id)
+                    shared = await _shared_timeline_read(params, owner_id=owner_id, session_ids=chunk, single_attempt=True)
                 except CatalogReadError:
                     # A live invalidation is only a hint to refresh sessions.
                     # Catalog saturation must not tear down an already-started
@@ -1265,13 +1338,21 @@ async def stream_live_catalog_machine_sessions(
                     # client reconnect and read again): keep the ids, and the
                     # next wake or the retry tick reads them.
                     break
-                for session_id, result in zip(chunk, results):
+                except (TypeError, ValueError):
+                    # A snapshot that cannot be projected fails the whole
+                    # read. Reading it again would fail the same way, so its
+                    # sessions are dropped until their next wake instead of
+                    # ending a response that is already streaming.
+                    logger.warning("machine_sessions: %d session(s) could not be projected", len(chunk), exc_info=True)
+                    for session_id in chunk:
+                        pending.pop(session_id, None)
+                        pending_since.pop(session_id, None)
+                    continue
+                for session_id in chunk:
                     fanout = pending.pop(session_id)
                     published = pending_since.pop(session_id, None)
-                    if result is None:
-                        continue  # this session's snapshot cannot be projected; its next wake reads it again
-                    session, commit_seq = result
-                    if session is None or (params.device_id and session.device_id != params.device_id):
+                    card = shared.by_session.get(session_id)
+                    if card is None:
                         if previous.pop(session_id, None) is not None:
                             yield {
                                 "event": "session_remove",
@@ -1279,17 +1360,10 @@ async def stream_live_catalog_machine_sessions(
                             }
                             observe_push("machine_sessions", published, session_id=session_id)
                         continue
-                    # The signature leaves out the fanout and commit
-                    # coordinates, so one projection serves as both.
-                    delta = project_machine_session_delta(session, commit_seq=commit_seq, fanout=fanout, canonical=True)
-                    signature = _machine_session_delta_signature(delta)
-                    if previous.get(session_id) == signature:
+                    frame = delta_frame(card, fanout)
+                    if frame is None:
                         continue
-                    previous[session_id] = signature
-                    yield {
-                        "event": "session_delta",
-                        "data": json.dumps(delta, sort_keys=True, separators=(",", ":")),
-                    }
+                    yield frame
                     observe_push("machine_sessions", published, session_id=session_id)
 
 
@@ -1336,9 +1410,13 @@ async def stream_live_catalog_timeline(
     those sessions through the timeline's own admission rules
     (``session_ids``), sends an upsert for each card that changed and a remove
     for each session that no longer belongs. A wake that names no session
-    falls back to one full page read. Writes anywhere in the catalog therefore
-    cost each subscriber one bounded read of the sessions they touched, which
-    is what lets every surface that lists sessions stay subscribed.
+    falls back to one full page read. Reads are shared
+    (``_shared_timeline_read``): every list stream subscriber with the same
+    owner and filters that asks in the same burst gets one catalog call and
+    the same projected cards, each dumped and signed once. Writes anywhere in
+    the catalog therefore cost one bounded read per filter set, not one per
+    subscriber, which is what lets every surface that lists sessions stay
+    subscribed.
 
     Event ids carry ``<stream_epoch>:<pubsub seq>``. A browser that reconnects
     sends the last one back; while this process still buffers the wakes after
@@ -1384,12 +1462,8 @@ async def stream_live_catalog_timeline(
 
     # Frames carry the server's wall clock at write, so a client can time
     # server write -> paint (timeline_paint_seconds) with its connect-time skew.
-    def upsert(card: TimelineSessionCardResponse, response: TimelineSessionsListResponse | None) -> dict[str, Any]:
-        data: dict[str, Any] = {"session": card.model_dump(mode="json"), "server_now_ms": _now_ms()}
-        if response is not None:
-            data["total"] = response.total
-            data["has_real_sessions"] = response.has_real_sessions
-        return {"event": "session_upsert", "id": event_id(), "data": json.dumps(data)}
+    def upsert(card: _SharedCard, response: TimelineSessionsListResponse | None) -> dict[str, Any]:
+        return {"event": "session_upsert", "id": event_id(), "data": _upsert_data(card, response, _now_ms())}
 
     def remove(thread_id: str, response: TimelineSessionsListResponse | None, session_id: str | None = None) -> dict[str, Any]:
         data: dict[str, Any] = {"thread_id": thread_id, "server_now_ms": _now_ms()}
@@ -1403,13 +1477,14 @@ async def stream_live_catalog_timeline(
     def session_of_thread(thread_id: str) -> str | None:
         return next((sid for sid, tid in thread_by_session.items() if tid == thread_id), None)
 
-    def remember(card: TimelineSessionCardResponse) -> bool:
+    def remember(shared: _SharedCard) -> bool:
         """Record the card; True when it differs from what was last sent."""
-        signature = _timeline_card_signature(card)
-        thread_by_session[str(card.head.id)] = card.thread_id
-        if previous.get(card.thread_id) == signature:
+        signature = shared.timeline_signature
+        thread_id = shared.card.thread_id
+        thread_by_session[shared.session_id] = thread_id
+        if previous.get(thread_id) == signature:
             return False
-        previous[card.thread_id] = signature
+        previous[thread_id] = signature
         return True
 
     subscribed_at = monotonic()
@@ -1419,7 +1494,7 @@ async def stream_live_catalog_timeline(
             # rendered browser snapshot or is the stream's initial replay.
             while True:
                 try:
-                    response = await asyncio.to_thread(list_live_catalog_timeline, params=params, owner_id=owner_id)
+                    shared = await _shared_timeline_read(params, owner_id=owner_id)
                     break
                 except CatalogReadError:
                     # Headers and the connected event have already been sent. A
@@ -1429,10 +1504,10 @@ async def stream_live_catalog_timeline(
                     if await request.is_disconnected():
                         return
                     await asyncio.sleep(1.0)
-            for card in response.sessions:
+            for card in shared.cards:
                 remember(card)
                 if replay_page:
-                    yield upsert(card, response)
+                    yield upsert(card, shared.response)
 
         while not await request.is_disconnected():
             message = await subscription.next_message(timeout=5.0)
@@ -1477,37 +1552,33 @@ async def stream_live_catalog_timeline(
 
             if full_read:
                 try:
-                    response = await asyncio.to_thread(list_live_catalog_timeline, params=params, owner_id=owner_id)
+                    shared = await _shared_timeline_read(params, owner_id=owner_id)
                 except CatalogReadError:
                     # The next wake retries this authoritative snapshot.
                     continue
                 full_read = False
                 pending_ids.clear()
                 published, pending_since = pending_since, None
-                current = {card.thread_id for card in response.sessions}
+                response = shared.response
+                current = {card.card.thread_id for card in shared.cards}
                 for thread_id in sorted(previous.keys() - current):
                     previous.pop(thread_id, None)
                     removed_session = session_of_thread(thread_id)
                     yield remove(thread_id, response, removed_session)
                     observe_push("timeline", published, session_id=removed_session, subscribed_at=subscribed_at)
-                for card in response.sessions:
+                for card in shared.cards:
                     if remember(card):
                         yield upsert(card, response)
-                        observe_push("timeline", published, session_id=str(card.head.id), subscribed_at=subscribed_at)
+                        observe_push("timeline", published, session_id=card.session_id, subscribed_at=subscribed_at)
                 continue
 
             # catalogd reads at most 200 ids at once; the rest wait one wake.
             pending_ids = {value for value in pending_ids if _is_uuid(value)}
-            batch = sorted(pending_ids)[:200]
+            batch = sorted(pending_ids)[:TIMELINE_TARGETED_READ_LIMIT]
             if not batch:
                 continue
             try:
-                response = await asyncio.to_thread(
-                    list_live_catalog_timeline,
-                    params=params,
-                    owner_id=owner_id,
-                    session_ids=batch,
-                )
+                shared = await _shared_timeline_read(params, owner_id=owner_id, session_ids=batch)
             except CatalogReadError:
                 # Keep the ids: the next wake retries them along with its own.
                 continue
@@ -1515,7 +1586,11 @@ async def stream_live_catalog_timeline(
             published = pending_since
             if not pending_ids:
                 pending_since = None
-            admitted = {str(card.head.id) for card in response.sessions}
+            # The shared read may name sessions other subscribers asked for;
+            # this stream answers only its own, in the read's order.
+            wanted = set(batch)
+            cards = [card for card in shared.cards if card.session_id in wanted]
+            admitted = {card.session_id for card in cards}
             for session_id in batch:
                 if session_id in admitted:
                     continue
@@ -1523,10 +1598,10 @@ async def stream_live_catalog_timeline(
                 if thread_id is not None and previous.pop(thread_id, None) is not None:
                     yield remove(thread_id, None, session_id)
                     observe_push("timeline", published, session_id=session_id, subscribed_at=subscribed_at)
-            for card in response.sessions:
+            for card in cards:
                 if remember(card):
                     yield upsert(card, None)
-                    observe_push("timeline", published, session_id=str(card.head.id), subscribed_at=subscribed_at)
+                    observe_push("timeline", published, session_id=card.session_id, subscribed_at=subscribed_at)
 
 
 def _is_uuid(value: str) -> bool:

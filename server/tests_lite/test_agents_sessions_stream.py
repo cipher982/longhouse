@@ -286,16 +286,18 @@ def test_machine_stream_survives_transient_catalog_saturation(monkeypatch):
     calls = 0
     timeouts: list[float] = []
 
-    def read_sessions(session_ids, *, owner_id):
+    def list_snapshot(*, params, owner_id, session_ids=None, single_attempt=False):
         nonlocal calls
         calls += 1
         assert session_ids == [session_id]
+        assert single_attempt is True
         if calls == 1:
             raise CatalogReadError("resource_exhausted", "catalog read lane is full")
-        return [(SimpleNamespace(id=session_id, device_id="cinder"), "92")]
+        head = SimpleNamespace(id=session_id, device_id="cinder", session_state=SimpleNamespace(commit_seq=92))
+        return SimpleNamespace(sessions=[SimpleNamespace(thread_id=session_id, head=head)])
 
     monkeypatch.setattr(live_catalog_timeline, "get_pubsub", lambda: Bus())
-    monkeypatch.setattr(live_catalog_timeline, "read_machine_stream_sessions", read_sessions)
+    monkeypatch.setattr(live_catalog_timeline, "list_live_catalog_timeline", list_snapshot)
     monkeypatch.setattr(
         live_catalog_timeline,
         "project_machine_session_delta",
