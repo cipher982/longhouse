@@ -11,9 +11,16 @@ enum SessionComposerControlState {
         detail.activePauseRequest != nil || detail.canSendLive || detail.canDraftBeforeSendReady
     }
 
-    static func primaryIntent(for detail: SessionDetail, asOf now: Date = Date()) -> String {
+    /// What the send button sends: always `auto`. The server decides when the
+    /// message arrives whether a running turn takes it as a steer or it starts
+    /// one. This device's view of the turn can be stale (a weak signal is
+    /// enough), so it never picks the semantic; queueing behind the turn is
+    /// only the explicit long-press action.
+    static let primaryIntent = "auto"
+
+    /// What the send button is expected to do, for its icon and label only.
+    static func primaryActionHint(for detail: SessionDetail, asOf now: Date = Date()) -> String {
         guard detail.isSessionExecuting, detail.stateFacts.activityEvidenceIsLive(asOf: now) else { return "auto" }
-        if detail.defaultInputIntent != "auto" { return detail.defaultInputIntent }
         if detail.canSteerActiveTurn { return "steer" }
         if detail.canQueueNextInput { return "queue" }
         return "auto"
@@ -25,12 +32,12 @@ enum SessionComposerControlState {
     }
 
     static func sendIcon(for detail: SessionDetail, asOf now: Date = Date()) -> String {
-        primaryIntent(for: detail, asOf: now) == "queue" ? "clock.arrow.circlepath" : "arrow.up"
+        primaryActionHint(for: detail, asOf: now) == "queue" ? "clock.arrow.circlepath" : "arrow.up"
     }
 
     static func sendAccessibilityLabel(for detail: SessionDetail, asOf now: Date = Date()) -> String {
         guard detail.canSendLive else { return detail.controlHealthMessage ?? "Send unavailable" }
-        switch primaryIntent(for: detail, asOf: now) {
+        switch primaryActionHint(for: detail, asOf: now) {
         case "steer": return "Send to this turn"
         case "queue": return "Queue"
         default: return "Send"

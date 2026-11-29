@@ -1678,13 +1678,16 @@ struct SessionModelsTests {
         let deadline = try #require(LonghouseDateParser.parse("2026-09-10T12:00:00Z"))
         let before = deadline.addingTimeInterval(-1)
         let after = deadline.addingTimeInterval(1)
-        #expect(SessionComposerControlState.primaryIntent(for: detail, asOf: before) == "steer")
+        // The button sends `auto` whatever this device believes; the server
+        // turns it into a steer on arrival. The hint only labels the button.
+        #expect(SessionComposerControlState.primaryIntent == "auto")
+        #expect(SessionComposerControlState.primaryActionHint(for: detail, asOf: before) == "steer")
         #expect(SessionComposerControlState.showsSecondaryQueueAction(for: detail, asOf: before))
         // Images ride a steer or a queue like text, so the picker stays open mid-turn.
         #expect(detail.attachImagesEnabled)
 
         #expect(detail.canSendLive)
-        #expect(SessionComposerControlState.primaryIntent(for: detail, asOf: after) == "auto")
+        #expect(SessionComposerControlState.primaryActionHint(for: detail, asOf: after) == "auto")
         #expect(!SessionComposerControlState.showsSecondaryQueueAction(for: detail, asOf: after))
         #expect(detail.attachImagesEnabled)
         #expect(SessionComposerControlState.sendAccessibilityLabel(for: detail, asOf: before) == "Send to this turn")
@@ -1703,7 +1706,7 @@ struct SessionModelsTests {
         var console = try JSONDecoder.snakeCase.decodeSessionFixture(SessionDetail.self, from: consoleData)
         console.originKind = "console"
         #expect(console.attachImagesEnabled)
-        #expect(SessionComposerControlState.primaryIntent(for: console, asOf: before) == "steer")
+        #expect(SessionComposerControlState.primaryActionHint(for: console, asOf: before) == "steer")
         #expect(SessionComposerControlState.showsSecondaryQueueAction(for: console, asOf: before))
     }
 

@@ -2250,7 +2250,8 @@ describe("SessionChat", () => {
       }
       if (String(path).endsWith("/input") && init?.method === "POST") {
         const payload = JSON.parse(String(init.body ?? "{}"));
-        if (payload.intent === "steer") {
+        // The button sends `auto`; the server applies it as a steer.
+        if (payload.intent === "auto") {
           steerCalls += 1;
           return Promise.resolve({
             outcome: "sent",
@@ -2349,7 +2350,8 @@ describe("SessionChat", () => {
     expect(screen.getByRole("button", { name: /^send$/i })).toBeEnabled();
     await user.click(screen.getByRole("button", { name: /^send$/i }));
 
-    await waitFor(() => expect(submittedIntent).toBe("steer"));
+    // The client never picks the semantic from its own view of the turn.
+    await waitFor(() => expect(submittedIntent).toBe("auto"));
   });
 
   it("clears accepted steer input without waiting for a durable user transcript row", async () => {
@@ -2413,146 +2415,6 @@ describe("SessionChat", () => {
     });
     expect(screen.getByText("Sent")).toBeInTheDocument();
   });
-
-  it("offers Queue instead after a steer fails with turn_ended", async () => {
-    const user = userEvent.setup();
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    queryClient.setQueryData<SessionLockInfo | null>(
-      ["session-lock", "sess-1"],
-      {
-        locked: true,
-        holder: null,
-        time_remaining_seconds: null,
-        fork_available: true,
-      },
-    );
-
-    const { ApiError } = await import("@/shared/api/base");
-
-    const requestIds: string[] = [];
-    let queueCalls = 0;
-    const serverReceipts = new Map<
-      string,
-      {
-        id: number;
-        client_request_id: string;
-        text: string;
-        intent: string;
-        status: string;
-        last_error?: string | null;
-        created_at: null;
-      }
-    >();
-    requestMock.mockImplementation((path: string, init?: RequestInit) => {
-      const requestPath = String(path);
-      if (requestPath.endsWith("/lock")) {
-        return Promise.resolve({ locked: true, fork_available: true });
-      }
-      if (requestPath.includes("/inputs?client_request_id=")) {
-        const clientRequestId = new URLSearchParams(
-          requestPath.split("?")[1] ?? "",
-        ).get("client_request_id");
-        const receipt = clientRequestId
-          ? serverReceipts.get(clientRequestId)
-          : undefined;
-        return Promise.resolve(receipt ? [receipt] : []);
-      }
-      if (requestPath.endsWith("/inputs") && !init) {
-        return Promise.resolve([...serverReceipts.values()]);
-      }
-      if (requestPath.endsWith("/input") && init?.method === "POST") {
-        const payload = JSON.parse(String(init.body ?? "{}"));
-        requestIds.push(payload.client_request_id);
-        if (payload.intent === "steer") {
-          const receipt = {
-            id: 199,
-            client_request_id: payload.client_request_id,
-            text: payload.text,
-            intent: "steer",
-            status: "failed",
-            last_error: "turn_ended: The active turn already ended.",
-            created_at: null,
-          };
-          serverReceipts.set(receipt.client_request_id, receipt);
-          return Promise.reject(
-            new ApiError({
-              url: requestPath,
-              status: 409,
-              body: {
-                detail: {
-                  error_code: "turn_ended",
-                  message: "The active turn already ended.",
-                  disposition: "accepted",
-                  delivery_status: "failed",
-                  client_request_id: receipt.client_request_id,
-                  input_id: receipt.id,
-                },
-              },
-            }),
-          );
-        }
-        if (payload.intent === "queue") {
-          queueCalls += 1;
-          const receipt = {
-            id: 200 + queueCalls,
-            client_request_id: payload.client_request_id,
-            text: payload.text,
-            intent: "queue",
-            status: "queued",
-            created_at: null,
-          };
-          serverReceipts.set(receipt.client_request_id, receipt);
-          return Promise.resolve({
-            disposition: "accepted",
-            outcome: "queued",
-            input_id: receipt.id,
-            intent: "queue",
-            client_request_id: receipt.client_request_id,
-            queued: [receipt],
-          });
-        }
-      }
-      return Promise.reject(new Error(`Unexpected request: ${path}`));
-    });
-
-    const view = renderSessionChat(
-      {
-        chatMode: "managed_local",
-        canQueueNextInput: true,
-        canSteerActiveTurn: true,
-      },
-      { queryClient },
-    );
-
-    await user.type(screen.getByRole("textbox"), "too late");
-    await user.click(screen.getByRole("button", { name: /^send$/i }));
-
-    const prompt = await screen.findByTestId("session-chat-turn-ended");
-    expect(prompt).toHaveTextContent("too late");
-    const originalKey = `longhouse:session-input:sess-1:${requestIds[0]}`;
-    expect(window.localStorage.getItem(originalKey)).not.toBeNull();
-
-    await user.click(screen.getByRole("button", { name: /queue instead/i }));
-    await waitFor(() => {
-      expect(queueCalls).toBe(1);
-      expect(requestIds).toHaveLength(2);
-      expect(screen.queryByTestId("session-chat-turn-ended")).not.toBeInTheDocument();
-      const replacementKey = `longhouse:session-input:sess-1:${requestIds[1]}`;
-      expect(window.localStorage.getItem(replacementKey)).not.toBeNull();
-      expect(window.localStorage.getItem(originalKey)).toBeNull();
-    });
-    expect(requestIds[1]).not.toBe(requestIds[0]);
-
-    await act(async () => {
-      await view.queryClient.invalidateQueries({
-        queryKey: ["session-inputs", "sess-1"],
-      });
-    });
-    expect(screen.queryByTestId("session-chat-queued-failed")).not.toBeInTheDocument();
-  });
-
 
   describe("keyboard actions while a turn is running", () => {
     type Sent = { path: string; intent: string; text: string };
@@ -2633,7 +2495,7 @@ describe("SessionChat", () => {
       const { sent } = setup(true);
       await user.type(screen.getByRole("textbox"), "go left{Enter}");
       await waitFor(() => expect(sent).toHaveLength(1));
-      expect(sent[0]).toMatchObject({ path: "input", intent: "steer", text: "go left" });
+      expect(sent[0]).toMatchObject({ path: "input", intent: "auto", text: "go left" });
       await waitFor(() => expect(screen.getByRole("textbox")).toHaveValue(""));
     });
 
@@ -2643,7 +2505,7 @@ describe("SessionChat", () => {
       await attachImage(view);
       await user.type(screen.getByRole("textbox"), "see this{Enter}");
       await waitFor(() => expect(sent).toHaveLength(1));
-      expect(sent[0]).toMatchObject({ path: "multipart", intent: "steer", text: "see this" });
+      expect(sent[0]).toMatchObject({ path: "multipart", intent: "auto", text: "see this" });
       await waitFor(() =>
         expect(screen.queryByAltText("shot.png")).not.toBeInTheDocument(),
       );

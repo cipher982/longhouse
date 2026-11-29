@@ -2218,15 +2218,11 @@ export function SessionChat({
   // work is still live and the served interrupt action closes that invocation.
   const showInlineInterrupt =
     canInterruptTurn && !isStalled && (isSendLocked || parkedBackgroundWork);
-  // When steer is available, the primary action is steer. Queue-next becomes
-  // a secondary escape hatch. If only queue is available, primary = queue.
-  const primaryIntent: "auto" | "queue" | "steer" = !isSendLocked
-    ? "auto"
-    : canSteerNow
-      ? "steer"
-      : canQueueNow
-        ? "queue"
-        : "auto";
+  // The primary action is always `auto`: the server decides when the message
+  // arrives whether a running turn takes it as a steer or it starts one. This
+  // tab's view of the turn can be stale, so it never picks the semantic;
+  // queueing behind the turn is only the explicit secondary action.
+  const primaryIntent = "auto" as const;
   // Primary send is blocked when there's no available action.
   const isSendBlocked = isSendLocked && !canSteerNow && !canQueueNow;
   // Attachment-only sends and queues are valid.

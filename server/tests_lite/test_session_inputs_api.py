@@ -787,11 +787,21 @@ def test_console_input_idempotency_conflict_is_structured_409(monkeypatch):
     from zerg.routers.session_chat import SessionInputRequest
     from zerg.routers.session_chat import _create_catalog_session_input_response
     from zerg.services.console_turns import ConsoleTurnConflict
+    from zerg.services.console_turns import ConsoleTurnUnavailable
 
     async def conflict(**_kwargs):
         raise ConsoleTurnConflict("client_request_id was reused with different text")
 
+    async def no_receipt(**_kwargs):
+        return None
+
+    async def no_running_turn(**_kwargs):
+        raise ConsoleTurnUnavailable("no_active_turn", "Session has no active Console turn")
+
     monkeypatch.setattr("zerg.routers.session_chat.enqueue_catalog_console_turn", conflict)
+    # `auto` first looks for a running turn to steer; with none it enqueues one.
+    monkeypatch.setattr("zerg.routers.session_chat.load_live_input_receipt_by_client_request", no_receipt)
+    monkeypatch.setattr("zerg.services.console_turns.console_steer_target", no_running_turn)
     with pytest.raises(HTTPException) as raised:
         asyncio.run(
             _create_catalog_session_input_response(
@@ -811,6 +821,81 @@ def test_console_input_idempotency_conflict_is_structured_409(monkeypatch):
     assert raised.value.detail["message"] == "client_request_id was reused with different text"
     assert raised.value.detail["disposition"] == "unknown"
     assert raised.value.detail["client_request_id"] == "console-conflict-1"
+
+
+def _patch_console_auto(monkeypatch, *, steer_failure=None):
+    """Wire `auto` on a Console session to a running turn whose adapter answers with ``steer_failure``."""
+    calls: dict = {"enqueued": []}
+
+    async def no_receipt(**_kwargs):
+        return None
+
+    async def running_target(**_kwargs):
+        return SimpleNamespace(turn_id="turn-1", run_id="run-1", provider="codex")
+
+    async def steer(_target, **kwargs):
+        calls["steered"] = kwargs["text"]
+        return SimpleNamespace(failure=steer_failure, outcome="steered")
+
+    async def record(**_kwargs):
+        return "receipt-1", []
+
+    async def finish(**kwargs):
+        calls["finished"] = kwargs
+
+    async def enqueue(**kwargs):
+        calls["enqueued"].append(kwargs["client_request_id"])
+        return SimpleNamespace(
+            turn_id=uuid4(), run_id=uuid4(), receipt_id=None, state="starting", created=True, error=None, error_code=None, is_fresh=True
+        )
+
+    monkeypatch.setattr("zerg.routers.session_chat.load_live_input_receipt_by_client_request", no_receipt)
+    monkeypatch.setattr("zerg.services.console_turns.console_steer_target", running_target)
+    monkeypatch.setattr("zerg.services.console_turns.steer_console_turn", steer)
+    monkeypatch.setattr("zerg.routers.session_chat._record_input_receipt", record)
+    monkeypatch.setattr("zerg.routers.session_chat._finish_catalog_input_receipt", finish)
+    monkeypatch.setattr("zerg.routers.session_chat.enqueue_catalog_console_turn", enqueue)
+    return calls
+
+
+def test_console_auto_steers_the_running_turn(monkeypatch):
+    """The 2026-11-29 phone report: `auto` to a running Console turn enters it, decided on arrival."""
+    from zerg.routers.session_chat import SessionInputRequest
+    from zerg.routers.session_chat import _create_catalog_session_input_response
+
+    calls = _patch_console_auto(monkeypatch)
+    response = asyncio.run(
+        _create_catalog_session_input_response(
+            source_session=SimpleNamespace(id=uuid4(), command_family="console_turn"),
+            owner_id=1,
+            body=SessionInputRequest(text="does it auto inject?", intent="auto", client_request_id="console-auto-1"),
+            db=None,
+        )
+    )
+
+    assert response.outcome == "sent"
+    assert response.intent == "steer"
+    assert calls["steered"] == "does it auto inject?"
+    assert calls["enqueued"] == []
+
+
+def test_console_auto_whose_turn_ended_first_starts_a_turn(monkeypatch):
+    """The turn ended between the check and the adapter: `auto` starts a turn rather than failing."""
+    from zerg.routers.session_chat import SessionInputRequest
+    from zerg.routers.session_chat import _create_catalog_session_input_response
+
+    calls = _patch_console_auto(monkeypatch, steer_failure=("turn_ended", "gone"))
+    response = asyncio.run(
+        _create_catalog_session_input_response(
+            source_session=SimpleNamespace(id=uuid4(), command_family="console_turn"),
+            owner_id=1,
+            body=SessionInputRequest(text="late", intent="auto", client_request_id="console-auto-2"),
+            db=None,
+        )
+    )
+
+    assert response.turn is not None and response.turn.state == "starting"
+    assert calls["enqueued"] == ["console-auto-2~turn"]
 
 
 def test_console_input_preserves_ambiguous_start_as_queued(monkeypatch):
@@ -835,7 +920,8 @@ def test_console_input_preserves_ambiguous_start_as_queued(monkeypatch):
             owner_id=1,
             body=SessionInputRequest(
                 text="attach this",
-                intent="auto",
+                # `queue` goes straight to a new Console turn; `auto` would look for one to steer first.
+                intent="queue",
                 client_request_id="console-ambiguous-1",
             ),
             db=None,
@@ -2858,19 +2944,109 @@ def test_mid_turn_send_parks_durably_instead_of_provider_queue(live_catalog, liv
         asyncio.run(_clear_machine_control_registry())
 
 
-def test_mid_turn_auto_send_parks_instead_of_dispatching(live_catalog, live_catalog_client):  # noqa: F811
-    """`auto` chooses promptness, never durability: a running turn still parks."""
+def test_mid_turn_auto_steers_the_running_turn(live_catalog, live_catalog_client):  # noqa: F811
+    """`auto` is "now": a running turn takes it as a steer, decided on arrival.
+
+    2026-11-29: the phone held stale state on a weak signal, sent `auto`, and the
+    server parked it behind a running Antigravity turn. The client never picks
+    the semantic; the server's observation of the turn does.
+    """
 
     email = "live-auto-midturn@test.local"
     owner_id = live_catalog.create_user(email)
     cookies = {"longhouse_session": live_catalog.browser_cookie(owner_id=owner_id, email=email)}
     session_id = _seed_live_catalog_session(live_catalog, owner_id=owner_id, activity_kind="running")
-    websocket = asyncio.run(_register_fake_machine_control(owner_id=owner_id, supports=["claude.send"], device_id=LIVE_CATALOG_DEVICE_ID))
+    websocket = asyncio.run(
+        _register_fake_machine_control(owner_id=owner_id, supports=["claude.send", "claude.steer"], device_id=LIVE_CATALOG_DEVICE_ID)
+    )
 
     try:
         resp = live_catalog_client.post(
             f"/sessions/{session_id}/input",
             json={"text": "run this", "intent": "auto", "client_request_id": "auto-midturn-1"},
+            cookies=cookies,
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["outcome"] == "sent"
+        assert body["intent"] == "steer", "the response names the semantic that was applied"
+        assert [frame["command_type"] for frame in websocket.sent] == ["session.steer_text"]
+
+        receipt = _live_catalog_receipt(live_catalog, owner_id=owner_id, session_id=session_id, client_request_id="auto-midturn-1")
+        assert receipt["status"] == INPUT_STATUS_DELIVERED
+        assert receipt["intent"] == "steer"
+
+        replay = live_catalog_client.post(
+            f"/sessions/{session_id}/input",
+            json={"text": "run this", "intent": "auto", "client_request_id": "auto-midturn-1"},
+            cookies=cookies,
+        )
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["live_input_id"] == body["live_input_id"]
+        assert len(websocket.sent) == 1, "a replay of `auto` is the same operation, not a second steer"
+    finally:
+        asyncio.run(_clear_machine_control_registry())
+
+
+def test_mid_turn_auto_whose_steer_is_refused_waits_for_the_boundary(live_catalog, live_catalog_client):  # noqa: F811
+    """The turn ended between the observation and the steer: `auto` queues, it never fails."""
+
+    email = "live-auto-turn-ended@test.local"
+    owner_id = live_catalog.create_user(email)
+    cookies = {"longhouse_session": live_catalog.browser_cookie(owner_id=owner_id, email=email)}
+    session_id = _seed_live_catalog_session(
+        live_catalog,
+        owner_id=owner_id,
+        provider="codex",
+        device_id="codex-machine-control",
+        activity_kind="running",
+    )
+    websocket = _TurnEndedMachineWebSocket()
+    asyncio.run(
+        get_machine_control_channel_registry().register(
+            owner_id=owner_id,
+            device_id="codex-machine-control",
+            machine_name="codex-machine-control",
+            engine_build="test-engine",
+            supports=["codex.steer"],
+            websocket=websocket,
+        )
+    )
+
+    try:
+        resp = live_catalog_client.post(
+            f"/sessions/{session_id}/input",
+            json={"text": "too late", "intent": "auto", "client_request_id": "codex-auto-turn-ended-1"},
+            cookies=cookies,
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["outcome"] == "queued"
+        receipt = _live_catalog_receipt(
+            live_catalog,
+            owner_id=owner_id,
+            session_id=session_id,
+            client_request_id="codex-auto-turn-ended-1",
+        )
+        assert receipt["status"] == INPUT_STATUS_QUEUED
+    finally:
+        asyncio.run(_clear_machine_control_registry())
+
+
+def test_mid_turn_auto_slash_command_still_waits_for_idle(live_catalog, live_catalog_client):  # noqa: F811
+    """A slash command never enters a running turn, so `auto` parks it."""
+
+    email = "live-auto-slash@test.local"
+    owner_id = live_catalog.create_user(email)
+    cookies = {"longhouse_session": live_catalog.browser_cookie(owner_id=owner_id, email=email)}
+    session_id = _seed_live_catalog_session(live_catalog, owner_id=owner_id, activity_kind="running")
+    websocket = asyncio.run(
+        _register_fake_machine_control(owner_id=owner_id, supports=["claude.send", "claude.steer"], device_id=LIVE_CATALOG_DEVICE_ID)
+    )
+
+    try:
+        resp = live_catalog_client.post(
+            f"/sessions/{session_id}/input",
+            json={"text": "/compact", "intent": "auto", "client_request_id": "auto-slash-1"},
             cookies=cookies,
         )
         assert resp.status_code == 200, resp.text
@@ -2926,7 +3102,10 @@ def test_send_to_an_idle_helm_session_whose_idle_observation_lapsed_starts_a_tur
 
 
 def test_send_to_a_helm_session_whose_running_observation_lapsed_still_parks(live_catalog, live_catalog_client):  # noqa: F811
-    """The same silence after a *running* phase is not a turn boundary."""
+    """The same silence after a *running* phase is not a turn boundary.
+
+    This provider advertises no steer, so `auto` waits for the boundary.
+    """
 
     email = "live-lapsed-running@test.local"
     owner_id = live_catalog.create_user(email)

@@ -2460,6 +2460,23 @@ def _provider_supports_steer(session) -> bool:
     return bool(contract is not None and contract.steer_active_turn)
 
 
+def _same_intent(stored: str | None, requested: str) -> bool:
+    """A replay of `auto` matches whichever semantic the server applied to it."""
+    return requested == INPUT_INTENT_AUTO or stored == requested
+
+
+def _auto_enters_running_turn(body: SessionInputRequest) -> bool:
+    """`auto` means "now": a running turn takes it as a steer.
+
+    The server decides when the message arrives, from its own observation, so a
+    client holding stale state cannot turn the user's message into a queue. A
+    slash command and a bug report still wait for a turn of their own.
+    """
+    from zerg.services.slash_input import is_slash_command
+
+    return body.intent == INPUT_INTENT_AUTO and body.report_id is None and not is_slash_command(body.text)
+
+
 def _steer_receipt_turn(outcome: str, target) -> ConsoleTurnReceiptResponse | None:
     """The turn a steer receipt carries: none when the text entered the running turn.
 
@@ -2508,7 +2525,7 @@ async def _steer_console_session_input(
         if (
             existing.payload_digest != (uploads.payload_digest if uploads is not None else None)
             or existing.text != body.text
-            or existing.intent != body.intent
+            or not _same_intent(existing.intent, body.intent)
         ):
             raise HTTPException(
                 status_code=409,
@@ -2524,10 +2541,13 @@ async def _steer_console_session_input(
         return _live_receipt_response(source_session=source_session, db=db, receipt=existing, recent=state[0] if state else [])
 
     session_uuid = uuid.UUID(str(source_session.id))
+    starts_turn_instead = body.intent == INPUT_INTENT_AUTO
     try:
         target = await console_steer_target(owner_id=owner_id, session_id=session_uuid, with_attachments=uploads is not None)
     except ConsoleTurnUnavailable as exc:
         unknown = exc.code == "catalog_unavailable"
+        if starts_turn_instead and not unknown:
+            return await _enqueue_console_turn_input(source_session=source_session, owner_id=owner_id, body=body, uploads=uploads)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE if unknown else status.HTTP_409_CONFLICT,
             detail=_input_error_detail(
@@ -2606,6 +2626,12 @@ async def _steer_console_session_input(
     # The turn finished between the check and the adapter: the client offers
     # "Queue instead" for exactly this code.
     ended = code in {"turn_ended", "turn_not_steerable"}
+    if ended and starts_turn_instead:
+        # `auto` was "now", and now there is no turn to enter: start one. The
+        # steer receipt keeps its own identity, failed with turn_ended (which
+        # clients already hide), so the turn takes a derived one.
+        turn_body = body.model_copy(update={"client_request_id": f"{client_request_id[:58]}~turn"})
+        return await _enqueue_console_turn_input(source_session=source_session, owner_id=owner_id, body=turn_body, uploads=uploads)
     raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
         detail=_input_error_detail(
@@ -2822,9 +2848,10 @@ async def _create_catalog_session_input_response(
     if getattr(source_session, "command_family", None) == "console_turn":
         if uploads is not None and not attachments_supported(getattr(source_session, "provider", None), "console"):
             raise _attachments_unsupported(body.client_request_id)
-        if body.intent == INPUT_INTENT_STEER:
-            # STEER enters the running Console turn through its adapter. It is
-            # never turned into a new turn: that is what SEND is for.
+        if body.intent == INPUT_INTENT_STEER or _auto_enters_running_turn(body):
+            # STEER enters the running Console turn through its adapter and is
+            # never turned into a new turn. `auto` enters it too, and starts a
+            # turn when none is running.
             return await _steer_console_session_input(source_session=source_session, owner_id=owner_id, body=body, db=db, uploads=uploads)
         return await _enqueue_console_turn_input(source_session=source_session, owner_id=owner_id, body=body, uploads=uploads)
 
@@ -2872,7 +2899,7 @@ async def _create_catalog_session_input_response(
             ),
         ) from exc
     if existing is not None:
-        if existing.payload_digest != payload_digest or existing.text != body.text or existing.intent != body.intent:
+        if existing.payload_digest != payload_digest or existing.text != body.text or not _same_intent(existing.intent, body.intent):
             raise HTTPException(
                 status_code=409,
                 detail=_augment_receipt_error(
@@ -2939,6 +2966,12 @@ async def _create_catalog_session_input_response(
             )
             | {"retry_with_intent": INPUT_INTENT_QUEUE},
         )
+
+    requested = body
+    if running_turn and _provider_supports_steer(source_session) and _auto_enters_running_turn(body):
+        # `auto` is "now": the running turn takes it as a steer. If the provider
+        # refuses it (the turn ended first), it waits for the boundary instead.
+        body = body.model_copy(update={"intent": INPUT_INTENT_STEER})
 
     # A SEND is dispatched only at an observed turn boundary, because a
     # provider answers a mid-turn send from a queue it holds in memory. `auto`
@@ -3129,6 +3162,23 @@ async def _create_catalog_session_input_response(
                             client_request_id=client_request_id,
                             live_input_id=receipt_id,
                         ),
+                    )
+                if not result.ok and requested.intent == INPUT_INTENT_AUTO:
+                    # A definite refusal: nothing reached the provider. The
+                    # message waits for the boundary drain instead of failing.
+                    await _finish_catalog_input_receipt(
+                        receipt_id=receipt_id,
+                        delivery_request_id=delivery_request_id,
+                        status_value="queued",
+                        error=str(result.error or "steer refused"),
+                    )
+                    receipt_settled = True
+                    return await _queued_input_response(
+                        source_session=source_session,
+                        receipt_id=receipt_id,
+                        client_request_id=client_request_id,
+                        body=requested,
+                        source="auto_steer_refused",
                     )
                 if not result.ok:
                     await _finish_catalog_input_receipt(

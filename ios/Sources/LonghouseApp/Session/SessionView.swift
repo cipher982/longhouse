@@ -997,7 +997,7 @@ struct SessionView: View {
         let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingAttachments = attachmentStore.snapshot()
         guard !trimmed.isEmpty || !pendingAttachments.isEmpty else { return }
-        let requestedIntent = intent ?? SessionComposerControlState.primaryIntent(for: detail)
+        let requestedIntent = intent ?? SessionComposerControlState.primaryIntent
         composerText = ""
         composerFocused = false
         // Snapshot+clear before send so a slow request doesn't keep the

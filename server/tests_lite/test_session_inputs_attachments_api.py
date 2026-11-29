@@ -552,7 +552,7 @@ async def test_console_multipart_stores_blobs_then_enqueues_turn_with_refs(monke
         session_id=str(session_id),
         request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
         text="what color",
-        intent="auto",
+        intent="queue",
         model="gpt-5.6-luna",
         client_request_id="console-attach-1",
         attachments=[upload],
@@ -593,7 +593,7 @@ async def test_console_multipart_stores_blobs_then_enqueues_turn_with_refs(monke
         request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
         model="gpt-5.6-luna",
         text="what color",
-        intent="auto",
+        intent="queue",
         client_request_id="console-attach-1",
         attachments=[UploadFile(file=io.BytesIO(_PNG_BYTES), filename="a.png", headers=Headers({"content-type": "image/png"}))],
         user_agent="Longhouse-iOS",
@@ -650,7 +650,7 @@ async def test_console_multipart_stores_blobs_then_enqueues_turn_with_refs(monke
         session_id=str(session_id),
         request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
         text="what color",
-        intent="auto",
+        intent="queue",
         client_request_id="console-attach-race",
         attachments=[UploadFile(file=io.BytesIO(_PNG_BYTES), filename="a.png", headers=Headers({"content-type": "image/png"}))],
         user_agent="Longhouse-iOS",
@@ -785,7 +785,7 @@ async def test_console_multipart_keeps_group_when_catalog_reply_is_ambiguous(mon
             session_id=str(session_id),
             request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
             text="what color",
-            intent="auto",
+            intent="queue",
             client_request_id="console-attach-ambiguous",
             attachments=[
                 UploadFile(
@@ -862,7 +862,7 @@ async def test_console_multipart_cleans_group_after_definite_dispatch_rejection(
             session_id=str(session_id),
             request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
             text="what color",
-            intent="auto",
+            intent="queue",
             client_request_id="console-attach-rejected",
             attachments=[
                 UploadFile(
@@ -2202,7 +2202,7 @@ def test_startup_reconciliation_fails_stuck_attachment_rows(monkeypatch, tmp_pat
         assert refreshed.delivery_request_id == "crash-attachment-delivery"
 
 
-async def _multipart_mid_turn(monkeypatch, tmp_path, *, dispatch_payload=None):
+async def _multipart_mid_turn(monkeypatch, tmp_path, *, dispatch_payload=None, intent="auto"):
     """Drive one Helm image send; return (response, calls)."""
 
     import zerg.routers.session_inputs_attachments as route
@@ -2276,7 +2276,7 @@ async def _multipart_mid_turn(monkeypatch, tmp_path, *, dispatch_payload=None):
         session_id=str(session_id),
         request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
         text="look at this",
-        intent="auto",
+        intent=intent,
         client_request_id="mid-turn-image",
         attachments=[upload],
         user_agent="Longhouse-iOS",
@@ -2288,10 +2288,13 @@ async def _multipart_mid_turn(monkeypatch, tmp_path, *, dispatch_payload=None):
 
 @pytest.mark.asyncio
 async def test_a_mid_turn_image_send_waits_durably_with_its_images(monkeypatch, tmp_path):
-    """Mid-turn, the receipt and its stored images are parked for the drain, not dispatched."""
+    """A mid-turn queue parks the receipt and its stored images for the drain, not dispatched.
+
+    (`auto` would steer the running turn instead.)
+    """
 
     _set_activity(monkeypatch, "executing")
-    response, calls, receipt_id = await _multipart_mid_turn(monkeypatch, tmp_path)
+    response, calls, receipt_id = await _multipart_mid_turn(monkeypatch, tmp_path, intent="queue")
 
     assert response.outcome == "queued"
     assert "dispatched" not in calls

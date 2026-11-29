@@ -279,14 +279,6 @@ struct SessionDetail: Codable, Identifiable, Sendable {
         return "neutral"
     }
 
-    var defaultInputIntent: String {
-        guard let intent = capabilities.defaultInputIntent?.trimmingCharacters(in: .whitespacesAndNewlines),
-              ["auto", "steer", "queue"].contains(intent) else {
-            return "auto"
-        }
-        return intent
-    }
-
     var composerPlaceholder: String {
         guard let placeholder = capabilities.composerPlaceholder?.trimmingCharacters(in: .whitespacesAndNewlines),
               !placeholder.isEmpty else {

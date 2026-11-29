@@ -27,8 +27,14 @@ lands, never whether it survives. Full contract:
 
 | Semantic | Intents | Delivery | Receipt |
 |---|---|---|---|
-| SEND | `queue`, `auto` | durable, ordered, dispatched at a turn boundary | `queued`, then `delivered` when the provider accepted it |
+| SEND | `queue` | durable, ordered, dispatched at a turn boundary | `queued`, then `delivered` when the provider accepted it |
 | STEER | `steer` | enters the running turn, provider-bounded | `delivered` on ack, or `409 steer_requires_active_turn` when no turn is running |
+| NOW | `auto` (the app's send button) | the server decides on arrival: a steer if a turn is running and the provider can steer, otherwise a SEND. A refused steer waits for the boundary (Helm) or starts a turn (Console); it never fails | response `intent` names what was applied |
+
+- Clients never choose between steer and queue from their own view of the turn:
+  that view can be stale (a weak phone signal is enough), and on 2026-11-29 it
+  silently turned a steer into a queue. The app's button always sends `auto`;
+  only the explicit "Queue after this turn" action sends `queue`.
 
 - A SEND to a mid-turn target parks a durable receipt; the turn-boundary drain
   delivers it. The provider's own mid-turn queue (OMP/Pi `deliverAs: "followUp"`)
