@@ -16,8 +16,6 @@ public checkout.
 
 - [`contracts/truth-plane.md`](contracts/truth-plane.md) - public truth-plane
   contract
-- [`scripting-and-automation.md`](scripting-and-automation.md) - background
-  scripts, cron jobs, and keeping them off your timeline
 
 Private implementation specifications are intentionally not mirrored here.
 When working in the shared workspace, use the private control-plane spec index
@@ -29,5 +27,4 @@ Operational runbooks live in [`runbooks/`](runbooks/).
 
 - [`runbooks/maintainer-testing.md`](runbooks/maintainer-testing.md) - test isolation, native and live proof lanes, evidence
 - [`runbooks/runtime-data-upgrades.md`](runbooks/runtime-data-upgrades.md) - render-count backfill, indexing convergence checks, catalog repairs
-- [`runbooks/production-logging.md`](runbooks/production-logging.md) - production stdout retention and journal queries
 - [`runbooks/provider-release-proof.md`](runbooks/provider-release-proof.md) - provider release-proof commands and artifact rules
