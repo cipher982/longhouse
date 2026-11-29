@@ -282,7 +282,10 @@ class SessionsMixin:
             # Read once in this snapshot; the open predicate appears four times
             # in the candidate statement below.
             possibly_open_ids = [
-                str(value) for value in connection.execute(_timeline_possibly_open_session_ids(observed_at=observed_at)).scalars()
+                str(value)
+                for value in connection.execute(
+                    _timeline_possibly_open_session_ids(observed_at=observed_at, session_ids=session_ids)
+                ).scalars()
             ]
             legacy_open = _timeline_current_work_is_open(
                 session_id=card.c.session_id,

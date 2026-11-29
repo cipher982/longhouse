@@ -343,6 +343,12 @@ class RawObject(CatalogBase):
         # david010 with 23k claude sessions, a quarter of all writer time);
         # with it the read is under 1 ms. session_id makes it covering.
         Index("ix_raw_objects_machine_source", "machine_id", "provider", "opaque_source_id", "session_id"),
+        # A session's newest rendered commit and newest append are each one
+        # backward walk of these (store._raw_transcript_heads), not a pass over
+        # every raw object of the session: 83 ms -> under 1 ms for a 15k-object
+        # session on david010, on every timeline card and session read.
+        Index("ix_raw_objects_session_commit", "session_id", "commit_seq"),
+        Index("ix_raw_objects_session_sealed", "session_id", "sealed_at"),
         Index(
             "ix_raw_objects_session_source_order",
             "session_id",

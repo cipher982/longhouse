@@ -17,6 +17,9 @@ _DOGFOOD_STATS = {
     ("raw_objects", "ix_raw_objects_object_hash"): "1047796 1",
     ("raw_objects", "ix_raw_objects_retired_at"): "1047796 32",
     ("raw_objects", "ix_raw_objects_session_id"): "1047796 126",
+    # Added after 2026-11-16; their session prefix has the same selectivity.
+    ("raw_objects", "ix_raw_objects_session_commit"): "1047796 126 1",
+    ("raw_objects", "ix_raw_objects_session_sealed"): "1047796 126 1",
     ("raw_objects", "ix_raw_objects_session_source_order"): "1047796 126 112 112 101 44 1 1",
     ("raw_objects", "ix_raw_objects_source_epoch"): "1047796 5",
     ("raw_objects", "ix_raw_objects_source_identity"): "1047796 1001 1001 1001 15",

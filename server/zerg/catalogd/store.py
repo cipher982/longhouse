@@ -29,6 +29,7 @@ from sqlalchemy import DateTime
 from sqlalchemy import Engine
 from sqlalchemy import Float
 from sqlalchemy import MetaData
+from sqlalchemy import String
 from sqlalchemy import and_
 from sqlalchemy import bindparam
 from sqlalchemy import case
@@ -39,6 +40,7 @@ from sqlalchemy import func
 from sqlalchemy import or_
 from sqlalchemy import select
 from sqlalchemy import text
+from sqlalchemy import true
 from sqlalchemy import tuple_
 from sqlalchemy import union
 from sqlalchemy import update
@@ -415,13 +417,15 @@ def _timeline_current_work_is_open(
     )
 
 
-def _timeline_possibly_open_session_ids(*, observed_at: datetime) -> Any:
+def _timeline_possibly_open_session_ids(*, observed_at: datetime, session_ids: Sequence[str] | None = None) -> Any:
     """Session ids that could satisfy `_timeline_current_work_is_open`.
 
     One SELECT per branch over that branch's driving table, keeping only the
     conditions on the driving table's own columns. A branch can be true for a
     session only if its driving table has a qualifying row for it, so the union
     is a superset of every branch; the exact predicate still decides within it.
+    ``session_ids`` narrows every branch to those sessions, for a read that
+    asks about only them (the live stream's per-wake refresh).
     """
 
     activity = FactHead.__table__.alias("timeline_possibly_open_activity")
@@ -432,14 +436,20 @@ def _timeline_possibly_open_session_ids(*, observed_at: datetime) -> Any:
     control_valid_until = func.julianday(control.c.observed_at) + (
         cast(func.json_extract(control.c.value_json, "$.lease_ttl_ms"), Float) / 86_400_000.0
     )
+
+    def only(table: Any) -> Any:
+        return table.c.session_id.in_(list(session_ids)) if session_ids is not None else true()
+
     return union(
         select(activity.c.session_id).where(
+            only(activity),
             activity.c.family == "activity",
             activity.c.valid_until > observed_at,
             func.json_extract(activity.c.value_json, "$.authority_class") == "provider_runtime",
             func.json_extract(activity.c.value_json, "$.kind").in_(("thinking", "running")),
         ),
         select(control.c.session_id).where(
+            only(control),
             control.c.family == "control",
             control.c.observed_at.is_not(None),
             control_valid_until > func.julianday(observed_at),
@@ -447,15 +457,18 @@ def _timeline_possibly_open_session_ids(*, observed_at: datetime) -> Any:
             func.json_extract(control.c.value_json, "$.terminal_attached") == 1,
         ),
         select(interaction.c.session_id).where(
+            only(interaction),
             interaction.c.status == "pending",
             or_(interaction.c.expires_at.is_(None), interaction.c.expires_at > observed_at),
         ),
         select(delegation.c.session_id).where(
+            only(delegation),
             delegation.c.family == "delegation",
             delegation.c.valid_until > observed_at,
             cast(func.json_extract(delegation.c.value_json, "$.count"), Float) > 0,
         ),
         select(turn.c.session_id).where(
+            only(turn),
             turn.c.state.in_(("queued", "starting", "active", "draining")),
             turn.c.terminal_at.is_(None),
             turn.c.updated_at > observed_at - _CONSOLE_TURN_FRESHNESS,
@@ -2779,6 +2792,59 @@ def _storage_card_compat_row(row) -> dict[str, Any]:
     }
 
 
+def _raw_transcript_heads(connection: Connection, session_ids: Sequence[str]) -> dict[str, Mapping[str, Any]]:
+    """Each session's newest rendered raw commit and newest append, by session id.
+
+    Equal to ``max(commit_seq)`` over live raw objects that carry a live render
+    and ``max(sealed_at)`` over live raw objects, grouped by session. Grouping
+    visited every raw object of the session and probed render_objects for each:
+    83 ms for a 15k-object session on david010, paid by every timeline card and
+    session read that included it. Each value is now one backward walk of
+    ``ix_raw_objects_session_commit`` / ``ix_raw_objects_session_sealed`` that
+    stops at its first match. Sessions with no live raw object are absent, as
+    they were from the grouped read.
+    """
+
+    requested = list(dict.fromkeys(str(value) for value in session_ids))
+    if not requested:
+        return {}
+    # json_each drives one row per requested id; SQLite cannot name a VALUES
+    # list's columns, and IN (...) has no row to correlate against.
+    ids = func.json_each(json.dumps(requested)).table_valued(column("value", String)).alias("raw_transcript_ids")
+    raw = LiveRawObject.__table__
+    source_revision = (
+        select(raw.c.commit_seq)
+        .where(
+            raw.c.session_id == ids.c.value,
+            raw.c.retired_at.is_(None),
+            select(RenderObject.object_id)
+            .where(
+                RenderObject.source_envelope_id == raw.c.envelope_id,
+                RenderObject.retired_at.is_(None),
+            )
+            .exists(),
+        )
+        .order_by(raw.c.commit_seq.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    last_append_at = (
+        select(raw.c.sealed_at)
+        .where(raw.c.session_id == ids.c.value, raw.c.retired_at.is_(None))
+        .order_by(raw.c.sealed_at.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    rows = connection.execute(
+        select(
+            ids.c.value.label("session_id"),
+            source_revision.label("source_revision"),
+            last_append_at.label("last_append_at"),
+        ).select_from(ids)
+    ).mappings()
+    return {str(row["session_id"]): row for row in rows if row["last_append_at"] is not None}
+
+
 def _assemble_session_facts(
     connection,
     *,
@@ -2865,34 +2931,7 @@ def _assemble_session_facts(
     # render to attach; counting its commit would call the render "behind" a
     # source it never covers, permanently. `last_append_at` still sees every
     # append: that is when bytes arrived, whatever renders them.
-    raw_transcript_by_session = {
-        str(row["session_id"]): row
-        for row in connection.execute(
-            select(
-                LiveRawObject.session_id,
-                func.max(
-                    case(
-                        (
-                            select(RenderObject.object_id)
-                            .where(
-                                RenderObject.source_envelope_id == LiveRawObject.envelope_id,
-                                RenderObject.retired_at.is_(None),
-                            )
-                            .exists(),
-                            LiveRawObject.commit_seq,
-                        ),
-                        else_=None,
-                    )
-                ).label("source_revision"),
-                func.max(LiveRawObject.sealed_at).label("last_append_at"),
-            )
-            .where(
-                LiveRawObject.session_id.in_(session_ids),
-                LiveRawObject.retired_at.is_(None),
-            )
-            .group_by(LiveRawObject.session_id)
-        ).mappings()
-    }
+    raw_transcript_by_session = _raw_transcript_heads(connection, session_ids)
     current_render_ids = [
         str(row["current_render_generation"]) for row in storage_rows.values() if row.get("current_render_generation") is not None
     ]
