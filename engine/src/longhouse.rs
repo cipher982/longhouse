@@ -201,6 +201,9 @@ enum ShippingCommand {
         /// Limit to one source epoch instead of every retained source.
         #[arg(long)]
         source_epoch: Option<String>,
+        /// List every active source, not only those holding an upload.
+        #[arg(long)]
+        all: bool,
         /// Emit the inspection as JSON.
         #[arg(long)]
         json: bool,
@@ -912,10 +915,17 @@ fn native_shipping(command: ShippingCommand) -> anyhow::Result<()> {
     let mut process = Command::new(paired_engine_path()?);
     process.arg("device");
     match command {
-        ShippingCommand::Inspect { source_epoch, json } => {
+        ShippingCommand::Inspect {
+            source_epoch,
+            all,
+            json,
+        } => {
             process.arg("shipping-inspect");
             if let Some(source_epoch) = source_epoch {
                 process.arg("--source-epoch").arg(source_epoch);
+            }
+            if all {
+                process.arg("--all");
             }
             if json {
                 process.arg("--json");
