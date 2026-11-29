@@ -976,12 +976,19 @@ function SessionDetailWorkspaceRoute({
     if (config.demoMode) {
       throw new Error(DEMO_READ_ONLY_MESSAGE);
     }
-    const result = await respondToPauseRequest(
-      branchSourceSession.id,
-      activePauseRequest.id,
-      body,
-    );
-    refreshSessionQueries(branchSourceSession.id);
+    let result: Awaited<ReturnType<typeof respondToPauseRequest>>;
+    try {
+      result = await respondToPauseRequest(
+        branchSourceSession.id,
+        activePauseRequest.id,
+        body,
+      );
+    } finally {
+      // A refused answer usually means the request was already answered in
+      // the terminal or expired. Refresh either way, as iOS does, so a dead
+      // card leaves instead of staying answerable beside its error.
+      refreshSessionQueries(branchSourceSession.id);
+    }
     toast.success(
       result.status === "rejected" ? "Question cancelled" : "Answer sent",
     );

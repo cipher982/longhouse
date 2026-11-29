@@ -1311,6 +1311,39 @@ describe("SessionDetailPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("refreshes the session after a refused answer, as iOS does, so a resolved request can leave", async () => {
+    const user = userEvent.setup();
+    const invalidate = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+    agentApiMocks.respondToPauseRequest.mockRejectedValueOnce(
+      new Error("Request already resolved"),
+    );
+    const session = makeSession({
+      ended_at: null,
+      runtime_display: makeRuntimeDisplay({
+        state: "needs_user",
+        tone: "blocked",
+        headline: "Needs answer",
+        detail: "Question waiting",
+        phase_label: "Needs answer",
+        needs_attention: true,
+        pause_request: makePauseRequest(),
+      }),
+    });
+
+    mockWorkspaceState({ session, model: buildTimelineModel([]) });
+    renderSessionDetailPage();
+    invalidate.mockClear();
+
+    await user.click(screen.getByLabelText(/SQLite/));
+    await user.click(screen.getByRole("button", { name: /Send answer/ }));
+
+    await screen.findByText("Request already resolved");
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: ["agent-session-workspace", "session-codex"],
+    });
+    invalidate.mockRestore();
+  });
+
 
   it("does not let a failed run's terminal-only request block resume", () => {
     const pauseRequest = makePauseRequest({ can_respond: false });
