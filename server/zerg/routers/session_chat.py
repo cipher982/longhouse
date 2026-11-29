@@ -2505,6 +2505,35 @@ async def _steer_console_session_input(
     from zerg.services.console_turns import steer_console_turn
 
     client_request_id = body.client_request_id
+    session_uuid = uuid.UUID(str(source_session.id))
+    starts_turn_instead = body.intent == INPUT_INTENT_AUTO
+
+    async def running_turn():
+        try:
+            return await console_steer_target(owner_id=owner_id, session_id=session_uuid, with_attachments=uploads is not None)
+        except ConsoleTurnUnavailable as exc:
+            if starts_turn_instead:
+                # No turn to enter, or none we can see: the message becomes a
+                # turn, which runs after any turn that is in fact running.
+                return None
+            unknown = exc.code == "catalog_unavailable"
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE if unknown else status.HTTP_409_CONFLICT,
+                detail=_input_error_detail(
+                    exc.code,
+                    str(exc),
+                    disposition="unknown" if unknown else "rejected",
+                    client_request_id=client_request_id,
+                )
+                | ({} if unknown else {"retry_with_intent": INPUT_INTENT_QUEUE}),
+            ) from exc
+
+    # `auto` with no running turn is a new turn, whose enqueue owns its own
+    # idempotency (catalogd refuses a client_request_id a steer receipt holds).
+    target = await running_turn() if starts_turn_instead else None
+    if starts_turn_instead and target is None:
+        return await _enqueue_console_turn_input(source_session=source_session, owner_id=owner_id, body=body, uploads=uploads)
+
     try:
         existing = await load_live_input_receipt_by_client_request(
             owner_id=owner_id,
@@ -2540,24 +2569,8 @@ async def _steer_console_session_input(
         state = await _catalog_recent_input_summaries(source_session.id)
         return _live_receipt_response(source_session=source_session, db=db, receipt=existing, recent=state[0] if state else [])
 
-    session_uuid = uuid.UUID(str(source_session.id))
-    starts_turn_instead = body.intent == INPUT_INTENT_AUTO
-    try:
-        target = await console_steer_target(owner_id=owner_id, session_id=session_uuid, with_attachments=uploads is not None)
-    except ConsoleTurnUnavailable as exc:
-        unknown = exc.code == "catalog_unavailable"
-        if starts_turn_instead and not unknown:
-            return await _enqueue_console_turn_input(source_session=source_session, owner_id=owner_id, body=body, uploads=uploads)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE if unknown else status.HTTP_409_CONFLICT,
-            detail=_input_error_detail(
-                exc.code,
-                str(exc),
-                disposition="unknown" if unknown else "rejected",
-                client_request_id=client_request_id,
-            )
-            | ({} if unknown else {"retry_with_intent": INPUT_INTENT_QUEUE}),
-        ) from exc
+    if target is None:
+        target = await running_turn()
 
     delivery_request_id = uuid.uuid4().hex
     receipt_id, attachments = await _record_input_receipt(
