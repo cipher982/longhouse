@@ -5,6 +5,17 @@ import Testing
 @Suite(.serialized)
 struct MachinesTests {
     @Test
+    func onlineLabelRollsOverToDaysLikeTheWebMachinePage() {
+        let now = LonghouseDateParser.parse("2026-10-04T12:00:00Z")!
+        #expect(machineOnlineLabel(connectedSince: nil, now: now) == "just connected")
+        #expect(machineOnlineLabel(connectedSince: "2026-10-04T11:59:30Z", now: now) == "just connected")
+        #expect(machineOnlineLabel(connectedSince: "2026-10-04T11:55:00Z", now: now) == "online for 5m")
+        #expect(machineOnlineLabel(connectedSince: "2026-10-03T23:28:00Z", now: now) == "online for 12h 32m")
+        // Three days used to read "online 74h 5m".
+        #expect(machineOnlineLabel(connectedSince: "2026-10-01T09:55:00Z", now: now) == "online for 3d 2h")
+    }
+
+    @Test
     func contractSummaryDecodesAndDefaultsOptionalFields() throws {
         let data = try #require("""
         {

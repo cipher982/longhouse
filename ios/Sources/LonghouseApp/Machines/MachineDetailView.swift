@@ -162,22 +162,7 @@ struct MachineDetailView: View {
         guard machine.online else {
             return machineRelativeTime(machine.lastSeenAt).map { "last seen \($0)" } ?? "offline"
         }
-        guard let raw = machine.connectedSince,
-              let date = LonghouseDateParser.parse(raw) else {
-            return "online"
-        }
-        let minutes = max(0, Int(Date().timeIntervalSince(date) / 60))
-        if minutes < 1 {
-            return "online now"
-        }
-        let hours = minutes / 60
-        let remainingMinutes = minutes % 60
-        if hours > 0 {
-            return remainingMinutes > 0
-                ? "online \(hours)h \(remainingMinutes)m"
-                : "online \(hours)h"
-        }
-        return "online \(minutes)m"
+        return machineOnlineLabel(connectedSince: machine.connectedSince)
     }
 
     @ViewBuilder

@@ -76,6 +76,21 @@ func machineStatus(
     return MachineStatus(text: served.label, detail: detail, role: role)
 }
 
+/// How long a connected machine has held its connection, in the web machine
+/// page's words (`connectionLine` in `web/src/features/machines/machinePresentation.ts`):
+/// "just connected", "online for 5m", "online for 12h 32m", "online for 3d 4h".
+func machineOnlineLabel(connectedSince raw: String?, now: Date = Date()) -> String {
+    guard let raw, let date = LonghouseDateParser.parse(raw), date <= now else {
+        return "just connected"
+    }
+    let minutes = Int(now.timeIntervalSince(date) / 60)
+    if minutes < 1 { return "just connected" }
+    if minutes < 60 { return "online for \(minutes)m" }
+    let hours = minutes / 60
+    if hours < 24 { return "online for \(hours)h \(minutes % 60)m" }
+    return "online for \(hours / 24)d \(hours % 24)h"
+}
+
 func machineRelativeTime(_ raw: String?, now: Date = Date()) -> String? {
     guard let raw, let date = parseMachineDate(raw), date <= now else { return nil }
     let formatter = RelativeDateTimeFormatter()
