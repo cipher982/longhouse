@@ -1512,9 +1512,8 @@ mod tests {
         assert_eq!(retained, 6);
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn macos_device_remap_preserves_epoch_lane_and_upgrades_identity() {
+    fn device_remap_preserves_epoch_lane_and_upgrades_identity() {
         let _isolated = IsolatedDb::new();
         let mut conn = _isolated.open();
         let initial = observe_source(
@@ -1536,7 +1535,7 @@ mod tests {
             &mut conn,
             "codex",
             "path-sha256:stable",
-            "macos-file-v1:4242:999",
+            "file-v1:4242:999",
             100,
             SourceLane::Durable,
             0,
@@ -1554,13 +1553,12 @@ mod tests {
         );
         assert_eq!(
             active_source_incarnation(&conn, "codex", "path-sha256:stable").unwrap(),
-            Some("macos-file-v1:4242:999".to_string())
+            Some("file-v1:4242:999".to_string())
         );
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn macos_inode_reuse_with_new_birth_time_still_rotates() {
+    fn inode_reuse_with_new_birth_time_still_rotates() {
         let _isolated = IsolatedDb::new();
         let mut conn = _isolated.open();
         let initial = observe_source(

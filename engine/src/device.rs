@@ -531,7 +531,11 @@ pub fn cmd_device_status(json: bool) -> anyhow::Result<()> {
 /// places in this file since before the command existed. The only affordance
 /// was a button in the macOS panel, so resolving the 2026-08-04 block meant
 /// hand-editing SQLite — which is not a thing a product should require.
-pub fn cmd_shipping_inspect(source_epoch: Option<&str>, json: bool) -> anyhow::Result<()> {
+pub fn cmd_shipping_inspect(
+    source_epoch: Option<&str>,
+    all: bool,
+    json: bool,
+) -> anyhow::Result<()> {
     let db_path = config::get_agent_db_path()?;
     if !db_path.exists() {
         anyhow::bail!("no local shipper database at {}", db_path.display());
@@ -542,7 +546,7 @@ pub fn cmd_shipping_inspect(source_epoch: Option<&str>, json: bool) -> anyhow::R
     )
     .with_context(|| format!("opening SQLite DB: {}", db_path.display()))?;
     conn.busy_timeout(Duration::from_secs(5))?;
-    let sources = load_shipping_sources(&conn, source_epoch)?;
+    let sources = load_shipping_sources(&conn, source_epoch, all)?;
 
     if json {
         println!(
@@ -558,7 +562,10 @@ pub fn cmd_shipping_inspect(source_epoch: Option<&str>, json: bool) -> anyhow::R
     if sources.is_empty() {
         match source_epoch {
             Some(epoch) => println!("No retained source evidence for {epoch}."),
-            None => println!("No retained source evidence. Nothing is blocked or queued."),
+            None if all => println!("No active sources."),
+            None => {
+                println!("Nothing is blocked or queued. Pass --all to list every active source.")
+            }
         }
         return Ok(());
     }
@@ -575,6 +582,7 @@ const CURSOR_OPAQUE_SOURCE_PREFIX: &str = "cursor-store-v1:";
 fn load_shipping_sources(
     conn: &Connection,
     source_epoch: Option<&str>,
+    all: bool,
 ) -> anyhow::Result<Vec<Value>> {
     let mut statement = conn.prepare(
         "SELECT epoch.source_epoch, epoch.provider, epoch.opaque_source_id,
@@ -612,14 +620,18 @@ fn load_shipping_sources(
                    ELSE epoch.opaque_source_id END
          LEFT JOIN cursor_store_capture_cursor AS capture
            ON capture.source_epoch = epoch.source_epoch
-         -- Unscoped: active epochs only. A registry keeps every epoch it has
-         -- ever rotated through, which is history, not a queue; naming one
-         -- explicitly still reaches it.
+         -- Unscoped: active epochs only, and by default only those holding an
+         -- upload (blocked or queued), which is what anyone sent here needs.
+         -- A registry keeps every epoch it has ever rotated through, which is
+         -- history, not a queue; naming one explicitly still reaches it, and
+         -- --all shows every active source, including a frozen capture with
+         -- nothing pending.
          WHERE (?1 IS NULL OR epoch.source_epoch = ?1)
-           AND (?1 IS NOT NULL OR epoch.ended_at IS NULL)
-         ORDER BY epoch.provider, epoch.opaque_source_id, epoch.created_at",
+           AND (?1 IS NOT NULL OR (epoch.ended_at IS NULL
+                                   AND (?2 OR pending.source_epoch IS NOT NULL)))
+         ORDER BY pending.blocked_at IS NULL, epoch.provider, epoch.opaque_source_id, epoch.created_at",
     )?;
-    let rows = statement.query_map([source_epoch], |row| {
+    let rows = statement.query_map(params![source_epoch, all], |row| {
         let provider: String = row.get(1)?;
         let opaque_source_id: String = row.get(2)?;
         let pending_path: Option<String> = row.get(4)?;
@@ -2182,6 +2194,9 @@ fn native_health_from_parts(
             }
             Some("machine_identity_mismatch") => {
                 "This machine's name does not match its device token"
+            }
+            Some("machine_identity_changed") => {
+                "This machine's upload history belongs to a different device"
             }
             _ => "The local Machine Agent could not start",
         }
@@ -6342,7 +6357,7 @@ mod tests {
             );
 
             // Inspect should succeed read-only without errors
-            cmd_shipping_inspect(Some(&epoch.to_string()), true).unwrap();
+            cmd_shipping_inspect(Some(&epoch.to_string()), false, true).unwrap();
         });
     }
 
@@ -6457,7 +6472,13 @@ mod tests {
         )
         .unwrap();
 
-        let sources = load_shipping_sources(&conn, None).unwrap();
+        assert!(
+            load_shipping_sources(&conn, None, false)
+                .unwrap()
+                .is_empty(),
+            "with nothing blocked or queued, the default view is empty"
+        );
+        let sources = load_shipping_sources(&conn, None, true).unwrap();
         assert_eq!(
             sources.len(),
             3,
@@ -6499,7 +6520,7 @@ mod tests {
         assert_eq!(hashed["source_file_present"], false);
 
         // Naming an ended epoch explicitly still reaches it.
-        let ended = load_shipping_sources(&conn, Some(&ended_epoch.to_string())).unwrap();
+        let ended = load_shipping_sources(&conn, Some(&ended_epoch.to_string()), false).unwrap();
         assert_eq!(ended.len(), 1);
         assert!(ended[0]["ended_at"].is_string());
     }
@@ -7202,6 +7223,47 @@ mod tests {
         assert!(!health
             .reasons
             .contains(&"storage_v2_sources_unresolved".to_string()));
+    }
+
+    #[test]
+    fn a_changed_device_identity_names_the_refusal_and_carries_its_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent").join("engine-status.json");
+        let message = crate::state::shipping_identity::ShippingIdentityChanged {
+            recorded_tenant: "t".to_string(),
+            recorded_machine: "cube-bench".to_string(),
+            tenant: "t".to_string(),
+            machine: "cube-ws".to_string(),
+        }
+        .to_string();
+        let health = native_health_from_parts(
+            &path,
+            true,
+            Some(1),
+            Some(json!({
+                "daemon_pid": 4242,
+                "last_updated": "2026-11-29T19:00:00Z",
+                "startup_refused": true,
+                "startup_refusal_kind": "machine_identity_changed",
+                "startup_refusal": message,
+            })),
+            None,
+        );
+
+        assert_eq!(health.health_state, "broken");
+        assert_eq!(
+            health.headline,
+            "This machine's upload history belongs to a different device"
+        );
+        assert!(health
+            .reasons
+            .contains(&"machine_identity_changed".to_string()));
+        let error = health.engine_status.error.as_deref().unwrap();
+        assert!(error.contains("\"cube-bench\""), "{error}");
+        assert!(
+            error.contains("longhouse uninstall --local-only --purge"),
+            "{error}"
+        );
     }
 
     #[test]

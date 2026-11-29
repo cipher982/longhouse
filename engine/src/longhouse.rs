@@ -57,6 +57,8 @@ mod process_identity;
 mod pty_relay;
 #[path = "remote_session.rs"]
 mod remote_session;
+#[path = "state/shipping_identity.rs"]
+mod shipping_identity;
 #[path = "slash_input.rs"]
 #[allow(dead_code)]
 mod slash_input;
@@ -201,6 +203,9 @@ enum ShippingCommand {
         /// Limit to one source epoch instead of every retained source.
         #[arg(long)]
         source_epoch: Option<String>,
+        /// List every active source, not only those holding an upload.
+        #[arg(long)]
+        all: bool,
         /// Emit the inspection as JSON.
         #[arg(long)]
         json: bool,
@@ -912,10 +917,17 @@ fn native_shipping(command: ShippingCommand) -> anyhow::Result<()> {
     let mut process = Command::new(paired_engine_path()?);
     process.arg("device");
     match command {
-        ShippingCommand::Inspect { source_epoch, json } => {
+        ShippingCommand::Inspect {
+            source_epoch,
+            all,
+            json,
+        } => {
             process.arg("shipping-inspect");
             if let Some(source_epoch) = source_epoch {
                 process.arg("--source-epoch").arg(source_epoch);
+            }
+            if all {
+                process.arg("--all");
             }
             if json {
                 process.arg("--json");
@@ -1100,6 +1112,8 @@ fn store_device_credentials(
         native_machine_name,
     )
     .map_err(connect_failure("device_mismatch"))?;
+    refuse_history_of_another_device(machine_dir, &machine_name)
+        .map_err(connect_failure("history_belongs_to_another_device"))?;
     let mut state = existing;
     state["schema_version"] = json!(1);
     state["runtime_url"] = json!(base);
@@ -1114,6 +1128,30 @@ fn store_device_credentials(
     .context("store the device credentials on this machine")
     .map_err(connect_failure("store_failed"))?;
     Ok(machine_name)
+}
+
+/// Refuse a token for another device while this install's upload history
+/// belongs to the old one, before the working token is overwritten. The Machine
+/// Agent would refuse to start with it anyway (`shipping_identity`); refusing
+/// here keeps the way back, which is the token still on disk.
+fn refuse_history_of_another_device(machine_dir: &Path, machine_name: &str) -> anyhow::Result<()> {
+    let Some(home) = machine_dir.parent() else {
+        return Ok(());
+    };
+    let db_path = home.join("agent").join("longhouse-shipper.db");
+    if !db_path.exists() {
+        return Ok(());
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        &db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("open {} to check whose history it holds", db_path.display()))?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    match shipping_identity::conflict(&conn, None, machine_name)? {
+        Some(changed) => Err(changed.into()),
+        None => Ok(()),
+    }
 }
 
 /// Ask the Runtime Host which device this token belongs to.
@@ -6807,6 +6845,32 @@ mod tests {
             seen
         });
         (url, handle)
+    }
+
+    #[test]
+    fn auth_refuses_a_token_for_another_device_while_history_belongs_to_the_old_one() {
+        let home = tempfile::tempdir().unwrap();
+        let machine_dir = home.path().join("machine");
+        // No local state yet: any device may connect.
+        refuse_history_of_another_device(&machine_dir, "cube-ws").unwrap();
+
+        std::fs::create_dir_all(home.path().join("agent")).unwrap();
+        let conn =
+            rusqlite::Connection::open(home.path().join("agent/longhouse-shipper.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE source_epoch_registry (source_epoch TEXT PRIMARY KEY);
+             INSERT INTO source_epoch_registry VALUES ('e');
+             CREATE TABLE shipping_identity (
+                singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+                tenant_id TEXT NOT NULL, machine_id TEXT NOT NULL, recorded_at TEXT NOT NULL);
+             INSERT INTO shipping_identity VALUES (1, 't', 'cube-bench', 'now');",
+        )
+        .unwrap();
+        drop(conn);
+
+        refuse_history_of_another_device(&machine_dir, "cube-bench").unwrap();
+        let error = refuse_history_of_another_device(&machine_dir, "cube-ws").unwrap_err();
+        assert!(error.to_string().contains("\"cube-bench\""), "{error:#}");
     }
 
     #[test]

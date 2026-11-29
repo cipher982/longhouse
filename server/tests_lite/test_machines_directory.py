@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 from datetime import datetime
+from datetime import timedelta
 from datetime import timezone
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
@@ -21,6 +22,7 @@ os.environ.setdefault("FERNET_SECRET", Fernet.generate_key().decode())
 
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
+from tests_lite.live_catalog_harness import apply_heartbeat  # noqa: E402
 from tests_lite.live_catalog_harness import provision_live_catalog  # noqa: E402
 from zerg.database import Base  # noqa: E402
 from zerg.database import make_engine  # noqa: E402
@@ -51,14 +53,12 @@ def _seed_device_token(
     device_id: str,
     *,
     owner_id: int = OWNER_ID,
-    machine_name: str | None = None,
     revoked: bool = False,
 ):
     with SessionLocal() as db:
         token = DeviceToken(
             owner_id=owner_id,
             device_id=device_id,
-            machine_name=machine_name,
             token_hash=f"hash-{device_id}-{owner_id}",
         )
         if revoked:
@@ -68,17 +68,10 @@ def _seed_device_token(
 
 
 def _enrollments(SessionLocal, *, owner_id: int = OWNER_ID):
+    """Catalogd's enrollment list, as if every seeded machine had heartbeated at enrollment."""
     with SessionLocal() as db:
         rows = db.query(DeviceToken).filter(DeviceToken.owner_id == owner_id, DeviceToken.revoked_at.is_(None)).all()
-        return [
-            {
-                "device_id": row.device_id,
-                "machine_name": row.machine_name,
-                "last_used_at": row.last_used_at,
-                "created_at": row.created_at,
-            }
-            for row in rows
-        ]
+        return [{"device_id": row.device_id, "last_seen_at": row.created_at.isoformat()} for row in rows]
 
 
 class _FakeWebSocket:
@@ -156,33 +149,6 @@ def test_directory_surfaces_offline_enrolled_machine_with_empty_supports(tmp_pat
     assert entries[0].control_operations_by_provider == {}
     assert entries[0].launch.providers == ()
     assert entries[0].launch.blocked_by == "control_down"
-
-
-def test_directory_preserves_durable_name_while_machine_is_offline(tmp_path):
-    SessionLocal = _make_db(tmp_path)
-    _seed_user(SessionLocal)
-    _seed_device_token(SessionLocal, "cube-canary", machine_name="cube")
-
-    entries = build_machines_directory(
-        owner_id=OWNER_ID,
-        enrollments=_enrollments(SessionLocal),
-        registry=MachineControlChannelRegistry(),
-    )
-
-    assert entries[0].device_id == "cube-canary"
-    assert entries[0].machine_name == "cube"
-
-
-def test_durable_name_wins_over_connected_hello_label(tmp_path):
-    SessionLocal = _make_db(tmp_path)
-    _seed_user(SessionLocal)
-    _seed_device_token(SessionLocal, "cube-canary", machine_name="cube")
-    registry = MachineControlChannelRegistry()
-    _register(registry, owner_id=OWNER_ID, device_id="cube-canary", supports=("codex.run_once",))
-
-    entries = build_machines_directory(owner_id=OWNER_ID, enrollments=_enrollments(SessionLocal), registry=registry)
-
-    assert entries[0].machine_name == "cube"
 
 
 def test_directory_surfaces_online_machine_without_codex_launch_as_blocked(tmp_path):
@@ -355,8 +321,7 @@ def test_directory_sort_online_first_then_alpha(tmp_path):
 # ---------- HTTP route parity ----------------------------------------------
 #
 # A Runtime Host answers these routes out of the live catalog: enrollments come
-# from ``machine.enrollment.list.v2``, renames from
-# ``machine.enrollment.rename.v2``, and every control operation is prepared,
+# from ``machine.enrollment.list.v2``, and every control operation is prepared,
 # reconciled and reaped inside catalogd. So the tests below run against a real
 # one and authenticate with a real device token or session cookie, rather than
 # stubbing auth and pointing the routes at an archive database they never read
@@ -384,6 +349,7 @@ def test_agents_machines_route_matches_timeline_route():
         owner_id = live.create_user("owner@machines.test")
         token = live.create_device_token(owner_id=owner_id, device_id="cinder")
         live.create_device_token(owner_id=owner_id, device_id="homelab")
+        apply_heartbeat(live, owner_id=owner_id, device_id="homelab", received_at=datetime.now(timezone.utc))
         cookie = live.browser_cookie(owner_id=owner_id, email="owner@machines.test")
         registry = MachineControlChannelRegistry()
         _register(registry, owner_id=owner_id, device_id="cinder", supports=("codex.turn_start",))
@@ -428,21 +394,27 @@ def test_agents_machines_route_matches_timeline_route():
     }
 
 
-def test_machine_rename_updates_display_name_without_changing_routing_id():
+def test_only_devices_that_ran_a_machine_agent_are_machines():
+    # Services (Sauron, Pepper, the canary) call the API with device tokens but
+    # never heartbeat. Listing them made dead "machines" nobody could use; a
+    # machine is a device that has run a Machine Agent, and it was last seen at
+    # its newest heartbeat, not whenever its token was last stamped.
+    seen_at = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
     with provision_live_catalog() as live:
         owner_id = live.create_user("owner@machines.test")
-        token = live.create_device_token(owner_id=owner_id, device_id="cube-canary")
+        token = live.create_device_token(owner_id=owner_id, device_id="cube-ws")
+        live.create_device_token(owner_id=owner_id, device_id="drose-web-pepper")
+        apply_heartbeat(live, owner_id=owner_id, device_id="cube-ws", received_at=seen_at - timedelta(hours=1))
+        apply_heartbeat(live, owner_id=owner_id, device_id="cube-ws", received_at=seen_at)
 
         with live.http_client() as client:
-            headers = {"X-Agents-Token": token}
-            response = client.patch("/agents/machines/cube-canary", json={"machine_name": "cube"}, headers=headers)
-            directory = client.get("/agents/machines", headers=headers)
+            directory = client.get("/agents/machines", headers={"X-Agents-Token": token})
 
-    assert response.status_code == 200, response.text
-    assert response.json() == {"device_id": "cube-canary", "machine_name": "cube", "changed": True}
     assert directory.status_code == 200, directory.text
-    assert directory.json()["machines"][0]["device_id"] == "cube-canary"
-    assert directory.json()["machines"][0]["machine_name"] == "cube"
+    machines = directory.json()["machines"]
+    assert [m["device_id"] for m in machines] == ["cube-ws"]
+    assert machines[0]["online"] is False
+    assert datetime.fromisoformat(machines[0]["last_seen_at"]) == seen_at
 
 
 def test_machines_route_lists_nothing_for_an_owner_with_no_enrollments():

@@ -999,6 +999,20 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
                 tenant_id = %capabilities.tenant_id,
                 "Runtime Host accepts storage-v2 transcript shipping"
             );
+            if let Err(error) = crate::state::shipping_identity::settle(
+                &conn,
+                &capabilities.tenant_id,
+                &config.shipper_config.machine_name,
+            ) {
+                let reason =
+                    if error.is::<crate::state::shipping_identity::ShippingIdentityChanged>() {
+                        "machine_identity_changed"
+                    } else {
+                        startup_storage_reason(&error)
+                    };
+                record_startup_refusal(reason, &format!("{error:#}"));
+                return Err(error);
+            }
             std::sync::Arc::new(capabilities)
         }
         Err(error) => {

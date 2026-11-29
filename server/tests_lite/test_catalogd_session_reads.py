@@ -2303,7 +2303,21 @@ async def test_enrollment_excludes_revoked_and_workspaces_are_owner_device_scope
                     "created_at": now,
                     "revoked_at": None,
                 },
+                {
+                    # A service credential: it calls the API but never runs a
+                    # Machine Agent, so it is not a machine.
+                    "id": str(uuid4()),
+                    "owner_id": 7,
+                    "device_id": "pepper",
+                    "token_hash": "d" * 64,
+                    "created_at": now,
+                    "revoked_at": None,
+                },
             ],
+        )
+        connection.execute(
+            LiveHeartbeatStamp.__table__.insert(),
+            [{"device_id": device_id, "received_at": now, "raw_json": "{}"} for device_id in ("cinder", "old", "private")],
         )
         _seed_session(
             connection,

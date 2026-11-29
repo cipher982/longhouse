@@ -1073,7 +1073,6 @@ class AccountsMixin:
                     {
                         "id": str(row["id"]),
                         "device_id": str(row["device_id"]),
-                        "machine_name": row["machine_name"],
                         "created_at": _encode_datetime(row["created_at"]),
                         "last_used_at": _encode_datetime(row["last_used_at"]),
                         "revoked_at": _encode_datetime(row["revoked_at"]),
@@ -1153,7 +1152,6 @@ class AccountsMixin:
                     id=token_id,
                     owner_id=owner_id,
                     device_id=device_id,
-                    machine_name=None,
                     token_hash=token_hash,
                     created_at=now,
                 )
@@ -1174,43 +1172,6 @@ class AccountsMixin:
                 "token_id": token_id,
                 "device_id": device_id,
                 "created_at": now.isoformat(),
-                "commit_seq": str(commit_seq),
-            }
-
-    def rename_machine(self, *, owner_id: int, device_id: str, machine_name: str) -> dict[str, Any]:
-        """Set one durable display name across active credentials for a machine."""
-
-        token_table = LiveDeviceToken.__table__
-        now = datetime.now(UTC)
-        with _write_transaction(self.engine) as connection:
-            rows = connection.execute(
-                select(token_table.c.id, token_table.c.machine_name).where(
-                    token_table.c.owner_id == owner_id,
-                    token_table.c.device_id == device_id,
-                    token_table.c.revoked_at.is_(None),
-                )
-            ).all()
-            if not rows:
-                return {"found": False, "changed": False, "commit_seq": str(_current_commit_seq(connection))}
-            changed = any(row.machine_name != machine_name for row in rows)
-            if changed:
-                connection.execute(
-                    update(token_table)
-                    .where(
-                        token_table.c.owner_id == owner_id,
-                        token_table.c.device_id == device_id,
-                        token_table.c.revoked_at.is_(None),
-                    )
-                    .values(machine_name=machine_name)
-                )
-                commit_seq = _advance_commit_seq(connection, now)
-            else:
-                commit_seq = _current_commit_seq(connection)
-            return {
-                "found": True,
-                "changed": changed,
-                "device_id": device_id,
-                "machine_name": machine_name,
                 "commit_seq": str(commit_seq),
             }
 

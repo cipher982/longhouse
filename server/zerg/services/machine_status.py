@@ -24,6 +24,10 @@ from zerg.schemas.machines import MachineSync
 
 _REPAIR_REASONS = frozenset({"auth_failed", "runtime_unreachable"})
 _REPAIR_HINT = "Run longhouse local-health on this machine to inspect the fault"
+# Faults with a more direct next step than the general health report.
+_REPAIR_HINTS_BY_SYNC_REASON = {
+    "storage_v2_sources_unresolved": "Some transcripts cannot upload. Run longhouse shipping inspect on this machine to see which",
+}
 
 
 def _sign_in_need(machine: MachineDirectoryEntry) -> tuple[str, str] | None:
@@ -75,8 +79,10 @@ def machine_status(
 
     # Repair comes first: a live session does not hide a broken shipping or
     # control path someone has to fix.
-    if blocked in _REPAIR_REASONS or (sync_fresh and sync.status == "broken"):
+    if blocked in _REPAIR_REASONS:
         return MachineStatus(tone="fault", label="Needs repair", hint=_REPAIR_HINT)
+    if sync_fresh and sync.status == "broken":
+        return MachineStatus(tone="fault", label="Needs repair", hint=_REPAIR_HINTS_BY_SYNC_REASON.get(sync.status_reason, _REPAIR_HINT))
     if machine.online:
         need = _sign_in_need(machine)
         if live > 0:

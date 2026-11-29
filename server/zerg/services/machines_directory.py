@@ -2,9 +2,9 @@
 
 Produces the small per-user machine list used by the launch sheet and the
 machines page. Joins the in-memory machine control channel registry
-(authoritative for online/supports/last_seen) with persisted device-token
-rows (authoritative for machines the user has enrolled but that are not
-currently connected).
+(authoritative for online/supports/last_seen) with the enrolled devices that
+have run a Machine Agent (authoritative for machines that are not connected
+now, and when each was last seen).
 
 Intentionally thin: this is not a health dashboard. ``agents/machines/health``
 remains the richer view. The goal here is "what can I launch on right now,
@@ -171,23 +171,10 @@ def _launch_projection(
     )
 
 
-def _enrolled_device_ids(enrollments: list[dict[str, Any]]) -> dict[str, tuple[datetime | None, str | None]]:
-    """Normalize the catalogd enrollment snapshot for directory merging."""
+def _enrolled_last_seen(enrollments: list[dict[str, Any]]) -> dict[str, datetime | None]:
+    """Each enrolled machine's newest heartbeat, from the catalogd snapshot."""
 
-    latest: dict[str, tuple[datetime | None, str | None]] = {}
-    for enrollment in enrollments:
-        device_id = enrollment.get("device_id")
-        if not device_id:
-            continue
-        key = str(device_id)
-        best = _decode_datetime(enrollment.get("last_used_at") or enrollment.get("created_at"))
-        name = str(enrollment.get("machine_name") or "").strip() or None
-        existing = latest.get(key)
-        if existing is None or (best is not None and (existing[0] is None or best > existing[0])):
-            latest[key] = (best, name or (existing[1] if existing else None))
-        elif name is not None and existing[1] is None:
-            latest[key] = (existing[0], name)
-    return latest
+    return {str(row["device_id"]): _decode_datetime(row.get("last_seen_at")) for row in enrollments if row.get("device_id")}
 
 
 def build_machines_directory(
@@ -199,14 +186,14 @@ def build_machines_directory(
     """Build the per-owner machines list.
 
     Online machines come from the in-memory control-channel registry and
-    include current ``supports[]``. Offline-but-enrolled machines come from
-    ``device_tokens`` and are returned with empty ``supports`` — last-known
-    capabilities are intentionally not persisted to avoid implying stale
-    truth.
+    include current ``supports[]``. Offline machines are enrolled devices that
+    have run a Machine Agent (catalogd's enrollment list), returned with empty
+    ``supports``: last-known capabilities are intentionally not persisted to
+    avoid implying stale truth.
     """
     reg = registry or get_machine_control_channel_registry()
     seen: dict[str, MachineEntry] = {}
-    enrolled = _enrolled_device_ids(enrollments)
+    enrolled = _enrolled_last_seen(enrollments)
 
     # Online first — authoritative for supports, engine_build, and
     # last_seen_at.
@@ -223,7 +210,7 @@ def build_machines_directory(
         )
         entry = MachineEntry(
             device_id=conn_info.device_id,
-            machine_name=enrolled.get(conn_info.device_id, (None, None))[1] or conn_info.machine_name or conn_info.device_id,
+            machine_name=conn_info.machine_name or conn_info.device_id,
             online=True,
             control_channel_status=CONTROL_CONNECTED,
             supports=supports,
@@ -238,17 +225,17 @@ def build_machines_directory(
 
     # Offline enrolled — fill in anything not already present from control
     # channel registry.
-    for device_id, (last_used, machine_name) in enrolled.items():
+    for device_id, last_seen in enrolled.items():
         if device_id in seen:
             continue
         seen[device_id] = MachineEntry(
             device_id=device_id,
-            machine_name=machine_name or device_id,
+            machine_name=device_id,
             online=False,
             control_channel_status=CONTROL_DISCONNECTED,
             supports=(),
             control_operations_by_provider={},
-            last_seen_at=_as_utc(last_used),
+            last_seen_at=last_seen,
             # Offline: there is no live connection, so no uptime and no
             # readiness. Reporting last-known values here would present stale
             # capability as current truth.

@@ -382,6 +382,15 @@ pub fn open_db(db_path: Option<&Path>) -> Result<Connection> {
             singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
             scope_json TEXT NOT NULL,
             recorded_at TEXT NOT NULL
+        );
+
+        -- The tenant and device this install's source lineage was shipped
+        -- under (state/shipping_identity.rs).
+        CREATE TABLE IF NOT EXISTS shipping_identity (
+            singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+            tenant_id TEXT NOT NULL,
+            machine_id TEXT NOT NULL,
+            recorded_at TEXT NOT NULL
         );",
     )?;
 

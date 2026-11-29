@@ -2240,26 +2240,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/agents/machines/{device_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /**
-         * Update Machine Name
-         * @description Rename one enrolled machine without changing its routing identity.
-         */
-        patch: operations["update_machine_name_agents_machines__device_id__patch"];
-        trace?: never;
-    };
     "/api/agents/machines/health": {
         parameters: {
             query?: never;
@@ -5324,23 +5304,6 @@ export interface components {
             /** Sessions */
             sessions: number;
         };
-        /** MachineRenameRequest */
-        MachineRenameRequest: {
-            /**
-             * Machine Name
-             * @description Durable human-facing machine label.
-             */
-            machine_name: string;
-        };
-        /** MachineRenameResponse */
-        MachineRenameResponse: {
-            /** Device Id */
-            device_id: string;
-            /** Machine Name */
-            machine_name: string;
-            /** Changed */
-            changed: boolean;
-        };
         /** MachineResourceUsage */
         MachineResourceUsage: {
             /** Window Seconds */
@@ -5685,6 +5648,11 @@ export interface components {
              * @enum {string}
              */
             status: "healthy" | "degraded" | "broken" | "offline" | "unknown";
+            /**
+             * Status Reason
+             * @description The machine-health reason code behind status, such as storage_v2_sources_unresolved.
+             */
+            status_reason: string;
             /** Status Summary */
             status_summary: string;
             /** Engine Version */
@@ -15189,41 +15157,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MachinesSummaryResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    update_machine_name_agents_machines__device_id__patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                device_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["MachineRenameRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachineRenameResponse"];
                 };
             };
             /** @description Validation Error */

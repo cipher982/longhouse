@@ -979,6 +979,10 @@ enum DeviceCommands {
         #[arg(long)]
         source_epoch: Option<String>,
 
+        /// List every active source, not only those holding an upload.
+        #[arg(long)]
+        all: bool,
+
         /// Emit the inspection as JSON.
         #[arg(long)]
         json: bool,
@@ -2273,8 +2277,12 @@ fn main() -> anyhow::Result<()> {
             DeviceCommands::Status { json } => {
                 device::cmd_device_status(json)?;
             }
-            DeviceCommands::ShippingInspect { source_epoch, json } => {
-                device::cmd_shipping_inspect(source_epoch.as_deref(), json)?;
+            DeviceCommands::ShippingInspect {
+                source_epoch,
+                all,
+                json,
+            } => {
+                device::cmd_shipping_inspect(source_epoch.as_deref(), all, json)?;
             }
             DeviceCommands::DurabilityAudit {
                 receipts,

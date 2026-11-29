@@ -162,6 +162,7 @@ def _sync(item: MachineTransportHealthSummary | None) -> MachineSync | None:
         report_age_seconds=item.heartbeat_age_seconds,
         stale=item.is_stale,
         status=item.status,
+        status_reason=item.status_reason,
         status_summary=item.status_summary,
         engine_version=item.version,
         last_upload_at=item.last_ship_at,
