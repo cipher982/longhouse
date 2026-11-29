@@ -95,6 +95,15 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('--engine-binary "$engine/longhouse-engine"', bench)
         self.assertNotIn("CARGO_PROFILE", bench)
 
+    def test_the_bench_passes_engine_binary_only_to_tests_that_accept_it(self) -> None:
+        # A rollback target older than d52ac3cab rejects the flag, which failed its QA gate.
+        bench = re.search(r"- name: Run hosted mixed live/archive shipper bench\n((?:      .*\n)+)", ACTION).group(1)
+        probe = "grep -q -- '\"--engine-binary\"' scripts/qa/test-isolation.py"
+        self.assertIn(probe, bench)
+        # The probe must keep finding today's flag, or the bench silently builds its own engine again.
+        isolation = (ROOT / "scripts" / "qa" / "test-isolation.py").read_text(encoding="utf-8")
+        self.assertIn('"--engine-binary"', isolation)
+
     def test_every_instance_step_reaches_the_verdict(self) -> None:
         # A step the verdict never hears about cannot fail the release; the render canary sat skipped this way.
         self.assertNotIn("render-canary", ACTION)

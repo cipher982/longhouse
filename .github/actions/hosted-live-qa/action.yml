@@ -161,8 +161,15 @@ runs:
         docker cp "$container:/usr/local/bin/longhouse-engine" "$engine/longhouse-engine"
         commit="$(docker run --rm --network none --entrypoint /usr/local/bin/longhouse-engine "$IMAGE_UNDER_TEST" build-identity --json | jq -r .commit)"
         [[ "$commit" == "$EXPECTED_SHA" ]] || { echo "::error::The image's engine was built from $commit, not $EXPECTED_SHA" >&2; exit 1; }
+        # The tests come from the commit under test, which may predate --engine-binary
+        # (d52ac3cab): a rollback target's test-isolation.py rejects unknown flags, and
+        # the bench then measured its own build of the engine anyway.
+        engine_args=()
+        if grep -q -- '"--engine-binary"' scripts/qa/test-isolation.py; then
+          engine_args=(--engine-binary "$engine/longhouse-engine")
+        fi
         .qa-tools/scripts/qa/run-hosted-target.sh hosted-shipper-mixed-bench "CONTROL_PLANE_ADMIN_TOKEN SMOKE_RUNTIME_TOKEN" \
-          --engine-binary "$engine/longhouse-engine"
+          "${engine_args[@]}"
     - name: Validate cohort journey contracts
       id: cohort_contracts
       # Never touches the QA instance.
