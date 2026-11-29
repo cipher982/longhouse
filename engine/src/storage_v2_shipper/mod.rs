@@ -6601,9 +6601,9 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     #[test]
-    fn initial_v2_epoch_adopts_proven_cursor_across_macos_device_remap() {
+    fn initial_v2_epoch_adopts_proven_cursor_across_device_remap() {
         use std::os::unix::fs::MetadataExt;
 
         let dir = tempfile::tempdir().unwrap();

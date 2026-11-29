@@ -1,4 +1,4 @@
-//! Stable-enough source-file identity for cursor safety.
+//! Source-file identity for cursor safety.
 //!
 //! Transcript cursors are keyed by path for lookup, but path alone is not the
 //! source epoch. A rotated or replaced file can reuse the same path with new
@@ -16,29 +16,28 @@ const CURSOR_FINGERPRINT_WINDOW: u64 = 4096;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
+/// A file's identity: its inode plus its birth time.
+///
+/// `st_dev` is not part of it. The kernel assigns it at mount time on macOS
+/// (APFS) and on Linux btrfs subvolumes, so it changes across a reboot or a
+/// container restart while the file stays the same. Keyed on it, every restart
+/// of David's cube-ws workspace read every transcript as replaced and
+/// re-uploaded it whole (433 of 1,096 source epochs, 2026-10-15..11-29). Inode
+/// plus birth time survives a remount and still tells a recreated file that
+/// reused an inode from the original. A filesystem with no birth time gives
+/// the inode alone.
 pub fn identity_from_metadata(metadata: &Metadata) -> Option<String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     {
-        // `st_dev` is a kernel mount identifier on macOS and can change after
-        // reboot even when the APFS file is unchanged.  APFS inode + birth
-        // time is stable across that remount and still distinguishes inode
-        // reuse after delete/recreate.
         let birth_nanos = metadata
             .created()
             .ok()
             .and_then(|created| created.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|duration| duration.as_nanos());
         return Some(match birth_nanos {
-            Some(birth_nanos) => {
-                format!("macos-file-v1:{}:{birth_nanos}", metadata.ino())
-            }
-            None => format!("macos-inode-v1:{}", metadata.ino()),
+            Some(birth_nanos) => format!("file-v1:{}:{birth_nanos}", metadata.ino()),
+            None => format!("inode-v1:{}", metadata.ino()),
         });
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        return Some(format!("unix:{}:{}", metadata.dev(), metadata.ino()));
     }
 
     #[cfg(not(unix))]
@@ -109,13 +108,15 @@ pub fn wal_database_stamp(path: &Path) -> Option<String> {
     Some(format!("{main_stamp}:{wal_part}"))
 }
 
-/// Compare persisted file identities using the platform's durable semantics.
+/// Whether two persisted identities name the same backing file.
 ///
-/// Old macOS builds persisted `unix:{st_dev}:{st_ino}`.  During the one-way
-/// upgrade to `macos-file-v1`, matching the inode is the only evidence those
-/// rows contain; the source path/provider scope and the storage-v2 boundary
-/// fingerprint provide the remaining continuity proof where a cursor is
-/// adopted.  Once both sides use v1, birth time also detects inode reuse.
+/// Stored rows may predate the current format: `unix:{st_dev}:{st_ino}` and
+/// `macos-file-v1`/`macos-inode-v1`. For those, and whenever either side has no
+/// birth time, the inode is the only evidence, and the source path or provider
+/// scope plus the storage-v2 boundary fingerprint carry the rest of the
+/// continuity proof where a cursor is adopted. Callers rewrite the current
+/// identity as progress is persisted, so the inode-only match happens once.
+/// When both sides have a birth time, it also has to match.
 pub fn file_identities_match(stored: Option<&str>, current: Option<&str>) -> bool {
     let (Some(stored), Some(current)) = (stored, current) else {
         return false;
@@ -123,34 +124,22 @@ pub fn file_identities_match(stored: Option<&str>, current: Option<&str>) -> boo
     if stored == current {
         return true;
     }
-
-    #[cfg(target_os = "macos")]
-    {
-        let Some((stored_inode, stored_birth)) = parse_macos_identity(stored) else {
-            return false;
-        };
-        let Some((current_inode, current_birth)) = parse_macos_identity(current) else {
-            return false;
-        };
-        if stored_inode != current_inode {
-            return false;
-        }
-        return match (stored_birth, current_birth) {
+    let (Some((stored_inode, stored_birth)), Some((current_inode, current_birth))) =
+        (parse_identity(stored), parse_identity(current))
+    else {
+        return false;
+    };
+    stored_inode == current_inode
+        && match (stored_birth, current_birth) {
             (Some(stored_birth), Some(current_birth)) => stored_birth == current_birth,
-            // A legacy identity has no durable birth-time component.  Accept
-            // the scoped inode match once, then callers rewrite the canonical
-            // v1 identity as normal progress is persisted.
             _ => true,
-        };
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    false
+        }
 }
 
 /// Return the strongest representation when two identities describe the same
-/// backing file.  A transient failure to read macOS birth time must not erase
-/// a previously persisted birth-time proof.
+/// backing file. A transient failure to read the birth time must not erase a
+/// previously persisted birth-time proof; otherwise the current format wins,
+/// which is how a legacy row is rewritten.
 pub fn strongest_matching_file_identity<'a>(stored: &'a str, current: &'a str) -> Option<&'a str> {
     if !file_identities_match(Some(stored), Some(current)) {
         return None;
@@ -163,24 +152,28 @@ pub fn strongest_matching_file_identity<'a>(stored: &'a str, current: &'a str) -
 }
 
 fn file_identity_strength(value: &str) -> u8 {
-    if value.starts_with("macos-file-v1:") {
-        2
-    } else {
-        1
+    match parse_identity(value) {
+        Some((_, Some(_))) => 2,
+        _ => 1,
     }
 }
 
-#[cfg(target_os = "macos")]
-fn parse_macos_identity(value: &str) -> Option<(u64, Option<u128>)> {
-    if let Some(rest) = value.strip_prefix("macos-file-v1:") {
+/// `(inode, birth)` from any identity format this engine has written.
+fn parse_identity(value: &str) -> Option<(u64, Option<u128>)> {
+    if let Some(rest) = value
+        .strip_prefix("file-v1:")
+        .or_else(|| value.strip_prefix("macos-file-v1:"))
+    {
         let (inode, birth) = rest.split_once(':')?;
         return Some((inode.parse().ok()?, Some(birth.parse().ok()?)));
     }
-    if let Some(inode) = value.strip_prefix("macos-inode-v1:") {
+    if let Some(inode) = value
+        .strip_prefix("inode-v1:")
+        .or_else(|| value.strip_prefix("macos-inode-v1:"))
+    {
         return Some((inode.parse().ok()?, None));
     }
-    let rest = value.strip_prefix("unix:")?;
-    let (_device, inode) = rest.split_once(':')?;
+    let (_device, inode) = value.strip_prefix("unix:")?.split_once(':')?;
     Some((inode.parse().ok()?, None))
 }
 
@@ -275,51 +268,78 @@ mod tests {
         assert_ne!(wal_database_stamp(&db), Some(with_wal));
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn legacy_macos_device_remap_preserves_identity() {
+    fn a_remount_that_changes_the_device_number_keeps_the_identity() {
+        // Legacy rows carried st_dev, which a reboot or container restart
+        // changes; the inode matches once and the row is rewritten.
         assert!(file_identities_match(
-            Some("unix:16777230:12345"),
-            Some("unix:16777229:12345")
+            Some("unix:70:12345"),
+            Some("unix:28:12345")
         ));
         assert!(file_identities_match(
-            Some("unix:16777230:12345"),
-            Some("macos-file-v1:12345:999")
+            Some("unix:70:12345"),
+            Some("file-v1:12345:999")
+        ));
+        assert!(file_identities_match(
+            Some("macos-file-v1:12345:999"),
+            Some("file-v1:12345:999")
+        ));
+        assert!(!file_identities_match(
+            Some("unix:70:12345"),
+            Some("file-v1:54321:999")
         ));
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn macos_birth_time_detects_inode_reuse() {
+    fn birth_time_detects_inode_reuse() {
+        assert!(!file_identities_match(
+            Some("file-v1:12345:999"),
+            Some("file-v1:12345:1000")
+        ));
         assert!(!file_identities_match(
             Some("macos-file-v1:12345:999"),
-            Some("macos-file-v1:12345:1000")
+            Some("file-v1:12345:1000")
         ));
         assert!(!file_identities_match(
-            Some("macos-file-v1:12345:999"),
-            Some("macos-file-v1:54321:999")
+            Some("garbage"),
+            Some("file-v1:12345:999")
         ));
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn transient_birth_time_failure_cannot_downgrade_identity() {
+    fn a_legacy_row_is_rewritten_and_a_birth_time_is_never_dropped() {
         assert_eq!(
-            strongest_matching_file_identity("macos-file-v1:12345:999", "macos-inode-v1:12345"),
-            Some("macos-file-v1:12345:999")
+            strongest_matching_file_identity("unix:70:12345", "file-v1:12345:999"),
+            Some("file-v1:12345:999")
         );
         assert_eq!(
-            strongest_matching_file_identity("unix:16777230:12345", "macos-file-v1:12345:999"),
-            Some("macos-file-v1:12345:999")
+            strongest_matching_file_identity("macos-file-v1:12345:999", "file-v1:12345:999"),
+            Some("file-v1:12345:999")
+        );
+        assert_eq!(
+            strongest_matching_file_identity("file-v1:12345:999", "inode-v1:12345"),
+            Some("file-v1:12345:999")
         );
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(unix)]
     #[test]
-    fn unix_identity_remains_device_scoped() {
-        assert!(!file_identities_match(
-            Some("unix:10:12345"),
-            Some("unix:11:12345")
-        ));
+    fn a_real_file_has_a_stable_identity_and_a_new_file_does_not_share_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        std::fs::write(&path, "a").unwrap();
+        let first = identity_from_metadata(&path.metadata().unwrap()).unwrap();
+        std::fs::write(&path, "ab").unwrap();
+        assert_eq!(
+            identity_from_metadata(&path.metadata().unwrap()).unwrap(),
+            first
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+        std::fs::write(&path, "a").unwrap();
+        let recreated = identity_from_metadata(&path.metadata().unwrap()).unwrap();
+        if recreated.starts_with("file-v1:") {
+            assert!(!file_identities_match(Some(&first), Some(&recreated)));
+        }
     }
 }
