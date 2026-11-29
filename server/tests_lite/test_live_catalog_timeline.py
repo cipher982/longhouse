@@ -816,7 +816,7 @@ def test_canonical_timeline_projects_all_rows_at_snapshot_commit(monkeypatch):
     }
     captured = {}
 
-    def canonical(params, *, owner_id):
+    def canonical(params, *, owner_id, single_attempt=False):
         captured.update(params=params, owner_id=owner_id)
         return snapshot
 
@@ -1242,7 +1242,7 @@ def test_catalog_delegation_reaches_canonical_timeline_and_detail(tmp_path, monk
     monkeypatch.setattr(
         live_catalog_timeline,
         "canonical_timeline_snapshot",
-        lambda params, *, owner_id: store.list_session_timeline(
+        lambda params, *, owner_id, single_attempt=False: store.list_session_timeline(
             **params,
             owner_id=owner_id,
             include_state_heads=True,

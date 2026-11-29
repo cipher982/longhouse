@@ -1627,6 +1627,33 @@ PROJECTION_DELTA_TIMEOUT_SECONDS = 3.0
 PROJECTION_DELTA_MAX_BYTES = 256_000
 
 
+async def _workspace_commit_lookup(session_id: UUID, owner_id: int) -> tuple[int | None, int | None]:
+    """The live catalog commit and transcript revision to attach to a wake that carries none.
+
+    ``(None, None)`` when the read fails: the frame goes out without them and
+    an ingest frame then makes the client read to be safe.
+    """
+    started = monotonic()
+    catalog_commit_seq: int | None = None
+    revision: int | None = None
+    try:
+        session, _provider_alias, raw_commit_seq = await asyncio.to_thread(
+            read_live_catalog_session,
+            session_id,
+            owner_id=owner_id,
+        )
+        if str(raw_commit_seq).isdecimal():
+            catalog_commit_seq = int(raw_commit_seq)
+        if session is not None:
+            revision = transcript_revision_of(session)
+    except (CatalogReadError, TypeError, ValueError):
+        logger.debug("Could not attach a live catalog commit to workspace wake session=%s", session_id, exc_info=True)
+    took_s = monotonic() - started
+    if took_s > 0.25:
+        logger.info("workspace stream commit lookup slow session=%s took_ms=%.0f", session_id, took_s * 1000)
+    return catalog_commit_seq, revision
+
+
 async def _workspace_projection_delta(session_id: UUID, owner_id: int) -> dict | None:
     """The newest head rows as a delta after the window's first row, or None.
 
@@ -1841,72 +1868,66 @@ async def _live_catalog_workspace_stream(
                         yield {"event": "heartbeat", "data": json.dumps({"timestamp": _utc_now_z()})}
                         last_heartbeat = monotonic()
                     continue
-                preview = _workspace_transcript_preview_from_payload(message.payload)
-                if isinstance(preview, dict) and preview.get("kind") not in (None, "reply", "tool", "subagent"):
-                    if preview.get("kind") not in accepted_preview_kinds:
-                        # A client that did not ask for this kind (thinking) cannot tell it from the reply, so it gets no frame at all,
-                        # not even a wake: the web tabs and the iOS build that predate kinds see exactly what they saw before.
-                        continue
-                preview_event_id = _workspace_preview_event_id(preview)
-                latest_event_id = -abs(preview_event_id) if preview_event_id is not None else 0
-                catalog_commit_seq = _workspace_catalog_commit_seq(message.payload)
-                frame_transcript_revision: int | None = None
-                # A live preview wake is provisional text that arrives before its durable write; it has no commit of its
-                # own. Looking up the current commit would only attach an unrelated one, and the lookup is a catalog read
-                # in a worker thread behind every other read on the host: on a busy host each preview frame waited for it
-                # and the live reply reached the client seconds late, in a burst.
-                if catalog_commit_seq is None and owner_id is not None and _workspace_change_kind(message.payload) != "transcript_preview":
-                    _lookup_started = monotonic()
-                    try:
-                        _session, _provider_alias, raw_commit_seq = await asyncio.to_thread(
-                            read_live_catalog_session,
-                            session_id,
-                            owner_id=owner_id,
-                        )
-                        if str(raw_commit_seq).isdecimal():
-                            catalog_commit_seq = int(raw_commit_seq)
-                        if _session is not None:
-                            frame_transcript_revision = transcript_revision_of(_session)
-                    except (CatalogReadError, TypeError, ValueError):
-                        logger.debug(
-                            "Could not attach a live catalog commit to workspace wake session=%s",
-                            session_id,
-                            exc_info=True,
-                        )
-                    _lookup_s = monotonic() - _lookup_started
-                    if _lookup_s > 0.25:
-                        logger.info("workspace stream commit lookup slow session=%s took_ms=%.0f", session_id, _lookup_s * 1000)
-                delta_follows = projection_delta and owner_id is not None and _workspace_change_kind(message.payload) == "ingest"
-                if delta_follows:
-                    delta_seq = message.seq
-                    if delta_task is None:
-                        delta_task_seq = delta_seq
-                        delta_published = earliest_publish([message])
-                        delta_task = asyncio.create_task(_workspace_projection_delta(session_id, owner_id))
-                    else:
-                        delta_rerun = True
-                        delta_rerun_published = earliest_publish([message], delta_rerun_published)
-                yield {
-                    "event": "workspace_changed",
-                    "id": str(message.seq),
-                    "data": json.dumps(
-                        {
-                            "session_id": str(session_id),
-                            "stream_epoch": current_stream_epoch,
-                            "change_kind": _workspace_change_kind(message.payload),
-                            **({"projection_delta": "follows"} if delta_follows else {}),
-                            "latest_event_id": latest_event_id,
-                            "server_now_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
-                            "catalog_commit_seq": catalog_commit_seq,
-                            "server_fanout_at_ms": _workspace_server_fanout_at_ms(message.payload),
-                            "pubsub_seq": message.seq,
-                            **(_canary_workspace_marker_fields(message.payload) if include_canary_markers else {}),
-                            "transcript_preview": preview,
-                            **({"transcript_revision": frame_transcript_revision} if frame_transcript_revision is not None else {}),
-                        }
-                    ),
-                }
-                observe_push(push_stream, earliest_publish([message]), session_id=str(session_id))
+                # A burst of wakes shares one commit lookup. Each wake still
+                # gets its own frame (its seq is the resume cursor), but a
+                # lookup made after the last of them was published is a valid
+                # lower bound for all of them, so the frames behind the first
+                # no longer each wait for a catalog read of their own.
+                burst_lookup: tuple[int | None, int | None] | None = None
+                for message in [message, *subscription.drain_nowait_messages()]:
+                    preview = _workspace_transcript_preview_from_payload(message.payload)
+                    if isinstance(preview, dict) and preview.get("kind") not in (None, "reply", "tool", "subagent"):
+                        if preview.get("kind") not in accepted_preview_kinds:
+                            # A client that did not ask for this kind (thinking) cannot tell it from the reply, so it gets no frame at all,
+                            # not even a wake: the web tabs and the iOS build that predate kinds see exactly what they saw before.
+                            continue
+                    preview_event_id = _workspace_preview_event_id(preview)
+                    latest_event_id = -abs(preview_event_id) if preview_event_id is not None else 0
+                    catalog_commit_seq = _workspace_catalog_commit_seq(message.payload)
+                    frame_transcript_revision: int | None = None
+                    # A live preview wake is provisional text that arrives before its durable write; it has no commit of its
+                    # own. Looking up the current commit would only attach an unrelated one, and the lookup is a catalog read
+                    # in a worker thread behind every other read on the host: on a busy host each preview frame waited for it
+                    # and the live reply reached the client seconds late, in a burst.
+                    if (
+                        catalog_commit_seq is None
+                        and owner_id is not None
+                        and _workspace_change_kind(message.payload) != "transcript_preview"
+                    ):
+                        if burst_lookup is None:
+                            burst_lookup = await _workspace_commit_lookup(session_id, owner_id)
+                        catalog_commit_seq, frame_transcript_revision = burst_lookup
+                    delta_follows = projection_delta and owner_id is not None and _workspace_change_kind(message.payload) == "ingest"
+                    if delta_follows:
+                        delta_seq = message.seq
+                        if delta_task is None:
+                            delta_task_seq = delta_seq
+                            delta_published = earliest_publish([message])
+                            delta_task = asyncio.create_task(_workspace_projection_delta(session_id, owner_id))
+                        else:
+                            delta_rerun = True
+                            delta_rerun_published = earliest_publish([message], delta_rerun_published)
+                    yield {
+                        "event": "workspace_changed",
+                        "id": str(message.seq),
+                        "data": json.dumps(
+                            {
+                                "session_id": str(session_id),
+                                "stream_epoch": current_stream_epoch,
+                                "change_kind": _workspace_change_kind(message.payload),
+                                **({"projection_delta": "follows"} if delta_follows else {}),
+                                "latest_event_id": latest_event_id,
+                                "server_now_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
+                                "catalog_commit_seq": catalog_commit_seq,
+                                "server_fanout_at_ms": _workspace_server_fanout_at_ms(message.payload),
+                                "pubsub_seq": message.seq,
+                                **(_canary_workspace_marker_fields(message.payload) if include_canary_markers else {}),
+                                "transcript_preview": preview,
+                                **({"transcript_revision": frame_transcript_revision} if frame_transcript_revision is not None else {}),
+                            }
+                        ),
+                    }
+                    observe_push(push_stream, earliest_publish([message]), session_id=str(session_id))
         finally:
             if delta_task is not None:
                 delta_task.cancel()

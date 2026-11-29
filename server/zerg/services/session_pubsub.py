@@ -214,6 +214,19 @@ class SessionPubsub:
                 reason="cursor_ahead",
                 stream_epoch=self.stream_epoch,
             )
+        if latest_seq - since_seq > self._subscriber_queue_size:
+            # The buffer still holds the cursor, but the replay would not fit
+            # in a subscriber queue: the subscription would start overflowed.
+            # A workspace stream ended its response on that, the client resumed
+            # from the same cursor, and the loop repeated (dogfood 2026-11-29:
+            # 61 responses in 90 s, each about 250 ms, no frame delivered).
+            return ReplayGap(
+                requested_seq=since_seq,
+                earliest_seq=earliest_seq,
+                latest_seq=latest_seq,
+                reason="replay_exceeds_queue",
+                stream_epoch=self.stream_epoch,
+            )
         return None
 
     # -------------------------------------------------------------------- peek

@@ -266,8 +266,11 @@ def test_machine_stream_survives_transient_catalog_saturation(monkeypatch):
         def take_overflow(self):
             return False
 
+        def drain_nowait_messages(self):
+            return []
+
         async def next_message(self, *, timeout):
-            assert timeout == 30.0
+            timeouts.append(timeout)
             return self.messages.pop(0)
 
     class Bus:
@@ -281,16 +284,18 @@ def test_machine_stream_survives_transient_catalog_saturation(monkeypatch):
             return Subscription()
 
     calls = 0
+    timeouts: list[float] = []
 
-    def read_session(*_args, **_kwargs):
+    def read_sessions(session_ids, *, owner_id):
         nonlocal calls
         calls += 1
+        assert session_ids == [session_id]
         if calls == 1:
             raise CatalogReadError("resource_exhausted", "catalog read lane is full")
-        return SimpleNamespace(id=session_id, device_id="cinder"), None, "92"
+        return [(SimpleNamespace(id=session_id, device_id="cinder"), "92")]
 
     monkeypatch.setattr(live_catalog_timeline, "get_pubsub", lambda: Bus())
-    monkeypatch.setattr(live_catalog_timeline, "read_live_catalog_session", read_session)
+    monkeypatch.setattr(live_catalog_timeline, "read_machine_stream_sessions", read_sessions)
     monkeypatch.setattr(
         live_catalog_timeline,
         "project_machine_session_delta",
@@ -320,6 +325,9 @@ def test_machine_stream_survives_transient_catalog_saturation(monkeypatch):
     assert delta["event"] == "session_delta"
     assert json.loads(delta["data"])["session_id"] == session_id
     assert calls == 2
+    # Quiet until the first wake; after the failed read the session is owed,
+    # so the stream waits only the retry tick before reading it again.
+    assert timeouts == [30.0, live_catalog_timeline.MACHINE_STREAM_RETRY_SECONDS]
 
 
 def test_machine_stream_retries_initial_replay_when_catalog_is_unavailable(monkeypatch):

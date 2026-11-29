@@ -706,12 +706,14 @@ def list_live_catalog_timeline(
     params: TimelineSessionListParams,
     owner_id: int,
     session_ids: list[str] | None = None,
+    single_attempt: bool = False,
 ) -> TimelineSessionsListResponse:
     """List timeline cards from one catalogd-owned SQLite snapshot.
 
     With ``session_ids``, only those sessions are read, under the same
     admission rules and with no page cut: the cards that still belong on this
-    timeline. ``total`` then counts only those cards.
+    timeline. ``total`` then counts only those cards. ``single_attempt`` is
+    the catalog gateway's: one bounded attempt, no retry.
     """
 
     if type(owner_id) is not int or owner_id <= 0:
@@ -736,7 +738,7 @@ def list_live_catalog_timeline(
     }
     if session_ids is not None:
         snapshot_params["session_ids"] = list(session_ids)
-    snapshot = canonical_timeline_snapshot(snapshot_params, owner_id=owner_id)
+    snapshot = canonical_timeline_snapshot(snapshot_params, owner_id=owner_id, single_attempt=single_attempt)
     return project_catalog_timeline_snapshot(snapshot)
 
 
@@ -903,6 +905,49 @@ def read_live_catalog_sessions(
     ]
 
 
+# catalogd's session.shadow_state.read.batch.v2 reads at most this many ids.
+SESSION_STATE_BATCH_LIMIT = 20
+
+
+def read_machine_stream_sessions(
+    session_ids: list[str],
+    *,
+    owner_id: int,
+) -> list[tuple[SessionResponse | None, str] | None]:
+    """One single-attempt batch read for the machine sessions stream, in input order.
+
+    Each session projects exactly as ``read_live_catalog_session(...,
+    include_hidden=False)`` would, but at one catalog snapshot, and a session
+    whose snapshot cannot be projected comes back as ``None`` instead of
+    failing the sessions read beside it. A catalog failure raises
+    ``CatalogReadError`` for the whole batch; the stream keeps those ids and
+    reads them again.
+    """
+
+    if type(owner_id) is not int or owner_id <= 0:
+        raise CatalogReadError("canonical_owner_required", "Canonical session detail requires an owner-scoped request.")
+    if not 1 <= len(session_ids) <= SESSION_STATE_BATCH_LIMIT:
+        raise ValueError("session_ids must hold 1 to 20 ids")
+    snapshot = shadow_session_states_snapshot(list(session_ids), owner_id=owner_id, single_attempt=True)
+    commit_seq = str(snapshot.get("commit_seq") or "0")
+    observed_at = snapshot.get("observed_at")
+    sessions = snapshot.get("sessions")
+    if not isinstance(sessions, list) or len(sessions) != len(session_ids) or any(not isinstance(item, dict) for item in sessions):
+        raise CatalogReadError("invalid_catalog_snapshot", "Catalog session batch snapshot is incomplete.")
+    results: list[tuple[SessionResponse | None, str] | None] = []
+    for item in sessions:
+        try:
+            session, _alias, item_commit_seq = _project_live_catalog_session_snapshot(
+                {**item, "commit_seq": commit_seq, "observed_at": observed_at},
+                include_hidden=False,
+            )
+        except CatalogReadError:
+            results.append(None)
+            continue
+        results.append((session, item_commit_seq))
+    return results
+
+
 def _project_live_catalog_session_snapshot(
     snapshot: dict[str, Any],
     *,
@@ -1065,6 +1110,11 @@ def _machine_session_delta_signature(payload: dict[str, Any]) -> str:
     return json.dumps(rendered, sort_keys=True, separators=(",", ":"))
 
 
+# How soon a machine stream reads again after a catalog read failed, when no
+# new wake asks first. Each attempt is a single bounded catalog call.
+MACHINE_STREAM_RETRY_SECONDS = 1.0
+
+
 async def stream_live_catalog_machine_sessions(
     request,
     *,
@@ -1072,7 +1122,16 @@ async def stream_live_catalog_machine_sessions(
     skip_initial_replay: bool,
     owner_id: int,
 ):
-    """Slim, targeted machine session stream; never serializes browser cards."""
+    """Slim, targeted machine session stream; never serializes browser cards.
+
+    Every timeline wake names a session. The stream takes each burst of queued
+    wakes at once, keeps one entry per named session, and reads those sessions
+    in batches of up to twenty, one single-attempt catalog call per batch: a
+    burst of N wakes over K sessions costs ceil(K / 20) reads, not N serial
+    ones. A failed read keeps its sessions owed and reads them again on the
+    next wake or after ``MACHINE_STREAM_RETRY_SECONDS``. A lost wake
+    (pubsub overflow) is answered by one full page comparison instead.
+    """
 
     bus = get_pubsub()
     sequence = bus.peek_latest_seq(TOPIC_TIMELINE)
@@ -1134,91 +1193,104 @@ async def stream_live_catalog_machine_sessions(
     with bus.subscribe(TOPIC_TIMELINE, since_seq=sequence) as subscription:
         # Set when a wake was lost (pubsub overflow); cleared by a page read.
         resync_since = None
+        # Sessions owed a read: the newest wake naming each (its fanout rides
+        # on the frame) and the earliest publish behind it. A read that fails
+        # keeps them, and the retry tick reads them again.
+        pending: dict[str, dict[str, Any]] = {}
+        pending_since: dict[str, Any] = {}
+        last_heartbeat = monotonic()
         while not await request.is_disconnected():
-            message = await subscription.next_message(timeout=30.0)
-            if subscription.take_overflow():
-                resync_since = resync_since or (monotonic(), _now_ms())
-            if resync_since is not None:
-                # A lost wake may have named any session: compare the whole
-                # page instead of trusting the queue. Wakes already queued are
-                # older than the read, so it answers them too; only a
-                # lifecycle wake among them still needs its own frame.
-                queued = [message] if message is not None else []
-                queued.extend(_drain_queued(subscription))
-                for wake in queued:
-                    if wake.payload.get("kind") == "runtime_lifecycle":
-                        lifecycle = wake.payload.get("host_lifecycle")
-                        if isinstance(lifecycle, dict):
-                            yield {"event": "host_lifecycle", "data": json.dumps(lifecycle)}
-                        if wake.payload.get("drain_complete"):
-                            return
-                resync_since = earliest_publish(queued, resync_since)
-                try:
-                    response = await asyncio.to_thread(list_live_catalog_timeline, params=params, owner_id=owner_id)
-                except CatalogReadError:
-                    continue  # the next wake or heartbeat tick retries
-                published, resync_since = resync_since, None
-                for frame in page_frames(response):
-                    yield frame
-                    observe_push("machine_sessions", published, session_id=json.loads(frame["data"]).get("session_id"))
-                continue
-            if message is None:
+            owed = resync_since is not None or bool(pending)
+            message = await subscription.next_message(timeout=MACHINE_STREAM_RETRY_SECONDS if owed else 30.0)
+            # A burst of wakes is one read: take everything already queued.
+            # Only a lifecycle wake needs a frame of its own, in order.
+            burst = [message] if message is not None else []
+            burst.extend(_drain_queued(subscription))
+            if message is None and monotonic() - last_heartbeat >= 30.0:
                 yield {
                     "event": "heartbeat",
                     "data": json.dumps({"source": "runtime_host"}),
                 }
+                last_heartbeat = monotonic()
+            for wake in burst:
+                payload = wake.payload
+                if payload.get("kind") == "runtime_lifecycle":
+                    lifecycle = payload.get("host_lifecycle")
+                    if isinstance(lifecycle, dict):
+                        yield {"event": "host_lifecycle", "data": json.dumps(lifecycle)}
+                    if payload.get("drain_complete"):
+                        return
+                    continue
+                session_id = str(payload.get("session_id") or "")
+                if not _is_uuid(session_id):
+                    continue
+                pending[session_id] = payload
+                pending_since[session_id] = earliest_publish([wake], pending_since.get(session_id))
+            if subscription.take_overflow():
+                # A lost wake may have named any session: compare the whole
+                # page instead of trusting the queue. The wakes already taken
+                # are older than that read, so it answers them too.
+                resync_since = resync_since or (monotonic(), _now_ms())
+                for published in pending_since.values():
+                    if published is not None and published[0] < resync_since[0]:
+                        resync_since = published
+            if resync_since is not None:
+                try:
+                    response = await asyncio.to_thread(
+                        list_live_catalog_timeline,
+                        params=params,
+                        owner_id=owner_id,
+                        single_attempt=True,
+                    )
+                except CatalogReadError:
+                    continue  # the next wake or the retry tick reads it again
+                published, resync_since = resync_since, None
+                pending.clear()
+                pending_since.clear()
+                for frame in page_frames(response):
+                    yield frame
+                    observe_push("machine_sessions", published, session_id=json.loads(frame["data"]).get("session_id"))
                 continue
-            lifecycle_event = message.payload
-            if lifecycle_event.get("kind") == "runtime_lifecycle":
-                lifecycle = lifecycle_event.get("host_lifecycle")
-                if isinstance(lifecycle, dict):
-                    yield {"event": "host_lifecycle", "data": json.dumps(lifecycle)}
-                if lifecycle_event.get("drain_complete"):
-                    return
+            if not pending:
                 continue
-            session_id = str(message.payload.get("session_id") or "")
-            if not session_id:
-                continue
-            try:
-                session, _provider_alias, commit_seq = await asyncio.to_thread(
-                    read_live_catalog_session,
-                    UUID(session_id),
-                    include_hidden=False,
-                    owner_id=owner_id,
-                )
-            except (CatalogReadError, ValueError, TypeError):
-                # A live invalidation is only a hint to refresh one session.
-                # Catalog saturation or a temporarily incomplete projection
-                # must not tear down an already-started SSE response: doing so
-                # produces a malformed chunked body and makes every client
-                # reconnect, amplifying the same read pressure that caused the
-                # transient failure. A later invalidation will retry the read.
-                continue
-            if session is None or (params.device_id and session.device_id != params.device_id):
-                if session_id in previous:
-                    previous.pop(session_id, None)
+            batch = sorted(pending)
+            for start in range(0, len(batch), SESSION_STATE_BATCH_LIMIT):
+                chunk = batch[start : start + SESSION_STATE_BATCH_LIMIT]
+                try:
+                    results = await asyncio.to_thread(read_machine_stream_sessions, chunk, owner_id=owner_id)
+                except CatalogReadError:
+                    # A live invalidation is only a hint to refresh sessions.
+                    # Catalog saturation must not tear down an already-started
+                    # SSE response (a malformed chunked body makes every
+                    # client reconnect and read again): keep the ids, and the
+                    # next wake or the retry tick reads them.
+                    break
+                for session_id, result in zip(chunk, results):
+                    fanout = pending.pop(session_id)
+                    published = pending_since.pop(session_id, None)
+                    if result is None:
+                        continue  # this session's snapshot cannot be projected; its next wake reads it again
+                    session, commit_seq = result
+                    if session is None or (params.device_id and session.device_id != params.device_id):
+                        if previous.pop(session_id, None) is not None:
+                            yield {
+                                "event": "session_remove",
+                                "data": json.dumps({"session_id": session_id, "source": "runtime_host"}),
+                            }
+                            observe_push("machine_sessions", published, session_id=session_id)
+                        continue
+                    # The signature leaves out the fanout and commit
+                    # coordinates, so one projection serves as both.
+                    delta = project_machine_session_delta(session, commit_seq=commit_seq, fanout=fanout, canonical=True)
+                    signature = _machine_session_delta_signature(delta)
+                    if previous.get(session_id) == signature:
+                        continue
+                    previous[session_id] = signature
                     yield {
-                        "event": "session_remove",
-                        "data": json.dumps({"session_id": session_id, "source": "runtime_host"}),
+                        "event": "session_delta",
+                        "data": json.dumps(delta, sort_keys=True, separators=(",", ":")),
                     }
-                    observe_push("machine_sessions", earliest_publish([message]), session_id=session_id)
-                continue
-            delta = project_machine_session_delta(session, commit_seq=commit_seq, canonical=True)
-            signature = _machine_session_delta_signature(delta)
-            if previous.get(session_id) == signature:
-                continue
-            previous[session_id] = signature
-            event_delta = project_machine_session_delta(
-                session,
-                commit_seq=commit_seq,
-                fanout=message.payload,
-                canonical=True,
-            )
-            yield {
-                "event": "session_delta",
-                "data": json.dumps(event_delta, sort_keys=True, separators=(",", ":")),
-            }
-            observe_push("machine_sessions", earliest_publish([message]), session_id=session_id)
+                    observe_push("machine_sessions", published, session_id=session_id)
 
 
 def _now_ms() -> int:

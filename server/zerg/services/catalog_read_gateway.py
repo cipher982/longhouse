@@ -78,10 +78,11 @@ class CatalogReadError(RuntimeError):
         self.message = message
 
 
-def canonical_timeline_snapshot(params: dict[str, Any], *, owner_id: int) -> dict[str, Any]:
+def canonical_timeline_snapshot(params: dict[str, Any], *, owner_id: int, single_attempt: bool = False) -> dict[str, Any]:
     return _call(
         "session.timeline.list.v2",
         {**params, "owner_id": owner_id, "include_state_heads": True},
+        single_attempt=single_attempt,
     )
 
 
@@ -96,10 +97,11 @@ def shadow_session_state_snapshot(session_id: str, *, owner_id: int) -> dict[str
     )
 
 
-def shadow_session_states_snapshot(session_ids: list[str], *, owner_id: int) -> dict[str, Any]:
+def shadow_session_states_snapshot(session_ids: list[str], *, owner_id: int, single_attempt: bool = False) -> dict[str, Any]:
     return _call(
         "session.shadow_state.read.batch.v2",
         {"session_ids": session_ids, "owner_id": owner_id},
+        single_attempt=single_attempt,
     )
 
 
@@ -246,7 +248,14 @@ def title_dependency_health() -> dict[str, Any]:
     return _call("storage.session.title.dependency.health.v2", {})
 
 
-def _call(method: str, params: dict[str, Any]) -> dict[str, Any]:
+def _call(method: str, params: dict[str, Any], *, single_attempt: bool = False) -> dict[str, Any]:
+    """Call catalogd within the method's budget, retrying inside it.
+
+    ``single_attempt`` makes one attempt bounded by the attempt budget and
+    never retries: for a caller that has its own retry (an SSE stream answers
+    the next wake or tick) and must not hold a worker thread, and every frame
+    queued behind it, through a retry loop.
+    """
     try:
         _database_path, socket_path = catalogd_paths()
     except RuntimeError as exc:
@@ -256,6 +265,9 @@ def _call(method: str, params: dict[str, Any]) -> dict[str, Any]:
         (_DEFAULT_DEADLINE_SECONDS, _DEFAULT_ATTEMPT_SECONDS),
     )
     transport_attempt_limit = _SESSION_SNAPSHOT_TRANSPORT_ATTEMPTS if method in {"session.read.v2", "session.read.batch.v2"} else 2
+    if single_attempt:
+        deadline_seconds = attempt_seconds
+        transport_attempt_limit = 1
     deadline = time.monotonic() + deadline_seconds
     last_unavailable: CatalogUnavailable | None = None
     transport_attempts = 0
@@ -275,7 +287,7 @@ def _call(method: str, params: dict[str, Any]) -> dict[str, Any]:
                 deadline_mono_ns=int(deadline * 1_000_000_000),
             )
         except CatalogRemoteError as exc:
-            if exc.retryable:
+            if exc.retryable and not single_attempt:
                 retry_seconds = max(
                     retry_delay_seconds,
                     max(0, exc.retry_after_ms or 0) / 1_000,
