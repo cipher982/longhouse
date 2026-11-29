@@ -2201,6 +2201,7 @@ def _bind_spawn_child(
     child: Mapping[str, Any],
     commit_seq: int,
     commit_time: datetime,
+    only_session_id: str | None = None,
 ) -> int:
     child_native_id = str(child.get("provider_session_id") or "").strip()
     if parent_owner_id is None or child_native_id in parent_native_ids:
@@ -2240,6 +2241,8 @@ def _bind_spawn_child(
         if len(pointer_rows) == 1:
             child_session_ids.add(str(pointer_rows[0][0]))
     child_session_ids.discard(parent_session_id)
+    if only_session_id is not None:
+        child_session_ids &= {only_session_id}
     if not child_session_ids:
         return 0
     parent_native_id = parent_native_ids[0] if parent_native_ids else None
@@ -2373,13 +2376,39 @@ def _apply_delegation_lineage(
     # child's later commit, inspect only a bounded owner-scoped slice of spawn
     # facts; no global source-head scan or graph is needed. A raw child may
     # have no native alias, but its exact parent pointer is still indexed.
-    current_parent_pointer = connection.execute(
-        select(StorageSession.__table__.c.subagent_parent_provider_session_id).where(
-            StorageSession.__table__.c.session_id == session_id,
+    #
+    # This scan can only ever bind the committing session: every other child
+    # binds on its own commit or on its parent's (the loop above). Binding
+    # others here made every commit re-resolve every child of the newest 256
+    # spawn facts on the machine; with Claude subagents (no native child id)
+    # that cost 0.3-2 s of writer time per commit on the dogfood catalog and
+    # timed out interactive writes queued behind it.
+    current = (
+        connection.execute(
+            select(
+                StorageSession.__table__.c.subagent_parent_provider_session_id,
+                StorageSession.__table__.c.subagent_parent_session_id,
+            ).where(StorageSession.__table__.c.session_id == session_id)
         )
-    ).scalar_one_or_none()
-    if not native_ids and not str(current_parent_pointer or "").strip():
+        .mappings()
+        .first()
+    )
+    current_parent_pointer = str((current or {}).get("subagent_parent_provider_session_id") or "").strip()
+    if not native_ids and not current_parent_pointer:
         return bound
+    # A child keeps the first parent it is bound to (`_bind_spawn_child` refuses
+    # a different one), so only that parent's spawn facts can still matter. An
+    # unbound child with a pointer can only be claimed by the parent the
+    # pointer resolves to, when it resolves.
+    expected_parent = str((current or {}).get("subagent_parent_session_id") or "").strip() or None
+    if expected_parent is None and current_parent_pointer:
+        expected_parent = _resolve_session_id_by_provider_session_id(
+            connection,
+            provider=provider,
+            provider_session_id=current_parent_pointer,
+            owner_id=owner_id,
+            machine_id=machine_id,
+        )
     rows = (
         connection.execute(
             _NEWEST_SCOPED_SPAWN_FACTS,
@@ -2395,6 +2424,8 @@ def _apply_delegation_lineage(
         .all()
     )
     for row in rows:
+        if expected_parent is not None and str(row["session_id"]) != expected_parent:
+            continue
         try:
             payload = json.loads(str(row["payload_json"]))
         except (TypeError, ValueError, json.JSONDecodeError):
@@ -2403,6 +2434,10 @@ def _apply_delegation_lineage(
             continue
         for child in payload["children"]:
             child_native_id = str(child.get("provider_session_id") or "").strip() if isinstance(child, Mapping) else ""
+            if not child_native_id and not current_parent_pointer:
+                # A native-less child resolves only through its parent pointer;
+                # this session has none, so it cannot be that child.
+                continue
             if isinstance(child, Mapping) and (not native_ids or not child_native_id or child_native_id in native_ids):
                 child_metadata = child.get("metadata") if isinstance(child.get("metadata"), Mapping) else {}
                 parent_pointer = str(child_metadata.get("parentSessionId") or "").strip()
@@ -2445,6 +2480,7 @@ def _apply_delegation_lineage(
                     child=child,
                     commit_seq=commit_seq,
                     commit_time=commit_time,
+                    only_session_id=session_id,
                 )
     return bound
 

@@ -1,4 +1,9 @@
-"""The catalogd writer thread with two lanes: primary work and derived work.
+"""The catalogd writer thread with three lanes: interactive, primary and derived.
+
+Interactive work is a write a person is waiting on right now (a sent message's
+receipt, an answered question, an archive or read mark). It is rare and small,
+so the thread takes it before anything else: a burst of transcript commits must
+not make a user's send time out behind it. It is admitted like primary work.
 
 Source ingest, heartbeats, presence, input receipts and every other control
 write are primary. Work that can be recomputed from source (render shadow
@@ -25,6 +30,7 @@ from concurrent.futures import Future
 from typing import Any
 from typing import Callable
 
+INTERACTIVE = "interactive"
 PRIMARY = "primary"
 DERIVED = "derived"
 
@@ -35,7 +41,7 @@ FAIR_SHARE = 16
 
 class WriterLanes:
     def __init__(self, *, thread_name: str = "catalogd-sqlite") -> None:
-        self._lanes: dict[str, deque[tuple[Future, Callable[[], Any]]]] = {PRIMARY: deque(), DERIVED: deque()}
+        self._lanes: dict[str, deque[tuple[Future, Callable[[], Any]]]] = {INTERACTIVE: deque(), PRIMARY: deque(), DERIVED: deque()}
         self._cond = threading.Condition()
         self._closed = False
         self._primary_streak = 0
@@ -54,7 +60,9 @@ class WriterLanes:
     def _next(self) -> tuple[Future, Callable[[], Any]] | None:
         with self._cond:
             while True:
-                primary, derived = self._lanes[PRIMARY], self._lanes[DERIVED]
+                interactive, primary, derived = self._lanes[INTERACTIVE], self._lanes[PRIMARY], self._lanes[DERIVED]
+                if interactive:
+                    return interactive.popleft()
                 if primary and (not derived or self._primary_streak < FAIR_SHARE):
                     self._primary_streak += 1
                     return primary.popleft()

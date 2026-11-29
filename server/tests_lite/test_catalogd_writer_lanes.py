@@ -19,6 +19,7 @@ from zerg.catalogd.server import CatalogWriterBusy
 from zerg.catalogd.server import CatalogWriterStats
 from zerg.catalogd.writer_lanes import DERIVED
 from zerg.catalogd.writer_lanes import FAIR_SHARE
+from zerg.catalogd.writer_lanes import INTERACTIVE
 from zerg.catalogd.writer_lanes import PRIMARY
 from zerg.catalogd.writer_lanes import WriterLanes
 from zerg.services import render_shadow
@@ -53,6 +54,33 @@ def test_primary_work_runs_before_queued_derived_work_with_a_fair_share():
     assert order[: FAIR_SHARE - 1] == [f"p{i}" for i in range(FAIR_SHARE - 1)]
     assert order[FAIR_SHARE - 1] == "d0"
     assert sorted(order) == sorted([f"d{i}" for i in range(3)] + [f"p{i}" for i in range(FAIR_SHARE + 2)])
+
+
+def test_interactive_work_runs_before_queued_commits():
+    """A user's send receipt must not wait behind a burst of transcript commits."""
+    lanes = WriterLanes(thread_name="test-lanes")
+    gate = threading.Event()
+    order: list[str] = []
+    try:
+        blocker = lanes.submit(PRIMARY, lambda: gate.wait(5))
+        primary = [lanes.submit(PRIMARY, lambda i=i: order.append(f"p{i}")) for i in range(13)]
+        derived = lanes.submit(DERIVED, lambda: order.append("d0"))
+        receipt = lanes.submit(INTERACTIVE, lambda: order.append("receipt"))
+        gate.set()
+        for future in [blocker, *primary, derived, receipt]:
+            future.result(timeout=5)
+    finally:
+        lanes.shutdown()
+    assert order[0] == "receipt"
+    assert order[1:] == [f"p{i}" for i in range(13)] + ["d0"]
+
+
+def test_interactive_work_is_admitted_as_primary():
+    stats = CatalogWriterStats()
+    assert stats.admit(4, lane=INTERACTIVE) == "accepted"
+    assert stats.primary_depth == 1
+    stats.record_dequeue(INTERACTIVE)
+    assert stats.primary_depth == 0 and stats.depth == 0
 
 
 def test_derived_flood_cannot_take_primary_capacity():

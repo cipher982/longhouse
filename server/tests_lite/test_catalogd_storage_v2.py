@@ -5526,3 +5526,144 @@ async def test_an_object_landing_before_the_folded_tail_refolds_in_transcript_or
     finally:
         await client.close()
         await daemon.close()
+
+
+@pytest.mark.asyncio
+async def test_commit_binds_only_itself_not_every_recent_spawn_child(daemon_paths, monkeypatch):
+    """A commit's late-child scan may bind only the committing session.
+
+    Each commit used to re-resolve every child of the newest 256 spawn facts on
+    the machine. Claude children carry no native id at spawn time, so on the
+    dogfood catalog that cost 0.3-2 s of single-writer time per commit and timed
+    out user input receipts queued behind it.
+    """
+
+    import zerg.catalogd.store as store_module
+
+    database_path, socket_path = daemon_paths
+    now = datetime.now(UTC).replace(microsecond=0)
+    unrelated_parents = 30
+    calls: list[str] = []
+    real_bind = store_module._bind_spawn_child
+
+    def counting_bind(*args, **kwargs):
+        calls.append(str(kwargs.get("parent_session_id")))
+        return real_bind(*args, **kwargs)
+
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = CatalogClient(socket_path)
+    try:
+        for index in range(unrelated_parents):
+            parent_native = f"parent-native-{index}"
+            spawn = {
+                "kind": "delegation.spawn",
+                "at": now.isoformat(),
+                "source_position": 1,
+                "payload": {
+                    "children": [
+                        {
+                            "provider_session_id": f"agent{index:04d}",
+                            "parent_tool_call_id": f"toolu_{index}",
+                            "metadata": {"agent_id": f"agent{index:04d}"},
+                        }
+                    ]
+                },
+            }
+            await client.call(
+                "storage.raw_object.commit.v2",
+                _raw_params(
+                    epoch=uuid4(),
+                    session_id=uuid4(),
+                    start=0,
+                    end=10,
+                    records=(f"parent-{index}".encode(),),
+                    sealed_at=now,
+                    provider="claude",
+                    provider_session_id=parent_native,
+                    opaque_source_id=f"path-sha256:parent-{index}",
+                    provider_facts=(spawn,),
+                ),
+            )
+
+        # The parent this test's real child belongs to; its spawn names no native child id.
+        parent_id = uuid4()
+        parent_native = "parent-native-real"
+        await client.call(
+            "storage.raw_object.commit.v2",
+            _raw_params(
+                epoch=uuid4(),
+                session_id=parent_id,
+                start=0,
+                end=10,
+                records=(b"real-parent",),
+                sealed_at=now,
+                provider="claude",
+                provider_session_id=parent_native,
+                opaque_source_id="path-sha256:real-parent",
+                provider_facts=(
+                    {
+                        "kind": "delegation.spawn",
+                        "at": now.isoformat(),
+                        "source_position": 1,
+                        "payload": {
+                            "children": [
+                                {
+                                    "provider_session_id": "agentreal",
+                                    "parent_tool_call_id": "toolu_real",
+                                    "metadata": {"agent_id": "agentreal"},
+                                }
+                            ]
+                        },
+                    },
+                ),
+            ),
+        )
+
+        monkeypatch.setattr(store_module, "_bind_spawn_child", counting_bind)
+
+        # An ordinary top-level session: no parent pointer, so no spawn child can be it.
+        await client.call(
+            "storage.raw_object.commit.v2",
+            _raw_params(
+                epoch=uuid4(),
+                session_id=uuid4(),
+                start=0,
+                end=10,
+                records=(b"ordinary",),
+                sealed_at=now,
+                provider="claude",
+                provider_session_id="ordinary-native",
+                opaque_source_id="path-sha256:ordinary",
+            ),
+        )
+        assert calls == []
+
+        # A late child of the real parent still binds, and only that parent's spawn is consulted.
+        child_id = uuid4()
+        receipt = await client.call(
+            "storage.raw_object.commit.v2",
+            _raw_params(
+                epoch=uuid4(),
+                session_id=child_id,
+                start=0,
+                end=10,
+                records=(b"late-child",),
+                sealed_at=now,
+                provider="claude",
+                opaque_source_id="path-sha256:late-child",
+                subagent={"is_subagent": True, "parent_provider_session_id": parent_native},
+            ),
+        )
+        assert set(calls) == {str(parent_id)}
+        assert receipt["delegation_parent_session_id"] == str(parent_id)
+    finally:
+        await client.close()
+        await daemon.close()
+
+    engine = create_catalog_engine(database_path)
+    with Session(engine) as db:
+        child_row = db.get(StorageSession, str(child_id))
+        assert child_row.subagent_parent_session_id == str(parent_id)
+        assert child_row.is_subagent == 1
+    engine.dispose()

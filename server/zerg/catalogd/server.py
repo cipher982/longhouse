@@ -47,6 +47,7 @@ from zerg.catalogd.store import CatalogStore
 from zerg.catalogd.store import adopt_orphan_subagents_once
 from zerg.catalogd.store import release_human_roots_from_worker_flag_once
 from zerg.catalogd.writer_lanes import DERIVED
+from zerg.catalogd.writer_lanes import INTERACTIVE
 from zerg.catalogd.writer_lanes import PRIMARY
 from zerg.catalogd.writer_lanes import WriterLanes
 from zerg.speed.buckets import LATENCY_BUCKETS_SECONDS
@@ -2013,7 +2014,7 @@ class CatalogDaemon:
         except ValueError as exc:
             return self._error(request, "invalid_request", str(exc))
         assert self._store is not None
-        result = await self._run_store(self._store.create_directed_input, **params)
+        result = await self._run_store(self._store.create_directed_input, lane=INTERACTIVE, **params)
         if result.get("idempotency_conflict"):
             return self._error(request, "conflict", "client_request_id was reused with different content")
         if reason := result.get("invalid"):
@@ -2034,7 +2035,7 @@ class CatalogDaemon:
         except ValueError as exc:
             return self._error(request, "invalid_request", str(exc))
         assert self._store is not None
-        result = await self._run_store(self._store.link_directed_input_receipt, **params)
+        result = await self._run_store(self._store.link_directed_input_receipt, lane=INTERACTIVE, **params)
         if missing := result.get("not_found"):
             return self._error(request, "not_found", f"{missing} not found for owner")
         if result.get("conflict"):
@@ -2148,7 +2149,7 @@ class CatalogDaemon:
         if type(params["timeout_secs"]) is not int or not 1 <= params["timeout_secs"] <= 300:
             return self._error(request, "invalid_request", "timeout_secs must be an integer from 1 through 300")
         assert self._store is not None
-        result = await self._run_store(self._store.prepare_control_command, **params)
+        result = await self._run_store(self._store.prepare_control_command, lane=INTERACTIVE, **params)
         if result.get("reason") == "idempotency_conflict":
             return self._error(request, "conflict", "command_id was reused with different attributes")
         return CatalogRpcResponse(id=request.id, result=result)
@@ -2241,7 +2242,9 @@ class CatalogDaemon:
         except ValueError as exc:
             return self._error(request, "invalid_request", str(exc))
         assert self._store is not None
-        return CatalogRpcResponse(id=request.id, result=await self._run_store(self._store.enqueue_console_turn, data=data))
+        return CatalogRpcResponse(
+            id=request.id, result=await self._run_store(self._store.enqueue_console_turn, lane=INTERACTIVE, data=data)
+        )
 
     async def _read_current_console_turn(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
         if not request.params.get("session_id") or request.params.get("owner_id") is None:
@@ -2421,7 +2424,7 @@ class CatalogDaemon:
         except ValueError as exc:
             return self._error(request, "invalid_request", str(exc))
         assert self._store is not None
-        result = await self._run_store(self._store.resolve_interaction, **params)
+        result = await self._run_store(self._store.resolve_interaction, lane=INTERACTIVE, **params)
         return CatalogRpcResponse(id=request.id, result=result)
 
     async def _expire_due_interactions(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
@@ -2591,7 +2594,7 @@ class CatalogDaemon:
         except ValueError as exc:
             return self._error(request, "invalid_request", str(exc))
         assert self._store is not None
-        result = await self._run_store(self._store.upsert_input_receipt, receipt=receipt)
+        result = await self._run_store(self._store.upsert_input_receipt, lane=INTERACTIVE, receipt=receipt)
         return CatalogRpcResponse(id=request.id, result=result)
 
     async def _create_input_attachment(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
@@ -3110,7 +3113,7 @@ class CatalogDaemon:
         except ValueError as exc:
             return self._error(request, "invalid_request", str(exc))
         assert self._store is not None
-        result = await self._run_store(self._store.update_session_preferences, **params)
+        result = await self._run_store(self._store.update_session_preferences, lane=INTERACTIVE, **params)
         return CatalogRpcResponse(id=request.id, result=result)
 
     async def _list_active_sessions(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
