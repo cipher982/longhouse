@@ -16,7 +16,7 @@ import {
   postSessionInput,
   type MachineDirectoryEntry,
 } from "@/shared/api/index";
-import { lastSeenLabel, unreadyProviderLabel } from "@/features/machines/machineStatus";
+import { lastSeenLabel } from "@/features/machines/machineStatus";
 import { useMachineDirectory } from "@/features/machines/useMachines";
 
 const WORKSPACE_LIMIT = 12;
@@ -350,22 +350,16 @@ export function useLaunchForm({
   };
 }
 
+/**
+ * Why a machine cannot take a launch: the server's machine status
+ * (`server/zerg/services/machine_status.py`), the same words and hint the
+ * Machines page and the iOS launch sheet show, plus the reader's own "last
+ * seen" age for an offline machine.
+ */
 export function launchBlockedLabel(machine: MachineDirectoryEntry): string {
-  switch (machine.launch.blocked_by) {
-    case "control_down":
-      return lastSeenLabel(machine);
-    case "engine_too_old":
-      return "Update required";
-    case "auth_failed":
-      return "Needs repair";
-    case "runtime_unreachable":
-      return "Needs repair";
-    case "no_launch_support":
-      return unreadyProviderLabel(machine) ?? "Console launch unavailable";
-    default:
-      if (!machine.online) return lastSeenLabel(machine);
-      return unreadyProviderLabel(machine) ?? "Console launch unavailable";
-  }
+  if (!machine.online || machine.status.tone === "off") return lastSeenLabel(machine);
+  const { label, hint } = machine.status;
+  return hint ? `${label} · ${hint}` : label;
 }
 
 export function machineStatusClass(machine: MachineDirectoryEntry): string {

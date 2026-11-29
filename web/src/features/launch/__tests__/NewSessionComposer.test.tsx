@@ -51,7 +51,15 @@ function machine(overrides: Partial<MachineDirectoryEntry> = {}): MachineDirecto
     .filter(([, providerOperations]) => providerOperations.includes("turn_start"))
     .map(([provider]) => ({ provider }));
   const launchBlockedBy = providerOptions.length > 0 ? null : online ? "no_launch_support" : "control_down";
+  const blockedBy = overrides.launch?.blocked_by ?? launchBlockedBy;
+  // The directory-only status the server serves (machine_status.py).
+  const status: MachineDirectoryEntry["status"] = !online
+    ? { tone: "off", label: "Offline" }
+    : blockedBy === "no_launch_support"
+      ? { tone: "attention", label: "Can't start sessions" }
+      : { tone: "live", label: "Ready" };
   return {
+    status,
     device_id: "cinder",
     machine_name: "cinder",
     online,
@@ -153,7 +161,7 @@ describe("NewSessionComposer", () => {
     renderModal();
     expect(await screen.findByTestId("launch-no-launchable")).toBeInTheDocument();
     expect(screen.getByText(/old-engine/)).toBeInTheDocument();
-    expect(screen.getByText("Console launch unavailable")).toBeInTheDocument();
+    expect(screen.getByText("Can't start sessions")).toBeInTheDocument();
   });
 
   it("shows connected machines with unproven provider operations as not launchable", async () => {
@@ -172,7 +180,7 @@ describe("NewSessionComposer", () => {
     renderModal();
     expect(await screen.findByTestId("launch-no-launchable")).toBeInTheDocument();
     expect(screen.getByText(/antigravity-host/)).toBeInTheDocument();
-    expect(screen.getByText("Console launch unavailable")).toBeInTheDocument();
+    expect(screen.getByText("Can't start sessions")).toBeInTheDocument();
   });
 
   it("supports keyboard navigation and closes the machine chooser on Escape", async () => {
@@ -678,9 +686,10 @@ describe("NewSessionComposer", () => {
     expect(await screen.findAllByText("Ready")).not.toHaveLength(0);
   });
 
-  it("tells a connected machine's owner what to fix instead of just refusing", async () => {
-    // "Console launch unavailable" names the symptom the user can already see
-    // and withholds the cause, which the machine has been reporting all along.
+  it("shows the server's status and hint for a machine that cannot launch, as iOS and the Machines page do", async () => {
+    // The words are decided once on the server (machine_status.py). The picker
+    // used to derive its own ("Console launch unavailable", a remediation
+    // sentence) and disagreed with the phone about the same machine.
     apiMocks.listMachines.mockResolvedValue({
       machines: [
         machine({
@@ -692,59 +701,16 @@ describe("NewSessionComposer", () => {
           provider_readiness: {
             claude: { state: "not_authenticated", remediation: "Sign in to claude on this machine" },
           },
+          status: { tone: "attention", label: "Claude signed out", hint: "Sign in to claude on this machine" },
         }),
       ],
     });
     renderModal();
-    expect(await screen.findByText("Sign in to claude on this machine")).toBeInTheDocument();
+    expect(await screen.findByText("Claude signed out · Sign in to claude on this machine")).toBeInTheDocument();
     expect(screen.queryByText("Console launch unavailable")).not.toBeInTheDocument();
   });
 
-  it("names every provider a user could sign in to, not just the first", async () => {
-    apiMocks.listMachines.mockResolvedValue({
-      machines: [
-        machine({
-          device_id: "cube",
-          machine_name: "cube",
-          online: true,
-          control_operations_by_provider: {},
-          launch: { blocked_by: "no_launch_support", providers: [], default_provider: null },
-          provider_readiness: {
-            claude: { state: "not_authenticated", remediation: "Sign in to claude on this machine" },
-            codex: { state: "not_authenticated", remediation: "Sign in to codex on this machine" },
-          },
-        }),
-      ],
-    });
-    renderModal();
-    expect(await screen.findByText("Sign in to claude or codex on this machine")).toBeInTheDocument();
-  });
-
-  it("prefers the fix that is one command over the one that is an install", async () => {
-    // Signing in beats installing, so a machine offering both paths should
-    // point at the cheaper one rather than the alphabetically first.
-    apiMocks.listMachines.mockResolvedValue({
-      machines: [
-        machine({
-          device_id: "cube",
-          machine_name: "cube",
-          online: true,
-          control_operations_by_provider: {},
-          launch: { blocked_by: "no_launch_support", providers: [], default_provider: null },
-          provider_readiness: {
-            claude: { state: "cli_missing", remediation: "Install the claude CLI on this machine" },
-            codex: { state: "not_authenticated", remediation: "Sign in to codex on this machine" },
-          },
-        }),
-      ],
-    });
-    renderModal();
-    expect(await screen.findByText("Sign in to codex on this machine")).toBeInTheDocument();
-  });
-
-  it("does not blame the user for a provider Longhouse could not ask about", async () => {
-    // `unknown` means the probe could not run -- our gap, not theirs. Rendering
-    // it as a cause would read as an accusation that they broke something.
+  it("does not surface a provider probe detail the server left out", async () => {
     apiMocks.listMachines.mockResolvedValue({
       machines: [
         machine({
@@ -760,24 +726,8 @@ describe("NewSessionComposer", () => {
       ],
     });
     renderModal();
-    expect(await screen.findByText("Console launch unavailable")).toBeInTheDocument();
+    expect(await screen.findByText("Can't start sessions")).toBeInTheDocument();
     expect(screen.queryByText(/agy CLI/)).not.toBeInTheDocument();
-  });
-
-  it("still refuses plainly when an older engine reports no readiness at all", async () => {
-    apiMocks.listMachines.mockResolvedValue({
-      machines: [
-        machine({
-          device_id: "old-engine",
-          machine_name: "old-engine",
-          online: true,
-          control_operations_by_provider: {},
-          launch: { blocked_by: "no_launch_support", providers: [], default_provider: null },
-        }),
-      ],
-    });
-    renderModal();
-    expect(await screen.findByText("Console launch unavailable")).toBeInTheDocument();
   });
 
   it("tells an offline machine's last contact apart within the same day", async () => {

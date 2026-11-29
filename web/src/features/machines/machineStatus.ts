@@ -4,33 +4,6 @@
  */
 import type { MachineDirectoryEntry } from "@/shared/api/index";
 
-// "Console launch unavailable" is true and useless: it names the symptom a user
-// already sees and withholds the cause, which the machine has been reporting
-// all along. A connected machine that cannot launch is almost always one where
-// a provider CLI is missing or signed out, and both are things the person
-// sitting at that machine can fix in a minute -- if anyone tells them.
-export function unreadyProviderLabel(machine: MachineDirectoryEntry): string | null {
-  const readiness = machine.provider_readiness ?? {};
-  const entries = Object.entries(readiness);
-  if (entries.length === 0) return null;
-
-  // Prefer whatever the user can act on. A signed-out CLI is one command away;
-  // a missing one is an install. `unknown` is deliberately never surfaced as a
-  // cause -- it means Longhouse could not ask, which is not the user's problem
-  // to solve and would read as an accusation that they broke something.
-  const signedOut = entries.filter(([, entry]) => entry?.state === "not_authenticated");
-  const missing = entries.filter(([, entry]) => entry?.state === "cli_missing");
-  const actionable = signedOut.length > 0 ? signedOut : missing;
-  if (actionable.length === 0) return null;
-
-  if (actionable.length === 1) {
-    const [provider, entry] = actionable[0];
-    return entry?.remediation ?? `${provider} is not ready`;
-  }
-  const verb = signedOut.length > 0 ? "Sign in to" : "Install";
-  return `${verb} ${actionable.map(([provider]) => provider).sort().join(" or ")} on this machine`;
-}
-
 // A machine you are about to hand work to is a bet that it will still be there
 // when the turn finishes. Uptime is how that bet is priced: a box connected for
 // days is one thing, a box that connected forty seconds ago -- and has probably
