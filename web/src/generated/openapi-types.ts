@@ -10092,6 +10092,53 @@ export interface components {
              */
             sse_sample_count: number;
         };
+        /** SpeedCatalogRpc */
+        SpeedCatalogRpc: {
+            /** Method */
+            method: string;
+            /** N */
+            n: number;
+            /** Rate Per Min */
+            rate_per_min: number;
+            /** P50 Ms */
+            p50_ms?: number | null;
+            /** P95 Ms */
+            p95_ms?: number | null;
+            /** P99 Ms */
+            p99_ms?: number | null;
+            /**
+             * Total S
+             * @description Time server callers waited on this method in the window
+             */
+            total_s: number;
+            /**
+             * Share Pct
+             * @description Share of all catalog RPC time
+             */
+            share_pct: number;
+            /**
+             * Read Path
+             * @description The timeline read behind the rail and timeline pushes
+             */
+            read_path: boolean;
+        };
+        /** SpeedCatalogRpcs */
+        SpeedCatalogRpcs: {
+            /** N */
+            n: number;
+            /** Total S */
+            total_s: number;
+            /**
+             * Seconds Per Min
+             * @description Catalog RPC wait time per measured minute, all methods
+             */
+            seconds_per_min: number;
+            /**
+             * Methods
+             * @description Most total time first
+             */
+            methods: components["schemas"]["SpeedCatalogRpc"][];
+        };
         /** SpeedCatalogWriter */
         SpeedCatalogWriter: {
             /** Available */
@@ -10117,10 +10164,28 @@ export interface components {
             /** @description Over the window, from speed.db */
             exec: components["schemas"]["SpeedPercentiles"];
             /**
-             * Slowest Labels
-             * @description Live rolling window, slowest exec p99 first
+             * Labels
+             * @description Over the window, from speed.db; most writer time first
              */
-            slowest_labels: components["schemas"]["SpeedWriterLabel"][];
+            labels: components["schemas"]["SpeedWriterLabel"][];
+        };
+        /** SpeedEventLoop */
+        SpeedEventLoop: {
+            /** N */
+            n: number;
+            /** P50 Ms */
+            p50_ms?: number | null;
+            /** P95 Ms */
+            p95_ms?: number | null;
+            /** P99 Ms */
+            p99_ms?: number | null;
+            /**
+             * Stalls
+             * @description Timer wakes at least stall_ms late: the loop was blocked
+             */
+            stalls: number;
+            /** Stall Ms */
+            stall_ms: number;
         };
         /** SpeedExemplar */
         SpeedExemplar: {
@@ -10152,15 +10217,26 @@ export interface components {
             source: string;
             /** N */
             n?: number | null;
-            /** P50 Ms */
+            /**
+             * P50 Ms
+             * @description Empty under 2 samples
+             */
             p50_ms?: number | null;
-            /** P95 Ms */
+            /**
+             * P95 Ms
+             * @description Empty under 20 samples
+             */
             p95_ms?: number | null;
             /**
              * Diagnostic
              * @default false
              */
             diagnostic: boolean;
+            /**
+             * Note
+             * @description What the hop covers, in a phrase
+             */
+            note?: string | null;
         };
         /** SpeedLedgerInfo */
         SpeedLedgerInfo: {
@@ -10186,9 +10262,15 @@ export interface components {
             newest_minute?: number | null;
             /**
              * Minutes
-             * @description Distinct stored minutes
+             * @description Minutes the ledger has data for (an hour rollup counts its own minutes)
              */
             minutes: number;
+            /**
+             * Window Minutes
+             * @description Minutes with data inside the requested window; rates divide by this
+             * @default 0
+             */
+            window_minutes: number;
         };
         /** SpeedPercentiles */
         SpeedPercentiles: {
@@ -10215,10 +10297,20 @@ export interface components {
             ledger: components["schemas"]["SpeedLedgerInfo"];
             /** Slos */
             slos: components["schemas"]["SpeedSloResult"][];
-            /** Waterfall */
-            waterfall: components["schemas"]["SpeedHop"][];
-            /** Routes */
-            routes: components["schemas"]["SpeedRoute"][];
+            /**
+             * Write Path
+             * @description Machine to catalog commit
+             */
+            write_path: components["schemas"]["SpeedHop"][];
+            /**
+             * Read Path
+             * @description Catalog to browser paint
+             */
+            read_path: components["schemas"]["SpeedHop"][];
+            /** Route Groups */
+            route_groups: components["schemas"]["SpeedRouteGroup"][];
+            catalog_rpcs: components["schemas"]["SpeedCatalogRpcs"];
+            event_loop: components["schemas"]["SpeedEventLoop"];
             /** Exemplars */
             exemplars: components["schemas"]["SpeedExemplar"][];
             /** Web Vitals */
@@ -10244,6 +10336,31 @@ export interface components {
             p95_ms?: number | null;
             /** P99 Ms */
             p99_ms?: number | null;
+            /**
+             * Total S
+             * @description Server time spent on this route in the window
+             */
+            total_s: number;
+        };
+        /** SpeedRouteGroup */
+        SpeedRouteGroup: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+            /** N */
+            n: number;
+            /** Rate Per Min */
+            rate_per_min: number;
+            /** Total S */
+            total_s: number;
+            /**
+             * Routes
+             * @description Busiest first, at most 25
+             */
+            routes: components["schemas"]["SpeedRoute"][];
         };
         /** SpeedSloResult */
         SpeedSloResult: {
@@ -10259,6 +10376,11 @@ export interface components {
             labels: {
                 [key: string]: string;
             };
+            /**
+             * Route Group
+             * @description Route group (config/speed-slos.toml) the SLO counts, if any
+             */
+            route_group?: string | null;
             /** Percentile */
             percentile: number;
             /** Target Ms */
@@ -10313,10 +10435,20 @@ export interface components {
             label: string;
             /** N */
             n: number;
-            /** Exec P99 Ms */
-            exec_p99_ms: number;
-            /** Queue Wait P99 Ms */
-            queue_wait_p99_ms: number;
+            /**
+             * Total S
+             * @description Time this write held the catalogd writer in the window
+             */
+            total_s: number;
+            /**
+             * Share Of Window Pct
+             * @description total_s as a share of the measured window
+             */
+            share_of_window_pct: number;
+            /** P50 Ms */
+            p50_ms?: number | null;
+            /** P99 Ms */
+            p99_ms?: number | null;
         };
         /**
          * StartupContextItemResponse

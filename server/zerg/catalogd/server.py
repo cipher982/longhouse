@@ -131,6 +131,11 @@ class CatalogWriterStats:
         self._exec_buckets = [0] * (len(LATENCY_BUCKETS_SECONDS) + 1)
         self._queue_wait_sum_s = 0.0
         self._exec_sum_s = 0.0
+        # The same exec histogram per label (labels are store function names,
+        # a bounded set), so the speed page can rank writes by time held over
+        # any window instead of the last 256 samples above.
+        self._label_exec_buckets: dict[str, list[int]] = {}
+        self._label_exec_sum_s: dict[str, float] = {}
         self._lock = threading.Lock()
 
     def admit(
@@ -254,10 +259,16 @@ class CatalogWriterStats:
             self._recent_exec_ms.append(exec_ms)
             queue_wait_s = queue_wait_ms / 1000.0
             exec_s = exec_ms / 1000.0
+            exec_bucket = bisect_left(LATENCY_BUCKETS_SECONDS, exec_s)
             self._queue_wait_buckets[bisect_left(LATENCY_BUCKETS_SECONDS, queue_wait_s)] += 1
-            self._exec_buckets[bisect_left(LATENCY_BUCKETS_SECONDS, exec_s)] += 1
+            self._exec_buckets[exec_bucket] += 1
             self._queue_wait_sum_s += queue_wait_s
             self._exec_sum_s += exec_s
+            label_buckets = self._label_exec_buckets.get(label)
+            if label_buckets is None:
+                label_buckets = self._label_exec_buckets[label] = [0] * (len(LATENCY_BUCKETS_SECONDS) + 1)
+            label_buckets[exec_bucket] += 1
+            self._label_exec_sum_s[label] = self._label_exec_sum_s.get(label, 0.0) + exec_s
             self._active_label = None
             self._active_since = None
 
@@ -283,6 +294,10 @@ class CatalogWriterStats:
             return {
                 "queue_wait": {"bounds": bounds, "counts": list(self._queue_wait_buckets), "sum": round(self._queue_wait_sum_s, 6)},
                 "exec": {"bounds": bounds, "counts": list(self._exec_buckets), "sum": round(self._exec_sum_s, 6)},
+                "exec_by_label": {
+                    label: {"counts": list(counts), "sum": round(self._label_exec_sum_s.get(label, 0.0), 6)}
+                    for label, counts in self._label_exec_buckets.items()
+                },
             }
 
 

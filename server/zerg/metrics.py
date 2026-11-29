@@ -305,6 +305,12 @@ try:
         buckets=LATENCY_BUCKETS_SECONDS,
     )
 
+    event_loop_lag_seconds = Histogram(
+        "event_loop_lag_seconds",
+        "How late a 50 ms timer on the server's event loop fires: time every request on the loop waited",
+        buckets=LATENCY_BUCKETS_SECONDS,
+    )
+
     pubsub_overflow_total = Counter(
         "pubsub_overflow_total",
         "Pubsub messages dropped because a subscriber queue was full, by topic kind",
@@ -607,6 +613,7 @@ except ModuleNotFoundError:  # pragma: no cover – metrics disabled when lib ab
     http_request_seconds = _NoopHistogram()  # type: ignore[assignment]
     catalog_rpc_seconds = _NoopHistogram()  # type: ignore[assignment]
     stream_push_seconds = _NoopHistogram()  # type: ignore[assignment]
+    event_loop_lag_seconds = _NoopHistogram()  # type: ignore[assignment]
     pubsub_overflow_total = _NoopCounter()  # type: ignore[assignment]
     timeline_paint_seconds = _NoopHistogram()  # type: ignore[assignment]
     web_vitals_seconds = _NoopHistogram()  # type: ignore[assignment]

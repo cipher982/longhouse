@@ -8,14 +8,32 @@
 #   title        short name shown on /speed
 #   metric       Prometheus histogram name (zerg/metrics.py or the catalogd collector)
 #   labels       every listed label must match exactly; unlisted labels merge
+#   route_group  (http_request_seconds only) count only routes in this [[route_group]]
 #   percentile   50, 95 or 99
 #   target_ms    pass when the percentile is at or under this
 #   min_samples  fewer samples in the window read as "no data", not pass or fail
 #   diagnostic   shown, never a selfcheck failure (clock-skewed or advisory hops)
 #   description  what the number is, in a sentence
 #
+# Route groups sort http_request_seconds routes for SLOs and the /speed route
+# tables. A route template belongs to the first group with a matching prefix
+# that does not list it in exclude; every other route is "other" (machine
+# traffic, probes, telemetry beacons, exports).
+#
 # The per-case probe budgets in session-propagation-sla.toml are a separate thing:
 # they bound scripted real-provider runs, not live traffic.
+
+[[route_group]]
+id = "interactive"
+title = "Interactive"
+description = "Routes the web and iOS apps call to show a page or act on a session."
+# The app surface. Not /api/agents/* (the machine surface: engines, MCP,
+# external pollers), /api/telemetry/* (beacons), /api/health, /api/readyz or /metrics.
+prefixes = ["/api/timeline/", "/api/sessions/", "/api/users/me", "/api/system/capabilities", "/api/speed"]
+exclude = [
+  "/api/timeline/sessions/{session_id}/export",  # a download, not a page read
+  "/api/users/me/client-presence",               # a background presence beacon
+]
 
 [[slo]]
 id = "state_push"
@@ -59,13 +77,14 @@ description = "A timeline/rail stream frame arriving in the browser to the next 
 
 [[slo]]
 id = "hot_api"
-title = "Hot API"
+title = "Interactive API"
 metric = "http_request_seconds"
 labels = {}
+route_group = "interactive"
 percentile = 95
 target_ms = 250
 min_samples = 20
-description = "Every non-stream HTTP route, end to end in the server."
+description = "Interactive app routes (route group above), end to end in the server. Streams are excluded."
 
 [[slo]]
 id = "timeline_first_page"

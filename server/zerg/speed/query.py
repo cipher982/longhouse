@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
 
+from zerg.speed.slos import RouteGroup
 from zerg.speed.slos import SpeedSlo
 
 WINDOWS_SECONDS = {"1h": 3600, "24h": 24 * 3600, "7d": 7 * 24 * 3600}
@@ -56,16 +57,41 @@ class MergedHistogram:
         seconds = self.quantile_seconds(q)
         return None if seconds is None else round(seconds * 1000.0, 1)
 
+    def reported_ms(self, q: float) -> float | None:
+        """``quantile_ms`` once there are enough samples for it to mean something, else None.
+
+        A percentile is reported when on average at least one sample lies at or
+        above it: n >= 1 / (1 - q), so p50 needs 2, p95 20 and p99 100. Below
+        that the interpolated value is one bucket's guess (an LCP "p95" from
+        three page loads), and /speed shows the sample count instead.
+        """
+        if self.count < min_samples_for(q):
+            return None
+        return self.quantile_ms(q)
+
+    def count_above(self, bound: float) -> int:
+        """Samples above ``bound``, which must be one of the bucket bounds: every bucket whose upper bound exceeds it."""
+        return sum(n for le, n in self.buckets.items() if float(le) > bound)
+
+
+def min_samples_for(q: float) -> int:
+    return math.ceil(round(1.0 / (1.0 - q), 6))
+
 
 def labels_match(labels: Mapping[str, str], wanted: Mapping[str, str]) -> bool:
     return all(labels.get(key) == value for key, value in wanted.items())
 
 
-def merge(rows: Iterable[Row], metric: str, wanted: Mapping[str, str] | None = None) -> MergedHistogram:
+def merge(
+    rows: Iterable[Row], metric: str, wanted: Mapping[str, str] | None = None, *, route_group: RouteGroup | None = None
+) -> MergedHistogram:
     merged = MergedHistogram()
     for row_metric, labels, buckets, count, total in rows:
-        if row_metric == metric and labels_match(labels, wanted or {}):
-            merged.add(buckets, count, total)
+        if row_metric != metric or not labels_match(labels, wanted or {}):
+            continue
+        if route_group is not None and not route_group.matches(labels.get("route", "")):
+            continue
+        merged.add(buckets, count, total)
     return merged
 
 
@@ -80,8 +106,8 @@ def group_by(rows: Iterable[Row], metric: str, keys: tuple[str, ...]) -> dict[tu
 
 
 def slo_result(slo: SpeedSlo, rows: Iterable[Row]) -> dict:
-    merged = merge(rows, slo.metric, slo.labels)
-    value = merged.quantile_ms(slo.percentile / 100.0)
+    merged = merge(rows, slo.metric, slo.labels, route_group=slo.route_group)
+    value = merged.reported_ms(slo.percentile / 100.0)
     if merged.count < slo.min_samples or value is None:
         status = "no_data"
     elif value <= slo.target_ms:
@@ -94,14 +120,15 @@ def slo_result(slo: SpeedSlo, rows: Iterable[Row]) -> dict:
         "description": slo.description,
         "metric": slo.metric,
         "labels": dict(slo.labels),
+        "route_group": slo.route_group.id if slo.route_group is not None else None,
         "percentile": slo.percentile,
         "target_ms": slo.target_ms,
         "min_samples": slo.min_samples,
         "diagnostic": slo.diagnostic,
         "n": merged.count,
-        "p50_ms": merged.quantile_ms(0.50),
-        "p95_ms": merged.quantile_ms(0.95),
-        "p99_ms": merged.quantile_ms(0.99),
+        "p50_ms": merged.reported_ms(0.50),
+        "p95_ms": merged.reported_ms(0.95),
+        "p99_ms": merged.reported_ms(0.99),
         "value_ms": value,
         "status": status,
     }

@@ -136,9 +136,11 @@ async def _start_non_gating_runtime_services(app: FastAPI) -> None:
     except Exception:
         logger.exception("Failed to start storage telemetry refresh loop (non-fatal)")
     try:
+        from zerg.services.event_loop_lag import run_event_loop_lag_sampler
         from zerg.speed.ledger import run_speed_ledger_loop
         from zerg.speed.ledger import start_speed_ledger
 
+        app.state.event_loop_lag_task = asyncio.create_task(run_event_loop_lag_sampler(), name="event-loop-lag")
         scraper = start_speed_ledger()
         if scraper is not None:
             app.state.speed_ledger_task = asyncio.create_task(run_speed_ledger_loop(scraper), name="speed-ledger")
@@ -652,10 +654,11 @@ async def _stop_runtime_services(app: FastAPI, shutdown_started: float, *, owns_
         async def stop_speed_ledger() -> None:
             from zerg.speed.ledger import stop_speed_ledger as stop_ledger
 
-            task = getattr(app.state, "speed_ledger_task", None)
-            if task is not None:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+            tasks = [getattr(app.state, name, None) for name in ("speed_ledger_task", "event_loop_lag_task")]
+            for task in tasks:
+                if task is not None:
+                    task.cancel()
+            await asyncio.gather(*(task for task in tasks if task is not None), return_exceptions=True)
             # The final flush keeps the minute in progress.
             await asyncio.to_thread(stop_ledger)
 

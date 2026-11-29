@@ -1,19 +1,26 @@
 /**
  * Timeline/rail stream -> paint latency beacon.
  *
- * When the timeline stream applies an upsert or remove, the frame's arrival
- * is noted. The view that renders the list (the rail, the Timeline page)
- * reports each commit of its list data; the next animation frame after that
- * commit is the paint that shows the change. Two numbers per frame:
+ * When the timeline stream applies an upsert or remove that changed the cached
+ * list, the frame's arrival is noted. The view that renders the list (the
+ * rail, the Timeline page) reports each commit of its list data; the next
+ * animation frame after that commit is the paint that shows the change. One
+ * sample per commit, timed from the oldest arrival it shows (as the server's
+ * push is timed from the earliest wake behind a frame):
  *
  * - arrival -> paint, on the client's monotonic clock alone;
- * - server write -> paint, from the frame's `server_now_ms` and the skew
+ * - server write -> paint, from that frame's `server_now_ms` and the skew
  *   measured at stream connect (the approach renderBeacon.ts uses).
  *
- * A frame that arrives or paints while the tab is hidden is skipped:
- * requestAnimationFrame pauses in background tabs, so its "paint" would
- * measure the tab being away. Samples are batched and sent with sendBeacon to
- * an endpoint that only observes histograms.
+ * Not paint latency, so never sampled:
+ * - a frame that left the cache as it was (the stream hook notes only frames
+ *   that changed it), which would otherwise wait for an unrelated commit;
+ * - anything pending when the tab hides, and any paint scheduled before it
+ *   hid: requestAnimationFrame pauses in background tabs, so the "paint"
+ *   would measure the tab being away.
+ *
+ * Samples are batched and sent with sendBeacon to an endpoint that only
+ * observes histograms.
  */
 
 import { useEffect } from "react";
@@ -28,8 +35,8 @@ interface PendingArrival {
 }
 
 const MAX_PENDING_PER_VIEW = 50;
-// An arrival no commit answered for this long was never painted by this
-// view (the cache update was a no-op); it is not a paint latency.
+// Backstop: an arrival no commit answered for this long was not painted by
+// this view (it should not have been noted); it is not a paint latency.
 const MAX_ARRIVAL_AGE_MS = 60_000;
 const BATCH_SIZE = 20;
 const FLUSH_DELAY_MS = 10_000;
@@ -39,6 +46,9 @@ let batch: TimelinePaintSample[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let skewMs = 0;
 let unloadHookInstalled = false;
+// Bumped each time the tab hides: a paint scheduled under an older value
+// spanned a hidden stretch.
+let visibilityEpoch = 0;
 
 function isHidden(): boolean {
   return typeof document !== "undefined" && document.hidden;
@@ -50,11 +60,13 @@ export function recordTimelineStreamSkew(serverNowMs: number | undefined): void 
   skewMs = Date.now() - serverNowMs;
 }
 
+/** A stream frame changed the list this view renders. Call only when it did. */
 export function noteTimelineFrameArrival(
   view: TimelinePaintView,
   frame: { sessionId?: string | null; serverNowMs?: number | null },
 ): void {
   if (isHidden()) return;
+  installUnloadHook();
   const queue = pending[view];
   if (queue.length >= MAX_PENDING_PER_VIEW) queue.shift();
   queue.push({
@@ -80,7 +92,11 @@ function installUnloadHook(): void {
   unloadHookInstalled = true;
   window.addEventListener("pagehide", flushBatch);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) flushBatch();
+    if (!document.hidden) return;
+    visibilityEpoch += 1;
+    pending.rail = [];
+    pending.timeline = [];
+    flushBatch();
   });
 }
 
@@ -94,27 +110,28 @@ function enqueue(samples: TimelinePaintSample[]): void {
   }
 }
 
-/** The view committed its list: time every arrival it now shows to the next paint. */
+/** The view committed its list: one sample, from the oldest arrival it now shows to the next paint. */
 export function markTimelineViewCommitted(view: TimelinePaintView): void {
   const arrivals = pending[view].splice(0);
   if (arrivals.length === 0 || typeof window === "undefined") return;
+  const oldest = arrivals[0];
+  const epoch = visibilityEpoch;
   // rAF runs before the next paint; the timeout after it runs once that
   // frame has been painted.
   window.requestAnimationFrame(() => {
     window.setTimeout(() => {
-      if (isHidden()) return;
+      if (isHidden() || epoch !== visibilityEpoch) return;
       const paintedAt = performance.now();
-      const paintedAtMs = Date.now();
-      const samples = arrivals
-        .filter((arrival) => paintedAt - arrival.arrivedAt <= MAX_ARRIVAL_AGE_MS)
-        .map((arrival) => ({
+      if (paintedAt - oldest.arrivedAt > MAX_ARRIVAL_AGE_MS) return;
+      enqueue([
+        {
           view,
-          session_id: arrival.sessionId,
-          arrival_to_paint_ms: Math.max(0, Math.round((paintedAt - arrival.arrivedAt) * 10) / 10),
-          server_now_ms: arrival.serverNowMs,
-          painted_at_ms: paintedAtMs,
-        }));
-      if (samples.length > 0) enqueue(samples);
+          session_id: oldest.sessionId,
+          arrival_to_paint_ms: Math.max(0, Math.round((paintedAt - oldest.arrivedAt) * 10) / 10),
+          server_now_ms: oldest.serverNowMs,
+          painted_at_ms: Date.now(),
+        },
+      ]);
     }, 0);
   });
 }
@@ -133,4 +150,8 @@ export function resetTimelinePaintBeaconForTest(): void {
   if (flushTimer !== null) clearTimeout(flushTimer);
   flushTimer = null;
   skewMs = 0;
+}
+
+export function pendingTimelineArrivalsForTest(view: TimelinePaintView): number {
+  return pending[view].length;
 }
