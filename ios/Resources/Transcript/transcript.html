@@ -1188,6 +1188,16 @@ summary:has(> .run-dot) {
 		if (!HOME_PREFIX.test(text) || /\s/.test(text)) return null;
 		return shortenHome(text);
 	}
+	var CODE_SPAN_WEB_URL = /^https?:\/\/[^\s/?#"'<>`]+[^\s"'<>`]*$/i;
+	/**
+	* Agents often put a web address in backticks. A code span that is one
+	* http(s) URL and nothing else is still that address, so it renders as a link
+	* that keeps its code styling. Returns the trimmed URL, else null.
+	*/
+	function codeSpanWebUrl(text) {
+		const url = text.trim();
+		return CODE_SPAN_WEB_URL.test(url) ? url : null;
+	}
 	/** A local file reference, or null for web URLs, anchors and other schemes. */
 	function parseFileTarget(raw) {
 		let s = raw.trim();
@@ -1263,9 +1273,12 @@ summary:has(> .run-dot) {
 	var INLINE_SPECIAL = /[\\`[!<]|https?:\/\//g;
 	var CODE_SPECIAL = /[\\`]/g;
 	var AUTOLINK = /^<((?:https?:\/\/|mailto:|file:)[^\s<>]+)>/i;
-	function codeSpanHtml(body) {
+	/** `allowLinks` is false inside a link's label, where another link would nest. */
+	function codeSpanHtml(body, allowLinks) {
 		let text = body.replace(/\n/g, " ");
 		if (text.length > 2 && text.startsWith(" ") && text.endsWith(" ") && text.trim()) text = text.slice(1, -1);
+		const url = allowLinks ? codeSpanWebUrl(text) : null;
+		if (url) return `<a href="${escapeHtml(url)}" rel="noreferrer noopener"><code>${escapeHtml(text)}</code></a>`;
 		const short = shortenHomeCodePath(text);
 		return short ? `<code title="${escapeHtml(text)}">${escapeHtml(short)}</code>` : `<code>${escapeHtml(text)}</code>`;
 	}
@@ -1405,7 +1418,7 @@ summary:has(> .run-dot) {
 					i += n;
 					continue;
 				}
-				emit(codeSpanHtml(s.slice(i + n, close)));
+				emit(codeSpanHtml(s.slice(i + n, close), allowLinks));
 				i = close + n;
 				continue;
 			}

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { classifyLinkTarget, parseCodeCitation, parseFileTarget, shortenHomeCodePath } from "../linkTargets";
+import {
+  classifyLinkTarget,
+  codeSpanWebUrl,
+  parseCodeCitation,
+  parseFileTarget,
+  shortenHomeCodePath,
+} from "../linkTargets";
 
 describe("parseFileTarget", () => {
   it("reads file URLs, absolute, relative and Windows paths with line ranges", () => {
@@ -35,6 +41,26 @@ describe("classifyLinkTarget", () => {
       display: "the plan:4",
       title: "~/r/notes.md:4",
     });
+  });
+});
+
+describe("codeSpanWebUrl", () => {
+  it("returns the URL when a code span is one http(s) URL and nothing else", () => {
+    expect(codeSpanWebUrl("https://my-self-driving-g-wagon.drose.io/")).toBe("https://my-self-driving-g-wagon.drose.io/");
+    expect(codeSpanWebUrl("  http://x.io/a?b=1#c ")).toBe("http://x.io/a?b=1#c");
+    expect(codeSpanWebUrl("HTTPS://X.IO")).toBe("HTTPS://X.IO");
+  });
+
+  it("leaves other code spans alone", () => {
+    expect(codeSpanWebUrl("curl https://x.io")).toBeNull();
+    expect(codeSpanWebUrl("https://x.io and more")).toBeNull();
+    expect(codeSpanWebUrl("ftp://x.io/a")).toBeNull();
+    expect(codeSpanWebUrl("javascript:alert(1)")).toBeNull();
+    expect(codeSpanWebUrl("mailto:a@x.io")).toBeNull();
+    expect(codeSpanWebUrl("file:///Users/a/x")).toBeNull();
+    expect(codeSpanWebUrl("https://")).toBeNull();
+    expect(codeSpanWebUrl('https://x.io/"onmouseover=1')).toBeNull();
+    expect(codeSpanWebUrl("")).toBeNull();
   });
 });
 

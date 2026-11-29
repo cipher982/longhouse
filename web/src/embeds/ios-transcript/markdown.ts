@@ -1,6 +1,7 @@
 import { escapeHtml } from "./escape";
 import {
   classifyLinkTarget,
+  codeSpanWebUrl,
   parseCodeCitation,
   shortenHomeCodePath,
 } from "../../shared/session/model/linkTargets";
@@ -24,9 +25,13 @@ const INLINE_SPECIAL = /[\\`[!<]|https?:\/\//g;
 const CODE_SPECIAL = /[\\`]/g;
 const AUTOLINK = /^<((?:https?:\/\/|mailto:|file:)[^\s<>]+)>/i;
 
-function codeSpanHtml(body: string): string {
+/** `allowLinks` is false inside a link's label, where another link would nest. */
+function codeSpanHtml(body: string, allowLinks: boolean): string {
   let text = body.replace(/\n/g, " ");
   if (text.length > 2 && text.startsWith(" ") && text.endsWith(" ") && text.trim()) text = text.slice(1, -1);
+  // A code span that is one web URL opens like any other link, still styled as code.
+  const url = allowLinks ? codeSpanWebUrl(text) : null;
+  if (url) return `<a href="${escapeHtml(url)}" rel="noreferrer noopener"><code>${escapeHtml(text)}</code></a>`;
   const short = shortenHomeCodePath(text);
   return short
     ? `<code title="${escapeHtml(text)}">${escapeHtml(short)}</code>`
@@ -197,7 +202,7 @@ function renderInline(source: string, allowLinks: boolean): string {
         i += n;
         continue;
       }
-      emit(codeSpanHtml(s.slice(i + n, close)));
+      emit(codeSpanHtml(s.slice(i + n, close), allowLinks));
       i = close + n;
       continue;
     }

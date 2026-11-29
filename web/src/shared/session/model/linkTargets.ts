@@ -62,6 +62,19 @@ export function shortenHomeCodePath(text: string): string | null {
   return shortenHome(text);
 }
 
+// A host after the scheme, then no whitespace, quotes, angle brackets or backticks.
+const CODE_SPAN_WEB_URL = /^https?:\/\/[^\s/?#"'<>`]+[^\s"'<>`]*$/i;
+
+/**
+ * Agents often put a web address in backticks. A code span that is one
+ * http(s) URL and nothing else is still that address, so it renders as a link
+ * that keeps its code styling. Returns the trimmed URL, else null.
+ */
+export function codeSpanWebUrl(text: string): string | null {
+  const url = text.trim();
+  return CODE_SPAN_WEB_URL.test(url) ? url : null;
+}
+
 /** A local file reference, or null for web URLs, anchors and other schemes. */
 export function parseFileTarget(raw: string): FileTarget | null {
   let s = raw.trim();

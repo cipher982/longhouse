@@ -60,6 +60,22 @@ describe("inline markdown", () => {
     );
   });
 
+  it("links a code span that is one web URL and keeps it a code span", () => {
+    expect(inlineMarkdown("Site: `https://my-self-driving-g-wagon.drose.io/` is live.")).toBe(
+      'Site: <a href="https://my-self-driving-g-wagon.drose.io/" rel="noreferrer noopener"><code>https://my-self-driving-g-wagon.drose.io/</code></a> is live.',
+    );
+    expect(inlineMarkdown("`curl https://x.io` `javascript:alert(1)` `mailto:a@x.io`")).toBe(
+      "<code>curl https://x.io</code> <code>javascript:alert(1)</code> <code>mailto:a@x.io</code>",
+    );
+    expect(markdownToHtml("```\nhttps://x.io/fenced\n```")).toBe("<pre><code>https://x.io/fenced</code></pre>");
+  });
+
+  it("does not nest a link inside a link whose label is a URL code span", () => {
+    expect(inlineMarkdown("[`https://a.io`](https://b.io)")).toBe(
+      '<a href="https://b.io" rel="noreferrer noopener"><code>https://a.io</code></a>',
+    );
+  });
+
   it("handles double-backtick spans holding a backtick", () => {
     expect(inlineMarkdown("`` a`b ``")).toBe("<code>a`b</code>");
     expect(inlineMarkdown("unclosed ` tick")).toBe("unclosed ` tick");

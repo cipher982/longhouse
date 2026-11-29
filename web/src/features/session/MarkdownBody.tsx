@@ -3,6 +3,7 @@ import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform 
 import remarkGfm from "remark-gfm";
 import {
   classifyLinkTarget,
+  codeSpanWebUrl,
   parseCodeCitation,
   shortenHomeCodePath,
 } from "../../shared/session/model/linkTargets";
@@ -132,7 +133,28 @@ function MarkdownTable({ children }: { children?: ReactNode }) {
 interface MdastNode {
   type: string;
   value?: string;
+  url?: string;
   children?: MdastNode[];
+}
+
+/**
+ * Wraps an inline code span that is one web URL (`https://x.io/`) in a link,
+ * so it opens like any other link and the `a` component vets it. Code inside
+ * a link already is left alone, and fences are `code` nodes, not `inlineCode`.
+ */
+function remarkCodeSpanLinks() {
+  const visit = (node: MdastNode) => {
+    if (!node.children || node.type === "link" || node.type === "linkReference") return;
+    node.children = node.children.map((child) => {
+      const url = child.type === "inlineCode" && child.value ? codeSpanWebUrl(child.value) : null;
+      if (url) return { type: "link", url, children: [child] };
+      visit(child);
+      return child;
+    });
+  };
+  return (tree: MdastNode) => {
+    visit(tree);
+  };
 }
 
 /**
@@ -168,8 +190,8 @@ function remarkSoftBreaks() {
   };
 }
 
-export const MARKDOWN_PLUGINS = [remarkGfm];
-const MARKDOWN_PLUGINS_WITH_BREAKS = [remarkGfm, remarkSoftBreaks];
+export const MARKDOWN_PLUGINS = [remarkGfm, remarkCodeSpanLinks];
+const MARKDOWN_PLUGINS_WITH_BREAKS = [remarkGfm, remarkCodeSpanLinks, remarkSoftBreaks];
 
 /**
  * Link and image targets reach their components untouched so they can tell a

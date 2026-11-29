@@ -29,6 +29,34 @@ describe("MarkdownBody link targets", () => {
     expect(links.every((a) => a.getAttribute("target") === "_blank")).toBe(true);
   });
 
+  it("links a code span that is one web URL and keeps its code styling", () => {
+    const { container } = render(
+      <MarkdownBody content={"Site: `https://my-self-driving-g-wagon.drose.io/` is live."} />,
+    );
+    const link = container.querySelector("a");
+    expect(link?.getAttribute("href")).toBe("https://my-self-driving-g-wagon.drose.io/");
+    expect(link?.getAttribute("target")).toBe("_blank");
+    expect(link?.getAttribute("rel")).toBe("noreferrer noopener");
+    expect(link?.querySelector("code")?.textContent).toBe("https://my-self-driving-g-wagon.drose.io/");
+  });
+
+  it("keeps other code spans and fences as plain code", () => {
+    const { container } = render(
+      <MarkdownBody
+        content={"Run `curl https://x.io` or `javascript:alert(1)` or `mailto:a@x.io`.\n\n```\nhttps://x.io/fenced\n```"}
+      />,
+    );
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.textContent).toContain("https://x.io/fenced");
+  });
+
+  it("does not nest a link inside a link whose label is a URL code span", () => {
+    const { container } = render(<MarkdownBody content={"[`https://a.io`](https://b.io)"} />);
+    const links = [...container.querySelectorAll("a")];
+    expect(links.map((a) => a.getAttribute("href"))).toEqual(["https://b.io"]);
+    expect(links[0].querySelector("code")?.textContent).toBe("https://a.io");
+  });
+
   it("never emits a script or anchor href", () => {
     const { container } = render(<MarkdownBody content="[x](javascript:alert(1)) [y](#section)" />);
     expect(container.querySelector("a")).toBeNull();
