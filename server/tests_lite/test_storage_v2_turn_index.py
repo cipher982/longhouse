@@ -127,6 +127,9 @@ class _Session:
         session = self
 
         class Pool:
+            async def read_many(self, items, **kwargs):
+                return [await self.read(object_path, object_hash, **kwargs) for object_path, object_hash in items]
+
             async def read(self, object_path, *_args, **_kwargs):
                 return session.decoded[object_path]
 

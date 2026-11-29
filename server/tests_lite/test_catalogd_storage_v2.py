@@ -1092,9 +1092,12 @@ async def test_render_manifest_object_cursor_pages_concatenate_to_one_page(daemo
                 "before_order_key": None,
             }
             whole = await client.call("storage.session.render_manifest.v2", {**params, "limit": 1_000})
+            assert whole["abandoned_events"] == 0
             paged, cursor, truncated = [], None, True
             while truncated:
                 page = await client.call("storage.session.render_manifest.v2", {**params, "limit": 2, "object_cursor": cursor})
+                # Only the first page pays for the generation-wide count.
+                assert page["abandoned_events"] == (0 if cursor is None else None)
                 paged.extend(page["objects"])
                 truncated = page["objects_truncated"]
                 last = page["objects"][-1]

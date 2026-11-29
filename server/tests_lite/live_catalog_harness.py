@@ -491,13 +491,18 @@ class LiveCatalog:
         provider: str = "codex",
         session_facts_overrides: dict[str, Any] | None = None,
         now: datetime | None = None,
+        generation_id: UUID | None = None,
     ) -> SeededSession:
-        """Seal a raw + render pair on disk and commit it to the live catalog."""
+        """Seal a raw + render pair on disk and commit it to the live catalog.
+
+        Pass the same ``generation_id`` to append another envelope to one
+        render generation, the way a long live session accumulates objects.
+        """
 
         session_id = session_id or uuid4()
         now = now or datetime.now(UTC).replace(microsecond=0)
         source_epoch = uuid4()
-        generation_id = uuid4()
+        generation_id = generation_id or uuid4()
         thread_id = str(uuid4())
         opaque_source_id = f"machine-agent/{source_epoch}.jsonl"
         records = tuple(RawRecord(source_position=index, data=text.encode()) for index, text in enumerate(texts))

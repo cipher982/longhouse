@@ -18,6 +18,7 @@ from zerg.services.raw_object_workers import _OwnedProcessPool
 from zerg.services.raw_object_workers import storage_v2_root
 from zerg.services.raw_object_workers import write_queue_deadline
 from zerg.storage_v2.render_objects import DecodedRenderObject
+from zerg.storage_v2.render_objects import RenderObjectError
 from zerg.storage_v2.render_objects import RenderObjectSpec
 from zerg.storage_v2.render_objects import SealedRenderObject
 from zerg.storage_v2.render_objects import read_render_object
@@ -41,6 +42,24 @@ def _seal_in_worker(root: str, spec: RenderObjectSpec) -> SealedRenderObject:
 
 def _read_in_worker(root: str, object_path: str, expected_object_hash: str) -> DecodedRenderObject:
     return read_render_object(Path(root), object_path, expected_object_hash=expected_object_hash)
+
+
+def _read_many_in_worker(root: str, items: tuple[tuple[str, str], ...]) -> list[DecodedRenderObject | RenderObjectError]:
+    """Read several objects in one round trip; each failure stays with its item.
+
+    A caller may read ahead of what it ends up using, so an object it never
+    reaches must not fail the objects it does: the error is returned in place
+    and raised only by the caller that consumes it.
+    """
+
+    root_path = Path(root)
+    results: list[DecodedRenderObject | RenderObjectError] = []
+    for object_path, expected_object_hash in items:
+        try:
+            results.append(read_render_object(root_path, object_path, expected_object_hash=expected_object_hash))
+        except RenderObjectError as exc:
+            results.append(exc)
+    return results
 
 
 def _worker_ping() -> int:
@@ -231,8 +250,8 @@ class RenderObjectWorkerPool:
             if task is None:
                 task = asyncio.create_task(
                     self._read_with_recovery(
-                        object_path,
-                        expected_object_hash,
+                        _read_in_worker,
+                        (str(self.root), object_path, expected_object_hash),
                         lane=lane,
                         queue_timeout_seconds=queue_timeout_seconds,
                         operation_timeout_seconds=operation_timeout_seconds,
@@ -250,8 +269,38 @@ class RenderObjectWorkerPool:
                 task.add_done_callback(forget)
             return await asyncio.shield(task)
         return await self._read_with_recovery(
-            object_path,
-            expected_object_hash,
+            _read_in_worker,
+            (str(self.root), object_path, expected_object_hash),
+            lane=lane,
+            queue_timeout_seconds=queue_timeout_seconds,
+            operation_timeout_seconds=operation_timeout_seconds,
+        )
+
+    async def read_many(
+        self,
+        items: list[tuple[str, str]],
+        *,
+        lane: str = "user",
+        queue_timeout_seconds: float = 0.25,
+        operation_timeout_seconds: float = 3.0,
+    ) -> list[DecodedRenderObject | RenderObjectError]:
+        """Read ``(object_path, object_hash)`` pairs in one worker round trip.
+
+        Each element is the decoded object or the error reading that one object,
+        in input order. A page of small objects otherwise pays one process round
+        trip per object, which costs as much as decoding it. Callers bound the
+        batch (count and bytes) so one call stays within the operation deadline.
+        """
+
+        if self._closed:
+            raise RenderObjectWorkerError("render worker pool is closed")
+        if lane not in {"user", "background"}:
+            raise ValueError("render read lane must be user or background")
+        if not items:
+            return []
+        return await self._read_with_recovery(
+            _read_many_in_worker,
+            (str(self.root), tuple(items)),
             lane=lane,
             queue_timeout_seconds=queue_timeout_seconds,
             operation_timeout_seconds=operation_timeout_seconds,
@@ -259,13 +308,13 @@ class RenderObjectWorkerPool:
 
     async def _read_with_recovery(
         self,
-        object_path: str,
-        expected_object_hash: str,
+        fn: Any,
+        args: tuple[Any, ...],
         *,
         lane: str,
         queue_timeout_seconds: float,
         operation_timeout_seconds: float,
-    ) -> DecodedRenderObject:
+    ) -> Any:
         owner = self._pool_for_lane(lane)
         if not await owner.recover():
             raise RenderObjectWorkerBusy(f"render {lane} workers are unavailable while child cleanup is pending")
@@ -280,13 +329,7 @@ class RenderObjectWorkerPool:
             for attempt in range(2):
                 executor = owner.executor
                 try:
-                    future = owner.submit(
-                        executor,
-                        _read_in_worker,
-                        str(self.root),
-                        object_path,
-                        expected_object_hash,
-                    )
+                    future = owner.submit(executor, fn, *args)
                     async with asyncio.timeout(operation_timeout_seconds):
                         return await asyncio.shield(future)
                 except BrokenProcessPool:

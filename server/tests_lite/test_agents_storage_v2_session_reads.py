@@ -246,7 +246,12 @@ async def test_machine_session_reads_use_storage_v2_without_legacy_db(monkeypatc
         calls.append(kwargs)
         return _workspace(session_id)
 
+    async def build_projection(**kwargs):
+        calls.append(kwargs)
+        return _workspace(session_id)["projection"]
+
     monkeypatch.setattr(agents_sessions, "build_storage_v2_workspace", build_workspace)
+    monkeypatch.setattr(agents_sessions, "build_storage_v2_projection", build_projection)
     # These four reads are served entirely from the catalog. They take no archive
     # session at all, so no environment -- TESTING included -- can hand them one.
     for endpoint in (

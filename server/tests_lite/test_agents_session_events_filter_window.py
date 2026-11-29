@@ -97,6 +97,16 @@ def _workspace_factory(session_id, roles: list[str]):
     return build_workspace
 
 
+def _projection_of(build_workspace):
+    """The events route reads only a workspace's projection."""
+
+    async def build_projection(**kwargs):
+        workspace = await build_workspace(**kwargs)
+        return None if workspace is None else workspace["projection"]
+
+    return build_projection
+
+
 async def _get_events(session_id, *, roles, limit, anchor="start"):
     return await agents_sessions.get_session_events(
         session_id=session_id,
@@ -120,7 +130,7 @@ async def test_role_filter_reaches_past_the_page_window(monkeypatch):
     """The reported failure: three-event window, no assistant events in it."""
     session_id = uuid4()
     roles = ["user", "system", "user"] + ["assistant"] * 10
-    monkeypatch.setattr(agents_sessions, "build_storage_v2_workspace", _workspace_factory(session_id, roles))
+    monkeypatch.setattr(agents_sessions, "build_storage_v2_projection", _projection_of(_workspace_factory(session_id, roles)))
 
     result = await _get_events(session_id, roles="assistant", limit=3)
 
@@ -140,7 +150,7 @@ async def test_unfiltered_reads_do_not_over_collect(monkeypatch):
         seen.append(int(kwargs["limit"]))
         return await inner(**kwargs)
 
-    monkeypatch.setattr(agents_sessions, "build_storage_v2_workspace", build_workspace)
+    monkeypatch.setattr(agents_sessions, "build_storage_v2_projection", _projection_of(build_workspace))
 
     result = await _get_events(session_id, roles=None, limit=5)
 
@@ -153,7 +163,7 @@ async def test_trimmed_page_resumes_after_the_last_returned_event(monkeypatch):
     """A cursor pointing past the scan would skip matches the trim discarded."""
     session_id = uuid4()
     roles = ["user"] + ["assistant"] * 20
-    monkeypatch.setattr(agents_sessions, "build_storage_v2_workspace", _workspace_factory(session_id, roles))
+    monkeypatch.setattr(agents_sessions, "build_storage_v2_projection", _projection_of(_workspace_factory(session_id, roles)))
 
     result = await _get_events(session_id, roles="assistant", limit=2)
 
@@ -166,7 +176,7 @@ async def test_trimmed_page_resumes_after_the_last_returned_event(monkeypatch):
 async def test_tail_anchor_keeps_the_newest_matches(monkeypatch):
     session_id = uuid4()
     roles = ["user"] + ["assistant"] * 20
-    monkeypatch.setattr(agents_sessions, "build_storage_v2_workspace", _workspace_factory(session_id, roles))
+    monkeypatch.setattr(agents_sessions, "build_storage_v2_projection", _projection_of(_workspace_factory(session_id, roles)))
 
     result = await _get_events(session_id, roles="assistant", limit=2, anchor="tail")
 
@@ -336,7 +346,7 @@ async def test_query_filter_matches_tool_input_and_pairs_sibling_tool_result(mon
             },
         }
 
-    monkeypatch.setattr(agents_sessions, "build_storage_v2_workspace", build_workspace)
+    monkeypatch.setattr(agents_sessions, "build_storage_v2_projection", _projection_of(build_workspace))
 
     res = await agents_sessions.get_session_events(
         session_id=session_id,

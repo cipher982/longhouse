@@ -7,6 +7,7 @@ import base64
 import gzip
 import hashlib
 import logging
+from collections import deque
 from datetime import datetime
 from datetime import timezone
 from typing import Optional
@@ -34,6 +35,22 @@ logger = logging.getLogger(__name__)
 # Object-level replication is the answer for these; until that path is cut over,
 # this warning is how the offending sessions stay visible.
 ARCHIVE_BUNDLE_WARN_BYTES = 64 * 1024 * 1024
+
+# Reading a session's raw objects. The dogfood session the Life Hub sync
+# fetches every run holds 10.9k raw objects (43 MB, 4 KB each): at 8
+# descriptors per manifest call and one worker round trip per object, its
+# bundle took 18-30 s, almost all of it per-call overhead. A 256-descriptor
+# page is 43 manifest calls for that session and about 180 KB of descriptors
+# per call. A batch of at most 64 objects or 8 MiB of payload is one round
+# trip; two batches in flight keep the single user-read worker busy while the
+# app process appends the previous one, and bound decoded objects held at once
+# to about 16 MiB. A batch waits for a worker slot rather than failing after
+# the 0.25 s an interactive read allows, since the bundle holds both slots.
+ARCHIVE_MANIFEST_PAGE = 256
+ARCHIVE_READ_BATCH_OBJECTS = 64
+ARCHIVE_READ_BATCH_BYTES = 8 * 1024 * 1024
+ARCHIVE_READS_IN_FLIGHT = 2
+ARCHIVE_READ_QUEUE_TIMEOUT_SECONDS = 5.0
 
 
 class SessionArchivePayloadResponse(BaseModel):
@@ -147,40 +164,7 @@ async def build_storage_v2_archive_bundle(
         raise RuntimeError("catalog omitted session facts")
     projected = project_catalog_session_facts(facts, observed_at=observed_at)
 
-    payload = bytearray()
-    after_source_key: str | None = None
-    workers = get_raw_object_worker_pool()
-    while True:
-        manifest = await catalog.call(
-            "storage.session.raw_manifest.v2",
-            {
-                "session_id": str(session_id),
-                "owner_id": str(owner_id),
-                "after_source_key": after_source_key,
-                "limit": 8,
-            },
-        )
-        objects = manifest.get("objects")
-        if not isinstance(objects, list):
-            raise RuntimeError("catalog returned an invalid raw manifest")
-        if not objects:
-            break
-        for item in objects:
-            if not isinstance(item, dict):
-                raise RuntimeError("catalog returned an invalid raw object")
-            try:
-                decoded = await workers.read(str(item["object_path"]), str(item["object_hash"]), str(item["tenant_id"]))
-            except (KeyError, RawObjectCorruptError, RawObjectWorkerError) as exc:
-                raise RawObjectWorkerError("immutable raw object could not be verified") from exc
-            if decoded.envelope_id != item.get("envelope_id") or decoded.spec.session_id != session_id:
-                raise RawObjectCorruptError("raw object does not match its catalog manifest")
-            for record in decoded.spec.records:
-                payload.extend(record.data)
-                if not record.data.endswith(b"\n"):
-                    payload.extend(b"\n")
-        after_source_key = _storage_source_key(objects[-1])
-        if manifest.get("objects_truncated") is not True:
-            break
+    payload = await _read_raw_session_payload(catalog, get_raw_object_worker_pool(), session_id=session_id, owner_id=owner_id)
 
     if len(payload) >= ARCHIVE_BUNDLE_WARN_BYTES:
         logger.warning(
@@ -236,6 +220,95 @@ async def build_storage_v2_archive_bundle(
             jsonl_b64_gzip=encoded_payload,
         ),
     )
+
+
+async def _raw_manifest_batches(catalog, *, session_id: UUID, owner_id: int):
+    """The session's raw objects in source order, as read batches bounded in count and bytes."""
+
+    after_source_key: str | None = None
+    while True:
+        manifest = await catalog.call(
+            "storage.session.raw_manifest.v2",
+            {
+                "session_id": str(session_id),
+                "owner_id": str(owner_id),
+                "after_source_key": after_source_key,
+                "limit": ARCHIVE_MANIFEST_PAGE,
+            },
+        )
+        objects = manifest.get("objects")
+        if not isinstance(objects, list):
+            raise RuntimeError("catalog returned an invalid raw manifest")
+        if not objects:
+            return
+        batch: list[dict] = []
+        batch_bytes = 0
+        for item in objects:
+            if not isinstance(item, dict):
+                raise RuntimeError("catalog returned an invalid raw object")
+            size = int(item.get("uncompressed_size") or 0)
+            if batch and (len(batch) >= ARCHIVE_READ_BATCH_OBJECTS or batch_bytes + size > ARCHIVE_READ_BATCH_BYTES):
+                yield batch
+                batch, batch_bytes = [], 0
+            batch.append(item)
+            batch_bytes += size
+        if batch:
+            yield batch
+        after_source_key = _storage_source_key(objects[-1])
+        if manifest.get("objects_truncated") is not True:
+            return
+
+
+async def _read_raw_session_payload(catalog, workers, *, session_id: UUID, owner_id: int) -> bytearray:
+    """Concatenate a session's raw records in source order.
+
+    The manifest is paged ARCHIVE_MANIFEST_PAGE descriptors at a time and the
+    objects are read in batches, one worker round trip each, with at most
+    ARCHIVE_READS_IN_FLIGHT batches outstanding. Results are appended in
+    manifest order, so the bytes are the ones a one-object-at-a-time read
+    produced; decoded objects held at once are bounded by the in-flight
+    batches, never the session.
+    """
+
+    async def read_batch(batch: list[dict]) -> list[object]:
+        try:
+            triples = [(str(item["object_path"]), str(item["object_hash"]), str(item["tenant_id"])) for item in batch]
+            results = await workers.read_many(triples, queue_timeout_seconds=ARCHIVE_READ_QUEUE_TIMEOUT_SECONDS)
+        except (KeyError, RawObjectCorruptError, RawObjectWorkerError) as exc:
+            raise RawObjectWorkerError("immutable raw object could not be verified") from exc
+        return results
+
+    payload = bytearray()
+
+    def append(batch: list[dict], results: list[object]) -> None:
+        for item, decoded in zip(batch, results, strict=True):
+            if isinstance(decoded, RawObjectCorruptError):
+                raise RawObjectWorkerError("immutable raw object could not be verified") from decoded
+            if isinstance(decoded, BaseException):
+                raise decoded
+            if decoded.envelope_id != item.get("envelope_id") or decoded.spec.session_id != session_id:
+                raise RawObjectCorruptError("raw object does not match its catalog manifest")
+            for record in decoded.spec.records:
+                payload.extend(record.data)
+                if not record.data.endswith(b"\n"):
+                    payload.extend(b"\n")
+
+    in_flight: deque[tuple[list[dict], asyncio.Task]] = deque()
+    try:
+        async for batch in _raw_manifest_batches(catalog, session_id=session_id, owner_id=owner_id):
+            in_flight.append((batch, asyncio.create_task(read_batch(batch))))
+            if len(in_flight) >= ARCHIVE_READS_IN_FLIGHT:
+                done_batch, task = in_flight.popleft()
+                append(done_batch, await task)
+        while in_flight:
+            done_batch, task = in_flight.popleft()
+            append(done_batch, await task)
+    finally:
+        for _batch, task in in_flight:
+            task.cancel()
+        if in_flight:
+            await asyncio.gather(*(task for _batch, task in in_flight), return_exceptions=True)
+    return payload
 
 
 def _storage_source_key(item: dict[str, object]) -> str:

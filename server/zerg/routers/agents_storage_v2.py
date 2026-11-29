@@ -114,7 +114,19 @@ _RENDER_MANIFEST_LIMIT = 1_000
 # of shipping all 1000 descriptors on every open.
 _RENDER_MANIFEST_FIRST_PAGE = 32
 _RENDER_MANIFEST_GROWTH = 4
+# Objects are consumed two at a time: the page's stop rule and Claude's branch
+# inference are evaluated at that granularity, so it is part of the response.
 _RENDER_READ_BATCH = 2
+# Reading is decoupled from consuming. Each worker round trip costs about as
+# much as decoding a small object, and a live session's objects are small (the
+# dogfood session behind the external poller: 10.8k objects, 1.7 KB each, about
+# 140 per 200-event page). Reads therefore go ahead in growing batches (2, 4,
+# ..., 32 objects), so a page that stops after two objects reads at most four,
+# and a long page pays one round trip per 32. Unconsumed read-ahead is dropped,
+# so memory is bounded by the batch: at most 32 objects and about 4 MiB of
+# payload beyond what the page itself needs.
+_RENDER_READ_AHEAD_MAX_OBJECTS = 32
+_RENDER_READ_AHEAD_MAX_BYTES = 4 * 1024 * 1024
 _MAX_MEDIA_CLAIMS = 512
 _SESSION_DETAIL_READ_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 # Refusals that mean "the writer is busy", not "your request is wrong". Those
@@ -1531,6 +1543,30 @@ def _render_record_order_key(decoded, record: RenderRecord) -> tuple[int, str, s
     )
 
 
+def _manifest_event_count(item: object) -> int:
+    """Events a manifest descriptor says its object holds; unknown counts as many."""
+    count = item.get("event_count") if isinstance(item, dict) else None
+    return count if type(count) is int and count >= 0 else _RENDER_READ_AHEAD_MAX_OBJECTS * 1_000
+
+
+def _render_manifest_first_page(*, anchor: str, limit: int) -> int:
+    """How many object descriptors the first manifest call asks for.
+
+    A tail read usually stops within a few objects, and the catalog serves a
+    tail page in index order, so growing pages cost little. A start-anchored
+    read pages forward through history (the external poller: 200 events per
+    page from the start), and the catalog sorts every object after the cursor
+    on each call, so one call sized to the page replaces three. Every object
+    holds at least one event and a page stops once it holds ``limit + 1``, so
+    ``limit + 2`` descriptors cover a page whose objects each show an event,
+    plus the next descriptor the stop rule reads.
+    """
+
+    if anchor != "start":
+        return _RENDER_MANIFEST_FIRST_PAGE
+    return min(max(_RENDER_MANIFEST_FIRST_PAGE, limit + 2), _RENDER_MANIFEST_LIMIT)
+
+
 def _claude_abandoned_event_ids(
     records: list[tuple[tuple[int, str, str, str, str, int, int], RenderRecord]],
 ) -> set[str]:
@@ -1944,7 +1980,7 @@ async def _read_storage_v2_session_events_page_admitted(
                     "anchor": anchor,
                     "after_order_key": cursor_order_key if anchor == "start" else None,
                     "before_order_key": cursor_order_key if anchor == "tail" else None,
-                    "limit": _RENDER_MANIFEST_FIRST_PAGE,
+                    "limit": _render_manifest_first_page(anchor=anchor, limit=limit),
                 },
                 timeout_seconds=_SESSION_DETAIL_CATALOG_TIMEOUT_SECONDS,
             )
@@ -2051,6 +2087,57 @@ async def _read_storage_v2_session_events_page_admitted(
         return bool(more)
 
     workers = get_render_object_worker_pool()
+    read_ahead: dict[int, object] = {}
+    read_ahead_end = 0
+    read_ahead_size = _RENDER_READ_BATCH
+
+    async def read_objects(start: int, count: int, *, events_wanted: int | None) -> list[object]:
+        """Decoded objects ``[start, start + count)``, reading ahead in batches.
+
+        ``events_wanted`` bounds the read-ahead by the manifest's event counts:
+        once the objects from ``start`` hold that many events, reading further
+        is a guess the page will likely not need. ``None`` reads ahead freely.
+        """
+        nonlocal read_ahead_end, read_ahead_size
+        if start + count > read_ahead_end:
+            first = max(start, read_ahead_end)
+            covered = sum(_manifest_event_count(objects[index]) for index in range(start, first))
+            stop = first
+            budget = _RENDER_READ_AHEAD_MAX_BYTES
+            limit_index = min(len(objects), max(start + count, first + read_ahead_size))
+            while stop < limit_index:
+                item = objects[stop]
+                # Objects the page needs are always read; read-ahead stops at
+                # a descriptor it cannot use, at the byte budget, or once the
+                # objects already chosen hold the events the page still wants.
+                if stop >= start + count and (
+                    not isinstance(item, dict)
+                    or "object_path" not in item
+                    or "object_hash" not in item
+                    or int(item.get("uncompressed_size") or 0) > budget
+                    or (events_wanted is not None and covered >= events_wanted)
+                ):
+                    break
+                if isinstance(item, dict):
+                    budget -= int(item.get("uncompressed_size") or 0)
+                covered += _manifest_event_count(item)
+                stop += 1
+            batch = objects[first:stop]
+            results = await workers.read_many(
+                [(str(item["object_path"]), str(item["object_hash"])) for item in batch],
+                lane="user",
+                queue_timeout_seconds=_SESSION_DETAIL_WORKER_QUEUE_TIMEOUT_SECONDS,
+            )
+            for offset, result in enumerate(results):
+                read_ahead[first + offset] = result
+            read_ahead_end = stop
+            read_ahead_size = min(read_ahead_size * 2, _RENDER_READ_AHEAD_MAX_OBJECTS)
+        decoded = [read_ahead.pop(index) for index in range(start, start + count)]
+        for result in decoded:
+            if isinstance(result, BaseException):
+                raise result
+        return decoded
+
     ordered_events: list[tuple[tuple[int, str, str, str, str, int, int], dict[str, object]]] = []
     claude_generation = False
     claude_branch_records: list[tuple[tuple[int, str, str, str, str, int, int], RenderRecord]] = []
@@ -2065,16 +2152,13 @@ async def _read_storage_v2_session_events_page_admitted(
                 raise ValueError("render object manifest is invalid")
             object_read_started = monotonic()
             try:
-                decoded_batch = await asyncio.gather(
-                    *(
-                        workers.read(
-                            str(item["object_path"]),
-                            str(item["object_hash"]),
-                            lane="user",
-                            queue_timeout_seconds=_SESSION_DETAIL_WORKER_QUEUE_TIMEOUT_SECONDS,
-                        )
-                        for item in batch_manifests
-                    )
+                decoded_batch = await read_objects(
+                    next_object_index,
+                    len(batch_manifests),
+                    # A start-anchored Claude page reads its whole manifest
+                    # window (branch inference); every other page stops once
+                    # it holds `limit` events past its cursor.
+                    events_wanted=None if claude_generation and anchor == "start" else max(0, limit + 1 - len(ordered_events)),
                 )
             finally:
                 object_read_duration_ms += (monotonic() - object_read_started) * 1000.0

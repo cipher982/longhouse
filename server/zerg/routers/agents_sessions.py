@@ -103,6 +103,7 @@ from zerg.services.startup_context import load_startup_context_items
 from zerg.services.startup_context import render_startup_context
 from zerg.services.storage_v2_export import build_storage_v2_raw_export
 from zerg.services.storage_v2_turn_index import read_session_turn_index
+from zerg.services.storage_v2_workspace import build_storage_v2_projection
 from zerg.services.storage_v2_workspace import build_storage_v2_workspace
 from zerg.services.storage_v2_workspace import read_storage_v2_event_bodies
 from zerg.services.timeline_session_listing import TimelineSessionListParams
@@ -1338,7 +1339,7 @@ async def get_session_events(
     # trim — same shape as the tail endpoint.
     filtered = role_filter is not None or tool_name is not None or query is not None
     scan_limit = min(limit * _FILTERED_SCAN_FACTOR, _FILTERED_SCAN_CEILING) if filtered else limit
-    workspace = await build_storage_v2_workspace(
+    projection = await build_storage_v2_projection(
         session_id=session_id,
         owner_id=int(owner_id),
         branch_mode=branch_mode,
@@ -1346,9 +1347,8 @@ async def get_session_events(
         cursor=cursor,
         anchor=anchor,
     )
-    if workspace is None:
+    if projection is None:
         raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
-    projection = workspace["projection"]
     all_events = [item["event"] for item in projection["items"] if item.get("kind") == "event" and item.get("event")]
     events = list(all_events)
     if tool_name is not None:
@@ -1427,7 +1427,7 @@ async def get_session_projection(
             detail="Storage-v2 projection pagination uses cursor instead of offset",
         )
     owner_id = owner_id_from_caller(_auth)
-    workspace = await build_storage_v2_workspace(
+    projection = await build_storage_v2_projection(
         session_id=session_id,
         owner_id=int(owner_id),
         branch_mode=branch_mode,
@@ -1435,9 +1435,9 @@ async def get_session_projection(
         cursor=cursor,
         anchor=anchor,
     )
-    if workspace is None:
+    if projection is None:
         raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
-    return workspace["projection"]
+    return projection
 
 
 @router.get("/sessions/{session_id}/workspace")

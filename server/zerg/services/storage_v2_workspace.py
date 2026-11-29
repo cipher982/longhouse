@@ -400,13 +400,125 @@ def _workspace_envelope(
     """Build one workspace shape; archive readiness only controls its event page."""
 
     control_only = storage is None
-    input_origins = input_origins_by_event(receipts, session_id, owner_id)
     facts = facts or []
+    items, turn_ends = _page_items(
+        owner_id=owner_id,
+        session_id=session_id,
+        session=session,
+        anchor=anchor,
+        cursor=cursor,
+        page=page,
+        receipts=receipts,
+        facts=facts,
+        media_refs=media_refs,
+    )
+    events = page.get("events") if page is not None else []
+    latest_event_id = str(events[-1]["event_id"]) if events else None
+    fingerprint_payload = {
+        "session_commit_seq": session_commit_seq,
+        "storage_commit_seq": storage.get("commit_seq") if storage is not None else None,
+        "control_only": control_only,
+        "generation_id": page.get("generation_id") if page is not None else None,
+        "latest_event_id": latest_event_id,
+        "next_cursor": page.get("next_cursor") if page is not None else None,
+    }
+    fingerprint = hashlib.sha256(json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    session_json = session.model_dump(mode="json")
+    session_json["input_receipts"] = receipts
+    session_json["last_turn"] = last_turn(facts, turn_ends)
+    session_json["recap"] = recap(facts)
+    session_state_obj = getattr(session, "session_state", None)
+    last_user_ts = getattr(session_state_obj, "last_user_input_at", None)
+    if last_user_ts is None:
+        turn_obj = getattr(session_state_obj, "turn", None)
+        last_user_ts = getattr(turn_obj, "started_at", None)
+    for event in reversed(events):
+        if event.get("role") == "user" and event.get("interaction_kind") not in {
+            "compaction_boundary",
+            "provider_notification",
+            "provider_reasoning",
+        }:
+            ev_ts = event.get("timestamp")
+            if ev_ts:
+                if last_user_ts is None or str(ev_ts) > str(last_user_ts):
+                    last_user_ts = ev_ts
+            break
+    activity_obj = getattr(session_state_obj, "activity", None)
+    session_json["checklist"] = project_checklist(
+        facts,
+        last_user_input_at=last_user_ts,
+        activity_state=getattr(activity_obj, "state", None),
+    )
+    session_json["selected_model"] = getattr(session, "selected_model", None)
+    hud = project_session_hud(
+        facts,
+        None,
+        delegation=getattr(getattr(session, "session_state", None), "delegation", None),
+        fallback_model=session_json["selected_model"],
+        base_hud=session_json,
+    )
+    session_json["usage_latest"] = hud["usage_latest"]
+    session_json["permission_mode"] = hud["permission_mode"]
+    session_json["provider_title"] = hud["provider_title"]
+    session_json["worktree"] = hud["worktree"]
+    session_json["session_crons"] = hud["session_crons"]
+    session_json["pending_background_agent_count"] = hud["pending_background_agent_count"]
+    storage_session = storage.get("session") if storage is not None else None
+    return {
+        "session": session_json,
+        # The server's transcript revision, also when the projection is
+        # skipped: the one number a page compares with what it holds.
+        "transcript_revision": transcript_revision(session),
+        "thread": {
+            "root_session_id": str(session_id),
+            "head_session_id": str(session_id),
+            "sessions": [session_json],
+        },
+        "projection": _projection(
+            session_id=session_id,
+            session=session,
+            branch_mode=branch_mode,
+            anchor=anchor,
+            cursor=cursor,
+            page=page,
+            items=items,
+        ),
+        "workspace_revision": {
+            "latest_event_id": latest_event_id,
+            "latest_session_updated_at": storage_session.get("updated_at") if isinstance(storage_session, dict) else None,
+            "latest_runtime_signal_at": None,
+            "runtime_version_sum": 0,
+            "pause_request_count": 0,
+            "pause_request_fingerprint": None,
+            "managed_control_count": 1 if session.capabilities.live_control_available or session.capabilities.can_start_turn else 0,
+            "managed_control_fingerprint": None,
+            "live_preview_updated_at": None,
+            "thread_session_count": 1,
+            "fingerprint": fingerprint,
+        },
+        "control_only": control_only,
+    }
+
+
+def _page_items(
+    *,
+    owner_id: int,
+    session_id: UUID,
+    session,
+    anchor: str,
+    cursor: str | None,
+    page: dict[str, object] | None,
+    receipts: list[dict[str, object]],
+    facts: list[dict[str, object]],
+    media_refs: list[dict[str, object]] | None,
+) -> tuple[list[dict[str, object]], dict[str, dict[str, object]]]:
+    """Project one transcript page into served items, and the turn ends it used."""
+
+    input_origins = input_origins_by_event(receipts, session_id, owner_id)
     media_by_owner = _media_refs_by_owner(media_refs or [], owner_id=owner_id)
     events = page.get("events") if page is not None else []
     if not isinstance(events, list) or any(not isinstance(event, dict) for event in events):
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The render projection is invalid.")
-    abandoned_events = int(page.get("abandoned_events") or 0) if page is not None else 0
     completed_tool_call_ids = {str(event["tool_call_id"]) for event in events if event.get("role") == "tool" and event.get("tool_call_id")}
     session_run = getattr(getattr(session, "session_state", None), "run", None)
     cursor_run_ended = getattr(session, "provider", None) == "cursor" and getattr(session_run, "lifecycle", None) == "ended"
@@ -539,96 +651,36 @@ def _workspace_envelope(
                     continue
             deduped_items.append(item)
         items = deduped_items
-    latest_event_id = str(events[-1]["event_id"]) if events else None
-    fingerprint_payload = {
-        "session_commit_seq": session_commit_seq,
-        "storage_commit_seq": storage.get("commit_seq") if storage is not None else None,
-        "control_only": control_only,
-        "generation_id": page.get("generation_id") if page is not None else None,
-        "latest_event_id": latest_event_id,
-        "next_cursor": page.get("next_cursor") if page is not None else None,
-    }
-    fingerprint = hashlib.sha256(json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    session_json = session.model_dump(mode="json")
-    session_json["input_receipts"] = receipts
-    session_json["last_turn"] = last_turn(facts, turn_ends)
-    session_json["recap"] = recap(facts)
-    session_state_obj = getattr(session, "session_state", None)
-    last_user_ts = getattr(session_state_obj, "last_user_input_at", None)
-    if last_user_ts is None:
-        turn_obj = getattr(session_state_obj, "turn", None)
-        last_user_ts = getattr(turn_obj, "started_at", None)
-    for event in reversed(events):
-        if event.get("role") == "user" and event.get("interaction_kind") not in {
-            "compaction_boundary",
-            "provider_notification",
-            "provider_reasoning",
-        }:
-            ev_ts = event.get("timestamp")
-            if ev_ts:
-                if last_user_ts is None or str(ev_ts) > str(last_user_ts):
-                    last_user_ts = ev_ts
-            break
-    activity_obj = getattr(session_state_obj, "activity", None)
-    session_json["checklist"] = project_checklist(
-        facts,
-        last_user_input_at=last_user_ts,
-        activity_state=getattr(activity_obj, "state", None),
-    )
-    session_json["selected_model"] = getattr(session, "selected_model", None)
-    hud = project_session_hud(
-        facts,
-        None,
-        delegation=getattr(getattr(session, "session_state", None), "delegation", None),
-        fallback_model=session_json["selected_model"],
-        base_hud=session_json,
-    )
-    session_json["usage_latest"] = hud["usage_latest"]
-    session_json["permission_mode"] = hud["permission_mode"]
-    session_json["provider_title"] = hud["provider_title"]
-    session_json["worktree"] = hud["worktree"]
-    session_json["session_crons"] = hud["session_crons"]
-    session_json["pending_background_agent_count"] = hud["pending_background_agent_count"]
-    storage_session = storage.get("session") if storage is not None else None
+    return items, turn_ends
+
+
+def _projection(
+    *,
+    session_id: UUID,
+    session,
+    branch_mode: str,
+    anchor: str,
+    cursor: str | None,
+    page: dict[str, object] | None,
+    items: list[dict[str, object]],
+) -> dict[str, object]:
+    """The served projection for one page: the shape `/events` and `/projection` return."""
+
+    total = int(page.get("total") or 0) if page is not None else 0
     return {
-        "session": session_json,
-        # The server's transcript revision, also when the projection is
-        # skipped: the one number a page compares with what it holds.
+        "root_session_id": str(session_id),
+        "focus_session_id": str(session_id),
+        "head_session_id": str(session_id),
+        "path_session_ids": [str(session_id)],
+        "items": items,
+        "total": total,
+        "page_offset": (max(0, total - len(items)) if anchor == "tail" and cursor is None else 0),
+        "branch_mode": branch_mode,
+        "abandoned_events": int(page.get("abandoned_events") or 0) if page is not None else 0,
+        "generation_id": page.get("generation_id") if page is not None else None,
+        "next_cursor": page.get("next_cursor") if page is not None else None,
+        "has_more": page.get("has_more") is True if page is not None else False,
         "transcript_revision": transcript_revision(session),
-        "thread": {
-            "root_session_id": str(session_id),
-            "head_session_id": str(session_id),
-            "sessions": [session_json],
-        },
-        "projection": {
-            "root_session_id": str(session_id),
-            "focus_session_id": str(session_id),
-            "head_session_id": str(session_id),
-            "path_session_ids": [str(session_id)],
-            "items": items,
-            "total": total,
-            "page_offset": (max(0, total - len(items)) if anchor == "tail" and cursor is None else 0),
-            "branch_mode": branch_mode,
-            "abandoned_events": abandoned_events,
-            "generation_id": page.get("generation_id") if page is not None else None,
-            "next_cursor": page.get("next_cursor") if page is not None else None,
-            "has_more": page.get("has_more") is True if page is not None else False,
-            "transcript_revision": transcript_revision(session),
-        },
-        "workspace_revision": {
-            "latest_event_id": latest_event_id,
-            "latest_session_updated_at": storage_session.get("updated_at") if isinstance(storage_session, dict) else None,
-            "latest_runtime_signal_at": None,
-            "runtime_version_sum": 0,
-            "pause_request_count": 0,
-            "pause_request_fingerprint": None,
-            "managed_control_count": 1 if session.capabilities.live_control_available or session.capabilities.can_start_turn else 0,
-            "managed_control_fingerprint": None,
-            "live_preview_updated_at": None,
-            "thread_session_count": 1,
-            "fingerprint": fingerprint,
-        },
-        "control_only": control_only,
     }
 
 
@@ -681,48 +733,74 @@ async def build_storage_v2_workspace(
     return lite_workspace(workspace)
 
 
-async def _build_storage_v2_workspace(
-    *,
+async def _read_session_and_storage(
+    catalogd,
     session_id: UUID,
+    *,
     owner_id: int,
-    branch_mode: str,
-    limit: int,
-    cursor: str | None,
-    anchor: str,
-    timing: ServerTimingRecorder | None,
-    include_projection: bool = True,
-) -> dict[str, object] | None:
-    catalogd = get_catalogd_client()
-    if catalogd is None:
-        if get_settings().testing:
-            return None
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The session catalog is unavailable.")
-    timing = timing or ServerTimingRecorder()
+    timing: ServerTimingRecorder,
+) -> tuple[object, str, dict[str, object] | None]:
+    """The session shell and its storage read, issued together.
+
+    Both precede the transcript page, so the facts and revision they carry stay
+    a lower bound on the page's rows; neither depends on the other. Run in
+    series they cost the sum of two catalog reads on every open and every
+    `/events` page (live p50 39 ms and 30 ms). The storage read matters only
+    when the session exists, so its failure is ignored when the session is
+    absent, exactly as when it was never issued.
+    """
+
+    async def read_session():
+        with timing.span("catalog_session"):
+            return await asyncio.to_thread(read_live_catalog_session, session_id, owner_id=owner_id)
+
+    async def read_storage():
+        with timing.span("storage_manifest"):
+            return await catalogd.call(
+                "storage.session.read.v2",
+                {"session_id": str(session_id)},
+                timeout_seconds=_SESSION_DETAIL_CATALOG_TIMEOUT_SECONDS,
+            )
+
+    session_result, storage_result = await asyncio.gather(read_session(), read_storage(), return_exceptions=True)
+    if isinstance(session_result, CatalogReadError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The session catalog is unavailable."
+        ) from session_result
+    if isinstance(session_result, BaseException):
+        raise session_result
+    session, _provider_alias, session_commit_seq = session_result
+    if session is None:
+        return None, session_commit_seq, None
+    if isinstance(storage_result, (CatalogRemoteError, CatalogUnavailable)):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The session catalog is unavailable."
+        ) from storage_result
+    if isinstance(storage_result, BaseException):
+        raise storage_result
+    return session, session_commit_seq, storage_result
+
+
+async def _resolve_storage_v2_session(
+    catalogd,
+    session_id: UUID,
+    *,
+    owner_id: int,
+    timing: ServerTimingRecorder,
+) -> tuple[UUID, object, str, dict[str, object] | None, dict[str, object] | None] | None:
+    """Resolve a requested id (or its alias) to a served session.
+
+    Returns ``(session_id, session, session_commit_seq, storage, storage_result)``
+    where ``storage`` is the found storage read or None for a session without
+    durable history yet, and None when nothing is served under this id.
+    """
+
     alias_resolution_attempted = False
     while True:
-        try:
-            with timing.span("catalog_session"):
-                session, _provider_alias, session_commit_seq = await asyncio.to_thread(
-                    read_live_catalog_session,
-                    session_id,
-                    owner_id=owner_id,
-                )
-        except CatalogReadError as exc:
-            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The session catalog is unavailable.") from exc
-        if session is None:
-            storage = None
-        else:
-            try:
-                with timing.span("storage_manifest"):
-                    storage_result = await catalogd.call(
-                        "storage.session.read.v2",
-                        {"session_id": str(session_id)},
-                        timeout_seconds=_SESSION_DETAIL_CATALOG_TIMEOUT_SECONDS,
-                    )
-            except (CatalogRemoteError, CatalogUnavailable) as exc:
-                raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The session catalog is unavailable.") from exc
-            storage = storage_result if storage_result.get("found") is True else None
-
+        session, session_commit_seq, storage_result = await _read_session_and_storage(
+            catalogd, session_id, owner_id=owner_id, timing=timing
+        )
+        storage = storage_result if storage_result is not None and storage_result.get("found") is True else None
         storage_session = storage.get("session") if storage is not None else None
         retired = isinstance(storage_session, dict) and (
             storage_session.get("raw_state") == "retired" or storage_session.get("render_state") == "retired"
@@ -743,62 +821,82 @@ async def _build_storage_v2_workspace(
                 continue
         if session is None or retired:
             return None
-        break
-
-    if storage is None:
-        if not (getattr(session, "origin_kind", None) == "console" or session.capabilities.live_control_available):
-            return None
-        page = None
-    else:
-        if not isinstance(storage_session, dict) or str(storage_session.get("owner_id")) != str(owner_id):
+        if storage is None:
+            if not (getattr(session, "origin_kind", None) == "console" or session.capabilities.live_control_available):
+                return None
+        elif not isinstance(storage_session, dict) or str(storage_session.get("owner_id")) != str(owner_id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} not found")
-        # Provenance rides the session read above (coalesced and exempt from
-        # the catalog read lane); separate list calls were rejected as "read
-        # lane is full" on a busy hosted catalog and the page silently lost
-        # its facts. Older catalogs without the keys fall back to the RPCs.
-        page = (
-            await read_storage_v2_session_events_page(
-                session_id=session_id,
-                owner_id=str(owner_id),
-                cursor=cursor,
-                anchor=anchor,
-                limit=limit,
-                branch_mode=branch_mode,
-                timing=timing,
-            )
-            if include_projection
-            else None
-        )
-        if "provider_facts" in storage_result and "input_receipts" in storage_result:
-            facts = provider_facts_from_rows(storage_result.get("provider_facts"))
-            receipts = input_receipts_from_rows(storage_result.get("input_receipts"))
-        else:
-            receipts, facts = await asyncio.gather(
-                session_input_receipts(catalogd, session_id),
-                session_provider_facts(catalogd, session_id),
-            )
-        # Media rides the same coalesced session read as the facts above; a
-        # catalog that predates the key simply has no images to place.
-        media_refs = storage_result.get("media_refs")
-        return _workspace_envelope(
-            owner_id=owner_id,
-            session_id=session_id,
-            session=session,
-            session_commit_seq=session_commit_seq,
-            branch_mode=branch_mode,
-            anchor=anchor,
-            cursor=cursor,
-            storage=storage,
-            page=page,
-            receipts=receipts,
-            facts=facts,
-            # Media tokens are minted per row; without rows there is nothing to place.
-            media_refs=media_refs if isinstance(media_refs, list) and page is not None else [],
+        return session_id, session, session_commit_seq, storage, storage_result
+
+
+async def _session_provenance(
+    catalogd,
+    session_id: UUID,
+    storage_result: dict[str, object] | None,
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    """Input receipts and provider facts, from the storage read when it carries them.
+
+    Provenance rides the session read (coalesced and exempt from the catalog
+    read lane); separate list calls were rejected as "read lane is full" on a
+    busy hosted catalog and the page silently lost its facts. Older catalogs
+    without the keys, and control-only sessions, fall back to the RPCs.
+    """
+
+    if storage_result is not None and "provider_facts" in storage_result and "input_receipts" in storage_result:
+        return input_receipts_from_rows(storage_result.get("input_receipts")), provider_facts_from_rows(
+            storage_result.get("provider_facts")
         )
     receipts, facts = await asyncio.gather(
         session_input_receipts(catalogd, session_id),
         session_provider_facts(catalogd, session_id),
     )
+    return receipts, facts
+
+
+def _catalogd_or_unavailable():
+    catalogd = get_catalogd_client()
+    if catalogd is None and not get_settings().testing:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The session catalog is unavailable.")
+    return catalogd
+
+
+async def _build_storage_v2_workspace(
+    *,
+    session_id: UUID,
+    owner_id: int,
+    branch_mode: str,
+    limit: int,
+    cursor: str | None,
+    anchor: str,
+    timing: ServerTimingRecorder | None,
+    include_projection: bool = True,
+) -> dict[str, object] | None:
+    catalogd = _catalogd_or_unavailable()
+    if catalogd is None:
+        return None
+    timing = timing or ServerTimingRecorder()
+    resolved = await _resolve_storage_v2_session(catalogd, session_id, owner_id=owner_id, timing=timing)
+    if resolved is None:
+        return None
+    session_id, session, session_commit_seq, storage, storage_result = resolved
+    page = (
+        await read_storage_v2_session_events_page(
+            session_id=session_id,
+            owner_id=str(owner_id),
+            cursor=cursor,
+            anchor=anchor,
+            limit=limit,
+            branch_mode=branch_mode,
+            timing=timing,
+        )
+        if storage is not None and include_projection
+        else None
+    )
+    receipts, facts = await _session_provenance(catalogd, session_id, storage)
+    # Media rides the same coalesced session read as the facts above; a
+    # catalog that predates the key simply has no images to place. Media
+    # tokens are minted per row; without rows there is nothing to place.
+    media_refs = storage_result.get("media_refs") if storage is not None and storage_result is not None else None
     return _workspace_envelope(
         owner_id=owner_id,
         session_id=session_id,
@@ -811,6 +909,73 @@ async def _build_storage_v2_workspace(
         page=page,
         receipts=receipts,
         facts=facts,
+        media_refs=media_refs if isinstance(media_refs, list) and page is not None else [],
+    )
+
+
+async def build_storage_v2_projection(
+    *,
+    session_id: UUID,
+    owner_id: int,
+    branch_mode: str,
+    limit: int,
+    cursor: str | None = None,
+    anchor: str = "tail",
+) -> dict[str, object] | None:
+    """Return only a workspace's ``projection``: the transcript page and its items.
+
+    `/events` and `/projection` serve this and nothing else, so they skip the
+    session header, HUD, checklist and revision fingerprint the full workspace
+    computes. The reads and the page are the workspace's own, so the
+    projection is identical to ``build_storage_v2_workspace(...)["projection"]``.
+    """
+
+    if branch_mode not in {"head", "all"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="branch_mode must be one of: head, all")
+    if anchor not in {"start", "tail"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="anchor must be one of: start, tail")
+    catalogd = _catalogd_or_unavailable()
+    if catalogd is None:
+        return None
+    timing = ServerTimingRecorder()
+    resolved = await _resolve_storage_v2_session(catalogd, session_id, owner_id=owner_id, timing=timing)
+    if resolved is None:
+        return None
+    session_id, session, _session_commit_seq, storage, storage_result = resolved
+    page = (
+        await read_storage_v2_session_events_page(
+            session_id=session_id,
+            owner_id=str(owner_id),
+            cursor=cursor,
+            anchor=anchor,
+            limit=limit,
+            branch_mode=branch_mode,
+            timing=timing,
+        )
+        if storage is not None
+        else None
+    )
+    receipts, facts = await _session_provenance(catalogd, session_id, storage)
+    media_refs = storage_result.get("media_refs") if storage is not None and storage_result is not None else None
+    items, _turn_ends = _page_items(
+        owner_id=owner_id,
+        session_id=session_id,
+        session=session,
+        anchor=anchor,
+        cursor=cursor,
+        page=page,
+        receipts=receipts,
+        facts=facts,
+        media_refs=media_refs if isinstance(media_refs, list) and page is not None else [],
+    )
+    return _projection(
+        session_id=session_id,
+        session=session,
+        branch_mode=branch_mode,
+        anchor=anchor,
+        cursor=cursor,
+        page=page,
+        items=items,
     )
 
 
@@ -895,4 +1060,4 @@ async def read_storage_v2_event_bodies(
     }
 
 
-__all__ = ["DETAIL_LITE", "EVENT_BODIES_MAX", "build_storage_v2_workspace", "read_storage_v2_event_bodies"]
+__all__ = ["DETAIL_LITE", "EVENT_BODIES_MAX", "build_storage_v2_projection", "build_storage_v2_workspace", "read_storage_v2_event_bodies"]
