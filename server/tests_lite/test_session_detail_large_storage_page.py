@@ -166,6 +166,9 @@ class _RenderPool:
         self.generation_id = generation_id
         self.read_count = 0
 
+    async def read_many(self, items, **kwargs) -> list[DecodedRenderObject]:
+        return [await self.read(object_path, object_hash, **kwargs) for object_path, object_hash in items]
+
     async def read(
         self,
         object_path: str,

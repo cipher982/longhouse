@@ -29,6 +29,7 @@ from zerg.storage_v2.object_store import ObjectStoreValidationError
 from zerg.storage_v2.raw_objects import MAX_COMPRESSED_BYTES
 from zerg.storage_v2.raw_objects import DecodedRawObject
 from zerg.storage_v2.raw_objects import RawObjectCorruptError
+from zerg.storage_v2.raw_objects import RawObjectError
 from zerg.storage_v2.raw_objects import RawObjectSpec
 from zerg.storage_v2.raw_objects import SealedRawObject
 from zerg.storage_v2.raw_objects import read_raw_object_from_store
@@ -98,6 +99,18 @@ def _read_in_worker(root: str, object_path: str, expected_object_hash: str, tena
         expected_object_hash=expected_object_hash,
         expected_tenant_id=tenant_id,
     )
+
+
+def _read_many_in_worker(root: str, items: tuple[tuple[str, str, str], ...]) -> list[DecodedRawObject | RawObjectError]:
+    """Read several raw objects in one round trip; each failure stays with its item."""
+
+    results: list[DecodedRawObject | RawObjectError] = []
+    for object_path, expected_object_hash, tenant_id in items:
+        try:
+            results.append(_read_in_worker(root, object_path, expected_object_hash, tenant_id))
+        except RawObjectError as exc:
+            results.append(exc)
+    return results
 
 
 def _read_compressed_in_worker(root: str, object_path: str, expected_object_hash: str, tenant_id: str) -> bytes:
@@ -647,6 +660,46 @@ class RawObjectWorkerPool:
 
             task.add_done_callback(forget)
         return await asyncio.shield(task)
+
+    async def read_many(
+        self,
+        items: list[tuple[str, str, str]],
+        *,
+        lane: str = "user",
+        queue_timeout_seconds: float = 0.25,
+        operation_timeout_seconds: float = 3.0,
+    ) -> list[DecodedRawObject | RawObjectError]:
+        """Read ``(object_path, object_hash, tenant_id)`` triples in one worker round trip.
+
+        Each element is the decoded object or the error reading that one
+        object, in input order. Callers bound the batch (count and bytes) so
+        one call stays within the operation deadline and its memory bound.
+        """
+
+        if self._closed:
+            raise RawObjectWorkerError("raw worker pool is closed")
+        if lane not in {"user", "live", "repair"}:
+            raise ValueError("raw read lane must be user, live, or repair")
+        if not items:
+            return []
+        owner = self._pool_for_lane(lane)
+        if not await owner.recover():
+            raise RawObjectWorkerBusy(f"raw {lane} workers are unavailable while child cleanup is pending")
+        slots = self._user_read_slots if lane == "user" else self._live_slots if lane == "live" else self._repair_slots
+        try:
+            async with asyncio.timeout(queue_timeout_seconds):
+                await slots.acquire()
+        except TimeoutError as exc:
+            raise RawObjectWorkerBusy(f"raw {lane} read queue is full") from exc
+        return await self._run_once_with_recovery(
+            _read_many_in_worker,
+            (str(self.root), tuple(items)),
+            what="read",
+            lane=lane,
+            queue_timeout_seconds=queue_timeout_seconds,
+            timeout_seconds=operation_timeout_seconds,
+            slots=slots,
+        )
 
     async def _read_with_recovery(
         self,

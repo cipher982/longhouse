@@ -2117,19 +2117,24 @@ class StorageMixin:
                     object_table.c.retired_at.is_(None),
                     object_table.c.event_count > 0,
                 )
-                branch_counts = connection.execute(
-                    select(
-                        func.count(),
-                        func.count(object_table.c.abandoned_events),
-                        func.coalesce(func.sum(object_table.c.abandoned_events), 0),
-                    ).where(
-                        object_table.c.generation_id == requested_generation,
-                        object_table.c.retired_at.is_(None),
-                        object_table.c.event_count > 0,
-                    )
-                ).one()
-                if branch_counts[0] == branch_counts[1]:
-                    abandoned_events = int(branch_counts[2])
+                # The generation-wide count visits every object of the
+                # generation (24 ms on a 10.8k-object session). A continuation
+                # page (object_cursor) extends a manifest whose first page
+                # already carried it, so only the first page pays for it.
+                if object_cursor is None:
+                    branch_counts = connection.execute(
+                        select(
+                            func.count(),
+                            func.count(object_table.c.abandoned_events),
+                            func.coalesce(func.sum(object_table.c.abandoned_events), 0),
+                        ).where(
+                            object_table.c.generation_id == requested_generation,
+                            object_table.c.retired_at.is_(None),
+                            object_table.c.event_count > 0,
+                        )
+                    ).one()
+                    if branch_counts[0] == branch_counts[1]:
+                        abandoned_events = int(branch_counts[2])
                 if after_order_key is not None:
                     after_values = tuple(json.loads(after_order_key))
                     statement = statement.where(

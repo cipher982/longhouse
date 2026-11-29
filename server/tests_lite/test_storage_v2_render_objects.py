@@ -1776,9 +1776,10 @@ async def test_identical_user_reads_share_one_inflight_decode(tmp_path, monkeypa
     release = asyncio.Event()
     decoded = SimpleNamespace(object_hash="a" * 64)
 
-    async def slow_read(object_path, expected_object_hash, **_kwargs):
+    async def slow_read(_fn, args, **_kwargs):
         nonlocal calls
         calls += 1
+        _root, object_path, expected_object_hash = args
         assert object_path == "render.zst"
         assert expected_object_hash == "a" * 64
         started.set()

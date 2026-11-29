@@ -89,6 +89,9 @@ class _InlineRenderPool:
         assert lane in {"live", "repair"}
         return seal_render_object(self.root, spec)
 
+    async def read_many(self, items, **kwargs):
+        return [await self.read(object_path, object_hash, **kwargs) for object_path, object_hash in items]
+
     async def read(self, object_path, expected_object_hash, *, lane, queue_timeout_seconds=None):
         assert queue_timeout_seconds == 4.25
         assert lane == "user"
@@ -96,6 +99,9 @@ class _InlineRenderPool:
 
 
 class _BusyRenderReadPool:
+    async def read_many(self, items, **kwargs):
+        return [await self.read(object_path, object_hash, **kwargs) for object_path, object_hash in items]
+
     async def read(self, *_args, **_kwargs):
         raise storage_router.RenderObjectWorkerBusy("user read queue is full")
 
@@ -589,6 +595,9 @@ async def test_storage_v2_claude_tail_stops_after_requested_head_window_without_
         def __init__(self):
             self.reads = 0
 
+        async def read_many(self, items, **kwargs):
+            return [await self.read(object_path, object_hash, **kwargs) for object_path, object_hash in items]
+
         async def read(self, object_path, *_args, **_kwargs):
             self.reads += 1
             return decoded_by_path[object_path]
@@ -687,6 +696,9 @@ async def test_storage_v2_abandoned_prose_has_generation_counts_and_full_head_pa
             }
 
     class RenderPool:
+        async def read_many(self, items, **kwargs):
+            return [await self.read(object_path, object_hash, **kwargs) for object_path, object_hash in items]
+
         async def read(self, object_path, *_args, **_kwargs):
             return decoded_by_path[object_path]
 
@@ -2293,6 +2305,9 @@ async def test_storage_v2_render_page_drops_one_unreadable_event_instead_of_the_
             }
 
     class _RenderPool:
+        async def read_many(self, items, **kwargs):
+            return [await self.read(object_path, object_hash, **kwargs) for object_path, object_hash in items]
+
         async def read(self, *_args, **_kwargs):
             return SimpleNamespace(spec=spec, object_hash=object_hash, payload_hash=object_hash)
 
@@ -2611,6 +2626,9 @@ async def test_storage_v2_render_reader_pages_the_manifest_only_as_far_as_it_rea
             }
 
     class _RenderPool:
+        async def read_many(self, items, **kwargs):
+            return [await self.read(object_path, object_hash, **kwargs) for object_path, object_hash in items]
+
         async def read(self, object_path, *_args, **_kwargs):
             return SimpleNamespace(spec=specs[object_path], object_hash=object_path, payload_hash=object_path)
 

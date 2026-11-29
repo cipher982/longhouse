@@ -9,7 +9,7 @@
     "opencode",
     "pi"
   ],
-  "file_count": 353,
+  "file_count": 354,
   "files": [
     {
       "path": "desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/ActionSink.swift",
@@ -1958,6 +1958,14 @@
         "claude",
         "codex",
         "opencode"
+      ]
+    },
+    {
+      "path": "server/tests_lite/test_session_events_page_reads.py",
+      "providers": [
+        "claude",
+        "codex",
+        "cursor"
       ]
     },
     {
