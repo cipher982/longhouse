@@ -81,6 +81,7 @@ ui_sweep:
 
 runtime_image:
   - '.dockerignore'
+  - '.cargo/config.toml'  # the engine build in the image reads it
   - 'bun.lock'
   - 'package.json'
   - 'e2e/package.json'

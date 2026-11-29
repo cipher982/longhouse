@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Every build-context COPY source in docker/runtime.dockerfile survives .dockerignore.
+"""Every build-context COPY source in docker/runtime.dockerfile survives .dockerignore,
+and is a runtime input in .github/path-filters.yml.
 
 .dockerignore here starts with `*` and re-includes what the image needs, so a new
 COPY source that nobody allowlisted only fails when Release builds the image
@@ -19,6 +20,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts" / "ops"))
+import dogfood_sensitive_paths as paths  # noqa: E402
+from release_plan import runtime_image_globs  # noqa: E402
+
 DOCKERFILE = ROOT / "docker" / "runtime.dockerfile"
 DOCKERIGNORE = ROOT / ".dockerignore"
 
@@ -83,17 +88,40 @@ def copy_sources(text: str) -> list[str]:
     return sources
 
 
+def is_runtime_input(source: str, globs: list[str]) -> bool:
+    """True when a change to `source` (a file, or anything under a directory) counts as a runtime change."""
+    path = source.strip("/")
+    patterns = [paths.compile_glob(glob) for glob in globs]
+    # A directory source is covered when a file inside it matches (`server/**` covers `server/`).
+    return any(pattern.fullmatch(name) for name in (path, f"{path}/x") for pattern in patterns)
+
+
 def main() -> int:
     rules = load_rules(DOCKERIGNORE.read_text(encoding="utf-8"))
     sources = copy_sources(DOCKERFILE.read_text(encoding="utf-8"))
+    failed = False
     missing = [src for src in sources if not is_included(src, rules)]
     if missing:
         print("docker/runtime.dockerfile copies paths .dockerignore excludes from the build context:", file=sys.stderr)
         for src in missing:
             print(f"  {src}", file=sys.stderr)
         print("Add a `!<path>` line to .dockerignore for each.", file=sys.stderr)
+        failed = True
+    # Release deploys only when a commit range touches a `runtime_image` path
+    # (scripts/ops/release_plan.py), so a COPY source outside that list ships
+    # nothing when it alone changes (.cargo/config.toml was; 77c7ec089 fixed
+    # transcript_census.py the same way).
+    globs = runtime_image_globs()
+    untracked = [src for src in sources if not is_runtime_input(src, globs)]
+    if untracked:
+        print("docker/runtime.dockerfile copies paths the runtime_image filter does not list:", file=sys.stderr)
+        for src in untracked:
+            print(f"  {src}", file=sys.stderr)
+        print("Add each to `runtime_image` in .github/path-filters.yml, or a change to it never deploys.", file=sys.stderr)
+        failed = True
+    if failed:
         return 1
-    print(f"dockerignore copies: OK ({len(sources)} COPY sources in the build context)")
+    print(f"dockerignore copies: OK ({len(sources)} COPY sources in the build context, all runtime inputs)")
     return 0
 
 
