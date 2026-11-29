@@ -27,7 +27,16 @@ from zerg.storage_v2.render_objects import RenderObjectCorruptError
 logger = logging.getLogger(__name__)
 
 PROJECTOR = "search-v2"
+# Manifests (and object decodes) per catalog read, for objects searchd lacks.
 PAGE_SIZE = 100
+# Snapshot ids per catalog read (the catalog's cap). One page covers every
+# session on the dogfood catalog, whose largest generation holds 13.9k live
+# objects.
+ID_PAGE_SIZE = 20_000
+# Ids per searchd reuse call, which is one write transaction. Admitting 2,000
+# memberships holds searchd's writer for tens of milliseconds; a whole 14.7k
+# snapshot in one call held it for 0.2-0.6 s in a local measurement.
+REUSE_BATCH_SIZE = 2_000
 # catalogd is a deliberate single writer. Multiple idle workers each poll the
 # claim ledger twice per second, so a default of four created enough write
 # pressure to starve interactive search reads on the production corpus even at
@@ -153,95 +162,122 @@ class SearchV2Projector:
             logger.warning("Search-v2 projection failed session=%s code=%s error=%s", session_value, code, message)
 
     async def _project(self, *, session_id: str, claimed_revision: int) -> None:
+        # One revision reads, from the catalog, the frozen snapshot's ids (one
+        # narrow listing) and manifests only for the objects searchd does not
+        # already hold; searchd admits every id it holds under this generation
+        # in calls of 2,000. Paging whole manifests 100 at a time cost a
+        # 14.7k-object session about 150 catalog reads per revision. The
+        # published set is still exactly the catalog's snapshot: searchd
+        # checks the full id set's hash, count and event total at publish.
+        #
+        # A pure commit_seq delta (objects newer than the last published
+        # revision) would skip even the id listing, but it is not safe: a host
+        # rebuild replaces an object's id in place, so the old id leaves the
+        # snapshot without any retirement row to say so.
         generation_id: str | None = None
         after_object_id: str | None = None
         expected_objects: int | None = None
         expected_events: int | None = None
         session: dict[str, Any] | None = None
         object_ids: list[str] = []
+        missing: list[str] = []
         indexed_events = 0
         while True:
             page = await self.catalog.call(
-                "storage.session.render_objects.list.v2",
+                "storage.session.render_objects.ids.v2",
                 {
                     "session_id": session_id,
                     "generation_id": generation_id,
                     "snapshot_revision": claimed_revision,
                     "after_object_id": after_object_id,
-                    "limit": PAGE_SIZE,
+                    "limit": ID_PAGE_SIZE,
                 },
             )
             if page.get("deleted") is True or page.get("retired") is True:
                 await self.search.call("search.session.delete.v2", {"session_id": session_id})
                 return
-            if page.get("found") is not True:
-                raise SearchProjectionError("session_missing", "storage session is not available for projection")
-            if str(page.get("snapshot_revision")) != str(claimed_revision):
-                raise SearchProjectionError("revision_drift", "catalog changed the claimed projector revision")
-            page_generation = _uuid(page.get("generation_id"), "generation_id")
-            if generation_id is None:
-                generation_id = page_generation
-                session_value = page.get("session")
-                if not isinstance(session_value, dict):
-                    raise SearchProjectionError("invalid_catalog_response", "catalog omitted storage session facts")
-                session = session_value
-                expected_objects = _count(page.get("snapshot_object_count"), "snapshot_object_count")
-                expected_events = _count(page.get("snapshot_event_count"), "snapshot_event_count")
-            elif page_generation != generation_id:
-                raise SearchProjectionError("generation_drift", "render generation changed during frozen projection")
-            if (
-                _count(page.get("snapshot_object_count"), "snapshot_object_count") != expected_objects
-                or _count(page.get("snapshot_event_count"), "snapshot_event_count") != expected_events
-            ):
-                raise SearchProjectionError("revision_drift", "render snapshot counts changed during projection")
-            objects = page.get("objects")
-            if not isinstance(objects, list):
-                raise SearchProjectionError("invalid_catalog_response", "catalog returned invalid render objects")
-            # Admit everything this page already holds before decoding anything.
-            # Render objects are content-addressed, so an object searchd already
-            # has under this generation is byte-identical and re-deriving it is
-            # pure waste -- but the waste is paid in storage reads and raw
-            # interaction replay, before `index_object` ever gets to short-circuit.
-            # A session appended to over days re-indexed every object on every
-            # revision, which is why the largest sessions never finished inside
-            # their lease and were re-claimed indefinitely.
-            page_object_ids = [
-                _hash(manifest.get("object_id") if isinstance(manifest, dict) else None, "object_id") for manifest in objects
-            ]
-            reuse = await self.search.call(
-                "search.index.objects.reuse.v2",
-                {
-                    "session_id": session_id,
-                    "generation_id": generation_id,
-                    "desired_revision": str(claimed_revision),
-                    "object_ids": page_object_ids,
-                },
+            generation_id, session, expected_objects, expected_events = self._check_snapshot_page(
+                page,
+                claimed_revision=claimed_revision,
+                generation_id=generation_id,
+                session=session,
+                expected=(expected_objects, expected_events),
             )
-            reused = reuse.get("reused")
-            if not isinstance(reused, dict):
-                raise SearchProjectionError("invalid_search_response", "searchd returned an invalid object reuse map")
-            for manifest, object_id in zip(objects, page_object_ids, strict=True):
-                if object_id in reused:
-                    event_count = int(reused[object_id])
-                else:
-                    event_count = await self._index_object(
-                        manifest=manifest,
-                        session_id=session_id,
-                        generation_id=generation_id,
-                        claimed_revision=claimed_revision,
-                        session=session,
-                    )
+            page_ids = page.get("object_ids")
+            if not isinstance(page_ids, list):
+                raise SearchProjectionError("invalid_catalog_response", "catalog returned invalid render object ids")
+            page_object_ids = [_hash(object_id, "object_id") for object_id in page_ids]
+            for object_id in page_object_ids:
                 if object_ids and object_id <= object_ids[-1]:
                     raise SearchProjectionError("invalid_catalog_response", "render object page is not strictly ordered")
                 object_ids.append(object_id)
-                indexed_events += event_count
+            # Render objects are content-addressed, so an object searchd already
+            # has under this generation is byte-identical: admitting it costs one
+            # membership row, where re-deriving it costs a storage read and a
+            # decode. Only the remainder needs its manifest.
+            for start in range(0, len(page_object_ids), REUSE_BATCH_SIZE):
+                batch = page_object_ids[start : start + REUSE_BATCH_SIZE]
+                reuse = await self.search.call(
+                    "search.index.objects.reuse.v2",
+                    {
+                        "session_id": session_id,
+                        "generation_id": generation_id,
+                        "desired_revision": str(claimed_revision),
+                        "object_ids": batch,
+                    },
+                )
+                reused = reuse.get("reused")
+                if not isinstance(reused, dict):
+                    raise SearchProjectionError("invalid_search_response", "searchd returned an invalid object reuse map")
+                for object_id in batch:
+                    if object_id in reused:
+                        indexed_events += int(reused[object_id])
+                    else:
+                        missing.append(object_id)
             if page.get("has_more") is not True:
                 break
-            if not objects:
+            if not page_object_ids:
                 raise SearchProjectionError("invalid_catalog_response", "catalog returned an empty truncated page")
             after_object_id = object_ids[-1]
 
         assert generation_id is not None and session is not None
+        for start in range(0, len(missing), PAGE_SIZE):
+            wanted = missing[start : start + PAGE_SIZE]
+            read = await self.catalog.call(
+                "storage.session.render_objects.read.v2",
+                {
+                    "session_id": session_id,
+                    "generation_id": generation_id,
+                    "snapshot_revision": claimed_revision,
+                    "object_ids": wanted,
+                },
+            )
+            if read.get("deleted") is True or read.get("retired") is True:
+                await self.search.call("search.session.delete.v2", {"session_id": session_id})
+                return
+            if read.get("found") is not True or str(read.get("snapshot_revision")) != str(claimed_revision):
+                raise SearchProjectionError("revision_drift", "catalog changed the claimed projector revision")
+            if read.get("generation_id") != generation_id:
+                raise SearchProjectionError("generation_drift", "render generation changed during frozen projection")
+            objects = read.get("objects")
+            if not isinstance(objects, list):
+                raise SearchProjectionError("invalid_catalog_response", "catalog returned invalid render objects")
+            by_id = {
+                _hash(manifest.get("object_id") if isinstance(manifest, dict) else None, "object_id"): manifest for manifest in objects
+            }
+            if set(by_id) != set(wanted):
+                # An id listed a moment ago is no longer in the frozen snapshot:
+                # a host rebuild replaced it. Retry the claim from a new listing.
+                raise SearchProjectionError("revision_drift", "render snapshot objects changed during projection")
+            for object_id in wanted:
+                indexed_events += await self._index_object(
+                    manifest=by_id[object_id],
+                    session_id=session_id,
+                    generation_id=generation_id,
+                    claimed_revision=claimed_revision,
+                    session=session,
+                )
+
         if len(object_ids) != expected_objects or indexed_events != expected_events:
             raise SearchProjectionError("projection_lag", "render object coverage does not match the frozen manifest")
         owner_id = session.get("owner_id")
@@ -281,6 +317,34 @@ class SearchV2Projector:
         )
         if published.get("published") is not True:
             raise SearchProjectionError("projection_lag", "searchd did not publish the exact render object set")
+
+    @staticmethod
+    def _check_snapshot_page(
+        page: dict[str, Any],
+        *,
+        claimed_revision: int,
+        generation_id: str | None,
+        session: dict[str, Any] | None,
+        expected: tuple[int | None, int | None],
+    ) -> tuple[str, dict[str, Any], int, int]:
+        if page.get("found") is not True:
+            raise SearchProjectionError("session_missing", "storage session is not available for projection")
+        if str(page.get("snapshot_revision")) != str(claimed_revision):
+            raise SearchProjectionError("revision_drift", "catalog changed the claimed projector revision")
+        page_generation = _uuid(page.get("generation_id"), "generation_id")
+        object_count = _count(page.get("snapshot_object_count"), "snapshot_object_count")
+        event_count = _count(page.get("snapshot_event_count"), "snapshot_event_count")
+        if generation_id is None:
+            session_value = page.get("session")
+            if not isinstance(session_value, dict):
+                raise SearchProjectionError("invalid_catalog_response", "catalog omitted storage session facts")
+            return page_generation, session_value, object_count, event_count
+        if page_generation != generation_id:
+            raise SearchProjectionError("generation_drift", "render generation changed during frozen projection")
+        if (object_count, event_count) != expected:
+            raise SearchProjectionError("revision_drift", "render snapshot counts changed during projection")
+        assert session is not None
+        return generation_id, session, object_count, event_count
 
     async def _index_object(
         self,

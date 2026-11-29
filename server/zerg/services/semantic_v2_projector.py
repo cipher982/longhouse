@@ -128,6 +128,11 @@ class SemanticV2Projector:
         )
         if repaired.get("complete") is not True:
             raise RuntimeError("semantic projection repair did not converge")
+        # A Claude session owes an AI title only once its semantic projection
+        # is complete, and no ingest event announces that moment.
+        from zerg.services.storage_session_titles import request_storage_title_reconcile
+
+        request_storage_title_reconcile()
 
 
 _task: asyncio.Task[None] | None = None

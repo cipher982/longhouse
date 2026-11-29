@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from bisect import bisect_right
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -2233,59 +2234,17 @@ class StorageMixin:
     ) -> dict[str, Any]:
         """Page one immutable render-object set at a claimed projector revision."""
 
-        session_table = StorageSession.__table__
-        catalog_table = LiveSessionCatalog.__table__
-        thread_table = LiveSessionThread.__table__
-        generation_table = RenderGeneration.__table__
         object_table = RenderObject.__table__
-        tombstone = LiveSessionTombstone.__table__
         session_key = str(session_id)
         observed_at = datetime.now(UTC)
         with _read_snapshot(self.engine) as connection:
-            deleted = connection.execute(
-                select(tombstone.c.deletion_revision).where(tombstone.c.session_id == session_key)
-            ).scalar_one_or_none()
-            session_row = connection.execute(select(session_table).where(session_table.c.session_id == session_key)).mappings().first()
-            canonical_device_id = connection.execute(
-                select(catalog_table.c.device_id).where(catalog_table.c.session_id == session_key)
-            ).scalar_one_or_none()
-            primary_branch_kind = connection.execute(
-                select(thread_table.c.branch_kind).where(
-                    thread_table.c.session_id == session_key,
-                    thread_table.c.is_primary == 1,
-                )
-            ).scalar_one_or_none()
-            current_generation = (
-                str(session_row["current_render_generation"])
-                if session_row is not None and session_row["current_render_generation"] is not None
-                else None
-            )
-            selected_generation = str(generation_id) if generation_id is not None else current_generation
-            generation_row = (
-                connection.execute(
-                    select(generation_table).where(
-                        generation_table.c.generation_id == selected_generation,
-                        generation_table.c.session_id == session_key,
-                    )
-                )
-                .mappings()
-                .first()
-                if selected_generation is not None
-                else None
-            )
-            base = (
-                object_table.c.session_id == session_key,
-                object_table.c.generation_id == selected_generation,
-                object_table.c.commit_seq <= snapshot_revision,
-                or_(
-                    object_table.c.retirement_revision.is_(None),
-                    object_table.c.retirement_revision > snapshot_revision,
-                ),
+            header, base = _render_snapshot_header(
+                connection, session_key=session_key, generation_id=generation_id, snapshot_revision=snapshot_revision
             )
             rows: list[Any] = []
             snapshot_object_count = 0
             snapshot_event_count = 0
-            if deleted is None and session_row is not None and generation_row is not None:
+            if base is not None:
                 counts = connection.execute(select(func.count(), func.coalesce(func.sum(object_table.c.event_count), 0)).where(*base)).one()
                 snapshot_object_count = int(counts[0])
                 snapshot_event_count = int(counts[1])
@@ -2295,35 +2254,95 @@ class StorageMixin:
                 rows = list(connection.execute(statement.order_by(object_table.c.object_id.asc()).limit(limit + 1)).mappings().all())
             has_more = len(rows) > limit
             rows = rows[:limit]
-            session_dto = _storage_session_dto(session_row) if session_row is not None and deleted is None else None
-            if session_dto is not None:
-                # Timeline scope uses the canonical live identity when it is
-                # present, retaining the immutable storage source identity for
-                # legacy/archive sessions without a live catalog row.
-                storage_device_id = session_row["machine_id"]
-                session_dto["device_id"] = (
-                    str(canonical_device_id)
-                    if canonical_device_id is not None
-                    else (str(storage_device_id) if storage_device_id is not None else None)
-                )
-                # Searchd cannot infer worker lineage from the storage session
-                # row. Carry the canonical primary-thread fact in this frozen
-                # projection snapshot so test scope never promotes a worker.
-                session_dto["primary_thread_is_worker_only"] = primary_branch_kind == "subagent"
             return {
-                "found": session_row is not None and deleted is None,
-                "deleted": deleted is not None,
-                "retired": session_row is not None and session_row["render_state"] == "retired",
-                "deletion_revision": str(deleted) if deleted is not None else None,
-                "snapshot_revision": str(snapshot_revision),
-                "current_generation_id": current_generation,
-                "generation_id": selected_generation,
-                "generation": _render_generation_dto(generation_row) if generation_row is not None else None,
-                "session": session_dto,
+                **header,
                 "snapshot_object_count": snapshot_object_count,
                 "snapshot_event_count": snapshot_event_count,
                 "objects": [_render_object_manifest_dto(row) for row in rows],
                 "has_more": has_more,
+                "commit_seq": str(_current_commit_seq(connection)),
+                "observed_at": observed_at.isoformat(),
+            }
+
+    def list_storage_session_render_object_ids(
+        self,
+        *,
+        session_id: UUID,
+        generation_id: UUID | None,
+        snapshot_revision: int,
+        after_object_id: str | None,
+        limit: int,
+    ) -> dict[str, Any]:
+        """Page only the object ids of one render snapshot, counted in the same scan.
+
+        The search projector needs every id of the snapshot (searchd publishes
+        an exact object set) but the manifest of only the objects searchd does
+        not already hold, which on an appended session is the newest one or
+        two. Paging full manifest rows 100 at a time cost a 14.7k-object
+        session about 150 catalog reads per revision, each re-counting the
+        whole snapshot. This reads two narrow columns once.
+        """
+
+        object_table = RenderObject.__table__
+        session_key = str(session_id)
+        observed_at = datetime.now(UTC)
+        with _read_snapshot(self.engine) as connection:
+            header, base = _render_snapshot_header(
+                connection, session_key=session_key, generation_id=generation_id, snapshot_revision=snapshot_revision
+            )
+            snapshot: list[tuple[str, int]] = []
+            if base is not None:
+                snapshot = [
+                    (str(object_id), int(event_count))
+                    for object_id, event_count in connection.execute(
+                        select(object_table.c.object_id, object_table.c.event_count).where(*base).order_by(object_table.c.object_id.asc())
+                    ).all()
+                ]
+            start = 0
+            if after_object_id is not None:
+                start = bisect_right([object_id for object_id, _ in snapshot], after_object_id)
+            page = snapshot[start : start + limit]
+            return {
+                **header,
+                "snapshot_object_count": len(snapshot),
+                "snapshot_event_count": sum(event_count for _, event_count in snapshot),
+                "object_ids": [object_id for object_id, _ in page],
+                "has_more": start + limit < len(snapshot),
+                "commit_seq": str(_current_commit_seq(connection)),
+                "observed_at": observed_at.isoformat(),
+            }
+
+    def read_storage_session_render_objects(
+        self,
+        *,
+        session_id: UUID,
+        generation_id: UUID,
+        snapshot_revision: int,
+        object_ids: list[str],
+    ) -> dict[str, Any]:
+        """Manifests for named objects, only where they belong to the snapshot."""
+
+        object_table = RenderObject.__table__
+        session_key = str(session_id)
+        observed_at = datetime.now(UTC)
+        with _read_snapshot(self.engine) as connection:
+            header, base = _render_snapshot_header(
+                connection, session_key=session_key, generation_id=generation_id, snapshot_revision=snapshot_revision
+            )
+            rows: list[Any] = []
+            if base is not None and object_ids:
+                rows = list(
+                    connection.execute(
+                        select(object_table)
+                        .where(object_table.c.object_id.in_(sorted(set(object_ids))), *base)
+                        .order_by(object_table.c.object_id.asc())
+                    )
+                    .mappings()
+                    .all()
+                )
+            return {
+                **header,
+                "objects": [_render_object_manifest_dto(row) for row in rows],
                 "commit_seq": str(_current_commit_seq(connection)),
                 "observed_at": observed_at.isoformat(),
             }
@@ -2704,6 +2723,95 @@ class StorageMixin:
                 ),
                 "commit_seq": str(commit_seq),
             }
+
+
+def _render_snapshot_header(
+    connection,
+    *,
+    session_key: str,
+    generation_id: UUID | str | None,
+    snapshot_revision: int,
+) -> tuple[dict[str, Any], tuple[Any, ...] | None]:
+    """Session facts of one projector snapshot, and the filter for its objects.
+
+    The filter is None when the snapshot has no readable objects (deleted,
+    unknown session, or no such generation). An object belongs to the snapshot
+    when it was admitted at or before the revision and not retired by it.
+    """
+
+    session_table = StorageSession.__table__
+    catalog_table = LiveSessionCatalog.__table__
+    thread_table = LiveSessionThread.__table__
+    generation_table = RenderGeneration.__table__
+    object_table = RenderObject.__table__
+    tombstone = LiveSessionTombstone.__table__
+    deleted = connection.execute(select(tombstone.c.deletion_revision).where(tombstone.c.session_id == session_key)).scalar_one_or_none()
+    session_row = connection.execute(select(session_table).where(session_table.c.session_id == session_key)).mappings().first()
+    canonical_device_id = connection.execute(
+        select(catalog_table.c.device_id).where(catalog_table.c.session_id == session_key)
+    ).scalar_one_or_none()
+    primary_branch_kind = connection.execute(
+        select(thread_table.c.branch_kind).where(
+            thread_table.c.session_id == session_key,
+            thread_table.c.is_primary == 1,
+        )
+    ).scalar_one_or_none()
+    current_generation = (
+        str(session_row["current_render_generation"])
+        if session_row is not None and session_row["current_render_generation"] is not None
+        else None
+    )
+    selected_generation = str(generation_id) if generation_id is not None else current_generation
+    generation_row = (
+        connection.execute(
+            select(generation_table).where(
+                generation_table.c.generation_id == selected_generation,
+                generation_table.c.session_id == session_key,
+            )
+        )
+        .mappings()
+        .first()
+        if selected_generation is not None
+        else None
+    )
+    base = None
+    if deleted is None and session_row is not None and generation_row is not None:
+        base = (
+            object_table.c.session_id == session_key,
+            object_table.c.generation_id == selected_generation,
+            object_table.c.commit_seq <= snapshot_revision,
+            or_(
+                object_table.c.retirement_revision.is_(None),
+                object_table.c.retirement_revision > snapshot_revision,
+            ),
+        )
+    session_dto = _storage_session_dto(session_row) if session_row is not None and deleted is None else None
+    if session_dto is not None:
+        # Timeline scope uses the canonical live identity when it is
+        # present, retaining the immutable storage source identity for
+        # legacy/archive sessions without a live catalog row.
+        storage_device_id = session_row["machine_id"]
+        session_dto["device_id"] = (
+            str(canonical_device_id)
+            if canonical_device_id is not None
+            else (str(storage_device_id) if storage_device_id is not None else None)
+        )
+        # Searchd cannot infer worker lineage from the storage session
+        # row. Carry the canonical primary-thread fact in this frozen
+        # projection snapshot so test scope never promotes a worker.
+        session_dto["primary_thread_is_worker_only"] = primary_branch_kind == "subagent"
+    header = {
+        "found": session_row is not None and deleted is None,
+        "deleted": deleted is not None,
+        "retired": session_row is not None and session_row["render_state"] == "retired",
+        "deletion_revision": str(deleted) if deleted is not None else None,
+        "snapshot_revision": str(snapshot_revision),
+        "current_generation_id": current_generation,
+        "generation_id": selected_generation,
+        "generation": _render_generation_dto(generation_row) if generation_row is not None else None,
+        "session": session_dto,
+    }
+    return header, base
 
 
 def _retire_session_render(connection, session_key: str, observed_at: datetime) -> tuple[int, int, int]:

@@ -133,7 +133,7 @@ async def test_search_projector_deletes_retired_session():
         {
             "projector.store.bind.v2": {},
             "projector.state.claim.v2": {"claimed": [{"session_id": session_id, "claimed_revision": "9", "failure_count": 0}]},
-            "storage.session.render_objects.list.v2": {"found": True, "deleted": False, "retired": True},
+            "storage.session.render_objects.ids.v2": {"found": True, "deleted": False, "retired": True},
             "projector.state.complete.v2": {},
         }
     )
@@ -196,7 +196,7 @@ async def test_search_projector_indexes_frozen_manifest_then_completes_claim(mon
                     }
                 ]
             },
-            "storage.session.render_objects.list.v2": {
+            "storage.session.render_objects.ids.v2": {
                 "found": True,
                 "deleted": False,
                 "snapshot_revision": "7",
@@ -215,6 +215,13 @@ async def test_search_projector_indexes_frozen_manifest_then_completes_claim(mon
                     "hidden_from_default_timeline": True,
                     "primary_thread_is_worker_only": True,
                 },
+                "object_ids": [object_id],
+                "has_more": False,
+            },
+            "storage.session.render_objects.read.v2": {
+                "found": True,
+                "snapshot_revision": "7",
+                "generation_id": generation_id,
                 "objects": [
                     {
                         "object_id": object_id,
@@ -222,7 +229,6 @@ async def test_search_projector_indexes_frozen_manifest_then_completes_claim(mon
                         "object_path": f"render/v2/{object_id}.zst",
                     }
                 ],
-                "has_more": False,
             },
             "projector.state.complete.v2": {"changed": True},
             "projector.state.fail.v2": {"changed": True},
@@ -297,7 +303,7 @@ async def test_search_projector_reuses_already_indexed_objects_without_reading_t
                     }
                 ]
             },
-            "storage.session.render_objects.list.v2": {
+            "storage.session.render_objects.ids.v2": {
                 "found": True,
                 "snapshot_revision": "7",
                 "generation_id": generation_id,
@@ -311,13 +317,7 @@ async def test_search_projector_reuses_already_indexed_objects_without_reading_t
                     "started_at": "2026-08-01T00:00:00+00:00",
                     "project": "zerg",
                 },
-                "objects": [
-                    {
-                        "object_id": object_id,
-                        "object_hash": object_id,
-                        "object_path": f"render/v2/{object_id}.zst",
-                    }
-                ],
+                "object_ids": [object_id],
                 "has_more": False,
             },
             "projector.state.complete.v2": {"changed": True},
@@ -398,7 +398,7 @@ async def test_search_projector_indexes_stored_kinds_and_never_opens_raw():
         {
             "projector.store.bind.v2": {"changed": True, "invalidated_states": 0},
             "projector.state.claim.v2": {"claimed": [{"session_id": session_id, "claimed_revision": "1", "failure_count": 0}]},
-            "storage.session.render_objects.list.v2": {
+            "storage.session.render_objects.ids.v2": {
                 "found": True,
                 "snapshot_revision": "1",
                 "generation_id": generation_id,
@@ -413,8 +413,14 @@ async def test_search_projector_indexes_stored_kinds_and_never_opens_raw():
                     "git_repo": "cipher982/longhouse",
                     "started_at": now.isoformat(),
                 },
-                "objects": [{"object_id": object_id, "object_hash": object_id, "object_path": "render.zst"}],
+                "object_ids": [object_id],
                 "has_more": False,
+            },
+            "storage.session.render_objects.read.v2": {
+                "found": True,
+                "snapshot_revision": "1",
+                "generation_id": generation_id,
+                "objects": [{"object_id": object_id, "object_hash": object_id, "object_path": "render.zst"}],
             },
             "projector.state.complete.v2": {"changed": True},
             "projector.state.fail.v2": {"changed": True},

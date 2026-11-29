@@ -339,6 +339,11 @@ def _wake_clients(session_id: str, *, provider: str) -> None:
     bus = get_pubsub()
     bus.publish(topic_session(session_id), payload)
     bus.publish(TOPIC_TIMELINE, payload)
+    # A host render can give a session the first user message its title
+    # obligation was waiting for; ingest's own title check never sees it.
+    from zerg.services.storage_session_titles import request_storage_title_reconcile
+
+    request_storage_title_reconcile()
 
 
 async def _name_generation(worker: NormalizerWorker, inputs: dict[str, Any], session_id: str) -> dict[str, Any] | None:
