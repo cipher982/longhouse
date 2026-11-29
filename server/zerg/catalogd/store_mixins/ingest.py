@@ -65,6 +65,7 @@ from zerg.catalogd.store import _StageTimer
 from zerg.catalogd.store import _storage_title_candidate_clause
 from zerg.catalogd.store import _u64_key
 from zerg.catalogd.store import _write_transaction
+from zerg.catalogd.store_mixins.inputs import link_input_receipts_in_transaction
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionLivePreview
 from zerg.models.live_store import LiveSessionThread
@@ -153,6 +154,26 @@ def _new_epoch_admission_conflict(
         )
         return conflict, predecessor_row
     return None, predecessor_row
+
+
+def _link_input_receipts_best_effort(
+    connection,
+    *,
+    session_id: str,
+    candidates: tuple[dict[str, Any], ...],
+    observed_at: datetime,
+) -> None:
+    """Link delivered sends to this commit's user events, inside the commit's transaction.
+
+    Provenance is enrichment: a failure here rolls back to its savepoint and
+    the raw commit stands, exactly as when the link was its own call after it.
+    """
+
+    try:
+        with connection.begin_nested():
+            link_input_receipts_in_transaction(connection, session_id=session_id, candidates=list(candidates), observed_at=observed_at)
+    except Exception:
+        logging.getLogger(__name__).warning("Failed to link input receipts for session %s inside its commit", session_id, exc_info=True)
 
 
 # Built once: constructing this clause tree cost 12% of every envelope commit
@@ -356,6 +377,7 @@ class IngestMixin:
         sealed_at: datetime,
         conversation_resets: tuple[dict[str, Any], ...] = (),
         provider_facts: tuple[dict[str, Any], ...] = (),
+        input_link_candidates: tuple[dict[str, Any], ...] | None = None,
     ) -> dict[str, Any]:
         del protocol_version  # validated as v2 by the RPC boundary
         timer = _StageTimer("commit_raw_object")
@@ -1754,6 +1776,11 @@ class IngestMixin:
                         },
                     ).scalar_one_or_none()
             timer.mark("projector_state")
+            if input_link_candidates:
+                _link_input_receipts_best_effort(
+                    connection, session_id=session_key, candidates=input_link_candidates, observed_at=commit_time
+                )
+                timer.mark("input_links")
             row = connection.execute(_RAW_OBJECT_BY_ENVELOPE, {"p_envelope_id": envelope_id}).mappings().one()
             title_generation_required = bool(
                 connection.execute(_TITLE_GENERATION_REQUIRED, {"session_key": session_key, "observed_at": commit_time}).first()
@@ -1830,7 +1857,8 @@ class IngestMixin:
                 return {"source_epoch_conflict": False}
             known = connection.execute(select(epoch.c.source_epoch).where(epoch.c.source_epoch == str(source_epoch))).first()
             if known is not None:
-                return {"source_epoch_conflict": False}
+                # Known for good: later envelopes of this epoch need no precheck.
+                return {"source_epoch_conflict": False, "source_epoch_known": True}
             conflict, _predecessor = _new_epoch_admission_conflict(
                 connection,
                 tenant_id=tenant_id,
@@ -1840,7 +1868,8 @@ class IngestMixin:
                 predecessor_source_epoch=predecessor_source_epoch,
             )
             if conflict is None:
-                return {"source_epoch_conflict": False}
+                # Not known yet, so no envelope of it can have committed before this read.
+                return {"source_epoch_conflict": False, "source_epoch_known": False}
             return {"source_epoch_conflict": True, "conflict_details": conflict["conflict_details"]}
 
     def read_source_resume(

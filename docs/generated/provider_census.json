@@ -2185,6 +2185,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_storage_v2_ack_round_trips.py",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_storage_v2_archive_bundle.py",
       "providers": [
         "claude",

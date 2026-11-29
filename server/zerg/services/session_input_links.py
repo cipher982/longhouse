@@ -26,7 +26,6 @@ logger = logging.getLogger(__name__)
 
 _SAFE_REQUEST_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")
 _WHITESPACE = re.compile(r"\s+")
-_LINK_TIMEOUT_SECONDS = 2.0
 _LIST_TIMEOUT_SECONDS = 4.25
 
 ATTACHMENT_BLOCK_MARKER = "[Longhouse attachments]"
@@ -88,28 +87,6 @@ def user_input_candidates(records: list[Any]) -> list[dict[str, Any]]:
             }
         )
     return candidates
-
-
-async def link_ingested_user_inputs(catalogd: CatalogClient, session_id: UUID | str, records: list[Any]) -> int:
-    """Best effort after a commit: link delivered sends to the user events in this batch."""
-    candidates = user_input_candidates(records)
-    if not candidates:
-        return 0
-    try:
-        result = await catalogd.call(
-            "session.input.link_events.v2",
-            {
-                "session_id": str(session_id),
-                "candidates": candidates,
-                "observed_at": datetime.now(UTC).isoformat(),
-            },
-            timeout_seconds=_LINK_TIMEOUT_SECONDS,
-        )
-    except Exception:  # noqa: BLE001 - provenance is enrichment; the commit already happened
-        logger.warning("Failed to link input receipts for session %s", session_id, exc_info=True)
-        return 0
-    linked = result.get("linked") if isinstance(result, dict) else None
-    return len(linked) if isinstance(linked, list) else 0
 
 
 async def session_input_receipts(catalogd: CatalogClient, session_id: UUID | str) -> list[dict[str, Any]]:

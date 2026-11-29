@@ -574,100 +574,14 @@ class InputsMixin:
         candidates: list[dict[str, Any]],
         observed_at: datetime,
     ) -> dict[str, Any]:
-        """Link delivered sends to the durable user events they became.
-
-        Without a Longhouse identity on the provider event, text/time is a
-        lossy fallback. Link only when both the receipt and event each have
-        exactly one eligible counterpart. If duplicate text leaves either side
-        ambiguous, preserve the receipt unlinked; never break ties by ordering.
-        """
-        from zerg.services.session_input_links import normalize_input_text
-
-        table = LiveSessionInputReceipt.__table__
-        linked: list[dict[str, str]] = []
+        """Link delivered sends to the durable user events they became (its own transaction)."""
         with _write_transaction(self.engine) as connection:
-            receipts = (
-                connection.execute(
-                    select(table)
-                    .where(
-                        table.c.session_id == session_id,
-                        table.c.durable_event_id.is_(None),
-                        table.c.status.in_(("delivered", "delivering")),
-                    )
-                    .order_by(table.c.created_at.asc(), table.c.id.asc())
-                )
-                .mappings()
-                .all()
+            return link_input_receipts_in_transaction(
+                connection,
+                session_id=session_id,
+                candidates=candidates,
+                observed_at=observed_at,
             )
-            if not receipts:
-                return {"linked": linked, "commit_seq": str(_current_commit_seq(connection))}
-            # Matching only on text and time is inherently lossy. Link only
-            # when each receipt has one eligible event and each event has one
-            # eligible receipt; ties on either side remain unlinked rather
-            # than being guessed by chronology.
-            ordered_candidates = sorted(candidates, key=lambda item: (item["timestamp"], item["event_id"]))
-            eligible_by_receipt: dict[str, list[dict[str, Any]]] = {}
-            for receipt in receipts:
-                receipt_text = normalize_input_text(receipt["text"])
-                created_at = receipt["created_at"]
-                if created_at is not None and created_at.tzinfo is None:
-                    created_at = created_at.replace(tzinfo=UTC)
-                eligible_by_receipt[str(receipt["id"])] = [
-                    candidate
-                    for candidate in ordered_candidates
-                    if normalize_input_text(candidate["text"]) == receipt_text
-                    and (
-                        created_at is None
-                        or (candidate["timestamp"].replace(tzinfo=UTC) if candidate["timestamp"].tzinfo is None else candidate["timestamp"])
-                        >= created_at - timedelta(seconds=5)
-                    )
-                ]
-
-            remaining_receipts = set(eligible_by_receipt)
-            while remaining_receipts:
-                candidate_receipts: dict[str, list[str]] = {}
-                for receipt_id in remaining_receipts:
-                    for candidate in eligible_by_receipt[receipt_id]:
-                        event_id = str(candidate["event_id"])
-                        candidate_receipts.setdefault(event_id, []).append(receipt_id)
-                unambiguous: list[tuple[str, dict[str, Any]]] = []
-                for receipt_id in sorted(remaining_receipts):
-                    options = [
-                        candidate
-                        for candidate in eligible_by_receipt[receipt_id]
-                        if str(candidate["event_id"]) in candidate_receipts and len(candidate_receipts[str(candidate["event_id"])]) == 1
-                    ]
-                    if len(options) == 1:
-                        candidate = options[0]
-                        if (
-                            sum(
-                                1
-                                for other_id in remaining_receipts
-                                if any(str(item["event_id"]) == str(candidate["event_id"]) for item in eligible_by_receipt[other_id])
-                            )
-                            == 1
-                        ):
-                            unambiguous.append((receipt_id, candidate))
-                if not unambiguous:
-                    break
-                for receipt_id, candidate in unambiguous:
-                    connection.execute(update(table).where(table.c.id == receipt_id).values(durable_event_id=candidate["event_id"]))
-                    receipt = next(row for row in receipts if str(row["id"]) == receipt_id)
-                    linked.append(
-                        {
-                            "receipt_id": receipt_id,
-                            "client_request_id": receipt["client_request_id"],
-                            "durable_event_id": candidate["event_id"],
-                        }
-                    )
-                    remaining_receipts.remove(receipt_id)
-                # A candidate is removed implicitly by remaining_receipts; the
-                # next iteration recomputes competing pairs.
-            commit_seq = _advance_commit_seq(connection, observed_at) if linked else _current_commit_seq(connection)
-            if linked:
-                # A link names who sent a user row (its input_origin).
-                _advance_transcript_revision(connection, session_ids=(session_id,), commit_seq=int(commit_seq))
-            return {"linked": linked, "commit_seq": str(commit_seq)}
 
     def list_recent_input_receipts(self, *, session_id: str) -> dict[str, Any]:
         """Return queued/delivering and bounded recent terminal receipts."""
@@ -960,3 +874,105 @@ class InputsMixin:
                 ),
                 "commit_seq": str(_current_commit_seq(connection)),
             }
+
+
+def link_input_receipts_in_transaction(
+    connection,
+    *,
+    session_id: str,
+    candidates: list[dict[str, Any]],
+    observed_at: datetime,
+) -> dict[str, Any]:
+    """Link delivered sends to the durable user events they became.
+
+    Without a Longhouse identity on the provider event, text/time is a
+    lossy fallback. Link only when both the receipt and event each have
+    exactly one eligible counterpart. If duplicate text leaves either side
+    ambiguous, preserve the receipt unlinked; never break ties by ordering.
+    """
+    from zerg.services.session_input_links import normalize_input_text
+
+    table = LiveSessionInputReceipt.__table__
+    linked: list[dict[str, str]] = []
+    receipts = (
+        connection.execute(
+            select(table)
+            .where(
+                table.c.session_id == session_id,
+                table.c.durable_event_id.is_(None),
+                table.c.status.in_(("delivered", "delivering")),
+            )
+            .order_by(table.c.created_at.asc(), table.c.id.asc())
+        )
+        .mappings()
+        .all()
+    )
+    if not receipts:
+        return {"linked": linked, "commit_seq": str(_current_commit_seq(connection))}
+    # Matching only on text and time is inherently lossy. Link only
+    # when each receipt has one eligible event and each event has one
+    # eligible receipt; ties on either side remain unlinked rather
+    # than being guessed by chronology.
+    ordered_candidates = sorted(candidates, key=lambda item: (item["timestamp"], item["event_id"]))
+    eligible_by_receipt: dict[str, list[dict[str, Any]]] = {}
+    for receipt in receipts:
+        receipt_text = normalize_input_text(receipt["text"])
+        created_at = receipt["created_at"]
+        if created_at is not None and created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=UTC)
+        eligible_by_receipt[str(receipt["id"])] = [
+            candidate
+            for candidate in ordered_candidates
+            if normalize_input_text(candidate["text"]) == receipt_text
+            and (
+                created_at is None
+                or (candidate["timestamp"].replace(tzinfo=UTC) if candidate["timestamp"].tzinfo is None else candidate["timestamp"])
+                >= created_at - timedelta(seconds=5)
+            )
+        ]
+
+    remaining_receipts = set(eligible_by_receipt)
+    while remaining_receipts:
+        candidate_receipts: dict[str, list[str]] = {}
+        for receipt_id in remaining_receipts:
+            for candidate in eligible_by_receipt[receipt_id]:
+                event_id = str(candidate["event_id"])
+                candidate_receipts.setdefault(event_id, []).append(receipt_id)
+        unambiguous: list[tuple[str, dict[str, Any]]] = []
+        for receipt_id in sorted(remaining_receipts):
+            options = [
+                candidate
+                for candidate in eligible_by_receipt[receipt_id]
+                if str(candidate["event_id"]) in candidate_receipts and len(candidate_receipts[str(candidate["event_id"])]) == 1
+            ]
+            if len(options) == 1:
+                candidate = options[0]
+                if (
+                    sum(
+                        1
+                        for other_id in remaining_receipts
+                        if any(str(item["event_id"]) == str(candidate["event_id"]) for item in eligible_by_receipt[other_id])
+                    )
+                    == 1
+                ):
+                    unambiguous.append((receipt_id, candidate))
+        if not unambiguous:
+            break
+        for receipt_id, candidate in unambiguous:
+            connection.execute(update(table).where(table.c.id == receipt_id).values(durable_event_id=candidate["event_id"]))
+            receipt = next(row for row in receipts if str(row["id"]) == receipt_id)
+            linked.append(
+                {
+                    "receipt_id": receipt_id,
+                    "client_request_id": receipt["client_request_id"],
+                    "durable_event_id": candidate["event_id"],
+                }
+            )
+            remaining_receipts.remove(receipt_id)
+        # A candidate is removed implicitly by remaining_receipts; the
+        # next iteration recomputes competing pairs.
+    commit_seq = _advance_commit_seq(connection, observed_at) if linked else _current_commit_seq(connection)
+    if linked:
+        # A link names who sent a user row (its input_origin).
+        _advance_transcript_revision(connection, session_ids=(session_id,), commit_seq=int(commit_seq))
+    return {"linked": linked, "commit_seq": str(commit_seq)}

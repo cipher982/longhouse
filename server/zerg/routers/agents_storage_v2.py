@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+from collections import OrderedDict
 from datetime import UTC
 from datetime import datetime
 from time import monotonic
@@ -53,6 +54,7 @@ from zerg.services.render_object_workers import RenderObjectWorkerBusy
 from zerg.services.render_object_workers import RenderObjectWorkerError
 from zerg.services.render_object_workers import RenderObjectWorkerPool
 from zerg.services.render_object_workers import get_render_object_worker_pool
+from zerg.services.session_input_links import user_input_candidates
 from zerg.services.shape_canary import canary as shape_canary
 from zerg.services.storage_v2_semantics import StorageV2SemanticRecoveryError
 from zerg.services.storage_v2_semantics import StorageV2SemanticRecoveryPermanentError
@@ -1050,16 +1052,75 @@ async def storage_v2_source_epoch_manifest(
     }
 
 
-async def _precheck_source_epoch(*, tenant_id: str, machine_id: str, payload: dict[str, Any]) -> None:
+# What this process has learned about each source epoch it ingests, so a
+# continuing envelope skips the catalog reads whose answer is already known.
+# Key: a source epoch the catalog has confirmed it knows. Value: the end of the
+# newest range this process committed in it, or None.
+#
+# - Known: the precheck answers "no conflict" for any known epoch without
+#   looking further, and an epoch stays known (its row is never removed while
+#   its session lives; a deleted session's tombstone also answers "no
+#   conflict"). So a known epoch skips the precheck.
+# - Committed end: an envelope starting exactly where this process's last
+#   new object in the epoch ended is the next one, not a replay, so it skips
+#   the exists check. Replays never move it, so a run of resent envelopes is
+#   still answered by the read instead of being resealed. A duplicate committed concurrently (an engine retry racing
+#   its first attempt, or another API process during a handoff) is still
+#   answered exactly by the commit itself, which returns the stored receipt
+#   for an exact replay; the cost is a redundant content-addressed seal.
+#
+# The writer re-checks everything at commit either way. Keyed by the catalog
+# too (its socket), so a process that talks to several catalogs (tests) never
+# carries one catalog's answer to another. Bounded, oldest forgotten first;
+# forgetting only costs the reads again.
+_INGEST_EPOCHS_MAX = 4096
+_ingest_epochs: OrderedDict[tuple[str, str], int | None] = OrderedDict()
+
+
+def _epoch_key(catalogd: Any, source_epoch: str) -> tuple[str, str]:
+    return (str(getattr(catalogd, "socket_path", "")), source_epoch)
+
+
+def _source_epoch_is_known(catalogd: Any, source_epoch: str) -> bool:
+    key = _epoch_key(catalogd, source_epoch)
+    if key not in _ingest_epochs:
+        return False
+    _ingest_epochs.move_to_end(key)
+    return True
+
+
+def _remember_source_epoch(catalogd: Any, source_epoch: str, *, committed_end: int | None = None) -> None:
+    key = _epoch_key(catalogd, source_epoch)
+    previous = _ingest_epochs.get(key)
+    if committed_end is None or (previous is not None and previous > committed_end):
+        committed_end = previous
+    _ingest_epochs[key] = committed_end
+    _ingest_epochs.move_to_end(key)
+    while len(_ingest_epochs) > _INGEST_EPOCHS_MAX:
+        _ingest_epochs.popitem(last=False)
+
+
+def _continues_last_commit(catalogd: Any, source_epoch: str, range_start: int) -> bool:
+    return _ingest_epochs.get(_epoch_key(catalogd, source_epoch)) == range_start
+
+
+def reset_ingest_caches_for_test() -> None:
+    _ingest_epochs.clear()
+
+
+async def _precheck_source_epoch(*, tenant_id: str, machine_id: str, payload: dict[str, Any]) -> bool:
     """Refuse an envelope whose new source epoch cannot open, before parse, seal or a writer slot.
 
     Same 409 and details the writer's commit would produce. Anything this cannot read
     cheaply (malformed identity, older catalog) falls through to the normal path, which
-    stays authoritative.
+    stays authoritative. An epoch the catalog already confirmed is not asked about again.
+
+    Returns True only when the catalog answered that the epoch is new: then no envelope
+    of it had committed when it looked, and the exists check has nothing to find.
     """
 
     if payload.get("tenant_id") != tenant_id or payload.get("machine_id") != machine_id:
-        return  # parse rejects an identity mismatch before any catalog work
+        return False  # parse rejects an identity mismatch before any catalog work
     try:
         params = {
             "tenant_id": tenant_id,
@@ -1075,18 +1136,22 @@ async def _precheck_source_epoch(*, tenant_id: str, machine_id: str, payload: di
             ),
         }
     except (KeyError, TypeError, ValueError):
-        return
+        return False
     catalogd = get_catalogd_client()
-    if catalogd is None:
-        return
+    if catalogd is None or _source_epoch_is_known(catalogd, params["source_epoch"]):
+        return False
     try:
-        await catalogd.call("storage.source_epoch.precheck.v2", params)
+        result = await catalogd.call("storage.source_epoch.precheck.v2", params)
     except CatalogRemoteError as exc:
         if exc.code == "source_epoch_conflict":
             _raise_catalog_error(exc)
         # Any other answer (invalid_request, busy lane) leaves the decision to the writer.
+        return False
     except CatalogUnavailable:
-        return
+        return False
+    if result.get("source_epoch_known") is True:
+        _remember_source_epoch(catalogd, params["source_epoch"])
+    return result.get("source_epoch_known") is False
 
 
 _ENVELOPE_COMMIT_SLOW_MS = float(os.getenv("LONGHOUSE_STORAGE_COMMIT_SLOW_MS", "1000"))
@@ -1179,7 +1244,7 @@ async def _commit_admitted_envelope(
             payload = await _read_bounded_json(request)
             timer.mark("read_body")
             machine_id = _authenticated_machine_id(auth_token, payload)
-            await _precheck_source_epoch(tenant_id=tenant_id, machine_id=machine_id, payload=payload)
+            epoch_is_new = await _precheck_source_epoch(tenant_id=tenant_id, machine_id=machine_id, payload=payload)
             timer.mark("precheck_epoch")
             # Parsing runs in this lane's worker process, off serve's GIL.
             spec, parsed = await raw_workers.parse_envelope(
@@ -1193,12 +1258,16 @@ async def _commit_admitted_envelope(
         catalogd = get_catalogd_client()
         if catalogd is None:
             raise CatalogUnavailable("catalogd is not supervised")
-        existing = await catalogd.call(
-            "storage.raw_object.exists.batch.v2",
-            {"envelope_ids": [parsed["expected_envelope_id"]]},
-        )
+        if epoch_is_new or _continues_last_commit(catalogd, str(spec.source_epoch), spec.range_start):
+            # Provably not committed before (see _ingest_epochs): skip the read.
+            objects = [{"receipt": None}]
+        else:
+            existing = await catalogd.call(
+                "storage.raw_object.exists.batch.v2",
+                {"envelope_ids": [parsed["expected_envelope_id"]]},
+            )
+            objects = existing.get("objects")
         timer.mark("exists_check")
-        objects = existing.get("objects")
         if not isinstance(objects, list) or len(objects) != 1 or not isinstance(objects[0], dict):
             raise CatalogUnavailable("catalog returned an invalid raw-object existence result")
         if objects[0].get("receipt") is not None:
@@ -1211,6 +1280,9 @@ async def _commit_admitted_envelope(
                 expected_envelope_id=parsed["expected_envelope_id"],
                 expected_object_hash=stored_object_hash,
             )
+            # Known, but not where this process's commits end: a run of
+            # resent envelopes keeps being answered by this read.
+            _remember_source_epoch(catalogd, str(spec.source_epoch))
             if parsed["provider_facts"]:
                 # The bytes are already durable; facts a pre-facts engine never
                 # shipped (or a backfill re-sends) still need their rows, and
@@ -1323,6 +1395,10 @@ async def _commit_admitted_envelope(
                     object_parser_revision=host_render["object_parser_revision"],
                     host_generation=True,
                 )
+        # Provenance for sends: the user events in this batch are the only
+        # chance to say which Longhouse receipt each one became. The commit
+        # links them in its own transaction (best effort, as before).
+        input_link_candidates = user_input_candidates(list(render_spec.records)) if render_manifest is not None else []
         committed = await catalogd.call(
             "storage.raw_object.commit.v2",
             {
@@ -1362,6 +1438,7 @@ async def _commit_admitted_envelope(
                 "conversation_resets": _conversation_resets(render_spec),
                 "provider_facts": parsed["provider_facts"],
                 "sealed_at": datetime.now(UTC).isoformat(),
+                **({"input_link_candidates": input_link_candidates} if input_link_candidates else {}),
             },
             timeout_seconds=_STORAGE_COMMIT_CATALOG_TIMEOUT_SECONDS,
         )
@@ -1379,6 +1456,11 @@ async def _commit_admitted_envelope(
             committed.get("receipt"),
             expected_envelope_id=sealed.envelope_id,
             expected_object_hash=sealed.object_hash,
+        )
+        _remember_source_epoch(
+            catalogd,
+            str(spec.source_epoch),
+            committed_end=spec.range_end if committed.get("created") is True else None,
         )
         provider_title = _select_provider_title(parsed["provider_facts"])
         if provider_title is not None:
@@ -1406,13 +1488,6 @@ async def _commit_admitted_envelope(
                     "canonical_title_eligible": True,
                 }
             )
-        if committed.get("created") is True and render_manifest is not None:
-            from zerg.services.session_input_links import link_ingested_user_inputs
-
-            # Provenance for sends: the user events in this batch are the
-            # only chance to say which Longhouse receipt each one became.
-            await link_ingested_user_inputs(catalogd, spec.session_id, list(render_spec.records))
-            timer.mark("link_inputs")
         # Wake clients whenever the commit changed what the read paths serve,
         # not when a message counter moved. An envelope of only system rows or
         # only excluded local-control rows still advances the session, and a

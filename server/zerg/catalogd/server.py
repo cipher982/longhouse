@@ -302,6 +302,29 @@ class CatalogWriterStats:
             }
 
 
+def _input_link_candidates(raw_candidates: object) -> list[dict[str, object]]:
+    """Validated user-event candidates for linking delivered sends (see session_input_links)."""
+
+    if not isinstance(raw_candidates, list) or len(raw_candidates) > 1_000:
+        raise ValueError("candidates must be a bounded list")
+    candidates: list[dict[str, object]] = []
+    for item in raw_candidates:
+        if not isinstance(item, dict) or set(item) != {"event_id", "timestamp", "text"}:
+            raise ValueError("each candidate needs event_id, timestamp, and text")
+        if not isinstance(item["event_id"], str) or not item["event_id"]:
+            raise ValueError("candidate event_id must be a non-empty string")
+        if not isinstance(item["text"], str):
+            raise ValueError("candidate text must be a string")
+        candidates.append(
+            {
+                "event_id": item["event_id"],
+                "timestamp": _parse_datetime(item["timestamp"], "timestamp"),
+                "text": item["text"],
+            }
+        )
+    return candidates
+
+
 class CatalogDaemonError(RuntimeError):
     pass
 
@@ -2884,26 +2907,9 @@ class CatalogDaemon:
         expected = {"session_id", "candidates", "observed_at"}
         if set(request.params) != expected or not _is_canonical_uuid(request.params.get("session_id")):
             return self._error(request, "invalid_request", "session.input.link_events.v2 has invalid parameters")
-        raw_candidates = request.params.get("candidates")
-        if not isinstance(raw_candidates, list) or len(raw_candidates) > 1_000:
-            return self._error(request, "invalid_request", "candidates must be a bounded list")
-        candidates: list[dict[str, object]] = []
         try:
+            candidates = _input_link_candidates(request.params.get("candidates"))
             observed_at = _parse_datetime(request.params["observed_at"], "observed_at")
-            for item in raw_candidates:
-                if not isinstance(item, dict) or set(item) != {"event_id", "timestamp", "text"}:
-                    raise ValueError("each candidate needs event_id, timestamp, and text")
-                if not isinstance(item["event_id"], str) or not item["event_id"]:
-                    raise ValueError("candidate event_id must be a non-empty string")
-                if not isinstance(item["text"], str):
-                    raise ValueError("candidate text must be a string")
-                candidates.append(
-                    {
-                        "event_id": item["event_id"],
-                        "timestamp": _parse_datetime(item["timestamp"], "timestamp"),
-                        "text": item["text"],
-                    }
-                )
         except ValueError as exc:
             return self._error(request, "invalid_request", str(exc))
         assert self._store is not None
@@ -3429,8 +3435,10 @@ class CatalogDaemon:
         }
         # Optional so pre-rotation callers (legacy replay, direct commits) stay
         # valid; absent means the envelope carried no conversation_reset records
-        # and no provider facts.
-        optional = {"conversation_resets", "provider_facts"}
+        # and no provider facts. `input_link_candidates` asks the commit to link
+        # delivered sends to this envelope's user events in the same
+        # transaction, instead of a second writer round trip after it.
+        optional = {"conversation_resets", "provider_facts", "input_link_candidates"}
         provided = set(request.params)
         if provided - expected - optional or expected - provided:
             return self._error(request, "invalid_request", "storage.raw_object.commit.v2 has invalid parameters")
@@ -3439,6 +3447,8 @@ class CatalogDaemon:
         params.setdefault("provider_facts", [])
         try:
             _validate_raw_object_commit(params)
+            if "input_link_candidates" in params:
+                params["input_link_candidates"] = tuple(_input_link_candidates(params["input_link_candidates"]))
         except ValueError as exc:
             return self._error(request, "invalid_request", str(exc))
         params["provider_facts"], dropped_facts = _partition_provider_facts(

@@ -262,17 +262,18 @@ async def enrich_render_interaction_kinds(
         raise StorageV2SemanticRecoveryError("raw worker pool is required to enrich render semantics")
 
     manifests = manifest_cache.get(session_id)
-    if manifests is None:
-        manifests = (
-            await _load_raw_manifests(
-                catalog,
-                session_id=session_id,
-                owner_id=owner_id,
-                allow_missing_session=True,
-                projector_read=projector_read,
-            )
-            if owner_id is not None
-            else {}
+    if manifests is None and (normalized_provider != "claude" or owner_id is None):
+        # Only Claude seeds sequence context from prior raw objects; reading
+        # the session's whole raw manifest for any other provider was a
+        # catalog round trip whose answer nothing used.
+        manifests = {}
+    elif manifests is None:
+        manifests = await _load_raw_manifests(
+            catalog,
+            session_id=session_id,
+            owner_id=owner_id,
+            allow_missing_session=True,
+            projector_read=projector_read,
         )
         manifest_cache[session_id] = manifests
     sequence_context = await _seed_sequence_context_from_prior_raw(
