@@ -827,10 +827,15 @@ def _revision(value: object, field: str) -> int:
     return int(value)
 
 
+# Matches the projector's reuse batch (search_v2_projector.REUSE_BATCH_SIZE):
+# one call is one write transaction, so it stays short.
+REUSE_OBJECT_IDS_LIMIT = 2_000
+
+
 def _reuse_objects_params(value: dict) -> dict:
     _exact_keys(value, {"session_id", "generation_id", "desired_revision", "object_ids"})
     object_ids = value["object_ids"]
-    if not isinstance(object_ids, list) or len(object_ids) > 1_000:
+    if not isinstance(object_ids, list) or len(object_ids) > REUSE_OBJECT_IDS_LIMIT:
         raise ValueError("object_ids must be a bounded list")
     for object_id in object_ids:
         if not isinstance(object_id, str) or _HASH.fullmatch(object_id) is None:

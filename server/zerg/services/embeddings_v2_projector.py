@@ -222,8 +222,11 @@ class EmbeddingsV2Projector:
         from zerg.models_config import get_embedding_space_config
 
         config = get_embedding_space_config()
+        # Only the snapshot's header is needed here. The id listing answers it
+        # with one narrow scan; the manifest listing counted the whole
+        # snapshot and then scanned it again for one row.
         snapshot = await self.catalog.call(
-            "storage.session.render_objects.list.v2",
+            "storage.session.render_objects.ids.v2",
             {
                 "session_id": session_id,
                 "generation_id": None,

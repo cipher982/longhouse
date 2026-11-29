@@ -98,7 +98,7 @@ def _snapshot(generation_id, *, revision="7"):
         "snapshot_revision": revision,
         "generation_id": generation_id,
         "session": {"owner_id": "1"},
-        "objects": [],
+        "object_ids": [],
         "has_more": False,
     }
 
@@ -196,7 +196,7 @@ async def test_embedding_projector_deletes_retired_session(monkeypatch):
         {
             "projector.store.bind.v2": {},
             "projector.state.claim.v2": {"claimed": [{"session_id": session_id, "claimed_revision": "9", "failure_count": 0}]},
-            "storage.session.render_objects.list.v2": {"found": True, "deleted": False, "retired": True},
+            "storage.session.render_objects.ids.v2": {"found": True, "deleted": False, "retired": True},
             "projector.state.complete.v2": {},
         }
     )
@@ -254,7 +254,7 @@ async def test_embeddings_projector_chunks_dedups_writes_and_completes(monkeypat
         {
             "projector.store.bind.v2": {},
             "projector.state.claim.v2": {"claimed": [{"session_id": session_id, "claimed_revision": "7", "failure_count": 0}]},
-            "storage.session.render_objects.list.v2": _snapshot(generation_id),
+            "storage.session.render_objects.ids.v2": _snapshot(generation_id),
             "projector.state.complete.v2": {},
             "projector.state.fail.v2": {},
         }
@@ -292,7 +292,7 @@ async def test_embeddings_projector_chunks_dedups_writes_and_completes(monkeypat
     assert "<command-name>/effort</command-name>" not in seen_texts[0]
     assert any(method == "projector.state.complete.v2" for method, _ in catalog.calls)
 
-    assert sum(method == "storage.session.render_objects.list.v2" for method, _ in catalog.calls) == 1
+    assert sum(method == "storage.session.render_objects.ids.v2" for method, _ in catalog.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -324,7 +324,7 @@ async def test_embeddings_projector_marks_complete_only_on_final_batch(monkeypat
         {
             "projector.store.bind.v2": {},
             "projector.state.claim.v2": {"claimed": [{"session_id": session_id, "claimed_revision": "7", "failure_count": 0}]},
-            "storage.session.render_objects.list.v2": _snapshot(generation_id),
+            "storage.session.render_objects.ids.v2": _snapshot(generation_id),
             "projector.state.complete.v2": {},
             "projector.state.fail.v2": {},
         }
@@ -378,7 +378,7 @@ async def test_embedding_projector_rejects_search_revision_behind_claim(monkeypa
         {
             "projector.store.bind.v2": {},
             "projector.state.claim.v2": {"claimed": [{"session_id": session_id, "claimed_revision": "9", "failure_count": 0}]},
-            "storage.session.render_objects.list.v2": _snapshot(generation_id, revision="9"),
+            "storage.session.render_objects.ids.v2": _snapshot(generation_id, revision="9"),
             "projector.state.fail.v2": {},
         }
     )
@@ -429,7 +429,7 @@ async def test_embedding_projector_pages_one_fenced_source(monkeypatch):
         {
             "projector.store.bind.v2": {},
             "projector.state.claim.v2": {"claimed": [{"session_id": session_id, "claimed_revision": "7", "failure_count": 0}]},
-            "storage.session.render_objects.list.v2": _snapshot(generation_id),
+            "storage.session.render_objects.ids.v2": _snapshot(generation_id),
             "projector.state.complete.v2": {},
             "projector.state.fail.v2": {},
         }
@@ -475,7 +475,7 @@ def _minimal_claim_setup(session_id, generation_id, store_id):
         {
             "projector.store.bind.v2": {},
             "projector.state.claim.v2": {"claimed": [{"session_id": session_id, "claimed_revision": "1", "failure_count": 0}]},
-            "storage.session.render_objects.list.v2": _snapshot(generation_id, revision="1"),
+            "storage.session.render_objects.ids.v2": _snapshot(generation_id, revision="1"),
             "projector.state.complete.v2": {},
             "projector.state.fail.v2": {},
         }
@@ -587,7 +587,7 @@ async def test_embeddings_projector_completes_cleanly_for_never_rendered_session
         {
             "projector.store.bind.v2": {},
             "projector.state.claim.v2": {"claimed": [{"session_id": session_id, "claimed_revision": "1", "failure_count": 0}]},
-            "storage.session.render_objects.list.v2": {
+            "storage.session.render_objects.ids.v2": {
                 "found": True,
                 "deleted": False,
                 "snapshot_revision": "1",

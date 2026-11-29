@@ -309,6 +309,13 @@ class CatalogWriterExpired(CatalogDaemonError):
     pass
 
 
+# One id is 64 hex characters plus JSON framing, so a full page is about
+# 1.4 MB, well inside the 8 MiB frame. Every session on the dogfood catalog
+# (largest 14.7k objects) fits in one page.
+RENDER_OBJECT_ID_PAGE_LIMIT = 20_000
+RENDER_OBJECT_READ_LIMIT = 1_000
+
+
 @dataclasses.dataclass(frozen=True)
 class _Route:
     handler: str
@@ -1207,6 +1214,16 @@ class CatalogDaemon:
             "_list_storage_session_render_objects",
             frozenset({"after_object_id", "generation_id", "limit", "session_id", "snapshot_revision"}),
             "storage.session.render_objects.list.v2 has invalid parameters",
+        ),
+        "storage.session.render_objects.ids.v2": _Route(
+            "_list_storage_session_render_object_ids",
+            frozenset({"after_object_id", "generation_id", "limit", "session_id", "snapshot_revision"}),
+            "storage.session.render_objects.ids.v2 has invalid parameters",
+        ),
+        "storage.session.render_objects.read.v2": _Route(
+            "_read_storage_session_render_objects",
+            frozenset({"generation_id", "object_ids", "session_id", "snapshot_revision"}),
+            "storage.session.render_objects.read.v2 has invalid parameters",
         ),
         "storage.session.purge_manifest.v2": _Route(
             "_read_session_purge_manifest",
@@ -4063,6 +4080,60 @@ class CatalogDaemon:
             snapshot_revision=snapshot_revision,
             after_object_id=after_object_id,
             limit=limit,
+        )
+        return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _list_storage_session_render_object_ids(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        try:
+            session_id = _canonical_uuid(request.params["session_id"], "session_id")
+            generation_id = (
+                _canonical_uuid(request.params["generation_id"], "generation_id") if request.params["generation_id"] is not None else None
+            )
+            snapshot_revision = _revision(request.params["snapshot_revision"], "snapshot_revision")
+        except ValueError as exc:
+            return self._error(request, "invalid_request", str(exc))
+        after_object_id = request.params["after_object_id"]
+        if after_object_id is not None and not _is_hash(after_object_id):
+            return self._error(request, "invalid_request", "after_object_id must be lowercase SHA-256 hex or null")
+        limit = request.params["limit"]
+        if type(limit) is not int or not 1 <= limit <= RENDER_OBJECT_ID_PAGE_LIMIT:
+            return self._error(request, "invalid_request", f"limit must be an integer from 1 through {RENDER_OBJECT_ID_PAGE_LIMIT}")
+        assert self._store is not None
+        result = await self._run_projector_read_store(
+            self._store.list_storage_session_render_object_ids,
+            session_id=session_id,
+            generation_id=generation_id,
+            snapshot_revision=snapshot_revision,
+            after_object_id=after_object_id,
+            limit=limit,
+        )
+        return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _read_storage_session_render_objects(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        try:
+            session_id = _canonical_uuid(request.params["session_id"], "session_id")
+            generation_id = _canonical_uuid(request.params["generation_id"], "generation_id")
+            snapshot_revision = _revision(request.params["snapshot_revision"], "snapshot_revision")
+        except ValueError as exc:
+            return self._error(request, "invalid_request", str(exc))
+        object_ids = request.params["object_ids"]
+        if (
+            not isinstance(object_ids, list)
+            or not 1 <= len(object_ids) <= RENDER_OBJECT_READ_LIMIT
+            or not all(_is_hash(object_id) for object_id in object_ids)
+        ):
+            return self._error(
+                request,
+                "invalid_request",
+                f"object_ids must be 1 through {RENDER_OBJECT_READ_LIMIT} lowercase SHA-256 hashes",
+            )
+        assert self._store is not None
+        result = await self._run_projector_read_store(
+            self._store.read_storage_session_render_objects,
+            session_id=session_id,
+            generation_id=generation_id,
+            snapshot_revision=snapshot_revision,
+            object_ids=object_ids,
         )
         return CatalogRpcResponse(id=request.id, result=result)
 

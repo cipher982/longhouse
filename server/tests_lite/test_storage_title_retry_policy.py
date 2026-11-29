@@ -69,8 +69,8 @@ async def test_title_worker_is_silent_when_transcript_egress_is_off(monkeypatch)
     # attempt, and charging the row would re-enqueue it forever.
     assert calls == []
 
-    # The reconciler returns instead of entering its 0.5s loop.
-    await asyncio.wait_for(storage_titles.run_storage_title_reconciler(interval_seconds=0.01), timeout=5)
+    # The reconciler returns instead of entering its loop.
+    await asyncio.wait_for(storage_titles.run_storage_title_reconciler(), timeout=5)
     assert calls == []
 
 

@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import time
 from datetime import UTC
 from datetime import datetime
+from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -26,6 +28,18 @@ STORAGE_TITLE_CATALOG_TIMEOUT_SECONDS = 10.0
 STORAGE_TITLE_MODEL_TIMEOUT_SECONDS = 30.0
 STORAGE_TITLE_DEPENDENCY_PROBE_LEASE_SECONDS = 60
 STORAGE_TITLE_CLIENT_CLOSE_TIMEOUT_SECONDS = 2.0
+# The reconciler is the backstop for title obligations no event reaches: ingest
+# schedules a new session's title itself (`title_generation_required`), and the
+# workers below report every retry time they are handed. Polling twice a second
+# ran `storage.session.title.candidates.v2` (86 ms p50 on dogfood, a scan of
+# every untitled session) about 100 times a minute, nearly always to find
+# nothing. It now polls on a request, at the earliest retry time it was told
+# about, and otherwise every 30 seconds for obligations created out of process
+# (a CLI semantic repair, a restored catalog).
+STORAGE_TITLE_RECONCILE_IDLE_SECONDS = 30.0
+# Never poll faster than the old fixed loop, however many requests arrive.
+STORAGE_TITLE_RECONCILE_MIN_INTERVAL_SECONDS = 0.5
+STORAGE_TITLE_RECONCILE_ERROR_RETRY_SECONDS = 5.0
 
 _in_flight: set[str] = set()
 _lock = asyncio.Lock()
@@ -33,6 +47,46 @@ _model_slots = asyncio.Semaphore(STORAGE_TITLE_MAX_CONCURRENCY)
 _scheduled_tasks: dict[str, asyncio.Task[bool]] = {}
 _client_close_tasks: set[asyncio.Task[None]] = set()
 _scheduled_workers_peak = 0
+# Reconciler wake state. A worker or an event sets these; the reconciler reads
+# them. All of it lives on the one event loop, so no lock is needed.
+_reconcile_wake: asyncio.Event | None = None
+_reconcile_requested = False
+_reconcile_due_at: float | None = None
+# A candidate was turned away because every worker slot was busy, so the next
+# finished worker asks for another poll.
+_capacity_deferred = False
+
+
+def request_storage_title_reconcile() -> None:
+    """Ask the reconciler to look for due title obligations as soon as it may."""
+
+    global _reconcile_requested
+    _reconcile_requested = True
+    if _reconcile_wake is not None:
+        _reconcile_wake.set()
+
+
+def _reconcile_at(value: object) -> None:
+    """Ask for a poll when a catalog retry or probe time comes.
+
+    Missing or unparseable times are ignored; the idle poll still covers them.
+    """
+
+    global _reconcile_due_at
+    if value is None:
+        return
+    try:
+        when = datetime.fromisoformat(str(value))
+    except ValueError:
+        return
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    due = time.monotonic() + max(0.0, (when - datetime.now(UTC)).total_seconds())
+    if _reconcile_due_at is not None and _reconcile_due_at <= due:
+        return
+    _reconcile_due_at = due
+    if _reconcile_wake is not None:
+        _reconcile_wake.set()
 
 
 def title_generation_off_reason() -> str | None:
@@ -186,6 +240,8 @@ async def generate_storage_session_title(candidate: dict[str, Any]) -> bool:
             },
         )
         if dependency_claim.get("allowed") is not True:
+            # The catalog parked this row until the outage's next probe.
+            _reconcile_at(dependency_claim.get("retry_at"))
             return False
         failure_scope = "provider"
         try:
@@ -219,6 +275,8 @@ async def generate_storage_session_title(candidate: dict[str, Any]) -> bool:
                     "recovered_at": datetime.now(UTC).isoformat(),
                 },
             )
+            # Recovery makes every row the outage parked due at once.
+            request_storage_title_reconcile()
         failure_scope = "row"
         title = sanitize_timeline_title(raw_title, max_words=6)
         if not title:
@@ -249,7 +307,7 @@ async def generate_storage_session_title(candidate: dict[str, Any]) -> bool:
         logger.warning("Storage-v2 AI title failed session=%s reason=%s", session_id, reason)
         try:
             if failure_scope == "provider" and dependency is not None and dependency_failure_class is not None:
-                await _catalog_call(
+                failed = await _catalog_call(
                     "storage.session.title.dependency.fail.v2",
                     {
                         "session_id": session_id,
@@ -260,11 +318,15 @@ async def generate_storage_session_title(candidate: dict[str, Any]) -> bool:
                         "failed_at": datetime.now(UTC).isoformat(),
                     },
                 )
+                if isinstance(failed, dict):
+                    _reconcile_at(failed.get("next_probe_at"))
             elif failure_scope in {"provider", "row"}:
-                await _catalog_call(
+                failed = await _catalog_call(
                     "storage.session.title.fail.v2",
                     {"session_id": session_id, "reason": reason, "failed_at": datetime.now(UTC).isoformat()},
                 )
+                if isinstance(failed, dict) and failed.get("terminal") is not True:
+                    _reconcile_at(failed.get("retry_at"))
             else:
                 logger.warning("Leaving durable title obligation uncharged after catalog failure session=%s", session_id)
         except Exception:  # noqa: BLE001
@@ -282,6 +344,8 @@ async def generate_storage_session_title(candidate: dict[str, Any]) -> bool:
 
 
 async def _run_scheduled_title(candidate: dict[str, Any]) -> bool:
+    global _capacity_deferred
+
     session_id = str(candidate["session_id"])
     try:
         return await generate_storage_session_title(candidate)
@@ -289,15 +353,23 @@ async def _run_scheduled_title(candidate: dict[str, Any]) -> bool:
         current = asyncio.current_task()
         if _scheduled_tasks.get(session_id) is current:
             _scheduled_tasks.pop(session_id, None)
+        if _capacity_deferred:
+            _capacity_deferred = False
+            request_storage_title_reconcile()
 
 
 def schedule_storage_session_title(candidate: dict[str, Any]) -> bool:
-    global _scheduled_workers_peak
+    global _scheduled_workers_peak, _capacity_deferred
 
     if not str(candidate.get("first_user_message") or "").strip():
         return False
     session_id = str(candidate.get("session_id") or "").strip()
-    if not session_id or session_id in _scheduled_tasks or len(_scheduled_tasks) >= STORAGE_TITLE_MAX_CONCURRENCY:
+    if not session_id or session_id in _scheduled_tasks:
+        return False
+    if len(_scheduled_tasks) >= STORAGE_TITLE_MAX_CONCURRENCY:
+        # The obligation stays durable in the catalog; the next free slot
+        # asks the reconciler to find it.
+        _capacity_deferred = True
         return False
     task = asyncio.create_task(_run_scheduled_title(candidate))
     _scheduled_tasks[session_id] = task
@@ -355,23 +427,55 @@ async def stop_storage_title_workers() -> None:
 
 async def run_storage_title_reconciler(
     *,
-    interval_seconds: float = 0.5,
+    idle_poll_seconds: float = STORAGE_TITLE_RECONCILE_IDLE_SECONDS,
+    min_interval_seconds: float = STORAGE_TITLE_RECONCILE_MIN_INTERVAL_SECONDS,
+    error_retry_seconds: float = STORAGE_TITLE_RECONCILE_ERROR_RETRY_SECONDS,
     batch_size: int = STORAGE_TITLE_CANDIDATE_LOOKAHEAD,
 ) -> None:
+    global _reconcile_wake, _reconcile_requested, _reconcile_due_at
+
     if title_generation_off_reason() is not None:
         # Nothing to reconcile: no candidate can produce a title while
-        # transcript egress is off, so do not run the 0.5s loop at all.
+        # transcript egress is off, so do not run the loop at all.
         return
-    while True:
-        try:
-            await _reconcile_dependency(_dependency_identity())
-            result = await _catalog_call("storage.session.title.candidates.v2", {"limit": batch_size})
-            candidates = result.get("sessions") if isinstance(result, dict) else None
-            for candidate in candidates or []:
-                if isinstance(candidate, dict):
-                    schedule_storage_session_title(candidate)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001
-            logger.exception("Storage-v2 title reconciler tick failed")
-        await asyncio.sleep(interval_seconds)
+    wake = asyncio.Event()
+    _reconcile_wake = wake
+    last_poll: float | None = None
+    try:
+        while True:
+            # Wait for a request, a retry time, or the idle poll, whichever
+            # comes first, and never sooner than the minimum interval.
+            while last_poll is not None:
+                now = time.monotonic()
+                target = last_poll + idle_poll_seconds
+                if _reconcile_requested:
+                    target = now
+                elif _reconcile_due_at is not None:
+                    target = min(target, _reconcile_due_at)
+                target = max(target, last_poll + min_interval_seconds)
+                if now >= target:
+                    break
+                wake.clear()
+                try:
+                    await asyncio.wait_for(wake.wait(), timeout=target - now)
+                except TimeoutError:
+                    pass
+            last_poll = time.monotonic()
+            _reconcile_requested = False
+            if _reconcile_due_at is not None and _reconcile_due_at <= last_poll:
+                _reconcile_due_at = None
+            try:
+                await _reconcile_dependency(_dependency_identity())
+                result = await _catalog_call("storage.session.title.candidates.v2", {"limit": batch_size})
+                candidates = result.get("sessions") if isinstance(result, dict) else None
+                for candidate in candidates or []:
+                    if isinstance(candidate, dict):
+                        schedule_storage_session_title(candidate)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.exception("Storage-v2 title reconciler tick failed")
+                _reconcile_at((datetime.now(UTC) + timedelta(seconds=error_retry_seconds)).isoformat())
+    finally:
+        if _reconcile_wake is wake:
+            _reconcile_wake = None
