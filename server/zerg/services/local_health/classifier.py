@@ -86,7 +86,6 @@ _ACTION_IDS_BY_REASON: dict[str, str] = {
     "service_generation_mismatch": "repair_machine",
     "service_machine_name_mismatch": "repair_machine",
     "service_not_installed": "repair_machine",
-    "service_runner_name_mismatch": "repair_machine",
     "service_state_hash_mismatch": "repair_machine",
     "managed_launch_recovery_exhausted": "inspect_managed_session",
     "managed_launch_recovery_active": "inspect_managed_session",
@@ -620,12 +619,9 @@ def _broken_health_headline(reasons: list[str]) -> str:
             "machine_state_missing",
             "machine_state_missing_runtime_url",
             "machine_state_missing_machine_name",
-            "config_url_runner_url_mismatch",
-            "machine_name_runner_name_mismatch",
             "service_machine_name_mismatch",
             "service_generation_mismatch",
             "service_state_hash_mismatch",
-            "service_runner_name_mismatch",
         )
     ):
         headline = "Longhouse launch config is inconsistent"

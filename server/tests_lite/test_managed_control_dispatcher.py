@@ -54,7 +54,6 @@ def _session(**overrides):
         "provider": "codex",
         "execution_home": "managed_local",
         "managed_transport": "codex_app_server",
-        "source_runner_id": 17,
     }
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -286,7 +285,7 @@ async def _complete_first_machine_command(websocket: _FakeMachineWebSocket, resu
 def test_select_managed_control_transport_requires_engine_channel_even_with_runner_metadata():
     assert (
         select_managed_control_transport(
-            _session(source_runner_id=17),
+            _session(),
             owner_id=42,
             command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
         )
@@ -315,7 +314,7 @@ def test_engine_command_id_is_stable_and_bounded_for_long_request_ids():
 
 
 def test_select_managed_control_transport_returns_none_without_engine_channel():
-    assert select_managed_control_transport(_session(source_runner_id=None)) is None
+    assert select_managed_control_transport(_session()) is None
 
 
 def test_select_managed_control_transport_uses_engine_channel_when_supported():
@@ -325,7 +324,7 @@ def test_select_managed_control_transport_uses_engine_channel_when_supported():
             await _connect_fake_engine(owner_id=42, supports=["codex.send"])
             assert (
                 select_managed_control_transport(
-                    _session(source_runner_id=17),
+                    _session(),
                     owner_id=42,
                     command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
                 )
@@ -347,7 +346,6 @@ def test_select_managed_control_transport_supports_claude_engine_channel():
                     _session(
                         provider="claude",
                         managed_transport="claude_channel_bridge",
-                        source_runner_id=None,
                     ),
                     owner_id=42,
                     command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
@@ -363,7 +361,7 @@ def test_select_managed_control_transport_supports_claude_engine_channel():
 def test_select_managed_control_transport_requires_engine_channel_for_pause_answers():
     assert (
         select_managed_control_transport(
-            _session(provider="claude", managed_transport="claude_channel_bridge", source_runner_id=17),
+            _session(provider="claude", managed_transport="claude_channel_bridge"),
             owner_id=42,
             command_type=MANAGED_CONTROL_COMMAND_ANSWER_PAUSE,
         )
@@ -381,7 +379,6 @@ def test_select_managed_control_transport_supports_claude_pause_answer_engine_ch
                     _session(
                         provider="claude",
                         managed_transport="claude_channel_bridge",
-                        source_runner_id=17,
                     ),
                     owner_id=42,
                     command_type=MANAGED_CONTROL_COMMAND_ANSWER_PAUSE,
@@ -404,7 +401,6 @@ def test_select_managed_control_transport_supports_opencode_engine_channel():
                     _session(
                         provider="opencode",
                         managed_transport="opencode_server_bridge",
-                        source_runner_id=None,
                     ),
                     owner_id=42,
                     command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
@@ -427,7 +423,6 @@ def test_select_managed_control_transport_supports_opencode_interrupt_engine_cha
                     _session(
                         provider="opencode",
                         managed_transport="opencode_server_bridge",
-                        source_runner_id=None,
                     ),
                     owner_id=42,
                     command_type=MANAGED_CONTROL_COMMAND_INTERRUPT,
@@ -457,7 +452,6 @@ def test_select_managed_control_transport_routes_antigravity_send_to_the_engine(
                     _session(
                         provider="antigravity",
                         managed_transport="antigravity_hook_inbox",
-                        source_runner_id=None,
                     ),
                     owner_id=42,
                     command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
@@ -480,7 +474,6 @@ def test_select_managed_control_transport_rejects_antigravity_process_transport(
                     _session(
                         provider="antigravity",
                         managed_transport="antigravity_process",
-                        source_runner_id=None,
                     ),
                     owner_id=42,
                     command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
@@ -511,7 +504,6 @@ def test_select_managed_control_transport_routes_antigravity_hook_inbox_control(
                     _session(
                         provider="antigravity",
                         managed_transport="antigravity_hook_inbox",
-                        source_runner_id=None,
                     ),
                     owner_id=42,
                     command_type=command_type,
@@ -529,7 +521,7 @@ def test_dispatch_managed_control_command_has_no_transport_without_engine_channe
         dispatch_managed_control_command(
             db=object(),
             owner_id=42,
-            session=_session(source_runner_id=23),
+            session=_session(),
             timeout_secs=9,
             command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
         )
@@ -547,7 +539,7 @@ def test_dispatch_managed_control_command_uses_engine_channel_when_connected(liv
         await _clear_machine_registry()
         try:
             websocket = await _connect_fake_engine(owner_id=42, supports=["codex.send"])
-            session = _session(id=session_id, source_runner_id=None)
+            session = _session(id=session_id)
             completer = asyncio.create_task(
                 _complete_first_machine_command(
                     websocket,
@@ -601,7 +593,7 @@ def test_dispatch_managed_control_command_records_the_operation_in_the_live_cata
     database_path, _socket_path = catalogd_supervisor.catalogd_paths()
     session_id = uuid4()
     lease = _seed_live_control_lease(database_path, session_id=session_id)
-    session = _session(id=session_id, source_runner_id=None)
+    session = _session(id=session_id)
     command_id = f"managed-control:{session_id}:session.send_text:req-live-catalog"
 
     async def _run():
@@ -693,7 +685,7 @@ def test_catalog_managed_control_uses_catalogd_for_grant_and_operation(monkeypat
         await _clear_machine_registry()
         try:
             websocket = await _connect_fake_engine(owner_id=42, supports=["codex.send"])
-            session = _session(source_runner_id=None)
+            session = _session()
             completer = asyncio.create_task(
                 _complete_first_machine_command(
                     websocket,
@@ -758,7 +750,7 @@ def test_catalog_managed_control_normalizes_pre_identity_replay(monkeypatch):
         await _clear_machine_registry()
         try:
             websocket = await _connect_fake_engine(owner_id=42, supports=["codex.send"])
-            session = _session(source_runner_id=None)
+            session = _session()
             completer = asyncio.create_task(
                 _complete_first_machine_command(
                     websocket,
@@ -800,7 +792,6 @@ def test_dispatch_managed_control_command_routes_opencode_send_over_engine_chann
                 id=session_id,
                 provider="opencode",
                 managed_transport="opencode_server_bridge",
-                source_runner_id=None,
             )
             completer = asyncio.create_task(
                 _complete_first_machine_command(
@@ -863,7 +854,6 @@ def test_dispatch_managed_control_command_routes_opencode_interrupt_over_engine_
                 id=session_id,
                 provider="opencode",
                 managed_transport="opencode_server_bridge",
-                source_runner_id=None,
             )
             completer = asyncio.create_task(
                 _complete_first_machine_command(
@@ -924,7 +914,6 @@ def test_dispatch_managed_control_command_routes_opencode_terminate_over_engine_
                 id=session_id,
                 provider="opencode",
                 managed_transport="opencode_server_bridge",
-                source_runner_id=None,
             )
             completer = asyncio.create_task(
                 _complete_first_machine_command(
@@ -989,7 +978,6 @@ def test_dispatch_managed_control_command_sends_antigravity_to_the_engine(live_c
                 id=session_id,
                 provider="antigravity",
                 managed_transport="antigravity_hook_inbox",
-                source_runner_id=None,
             )
             completer = asyncio.create_task(
                 _complete_first_machine_command(
@@ -1048,7 +1036,7 @@ def test_engine_session_not_attached_is_retryable_control_unavailable(live_catal
         result = await dispatch_managed_control_command(
             db=object(),
             owner_id=42,
-            session=_session(id=session_id, source_runner_id=None),
+            session=_session(id=session_id),
             timeout_secs=1,
             command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
             payload={"text": "continue"},
@@ -1087,7 +1075,7 @@ def test_adapter_busy_send_refusal_is_a_requeueable_precondition(live_catalog): 
         result = await dispatch_managed_control_command(
             db=object(),
             owner_id=42,
-            session=_session(id=session_id, source_runner_id=None),
+            session=_session(id=session_id),
             timeout_secs=1,
             command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
             payload={"text": "continue"},
@@ -1122,7 +1110,7 @@ def test_dispatch_managed_control_command_rejects_malformed_engine_success(live_
             result = await dispatch_managed_control_command(
                 db=object(),
                 owner_id=42,
-                session=_session(id=session_id, source_runner_id=None),
+                session=_session(id=session_id),
                 timeout_secs=1,
                 command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
                 payload={"text": "continue"},
@@ -1181,7 +1169,7 @@ def test_engine_result_with_catalog_finish_failure_is_indeterminate_without_rese
         dispatch_managed_control_command(
             db=object(),
             owner_id=42,
-            session=_session(id=session_id, source_runner_id=None),
+            session=_session(id=session_id),
             timeout_secs=1,
             command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
             payload={"text": "continue"},
@@ -1228,7 +1216,7 @@ def test_command_indeterminate_retries_with_the_same_open_operation(live_catalog
         kwargs = {
             "db": object(),
             "owner_id": 42,
-            "session": _session(id=session_id, source_runner_id=None),
+            "session": _session(id=session_id),
             "timeout_secs": 1,
             "command_type": MANAGED_CONTROL_COMMAND_SEND_TEXT,
             "payload": {"text": "continue"},
@@ -1274,7 +1262,7 @@ def test_definitive_engine_failure_still_finishes_the_operation(live_catalog, mo
         dispatch_managed_control_command(
             db=object(),
             owner_id=42,
-            session=_session(id=session_id, source_runner_id=None),
+            session=_session(id=session_id),
             timeout_secs=1,
             command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
             payload={"text": "continue"},
@@ -1312,7 +1300,7 @@ def test_ambiguous_engine_transport_keeps_durable_operation_open_for_reconciliat
         dispatch_managed_control_command(
             db=object(),
             owner_id=42,
-            session=_session(id=session_id, source_runner_id=None),
+            session=_session(id=session_id),
             timeout_secs=1,
             command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
             payload={"text": "continue"},
@@ -1359,7 +1347,7 @@ def test_not_sent_engine_transport_retries_same_command_identity(monkeypatch, li
         dispatch_managed_control_command(
             db=object(),
             owner_id=42,
-            session=_session(id=session_id, source_runner_id=None),
+            session=_session(id=session_id),
             timeout_secs=1,
             command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
             payload={"text": "continue"},

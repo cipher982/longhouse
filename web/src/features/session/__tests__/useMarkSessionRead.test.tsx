@@ -22,7 +22,7 @@ function makeStateFacts(overrides: Partial<SessionStateFacts> = {}): SessionStat
       capability: "live_control",
       terminal_attached: false,
       owner_connected: true,
-      source_runner_name: "cube-ws",
+      device_id: "cube-ws",
     },
     pending_interaction: null,
     transcript: { convergence: "converged", last_append_at: null },

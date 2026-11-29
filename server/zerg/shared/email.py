@@ -1,6 +1,6 @@
 """Email utilities for Longhouse instance mail.
 
-Sends via AWS SES. Used by the assistant email tools, runner-health alerts, and
+Sends via AWS SES. Used by the assistant email tools and
 the email-config Settings surface. SES credentials resolve from the
 ``email_secrets`` table first, then fall back to environment variables.
 """

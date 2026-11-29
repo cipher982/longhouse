@@ -1077,7 +1077,6 @@ export async function installSceneMocks(
         }
         return route.fulfill(json(fleet.summary));
       }
-      if (pathname === "/api/runners/" || pathname === "/api/runners") return route.fulfill(json({ runners: fleet.runners }));
       await sealOrFallback(route, scene, pathname);
     });
     return;
@@ -1099,7 +1098,6 @@ export async function installSceneMocks(
         if (pathname === "/api/timeline/filters") return route.fulfill(json(firstRun.filters));
         if (pathname === "/api/timeline/machines") return route.fulfill(json(firstRun.machines));
         if (pathname === "/api/timeline/machines/summary") return route.fulfill(json(buildFirstRunMachinesSummary(firstRun.machines)));
-        if (pathname === "/api/runners/" || pathname === "/api/runners") return route.fulfill(json(firstRun.runners));
         if (pathname === "/api/timeline/sessions/stream") return route.fulfill({ status: 204, body: "" });
         if (pathname === "/api/timeline/machines/stream") return route.fulfill({ status: 204, body: "" });
       }
@@ -1179,11 +1177,6 @@ export async function installSceneMocks(
       return;
     }
 
-    if (scene === FIRST_RUN_SCENE && (pathname === "/api/runners/" || pathname === "/api/runners")) {
-      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ runners: [] }) });
-      return;
-    }
-
     if (scene === FIRST_RUN_SCENE && pathname === "/api/timeline/machines") {
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ machines: [] }) });
       return;
@@ -1232,15 +1225,6 @@ export async function installSceneMocks(
         body: JSON.stringify(
           LANDING_TIMELINE_SCENES.includes(scene) ? buildLandingTimelineFixture().filters : fixture.filters,
         ),
-      });
-      return;
-    }
-
-    if (pathname === "/api/runners/" || pathname === "/api/runners") {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify(fixture.runners),
       });
       return;
     }

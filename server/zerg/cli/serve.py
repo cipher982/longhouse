@@ -961,12 +961,6 @@ def status(
             oldest_str = f", oldest {oldest}s" if oldest is not None else ""
             typer.echo(f"  Outbox:         {count} files{oldest_str}")
 
-        # Runner
-        runner = launch.get("runner") or {}
-        if runner.get("exists"):
-            runner_name = runner.get("runner_name") or "(unnamed)"
-            typer.echo(f"  Remote Runner:  {runner_name} ({runner.get('path')})")
-
         # Reasons and actions
         reasons = health.get("reasons") or []
         actions = health.get("suggested_actions") or []

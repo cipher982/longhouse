@@ -63,7 +63,7 @@ describe("useApiHealth", () => {
       },
     });
     const wrapper = buildWrapper(queryClient);
-    const queryKey = ["runnerStatus"] as const;
+    const queryKey = ["machineStatus"] as const;
 
     const { result } = renderHook(() => useApiHealth(), { wrapper });
 
@@ -72,7 +72,7 @@ describe("useApiHealth", () => {
         .fetchQuery({
           queryKey,
           queryFn: async () => {
-            throw new Error("transient runner failure");
+            throw new Error("transient machine failure");
           },
           retry: false,
         })

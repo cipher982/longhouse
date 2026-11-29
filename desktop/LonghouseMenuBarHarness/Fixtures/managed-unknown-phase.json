@@ -92,17 +92,6 @@
     "suggested_actions": [],
     "stored_url": "https://example.longhouse.test",
     "machine_name": "test-machine",
-    "service_machine_name": "test-machine",
-    "runner": {
-      "path": "/Users/test/.config/longhouse/runner.env",
-      "exists": true,
-      "error": null,
-      "runner_name": "test-machine",
-      "runner_id": null,
-      "runner_urls": [
-        "https://example.longhouse.test"
-      ],
-      "install_mode": "desktop"
-    }
+    "service_machine_name": "test-machine"
   }
 }

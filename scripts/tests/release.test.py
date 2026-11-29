@@ -125,7 +125,6 @@ def test_release_fetches_remote_branch_before_building_changelog() -> None:
 VERSION_FILES = {
     "server/pyproject.toml": '[project]\nname = "fixture"\nversion = "{v}"\n',
     "engine/Cargo.toml": '[package]\nname = "fixture"\nversion = "{v}"\n',
-    "runner/package.json": '{{\n  "version": "{v}"\n}}\n',
     "ios/XcodeHarness/Configs/Version.xcconfig": "MARKETING_VERSION = {v}\n",
     ".bumpversion.toml": '[tool.bumpversion]\ncurrent_version = "{v}"\n',
     "server/uv.lock": "lock {v}\n",

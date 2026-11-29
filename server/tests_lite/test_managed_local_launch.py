@@ -78,7 +78,7 @@ def _launch(client, headers: dict[str, str], **body):
 def _launch_params(owner: int, **overrides) -> ManagedLocalLaunchParams:
     params = {
         "owner_id": owner,
-        "runner_target": DEVICE_ID,
+        "device_id": DEVICE_ID,
         "cwd": "/tmp/demo",
         "provider": "codex",
         "project": "demo",
@@ -112,7 +112,7 @@ def test_managed_local_launch_plan_builds_codex_attach_command_without_archive_d
     plan = build_managed_local_launch_plan(
         ManagedLocalLaunchParams(
             owner_id=1,
-            runner_target="cinder",
+            device_id="cinder",
             cwd="/tmp/demo",
             provider="codex",
             project="demo",
@@ -123,7 +123,7 @@ def test_managed_local_launch_plan_builds_codex_attach_command_without_archive_d
     assert plan.provider == "codex"
     assert "codex-bridge attach --session-id" in plan.attach_command
     assert plan.provider_session_id is None
-    assert plan.source_name == "cinder"
+    assert plan.device_id == "cinder"
     assert plan.project == "demo"
     assert plan.managed_transport == "codex_app_server"
     assert str(plan.session_id) in plan.attach_command
@@ -133,7 +133,7 @@ def test_explicit_automation_provenance_is_policy_hidden_without_path_heuristics
     plan = build_managed_local_launch_plan(
         ManagedLocalLaunchParams(
             owner_id=1,
-            runner_target="cinder",
+            device_id="cinder",
             cwd="/tmp/ordinary-looking-workspace",
             provider="codex",
             project="ordinary",
@@ -152,7 +152,7 @@ def test_managed_local_launch_plan_builds_claude_attach_command_without_archive_
     plan = build_managed_local_launch_plan(
         ManagedLocalLaunchParams(
             owner_id=1,
-            runner_target="cinder",
+            device_id="cinder",
             cwd="/tmp/demo",
             provider="claude",
             project="demo",
@@ -174,7 +174,7 @@ def test_managed_local_launch_plan_preserves_client_minted_provider_identity():
     plan = build_managed_local_launch_plan(
         ManagedLocalLaunchParams(
             owner_id=1,
-            runner_target="cinder",
+            device_id="cinder",
             cwd="/tmp/demo",
             provider="claude",
             machine_name="cinder",
@@ -199,8 +199,7 @@ def test_managed_local_launch_response_contract_rejects_missing_claude_provider_
         provider_session_id=None,
         execution_home=SessionExecutionHome.MANAGED_LOCAL,
         managed_transport=ManagedSessionTransport.CLAUDE_CHANNEL_BRIDGE,
-        source_runner_id=1,
-        source_runner_name="cinder",
+        device_id="cinder",
         managed_session_name="demo",
         attach_command="",
     )
@@ -251,34 +250,13 @@ def test_browser_managed_local_launch_route_is_absent():
     response = client.post(
         "/api/sessions/managed-local",
         json={
-            "runner_target": "runner:1",
+            "device_id": "runner:1",
             "cwd": "/tmp/demo",
             "provider": "claude",
         },
     )
 
     assert response.status_code == 404
-
-
-def test_this_device_launch_does_not_consult_runner_liveness(monkeypatch, client, device_headers):
-    """Starting a provider on its own machine is not gated on runner liveness.
-
-    The legacy path resolved an archive ``Runner`` row and asked the connection
-    manager whether it was online. The live-catalog path asks neither, so a
-    call into the runner registry here is a regression rather than a detail.
-    """
-
-    from zerg.services import managed_local_launcher
-
-    def _refuse_registry():
-        raise AssertionError("managed local launch must not consult runner liveness")
-
-    monkeypatch.setattr(managed_local_launcher, "get_runner_connection_manager", _refuse_registry)
-
-    response = _launch(client, device_headers, provider="claude", native_claude_channels_available=True)
-
-    assert response.status_code == 200, response.text
-    assert response.json()["managed_transport"] == "claude_channel_bridge"
 
 
 def test_this_device_launch_refuses_a_body_supplied_machine_identity(client, owner_id):
@@ -304,13 +282,12 @@ def test_this_device_launch_refuses_a_body_supplied_machine_identity(client, own
     assert _launch_facts(minted, owner=owner_id) is None
 
 
-def test_this_device_launch_does_not_require_runner_record(client, device_headers):
+def test_this_device_launch_names_the_calling_device(client, device_headers):
     response = _launch(client, device_headers, provider="codex")
 
     assert response.status_code == 200, response.text
     payload = response.json()
-    assert payload["source_runner_id"] is None
-    assert payload["source_runner_name"] == DEVICE_ID
+    assert payload["device_id"] == DEVICE_ID
     assert payload["managed_transport"] == "codex_app_server"
 
 
@@ -669,8 +646,7 @@ def test_this_device_launch_returns_native_claude_hot_launch(client, device_head
     assert response.status_code == 200, response.text
     payload = response.json()
     assert payload["managed_transport"] == "claude_channel_bridge"
-    assert payload["source_runner_id"] is None
-    assert payload["source_runner_name"] == DEVICE_ID
+    assert payload["device_id"] == DEVICE_ID
     assert payload["managed_session_name"] == "Demo-session"
     assert payload["provider_session_id"]
     assert payload["provider_session_id"] != payload["session_id"]
@@ -694,7 +670,7 @@ def test_this_device_launch_uses_token_device_id_not_machine_name(client, device
 
     assert response.status_code == 200, response.text
     payload = response.json()
-    assert payload["source_runner_name"] == DEVICE_ID
+    assert payload["device_id"] == DEVICE_ID
     facts = _launch_facts(payload["session_id"], owner=owner_id)
     assert facts["catalog"]["device_id"] == DEVICE_ID
     assert facts["readiness"]["device_id"] == DEVICE_ID
@@ -721,7 +697,7 @@ def test_this_device_launch_response_contract_matrix(client, device_headers, pro
     assert response.status_code == 200, response.text
     payload = response.json()
     assert payload["managed_transport"] == expected_transport
-    assert payload["source_runner_name"] == DEVICE_ID
+    assert payload["device_id"] == DEVICE_ID
     assert payload["provider"] == provider
     # Cursor Helm refuses to launch without one, so this list is load-bearing
     # rather than descriptive.
@@ -816,7 +792,6 @@ def test_this_device_launch_returns_native_codex_hot_launch(client, device_heade
     assert response.status_code == 200, response.text
     payload = response.json()
     assert payload["managed_transport"] == "codex_app_server"
-    assert payload["source_runner_id"] is None
     assert '"$engine" codex-bridge attach --session-id' in payload["attach_command"]
     facts = _launch_facts(payload["session_id"], owner=owner_id)
     assert facts["readiness"]["state"] == "pending"
@@ -830,7 +805,6 @@ def test_this_device_launch_returns_native_antigravity_hot_launch(client, device
     assert response.status_code == 200, response.text
     payload = response.json()
     assert payload["managed_transport"] == "antigravity_hook_inbox"
-    assert payload["source_runner_id"] is None
     assert payload["attach_command"] == ""
     assert payload["provider"] == "antigravity"
     # Antigravity has no served input surface at launch: the control connection

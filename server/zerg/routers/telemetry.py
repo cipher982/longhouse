@@ -430,7 +430,7 @@ class WebVitalsBatch(BaseModel):
 
 
 # First path segments that become a page label; anything else is "other".
-_WEB_VITAL_PAGES = frozenset({"timeline", "sessions", "machines", "speed", "settings", "profile", "runners"})
+_WEB_VITAL_PAGES = frozenset({"timeline", "sessions", "machines", "speed", "settings", "profile"})
 
 
 def web_vital_page(pathname: str) -> str:

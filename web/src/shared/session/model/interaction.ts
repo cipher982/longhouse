@@ -44,7 +44,7 @@ export function getSessionInteractionCapabilities({
   const isManagedLocalSession = facts.control.ownership === "owned";
   const sourceOriginLabel = getSessionOriginLabel(session);
   const sourceHostLabel =
-    session.control?.source_runner_name?.trim() ||
+    session.control?.device_id?.trim() ||
     session.device_id ||
     "the original machine";
 

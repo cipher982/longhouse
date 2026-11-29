@@ -9,13 +9,12 @@ import { TestRouter } from "@/shared/test/test-utils";
 import MachinesPage from "../MachinesPage";
 import MachineDetailPage from "../MachineDetailPage";
 
-const api = vi.hoisted(() => ({ listMachineSummaries: vi.fn(), listMachines: vi.fn(), fetchRunners: vi.fn() }));
+const api = vi.hoisted(() => ({ listMachineSummaries: vi.fn(), listMachines: vi.fn() }));
 
 vi.mock("@/shared/api/index", async (importOriginal) => ({
   ...(await importOriginal<typeof ApiIndex>()),
   listMachineSummaries: api.listMachineSummaries,
   listMachines: api.listMachines,
-  fetchRunners: api.fetchRunners,
 }));
 
 const DAYS = Array.from({ length: 14 }, (_, index) => ({ date: `2026-09-${String(20 + index).padStart(2, "0")}`, total: 0, by_provider: {} }));
@@ -79,7 +78,6 @@ describe("MachinesPage", () => {
   beforeEach(() => {
     api.listMachineSummaries.mockReset();
     api.listMachines.mockReset().mockResolvedValue({ machines: [] });
-    api.fetchRunners.mockReset().mockResolvedValue([]);
   });
 
   it("shows known machines while activity and sync are loading", async () => {
@@ -220,19 +218,6 @@ describe("MachinesPage", () => {
     expect(within(row).getByRole("link", { name: "Fix" })).toHaveAttribute("href", "/machines/cube-bench");
   });
 
-  it("names runners that belong to no machine, and hides revoked and departed ephemeral ones", async () => {
-    api.listMachineSummaries.mockResolvedValue(response([summary("cinder")]));
-    api.fetchRunners.mockResolvedValue([
-      { id: 1, name: "cinder", status: "online", availability_policy: "on_demand" },
-      { id: 2, name: "clifford", status: "online", availability_policy: "always_on" },
-      { id: 3, name: "lh-vm-canary", status: "offline", availability_policy: "ephemeral" },
-      { id: 4, name: "old", status: "revoked", availability_policy: "always_on" },
-    ]);
-    renderPage();
-
-    expect(await screen.findByTestId("machines-unmatched-runners")).toHaveTextContent("Runners not tied to a machine: clifford (online)");
-  });
-
   it("offers to connect a first machine on an empty host", async () => {
     api.listMachineSummaries.mockResolvedValue(response([]));
     renderPage();
@@ -241,21 +226,14 @@ describe("MachinesPage", () => {
     expect(screen.getByTestId("machines-connect-first-button")).toBeInTheDocument();
   });
 
-  it("retains independently available machines and matches their runners during a summary outage", async () => {
+  it("retains independently available machines during a summary outage", async () => {
     api.listMachineSummaries.mockRejectedValue(new Error("The session catalog is restarting."));
     api.listMachines.mockResolvedValue({ machines: [summary("cinder").machine] });
-    api.fetchRunners.mockResolvedValue([
-      { id: 1, name: "cinder", status: "online", availability_policy: "on_demand" },
-      { id: 2, name: "clifford", status: "online", availability_policy: "always_on" },
-    ]);
     renderPage();
 
     expect(await screen.findByRole("button", { name: "Try again" }, { timeout: 5000 })).toBeInTheDocument();
     const row = await screen.findByTestId("machine-row-cinder", {}, { timeout: 5000 });
     expect(within(row).getByRole("link")).toHaveAttribute("href", "/machines/cinder");
-    const unmatched = await screen.findByTestId("machines-unmatched-runners");
-    expect(unmatched).not.toHaveTextContent("cinder");
-    expect(unmatched).toHaveTextContent("clifford");
     expect(screen.queryByTestId("machines-summary")).toBeNull();
     expect(screen.queryByTestId("machines-connect-first-button")).toBeNull();
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();

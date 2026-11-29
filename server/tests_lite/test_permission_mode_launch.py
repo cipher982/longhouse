@@ -99,11 +99,9 @@ def test_launch_response_mints_scoped_hook_token_for_every_permission_mode():
         id=sid,
         provider="claude",
         provider_session_id="prov-1",
-        source_runner_id=None,
-        source_runner_name="cinder",
+        device_id="cinder",
         managed_session_name="lh-x",
         project="proj",
-        device_id="cinder",
         permission_mode="remote_approve",
     )
     result = SimpleNamespace(
@@ -116,7 +114,7 @@ def test_launch_response_mints_scoped_hook_token_for_every_permission_mode():
 
     # The subject of this test is the hook_token minting logic. Stub the control
     # projections the response builder calls so we don't reproduce their internals.
-    control_stub = SimpleNamespace(source_runner_id=None, source_runner_name="cinder", managed_session_name="lh-x")
+    control_stub = SimpleNamespace(device_id="cinder", managed_session_name="lh-x")
     saved = impl.project_session_kernel_fields
     impl.project_session_kernel_fields = lambda db, session: SessionKernelProjection(
         capabilities=_Caps(),
@@ -149,7 +147,7 @@ def test_managed_launch_plan_preserves_provider_local_without_remote_authority()
     plan = build_managed_local_launch_plan(
         ManagedLocalLaunchParams(
             owner_id=42,
-            runner_target="cinder",
+            device_id="cinder",
             cwd="/tmp/demo",
             provider="codex",
             machine_name="cinder",
@@ -167,7 +165,7 @@ def test_pi_managed_launch_plan_is_provider_local_helm():
     plan = build_managed_local_launch_plan(
         ManagedLocalLaunchParams(
             owner_id=42,
-            runner_target="cinder",
+            device_id="cinder",
             cwd="/tmp/pi-console",
             provider="pi",
             machine_name="cinder",
@@ -189,8 +187,7 @@ def test_cursor_remote_approval_token_does_not_require_coordination_tools():
         provider="cursor",
         provider_session_id=str(uuid4()),
         project="proj",
-        source_name="cinder",
-        source_runner_id=None,
+        device_id="cinder",
         managed_session_name="lh-cursor",
         managed_transport="cursor_helm",
         permission_mode="remote_approve",

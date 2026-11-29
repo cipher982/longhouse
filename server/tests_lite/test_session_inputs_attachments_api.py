@@ -52,13 +52,11 @@ from zerg.models.agents import SessionInput
 from zerg.models.agents import SessionInputAttachment
 from zerg.models.agents import SessionMediaRef
 from zerg.models.enums import UserRole
-from zerg.models.models import Runner
 from zerg.models.user import User
 from zerg.services.agents import EventIngest
 from zerg.services.agents import SessionIngest
 from zerg.services.live_session_inputs import LiveInputReceiptSnapshot
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
-from zerg.services.runner_connection_manager import get_runner_connection_manager
 from zerg.services.session_input_attachments import StoredAttachment
 from zerg.services.session_input_attachments import cleanup_stale_blobs
 from zerg.services.session_input_attachments import get_catalog_attachment
@@ -1268,20 +1266,10 @@ def _seed_codex_session(session_local):
         assert session is not None
         session.execution_home = "managed_local"
         session.managed_transport = "codex_app_server"
-        session.source_runner_id = 1
-        session.source_runner_name = "cinder"
+        session.device_id = "cinder"
         session.managed_session_name = "lh-attach"
         seed_managed_kernel_rows(db, session, control_plane="codex_bridge")
-        runner = Runner(
-            id=1,
-            owner_id=user.id,
-            name="cinder",
-            status="online",
-            auth_secret_hash="test",
-        )
-        db.merge(runner)
         db.commit()
-        get_runner_connection_manager().register(user.id, 1, SimpleNamespace())
         _seed_live_runtime_state(db, session)
         user_id = user.id
 
@@ -1432,8 +1420,7 @@ def _seed_live_catalog_session(
                     "session_id": session_id,
                     "provider": provider,
                     "provider_session_id": str(uuid4()),
-                    "source_name": device_id,
-                    "source_runner_id": None,
+                    "device_id": device_id,
                     "cwd": "/workspace/longhouse",
                     "project": "session-input-attachments",
                     "display_name": "Session input attachments",

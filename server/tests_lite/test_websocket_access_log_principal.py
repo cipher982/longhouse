@@ -12,12 +12,6 @@ only thing ``AccessLogMiddleware`` reads, and a write through
 ``websocket.state`` inside the mounted ``api_app`` lands in the same scope dict
 the outer middleware sees.
 
-``/api/runners/ws`` is deliberately different and this file pins that too. Its
-secret arrives in the ``hello`` frame, after accept, so at accept the server
-genuinely does not know the caller and ``unattributed`` is the honest label.
-It emits a second, attributed line once the frame authenticates. Stamping a
-guess there would be worse than the gap.
-
 This drives the real outer ``app`` -- the middleware is installed there, not on
 ``api_app`` -- so the assertions cover the wire paths as the middleware sees
 them, mount prefix included.
@@ -52,7 +46,6 @@ ACCESS_LOGGER = "zerg.middleware.access_log"
 # by reading someone else's stamp, the number makes that obvious.
 BROWSER_USER_ID = 90210
 DEVICE_TOKEN_ID = 60453
-RUNNER_ID = 70714
 
 
 def _access_lines(caplog) -> list[tuple[str, str]]:
@@ -201,39 +194,3 @@ def test_browser_stream_closes_when_bearer_token_expires(monkeypatch):
             socket.receive_text()
 
     assert exc.value.code == 4401
-
-
-def test_runner_socket_is_unattributed_at_accept_then_attributed_after_hello(monkeypatch, caplog):
-    """The one socket that authenticates in-band gets two honest lines.
-
-    ``/api/runners/ws`` accepts before the ``hello`` frame carrying the secret
-    arrives, so the accept-time line cannot name anyone -- and says so. The
-    deferred line binds the runner identity to the same path and client IP once
-    the frame authenticates.
-    """
-
-    runner = SimpleNamespace(id=RUNNER_ID, owner_id=4, name="ws-principal-runner")
-    monkeypatch.setattr(
-        "zerg.routers.runners.authenticate_runner_identity",
-        lambda db, **kwargs: SimpleNamespace(authenticated=True, runner=runner, reason_code=None, summary="ok"),
-    )
-    # The handler marks the runner online/offline through the catalog when it
-    # holds no Session; this test is about the log line, not that write.
-    monkeypatch.setattr("zerg.crud.runner_crud.update_runner_connection", lambda *args, **kwargs: runner)
-
-    client = TestClient(app)
-    with caplog.at_level(logging.INFO, logger=ACCESS_LOGGER):
-        with client.websocket_connect("/api/runners/ws") as socket:
-            socket.send_json(
-                {
-                    "type": "hello",
-                    "runner_id": RUNNER_ID,
-                    "secret": "not-checked-here",
-                    "metadata": {},
-                }
-            )
-            # Leaving the block closes the socket and blocks until the handler
-            # returns, so the deferred line is written before caplog is read.
-
-    assert _principal_for(caplog, "WS /api/runners/ws accepted") == "unattributed"
-    assert _principal_for(caplog, "WS /api/runners/ws authenticated") == f"runner:{RUNNER_ID}"

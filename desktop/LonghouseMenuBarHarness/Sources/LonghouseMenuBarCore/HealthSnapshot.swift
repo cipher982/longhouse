@@ -1299,26 +1299,6 @@ public struct HealthSnapshot: Codable, Equatable, Sendable {
         return state.prefix(1).uppercased() + state.dropFirst()
     }
 
-    public var runnerNameValueLabel: String {
-        if let runnerName = launchReadiness?.runner?.runnerName,
-           !runnerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return runnerName
-        }
-        if let machineName = launchReadiness?.machineName,
-           !machineName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return machineName
-        }
-        return "-"
-    }
-
-    public var installModeValueLabel: String {
-        let raw = launchReadiness?.runner?.installMode ?? "unknown"
-        return raw
-            .replacingOccurrences(of: "_", with: " ")
-            .replacingOccurrences(of: "-", with: " ")
-            .capitalized
-    }
-
     /// Host shown beside "Remote control" in System Facts.
     ///
     /// Reads `realtime`, which is where the native envelope actually carries the
@@ -1432,20 +1412,8 @@ public struct HealthSnapshot: Codable, Equatable, Sendable {
         }
     }
 
-    public var machineRunnerLabel: String {
-        let machineName = launchReadiness?.machineName ?? "-"
-        let runnerName = launchReadiness?.runner?.runnerName ?? "-"
-        return "\(machineName) / \(runnerName)"
-    }
-
     public var serviceMachineLabel: String {
         launchReadiness?.serviceMachineName ?? "-"
-    }
-
-    public var storedRunnerURLLabel: String {
-        let storedURL = launchReadiness?.storedURL ?? "-"
-        let runnerURL = launchReadiness?.runner?.runnerURLs?.joined(separator: ", ") ?? "-"
-        return "\(storedURL) / \(runnerURL)"
     }
 
     private static func ageLabel(seconds: Int) -> String {
@@ -1622,8 +1590,7 @@ public struct HealthSnapshot: Codable, Equatable, Sendable {
                 suggestedActions: [suggestedAction],
                 storedURL: nil,
                 machineName: nil,
-                serviceMachineName: nil,
-                runner: nil
+                serviceMachineName: nil
             )
         )
     }
@@ -1658,8 +1625,7 @@ public struct HealthSnapshot: Codable, Equatable, Sendable {
                 suggestedActions: [suggestedAction],
                 storedURL: nil,
                 machineName: nil,
-                serviceMachineName: nil,
-                runner: nil
+                serviceMachineName: nil
             )
         )
     }
@@ -2788,7 +2754,6 @@ public struct LaunchReadinessSnapshot: Codable, Equatable, Sendable {
     public let storedURL: String?
     public let machineName: String?
     public let serviceMachineName: String?
-    public let runner: RunnerSnapshot?
 
     enum CodingKeys: String, CodingKey {
         case state
@@ -2798,26 +2763,5 @@ public struct LaunchReadinessSnapshot: Codable, Equatable, Sendable {
         case storedURL = "storedUrl"
         case machineName
         case serviceMachineName
-        case runner
-    }
-}
-
-public struct RunnerSnapshot: Codable, Equatable, Sendable {
-    public let path: String?
-    public let exists: Bool?
-    public let error: String?
-    public let runnerName: String?
-    public let runnerID: String?
-    public let runnerURLs: [String]?
-    public let installMode: String?
-
-    enum CodingKeys: String, CodingKey {
-        case path
-        case exists
-        case error
-        case runnerName
-        case runnerID = "runnerId"
-        case runnerURLs = "runnerUrls"
-        case installMode
     }
 }

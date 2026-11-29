@@ -20,11 +20,11 @@ def test_infer_execution_home_falls_back_to_continuation_kind_then_origin() -> N
     assert (
         infer_execution_home(
             execution_home=None,
-            continuation_kind="runner",
+            continuation_kind="cloud",
             origin_label=None,
             environment=None,
         )
-        == SessionExecutionHome.MANAGED_HOSTED
+        == SessionExecutionHome.CLOUD_TAKEOVER
     )
     assert (
         infer_execution_home(
@@ -74,10 +74,10 @@ def test_infer_origin_label_prefers_explicit_origin_then_execution_home() -> Non
             origin_label=None,
             environment=None,
             device_id=None,
-            execution_home=SessionExecutionHome.MANAGED_HOSTED.value,
+            execution_home=SessionExecutionHome.CLOUD_TAKEOVER.value,
             continuation_kind=None,
         )
-        == "Hosted"
+        == "Cloud"
     )
 
 

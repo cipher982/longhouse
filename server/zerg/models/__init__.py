@@ -23,9 +23,6 @@ _EXPORTS = {
     "DeviceToken": ("zerg.models.device_token", "DeviceToken"),
     "User": ("zerg.models.user", "User"),
     "RefreshSession": ("zerg.models.refresh_session", "RefreshSession"),
-    "Runner": ("zerg.models.models", "Runner"),
-    "RunnerEnrollToken": ("zerg.models.models", "RunnerEnrollToken"),
-    "RunnerJob": ("zerg.models.models", "RunnerJob"),
     "MachinePresence": ("zerg.models.machine_presence", "MachinePresence"),
     "NotificationClientPresence": (
         "zerg.models.notification_client_presence",

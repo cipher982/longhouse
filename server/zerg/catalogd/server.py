@@ -762,9 +762,6 @@ class CatalogDaemon:
             frozenset({"avatar_url", "display_name", "prefs", "update_mask", "user_id"}),
             "auth.user.update.v2 has invalid parameters",
         ),
-        "runner.operation.v2": _Route(
-            "_runner_operation", frozenset({"operation", "params"}), "runner.operation.v2 has invalid parameters"
-        ),
         "auth.refresh.create.v2": _Route(
             "_create_refresh",
             frozenset({"absolute_expires_at", "created_at", "family_id", "idle_expires_at", "parent_id", "token_hash", "user_id"}),
@@ -4572,20 +4569,6 @@ class CatalogDaemon:
                     self._writer_stats.depth,
                 )
 
-    async def _runner_operation(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
-        operation = request.params["operation"]
-        params = request.params["params"]
-        if not isinstance(operation, str) or not operation or len(operation) > 64 or not isinstance(params, dict):
-            return self._error(request, "invalid_request", "runner operation payload is invalid")
-        from zerg.catalogd.runner_store import execute_runner_operation
-
-        assert self._engine is not None
-        try:
-            result = await self._run_store(execute_runner_operation, self._engine, operation, params)
-        except (KeyError, TypeError, ValueError) as exc:
-            return self._error(request, "invalid_request", str(exc))
-        return CatalogRpcResponse(id=request.id, result=result)
-
     async def _create_backup_snapshot(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
         values: dict[str, Path] = {}
         for field in ("output_dir", "data_root"):
@@ -5730,8 +5713,7 @@ _LOCAL_LAUNCH_PLAN_FIELDS = {
     "session_id",
     "provider",
     "provider_session_id",
-    "source_name",
-    "source_runner_id",
+    "device_id",
     "cwd",
     "project",
     "display_name",
@@ -5928,7 +5910,7 @@ def _validate_local_launch_rpc(value: object) -> dict:
         raise ValueError("local launch.plan.session_id must be a canonical UUID")
     for field, maximum in (
         ("provider", 64),
-        ("source_name", 255),
+        ("device_id", 255),
         ("cwd", 4096),
         ("project", 255),
         ("display_name", 255),
@@ -5955,9 +5937,6 @@ def _validate_local_launch_rpc(value: object) -> dict:
             raise ValueError(f"local launch.plan.{field} must be null or contain 1 to {maximum} characters")
     if type(plan["hidden_from_default_timeline"]) is not int or plan["hidden_from_default_timeline"] not in (0, 1):
         raise ValueError("local launch.plan.hidden_from_default_timeline must be 0 or 1")
-    runner_id = plan["source_runner_id"]
-    if runner_id is not None and (type(runner_id) is not int or runner_id <= 0):
-        raise ValueError("local launch.plan.source_runner_id must be a positive integer or null")
     provider_config = plan["provider_config"]
     if provider_config is not None and not isinstance(provider_config, dict):
         raise ValueError("local launch.plan.provider_config must be an object or null")

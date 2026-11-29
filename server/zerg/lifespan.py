@@ -360,7 +360,6 @@ _CATALOG_DEPENDENT_MODULES = (
     "zerg.routers.internal_deployments",
     "zerg.services.live_control_catalog",
     "zerg.services.storage_session_titles",
-    "zerg.services.maintenance",
     "zerg.services.single_tenant",
     "zerg.models_config",
     "zerg.services.searchd_supervisor",
@@ -502,16 +501,6 @@ async def _start_runtime_services(
                 except Exception:
                     logger.exception("Failed to start storage-v2 AI title reconciler")
 
-            # Periodic runtime maintenance (runner-health reconcile, etc.).
-            if not _settings.testing:
-                try:
-                    from zerg.services.maintenance import start_maintenance_loop
-
-                    start_maintenance_loop()
-                    logger.info("Maintenance loop started")
-                except Exception:
-                    logger.exception("Failed to start maintenance loop")
-
             # WAL checkpoints
             if not _settings.testing:
                 try:
@@ -632,11 +621,6 @@ async def _stop_runtime_services(app: FastAPI, shutdown_started: float, *, owns_
 
             await stop_wal_checkpoint_loop()
 
-        async def stop_maintenance() -> None:
-            from zerg.services.maintenance import stop_maintenance_loop
-
-            await stop_maintenance_loop()
-
         async def stop_websocket_topic_manager() -> None:
             from zerg.websocket.manager import topic_manager
 
@@ -724,7 +708,6 @@ async def _stop_runtime_services(app: FastAPI, shutdown_started: float, *, owns_
             await _timed_shutdown_step("catalogd_supervisor", stop_catalogd)
         if not _settings.testing:
             await _timed_shutdown_step("wal_checkpoint_loop", stop_wal_checkpoints)
-            await _timed_shutdown_step("maintenance_loop", stop_maintenance)
         await _timed_shutdown_step("websocket_topic_manager", stop_websocket_topic_manager)
         if not _settings.testing or owns_test_catalog:
             await _timed_shutdown_step("storage_title_services", stop_storage_title)

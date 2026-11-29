@@ -1107,8 +1107,7 @@ test.describe("Session Detail Page", () => {
           const managedSessionFields = {
             execution_home: "managed_local",
             managed_transport: "codex_app_server",
-            source_runner_id: 77,
-            source_runner_name: "Cinder",
+            device_id: "Cinder",
             managed_session_name: "lh-codex-managed-local-e2e",
             continuation_kind: "local",
             origin_label: "Cinder",

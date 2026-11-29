@@ -12,16 +12,6 @@
       "reason": "Clock tick for running-tool elapsed timers; no network."
     },
     {
-      "file": "src/features/machines/MachineDetailPage.tsx",
-      "refetchInterval": 1,
-      "reason": "Runners list on the machine page; runners are support-tier and have no push."
-    },
-    {
-      "file": "src/features/machines/MachinesPage.tsx",
-      "refetchInterval": 1,
-      "reason": "Runners list on the Machines page; runners are support-tier and have no push."
-    },
-    {
       "file": "src/features/machines/useMachines.ts",
       "refetchInterval": 4,
       "reason": "120 s reconciliation of the machine directory and summaries behind the machine stream."
@@ -30,16 +20,6 @@
       "file": "src/features/marketing/hero-demo/LiveDemo.tsx",
       "setInterval": 1,
       "reason": "Marketing hero demo replays a recorded take; polls local demo state only while running."
-    },
-    {
-      "file": "src/features/runners/RunnerDetailPage.tsx",
-      "refetchInterval": 2,
-      "reason": "Runner detail and jobs; runners are support-tier and have no push."
-    },
-    {
-      "file": "src/features/runners/useRunners.ts",
-      "refetchInterval": 9,
-      "reason": "Pass-through of the caller's interval option; no interval of its own."
     },
     {
       "file": "src/features/session/chat/SessionChat.tsx",

@@ -1,12 +1,11 @@
 import { Link, useNavigate, useParams } from "react-router";
-import type { MachineActivity, MachineDirectoryEntry, MachineSummary, Runner } from "@/shared/api/index";
+import type { MachineActivity, MachineDirectoryEntry, MachineSummary } from "@/shared/api/index";
 import { Button, EmptyState, PageShell, Spinner } from "@/shared/ui";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { useReadinessFlag } from "@/shared/lib/readiness-contract";
 import { getProviderLabel } from "@/shared/lib/providers";
 import { newSessionPath } from "@/features/launch/newSessionPath";
 import ProviderSignInList from "@/features/launch/ProviderSignInList";
-import { useRunners } from "@/features/runners/useRunners";
 import { ActivityBars } from "./ActivityBars";
 import {
   activityColor,
@@ -15,7 +14,6 @@ import {
   historyLine,
   providerTotals,
   relativeTime,
-  runnerForMachine,
 } from "./machinePresentation";
 import { useMachineDirectoryForSummary, useMachineSummaries } from "./useMachines";
 import "./MachinesPage.css";
@@ -133,37 +131,11 @@ function Sync({ summary }: { summary: MachineSummary }) {
   );
 }
 
-function RunnerTools({ runner }: { runner: Runner }) {
-  return (
-    <section className="machine-section" data-testid="machine-runner-tools">
-      <h2 className="machine-section-title">
-        <span>
-          Runner tools <span className="machine-meta">· optional</span>
-        </span>
-      </h2>
-      <div className="machine-kv">
-        <span>Runner “{runner.name}” lets automations run shell commands on this machine.</span>
-        <span>
-          <span className={runner.status === "online" ? "machine-kv-value--live" : "machine-kv-value--muted"}>
-            {runner.status === "online" ? "Online" : "Offline"}
-          </span>
-          {runner.runner_version && <span className="machine-meta"> · v{runner.runner_version}</span>}
-          {" · "}
-          <Link to={`/runners/${runner.id}`} className="machine-meta">
-            Manage
-          </Link>
-        </span>
-      </div>
-    </section>
-  );
-}
-
 export default function MachineDetailPage() {
   const { deviceId = "" } = useParams();
   const navigate = useNavigate();
   const { data, isLoading, isError, error, refetch } = useMachineSummaries();
   const directory = useMachineDirectoryForSummary({ hasData: data !== undefined });
-  const { data: runners } = useRunners({ refetchInterval: 30_000 });
   const directoryMachine = directory.data?.machines?.find((machine) => machine.device_id === deviceId);
   const waitingForDirectory = isError && !data && directory.isLoading;
 
@@ -218,7 +190,6 @@ export default function MachineDetailPage() {
   const sync = summary?.sync;
   // Before the summary arrives, the directory entry's own served status.
   const status = summary?.status ?? machine.status;
-  const runner = runnerForMachine(runners ?? [], machine);
   const timelineHref = `/timeline?device_id=${encodeURIComponent(machine.device_id)}`;
   const totals = providerTotals(activity);
   const canLaunch = machine.launch.providers.length > 0;
@@ -353,8 +324,6 @@ export default function MachineDetailPage() {
           )}
         </section>
       </div>
-
-      {runner && <RunnerTools runner={runner} />}
 
       <details className="machine-details">
         <summary>Technical details</summary>

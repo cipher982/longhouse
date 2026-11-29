@@ -16,7 +16,6 @@ import type {
   TimelineSessionsListResponse,
 } from "@/shared/api/agents";
 import { makeSessionStateFacts } from "@/shared/test/sessionState";
-import type { Runner } from "@/shared/api/index";
 import { TestRouter } from "@/shared/test/test-utils";
 import SessionsPage from "../SessionsPage";
 import { ApiError } from "@/shared/api/base";
@@ -26,10 +25,6 @@ const hookMocks = vi.hoisted(() => ({
   useAgentFilters: vi.fn(),
   useRecall: vi.fn(),
   useRecallContext: vi.fn(),
-}));
-
-const runnerHookMocks = vi.hoisted(() => ({
-  useRunners: vi.fn(),
 }));
 
 const timelineStreamMocks = vi.hoisted(() => ({
@@ -45,10 +40,6 @@ vi.mock("@/shared/api/useAgentSessions", async (importOriginal) => ({
   useRecallContext: hookMocks.useRecallContext,
 }));
 
-vi.mock("@/features/runners/useRunners", () => ({
-  useRunners: runnerHookMocks.useRunners,
-}));
-
 vi.mock("../useTimelineSessionStream", () => ({
   useTimelineSessionStream: timelineStreamMocks.useTimelineSessionStream,
 }));
@@ -58,7 +49,6 @@ vi.mock("@/shared/lib/readiness-contract", () => ({
 }));
 
 const { useAgentSessions: mockUseAgentSessions, useAgentFilters: mockUseAgentFilters, useRecall: mockUseRecall } = hookMocks;
-const { useRunners: mockUseRunners } = runnerHookMocks;
 const { useTimelineSessionStream: mockUseTimelineSessionStream } = timelineStreamMocks;
 
 function makeCapabilities(overrides: Partial<SessionCapabilities> = {}): SessionCapabilities {
@@ -185,38 +175,6 @@ function makeSessionsResponse(): TimelineSessionsListResponse {
   };
 }
 
-function makeRunner(overrides: Partial<Runner> = {}): Runner {
-  const now = "2026-03-21T12:00:00Z";
-  return {
-    id: 1,
-    owner_id: 1,
-    name: "demo-machine",
-    availability_policy: "always_on",
-    labels: null,
-    capabilities: ["exec.full"],
-    status: "online",
-    status_reason: null,
-    status_summary: "Ready to start sessions.",
-    last_seen_at: now,
-    last_seen_age_seconds: 3,
-    heartbeat_interval_ms: 30_000,
-    stale_after_seconds: 90,
-    runner_metadata: { hostname: "demo-machine" },
-    install_mode: "native",
-    auto_update_policy: "notify",
-    install_layout_version: 1,
-    managed_install_ready: true,
-    runner_version: "1.0.0",
-    latest_runner_version: "1.0.0",
-    version_status: "current",
-    reported_capabilities: ["exec.full"],
-    capabilities_match: true,
-    created_at: now,
-    updated_at: now,
-    ...overrides,
-  };
-}
-
 function createQueryClient() {
   return new QueryClient({
     defaultOptions: {
@@ -241,7 +199,7 @@ function renderSessionsPage(initialEntry = "/timeline", queryClient = createQuer
             }
           />
           <Route
-            path="/runners"
+            path="/machines"
             element={
               <>
                 <div>Machines</div>
@@ -323,12 +281,6 @@ describe("SessionsPage", () => {
       };
     });
     hookMocks.useRecallContext.mockReturnValue({ data: undefined, isLoading: false, error: null });
-
-    mockUseRunners.mockReturnValue({
-      data: [],
-      isLoading: false,
-      error: null,
-    });
 
     mockUseTimelineSessionStream.mockImplementation(
       (_filters: AgentSessionFilters, options?: { enabled?: boolean; skipInitialReplay?: boolean }) => {
@@ -831,20 +783,6 @@ describe("SessionsPage", () => {
     expect(screen.queryByText("Welcome to Longhouse")).not.toBeInTheDocument();
   });
 
-  it("does not show a redundant Machines button in the timeline header", async () => {
-    mockUseRunners.mockReturnValue({
-      data: [makeRunner()],
-      isLoading: false,
-      error: null,
-    });
-
-    renderSessionsPage("/timeline");
-
-    await screen.findByPlaceholderText("Search sessions");
-    // Machines is a nav item — no redundant header button
-    expect(screen.queryByTestId("timeline-runner-action")).not.toBeInTheDocument();
-  });
-
   it("treats demo sessions as preview data instead of the primary onboarding path", async () => {
     mockUseAgentSessions.mockReturnValue({
       data: {
@@ -1171,8 +1109,7 @@ describe("SessionsPage", () => {
               reply_to_live_session_available: true,
             }),
             control: {
-              source_runner_id: 7,
-              source_runner_name: "cinder",
+              device_id: "cinder",
               attach_command: "longhouse-engine codex-bridge attach --session-id session-1",
             },
             transcript_preview: {

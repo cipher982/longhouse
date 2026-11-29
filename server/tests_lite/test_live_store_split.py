@@ -171,8 +171,7 @@ def _local_launch_rpc(plan, *, owner_id: int, started_at: datetime, expires_at: 
             "session_id": str(plan.session_id),
             "provider": plan.provider,
             "provider_session_id": plan.provider_session_id,
-            "source_name": plan.source_name,
-            "source_runner_id": plan.source_runner_id,
+            "device_id": plan.device_id,
             "cwd": plan.cwd,
             "project": plan.project,
             "display_name": plan.display_name,
@@ -232,10 +231,6 @@ def test_initialize_live_database_creates_only_live_tables(tmp_path):
         "live_session_live_previews",
         "live_sessions",
         "directed_inputs",
-        "runner_enroll_tokens",
-        "runner_health_incidents",
-        "runner_jobs",
-        "runners",
         "notification_events",
         "users",
         "refresh_sessions",
@@ -776,7 +771,7 @@ def test_live_launch_readiness_reap_keeps_pending_managed_launch_outbox(tmp_path
     plan = build_managed_local_launch_plan(
         ManagedLocalLaunchParams(
             owner_id=42,
-            runner_target="cinder",
+            device_id="cinder",
             cwd="/tmp/demo",
             provider="codex",
             project="demo",
@@ -909,7 +904,7 @@ def test_live_launch_readiness_is_served_from_the_catalog_until_it_expires(live:
     plan = build_managed_local_launch_plan(
         ManagedLocalLaunchParams(
             owner_id=owner,
-            runner_target="cinder",
+            device_id="cinder",
             cwd="/tmp/demo",
             provider="codex",
             project="repo",
@@ -952,7 +947,7 @@ def test_live_control_lease_feeds_managed_control_overlay(live: LiveCatalog, tmp
     plan = build_managed_local_launch_plan(
         ManagedLocalLaunchParams(
             owner_id=owner,
-            runner_target="cinder",
+            device_id="cinder",
             cwd="/tmp/demo",
             provider="codex",
             project="live-control",
@@ -1098,7 +1093,7 @@ def test_live_control_lease_missing_from_a_later_snapshot_projects_offline(live:
     plan = build_managed_local_launch_plan(
         ManagedLocalLaunchParams(
             owner_id=owner,
-            runner_target="cinder",
+            device_id="cinder",
             cwd="/tmp/demo",
             provider="codex",
             project="live-control-missing",

@@ -223,8 +223,6 @@ class Settings:  # noqa: D401 – simple data container
     # Single source of truth for public origins
     public_site_url: str | None
     public_api_url: str | None
-    runner_docker_image: str
-    runner_binary_tag: str  # GitHub release tag for runner binaries
     # User/account limits ----------------------------------------------
     max_users: int
     admin_emails: str  # comma-separated list
@@ -540,8 +538,6 @@ def _load_settings() -> Settings:  # noqa: D401 – helper
         umami_script_src=_env_or_fallback("UMAMI_SCRIPT_SRC", "VITE_UMAMI_SCRIPT_SRC"),
         umami_domains=_env_or_fallback("UMAMI_DOMAINS", "VITE_UMAMI_DOMAINS"),
         umami_tag=_env_or_fallback("UMAMI_TAG", "VITE_UMAMI_TAG") or "prod",
-        runner_docker_image=os.getenv("RUNNER_DOCKER_IMAGE", "ghcr.io/cipher982/longhouse-runner:latest"),
-        runner_binary_tag=os.getenv("RUNNER_BINARY_TAG", "runner-v0.1.7"),
         max_users=int(os.getenv("MAX_USERS", "20")),
         admin_emails=os.getenv("ADMIN_EMAILS", os.getenv("ADMIN_EMAIL", "")),
         allowed_models_non_admin=os.getenv("ALLOWED_MODELS_NON_ADMIN", ""),

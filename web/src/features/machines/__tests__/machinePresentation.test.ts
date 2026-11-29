@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MachineDirectoryEntry, MachineSync } from "@/shared/api/index";
-import { historyLine, isImporting, machineAgents, runnerForMachine, unmatchedRunners } from "../machinePresentation";
+import { historyLine, isImporting, machineAgents } from "../machinePresentation";
 
 function machine(overrides: Partial<MachineDirectoryEntry> = {}): MachineDirectoryEntry {
   return {
@@ -47,25 +47,6 @@ describe("machineAgents", () => {
       { daily: [{ date: "2026-10-01", total: 2, by_provider: { opencode: 2 } }] },
     );
     expect(agents).toEqual([]);
-  });
-});
-
-describe("runners", () => {
-  const runners = [
-    { id: 1, name: "cinder", status: "online", availability_policy: "on_demand" },
-    { id: 2, name: "clifford", status: "online", availability_policy: "always_on" },
-    { id: 3, name: "lh-vm-canary-1", status: "offline", availability_policy: "ephemeral" },
-    { id: 4, name: "lh-vm-canary-2", status: "revoked", availability_policy: "ephemeral" },
-    { id: 5, name: "cube", status: "revoked", availability_policy: "on_demand" },
-  ];
-
-  it("ties a runner to the machine with its name and never to a revoked one", () => {
-    expect(runnerForMachine(runners, machine())?.id).toBe(1);
-    expect(runnerForMachine(runners, machine({ device_id: "cube", machine_name: "cube" }))).toBeNull();
-  });
-
-  it("lists only live or long-lived runners that match no machine", () => {
-    expect(unmatchedRunners(runners, [machine()]).map((runner) => runner.name)).toEqual(["clifford"]);
   });
 });
 

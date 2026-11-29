@@ -58,7 +58,7 @@ export function SessionOpening({
         project: listed.project?.trim() || null,
         // Same host order as the loaded page. Its counts can still tick up on
         // load when the transcript outcounts the list's totals.
-        host: listed.control?.source_runner_name?.trim() || listed.device_id?.trim() || null,
+        host: listed.control?.device_id?.trim() || listed.device_id?.trim() || null,
         messages: (listed.user_messages ?? 0) + (listed.assistant_messages ?? 0),
         toolCalls: listed.tool_calls ?? 0,
       }).join(" · ")

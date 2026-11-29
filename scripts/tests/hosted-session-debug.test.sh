@@ -59,7 +59,6 @@ if [[ "$cmd" == python3\ -* ]]; then
       "last_activity_at": "2026-04-27 22:12:06",
       "execution_home": "managed_local",
       "managed_transport": "claude_channel_bridge",
-      "source_runner_name": "cinder",
       "transcript_revision": 180,
       "summary_revision": 180,
       "embedding_revision": 180

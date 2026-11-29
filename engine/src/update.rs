@@ -72,10 +72,6 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
 
 /// What the machine is permitted to do about an available update.
-///
-/// The vocabulary is taken verbatim from the runner's existing
-/// `auto_update_policy` (`server/zerg/schemas/runner_schemas.py`) rather than
-/// invented, so one word means one thing across the product.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UpdatePolicy {

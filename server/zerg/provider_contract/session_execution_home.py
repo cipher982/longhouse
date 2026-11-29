@@ -12,7 +12,6 @@ class SessionExecutionHome(str, Enum):
 
     UNMANAGED_LOCAL = "unmanaged_local"
     MANAGED_LOCAL = "managed_local"
-    MANAGED_HOSTED = "managed_hosted"
     CLOUD_TAKEOVER = "cloud_takeover"  # frozen — no new sessions use this
 
 
@@ -77,24 +76,18 @@ def execution_home_for_continuation_kind(kind: str | None) -> SessionExecutionHo
     normalized = str(kind or "").strip().lower()
     if normalized == "cloud":
         return SessionExecutionHome.CLOUD_TAKEOVER
-    if normalized == "runner":
-        return SessionExecutionHome.MANAGED_HOSTED
     return None
 
 
 def continuation_kind_for_execution_home(execution_home: SessionExecutionHome | None) -> str | None:
     if execution_home == SessionExecutionHome.CLOUD_TAKEOVER:
         return "cloud"
-    if execution_home == SessionExecutionHome.MANAGED_HOSTED:
-        return "runner"
     return None
 
 
 def origin_label_for_execution_home(execution_home: SessionExecutionHome | None) -> str | None:
     if execution_home == SessionExecutionHome.CLOUD_TAKEOVER:
         return "Cloud"
-    if execution_home == SessionExecutionHome.MANAGED_HOSTED:
-        return "Hosted"
     return None
 
 
@@ -107,8 +100,6 @@ def _execution_home_from_labels(
         normalized = str(value or "").strip().lower()
         if normalized == "cloud":
             return SessionExecutionHome.CLOUD_TAKEOVER
-        if normalized == "hosted":
-            return SessionExecutionHome.MANAGED_HOSTED
     return None
 
 

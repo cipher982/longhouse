@@ -357,7 +357,7 @@ function SessionDetailWorkspaceRoute({
       id: session.id,
       title: getSessionCardText(session, { titleMaxChars: 80 }).title,
       provider: session.provider ?? null,
-      host: session.control?.source_runner_name?.trim() || session.device_id || null,
+      host: session.control?.device_id?.trim() || session.device_id || null,
       stateText: failed && !needsUser && primary?.key !== "launch_failed" ? "Run failed" : state.text,
       tone: state.tone,
       statusKey: primary?.key ?? null,
@@ -421,7 +421,7 @@ function SessionDetailWorkspaceRoute({
     branchSourceSession.session_state.control.actions.resume.state ===
       "available";
   const resumeHostLabel =
-    branchSourceSession.control?.source_runner_name?.trim() ||
+    branchSourceSession.control?.device_id?.trim() ||
     branchSourceSession.device_id ||
     "the original machine";
   const composerDisabledReason = activePauseRequest
@@ -445,7 +445,7 @@ function SessionDetailWorkspaceRoute({
     checklist: branchSourceSession.checklist,
   };
   const runtimeHostLabel =
-    displaySession.control?.source_runner_name?.trim() ||
+    displaySession.control?.device_id?.trim() ||
     displaySession.device_id ||
     "the original machine";
   // Who and where, once, under the title. The host is only named when the
@@ -453,7 +453,7 @@ function SessionDetailWorkspaceRoute({
   // "On this Mac", and a placeholder would claim a machine. Same order as
   // iOS (sessionIdentityHost): the recorded device before the home label.
   const identityHost =
-    displaySession.control?.source_runner_name?.trim() ||
+    displaySession.control?.device_id?.trim() ||
     [displaySession.device_id, displaySession.home_label]
       .map((candidate) => candidate?.trim() || null)
       .find((candidate) => candidate && !GENERIC_HOME_LABELS.has(candidate)) ||

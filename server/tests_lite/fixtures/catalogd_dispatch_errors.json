@@ -1340,29 +1340,6 @@
    "retryable": false
   }
  },
- "runner.operation.v2": {
-  "declared_nulls": {
-   "code": "invalid_request",
-   "details": {},
-   "message": "runner operation payload is invalid",
-   "retry_after_ms": null,
-   "retryable": false
-  },
-  "empty": {
-   "code": "invalid_request",
-   "details": {},
-   "message": "runner.operation.v2 has invalid parameters",
-   "retry_after_ms": null,
-   "retryable": false
-  },
-  "extra": {
-   "code": "invalid_request",
-   "details": {},
-   "message": "runner.operation.v2 has invalid parameters",
-   "retry_after_ms": null,
-   "retryable": false
-  }
- },
  "schema.v2": {
   "empty": {
    "ok": true

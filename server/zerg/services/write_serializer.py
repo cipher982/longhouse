@@ -1,7 +1,7 @@
 """Single-writer serializer for SQLite.
 
 SQLite permits only one writer at a time. When multiple background tasks
-(ingest, presence flush, task queue, runner jobs) all compete for the write
+(ingest, presence flush, task queue) all compete for the write
 lock via separate threads, `database is locked` errors and long waits result.
 
 This module serializes ALL database writes through a single asyncio.Lock.
@@ -95,7 +95,6 @@ _LABEL_PRIORITIES: dict[str, int] = {
     # offline while an old backlog drains.
     "ingest-scan": 45,
     "ingest-replay": 45,
-    "runner-online": 10,
     "machine-control-reaper": 15,
     "session-turn-active": 15,
     "session-turn-terminal": 15,
@@ -103,10 +102,6 @@ _LABEL_PRIORITIES: dict[str, int] = {
     "presence-flush": 20,
     "machine-presence": 30,
     "client-presence": 30,
-    "runner-output": 20,
-    "runner-job-complete": 20,
-    "runner-job-error": 20,
-    "runner-offline": 20,
     "machine-control-result": 10,
     "loop-thread": 25,
     "loop-thread-message": 25,

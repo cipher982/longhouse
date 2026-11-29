@@ -22,7 +22,7 @@ class ManagedLocalLaunchResponse:
     session_id: str
     provider_session_id: str | None
     attach_command: str
-    source_runner_name: str
+    device_id: str
     run_id: str = ""
     managed_transport: str | None = None
     permission_mode: str = "bypass"

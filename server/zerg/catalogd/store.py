@@ -7667,7 +7667,7 @@ class CatalogStore(
         """Clear browser-test product state while retaining its authority.
 
         Catalogd remains the only SQLite owner.  The E2E Runtime Host keeps the
-        dev user, device tokens, and runner identities created by Playwright;
+        dev user and device tokens created by Playwright;
         every session/fact/interaction row is removed between tests.
         """
 
@@ -7675,7 +7675,7 @@ class CatalogStore(
             raise ValueError("E2E catalog reset is available only in test:e2e")
         metadata = MetaData()
         metadata.reflect(bind=self.engine)
-        preserved = {"catalog_meta", "users", "device_tokens", "runners"}
+        preserved = {"catalog_meta", "users", "device_tokens"}
         cleared: list[str] = []
         with self.engine.connect() as connection:
             connection.exec_driver_sql("PRAGMA foreign_keys=OFF")

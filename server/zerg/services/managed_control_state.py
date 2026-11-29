@@ -36,8 +36,8 @@ from zerg.models.live_store import LiveSessionRun
 from zerg.models.live_store import LiveSessionThread
 from zerg.provider_contract.managed_provider_contracts import contract_for_provider
 from zerg.provider_contract.managed_provider_contracts import control_plane_for_provider
+from zerg.provider_contract.managed_provider_contracts import managed_launch_control_planes
 from zerg.provider_contract.managed_provider_contracts import provider_for_control_plane
-from zerg.provider_contract.managed_provider_contracts import trusted_non_runner_control_planes
 from zerg.services.live_launch_readiness import update_live_launch_readiness_state
 from zerg.utils.time import normalize_utc
 
@@ -45,7 +45,6 @@ logger = logging.getLogger(__name__)
 
 CONTROL_SOURCE_HEARTBEAT = "machine_heartbeat"
 CONTROL_SOURCE_ENGINE_CHANNEL = "machine_control_ws"
-CONTROL_SOURCE_RUNNER_CONNECTION = "runner_connection"
 DEFAULT_MANAGED_CONTROL_LEASE_TTL_MS = 15 * 60 * 1000
 DISABLE_MISSING_MANAGED_LEASE_DETACH_ENV = "LONGHOUSE_DISABLE_MISSING_MANAGED_LEASE_DETACH"
 """How stale a live attachment may get before a heartbeat restamps it.
@@ -75,7 +74,7 @@ _CONTROL_STATE_BY_KERNEL_STATE = {
 
 _PROVIDER_BY_CONTROL_PLANE = {
     control_plane: provider_for_control_plane(control_plane)
-    for control_plane in trusted_non_runner_control_planes()
+    for control_plane in managed_launch_control_planes()
     if provider_for_control_plane(control_plane) is not None
 }
 

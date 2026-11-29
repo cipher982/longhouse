@@ -171,7 +171,7 @@ export function buildMachinesFleetFixture() {
         live_count: 9,
         live_sessions: [
           live("5d6f0c1e-0000-4000-8000-000000000001", "Broken signup page deep dive", "zerg", 0.5),
-          live("5d6f0c1e-0000-4000-8000-000000000002", "UI UX redesign for runners dashboard", "zerg", 0.8),
+          live("5d6f0c1e-0000-4000-8000-000000000002", "UI UX redesign for machines dashboard", "zerg", 0.8),
           live("5d6f0c1e-0000-4000-8000-000000000003", "Fix chat scroll capture on iOS", "zerg", 1.2),
           live("5d6f0c1e-0000-4000-8000-000000000004", "Recover OMP and Claude Sessions", "g55", 1.5),
           live("5d6f0c1e-0000-4000-8000-000000000005", "Athena image quality default change", "zeta", 6),
@@ -219,13 +219,6 @@ export function buildMachinesFleetFixture() {
       last_day: CALENDAR[CALENDAR.length - 1],
       machines,
     },
-    runners: [
-      { id: 11, name: "cinder", status: "online", availability_policy: "on_demand", runner_version: "0.1.7", capabilities: ["exec.full"] },
-      { id: 12, name: "clifford", status: "online", availability_policy: "always_on", runner_version: "0.1.7", capabilities: ["exec.full"] },
-      { id: 13, name: "cube", status: "online", availability_policy: "on_demand", runner_version: "0.1.7", capabilities: ["exec.full"] },
-      { id: 14, name: "lh-vm-canary-20260308", status: "offline", availability_policy: "ephemeral", runner_version: "0.1.0", capabilities: ["exec.readonly"] },
-      { id: 15, name: "lh-vm-canary-20260309", status: "revoked", availability_policy: "ephemeral", runner_version: "0.1.0", capabilities: ["exec.readonly"] },
-    ],
   };
 }
 

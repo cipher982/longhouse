@@ -2671,7 +2671,6 @@ fn native_desktop_suggested_action_ids(reasons: &[String]) -> Vec<String> {
             | "service_artifact_mismatch"
             | "service_machine_name_mismatch"
             | "service_not_installed"
-            | "service_runner_name_mismatch"
             | "service_state_hash_mismatch" => "repair_machine",
             _ => continue,
         };

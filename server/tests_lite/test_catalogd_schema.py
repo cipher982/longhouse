@@ -570,11 +570,10 @@ assert not any(name.startswith("zerg.routers") for name in sys.modules)
 
 def test_lazy_model_package_preserves_representative_legacy_imports():
     command = """
-from zerg.models import AgentSession, GUID, NotificationEvent, Runner, User
+from zerg.models import AgentSession, GUID, NotificationEvent, User
 assert AgentSession.__module__ == "zerg.models.agents"
 assert GUID.__module__ == "zerg.models.types"
 assert NotificationEvent.__module__ == "zerg.models.notification_event"
-assert Runner.__module__ == "zerg.models.models"
 assert User.__module__ == "zerg.models.user"
 """
     completed = subprocess.run(

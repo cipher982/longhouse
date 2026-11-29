@@ -35,7 +35,6 @@ from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionRun
 from zerg.models.live_store import LiveSessionThread
-from zerg.models.models import Runner
 from zerg.models.user import User
 from zerg.services.catalogd_supervisor import catalogd_paths
 from zerg.services.live_control_catalog import load_live_control_session_snapshot
@@ -85,31 +84,18 @@ def _control_plane_for_provider(provider: str) -> str:
     return "claude_channel_bridge"
 
 
-def _seed_user_runner_and_session(db, *, provider: str = "claude", owner_id: int | None = None):
+def _seed_user_and_session(db, *, provider: str = "claude", owner_id: int | None = None):
     user = User(id=owner_id, email="managed-local-control@test.local", role=UserRole.USER.value)
     db.add(user)
     db.commit()
     db.refresh(user)
-
-    runner = Runner(
-        owner_id=user.id,
-        name="cinder",
-        availability_policy="always_on",
-        capabilities=["exec.full"],
-        status="online",
-        auth_secret_hash="secret-hash",
-        runner_metadata={"install_mode": "desktop"},
-    )
-    db.add(runner)
-    db.commit()
-    db.refresh(runner)
 
     session = AgentSession(
         id=uuid4(),
         provider=provider,
         environment="development",
         project="zerg",
-        device_id=runner.name,
+        device_id="cinder",
         cwd="/Users/example/git/zerg",
         started_at=datetime.now(timezone.utc),
         user_messages=0,
@@ -127,7 +113,7 @@ def _seed_user_runner_and_session(db, *, provider: str = "claude", owner_id: int
     )
     db.commit()
     db.refresh(session)
-    return user, runner, session
+    return user, session
 
 
 def _seed_managed_control_session(db, live_catalog, *, provider: str = "claude"):  # noqa: F811
@@ -141,7 +127,7 @@ def _seed_managed_control_session(db, live_catalog, *, provider: str = "claude")
     """
 
     owner_id = live_catalog.create_user("managed-local-control@test.local")
-    user, runner, session = _seed_user_runner_and_session(db, provider=provider, owner_id=owner_id)
+    user, session = _seed_user_and_session(db, provider=provider, owner_id=owner_id)
     thread = db.query(SessionThread).filter(SessionThread.session_id == session.id).one()
     run = db.query(SessionRun).filter(SessionRun.thread_id == thread.id).one()
     connection = db.query(SessionConnection).filter(SessionConnection.run_id == run.id).one()
@@ -221,7 +207,7 @@ def _seed_managed_control_session(db, live_catalog, *, provider: str = "claude")
 
     control_session = load_live_control_session_snapshot(session.id, owner_id=owner_id)
     assert control_session is not None
-    return user, runner, session, control_session
+    return user, session, control_session
 
 
 @dataclass(frozen=True)
@@ -351,7 +337,7 @@ def test_send_text_to_managed_local_session_returns_baseline_event_id_for_claude
     dispatcher = _install_fake_control_dispatch(monkeypatch)
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="claude")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="claude")
         existing_event = AgentEvent(
             session_id=session.id,
             role="assistant",
@@ -384,7 +370,7 @@ def test_interrupt_managed_local_session_uses_claude_channel_command(monkeypatch
     dispatcher = _install_fake_control_dispatch(monkeypatch)
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="claude")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="claude")
 
         result = asyncio.run(
             interrupt_managed_local_session(
@@ -408,7 +394,7 @@ def test_interrupt_managed_local_session_uses_codex_bridge_command(monkeypatch, 
     dispatcher = _install_fake_control_dispatch(monkeypatch)
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
 
         result = asyncio.run(
             interrupt_managed_local_session(
@@ -431,7 +417,7 @@ def test_steer_text_to_managed_local_session_uses_claude_channel_command(monkeyp
     dispatcher = _install_fake_control_dispatch(monkeypatch)
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="claude")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="claude")
 
         result = asyncio.run(
             steer_text_to_managed_local_session(
@@ -464,7 +450,7 @@ def test_steer_text_to_managed_local_session_passes_codex_attachments_to_engine(
     ]
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
 
         result = asyncio.run(
             steer_text_to_managed_local_session(
@@ -512,7 +498,7 @@ def test_unsupported_steer_rejects_before_control_write(monkeypatch, tmp_path):
         provider_root.mkdir()
         SessionLocal = _make_db(provider_root)
         with SessionLocal() as db:
-            user, _runner, session = _seed_user_runner_and_session(db, provider=provider)
+            user, session = _seed_user_and_session(db, provider=provider)
             result = asyncio.run(
                 steer_text_to_managed_local_session(
                     db=db,
@@ -545,7 +531,7 @@ def test_steer_text_turn_ended_maps_to_turn_ended_sentinel(monkeypatch, tmp_path
     )
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
         from zerg.services.managed_local_control import MANAGED_LOCAL_STEER_TURN_ENDED
 
         result = asyncio.run(
@@ -577,7 +563,7 @@ def test_interrupt_managed_local_session_reports_nonzero_exit(monkeypatch, tmp_p
     )
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="claude")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="claude")
 
         result = asyncio.run(
             interrupt_managed_local_session(
@@ -597,7 +583,7 @@ def test_await_managed_local_turn_events_returns_new_persisted_events(tmp_path):
     SessionLocal = _make_db(tmp_path)
 
     with SessionLocal() as db:
-        _user, _runner, session = _seed_user_runner_and_session(db, provider="claude")
+        _user, session = _seed_user_and_session(db, provider="claude")
         baseline = AgentEvent(
             session_id=session.id,
             role="assistant",
@@ -642,7 +628,7 @@ def test_send_text_to_managed_local_session_uses_engine_payload_for_codex(monkey
     dispatcher = _install_fake_control_dispatch(monkeypatch)
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
 
         result = asyncio.run(
             send_text_to_managed_local_session(
@@ -672,7 +658,7 @@ def test_send_text_to_managed_local_session_passes_codex_attachments_to_engine(m
     ]
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
 
         result = asyncio.run(
             send_text_to_managed_local_session(
@@ -693,7 +679,7 @@ def test_send_text_to_managed_local_session_supports_repeated_claude_sends(monke
     dispatcher = _install_fake_control_dispatch(monkeypatch)
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="claude")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="claude")
 
         first = asyncio.run(
             send_text_to_managed_local_session(
@@ -727,7 +713,7 @@ def test_await_managed_local_hook_phase_update_ignores_stale_active_event_insert
     SessionLocal = _make_db(tmp_path)
 
     with SessionLocal() as db:
-        _user, _runner, session = _seed_user_runner_and_session(db, provider="claude")
+        _user, session = _seed_user_and_session(db, provider="claude")
         baseline_event = _materialize_hook_runtime_state(
             db,
             session=session,
@@ -773,7 +759,7 @@ def test_await_managed_local_hook_phase_update_accepts_codex_bridge_phase_source
     SessionLocal = _make_db(tmp_path)
 
     with SessionLocal() as db:
-        _user, _runner, session = _seed_user_runner_and_session(db, provider="codex")
+        _user, session = _seed_user_and_session(db, provider="codex")
         baseline_event = _materialize_hook_runtime_state(
             db,
             session=session,
@@ -817,7 +803,7 @@ def test_await_managed_local_hook_phase_update_accepts_opencode_event_phase_sour
     SessionLocal = _make_db(tmp_path)
 
     with SessionLocal() as db:
-        _user, _runner, session = _seed_user_runner_and_session(db, provider="opencode")
+        _user, session = _seed_user_and_session(db, provider="opencode")
         baseline_event = _materialize_hook_runtime_state(
             db,
             session=session,
@@ -862,7 +848,7 @@ def test_send_text_to_managed_local_session_uses_claude_channel_bridge_payload(m
     dispatcher = _install_fake_control_dispatch(monkeypatch)
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="claude")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="claude")
         db.commit()
 
         result = asyncio.run(
@@ -918,7 +904,7 @@ def test_send_text_to_managed_local_session_trusts_engine_turn_start_ack(monkeyp
     )
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
 
         result = asyncio.run(
             send_text_to_managed_local_session(
@@ -1023,7 +1009,7 @@ def test_send_text_to_managed_local_session_can_require_active_hook_phase_for_co
     )
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
 
         result = asyncio.run(
             send_text_to_managed_local_session(
@@ -1054,7 +1040,7 @@ def test_send_text_to_managed_local_session_reports_codex_verification_failure_w
     )
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
 
         result = asyncio.run(
             send_text_to_managed_local_session(
@@ -1103,7 +1089,7 @@ def test_send_text_to_managed_local_session_verifies_codex_via_hook_activity(mon
     )
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
 
         result = asyncio.run(
             send_text_to_managed_local_session(
@@ -1134,7 +1120,7 @@ def test_send_text_to_managed_local_session_reports_codex_hook_verification_fail
     )
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="codex")
 
         result = asyncio.run(
             send_text_to_managed_local_session(
@@ -1157,7 +1143,7 @@ def test_await_managed_local_turn_terminal_returns_blocked_after_active_hook_pha
     SessionLocal = _make_db(tmp_path)
 
     with SessionLocal() as db:
-        _user, _runner, session = _seed_user_runner_and_session(db, provider="claude")
+        _user, session = _seed_user_and_session(db, provider="claude")
         _materialize_hook_runtime_state(
             db,
             session=session,
@@ -1191,7 +1177,7 @@ def test_await_managed_local_turn_terminal_ignores_terminal_before_observation_c
     SessionLocal = _make_db(tmp_path)
 
     with SessionLocal() as db:
-        _user, _runner, session = _seed_user_runner_and_session(db, provider="claude")
+        _user, session = _seed_user_and_session(db, provider="claude")
         stale_event = _materialize_hook_runtime_state(
             db,
             session=session,
@@ -1218,7 +1204,7 @@ def test_await_managed_local_turn_terminal_accepts_runtime_terminal_without_acti
     SessionLocal = _make_db(tmp_path)
 
     with SessionLocal() as db:
-        _user, _runner, session = _seed_user_runner_and_session(db, provider="claude")
+        _user, session = _seed_user_and_session(db, provider="claude")
 
         _materialize_hook_runtime_state(
             db,
@@ -1247,7 +1233,7 @@ def test_await_managed_local_turn_terminal_accepts_codex_bridge_terminal_phase(t
     SessionLocal = _make_db(tmp_path)
 
     with SessionLocal() as db:
-        _user, _runner, session = _seed_user_runner_and_session(db, provider="codex")
+        _user, session = _seed_user_and_session(db, provider="codex")
         active_event = _materialize_hook_runtime_state(
             db,
             session=session,
@@ -1285,7 +1271,7 @@ def test_await_managed_local_turn_terminal_ignores_stale_terminal_inserted_after
     SessionLocal = _make_db(tmp_path)
 
     with SessionLocal() as db:
-        _user, _runner, session = _seed_user_runner_and_session(db, provider="claude")
+        _user, session = _seed_user_and_session(db, provider="claude")
         baseline_event = _materialize_hook_runtime_state(
             db,
             session=session,
@@ -1346,7 +1332,7 @@ def test_send_text_to_managed_local_session_verifies_claude_channel_bridge_via_p
     )
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="claude")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="claude")
         db.commit()
 
         result = asyncio.run(
@@ -1375,7 +1361,7 @@ def test_send_text_to_managed_local_session_reports_claude_channel_verification_
     )
 
     with SessionLocal() as db:
-        user, _runner, session, control_session = _seed_managed_control_session(db, live_catalog, provider="claude")
+        user, session, control_session = _seed_managed_control_session(db, live_catalog, provider="claude")
         db.commit()
 
         result = asyncio.run(

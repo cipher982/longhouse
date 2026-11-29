@@ -7,7 +7,6 @@ Disallow: /admin
 Disallow: /health
 Disallow: /observability
 Disallow: /profile
-Disallow: /runners
 Disallow: /sessions
 Disallow: /settings
 Disallow: /timeline

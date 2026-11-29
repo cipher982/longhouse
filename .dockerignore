@@ -20,9 +20,6 @@ video/*
 !e2e/
 e2e/*
 !e2e/package.json
-!runner/
-runner/*
-!runner/package.json
 
 !server/
 !server/**

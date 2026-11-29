@@ -708,8 +708,7 @@ export function buildSessionDetailStressFixture(): SessionDetailFixture {
     is_writable_head: true,
     control: {
       managed_transport: "codex_app_server",
-      source_runner_id: 7,
-      source_runner_name: "cinder",
+      device_id: "cinder",
       attach_command: `longhouse codex --attach ${SESSION_DETAIL_STRESS_SESSION_ID}`,
     },
     capabilities: {
@@ -798,7 +797,7 @@ export function buildSessionDetailStressFixture(): SessionDetailFixture {
       tool_output_text: toolOutput(
         0,
         "1.2",
-        "const PAGE_DEFINITIONS = {\n  timeline: { path: \"/timeline\" },\n  machines: { path: \"/runners\" },\n};",
+        "const PAGE_DEFINITIONS = {\n  timeline: { path: \"/timeline\" },\n  machines: { path: \"/machines\" },\n};",
       ),
       tool_call_id: "head-tool-2",
     }),
@@ -1783,7 +1782,7 @@ export function buildSessionProseIdleFixture(): SessionDetailFixture {
     },
     control: {
       managed_transport: "claude_channel",
-      source_runner_name: "cinder",
+      device_id: "cinder",
       attach_command: `longhouse claude --attach ${sessionId}`,
     },
     capabilities: {

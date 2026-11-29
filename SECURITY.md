@@ -27,7 +27,7 @@ There is no bug bounty, and no compliance program behind this file.
 ## Scope
 
 In scope: this repository — the Runtime Host (`server/`), web UI (`web/`),
-Machine Agent (`engine/`), runner, CLI, and the macOS and iOS apps — plus the
+Machine Agent (`engine/`), CLI, and the macOS and iOS apps — plus the
 hosted service at longhouse.ai, which runs this code.
 
 Out of scope: the provider CLIs Longhouse observes. Report those to their

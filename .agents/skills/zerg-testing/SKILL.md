@@ -26,7 +26,6 @@ identity, run `python3 scripts/build/generate_build_identity.py`.
 | `make test` | backend unit tests (`server/tests_lite`; `TEST=tests_lite/<file>.py` focuses) |
 | `make test-frontend` | web unit tests plus type-check (`ARGS="src/path.test.ts"` focuses) |
 | `make test-engine` | Rust engine (`TEST="mod::tests::name"` focuses) |
-| `make test-runner` | runner |
 | `make test-e2e-core` (alias `make test-e2e`) | launch-surface E2E plus accessibility, retries=0 |
 | `make test-transcript-stability` | web and iOS frame-by-frame layout/scroll stability |
 | `make validate` | every contract and drift check |

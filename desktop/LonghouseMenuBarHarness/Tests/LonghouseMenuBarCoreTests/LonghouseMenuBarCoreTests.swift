@@ -2349,7 +2349,7 @@ struct LonghouseMenuBarCoreTests {
         #expect(snapshot.service?.status == "running")
         #expect(snapshot.engineStatus?.payload?.spoolPendingCount == 0)
         #expect(snapshot.launchReadiness?.state == "ready")
-        #expect(snapshot.launchReadiness?.runner?.runnerName == "cinder")
+        #expect(snapshot.launchReadiness?.machineName == "cinder")
     }
 
     @Test
@@ -2486,8 +2486,7 @@ struct LonghouseMenuBarCoreTests {
                 suggestedActions: nil,
                 storedURL: "https://demo.longhouse.test",
                 machineName: nil,
-                serviceMachineName: nil,
-                runner: nil
+                serviceMachineName: nil
             )
         )
 
@@ -2517,8 +2516,7 @@ struct LonghouseMenuBarCoreTests {
                 suggestedActions: nil,
                 storedURL: "https://demo.longhouse.test",
                 machineName: nil,
-                serviceMachineName: nil,
-                runner: nil
+                serviceMachineName: nil
             )
         )
 
@@ -3305,7 +3303,7 @@ struct LonghouseMenuBarCoreTests {
             healthState: "broken",
             severity: "red",
             headline: "Longhouse launch config is inconsistent",
-            reasons: ["config_url_runner_url_mismatch"],
+            reasons: ["service_machine_name_mismatch"],
             suggestedActions: [],
             service: nil,
             engineStatus: nil,
@@ -3720,8 +3718,7 @@ struct LonghouseMenuBarCoreTests {
                 suggestedActions: nil,
                 storedURL: nil,
                 machineName: "cinder",
-                serviceMachineName: nil,
-                runner: nil
+                serviceMachineName: nil
             )
         )
 

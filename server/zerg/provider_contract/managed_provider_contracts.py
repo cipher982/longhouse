@@ -518,7 +518,7 @@ def steer_control_planes() -> frozenset[str]:
     return frozenset(control_planes)
 
 
-def trusted_non_runner_control_planes() -> frozenset[str]:
+def managed_launch_control_planes() -> frozenset[str]:
     # Archive-only transports are provider metadata, not trusted managed-turn
     # authority. OMP's native archive is separate from its managed Helm channel;
     # the latter is included because OMP can launch a managed local owner.

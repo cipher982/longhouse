@@ -22,7 +22,7 @@ from zerg.database import make_sessionmaker
 from zerg.models.agents import AgentEvent
 from zerg.models.agents import AgentSession
 from zerg.models.agents import SessionTurn
-from zerg.provider_contract.managed_provider_contracts import trusted_non_runner_control_planes
+from zerg.provider_contract.managed_provider_contracts import managed_launch_control_planes
 from zerg.provider_contract.provider_interaction_semantics import INTERACTION_PROVIDER_NOTIFICATION
 from zerg.provider_contract.provider_interaction_semantics import seed_persisted_provider_interaction_context
 from zerg.provider_contract.provider_interaction_semantics import seed_provider_interaction_sequence_context
@@ -50,7 +50,7 @@ _LEGACY_TRANSPORT_CONTROL_PLANES = frozenset({"opencode_process", "antigravity_p
 
 
 def _managed_turn_control_planes() -> frozenset[str]:
-    return trusted_non_runner_control_planes() | _LEGACY_TRANSPORT_CONTROL_PLANES
+    return managed_launch_control_planes() | _LEGACY_TRANSPORT_CONTROL_PLANES
 
 
 _MANAGED_TURN_CONTROL_PLANES = _managed_turn_control_planes()

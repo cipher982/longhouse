@@ -42,7 +42,7 @@ from zerg.catalogd.read_deadline import PROGRESS_HANDLER_INSTRUCTIONS
 from zerg.catalogd.read_deadline import interrupt_expired_read
 from zerg.models.live_store import LiveBase
 
-CATALOG_SCHEMA_VERSION = 5
+CATALOG_SCHEMA_VERSION = 6
 CATALOG_ENGINE_POOL_SIZE = 16
 CATALOG_ENGINE_POOL_OVERFLOW = 16
 DEFAULT_BUSY_TIMEOUT_MS = 5_000
@@ -449,11 +449,24 @@ def _drop_loop_mode_columns(connection: Connection) -> None:
             connection.exec_driver_sql(f'ALTER TABLE "{table_name}" DROP COLUMN loop_mode')
 
 
+def _drop_runner_tables(connection: Connection) -> None:
+    """Drop the runner tables: the remote shell daemon is gone.
+
+    Runners were a second daemon that ran any shell command the Runtime Host
+    sent. The Machine Agent carries every remote operation Longhouse uses, so
+    the identities, jobs, enrollment tokens and incidents go with the code.
+    """
+
+    for table in ("runner_health_incidents", "runner_jobs", "runner_enroll_tokens", "runners"):
+        connection.exec_driver_sql(f"DROP TABLE IF EXISTS {table}")
+
+
 CATALOG_SCHEMA_MIGRATIONS: dict[int, Callable[[Connection], None]] = {
     1: _hide_empty_human_launch_shells,
     2: _replace_session_messages_with_directed_inputs,
     3: _enforce_provider_session_alias_routing,
     4: _drop_loop_mode_columns,
+    5: _drop_runner_tables,
 }
 
 

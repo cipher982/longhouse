@@ -1017,8 +1017,7 @@ def _migrate_agents_columns(engine: Engine) -> None:
             # Pure additive ALTER ADDs (summary, summary_title, needs_embedding,
             # summary_event_count, last_summarized_event_id,
             # last_attention_push_at, last_attention_push_state, user_state,
-            # user_state_at, managed_transport, source_runner_id,
-            # source_runner_name, managed_session_name, loop_thread_id,
+            # user_state_at, managed_transport, managed_session_name, loop_thread_id,
             # is_sidechain, launch_state, launch_error_code, launch_error_message,
             # launch_lease_until, launch_command_id, launch_client_request_id,
             # continued_from_session_id, continuation_kind, origin_label,
@@ -1087,7 +1086,7 @@ def _migrate_agents_columns(engine: Engine) -> None:
                     f"""
                     UPDATE sessions
                     SET execution_home = '{SessionExecutionHome.UNMANAGED_LOCAL.value}'
-                    WHERE execution_home NOT IN ('unmanaged_local', 'managed_local', 'managed_hosted', 'cloud_takeover')
+                    WHERE execution_home NOT IN ('unmanaged_local', 'managed_local', 'cloud_takeover')
                     """
                 )
             )
@@ -1114,7 +1113,6 @@ def _migrate_agents_columns(engine: Engine) -> None:
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_events_title_eligible ON events(title_eligible)"))
             # Multi-column indexes the model layer doesn't declare on these columns.
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_sessions_execution_home ON sessions(execution_home)"))
-            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_sessions_source_runner_id ON sessions(source_runner_id)"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_sessions_thread_head ON sessions(thread_root_session_id, is_writable_head)"))
             conn.execute(
                 text("CREATE INDEX IF NOT EXISTS ix_sessions_continued_from_started ON sessions(continued_from_session_id, started_at)")
@@ -1770,34 +1768,14 @@ def _migrate_agents_columns(engine: Engine) -> None:
     except Exception as exc:
         raise RuntimeError("Failed to initialize session_observations table") from exc
 
-    # runners table migrations
+    # Runners (a remote shell daemon) removed: the Machine Agent carries every
+    # remote operation. Children first, for the foreign keys.
     try:
-        with engine.connect() as conn:
-            columns = {row[1] for row in conn.execute(text("PRAGMA table_info(runners)"))}
-            if columns:
-                if "availability_policy" not in columns:
-                    conn.execute(text("ALTER TABLE runners ADD COLUMN availability_policy VARCHAR(20)"))
-                conn.execute(
-                    text(
-                        """
-                        UPDATE runners
-                        SET availability_policy = CASE
-                            WHEN COALESCE(TRIM(availability_policy), '') != '' THEN availability_policy
-                            WHEN json_extract(runner_metadata, '$.availability_policy') IN (
-                                'always_on', 'on_demand', 'ephemeral'
-                            )
-                                THEN json_extract(runner_metadata, '$.availability_policy')
-                            WHEN name LIKE 'lh-vm-canary-%' THEN 'ephemeral'
-                            WHEN json_extract(runner_metadata, '$.install_mode') = 'desktop' THEN 'on_demand'
-                            ELSE 'always_on'
-                        END
-                        """
-                    )
-                )
-                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_runners_availability_policy ON runners(availability_policy)"))
-                conn.commit()
+        with engine.begin() as conn:
+            for table in ("runner_health_incidents", "runner_jobs", "runner_enroll_tokens", "runners"):
+                conn.execute(text(f"DROP TABLE IF EXISTS {table}"))
     except Exception:
-        logger.debug("runners table migration skipped (table may not exist yet)", exc_info=True)
+        logger.warning("runner table removal failed; the tables remain", exc_info=True)
 
     # Session identity kernel: indexes on the new nullable thread_id/run_id
     # columns added to existing child tables. _auto_add_missing_columns() adds

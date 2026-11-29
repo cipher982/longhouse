@@ -1307,7 +1307,7 @@ class LaunchMixin:
                         and str(existing.thread_id or "") == str(thread_id)
                         and existing.owner_id == launch["owner_id"]
                         and str(existing.provider) == plan.provider
-                        and str(existing.host_id or "") == plan.source_name
+                        and str(existing.host_id or "") == plan.device_id
                         and catalog is not None
                         and str(catalog.cwd or "") == plan.cwd
                         and str(catalog.project or "") == plan.project
@@ -1361,8 +1361,8 @@ class LaunchMixin:
                     run_id=None,
                     owner_id=launch["owner_id"],
                     provider=plan.provider,
-                    device_id=plan.source_name,
-                    device_name=plan.source_name,
+                    device_id=plan.device_id,
+                    device_name=plan.device_id,
                     cwd=plan.cwd,
                     project=plan.project,
                     git_repo=launch.get("git_repo"),
@@ -1401,7 +1401,7 @@ class LaunchMixin:
                     orm,
                     session_id=session_id,
                     provider=plan.provider,
-                    device_id=plan.source_name,
+                    device_id=plan.device_id,
                     state=("detached" if managed_provider_has_lease_observer(plan.provider) or requires_readiness_proof else "attached"),
                     external_name=plan.managed_session_name,
                     run_id=run_id,
@@ -1437,13 +1437,13 @@ class LaunchMixin:
                     orm,
                     session_id=session_id,
                     owner_id=launch["owner_id"],
-                    device_id=plan.source_name,
+                    device_id=plan.device_id,
                     provider=plan.provider,
                     execution_lifetime="live_control",
                     state="pending",
                     command_id=command_id,
                     client_request_id=None,
-                    machine_id=plan.source_name,
+                    machine_id=plan.device_id,
                     project=plan.project,
                     expires_at=launch["expires_at"],
                     now=observed_at,

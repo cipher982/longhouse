@@ -136,7 +136,7 @@ async def test_candidate_websocket_upgrade_holds_until_reopen(monkeypatch) -> No
     middleware = RuntimeWriteAdmissionMiddleware(app)
     scope = {
         "type": "websocket",
-        "path": "/api/runners/ws",
+        "path": "/api/agents/control/ws",
         "extensions": {"websocket.http.response": {}},
     }
     task = asyncio.create_task(middleware(scope, receive, send))
@@ -397,10 +397,9 @@ async def test_lifecycle_broadcast_bounds_stalled_send_lock() -> None:
 
 
 @pytest.mark.asyncio
-async def test_final_lifecycle_publish_closes_control_and_runner_websockets(monkeypatch) -> None:
+async def test_final_lifecycle_publish_closes_control_websockets(monkeypatch) -> None:
     from zerg.routers import internal_deployments
     from zerg.services import machine_control_channel
-    from zerg.services import runner_connection_manager
     from zerg.services import session_pubsub
     from zerg.services.machine_control_channel import MachineControlChannelRegistry
     from zerg.websocket.manager import topic_manager
@@ -444,13 +443,9 @@ async def test_final_lifecycle_publish_closes_control_and_runner_websockets(monk
             self.events.append((topic, event))
 
     bus = PubSub()
-    runner_close = AsyncMock(return_value=1)
     system_broadcast = AsyncMock()
     monkeypatch.setattr(internal_deployments, "runtime_admission", lambda: runtime)
     monkeypatch.setattr(machine_control_channel, "get_machine_control_channel_registry", lambda: registry)
-    monkeypatch.setattr(
-        runner_connection_manager, "get_runner_connection_manager", lambda: SimpleNamespace(close_all_for_host=runner_close)
-    )
     monkeypatch.setattr(session_pubsub, "get_pubsub", lambda: bus)
     monkeypatch.setattr(topic_manager, "broadcast_to_topic", system_broadcast)
 
@@ -460,7 +455,6 @@ async def test_final_lifecycle_publish_closes_control_and_runner_websockets(monk
     assert control_socket.closed == (1012, "host.lifecycle")
     assert bus.events[0][1]["host_lifecycle"] == lifecycle
     assert bus.events[0][1]["drain_complete"] is True
-    runner_close.assert_awaited_once_with(code=1012, reason="host.lifecycle")
     system_broadcast.assert_awaited_once()
     system_event = system_broadcast.await_args.args[1]
     assert system_event["data"]["host_lifecycle"] == lifecycle

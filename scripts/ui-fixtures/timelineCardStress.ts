@@ -127,8 +127,7 @@ type AgentSession = {
   is_writable_head: boolean;
   control: {
     managed_transport: "claude_channel_bridge" | "codex_app_server" | null;
-    source_runner_id: number | null;
-    source_runner_name: string | null;
+    device_id: string | null;
     attach_command?: string | null;
   } | null;
   capabilities: SessionCapabilities;
@@ -464,7 +463,6 @@ export function makeTimelineCard(
 export function buildTimelineCardStressFixture(): {
   sessions: TimelineSessionsListResponse;
   filters: AgentFiltersResponse;
-  runners: { runners: [] };
 } {
   const liveCodex = makeTimelineCard(
     {
@@ -538,8 +536,7 @@ export function buildTimelineCardStressFixture(): {
       }),
       control: {
         managed_transport: "codex_app_server",
-        source_runner_id: null,
-        source_runner_name: null,
+        device_id: null,
         attach_command: "longhouse codex --attach live-codex-head",
       },
     },
@@ -607,8 +604,7 @@ export function buildTimelineCardStressFixture(): {
       }),
       control: {
         managed_transport: "claude_channel_bridge",
-        source_runner_id: null,
-        source_runner_name: null,
+        device_id: null,
         attach_command: "longhouse claude --attach idle-claude-head",
       },
     },
@@ -863,8 +859,7 @@ export function buildTimelineCardStressFixture(): {
     }),
     control: {
       managed_transport: "codex_app_server",
-      source_runner_id: null,
-      source_runner_name: null,
+      device_id: null,
       attach_command: "longhouse codex --attach continuation-head",
     },
   });
@@ -942,8 +937,7 @@ export function buildTimelineCardStressFixture(): {
       }),
       control: {
         managed_transport: "codex_app_server",
-        source_runner_id: null,
-        source_runner_name: null,
+        device_id: null,
         attach_command: "longhouse agy --attach blocked-antigravity",
       },
     },
@@ -1107,9 +1101,6 @@ export function buildTimelineCardStressFixture(): {
       projects: ["zerg", "demo-vpn", "project", "longhouse-mobile", "photo-restore-lab"],
       providers: ["claude", "codex", "cursor", "antigravity"],
       machines: ["cinder", "studio", "This machine", "Cloud"],
-    },
-    runners: {
-      runners: [],
     },
   };
 }

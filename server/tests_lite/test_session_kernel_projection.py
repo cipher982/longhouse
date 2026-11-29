@@ -7,7 +7,6 @@ from zerg.database import Base
 from zerg.database import make_engine
 from zerg.database import make_sessionmaker
 from zerg.models.agents import AgentSession
-from zerg.models.models import Runner
 from zerg.models.user import User
 from zerg.services.agents.session_graph_writes import ensure_primary_thread
 from zerg.services.agents.session_graph_writes import record_session_edge
@@ -39,19 +38,12 @@ def _seed_session(db, *, provider: str = "codex", device_id: str = "cinder") -> 
     return session
 
 
-def test_codex_exec_direct_control_plane_does_not_project_runner(tmp_path):
+def test_direct_control_plane_projects_the_connection_device(tmp_path):
     Session = _make_db(tmp_path)
 
     with Session() as db:
         session = _seed_session(db, device_id="cinder")
         db.add(User(id=1, email="projection-owner@test.local"))
-        db.add(
-            Runner(
-                owner_id=1,
-                name="cinder",
-                auth_secret_hash="test-hash",
-            )
-        )
         seed_managed_kernel_rows(
             db,
             session,
@@ -66,8 +58,7 @@ def test_codex_exec_direct_control_plane_does_not_project_runner(tmp_path):
 
         control = project_session_control_fields(db, session)
 
-        assert control.source_runner_id is None
-        assert control.source_runner_name == "cinder"
+        assert control.device_id == "cinder"
         assert control.managed_session_name is None
 
 
@@ -143,13 +134,6 @@ def test_kernel_projection_returns_single_session_read_model(tmp_path):
             alias_value="codex-native-thread",
         )
         db.add(User(id=1, email="projection-owner@test.local"))
-        db.add(
-            Runner(
-                owner_id=1,
-                name="cinder-fork",
-                auth_secret_hash="test-hash",
-            )
-        )
         seed_managed_kernel_rows(
             db,
             target,
@@ -169,5 +153,4 @@ def test_kernel_projection_returns_single_session_read_model(tmp_path):
         assert projection.lineage.continuation_kind == "fork"
         assert projection.capabilities.live_control_available is True
         assert projection.capabilities.host_reattach_available is True
-        assert projection.control.source_runner_id is None
-        assert projection.control.source_runner_name == "cinder-fork"
+        assert projection.control.device_id == "cinder-fork"

@@ -29,7 +29,6 @@ const SettingsPage = lazy(() => import("@/features/auth/SettingsPage"));
 const DevicesPage = lazy(() => import("@/features/machines/DevicesPage"));
 const MachinesPage = lazy(loadMachinesPage);
 const MachineDetailPage = lazy(() => import("@/features/machines/MachineDetailPage"));
-const RunnerDetailPage = lazy(() => import("@/features/runners/RunnerDetailPage"));
 const SessionsPage = lazy(() => import("@/features/timeline/SessionsPage"));
 const SessionDetailPage = lazy(loadSessionDetailPage);
 const NewSessionPage = lazy(() => import("@/features/launch/NewSessionPage"));
@@ -277,17 +276,13 @@ export function buildAppRoutes({ demoMode, singleTenant: _singleTenant }: Routin
                   </ErrorBoundary>
                 ),
               },
-              // Health and the Runners list folded into Machines (2026-10).
+              // Health folded into Machines (2026-10).
               {
                 path: "/health",
                 element: <Navigate to="/machines" replace />,
               },
               {
                 path: "/observability",
-                element: <Navigate to="/machines" replace />,
-              },
-              {
-                path: "/runners",
                 element: <Navigate to="/machines" replace />,
               },
               {
@@ -303,14 +298,6 @@ export function buildAppRoutes({ demoMode, singleTenant: _singleTenant }: Routin
                 element: (
                   <ErrorBoundary>
                     <MachineDetailPage />
-                  </ErrorBoundary>
-                ),
-              },
-              {
-                path: "/runners/:id",
-                element: (
-                  <ErrorBoundary>
-                    <RunnerDetailPage />
                   </ErrorBoundary>
                 ),
               },

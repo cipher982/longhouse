@@ -110,8 +110,7 @@ class ManagedLocalSessionLaunchResponse(BaseModel):
     provider_session_id: str | None = None
     execution_home: SessionExecutionHome
     managed_transport: ManagedSessionTransport
-    source_runner_id: int | None = None
-    source_runner_name: str
+    device_id: str
     managed_session_name: str
     attach_command: str
     permission_mode: str = "provider_local"
@@ -198,7 +197,7 @@ def _validate_managed_local_launch_response_contract(
 ) -> None:
     sid = str(session_id or "").strip()
     provider = str(response.provider or "").strip()
-    source_runner_name = str(response.source_runner_name or "").strip()
+    device_id = str(response.device_id or "").strip()
     attach_command = str(response.attach_command or "")
     transport = response.managed_transport
     if not sid or str(response.session_id) != sid:
@@ -211,8 +210,8 @@ def _validate_managed_local_launch_response_contract(
         raise RuntimeError("Managed local launch response is missing provider")
     if transport is None:
         raise RuntimeError("Managed local launch response is missing managed transport")
-    if not source_runner_name:
-        raise RuntimeError("Managed local launch response is missing source runner name")
+    if not device_id:
+        raise RuntimeError("Managed local launch response is missing its device_id")
 
     if transport == ManagedSessionTransport.CLAUDE_CHANNEL_BRIDGE:
         provider_sid = str(response.provider_session_id or "").strip()
@@ -312,8 +311,7 @@ def _managed_local_launch_response(db: Session, result, *, owner_id: int | None 
         provider_session_id=kernel_projection.provider_session_id,
         execution_home=capabilities.execution_home,
         managed_transport=capabilities.managed_transport,
-        source_runner_id=control_projection.source_runner_id,
-        source_runner_name=control_projection.source_runner_name or "",
+        device_id=control_projection.device_id or "",
         managed_session_name=control_projection.managed_session_name or "",
         attach_command=result.attach_command,
         permission_mode=permission_mode,
@@ -349,14 +347,14 @@ def _managed_local_launch_response_from_plan(
                 owner_id=owner_id,
                 session_id=str(plan.session_id),
                 project=plan.project,
-                device_id=plan.source_name,
+                device_id=plan.device_id,
                 scope=MANAGED_SESSION_SCOPE_COORDINATION,
             )
         hook_token = issue_managed_session_token(
             owner_id=owner_id,
             session_id=str(plan.session_id),
             project=plan.project,
-            device_id=plan.source_name,
+            device_id=plan.device_id,
             scope=MANAGED_SESSION_SCOPE_HOOK,
         )
     response = ManagedLocalSessionLaunchResponse(
@@ -366,8 +364,7 @@ def _managed_local_launch_response_from_plan(
         provider_session_id=plan.provider_session_id,
         execution_home=SessionExecutionHome.MANAGED_LOCAL,
         managed_transport=ManagedSessionTransport(plan.managed_transport),
-        source_runner_id=plan.source_runner_id,
-        source_runner_name=plan.source_name,
+        device_id=plan.device_id,
         managed_session_name=plan.managed_session_name,
         attach_command=plan.attach_command,
         permission_mode=plan.permission_mode,

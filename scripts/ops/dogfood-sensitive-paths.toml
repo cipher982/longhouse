@@ -26,7 +26,6 @@ paths = [
   "server/zerg/routers/admin.py",
   "server/zerg/middleware/security_headers.py",
   "server/zerg/middleware/demo_guard.py",
-  "server/zerg/services/runner_auth.py",
   "engine/src/sign_in.rs",
 
   # Billing, provisioning, deploy, promotion, and release controls.

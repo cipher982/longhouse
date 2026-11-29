@@ -16,7 +16,6 @@ from uuid import uuid5
 
 from sqlalchemy.orm import Session
 
-from zerg.crud import runner_crud
 from zerg.models.agents import AgentSession
 from zerg.provider_contract.internal_sessions import classify_provider_proof_environment
 from zerg.provider_contract.managed_provider_contracts import factory_provider_names
@@ -27,7 +26,6 @@ from zerg.services.agents.kernel_writes import record_run
 from zerg.services.agents.kernel_writes import record_thread_alias
 from zerg.services.managed_local_runtime import mark_managed_local_session_launched
 from zerg.services.managed_local_transport import build_managed_local_attach_command
-from zerg.services.runner_connection_manager import get_runner_connection_manager
 from zerg.services.session_launch_provenance import sanitize_launch_provenance
 
 # Shadow-only maintenance providers have archive authority but no managed launch
@@ -100,7 +98,7 @@ class ManagedLocalLaunchError(RuntimeError):
 @dataclass(frozen=True)
 class ManagedLocalLaunchParams:
     owner_id: int
-    runner_target: str
+    device_id: str
     cwd: str
     provider: str = "claude"
     project: str | None = None
@@ -110,7 +108,6 @@ class ManagedLocalLaunchParams:
     machine_name: str | None = None
     native_claude_channels_available: bool | None = None
     claude_launch_env: dict[str, str] | None = None
-    require_runner_ready: bool = False
     permission_mode: str = "provider_local"
     launch_actor: str | None = None
     launch_surface: str | None = None
@@ -138,8 +135,7 @@ class ManagedLocalLaunchPlan:
     session_id: UUID
     provider: str
     provider_session_id: str | None
-    source_name: str
-    source_runner_id: int | None
+    device_id: str
     cwd: str
     project: str
     display_name: str
@@ -153,66 +149,6 @@ class ManagedLocalLaunchPlan:
     environment: str = "development"
     origin_kind: str | None = None
     hidden_from_default_timeline: int = 0
-
-
-def _resolve_runner(db: Session, owner_id: int, target: str, *, required: bool = True):
-    if not target:
-        raise ManagedLocalLaunchError("runner_target is required", status_code=400)
-
-    if target.startswith("runner:"):
-        try:
-            runner_id = int(target.split(":", 1)[1])
-        except ValueError as exc:
-            raise ManagedLocalLaunchError(
-                "runner_target must be runner:<id> or a runner name",
-                status_code=400,
-            ) from exc
-        runner = runner_crud.get_runner(db, runner_id)
-        if runner is None or runner.owner_id != owner_id:
-            if not required:
-                return None
-            raise ManagedLocalLaunchError(f"Runner '{target}' not found", status_code=404)
-        return runner
-
-    runner = runner_crud.get_runner_by_name(db, owner_id, target)
-    if runner is None:
-        if not required:
-            return None
-        raise ManagedLocalLaunchError(f"Runner '{target}' not found", status_code=404)
-    return runner
-
-
-def _require_runner_ready(runner, *, owner_id: int) -> None:
-    if runner.status == "revoked":
-        raise ManagedLocalLaunchError(
-            f"Remote command Runner '{runner.name}' has been revoked. This is separate from the Machine Agent that ships transcripts.",
-            status_code=409,
-        )
-
-    connection_manager = get_runner_connection_manager()
-    if not connection_manager.is_online(owner_id, runner.id):
-        raise ManagedLocalLaunchError(
-            f"Remote command Runner '{runner.name}' is offline. This blocks browser-launched remote execution, "
-            "not local transcript shipping. Start the Runner or launch from the target machine.",
-            status_code=409,
-        )
-
-    capabilities = runner.capabilities or []
-    if "exec.full" not in capabilities:
-        raise ManagedLocalLaunchError(
-            f"Remote command Runner '{runner.name}' must have exec.full capability for browser-launched managed sessions",
-            status_code=400,
-        )
-
-
-def _runner_remote_control_id(runner) -> int | None:
-    if runner is None:
-        return None
-    if runner.status == "revoked":
-        return None
-    if "exec.full" not in (runner.capabilities or []):
-        return None
-    return int(runner.id)
 
 
 def _derive_project(cwd: str, project: str | None) -> str:
@@ -251,7 +187,6 @@ def _build_attach_command_for_plan(plan: ManagedLocalLaunchPlan) -> str:
 def build_managed_local_launch_plan(
     params: ManagedLocalLaunchParams,
     *,
-    runner=None,
     session_id: UUID | None = None,
 ) -> ManagedLocalLaunchPlan:
     provider = params.provider or "claude"
@@ -275,7 +210,7 @@ def build_managed_local_launch_plan(
     if not cwd:
         raise ManagedLocalLaunchError("cwd is required", status_code=400)
 
-    source_name = str(getattr(runner, "name", "") or params.runner_target).strip()
+    device_id = params.device_id.strip()
     plan_session_id = session_id or params.session_id or uuid4()
     provider_session_id = params.provider_session_id or _initial_provider_session_id_for_spawn(provider)
     project = _derive_project(cwd, params.project)
@@ -313,8 +248,7 @@ def build_managed_local_launch_plan(
         session_id=plan_session_id,
         provider=provider,
         provider_session_id=provider_session_id,
-        source_name=source_name,
-        source_runner_id=_runner_remote_control_id(runner),
+        device_id=device_id,
         cwd=cwd,
         project=project,
         display_name=display_name,
@@ -330,13 +264,6 @@ def build_managed_local_launch_plan(
         hidden_from_default_timeline=int(origin_kind is not None or launch_actor == "automation"),
     )
     return replace(plan, attach_command=_build_attach_command_for_plan(plan))
-
-
-def resolve_managed_local_launch_runner(db: Session, params: ManagedLocalLaunchParams):
-    runner = _resolve_runner(db, params.owner_id, params.runner_target, required=params.require_runner_ready)
-    if params.require_runner_ready:
-        _require_runner_ready(runner, owner_id=params.owner_id)
-    return runner
 
 
 def materialize_managed_local_launch_plan_sync(
@@ -359,7 +286,7 @@ def materialize_managed_local_launch_plan_sync(
         provider=plan.provider,
         environment=plan.environment,
         project=plan.project,
-        device_id=plan.source_name,
+        device_id=plan.device_id,
         cwd=plan.cwd,
         git_repo=git_repo,
         git_branch=git_branch,
@@ -391,7 +318,7 @@ def materialize_managed_local_launch_plan_sync(
         db,
         thread=primary_thread,
         provider=plan.provider,
-        host_id=plan.source_name,
+        host_id=plan.device_id,
         cwd=plan.cwd,
         launch_origin="longhouse_spawned",
         run_id=managed_local_run_id_for_session(plan.session_id),
@@ -414,7 +341,7 @@ def materialize_managed_local_launch_plan_sync(
     # from the engine's per-session hook readiness evidence and drops it again
     # when the hook goes quiet.
     #
-    # ``device_id`` is stamped to ``source_name`` (== the device-token id the
+    # ``device_id`` is stamped to the plan's ``device_id`` (== the device-token id the
     # heartbeat reconciler uses) so both promotion and
     # ``mark_missing_managed_control_leases`` target this row instead of
     # leaving a NULL-device, durably-false-live orphan.
@@ -428,7 +355,7 @@ def materialize_managed_local_launch_plan_sync(
         acquisition_kind="spawned_control",
         state=birth_state,
         external_name=plan.managed_session_name,
-        device_id=plan.source_name or None,
+        device_id=plan.device_id or None,
         can_send_input=(0 if requires_hook_readiness else connection_capabilities["can_send_input"]),
         can_interrupt=connection_capabilities["can_interrupt"],
         can_terminate=connection_capabilities["can_terminate"],
@@ -443,8 +370,7 @@ def materialize_managed_local_launch_plan_sync(
 
 
 def launch_managed_local_session_sync(db: Session, params: ManagedLocalLaunchParams) -> ManagedLocalLaunchResult:
-    runner = resolve_managed_local_launch_runner(db, params)
-    plan = build_managed_local_launch_plan(params, runner=runner)
+    plan = build_managed_local_launch_plan(params)
     session = materialize_managed_local_launch_plan_sync(
         db,
         plan,
@@ -470,5 +396,4 @@ __all__ = [
     "launch_managed_local_session_sync",
     "materialize_managed_local_launch_plan_sync",
     "managed_local_resume_run_id",
-    "resolve_managed_local_launch_runner",
 ]

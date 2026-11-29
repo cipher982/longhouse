@@ -169,7 +169,6 @@ def test_schema_and_adapter_directory_onboard_a_sixth_product_provider(tmp_path,
                 provider=PROVIDER,
                 execution_home="managed_local",
                 managed_transport=toy_contract.managed_transport.value,
-                source_runner_id=None,
             )
             # Routing is schema-derived: the contract's machine_control_supports
             # entry is the only thing that puts this command on the engine

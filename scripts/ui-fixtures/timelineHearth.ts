@@ -27,7 +27,7 @@ function live(tool: string | null) {
     runtime_source: "managed_local_transport",
     confidence: "live",
     capabilities: { live_control_available: true, host_reattach_available: true, reply_to_live_session_available: true },
-    control: { managed_transport: "claude_channel", source_runner_id: null, source_runner_name: null, attach_command: null },
+    control: { managed_transport: "claude_channel", device_id: null, attach_command: null },
   };
 }
 
@@ -312,7 +312,6 @@ export function buildTimelineHearthFixture() {
   return {
     sessions: { sessions, total: sessions.length, has_real_sessions: true },
     filters: { projects: ["zerg", "longhouse-mobile"], providers: ["claude", "codex"], machines: ["cinder", "cube"] },
-    runners: { runners: [] as [] },
   };
 }
 

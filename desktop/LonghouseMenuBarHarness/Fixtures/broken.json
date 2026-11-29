@@ -79,17 +79,6 @@
     "suggested_actions": [],
     "stored_url": "https://demo.longhouse.test",
     "machine_name": "cinder",
-    "service_machine_name": "cinder",
-    "runner": {
-      "path": "/Users/example/.config/longhouse/runner.env",
-      "exists": true,
-      "error": null,
-      "runner_name": "cinder",
-      "runner_id": null,
-      "runner_urls": [
-        "https://demo.longhouse.test"
-      ],
-      "install_mode": "desktop"
-    }
+    "service_machine_name": "cinder"
   }
 }

@@ -35,7 +35,7 @@ def render_directed_input_envelope(*, source_session: Any, input_id: int, text: 
             "provider": str(getattr(source_session, "provider", "") or "unknown").strip(),
             "device_name": str(
                 getattr(source_session, "device_name", "")
-                or getattr(source_session, "source_runner_name", "")
+                or getattr(source_session, "device_id", "")
                 or getattr(source_session, "device_id", "")
                 or "unknown-device"
             ).strip(),

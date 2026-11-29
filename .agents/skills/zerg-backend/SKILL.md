@@ -15,7 +15,7 @@ test noticing at once.
   `web/src/generated/`; run `make generate-sdk`. A new route or response field
   fails `make validate-sdk` until you regenerate, so regenerate in the same change.
 - **Models:** agent infrastructure models use `AgentsBase`, not `Base`.
-  High-frequency presence, heartbeat, ingest, runtime and runner writes go
+  High-frequency presence, heartbeat, ingest and runtime writes go
   through `WriteSerializer` or catalogd's single writer.
 - **Schema changes:** a plain nullable or `server_default` column auto-adds at
   startup. Defaults, backfills, indexes, renames, drops and rebuilds need a

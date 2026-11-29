@@ -1205,8 +1205,8 @@ class SessionRun(AgentsBase):
     )
     provider = Column(String(64), nullable=False)
 
-    # Where the process runs. host_id is the runner/machine identity that
-    # also routes commands (replaces AgentSession.source_runner_id).
+    # Where the process runs. host_id is the machine identity that also
+    # routes commands.
     host_id = Column(String(255), nullable=True, index=True)
     boot_id = Column(String(64), nullable=True)
     pid = Column(Integer, nullable=True)
@@ -1253,7 +1253,7 @@ class SessionConnection(AgentsBase):
     control_plane = Column(
         String(32),
         nullable=False,
-    )  # codex_bridge | pty | runner | log_tail | none
+    )  # codex_bridge | pty | log_tail | none
     acquisition_kind = Column(
         String(32),
         nullable=False,

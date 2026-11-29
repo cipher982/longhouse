@@ -515,8 +515,7 @@ def project_compat_capabilities_from_state(
 
 
 class SessionControlResponse(BaseModel):
-    source_runner_id: Optional[int] = Field(None, description="Runner id for managed local sessions")
-    source_runner_name: Optional[str] = Field(None, description="Runner name for managed local sessions")
+    device_id: Optional[str] = Field(None, description="Machine that holds the session's live control connection")
     attach_command: Optional[str] = Field(None, description="Local reattach command for managed-local sessions")
 
 

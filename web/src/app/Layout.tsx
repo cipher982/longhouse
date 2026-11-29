@@ -422,8 +422,7 @@ function WelcomeHeader({
 }
 
 // Folded into the nav's right cluster. It says how many enrolled machines hold
-// a live connection, from the machine directory (never the optional Runner
-// count), and only names the API when a tracked request got no answer or a
+// a live connection, from the machine directory, and only names the API when a tracked request got no answer or a
 // server error (see apiHealth.ts for why a 4xx never counts).
 function NavStatus({ compact = false }: { compact?: boolean }) {
   const documentVisible = useDocumentVisible();

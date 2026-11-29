@@ -9,7 +9,7 @@ Longhouse is open-core.
 - Rust Machine Agent (`longhouse-engine`)
 - macOS local status and setup app
 - iOS read and steer client
-- Runner and the machine-facing `/api/agents/*` contracts
+- the machine-facing `/api/agents/*` contracts
 - self-host docs, install, repair and upgrade paths
 
 ## Longhouse Cloud (proprietary, outside this repository)

@@ -17,7 +17,6 @@ def test_write_machine_state_updates_single_authoritative_record(tmp_path: Path)
         machine_name="test box",
         topology_intent="connect-remote",
         desktop_app_enabled=True,
-        runner_enabled=True,
     )
     second = write_machine_state(
         base_dir=tmp_path,
@@ -31,7 +30,6 @@ def test_write_machine_state_updates_single_authoritative_record(tmp_path: Path)
     assert second.machine_name == "test-box"
     assert second.topology_intent == "connect-remote"
     assert second.desktop_app_enabled is True
-    assert second.runner_enabled is True
 
     state_path, loaded, error = read_machine_state(tmp_path)
     assert error is None
@@ -89,14 +87,13 @@ def test_write_machine_state_preserves_generation_when_launch_config_is_unchange
     assert second.written_by == "auth"
 
 
-def test_machine_state_generation_ignores_legacy_topology_and_runner_flags(tmp_path: Path):
+def test_machine_state_generation_ignores_legacy_topology(tmp_path: Path):
     first = write_machine_state(
         base_dir=tmp_path,
         written_by="connect-install",
         runtime_url="https://demo.longhouse.test",
         machine_name="test-box",
         topology_intent="connect-remote",
-        runner_enabled=True,
         desktop_app_enabled=True,
     )
 
@@ -104,11 +101,9 @@ def test_machine_state_generation_ignores_legacy_topology_and_runner_flags(tmp_p
         base_dir=tmp_path,
         written_by="machine-configure",
         topology_intent="serve-local",
-        runner_enabled=False,
     )
 
     assert second.topology_intent == "serve-local"
-    assert second.runner_enabled is False
     assert second.config_generation == first.config_generation
     assert machine_state_source_hash(second) == machine_state_source_hash(first)
 

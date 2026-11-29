@@ -23,26 +23,6 @@ export interface AvailableToolsResponse {
   mcp: Record<string, string[]>;
 }
 
-export type Runner = Schemas["RunnerResponse"];
-export type EnrollTokenResponse = Schemas["EnrollTokenResponse"];
-export type RunnerRegisterRequest = Schemas["RunnerRegisterRequest"];
-export type RunnerRegisterResponse = Schemas["RunnerRegisterResponse"];
-export type RunnerUpdate = Schemas["RunnerUpdate"];
-export type RunnerListResponse = Schemas["RunnerListResponse"];
-export type RunnerDoctorCheck = Schemas["RunnerDoctorCheck"];
-export type RunnerDoctorResponse = Schemas["RunnerDoctorResponse"];
-export type RunnerJob = Schemas["RunnerJobResponse"];
-export type RunnerJobListResponse = Schemas["RunnerJobListResponse"];
-
-export type RotateSecretResponse = {
-  runner_id: number;
-  runner_secret: string;
-  message: string;
-};
-
-export type RunnerStatusItem = Schemas["RunnerStatusItem"];
-export type RunnerStatusResponse = Schemas["RunnerStatusResponse"];
-
 export interface GitHubRepo {
   full_name: string;
   owner: string;

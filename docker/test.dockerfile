@@ -134,7 +134,6 @@ ENV UV_CACHE_DIR=/opt/uv-cache BUN_INSTALL_CACHE_DIR=/opt/bun-cache
 COPY package.json bun.lock ./
 COPY web/package.json web/package.json
 COPY e2e/package.json e2e/package.json
-COPY runner/package.json runner/package.json
 RUN bun install --frozen-lockfile \
     && node -e 'if (require("playwright/package.json").version !== process.env.PLAYWRIGHT_VERSION) throw new Error("Update PLAYWRIGHT_VERSION to match bun.lock")'
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright

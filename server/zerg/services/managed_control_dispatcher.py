@@ -122,7 +122,7 @@ def select_managed_control_transport(
     """Return the explicit control transport for a managed session.
 
     Managed-session live control is delivered only through the Machine Agent
-    engine channel. Runner metadata is not a managed-control transport.
+    engine channel.
     """
 
     if session is None:

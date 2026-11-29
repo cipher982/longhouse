@@ -52,8 +52,7 @@ async def test_catalogd_owns_managed_local_launch_transaction(daemon_paths):
             "session_id": str(session_id),
             "provider": "claude",
             "provider_session_id": "claude-thread-1",
-            "source_name": "cinder",
-            "source_runner_id": None,
+            "device_id": "cinder",
             "cwd": "/workspace/longhouse",
             "project": "longhouse",
             "display_name": "Managed local",
@@ -746,8 +745,7 @@ def _local_launch_payload(
             "session_id": str(session_id),
             "provider": provider,
             "provider_session_id": provider_session_id,
-            "source_name": "cinder",
-            "source_runner_id": None,
+            "device_id": "cinder",
             "cwd": "/workspace/longhouse",
             "project": "longhouse",
             "display_name": "Managed local",
@@ -840,7 +838,6 @@ async def test_catalogd_local_launch_replays_after_archive_drains_outbox(daemon_
             ("managed_session_name", "claude-managed-2"),
             ("launch_actor", "scheduler"),
             ("launch_surface", "web"),
-            ("source_runner_id", 9),
         ):
             divergent = {**launch, "plan": {**launch["plan"], field: value}}
             with pytest.raises(CatalogRemoteError) as exc_info:

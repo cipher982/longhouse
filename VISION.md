@@ -110,7 +110,6 @@ launchd, or helper binaries to answer "is Longhouse installed and healthy here?"
 - one searchable timeline, with raw session detail, search and recall
 - remote control for sessions launched through Longhouse, over the installed provider clients and their existing accounts
 - coordination primitives: wall, peers, tail, message, continue
-- runner-backed execution on user-owned machines
 - a bundled web UI over the machine contract, and a quiet macOS app that stays ambient and opens a clear status or repair path on demand
 
 **What it is not:** an AI dashboard, a replacement agent runtime or model proxy,
@@ -126,7 +125,7 @@ platform, or a product that needs an execution-home taxonomy in its user story.
 - managed-local launch and remote control on user-owned machines
 - three capability states per session: live control, host reattach, search-only
 
-**Launch support:** demo data and local onboarding that reach value fast; runner-backed execution.
+**Launch support:** demo data and local onboarding that reach value fast.
 
 **Frozen or removed for launch:** implicit takeover of a running local session
 (explicit branch-from-session can come later as a new session); loop inbox and

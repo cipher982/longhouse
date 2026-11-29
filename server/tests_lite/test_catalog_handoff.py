@@ -304,7 +304,6 @@ async def test_drained_process_releases_the_catalog_before_its_other_shutdown_st
     monkeypatch.setattr("zerg.services.catalogd_supervisor.stop_catalogd_supervisor", lambda: record("catalogd"))
     monkeypatch.setattr("zerg.services.searchd_supervisor.stop_searchd_supervisor", lambda: record("searchd"))
     monkeypatch.setattr("zerg.database.stop_wal_checkpoint_loop", lambda: record("wal"))
-    monkeypatch.setattr("zerg.services.maintenance.stop_maintenance_loop", noop)
     monkeypatch.setattr("zerg.websocket.manager.topic_manager.shutdown", noop)
     monkeypatch.setattr("zerg.services.raw_object_workers.close_raw_object_worker_pool", lambda: record("raw"))
     monkeypatch.setattr("zerg.services.render_object_workers.close_render_object_worker_pool", noop)

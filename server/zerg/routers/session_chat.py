@@ -68,7 +68,6 @@ from zerg.services.managed_local_launcher import ManagedLocalLaunchError
 from zerg.services.managed_local_launcher import ManagedLocalLaunchParams
 from zerg.services.managed_local_launcher import build_managed_local_launch_plan
 from zerg.services.managed_local_launcher import managed_local_run_id_for_session
-from zerg.services.managed_local_launcher import resolve_managed_local_launch_runner
 from zerg.services.session_chat_impl import ManagedLocalSessionLaunchResponse
 from zerg.services.session_chat_impl import SessionLockInfo
 from zerg.services.session_chat_impl import _acquire_session_lock_or_raise
@@ -194,8 +193,7 @@ async def _launch_managed_local_session_serialized(
     resume_attempt_id: uuid.UUID | None = None,
     provider_thread_id: str | None = None,
 ) -> tuple[Any, ManagedLocalSessionLaunchResponse]:
-    runner = None if not params.require_runner_ready else resolve_managed_local_launch_runner(db, params)
-    plan = build_managed_local_launch_plan(params, runner=runner)
+    plan = build_managed_local_launch_plan(params)
     # Validate the provider-specific response contract before persisting the
     # launch. Catalogd remains the authority for the returned run identity.
     if resume_attempt_id is not None:
@@ -249,8 +247,7 @@ async def _write_hot_managed_local_launch_readiness(
             "session_id": str(plan.session_id),
             "provider": plan.provider,
             "provider_session_id": plan.provider_session_id,
-            "source_name": plan.source_name,
-            "source_runner_id": plan.source_runner_id,
+            "device_id": plan.device_id,
             "cwd": plan.cwd,
             "project": plan.project,
             "display_name": plan.display_name,
@@ -276,7 +273,7 @@ async def _write_hot_managed_local_launch_readiness(
                         "session_id": str(plan.session_id),
                         "provider": plan.provider,
                         "provider_thread_id": provider_thread_id,
-                        "device_id": plan.source_name,
+                        "device_id": plan.device_id,
                         "cwd": plan.cwd,
                         "launch_actor": plan.launch_actor,
                         "launch_surface": plan.launch_surface,
@@ -357,7 +354,7 @@ class ManagedLocalThisDeviceLaunchRequest(BaseModel):
     )
     claude_launch_env: dict[str, str] | None = Field(
         None,
-        description="Optional allowlisted Claude launch env overrides to apply on the local runner",
+        description="Optional allowlisted Claude launch env overrides to apply on the launching machine",
     )
     permission_mode: str = Field(
         "provider_local",
@@ -1089,7 +1086,7 @@ async def interrupt_live_session_agents(
     """Machine-facing explicit interrupt for managed-local sessions.
 
     A successful response means the interrupt command was dispatched on the
-    source runner. It does not confirm that the provider stopped the turn.
+    source machine. It does not confirm that the provider stopped the turn.
     """
     settings = get_settings()
     principal = caller_principal(device_token)
@@ -1168,7 +1165,7 @@ async def terminate_live_session_agents(
     """Machine-facing explicit terminate for managed-local sessions.
 
     A successful response means the terminate command was dispatched on the
-    source runner (the engine signalled the provider child). It is not a
+    source machine (the engine signalled the provider child). It is not a
     confirmation that the OS has reaped the process, though most managed
     transports kill the child synchronously.
     """
@@ -1288,7 +1285,7 @@ async def launch_managed_local_this_device(
     device_token: DeviceToken | None = Depends(verify_agents_caller),
     _single: None = Depends(require_single_tenant),
 ):
-    """Start a managed local AI agent session on the calling machine's connected runner."""
+    """Start a managed local AI agent session on the calling machine's Machine Agent."""
 
     settings = get_settings()
     owner_id = _resolve_agents_owner_id(db, device_token)
@@ -1299,7 +1296,7 @@ async def launch_managed_local_this_device(
     if not token_device_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Device token is missing device_id")
     # machine_name is a display label; routing is always by device_id.
-    runner_target = token_device_id
+    device_id = token_device_id
 
     if (body.resume_attempt_id is None) != (body.provider_thread_id is None):
         raise HTTPException(
@@ -1315,7 +1312,7 @@ async def launch_managed_local_this_device(
     try:
         params = ManagedLocalLaunchParams(
             owner_id=owner_id,
-            runner_target=runner_target,
+            device_id=device_id,
             cwd=body.cwd,
             provider=body.provider,
             project=body.project,

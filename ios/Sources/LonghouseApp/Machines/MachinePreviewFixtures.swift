@@ -37,7 +37,7 @@ enum MachinePreviewFixtures {
             liveCount: 9,
             liveSessions: [
                 SessionBrief(sessionId: "cinder-1", title: "Broken signup page deep dive", project: "zerg", provider: "omp", lastActivityAt: "2026-10-03T16:39:00Z", activityState: "working"),
-                SessionBrief(sessionId: "cinder-2", title: "UI UX redesign for runners…", project: "zerg", provider: "omp", lastActivityAt: "2026-10-03T16:38:00Z", activityState: "working"),
+                SessionBrief(sessionId: "cinder-2", title: "UI UX redesign for machines…", project: "zerg", provider: "omp", lastActivityAt: "2026-10-03T16:38:00Z", activityState: "working"),
                 SessionBrief(sessionId: "cinder-3", title: "Fix chat scroll capture on iOS", project: "zerg", provider: "omp", lastActivityAt: "2026-10-03T16:37:00Z", activityState: "working"),
             ]
         ),

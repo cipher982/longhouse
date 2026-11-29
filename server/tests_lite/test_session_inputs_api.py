@@ -42,7 +42,6 @@ from zerg.models.agents import SessionInputAttachment
 from zerg.models.agents import SessionInputDeliveryAttempt
 from zerg.models.agents import SessionTurn
 from zerg.models.enums import UserRole
-from zerg.models.models import Runner
 from zerg.models.user import User
 from zerg.routers.session_chat import _live_queued_summary
 from zerg.routers.session_chat import _live_receipt_outcome
@@ -51,7 +50,6 @@ from zerg.services.agents import EventIngest
 from zerg.services.agents import SessionIngest
 from zerg.services.live_session_inputs import LiveInputReceiptSnapshot
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
-from zerg.services.runner_connection_manager import get_runner_connection_manager
 from zerg.services.session_inputs import INPUT_STATUS_CANCELLED
 from zerg.services.session_inputs import INPUT_STATUS_DELIVERED
 from zerg.services.session_inputs import INPUT_STATUS_DELIVERING
@@ -267,8 +265,7 @@ def _seed_live_catalog_session(
                     "session_id": session_id,
                     "provider": provider,
                     "provider_session_id": str(uuid4()),
-                    "source_name": device_id,
-                    "source_runner_id": None,
+                    "device_id": device_id,
                     "cwd": "/workspace/longhouse",
                     "project": "session-input-api",
                     "display_name": "Session input api",
@@ -508,16 +505,7 @@ def _seed_live_session(session_local, *, owner_id: int | None = None):
         session = store.get_session(session_id)
         assert session is not None
         seed_managed_kernel_rows(db, session, control_plane="claude_channel_bridge")
-        runner = Runner(
-            id=1,
-            owner_id=user.id,
-            name="cinder",
-            status="online",
-            auth_secret_hash="test",
-        )
-        db.merge(runner)
         db.commit()
-        get_runner_connection_manager().register(user.id, 1, SimpleNamespace())
         _seed_live_runtime_state(db, session)
         user_id = user.id
 
@@ -3093,7 +3081,6 @@ def test_capability_includes_can_queue_next_input():
     session = SimpleNamespace(
         execution_home="managed_local",
         managed_transport="claude_channel_bridge",
-        source_runner_id=1,
         continuation_kind=None,
         origin_label=None,
         environment=None,
@@ -3102,15 +3089,14 @@ def test_capability_includes_can_queue_next_input():
     assert caps.live_control_available is True
     assert caps.can_queue_next_input is True
 
-    session_no_runner = SimpleNamespace(
-        execution_home="managed_local",
-        managed_transport="claude_channel_bridge",
-        source_runner_id=None,
+    imported = SimpleNamespace(
+        execution_home="unmanaged_local",
+        managed_transport=None,
         continuation_kind=None,
         origin_label=None,
         environment=None,
     )
-    caps2 = build_session_capabilities(session_no_runner)
+    caps2 = build_session_capabilities(imported)
     assert caps2.live_control_available is False
     assert caps2.can_queue_next_input is False
 

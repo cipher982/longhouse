@@ -540,14 +540,13 @@ describe("isToolInteractionDropped", () => {
 });
 
 describe("getSessionInteractionCapabilities", () => {
-  it("treats managed-local sessions with runner metadata as browser-drivable live sessions", () => {
+  it("treats managed-local sessions with a live control connection as browser-drivable", () => {
     const capabilities = getSessionInteractionCapabilities({
       session: makeSession({
         provider: "codex",
         home_label: "On this Mac",
         control: {
-          source_runner_id: 7,
-          source_runner_name: "cinder",
+          device_id: "cinder",
         },
         capabilities: makeCapabilities({
           live_control_available: true,
@@ -704,14 +703,13 @@ describe("getSessionInteractionCapabilities", () => {
     );
   });
 
-  it("surfaces managed-local sessions without runner metadata as host-reattach only", () => {
+  it("surfaces managed-local sessions without a control connection as host-reattach only", () => {
     const capabilities = getSessionInteractionCapabilities({
       session: makeSession({
         provider: "codex",
         home_label: "On this Mac",
         control: {
-          source_runner_id: null,
-          source_runner_name: null,
+          device_id: null,
         },
         capabilities: makeCapabilities({
           host_reattach_available: true,
@@ -929,8 +927,7 @@ describe("getSessionInteractionCapabilities", () => {
         provider: "claude",
         home_label: "On this Mac",
         control: {
-          source_runner_id: null,
-          source_runner_name: null,
+          device_id: null,
         },
         capabilities: makeCapabilities({
           host_reattach_available: true,

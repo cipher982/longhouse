@@ -239,8 +239,7 @@ export interface TimelineCardPresentation {
 }
 
 export interface SessionControl {
-  source_runner_id: number | null;
-  source_runner_name: string | null;
+  device_id: string | null;
   attach_command?: string | null;
 }
 

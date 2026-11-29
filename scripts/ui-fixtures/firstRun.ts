@@ -208,6 +208,5 @@ export function buildFirstRunMachineFixture() {
         },
       ],
     },
-    runners: { runners: [] },
   };
 }

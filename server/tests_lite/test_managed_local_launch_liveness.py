@@ -30,7 +30,6 @@ from zerg.database import make_sessionmaker
 from zerg.models.agents import AgentSession
 from zerg.models.agents import SessionConnection
 from zerg.models.enums import UserRole
-from zerg.models.models import Runner
 from zerg.models.user import User
 from zerg.services.agents.kernel_capabilities import project_session_capabilities
 from zerg.services.managed_control_state import DEFAULT_MANAGED_CONTROL_LEASE_TTL_MS
@@ -45,31 +44,18 @@ def _make_db(tmp_path):
     return make_sessionmaker(engine)
 
 
-def _seed_user_and_runner(db, *, device_name: str = "cinder"):
+def _seed_user(db):
     user = User(email="managed-local-liveness@test.local", role=UserRole.USER.value)
     db.add(user)
     db.commit()
     db.refresh(user)
-
-    runner = Runner(
-        owner_id=user.id,
-        name=device_name,
-        availability_policy="always_on",
-        capabilities=["exec.full"],
-        status="online",
-        auth_secret_hash="secret-hash",
-        runner_metadata={"install_mode": "desktop"},
-    )
-    db.add(runner)
-    db.commit()
-    db.refresh(runner)
-    return user, runner
+    return user
 
 
 def _launch(db, *, owner_id: int, device_name: str, provider: str = "claude"):
     params = ManagedLocalLaunchParams(
         owner_id=owner_id,
-        runner_target=device_name,
+        device_id=device_name,
         cwd="/Users/example/git/zerg",
         provider=provider,
         machine_name=device_name,
@@ -84,9 +70,9 @@ def test_i1_launch_is_not_live_until_observer_promotes_same_row(tmp_path):
 
     SessionLocal = _make_db(tmp_path)
     with SessionLocal() as db:
-        user, runner = _seed_user_and_runner(db, device_name="cinder")
+        user = _seed_user(db)
 
-        result = _launch(db, owner_id=user.id, device_name=runner.name, provider="claude")
+        result = _launch(db, owner_id=user.id, device_name="cinder", provider="claude")
         session = result.session
 
         # Born honest: control path exists but no observer confirmed it ready.
@@ -113,10 +99,10 @@ def test_i1_launch_is_not_live_until_observer_promotes_same_row(tmp_path):
                     state="attached",
                     bridge_status="ready",
                     thread_subscription_status="subscribed",
-                    machine_id=runner.name,
+                    machine_id="cinder",
                 )
             ],
-            device_id=runner.name,
+            device_id="cinder",
             received_at=datetime.now(timezone.utc),
         )
         db.commit()
@@ -143,8 +129,8 @@ def test_antigravity_launch_is_born_detached_pending_hook_observation(tmp_path):
 
     SessionLocal = _make_db(tmp_path)
     with SessionLocal() as db:
-        user, runner = _seed_user_and_runner(db, device_name="cinder")
-        result = _launch(db, owner_id=user.id, device_name=runner.name, provider="antigravity")
+        user = _seed_user(db)
+        result = _launch(db, owner_id=user.id, device_name="cinder", provider="antigravity")
         session = result.session
 
         conn = db.query(SessionConnection).one()
@@ -169,10 +155,10 @@ def test_antigravity_launch_is_born_detached_pending_hook_observation(tmp_path):
                     state="attached",
                     bridge_status="ready",
                     thread_subscription_status=None,
-                    machine_id=runner.name,
+                    machine_id="cinder",
                 )
             ],
-            device_id=runner.name,
+            device_id="cinder",
             received_at=datetime.now(timezone.utc),
         )
         db.commit()
@@ -189,8 +175,8 @@ def test_opencode_is_born_detached_pending_lease_observation(tmp_path):
 
     SessionLocal = _make_db(tmp_path)
     with SessionLocal() as db:
-        user, runner = _seed_user_and_runner(db, device_name="cinder")
-        result = _launch(db, owner_id=user.id, device_name=runner.name, provider="opencode")
+        user = _seed_user(db)
+        result = _launch(db, owner_id=user.id, device_name="cinder", provider="opencode")
         session = result.session
 
         conn = db.query(SessionConnection).one()
@@ -206,8 +192,8 @@ def test_i2_attached_connection_past_ttl_is_not_live(tmp_path):
 
     SessionLocal = _make_db(tmp_path)
     with SessionLocal() as db:
-        user, runner = _seed_user_and_runner(db, device_name="cinder")
-        result = _launch(db, owner_id=user.id, device_name=runner.name, provider="claude")
+        user = _seed_user(db)
+        result = _launch(db, owner_id=user.id, device_name="cinder", provider="claude")
         session = result.session
 
         # Promote to live with a ready lease.
@@ -220,10 +206,10 @@ def test_i2_attached_connection_past_ttl_is_not_live(tmp_path):
                     state="attached",
                     bridge_status="ready",
                     thread_subscription_status="subscribed",
-                    machine_id=runner.name,
+                    machine_id="cinder",
                 )
             ],
-            device_id=runner.name,
+            device_id="cinder",
             received_at=datetime.now(timezone.utc),
         )
         db.commit()
@@ -247,8 +233,8 @@ def test_i2_null_health_attached_is_not_live(tmp_path):
 
     SessionLocal = _make_db(tmp_path)
     with SessionLocal() as db:
-        user, runner = _seed_user_and_runner(db, device_name="cinder")
-        result = _launch(db, owner_id=user.id, device_name=runner.name, provider="claude")
+        user = _seed_user(db)
+        result = _launch(db, owner_id=user.id, device_name="cinder", provider="claude")
         session = result.session
 
         # Simulate the legacy bug shape directly: attached + NULL health.
@@ -268,7 +254,7 @@ def test_i4_observe_only_with_send_bit_is_not_live(tmp_path):
 
     SessionLocal = _make_db(tmp_path)
     with SessionLocal() as db:
-        user, _runner = _seed_user_and_runner(db, device_name="cinder")
+        _seed_user(db)
         session = AgentSession(
             id=uuid4(),
             provider="claude",

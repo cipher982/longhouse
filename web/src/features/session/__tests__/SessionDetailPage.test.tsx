@@ -259,8 +259,7 @@ function makeSession(overrides: Partial<AgentSession> = {}): AgentSession {
     branched_from_event_id: null,
     is_writable_head: true,
     control: {
-      source_runner_id: 7,
-      source_runner_name: "cinder",
+      device_id: "cinder",
       attach_command:
         "zsh -lc 'exec longhouse-engine codex-bridge attach --session-id session-codex'",
     },

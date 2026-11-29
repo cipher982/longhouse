@@ -6,16 +6,14 @@ import { PlusIcon } from "@/shared/ui/icons";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { useReadinessFlag } from "@/shared/lib/readiness-contract";
 import { getProviderLabel } from "@/shared/lib/providers";
-import AddRunnerModal from "@/features/runners/AddRunnerModal";
-import { useRunners } from "@/features/runners/useRunners";
 import { ActivityBars } from "./ActivityBars";
 import {
   connectionLine,
   isImporting,
   machineAgents,
   relativeTime,
-  unmatchedRunners,
 } from "./machinePresentation";
+import ConnectMachineModal from "./ConnectMachineModal";
 import { useMachineDirectoryForSummary, useMachineSummaries } from "./useMachines";
 import "./MachinesPage.css";
 import { errorDetails } from "@/shared/ui/errorDetails";
@@ -155,7 +153,6 @@ function DirectoryRow({ machine, provisional = false }: { machine: MachineDirect
 export default function MachinesPage() {
   const { data, isLoading, error, isError, refetch, isRefetchError } = useMachineSummaries();
   const directory = useMachineDirectoryForSummary({ hasData: data !== undefined });
-  const { data: runners } = useRunners({ refetchInterval: 30_000 });
   const [showConnect, setShowConnect] = useState(false);
   const [showQuiet, setShowQuiet] = useState(false);
 
@@ -172,7 +169,6 @@ export default function MachinesPage() {
   const started = summaries.reduce((sum, summary) => sum + summary.activity.sessions_started, 0);
   const online = summaries.filter((summary) => summary.machine.online).length;
   const machines = data ? summaries.map((summary) => summary.machine) : directory.data?.machines;
-  const strays = machines ? unmatchedRunners(runners ?? [], machines) : [];
   const directoryIsEmpty = data === undefined && directory.data?.machines?.length === 0;
 
   const connectButton = (
@@ -328,18 +324,7 @@ export default function MachinesPage() {
         </p>
       )}
       {body}
-      {!isLoading && strays.length > 0 && (
-        <p className="machines-runners machine-meta" data-testid="machines-unmatched-runners">
-          Runners not tied to a machine:{" "}
-          {strays.map((runner, index) => (
-            <span key={runner.id}>
-              {index > 0 && ", "}
-              <Link to={`/runners/${runner.id}`}>{runner.name}</Link> ({runner.status})
-            </span>
-          ))}
-        </p>
-      )}
-      {showConnect && <AddRunnerModal isOpen={showConnect} onClose={() => setShowConnect(false)} />}
+      {showConnect && <ConnectMachineModal isOpen={showConnect} onClose={() => setShowConnect(false)} />}
     </PageShell>
   );
 }

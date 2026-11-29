@@ -46,7 +46,6 @@ Run the tier that matches your change.
 | `server/zerg/` (backend) | `make test` |
 | `web/` (frontend) | `make test-frontend` |
 | `engine/` (Rust agent) | `make test-engine` |
-| `runner/` | `make test-runner` |
 | UI or runtime behavior | `make test-e2e` |
 | Any change, before pushing | `make validate`, then `make affected-check BASE=origin/main` and the focused proof it lists |
 
@@ -83,7 +82,7 @@ Three shapes are deliberate, so they are not missing gates:
   Runtime Host and runs when `server/`, `engine/`, `schemas/`, `scripts/` or CI
   plumbing change.
 - A runtime deploy waits only on the suites that can invalidate it: backend,
-  engine, frontend and runner, provider contract. Browser E2E, accessibility,
+  engine, frontend, provider contract. Browser E2E, accessibility,
   model smoke and onboarding smoke run after the fact, and hosted live QA is
   dispatched asynchronously.
 - Main runs queue and branch or PR runs cancel, because a main run is a deploy

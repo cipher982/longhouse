@@ -351,14 +351,12 @@
   font-size: 0.813rem;
 }
 
-.machines-quiet-line a,
-.machines-runners a {
+.machines-quiet-line a {
   color: inherit;
   text-decoration: none;
 }
 
-.machines-quiet-line a:hover,
-.machines-runners a:hover {
+.machines-quiet-line a:hover {
   color: var(--color-text-primary);
   text-decoration: underline;
 }
@@ -376,10 +374,6 @@
 
 .machines-link-button:hover {
   color: var(--color-text-primary);
-}
-
-.machines-runners {
-  margin-top: var(--space-3);
 }
 
 .machines-stale {

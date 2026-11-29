@@ -20,8 +20,8 @@ from zerg.models.agents import SessionLivePreview
 from zerg.models.agents import SessionPauseRequest
 from zerg.models.agents import SessionRun
 from zerg.models.agents import SessionThread
+from zerg.provider_contract.managed_provider_contracts import managed_launch_control_planes
 from zerg.provider_contract.managed_provider_contracts import provider_for_control_plane
-from zerg.provider_contract.managed_provider_contracts import trusted_non_runner_control_planes
 from zerg.services.managed_control_state import _connection_priority as _managed_control_connection_priority
 from zerg.services.session_pause_requests import PENDING_STATUS
 from zerg.services.session_pause_requests import is_user_facing_pause_request
@@ -167,7 +167,7 @@ def _pause_request_signature(db: Session, session_ids: list[UUID]) -> tuple[tupl
 def _managed_control_signature(db: Session, session_ids: list[UUID]) -> tuple[tuple[Any, ...], ...]:
     if not session_ids:
         return ()
-    control_planes = tuple(plane for plane in trusted_non_runner_control_planes() if provider_for_control_plane(plane) is not None)
+    control_planes = tuple(plane for plane in managed_launch_control_planes() if provider_for_control_plane(plane) is not None)
     if not control_planes:
         return ()
     rows = (

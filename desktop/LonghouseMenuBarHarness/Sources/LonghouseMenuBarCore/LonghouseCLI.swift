@@ -124,7 +124,7 @@ enum LonghouseCLI {
             switch $0 {
             case "service_not_installed", "service_artifact_mismatch",
                  "service_generation_mismatch", "service_machine_name_mismatch",
-                 "service_state_hash_mismatch", "service_runner_name_mismatch":
+                 "service_state_hash_mismatch":
                 return true
             default:
                 return false

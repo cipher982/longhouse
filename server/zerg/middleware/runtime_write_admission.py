@@ -24,7 +24,7 @@ from starlette.types import Send
 
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _INTERNAL_CONTROL_PREFIXES = ("/internal/deployments/", "/api/internal/deployments/")
-_RUNTIME_WEBSOCKET_PATHS = frozenset({"/api/agents/control/ws", "/api/runners/ws", "/api/ws"})
+_RUNTIME_WEBSOCKET_PATHS = frozenset({"/api/agents/control/ws", "/api/ws"})
 _REQUEST_BODY_DISCARD_TIMEOUT_SECONDS = 1.0
 # The predecessor releases the catalog within about a second of its stop; a
 # held request that outlives this bound gets a typed retryable 503 instead,

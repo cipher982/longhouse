@@ -150,8 +150,7 @@ struct APISessionChecklistResponse: Codable, Hashable, Sendable {
 }
 
 struct APISessionControlResponse: Codable, Hashable, Sendable {
-    let sourceRunnerId: Int?
-    let sourceRunnerName: String?
+    let deviceId: String?
     let attachCommand: String?
 }
 

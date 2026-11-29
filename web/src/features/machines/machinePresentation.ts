@@ -145,29 +145,3 @@ export function isImporting(sync: MachineSync | null | undefined): boolean {
   const history = sync.history;
   return Boolean(IMPORTING_STATES[history.state]);
 }
-
-type RunnerLike = { id: number; name: string; status: string; availability_policy?: string | null };
-
-/**
- * A Runner is optional shell-command tooling, not a machine. It belongs to the
- * machine whose name it carries; nothing else ties the two identities together.
- * Revoked runners never reconnect and are not shown.
- */
-export function runnerForMachine<R extends RunnerLike>(runners: R[], machine: MachineDirectoryEntry): R | null {
-  return runners.find((runner) => runner.status !== "revoked" && (runner.name === machine.machine_name || runner.name === machine.device_id)) ?? null;
-}
-
-/** Runners with no machine of the same name, minus revoked ones and ephemeral ones that have gone away. */
-export function unmatchedRunners<R extends RunnerLike>(runners: R[], machines: MachineDirectoryEntry[]): R[] {
-  const names: Record<string, true> = {};
-  for (const machine of machines) {
-    names[machine.machine_name] = true;
-    names[machine.device_id] = true;
-  }
-  return runners.filter(
-    (runner) =>
-      !names[runner.name] &&
-      runner.status !== "revoked" &&
-      (runner.status === "online" || runner.availability_policy !== "ephemeral"),
-  );
-}

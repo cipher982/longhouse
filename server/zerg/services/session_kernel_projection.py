@@ -12,7 +12,6 @@ from zerg.models.agents import SessionConnection
 from zerg.models.agents import SessionEdge
 from zerg.models.agents import SessionThread
 from zerg.models.agents import SessionThreadAlias
-from zerg.models.models import Runner
 from zerg.provider_contract.session_execution_home import infer_origin_label
 from zerg.services.agents.kernel_capabilities import KernelSessionCapabilities
 from zerg.services.agents.kernel_capabilities import project_session_capabilities
@@ -44,8 +43,7 @@ class SessionLineageProjection:
 
 @dataclass(frozen=True)
 class SessionControlProjection:
-    source_runner_id: int | None
-    source_runner_name: str | None
+    device_id: str | None
     managed_session_name: str | None
 
 
@@ -161,19 +159,13 @@ def project_session_control_fields(
 ) -> SessionControlProjection:
     capabilities = capabilities or project_session_capabilities(db, session_id=session.id)
     if not (capabilities.live_control_available or capabilities.host_reattach_available):
-        return SessionControlProjection(source_runner_id=None, source_runner_name=None, managed_session_name=None)
+        return SessionControlProjection(device_id=None, managed_session_name=None)
 
     connection = _connection_by_id(db, capabilities.connection_id)
-    source_runner_name = _clean_str(connection.device_id if connection is not None else None) or _clean_str(session.device_id)
+    device_id = _clean_str(connection.device_id if connection is not None else None) or _clean_str(session.device_id)
     managed_session_name = _clean_str(connection.external_name if connection is not None else None)
-    source_runner_id = _source_runner_id_for_device(
-        db,
-        device_id=source_runner_name,
-        control_plane=capabilities.control_plane,
-    )
     return SessionControlProjection(
-        source_runner_id=source_runner_id,
-        source_runner_name=source_runner_name,
+        device_id=device_id,
         managed_session_name=managed_session_name,
     )
 
@@ -210,15 +202,6 @@ def _connection_by_id(db: Session, connection_id: int | None) -> SessionConnecti
     if connection_id is None:
         return None
     return db.query(SessionConnection).filter(SessionConnection.id == connection_id).one_or_none()
-
-
-def _source_runner_id_for_device(db: Session, *, device_id: str | None, control_plane: str | None) -> int | None:
-    if not device_id:
-        return None
-    if is_direct_machine_control_plane(control_plane):
-        return None
-    runner = db.query(Runner).filter(Runner.name == device_id).first()
-    return int(runner.id) if runner is not None else None
 
 
 def direct_machine_control_planes() -> frozenset[str]:

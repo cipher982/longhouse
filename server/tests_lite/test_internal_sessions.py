@@ -163,7 +163,7 @@ def test_managed_canary_launch_carries_hidden_provenance_without_hiding_normal_h
     canary = build_managed_local_launch_plan(
         ManagedLocalLaunchParams(
             owner_id=42,
-            runner_target="provider-factory-resume",
+            device_id="provider-factory-resume",
             cwd="/Users/davidrose/git/user-repo",
             provider="cursor",
             project="managed-local",
@@ -173,7 +173,7 @@ def test_managed_canary_launch_carries_hidden_provenance_without_hiding_normal_h
     human = build_managed_local_launch_plan(
         ManagedLocalLaunchParams(
             owner_id=42,
-            runner_target="cinder",
+            device_id="cinder",
             cwd="/Users/davidrose/git/zerg/longhouse",
             provider="codex",
             project="longhouse",

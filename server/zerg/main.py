@@ -137,7 +137,6 @@ from zerg.routers.ops import beacon_router as ops_beacon_router
 from zerg.routers.ops import router as ops_router
 from zerg.routers.permission_gate import router as permission_gate_router
 from zerg.routers.presence import router as presence_router
-from zerg.routers.runners import router as runners_router
 from zerg.routers.runtime import router as runtime_router
 from zerg.routers.session_chat import agents_router as agents_session_chat_router
 from zerg.routers.session_chat import router as session_chat_router
@@ -296,7 +295,6 @@ app.add_middleware(RequestMetricsMiddleware)
 api_app.include_router(models_router, prefix=MODELS_PREFIX)
 api_app.include_router(websocket_router)
 api_app.include_router(admin_router)
-api_app.include_router(runners_router)
 api_app.include_router(auth_router)
 api_app.include_router(users_router)
 api_app.include_router(user_data_router)

@@ -63,7 +63,6 @@ const SHELL: Record<string, unknown> = {
   "/api/users/me": { id: 1, email: "perf@example.com", display_name: "Perf", avatar_url: null, is_active: true, role: "ADMIN" },
   "/api/auth/methods": { google: false, password: false, sso: false, sso_url: null },
   "/api/health": { status: "healthy" },
-  "/api/runners/status": { total: 0, online: 0, offline: 0, runners: [] },
 };
 
 type Frame = { functionName: string; url: string; lineNumber: number; columnNumber: number };

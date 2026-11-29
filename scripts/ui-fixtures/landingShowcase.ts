@@ -210,7 +210,6 @@ export function buildLandingTimelineFixture(query = ""): ReturnType<typeof build
       providers: [...new Set(CARDS.map((c) => c.provider))],
       machines: [...new Set(CARDS.map((c) => c.machine))],
     },
-    runners: { runners: [] },
   } as ReturnType<typeof buildTimelineCardStressFixture>;
 }
 
@@ -303,7 +302,7 @@ export function buildLandingSessionFixture(): ReturnType<typeof buildSessionDeta
     display_phase: "Running Bash",
     control: {
       ...(fixture.session.control as Record<string, unknown>),
-      source_runner_name: "macbook",
+      device_id: "macbook",
       attach_command: `longhouse claude --attach ${id}`,
     },
     capabilities: {

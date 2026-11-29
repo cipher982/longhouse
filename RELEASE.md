@@ -13,10 +13,8 @@ separately to TestFlight with `make testflight`.
 | Tag | Workflow | Ships |
 |---|---|---|
 | `vX.Y.Z` | `publish.yml` and `local-runtime-release.yml`, on the GitHub release | PyPI wheel, `longhouse` and `longhouse-engine` binaries, signed macOS DMG |
-| `runner-v*` | `runner-release.yml` | signed runner binaries and manifest |
 
-`vX.Y.Z` is what ships to users. `runner-v*` is ops-only, cut when a runner release is wanted outside the
-normal cadence.
+`vX.Y.Z` is what ships to users.
 
 ## Cutting a `vX.Y.Z` release
 
@@ -46,7 +44,7 @@ Steps, in order:
 
 1. **Bump.** `bump-my-version` sets the shared release version in every manifest
    listed in `.bumpversion.toml` (`server/pyproject.toml`, `engine/Cargo.toml`,
-   `runner/package.json`, `ios/XcodeHarness/Configs/Version.xcconfig`) and
+   `ios/XcodeHarness/Configs/Version.xcconfig`) and
    refreshes lockfiles. This is the release version, not the per-commit build
    identity. If the manifests already sit at that version the script reuses the
    candidate, so a failed release is safe to rerun with the same `VERSION`.
@@ -105,7 +103,7 @@ signing step fails fast. The secrets are `MACOS_SIGNING_CERT_P12_BASE64`,
 `MACOS_SIGNING_CERT_PASSWORD`, `MACOS_SIGNING_IDENTITY`, `MACOS_NOTARY_APPLE_ID`,
 `MACOS_NOTARY_APP_PASSWORD` and `MACOS_NOTARY_TEAM_ID`.
 
-## Runtime image and runner
+## Runtime image
 
 The runtime image is built on a `main` push that touches runtime paths
 (`server/`, `web/`, `engine/`, `config/`, the runtime Dockerfile; the
@@ -114,9 +112,6 @@ with the commit SHA. The Release workflow's archive job copies the image to the
 immutable object store and moves `:latest` to it if it is still main's head.
 Hosted tenants always get the digest-pinned image through a deployment, never
 `:latest`.
-
-The runner has its own release cadence and signing manifest, independent of
-`vX.Y.Z` (`.github/workflows/runner-release.yml`).
 
 ## Rollback
 

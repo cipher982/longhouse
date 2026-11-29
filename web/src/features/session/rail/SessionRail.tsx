@@ -190,7 +190,7 @@ function rowFromCard(
     id: session.id,
     title: getSessionCardText(session, { titleMaxChars: 96 }).title,
     provider: session.provider ?? null,
-    host: session.control?.source_runner_name?.trim() || session.device_id || null,
+    host: session.control?.device_id?.trim() || session.device_id || null,
     stateText: failed && !needsUser && primary?.key !== "launch_failed" ? "Run failed" : status.statusLabel,
     tone: TONE_FOR_LAMP[status.lampState],
     lamp: status.lampState,

@@ -15,7 +15,7 @@ def _session(*, provider: str = "codex", state: str = "available", reason: str |
         origin_label="David's Mac",
         home_label="On this Mac",
         cwd="/Users/david/project with space",
-        control=SimpleNamespace(source_runner_name="David's Mac"),
+        control=SimpleNamespace(device_id="David's Mac"),
         session_state=SimpleNamespace(control=control),
     )
 
@@ -72,7 +72,7 @@ def test_resume_intent_names_the_recorded_machine_not_the_environment(runner_nam
     session.device_id = "cinder"
     session.origin_label = "development"
     session.home_label = "On this Mac"
-    session.control = SimpleNamespace(source_runner_name=runner_name)
+    session.control = SimpleNamespace(device_id=runner_name)
 
     intent = build_session_resume_intent(session)
 

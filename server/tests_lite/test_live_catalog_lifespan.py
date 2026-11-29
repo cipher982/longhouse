@@ -130,8 +130,6 @@ async def test_production_live_catalog_lifespan_delegates_schema_to_catalogd(mon
         "zerg.services.storage_telemetry_snapshot.run_storage_telemetry_refresh_loop",
         telemetry_loop,
     )
-    monkeypatch.setattr("zerg.services.maintenance.start_maintenance_loop", lambda: None)
-    monkeypatch.setattr("zerg.services.maintenance.stop_maintenance_loop", noop_async)
     monkeypatch.setattr("zerg.websocket.manager.topic_manager.shutdown", noop_async)
 
     app = FastAPI()

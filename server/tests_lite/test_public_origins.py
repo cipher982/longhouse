@@ -40,8 +40,6 @@ def _make_settings(**overrides):
         app_public_url=None,
         public_site_url=None,
         public_api_url=None,
-        runner_docker_image="test",
-        runner_binary_tag="runner-v0.1.3",
         max_users=10,
         admin_emails="",
         allowed_models_non_admin="",

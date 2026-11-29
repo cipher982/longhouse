@@ -76,7 +76,6 @@ David and several agents work in `~/git/zerg/longhouse` at once.
 | `server/`, `web/`, `engine/`, `config/`, runtime Dockerfile | Hosted runtime | Green CI on `main` starts Release: image, canary, QA when sensitive, then dogfood, by itself. |
 | `longhouse` CLI, hooks, installer, `longhouse machine repair`, engine, Desktop App | CLI/package release | `make release VERSION=vX.Y.Z` ([RELEASE.md](../../../RELEASE.md)). A hosted deploy does not reach users' machines. Say so; do not report "deployed". |
 | `ios/` (including the generated `ios/Resources/Transcript/transcript.html`) | David's phone | `make phone-deploy` (below). Never a hosted deploy. |
-| The separately installed runner | Runner release | `runner-release.yml`; its own path. |
 | Control plane | Not this repo | `~/git/zerg/control-plane`, its README ("Production activation and rollback"). |
 
 A commit that spans lanes needs each lane run and verified on its own.

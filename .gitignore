@@ -204,7 +204,6 @@ comet_latest.dmg
 .gemini-clipboard/
 server/scripts/user_context.local.json
 server/scripts/personal_credentials.local.json
-server/scripts/runners.local.json
 
 # Environment backups
 .env-backups-*/

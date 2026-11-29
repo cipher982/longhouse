@@ -171,7 +171,6 @@ async def _signal_runtime_lifecycle(
 ) -> None:
     """Publish one lifecycle update on the control, timeline, and system channels."""
     from zerg.services.machine_control_channel import get_machine_control_channel_registry
-    from zerg.services.runner_connection_manager import get_runner_connection_manager
     from zerg.services.session_pubsub import TOPIC_HOST_LIFECYCLE
     from zerg.services.session_pubsub import TOPIC_TIMELINE
     from zerg.services.session_pubsub import get_pubsub
@@ -186,8 +185,6 @@ async def _signal_runtime_lifecycle(
     pubsub.publish(TOPIC_TIMELINE, event)
     pubsub.publish(TOPIC_HOST_LIFECYCLE, event)
     await get_machine_control_channel_registry().broadcast_host_lifecycle(host_lifecycle, close_after=drain_complete)
-    if drain_complete:
-        await get_runner_connection_manager().close_all_for_host(code=1012, reason="host.lifecycle")
     try:
         from zerg.generated.ws_messages import Envelope
 

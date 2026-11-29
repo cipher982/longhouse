@@ -33,7 +33,6 @@ export const QUERY_KEY_ROOTS = [
   "recall",
   "recall-context",
   "recent-models",
-  "runners",
   "session-input",
   "session-inputs",
   "session-lock",

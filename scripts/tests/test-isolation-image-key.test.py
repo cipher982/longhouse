@@ -44,8 +44,6 @@ def bump(name: str, data: bytes) -> bytes:
         return data.replace(b'name = "longhouse"\nversion = "', b'name = "longhouse"\nversion = "9.', 1)
     if name == "engine/Cargo.lock":
         return data.replace(b'name = "longhouse-engine"\nversion = "', b'name = "longhouse-engine"\nversion = "9.', 1)
-    if name == "runner/package.json":
-        return data.replace(b'"version": "', b'"version": "9.', 1)
     return data
 
 

@@ -6,8 +6,7 @@
   "packageManager": "bun@1.2.20",
   "workspaces": [
     "web",
-    "e2e",
-    "runner"
+    "e2e"
   ],
   "scripts": {
     "dev": "make dev",

@@ -98,7 +98,6 @@ A persistent no-terminal process is not a fourth mode and not a valid Helm launc
 - **Recall** - semantic and full-text retrieval over past sessions.
 - **Tail** - stream a session's recent events.
 - **Peers** - other machines and agents reporting into the same Runtime Host.
-- **Runner** - optional WebSocket command executor on a user-owned machine.
 - **Provider fact** - something the provider's own terminal shows that sits on a
   transcript line the transcript view never renders: turn duration, away recap,
   the provider's session title, model and context usage. The Machine Agent
@@ -124,7 +123,6 @@ Every backticked path in this section must exist; `make validate` checks them
 | `engine/` | Rust Machine Agent (`longhouse-engine`) and the native `longhouse` CLI (`engine/src/longhouse.rs`) |
 | `ios/` | SwiftUI iOS app, widget and Live Activity (read/steer client) |
 | `desktop/` | macOS Desktop App menu bar (Swift package `desktop/LonghouseMenuBarHarness/`) |
-| `runner/` | TypeScript optional WebSocket command executor |
 | `schemas/` | Source-of-truth contracts: `schemas/managed_providers.yml`, `schemas/session_state_contract.yml`, WS protocol, transcript shapes |
 | `config/` | Checked-in config: `config/models.json`, `config/tool-tiers.json`, `config/provider-brands.json`, fixtures |
 | `tests/fixtures/` | Cross-client fixtures that server, web and iOS tests all read |
@@ -151,7 +149,6 @@ Features import across folders with `@/`; within a folder, relative.
 | `web/src/features/session/` | Session detail page, `TimelinePane.tsx`, runtime strip, header state; the composer is `web/src/features/session/chat/SessionChat.tsx` |
 | `web/src/features/launch/` | New-session pane (`/timeline/new`) and its one launch hook, model picker, provider sign-in |
 | `web/src/features/machines/` | Machines page and a machine's page (`MachinesPage.tsx`, `MachineDetailPage.tsx`, status words in `machinePresentation.ts`, served by `/api/timeline/machines/summary` from `server/zerg/services/machines_summary.py`), Devices page, connect-machine flow |
-| `web/src/features/runners/` | Runner detail page (optional shell-command tooling, shown under its machine) and the connect/add-runner modal |
 | `web/src/features/auth/` | Login, profile, settings, auth and token refresh |
 | `web/src/features/marketing/` | Landing, hero demo, remote scene, blog, docs, legal, share |
 | `web/scripts/prerender.mjs` | Build step after `vite build`: renders every sitemap route (`web/src/app/prerender.tsx`) to static HTML with its own title and meta tags; the browser hydrates it (`web/src/app/main.tsx`). `server/zerg/frontend_pages.py` serves those pages on the public site only |
@@ -209,7 +206,6 @@ Python modules stay flat by design; services group by file prefix.
 | `server/zerg/services/provider_*.py` | Provider capability proofs, projections, sign-in, support state |
 | `server/zerg/services/managed_*.py` | Managed (Helm/Console) local control, launcher, transport, contracts |
 | `server/zerg/services/live_*.py` | Live catalog projections, session dispatch and inputs, launch readiness |
-| `server/zerg/services/runner_*.py` | Runner connections, dispatch, health |
 | `server/zerg/services/archive_*.py` | Transcript archive store, backlog, verifiers |
 | `server/zerg/services/storage_v2_*.py` | Storage-v2 export, semantics, workspace |
 | `server/zerg/services/machine_*.py`, `server/zerg/services/cursor_*.py` | Machine control channel and identity; Cursor hooks and transcript |
@@ -286,4 +282,4 @@ Python projector, OpenAPI and both clients.
 - [`VISION.md`](VISION.md): product thesis and invariants
 - [`docs/README.md`](docs/README.md): public docs and runbooks
 - [`docs/contracts/truth-plane.md`](docs/contracts/truth-plane.md): truth-plane contract
-- [`server/README.md`](server/README.md), [`engine/README.md`](engine/README.md), [`runner/README.md`](runner/README.md): component detail
+- [`server/README.md`](server/README.md), [`engine/README.md`](engine/README.md): component detail

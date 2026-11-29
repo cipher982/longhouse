@@ -17,27 +17,6 @@ class UserRole(str, Enum):
     ADMIN = "ADMIN"
 
 
-class RunnerStatus(str, Enum):
-    """Runner connection status"""
-
-    ONLINE = "online"
-    OFFLINE = "offline"
-    REVOKED = "revoked"
-
-
-class RunnerJobStatus(str, Enum):
-    """Runner job execution status"""
-
-    QUEUED = "queued"
-    RUNNING = "running"
-    SUCCESS = "success"
-    FAILED = "failed"
-    TIMEOUT = "timeout"
-    CANCELED = "canceled"
-
-
 __all__ = [
     "UserRole",
-    "RunnerStatus",
-    "RunnerJobStatus",
 ]

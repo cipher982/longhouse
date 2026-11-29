@@ -61,7 +61,6 @@ FILTER_PLANS: dict[str, FilterPlan] = {
         "CI plumbing changes need the full contract validation path.",
     ),
     "packaging": FilterPlan(("ubuntu-24.04-arm",), ("make test-wheel-package",)),
-    "runner": FilterPlan(("ubuntu-24.04-arm",), ("make test-runner",)),
     "ios": FilterPlan(
         (),
         ("make ios-unit",),
@@ -409,8 +408,8 @@ def gate_plan(root: Path, result: dict[str, Any], *, backend_select: Any | None 
         lanes.append(Lane("engine", "make test-engine", "remote", "CI Engine tests (engine/** or server/** changed)"))
         lanes.append(Lane("shipper-e2e", "make test-shipper-e2e", "remote",
                           "CI Shipper pipeline E2E (fixture -> engine -> API -> DB)"))
-    if cats & {"frontend", "runner"}:
-        lanes.append(Lane("frontend", "make test-frontend-runner", "remote", "CI Frontend + runner tests"))
+    if "frontend" in cats:
+        lanes.append(Lane("frontend", "make test-frontend", "remote", "CI Frontend tests"))
     if "packaging" in cats:
         lanes.append(Lane("wheel", "make test-wheel-package", "remote", "CI wheel packaging check"))
     tt_paths = terminal_truth_paths(root)

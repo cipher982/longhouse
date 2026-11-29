@@ -71,7 +71,7 @@ export function SessionContextPane({
       : null;
   const showAttachDebug = Boolean(attachCommand);
   const attachRunnerLabel =
-    sessionControl?.source_runner_name?.trim() ||
+    sessionControl?.device_id?.trim() ||
     homeLabel ||
     interaction.sourceOriginLabel ||
     "this machine";

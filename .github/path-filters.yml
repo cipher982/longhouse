@@ -32,9 +32,6 @@ packaging:
   - 'web/**'
   - 'scripts/qa/test-wheel-package.sh'
 
-runner:
-  - 'runner/**'
-
 ios:
   - 'ios/**'
   # `make release` edits MARKETING_VERSION here and nothing else in ios/. That
@@ -87,7 +84,6 @@ runtime_image:
   - 'bun.lock'
   - 'package.json'
   - 'e2e/package.json'
-  - 'runner/package.json'
   - 'config/**'
   - 'docker/entrypoint.sh'
   - 'docker/runtime.dockerfile'

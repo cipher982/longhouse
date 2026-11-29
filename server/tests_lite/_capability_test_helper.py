@@ -84,8 +84,7 @@ def build_session_capabilities(session: Any) -> KernelSessionCapabilities:
     managed_transport = _coerce_managed_transport(getattr(session, "managed_transport", None))
     is_managed_local = execution_home == SessionExecutionHome.MANAGED_LOCAL
     has_live_transport = managed_transport in _LIVE_CONTROL_TRANSPORTS
-    has_runner = getattr(session, "source_runner_id", None) is not None
-    live_control_available = bool(is_managed_local and has_live_transport and has_runner)
+    live_control_available = bool(is_managed_local and has_live_transport)
     host_reattach_available = bool(is_managed_local and has_live_transport)
     can_send = live_control_available
 

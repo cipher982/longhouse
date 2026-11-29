@@ -12,7 +12,7 @@ cat >"$snapshot" <<'JSON'
 {
   "launch_readiness": {
     "state": "broken",
-    "reasons": ["machine_name_runner_name_mismatch"],
+    "reasons": ["service_machine_name_mismatch"],
     "warnings": ["service_generation_mismatch"]
   },
   "control_channel": {
@@ -38,7 +38,7 @@ require_line "launch_readiness.state: broken"
 require_line "control_channel_status: connected"
 require_line "console_blocked_by: -"
 require_line "console_ready_providers: claude"
-require_line "launch_readiness.reasons: machine_name_runner_name_mismatch"
+require_line "launch_readiness.reasons: service_machine_name_mismatch"
 require_line "launch_readiness.warnings: service_generation_mismatch"
 
 # The refresh waits until the new Machine Agent is connected and has a heartbeat verdict.

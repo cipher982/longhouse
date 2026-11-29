@@ -129,7 +129,6 @@ MANIFESTS = (
     "bun.lock",
     "web/package.json",
     "e2e/package.json",
-    "runner/package.json",
     "server/pyproject.toml",
     "server/uv.lock",
     "engine/Cargo.toml",
@@ -213,7 +212,6 @@ OWN_VERSION_LINE = {
     "engine/Cargo.toml": re.compile(rb'(?m)^(version = ")[^"\n]*(")'),
     "server/uv.lock": re.compile(rb'(?m)^(name = "longhouse"\nversion = ")[^"\n]*(")'),
     "engine/Cargo.lock": re.compile(rb'(?m)^(name = "longhouse-engine"\nversion = ")[^"\n]*(")'),
-    "runner/package.json": re.compile(rb'(?m)^(\s*"version": ")[^"\n]*(")'),
 }
 
 

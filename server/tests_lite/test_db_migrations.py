@@ -145,87 +145,25 @@ def _make_legacy_schema(engine) -> None:
         )
 
 
-def test_startup_migration_adds_runner_availability_policy_and_backfills_defaults(tmp_path):
-    db_path = tmp_path / "legacy_runners.db"
+def test_startup_migration_drops_runner_tables(tmp_path):
+    """Runners, a remote shell daemon, were removed; their tables go with them."""
+    db_path = tmp_path / "runner_drop.db"
     engine = make_engine(f"sqlite:///{db_path}")
 
     with engine.begin() as conn:
-        conn.exec_driver_sql(
-            """
-            CREATE TABLE runners (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                owner_id INTEGER NOT NULL,
-                name VARCHAR NOT NULL,
-                labels JSON,
-                capabilities JSON NOT NULL,
-                status VARCHAR NOT NULL DEFAULT 'offline',
-                last_seen_at DATETIME,
-                auth_secret_hash VARCHAR NOT NULL,
-                runner_metadata JSON,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
-            )
-            """
-        )
-        conn.exec_driver_sql(
-            """
-            INSERT INTO runners (owner_id, name, capabilities, status, auth_secret_hash, runner_metadata)
-            VALUES
-              (1, 'cinder', '["exec.full"]', 'offline', 'hash1', '{"install_mode":"desktop"}'),
-              (1, 'demo-runner', '["exec.full"]', 'offline', 'hash2', '{"install_mode":"server"}'),
-              (1, 'lh-vm-canary-20260317', '["exec.full"]', 'offline', 'hash3', '{"install_mode":"server"}')
-            """
-        )
+        conn.exec_driver_sql("CREATE TABLE runners (id INTEGER PRIMARY KEY, name VARCHAR)")
+        conn.exec_driver_sql("CREATE TABLE runner_enroll_tokens (id INTEGER PRIMARY KEY)")
+        conn.exec_driver_sql("CREATE TABLE runner_jobs (id VARCHAR PRIMARY KEY, runner_id INTEGER REFERENCES runners(id))")
+        conn.exec_driver_sql("CREATE TABLE runner_health_incidents (id INTEGER PRIMARY KEY, runner_id INTEGER REFERENCES runners(id))")
+        conn.exec_driver_sql("INSERT INTO runners (id, name) VALUES (1, 'cinder')")
+        conn.exec_driver_sql("INSERT INTO runner_jobs (id, runner_id) VALUES ('j', 1)")
 
     _migrate_agents_columns(engine)
 
     with engine.connect() as conn:
-        columns = {row[1] for row in conn.execute(text("PRAGMA table_info(runners)"))}
-        rows = conn.execute(text("SELECT name, availability_policy FROM runners ORDER BY id")).fetchall()
+        tables = {row[0] for row in conn.execute(text("SELECT name FROM sqlite_master WHERE type = 'table'"))}
 
-    assert "availability_policy" in columns
-    assert rows == [
-        ("cinder", "on_demand"),
-        ("demo-runner", "always_on"),
-        ("lh-vm-canary-20260317", "ephemeral"),
-    ]
-
-
-def test_startup_migration_adds_session_execution_home_columns(tmp_path):
-    import pytest
-
-    pytest.skip(
-        "session-identity-kernel cleanup: execution_home/managed_transport/source_runner_* "
-        "columns were removed; transport now derives from session_connections.control_plane."
-    )
-    db_path = tmp_path / "legacy_sessions.db"
-    engine = make_engine(f"sqlite:///{db_path}")
-
-    _make_legacy_schema(engine)
-
-    _migrate_agents_columns(engine)
-
-    with engine.connect() as conn:
-        columns = {row[1] for row in conn.execute(text("PRAGMA table_info(sessions)"))}
-        row = conn.execute(
-            text(
-                """
-                SELECT execution_home, managed_transport, source_runner_id, source_runner_name,
-                       managed_session_name
-                FROM sessions
-                LIMIT 1
-                """
-            )
-        ).fetchone()
-
-    assert "execution_home" in columns
-    assert "managed_transport" in columns
-    assert "source_runner_id" in columns
-    assert "source_runner_name" in columns
-    assert "managed_session_name" in columns
-    assert "managed_tmux_tmpdir" not in columns
-    assert "managed_launch_profile" not in columns
-    assert row == ("unmanaged_local", None, None, None, None)
+    assert not tables & {"runners", "runner_jobs", "runner_enroll_tokens", "runner_health_incidents"}
 
 
 def test_startup_migration_drops_session_loop_mode(tmp_path):

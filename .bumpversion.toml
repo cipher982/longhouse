@@ -35,11 +35,6 @@ filename = "engine/Cargo.toml"
 search = "version = \"{current_version}\""
 replace = "version = \"{new_version}\""
 
-# Bun runner.
-[[tool.bumpversion.files]]
-filename = "runner/package.json"
-search = "\"version\": \"{current_version}\""
-replace = "\"version\": \"{new_version}\""
 
 # iOS app + widget targets share this xcconfig, so one edit covers both.
 [[tool.bumpversion.files]]

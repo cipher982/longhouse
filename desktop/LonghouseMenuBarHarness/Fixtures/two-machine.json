@@ -277,17 +277,6 @@
     "suggested_actions": [],
     "stored_url": "https://demo.longhouse.ai",
     "machine_name": "laptop",
-    "service_machine_name": "laptop",
-    "runner": {
-      "path": "/Users/example/.config/longhouse/runner.env",
-      "exists": true,
-      "error": null,
-      "runner_name": "laptop",
-      "runner_id": null,
-      "runner_urls": [
-        "https://demo.longhouse.ai"
-      ],
-      "install_mode": "desktop"
-    }
+    "service_machine_name": "laptop"
   }
 }

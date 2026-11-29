@@ -183,7 +183,7 @@ export async function registerLiveHelmSession(
     sessionId,
     runId,
     provider: "claude",
-    deviceId: typeof body.source_runner_name === "string" ? body.source_runner_name : null,
+    deviceId: typeof body.device_id === "string" ? body.device_id : null,
     providerSessionId,
     title,
   };

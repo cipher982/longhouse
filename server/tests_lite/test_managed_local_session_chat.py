@@ -25,14 +25,12 @@ from zerg.database import make_sessionmaker
 from zerg.models.agents import AgentSession
 from zerg.models.agents import SessionTurn
 from zerg.models.enums import UserRole
-from zerg.models.models import Runner
 from zerg.models.user import User
 from zerg.services import session_chat_impl
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
 from zerg.services.managed_local_control import ManagedLocalPhaseUpdate
 from zerg.services.managed_local_control import ManagedLocalTerminalResult
 from zerg.services.managed_local_event_polling import managed_local_events_include_expected_turn
-from zerg.services.runner_connection_manager import get_runner_connection_manager
 from zerg.services.session_locks import session_lock_manager
 from zerg.services.session_runtime import RuntimeEventIngest
 from zerg.services.session_runtime import ingest_runtime_events
@@ -50,26 +48,12 @@ def _make_db(tmp_path):
     return make_sessionmaker(engine)
 
 
-def _seed_user_and_runner(db):
+def _seed_user(db):
     user = User(email="managed-local-chat@test.local", role=UserRole.USER.value)
     db.add(user)
     db.commit()
     db.refresh(user)
-
-    runner = Runner(
-        owner_id=user.id,
-        name="cinder",
-        availability_policy="always_on",
-        capabilities=["exec.full"],
-        status="online",
-        auth_secret_hash="secret-hash",
-        runner_metadata={"install_mode": "desktop"},
-    )
-    db.add(runner)
-    db.commit()
-    db.refresh(runner)
-    get_runner_connection_manager().register(user.id, runner.id, SimpleNamespace())
-    return user, runner
+    return user
 
 
 def _seed_live_runtime_state(db, session: AgentSession, *, phase: str = "idle") -> None:
@@ -95,14 +79,14 @@ def _seed_live_runtime_state(db, session: AgentSession, *, phase: str = "idle") 
     db.commit()
 
 
-def _seed_managed_local_session(db, *, runner: Runner, provider: str = "claude") -> AgentSession:
+def _seed_managed_local_session(db, *, provider: str = "claude") -> AgentSession:
     session_id = uuid4()
     session = AgentSession(
         id=session_id,
         provider=provider,
         environment="development",
         project="hiring",
-        device_id=runner.name,
+        device_id="cinder",
         cwd="/Users/example/git/acme/hiring",
         git_repo="git@github.com:cipher982/longhouse.git",
         git_branch="main",
@@ -272,8 +256,7 @@ def _seed_live_catalog_session(
                     "session_id": session_id,
                     "provider": provider,
                     "provider_session_id": str(uuid4()),
-                    "source_name": device_id,
-                    "source_runner_id": None,
+                    "device_id": device_id,
                     "cwd": "/workspace/longhouse",
                     "project": "hiring",
                     "display_name": "Hiring",
@@ -373,7 +356,7 @@ class _RefusingMachineWebSocket:
                 "type": "command_result",
                 "command_id": message["command_id"],
                 "ok": False,
-                "error": "Runner send failed",
+                "error": "Machine Agent send failed",
             }
         )
 
@@ -558,7 +541,7 @@ def test_managed_local_dispatch_send_failure_returns_502(live_catalog, live_cata
         assert response.status_code == 502, response.text
         data = response.json()
         assert data["accepted"] is False
-        assert "Runner send failed" in data["error"]
+        assert "Machine Agent send failed" in data["error"]
         assert data["error_code"] == "send_failed"
     finally:
         asyncio.run(_clear_machine_control_registry())
@@ -654,8 +637,8 @@ def test_managed_local_active_observer_marks_canonical_turn(monkeypatch, tmp_pat
     session_local = _make_db(tmp_path)
 
     with session_local() as db:
-        _user, runner = _seed_user_and_runner(db)
-        source_session = _seed_managed_local_session(db, runner=runner, provider="claude")
+        _seed_user(db)
+        source_session = _seed_managed_local_session(db, provider="claude")
         create_session_turn(
             db,
             session_id=source_session.id,
@@ -696,8 +679,8 @@ def test_managed_local_terminal_observer_marks_canonical_turn_and_releases_lock(
     release_calls: list[tuple[str, str]] = []
 
     with session_local() as db:
-        _user, runner = _seed_user_and_runner(db)
-        source_session = _seed_managed_local_session(db, runner=runner, provider="claude")
+        _seed_user(db)
+        source_session = _seed_managed_local_session(db, provider="claude")
         create_session_turn(
             db,
             session_id=source_session.id,
@@ -748,8 +731,8 @@ def test_managed_local_active_observer_is_noop_after_terminal_turn(monkeypatch, 
     session_local = _make_db(tmp_path)
 
     with session_local() as db:
-        _user, runner = _seed_user_and_runner(db)
-        source_session = _seed_managed_local_session(db, runner=runner, provider="claude")
+        _seed_user(db)
+        source_session = _seed_managed_local_session(db, provider="claude")
         create_session_turn(
             db,
             session_id=source_session.id,

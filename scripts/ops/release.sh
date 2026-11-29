@@ -153,7 +153,6 @@ fi
 VERSION_MARKERS=(
   "server/pyproject.toml|version = \"$PYVER\""
   "engine/Cargo.toml|version = \"$PYVER\""
-  "runner/package.json|\"version\": \"$PYVER\""
   "ios/XcodeHarness/Configs/Version.xcconfig|MARKETING_VERSION = $PYVER"
   ".bumpversion.toml|current_version = \"$PYVER\""
 )
@@ -172,7 +171,6 @@ if [[ "$CURRENT_VERSION" != "$PYVER" ]]; then
     server/uv.lock \
     engine/Cargo.toml \
     engine/Cargo.lock \
-    runner/package.json \
     ios/XcodeHarness/Configs/Version.xcconfig \
     .bumpversion.toml
   git -C "$ROOT" commit -m "Bump version to $PYVER"

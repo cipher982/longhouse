@@ -111,8 +111,7 @@ class ConfigureTestSessionRuntimeRequest(BaseModel):
             "antigravity_process",
         ]
     ] = None
-    source_runner_id: Optional[int] = None
-    source_runner_name: Optional[str] = None
+    device_id: Optional[str] = None
     managed_session_name: Optional[str] = None
     observed_at: Optional[datetime] = None
 
@@ -141,7 +140,7 @@ async def configure_test_session_runtime(
     if observed_at.tzinfo is None:
         observed_at = observed_at.replace(tzinfo=timezone.utc)
     managed_transport = request.managed_transport or "codex_app_server"
-    source_runner_name = request.source_runner_name or "E2E Runner"
+    device_id = request.device_id or "e2e-machine"
     managed_session_name = request.managed_session_name or f"e2e-{session_id[:8]}"
     owner_id = int(current_user.id)
     client = get_catalogd_client()
@@ -160,8 +159,7 @@ async def configure_test_session_runtime(
                     "session_id": session_id,
                     "provider": request.provider,
                     "provider_session_id": str(uuid4()),
-                    "source_name": source_runner_name,
-                    "source_runner_id": request.source_runner_id,
+                    "device_id": device_id,
                     "cwd": request.cwd,
                     "project": request.project,
                     "display_name": "Browser E2E managed session",
@@ -188,7 +186,7 @@ async def configure_test_session_runtime(
                 "session_id": session_id,
                 "run_id": run_id,
                 "owner_id": owner_id,
-                "device_id": source_runner_name,
+                "device_id": device_id,
                 "state": "adopted",
                 "error_code": None,
                 "error_message": None,
@@ -202,8 +200,7 @@ async def configure_test_session_runtime(
         "session_id": session_id,
         "execution_home": "managed_local",
         "managed_transport": managed_transport,
-        "source_runner_id": request.source_runner_id,
-        "source_runner_name": source_runner_name,
+        "device_id": device_id,
         "managed_session_name": managed_session_name,
         "ended_at": None,
     }
