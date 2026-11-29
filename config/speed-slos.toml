@@ -38,6 +38,16 @@ min_samples = 20
 description = "Pubsub publish to the session workspace SSE frame being written."
 
 [[slo]]
+id = "machine_sessions_push"
+title = "Machine sessions push"
+metric = "stream_push_seconds"
+labels = { stream = "machine_sessions" }
+percentile = 95
+target_ms = 250
+min_samples = 20
+description = "Pubsub publish to the machine sessions SSE delta being written, including the batched catalog read (desktop and engine clients)."
+
+[[slo]]
 id = "client_paint"
 title = "Rail paint after arrival"
 metric = "timeline_paint_seconds"

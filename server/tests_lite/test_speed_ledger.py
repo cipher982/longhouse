@@ -257,7 +257,18 @@ def test_the_shipped_slo_registry_loads_and_names_real_metrics():
 
     slos = load_slos()
     ids = {slo.id for slo in slos}
-    assert {"state_push", "client_paint", "hot_api", "timeline_first_page", "session_detail", "catalog_queue_wait", "durable_ack"} <= ids
+    assert {
+        "state_push",
+        "machine_sessions_push",
+        "client_paint",
+        "hot_api",
+        "timeline_first_page",
+        "session_detail",
+        "catalog_queue_wait",
+        "durable_ack",
+    } <= ids
+    machine = next(slo for slo in slos if slo.id == "machine_sessions_push")
+    assert (machine.metric, machine.labels, machine.diagnostic) == ("stream_push_seconds", {"stream": "machine_sessions"}, False)
     known = {"catalog_writer_queue_wait_seconds"} | {
         getattr(value, "_name") for value in vars(metrics).values() if isinstance(value, Histogram)
     }

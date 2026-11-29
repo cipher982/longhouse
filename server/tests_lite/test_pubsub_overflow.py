@@ -154,7 +154,7 @@ def test_machine_sessions_stream_answers_an_overflow_with_a_page_comparison(monk
     kept, changed, gone = str(uuid4()), str(uuid4()), str(uuid4())
     reads = []
 
-    def list_snapshot(*, params, owner_id, session_ids=None):
+    def list_snapshot(*, params, owner_id, session_ids=None, single_attempt=False):
         reads.append(session_ids)
         if len(reads) == 1:
             return SimpleNamespace(sessions=[_card(kept, "idle"), _card(changed, "idle"), _card(gone, "idle")])
@@ -168,7 +168,7 @@ def test_machine_sessions_stream_answers_an_overflow_with_a_page_comparison(monk
     monkeypatch.setattr(live_catalog_timeline, "project_machine_session_delta", project)
     monkeypatch.setattr(
         live_catalog_timeline,
-        "read_live_catalog_session",
+        "read_machine_stream_sessions",
         lambda *_args, **_kwargs: pytest.fail("an overflowed stream must not trust the queue"),
     )
 
