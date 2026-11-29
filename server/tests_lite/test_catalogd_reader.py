@@ -13,7 +13,9 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import os
 import shutil
+import signal
 import sqlite3
 import uuid
 from datetime import UTC
@@ -316,3 +318,30 @@ async def test_supervisor_runs_routes_to_restarts_and_stops_the_reader(root):
     assert _status(supervisor.reader_status_path)["status"] == "stopped"
     assert not supervisor.reader_socket_path.exists()
     assert not (root / "catalogd.sock").exists()
+
+
+@pytest.mark.asyncio
+async def test_supervisor_replaces_a_reader_that_stops_answering_without_exiting(root):
+    """A fenced reader once logged its stop and never exited (CI, 2026-11-29); nothing replaced it."""
+
+    supervisor = CatalogdSupervisor(database_path=root / "live.db", socket_path=root / "catalogd.sock")
+    await supervisor.start()
+    hung = supervisor._reader_process
+    assert hung is not None
+    try:
+        os.kill(hung.pid, signal.SIGSTOP)  # alive, holding its socket, answering nothing
+
+        async def replaced():
+            current = _status(supervisor.reader_status_path)
+            ping = current.get("ping") or {}
+            return current if current.get("status") == "running" and ping.get("pid") not in (None, hung.pid) else None
+
+        status = await _eventually(replaced, timeout=30.0)
+        assert status["restart_count"] == 1
+        assert hung.returncode is not None
+        assert (await supervisor.projector_client.call("storage.session.owned.list.v2", _OWNED_LIST))["sessions"] == []
+    finally:
+        if hung.returncode is None:
+            hung.kill()
+            await hung.wait()
+        await supervisor.stop()

@@ -143,7 +143,11 @@ def main() -> int:
             # An expected stop, not a crash: the supervisor restarts the
             # reader, and a restart against an unknown schema stops here again.
             print(f"catalog reader stopped: {exc}", file=sys.stderr)
-            return READER_SCHEMA_FENCED_EXIT_CODE
+            # Exit now. The reader holds no writes, and a normal exit joins
+            # leftover worker threads: in CI one fenced reader logged this line
+            # and then never exited, which stalls every background read.
+            sys.stderr.flush()
+            os._exit(READER_SCHEMA_FENCED_EXIT_CODE)
         raise
     return 0
 

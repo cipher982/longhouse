@@ -44,6 +44,12 @@ CATALOGD_PROJECTOR_RPC_TIMEOUT_SECONDS = 15.0
 # readiness is soft: start() waits this long, then returns with the reader
 # still supervised, because only background work depends on it.
 CATALOG_READER_READINESS_TIMEOUT_SECONDS = 10.0
+# An owned reader that answered and then stops answering usably for this long
+# is killed and restarted: a fenced reader should exit on its own, and one that
+# hangs instead would otherwise stall background reads until the host restarts.
+CATALOG_READER_UNUSABLE_KILL_SECONDS = 3.0
+# An owned reader that never becomes ready within this long is killed too.
+CATALOG_READER_START_KILL_SECONDS = 60.0
 # Shorter than "catalogd.sock", so it fits wherever catalogd_paths() put that.
 CATALOG_READER_SOCKET_NAME = "reader.sock"
 
@@ -93,6 +99,8 @@ class CatalogdSupervisor:
         self._reader_task: asyncio.Task | None = None
         self._reader_process: asyncio.subprocess.Process | None = None
         self._reader_restart_count = 0
+        # (pid, loop time) of the last compatible reader ping anyone saw.
+        self._reader_seen_usable: tuple[int, float] | None = None
         self._last_logged_reader_status: tuple[object, ...] | None = None
         self._stopping = False
         self._restart_count = 0
@@ -147,11 +155,17 @@ class CatalogdSupervisor:
         while asyncio.get_running_loop().time() < deadline:
             ping = await self._reader_ping()
             if ping is not None and catalog_reader_ping_is_compatible(ping):
+                self._note_reader_usable(ping)
                 self._write_reader_status("running", ping=ping, ownership=self.reader_ownership, restart_count=self._reader_restart_count)
                 return ping
             await asyncio.sleep(0.05)
         logger.warning("catalog reader not ready after %.0fs; background reads wait for it", CATALOG_READER_READINESS_TIMEOUT_SECONDS)
         return None
+
+    def _note_reader_usable(self, ping: dict[str, Any]) -> None:
+        pid = ping.get("pid")
+        if isinstance(pid, int):
+            self._reader_seen_usable = (pid, asyncio.get_running_loop().time())
 
     async def _reader_ping(self) -> dict[str, Any] | None:
         try:
@@ -193,14 +207,28 @@ class CatalogdSupervisor:
                 )
                 self._reader_process = process
                 self._write_reader_status("starting", ownership="owned", pid=process.pid)
+                loop = asyncio.get_running_loop()
+                started_at = loop.time()
+                last_usable_at: float | None = None
                 while process.returncode is None and not self._stopping:
                     try:
                         await asyncio.wait_for(process.wait(), timeout=0.5)
                     except asyncio.TimeoutError:
                         ping = await self._reader_ping()
+                        now = loop.time()
+                        if ping is not None and catalog_reader_ping_is_compatible(ping):
+                            self._note_reader_usable(ping)
+                        seen = self._reader_seen_usable
+                        if seen is not None and seen[0] == process.pid:
+                            last_usable_at = seen[1]
                         if ping is not None and catalog_reader_ping_is_compatible(ping):
                             backoff = 0.1
                             self._write_reader_status("running", ping=ping, ownership="owned", restart_count=self._reader_restart_count)
+                        elif (last_usable_at is not None and now - last_usable_at > CATALOG_READER_UNUSABLE_KILL_SECONDS) or (
+                            last_usable_at is None and now - started_at > CATALOG_READER_START_KILL_SECONDS
+                        ):
+                            logger.warning("catalog reader pid %s stopped answering usably; killing it", process.pid)
+                            await self._terminate_reader_process()
                 if self._stopping:
                     return
                 self._reader_restart_count += 1
