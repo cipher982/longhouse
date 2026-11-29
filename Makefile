@@ -427,6 +427,7 @@ test-frontend: ## Frontend unit tests + type-check (ARGS="src/path.test.ts" sele
 		test $$types_rc -eq 0 || echo "type-check failed (exit $$types_rc)" >&2; \
 		test $$tests_rc -eq 0 && test $$types_rc -eq 0
 
+.PHONY: test-frontend-runner
 test-frontend-runner: ## @internal Old CI lane name: contract-first-ci.yml still calls it. Remove with that workflow edit.
 	@$(MAKE) --no-print-directory test-frontend
 
