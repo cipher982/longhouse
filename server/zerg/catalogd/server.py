@@ -403,14 +403,7 @@ class CatalogDaemon:
 
         stage_started = time.perf_counter()
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
-        self.socket_path.parent.mkdir(parents=True, exist_ok=True)
-        socket_parent = self.socket_path.parent.lstat()
-        if stat.S_ISLNK(socket_parent.st_mode) or not stat.S_ISDIR(socket_parent.st_mode):
-            raise CatalogDaemonError("catalog socket parent must be a directory, not a symlink")
-        if socket_parent.st_uid != os.getuid():
-            raise CatalogDaemonError("catalog socket parent is not owned by the runtime user")
-        if stat.S_IMODE(socket_parent.st_mode) & 0o077:
-            raise CatalogDaemonError("catalog socket parent must not be group/world accessible")
+        self._validate_socket_parent()
         if self._wait_for_handoff:
             # Warm candidate (B2): spawned before the permit, this process may
             # touch the database only once the predecessor's catalogd let go.
@@ -496,16 +489,7 @@ class CatalogDaemon:
             self._meta = read_catalog_meta(self._engine)
             if os.getenv("LONGHOUSE_CATALOGD_TEST_EXIT_AFTER_SCHEMA") == "1":
                 os._exit(93)
-            self._prepare_final_socket_path()
-            temporary_socket = self.socket_path.with_name(f".{self.socket_path.name}.tmp.{os.getpid()}")
-            if len(os.fsencode(temporary_socket)) >= 104:
-                raise CatalogDaemonError("catalog socket path exceeds the portable Unix limit")
-            temporary_socket.unlink(missing_ok=True)
-            self._server = await asyncio.start_unix_server(self._handle_connection, path=temporary_socket)
-            os.chmod(temporary_socket, 0o600)
-            os.replace(temporary_socket, self.socket_path)
-            published = self.socket_path.stat()
-            self._published_inode = (published.st_dev, published.st_ino)
+            await self._publish_socket()
             if self._checkpoint_interval_seconds > 0:
                 self._checkpoint_task = asyncio.create_task(
                     self._checkpoint_loop(),
@@ -580,6 +564,29 @@ class CatalogDaemon:
             fcntl.flock(self._lock_handle.fileno(), fcntl.LOCK_UN)
             self._lock_handle.close()
             self._lock_handle = None
+
+    def _validate_socket_parent(self) -> None:
+        self.socket_path.parent.mkdir(parents=True, exist_ok=True)
+        socket_parent = self.socket_path.parent.lstat()
+        if stat.S_ISLNK(socket_parent.st_mode) or not stat.S_ISDIR(socket_parent.st_mode):
+            raise CatalogDaemonError("catalog socket parent must be a directory, not a symlink")
+        if socket_parent.st_uid != os.getuid():
+            raise CatalogDaemonError("catalog socket parent is not owned by the runtime user")
+        if stat.S_IMODE(socket_parent.st_mode) & 0o077:
+            raise CatalogDaemonError("catalog socket parent must not be group/world accessible")
+
+    async def _publish_socket(self) -> None:
+        """Bind a private temporary socket, then atomically replace the published path."""
+        self._prepare_final_socket_path()
+        temporary_socket = self.socket_path.with_name(f".{self.socket_path.name}.tmp.{os.getpid()}")
+        if len(os.fsencode(temporary_socket)) >= 104:
+            raise CatalogDaemonError("catalog socket path exceeds the portable Unix limit")
+        temporary_socket.unlink(missing_ok=True)
+        self._server = await asyncio.start_unix_server(self._handle_connection, path=temporary_socket)
+        os.chmod(temporary_socket, 0o600)
+        os.replace(temporary_socket, self.socket_path)
+        published = self.socket_path.stat()
+        self._published_inode = (published.st_dev, published.st_ino)
 
     def _acquire_lock(self) -> None:
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)

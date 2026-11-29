@@ -14,9 +14,11 @@ from pathlib import Path
 from typing import Any
 
 from zerg.catalogd.client import CatalogClient
+from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.client import CatalogUnavailable
 from zerg.catalogd.schema import CATALOG_SCHEMA_GENERATION
 from zerg.catalogd.schema import CATALOG_SCHEMA_VERSION
+from zerg.catalogd.schema import catalog_reader_ping_is_compatible
 from zerg.catalogd.schema import catalogd_ping_is_compatible
 from zerg.config import get_settings_unchecked
 from zerg.config import sqlite_file_path
@@ -37,6 +39,13 @@ CATALOGD_COLD_START_READINESS_TIMEOUT_SECONDS = 90.0
 # ingest. A background projector can safely wait for writer admission; timing
 # out only abandons the response and immediately queues another claim attempt.
 CATALOGD_PROJECTOR_RPC_TIMEOUT_SECONDS = 15.0
+# The catalog reader (catalogd/reader.py) opens an already-migrated catalog and
+# binds a socket; it measured well under a second on a temp catalog. Its
+# readiness is soft: start() waits this long, then returns with the reader
+# still supervised, because only background work depends on it.
+CATALOG_READER_READINESS_TIMEOUT_SECONDS = 10.0
+# Shorter than "catalogd.sock", so it fits wherever catalogd_paths() put that.
+CATALOG_READER_SOCKET_NAME = "reader.sock"
 
 
 def catalogd_paths() -> tuple[Path, Path]:
@@ -60,13 +69,23 @@ class CatalogdSupervisor:
         self.database_path = database_path
         self.socket_path = socket_path
         self.status_path = socket_path.with_name("catalogd-status.json")
-        self.client = CatalogClient(socket_path)
+        # Background reads (routing.READER_METHODS) go to the read-only
+        # sibling process; everything else goes to catalogd.
+        self.reader_socket_path = socket_path.with_name(CATALOG_READER_SOCKET_NAME)
+        self.reader_status_path = socket_path.with_name("catalogd-reader-status.json")
+        self.client = CatalogClient(socket_path, reader_socket_path=self.reader_socket_path)
         self.projector_client = CatalogClient(
             socket_path,
             default_timeout_seconds=CATALOGD_PROJECTOR_RPC_TIMEOUT_SECONDS,
+            reader_socket_path=self.reader_socket_path,
         )
+        self.reader_health_client = CatalogClient(self.reader_socket_path)
         self._task: asyncio.Task | None = None
         self._process: asyncio.subprocess.Process | None = None
+        self._reader_task: asyncio.Task | None = None
+        self._reader_process: asyncio.subprocess.Process | None = None
+        self._reader_restart_count = 0
+        self._last_logged_reader_status: tuple[object, ...] | None = None
         self._stopping = False
         self._restart_count = 0
         self._last_logged_status: tuple[object, ...] | None = None
@@ -90,6 +109,7 @@ class CatalogdSupervisor:
                 if self._accepts(ping):
                     self._handoff_pending = False
                     self._write_status("running", ping=ping, ownership=self.ownership)
+                    await self._start_reader()
                     return ping
             except Exception as exc:
                 last_error = exc
@@ -101,12 +121,132 @@ class CatalogdSupervisor:
     def ownership(self) -> str:
         return "owned" if self._process is not None and self._process.returncode is None else "adopted"
 
+    @property
+    def reader_ownership(self) -> str:
+        return "owned" if self._reader_process is not None and self._reader_process.returncode is None else "adopted"
+
+    async def _start_reader(self) -> dict[str, Any] | None:
+        """Start reader supervision once catalogd (which migrates) is ready.
+
+        Soft readiness: only background reads depend on the reader, so a slow
+        or failing reader is reported in its status file and retried by its
+        loop rather than failing Runtime Host startup.
+        """
+
+        if self._reader_task is None or self._reader_task.done():
+            self._reader_task = asyncio.create_task(self._run_reader(), name="catalog-reader-supervisor")
+        deadline = asyncio.get_running_loop().time() + CATALOG_READER_READINESS_TIMEOUT_SECONDS
+        while asyncio.get_running_loop().time() < deadline:
+            ping = await self._reader_ping()
+            if ping is not None and catalog_reader_ping_is_compatible(ping):
+                return ping
+            await asyncio.sleep(0.05)
+        logger.warning("catalog reader not ready after %.0fs; background reads wait for it", CATALOG_READER_READINESS_TIMEOUT_SECONDS)
+        return None
+
+    async def _reader_ping(self) -> dict[str, Any] | None:
+        try:
+            return await self.reader_health_client.call("ping.v2")
+        except CatalogUnavailable:
+            return None
+        except CatalogRemoteError as exc:
+            # A fenced reader answers schema_incompatible until it exits.
+            return {"ready": False, "error": exc.code}
+
+    async def _run_reader(self) -> None:
+        backoff = 0.1
+        while not self._stopping:
+            ping = await self._reader_ping()
+            if ping is not None and catalog_reader_ping_is_compatible(ping):
+                backoff = 0.1
+                self._write_reader_status("running", ping=ping, ownership=self.reader_ownership)
+                await asyncio.sleep(0.5)
+                continue
+            if ping is not None:
+                # Answering but not usable: a fenced reader on its way out, or
+                # a blue-green peer's reader for another schema. Never race it
+                # for the socket; spawn only when nothing answers.
+                self._write_reader_status("waiting_for_compatible_reader", ping=ping, ownership="adopted")
+                await asyncio.sleep(0.1)
+                continue
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    "-m",
+                    "zerg.catalogd",
+                    "--reader",
+                    "--database",
+                    str(self.database_path),
+                    "--socket",
+                    str(self.reader_socket_path),
+                    "--runtime-boot-id",
+                    RUNTIME_BOOT_ID,
+                )
+                self._reader_process = process
+                self._write_reader_status("starting", ownership="owned", pid=process.pid)
+                while process.returncode is None and not self._stopping:
+                    try:
+                        await asyncio.wait_for(process.wait(), timeout=0.5)
+                    except asyncio.TimeoutError:
+                        ping = await self._reader_ping()
+                        if ping is not None and catalog_reader_ping_is_compatible(ping):
+                            backoff = 0.1
+                            self._write_reader_status("running", ping=ping, ownership="owned", restart_count=self._reader_restart_count)
+                if self._stopping:
+                    return
+                self._reader_restart_count += 1
+                self._write_reader_status(
+                    "degraded",
+                    ownership="none",
+                    last_exit_code=process.returncode,
+                    restart_count=self._reader_restart_count,
+                )
+            except asyncio.CancelledError:
+                await self._terminate_reader_process()
+                raise
+            except Exception as exc:
+                self._reader_restart_count += 1
+                self._write_reader_status(
+                    "degraded",
+                    ownership="none",
+                    error=f"{type(exc).__name__}: {exc}",
+                    restart_count=self._reader_restart_count,
+                )
+            finally:
+                if self._reader_process is not None and self._reader_process.returncode is not None:
+                    self._reader_process = None
+            await asyncio.sleep(backoff)
+            backoff = min(5.0, backoff * 2)
+
+    async def _terminate_reader_process(self) -> None:
+        process = self._reader_process
+        if process is None or process.returncode is not None:
+            return
+        process.terminate()
+        try:
+            await asyncio.wait_for(process.wait(), timeout=5.0)
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+        self._reader_process = None
+
     async def stop(self) -> None:
         self._stopping = True
         # Catalog calls own short-lived connections. Keep the compatibility
         # close boundary before SIGTERM so future client resources drain first.
         await self.client.close()
         await self.projector_client.close()
+        await self.reader_health_client.close()
+        await self._terminate_reader_process()
+        if self._reader_task is not None:
+            if not self._reader_task.done():
+                self._reader_task.cancel()
+                try:
+                    await self._reader_task
+                except asyncio.CancelledError:
+                    pass
+            self._reader_task = None
+            self._write_reader_status("stopped", ownership="none")
         await self._terminate_owned_process()
         if self._task is not None:
             if not self._task.done():
@@ -246,10 +386,25 @@ class CatalogdSupervisor:
     def _is_compatible(ping: dict[str, Any]) -> bool:
         return catalogd_ping_is_compatible(ping)
 
+    def _write_reader_status(self, status: str, **details: Any) -> None:
+        signature = (status, details.get("ownership"), details.get("restart_count"), details.get("last_exit_code"), details.get("error"))
+        if signature != self._last_logged_reader_status:
+            self._last_logged_reader_status = signature
+            level = logging.WARNING if status in {"degraded", "waiting_for_compatible_reader"} else logging.INFO
+            context = {"tag": "CATALOGD", "event": "reader_state_changed", "status": status}
+            for key in ("ownership", "pid", "last_exit_code", "error", "restart_count"):
+                if key in details:
+                    context[key] = details[key]
+            logger.log(level, "catalog reader supervisor state changed", extra=context)
+        self._write_status_file(self.reader_status_path, status, details)
+
     def _write_status(self, status: str, *, log_transition: bool = True, **details: Any) -> None:
         if log_transition:
             self._log_status_transition(status, details)
-        self.status_path.parent.mkdir(parents=True, exist_ok=True)
+        self._write_status_file(self.status_path, status, details)
+
+    def _write_status_file(self, status_path: Path, status: str, details: dict[str, Any]) -> None:
+        status_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "schema_version": CATALOG_SCHEMA_VERSION,
             "schema_generation": CATALOG_SCHEMA_GENERATION,
@@ -258,13 +413,13 @@ class CatalogdSupervisor:
             "supervisor_pid": os.getpid(),
             **details,
         }
-        fd, temporary = tempfile.mkstemp(prefix=f".{self.status_path.name}.", dir=self.status_path.parent)
+        fd, temporary = tempfile.mkstemp(prefix=f".{status_path.name}.", dir=status_path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(payload, handle, sort_keys=True, separators=(",", ":"))
                 handle.write("\n")
                 handle.flush()
-            os.replace(temporary, self.status_path)
+            os.replace(temporary, status_path)
         finally:
             try:
                 os.unlink(temporary)

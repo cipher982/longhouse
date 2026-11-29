@@ -13,16 +13,29 @@ from pathlib import Path
 
 import zerg.bootstrap_sqlite  # noqa: F401  # pin sqlite before SQLAlchemy imports
 
+READER_SCHEMA_FENCED_EXIT_CODE = 3
 
-async def _run(database_path: Path, socket_path: Path, runtime_boot_id: str | None, wait_for_handoff: bool = False) -> None:
-    from zerg.catalogd.server import CatalogDaemon
 
-    daemon = CatalogDaemon(
-        database_path=database_path,
-        socket_path=socket_path,
-        runtime_boot_id=runtime_boot_id,
-        wait_for_handoff=wait_for_handoff,
-    )
+async def _run(
+    database_path: Path,
+    socket_path: Path,
+    runtime_boot_id: str | None,
+    wait_for_handoff: bool = False,
+    reader: bool = False,
+) -> None:
+    if reader:
+        from zerg.catalogd.reader import CatalogReaderDaemon
+
+        daemon = CatalogReaderDaemon(database_path=database_path, socket_path=socket_path, runtime_boot_id=runtime_boot_id)
+    else:
+        from zerg.catalogd.server import CatalogDaemon
+
+        daemon = CatalogDaemon(
+            database_path=database_path,
+            socket_path=socket_path,
+            runtime_boot_id=runtime_boot_id,
+            wait_for_handoff=wait_for_handoff,
+        )
     stop_requested = asyncio.Event()
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGINT, signal.SIGTERM):
@@ -49,6 +62,11 @@ def _serve_parser() -> argparse.ArgumentParser:
     parser.add_argument("--socket", type=Path, required=True)
     parser.add_argument("--runtime-boot-id")
     parser.add_argument("--wait-for-handoff", action="store_true", help="warm candidate: wait for the permit and the free lock")
+    parser.add_argument(
+        "--reader",
+        action="store_true",
+        help="serve background reads from a read-only catalog (catalogd/reader.py); never writes or migrates",
+    )
     return parser
 
 
@@ -114,9 +132,19 @@ def main() -> int:
 
     configure_logging(os.getenv("LOG_LEVEL", "INFO"))
     try:
-        asyncio.run(_run(args.database, args.socket, args.runtime_boot_id, args.wait_for_handoff))
+        asyncio.run(_run(args.database, args.socket, args.runtime_boot_id, args.wait_for_handoff, args.reader))
     except KeyboardInterrupt:
         return 0
+    except Exception as exc:
+        from zerg.catalogd.reader import CatalogReaderFenced
+        from zerg.catalogd.schema import CatalogSchemaMismatchError
+
+        if args.reader and isinstance(exc, (CatalogReaderFenced, CatalogSchemaMismatchError)):
+            # An expected stop, not a crash: the supervisor restarts the
+            # reader, and a restart against an unknown schema stops here again.
+            print(f"catalog reader stopped: {exc}", file=sys.stderr)
+            return READER_SCHEMA_FENCED_EXIT_CODE
+        raise
     return 0
 
 

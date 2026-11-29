@@ -20,6 +20,7 @@ from zerg.catalogd.protocol import ProtocolError
 from zerg.catalogd.protocol import decode_frame
 from zerg.catalogd.protocol import encode_frame
 from zerg.catalogd.protocol import read_frame
+from zerg.catalogd.routing import READER_METHODS
 from zerg.metrics import catalog_rpc_seconds
 
 _SAFE_RETRY_METHODS = {
@@ -271,10 +272,16 @@ class CatalogClient:
         *,
         default_timeout_seconds: float | None = None,
         max_concurrency: int = DEFAULT_CATALOG_RPC_MAX_CONCURRENCY,
+        reader_socket_path: Path | None = None,
     ) -> None:
         if max_concurrency <= 0:
             raise ValueError("max_concurrency must be positive")
         self.socket_path = socket_path
+        # When set, READER_METHODS go to the read-only catalog reader process
+        # (catalogd/reader.py) instead of catalogd. There is no fallback to
+        # catalogd: the reader is supervised like catalogd, and its callers are
+        # background workers that already retry an unavailable catalog.
+        self.reader_socket_path = reader_socket_path
         self.default_timeout_seconds = default_catalog_rpc_timeout_seconds() if default_timeout_seconds is None else default_timeout_seconds
         self.max_concurrency = max_concurrency
         self._admission = asyncio.Semaphore(max_concurrency)
@@ -338,6 +345,11 @@ class CatalogClient:
             catalog_rpc_seconds.labels(method=method).observe(time.monotonic() - started)
         raise AssertionError("unreachable")
 
+    def socket_path_for(self, method: str) -> Path:
+        if self.reader_socket_path is not None and method in READER_METHODS:
+            return self.reader_socket_path
+        return self.socket_path
+
     async def _call_once(self, method: str, params: dict[str, Any], timeout_seconds: float) -> dict[str, Any]:
         monotonic_deadline = time.monotonic_ns() + int(timeout_seconds * 1_000_000_000)
         request = CatalogRpcRequest(
@@ -349,7 +361,7 @@ class CatalogClient:
         frame = _encode_request(request)
         writer: asyncio.StreamWriter | None = None
         try:
-            reader, writer = await asyncio.open_unix_connection(self.socket_path)
+            reader, writer = await asyncio.open_unix_connection(self.socket_path_for(method))
             writer.write(frame)
             await writer.drain()
             response = await read_frame(reader)

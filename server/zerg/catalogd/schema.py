@@ -203,6 +203,12 @@ def catalogd_ping_is_compatible(ping: dict) -> bool:
     )
 
 
+def catalog_reader_ping_is_compatible(ping: dict) -> bool:
+    """Whether a ping on the reader socket is a catalog reader this process can use."""
+
+    return ping.get("role") == "reader" and catalogd_ping_is_compatible(ping)
+
+
 # Every version bump must register the transaction that moves the preceding
 # durable version forward. An empty registry is intentional for initial v1.
 def _hide_empty_human_launch_shells(connection: Connection) -> None:
@@ -547,6 +553,51 @@ def create_catalog_engine(database: str | Path, *, busy_timeout_ms: int = DEFAUL
             cursor.close()
         # Interrupts a statement only on a thread running a read whose callers
         # have all given up (read_deadline.py); a no-op everywhere else.
+        dbapi_connection.set_progress_handler(interrupt_expired_read, PROGRESS_HANDLER_INSTRUCTIONS)
+
+    return engine
+
+
+# The reader process runs two projector read threads plus its schema fence.
+CATALOG_READER_ENGINE_POOL_SIZE = 4
+
+
+def create_catalog_reader_engine(database_path: Path, *, busy_timeout_ms: int = DEFAULT_BUSY_TIMEOUT_MS) -> Engine:
+    """Open the catalog for the read-only sibling process (catalogd/reader.py).
+
+    ``mode=ro`` makes SQLite refuse every write at the file level and
+    ``query_only`` refuses them at the statement level, so a store method that
+    turned out to write fails loudly here instead of racing the one writer. The
+    catalog is already in WAL mode (catalogd set it), so these connections read
+    a committed snapshot without blocking or being blocked by the writer. No
+    journal, checkpoint or synchronous pragma is set: those belong to the
+    writer's connections.
+    """
+
+    resolved = database_path.expanduser().resolve()
+    engine = create_engine(
+        f"sqlite:///file:{resolved}?mode=ro&uri=true",
+        connect_args={"check_same_thread": False, "timeout": busy_timeout_ms / 1_000},
+        pool_size=CATALOG_READER_ENGINE_POOL_SIZE,
+        max_overflow=CATALOG_READER_ENGINE_POOL_SIZE,
+    )
+    cache_size_kib = os.getenv("CATALOGD_CACHE_SIZE_KIB", "")
+    mmap_size_bytes = os.getenv("CATALOGD_MMAP_SIZE_BYTES", "")
+
+    @event.listens_for(engine, "connect")
+    def _configure_connection(dbapi_connection, _connection_record) -> None:
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA query_only=ON")
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
+            if cache_size_kib.strip():
+                cursor.execute(f"PRAGMA cache_size=-{int(cache_size_kib)}")
+            if mmap_size_bytes.strip():
+                cursor.execute(f"PRAGMA mmap_size={int(mmap_size_bytes)}")
+            cursor.execute("PRAGMA temp_store=MEMORY")
+        finally:
+            cursor.close()
         dbapi_connection.set_progress_handler(interrupt_expired_read, PROGRESS_HANDLER_INSTRUCTIONS)
 
     return engine
