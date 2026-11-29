@@ -2,7 +2,8 @@ import { useRef } from "react";
 
 import { COMPOSER_ATTACHMENT_LIMITS, type ComposerAttachment } from "./useComposerAttachments";
 
-const ACCEPT = Array.from(COMPOSER_ATTACHMENT_LIMITS.allowedMime).join(",");
+// Any image the browser can decode; it is re-encoded before upload.
+const ACCEPT = "image/*";
 
 interface Props {
   attachments: ComposerAttachment[];

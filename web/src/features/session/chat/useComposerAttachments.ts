@@ -66,12 +66,20 @@ export function useComposerAttachments(): UseComposerAttachmentsApi {
           return;
         }
         for (const file of incoming.slice(0, slotsLeft)) {
-          if (!ALLOWED_MIME.has(file.type)) {
+          // Every image is re-encoded before upload, so the input only has to
+          // be an image this browser can decode (HEIC on Safari, AVIF), as on
+          // iOS. The server's allowlist applies to what is uploaded. SVG is
+          // markup, not a bitmap, and is refused on both clients.
+          if (!file.type.startsWith("image/") || file.type === "image/svg+xml") {
             setError(`unsupported type: ${file.type || file.name}`);
             continue;
           }
           try {
             const compressed = await compressImageForUpload(file);
+            if (!ALLOWED_MIME.has(compressed.mimeType)) {
+              setError(`unsupported type: ${compressed.mimeType}`);
+              continue;
+            }
             if (compressed.byteSize > MAX_BYTES) {
               setError(
                 `${file.name} is still ${Math.round(compressed.byteSize / 1024)}KB after compression (max 2 MB)`,

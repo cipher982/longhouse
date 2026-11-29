@@ -55,6 +55,16 @@ describe("useComposerAttachments", () => {
     expect(result.current.error).toMatch(/unsupported/);
   });
 
+  it("accepts a HEIC image, as iOS does, because it is re-encoded before upload", async () => {
+    const { result } = renderHook(() => useComposerAttachments());
+    await act(async () => {
+      await result.current.addFiles([makeFile("IMG_0001.heic", "image/heic")]);
+    });
+    expect(result.current.error).toBeNull();
+    expect(result.current.attachments).toHaveLength(1);
+    expect(result.current.attachments[0].mimeType).toBe("image/webp");
+  });
+
   it("rejects items still over the byte cap after compression", async () => {
     const { compressImageForUpload } = await import("../imageCompression");
     (compressImageForUpload as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
