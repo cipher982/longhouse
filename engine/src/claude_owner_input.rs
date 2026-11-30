@@ -940,10 +940,16 @@ pub(crate) struct FakeMod {
 
 #[cfg(all(test, unix))]
 impl FakeMod {
-    /// Wait until the watcher holds its lock.
+    /// Wait until the watcher holds its lock and has claimed the session for
+    /// its mod copy. `watch` takes the lock first and writes the instance
+    /// record just after, so the lock alone leaves a window in which no copy
+    /// is current yet.
     pub(crate) fn attached(self, dir: &Path) -> Self {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !watcher_attached(dir) && Instant::now() < deadline {
+        while !(watcher_attached(dir)
+            && current_instance(dir).as_deref() == Some(FAKE_MOD_INSTANCE))
+            && Instant::now() < deadline
+        {
             std::thread::sleep(Duration::from_millis(5));
         }
         self
