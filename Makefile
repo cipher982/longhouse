@@ -989,7 +989,7 @@ validate-provider-capabilities: ## @internal Guard the generated web provider ca
 validate-provider-census: ## @internal Guard the provider-name-literal census artifact
 	@uv run --no-project --with pyyaml python scripts/generate/generate_provider_census.py --check
 
-provider-parity: ## Print the 3-stage transcript signal and usage field parity table
+provider-parity: ## Print each provider's transcript signals, usage fields and control features (impl, gap, n/a, off)
 	@cd server && uv run python ../scripts/ops/provider_parity.py
 
 validate-session-state-fault-matrix: ## @internal Guard Phase 7 deterministic and live fault inventory
