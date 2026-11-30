@@ -623,8 +623,8 @@ class _Launcher:
             elif kind == "abort":
                 self.abort = self.busy
             elif kind == "terminate":
+                # The launcher stops once this is answered (`_serve_channel`), not before.
                 self.terminate_requested = True
-                self.stop.set()
             else:
                 return refused("bad_request")
             return {"kind": "command_result", "ok": True, "status": "active" if self.busy else "idle", self.id_key: state[self.id_key]}
@@ -655,7 +655,14 @@ class _Launcher:
                         data += chunk
                     connection.sendall((json.dumps(self._command(json.loads(data.decode() or "{}"))) + "\n").encode())
                 except (OSError, json.JSONDecodeError):
-                    continue
+                    pass
+            # A terminate is answered before the launcher stops. Stopping inside `_command` let the main loop tear down
+            # and exit before this thread wrote the answer, so the caller saw "the channel closed without an answer"
+            # for a terminate the launcher took. The engine answers from the connection's thread as soon as the
+            # extension acknowledges, and only then does its launch loop signal the provider group
+            # (engine/src/pi_helm_launcher.rs: handle_connection, handle_remote_command, launch).
+            if self.terminate_requested:
+                self.stop.set()
 
     def _read_terminal(self) -> None:
         for line in sys.stdin:
