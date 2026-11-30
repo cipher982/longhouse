@@ -231,6 +231,8 @@ class _Launcher:
         self.held_steer: str | None = None
         self.abort = False
         self.terminate_requested = False
+        # Held by the channel from taking a command to writing its answer (`_serve_channel`).
+        self.answering = threading.Lock()
         self.turns = 0
         self.leaf: str | None = None
         prior: dict[str, Any] = {}
@@ -566,7 +568,12 @@ class _Launcher:
             self._publish()
         self.turns += 1
         if f"exit_after:{self.turns}" in _faults():
-            # The provider and its launcher die with no terminal state written, as a crash leaves them.
+            # The provider and its launcher die with no terminal state written, as a crash leaves them. A command the
+            # channel has taken is answered first: the send that started this turn was answered when it was accepted
+            # (engine/src/pi_helm_launcher.rs: handle_connection), long before a real turn ends. Without this the turn
+            # thread could end a quick fake turn and exit before the channel thread wrote that answer, and the run
+            # failed at the send itself, one step earlier than the crash it was set up for.
+            self.answering.acquire()
             self.provider_process.kill()
             self.provider_process.wait()
             os._exit(70)
@@ -653,7 +660,9 @@ class _Launcher:
                         if not chunk:
                             break
                         data += chunk
-                    connection.sendall((json.dumps(self._command(json.loads(data.decode() or "{}"))) + "\n").encode())
+                    frame = json.loads(data.decode() or "{}")
+                    with self.answering:
+                        connection.sendall((json.dumps(self._command(frame)) + "\n").encode())
                 except (OSError, json.JSONDecodeError):
                     pass
             # A terminate is answered before the launcher stops. Stopping inside `_command` let the main loop tear down
