@@ -2554,13 +2554,6 @@
   }
  },
  "storage.session.read.v2": {
-  "declared_nulls": {
-   "code": "invalid_request",
-   "details": {},
-   "message": "session_id must be a canonical UUID",
-   "retry_after_ms": null,
-   "retryable": false
-  },
   "empty": {
    "code": "invalid_request",
    "details": {},

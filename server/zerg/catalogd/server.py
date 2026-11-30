@@ -44,6 +44,7 @@ from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.schema import read_catalog_meta
 from zerg.catalogd.schema import read_deployment_activation
 from zerg.catalogd.store import SOURCE_RESUME_MAX_SOURCES
+from zerg.catalogd.store import STORAGE_SESSION_READ_SCOPES
 from zerg.catalogd.store import CatalogStore
 from zerg.catalogd.store import adopt_orphan_subagents_once
 from zerg.catalogd.store import prepare_heartbeat_evidence
@@ -1155,9 +1156,7 @@ class CatalogDaemon:
         "storage.raw_object.exists.batch.v2": _Route(
             "_raw_objects_exist_batch", frozenset({"envelope_ids"}), "storage.raw_object.exists.batch.v2 requires envelope_ids"
         ),
-        "storage.session.read.v2": _Route(
-            "_read_storage_session", frozenset({"session_id"}), "storage.session.read.v2 requires session_id"
-        ),
+        "storage.session.read.v2": _Route("_read_storage_session"),
         "storage.session.projector.read.v2": _Route(
             "_read_storage_session_for_projector", frozenset({"session_id"}), "storage.session.projector.read.v2 requires session_id"
         ),
@@ -3603,6 +3602,11 @@ class CatalogDaemon:
         return CatalogRpcResponse(id=request.id, result=result)
 
     async def _read_storage_session(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        if set(request.params) not in ({"session_id"}, {"session_id", "scope"}):
+            return self._error(request, "invalid_request", "storage.session.read.v2 requires session_id")
+        scope = request.params.get("scope", "page")
+        if scope not in STORAGE_SESSION_READ_SCOPES:
+            return self._error(request, "invalid_request", "scope must be page, header or session")
         try:
             session_id = _canonical_uuid(request.params["session_id"], "session_id")
         except ValueError as exc:
@@ -3613,6 +3617,7 @@ class CatalogDaemon:
             "storage.session.read.v2",
             self._store.read_storage_session,
             session_id=session_id,
+            scope=scope,
         )
         return CatalogRpcResponse(id=request.id, result=result)
 
@@ -3622,7 +3627,8 @@ class CatalogDaemon:
         except ValueError as exc:
             return self._error(request, "invalid_request", str(exc))
         assert self._store is not None
-        result = await self._run_projector_read_store(self._store.read_storage_session, session_id=session_id)
+        # The projector reads the session row and its revision, never provenance.
+        result = await self._run_projector_read_store(self._store.read_storage_session, session_id=session_id, scope="session")
         return CatalogRpcResponse(id=request.id, result=result)
 
     async def _lookup_storage_canary_session(self, request: CatalogRpcRequest) -> CatalogRpcResponse:

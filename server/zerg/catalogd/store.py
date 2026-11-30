@@ -1859,7 +1859,7 @@ _SESSION_READ_LATEST_FACT_KINDS = (
     "session.worktree",
     "delegation.waiting",
 )
-# Every turn duration, newest first, so any loaded page can anchor its footers.
+# Per-position turn facts, newest first, so any loaded page can anchor its footers.
 _SESSION_READ_TURN_FACT_KINDS = (
     "turn.duration",
     "turn.end",
@@ -1868,10 +1868,21 @@ _SESSION_READ_TURN_FACT_KINDS = (
     "tool.intent",
     "turn.api_error",
     "context.compaction",
-    "delegation.scheduled",
     "delegation.task_notification",
 )
 _SESSION_READ_TURN_FACT_LIMIT = 2_000
+_SESSION_READ_SCHEDULED_FACT_LIMIT = 256
+# storage.session.read.v2 `scope`: what the caller reads after the session row.
+STORAGE_SESSION_READ_SCOPES = frozenset({"page", "header", "session"})
+# What a catalog detail read carries per session: the newest row of each chrome
+# kind and of the two turn-ending kinds, plus bounded schedules and checklists.
+_LATEST_PROVIDER_FACT_LIMITS = (
+    *((kind, 1) for kind in _SESSION_READ_LATEST_FACT_KINDS),
+    ("turn.duration", 1),
+    ("turn.end", 1),
+    ("delegation.scheduled", 32),
+    ("session.checklist", 64),
+)
 # The busiest real session carries a few hundred screenshots; past that the
 # session read stops being a bounded payload. The workspace joins what is here
 # and simply has no ref for anything beyond it.
@@ -1914,27 +1925,46 @@ def _delegation_fact_rows(
     return [_provider_fact_dto(row) for row in rows]
 
 
-def _session_read_provider_facts(connection: Connection, *, session_id: str) -> list[dict[str, Any]]:
-    """The facts the workspace needs on every page, from the coalesced session read."""
+def _session_read_provider_facts(connection: Connection, *, session_id: str, page_facts: bool = True) -> list[dict[str, Any]]:
+    """The facts the workspace needs, from the coalesced session read.
+
+    ``page_facts=False`` is a header read (no transcript page): it skips the
+    per-position turn facts, the bulk of the payload (2,000 rows and 1.2 MB of
+    JSON for a long dogfood session), and keeps only the newest turn end and
+    duration that ``last_turn`` reads.
+    """
     table = SessionProviderFact.__table__
     newest_first = (table.c.at.desc(), table.c.source_position.desc(), table.c.id.desc())
     rows: list[Any] = []
-    for kind in _SESSION_READ_LATEST_FACT_KINDS:
+    latest_kinds = _SESSION_READ_LATEST_FACT_KINDS if page_facts else (*_SESSION_READ_LATEST_FACT_KINDS, "turn.duration", "turn.end")
+    for kind in latest_kinds:
         rows.extend(
             connection.execute(select(table).where(table.c.session_id == session_id, table.c.kind == kind).order_by(*newest_first).limit(1))
             .mappings()
             .all()
         )
+    # Schedules feed the header's crons, so both reads carry the same ones.
     rows.extend(
         connection.execute(
             select(table)
-            .where(table.c.session_id == session_id, table.c.kind.in_(_SESSION_READ_TURN_FACT_KINDS))
+            .where(table.c.session_id == session_id, table.c.kind == "delegation.scheduled")
             .order_by(*newest_first)
-            .limit(_SESSION_READ_TURN_FACT_LIMIT)
+            .limit(_SESSION_READ_SCHEDULED_FACT_LIMIT)
         )
         .mappings()
         .all()
     )
+    if page_facts:
+        rows.extend(
+            connection.execute(
+                select(table)
+                .where(table.c.session_id == session_id, table.c.kind.in_(_SESSION_READ_TURN_FACT_KINDS))
+                .order_by(*newest_first)
+                .limit(_SESSION_READ_TURN_FACT_LIMIT)
+            )
+            .mappings()
+            .all()
+        )
     rows.extend(
         connection.execute(
             select(table)
@@ -1963,33 +1993,18 @@ def _latest_provider_facts_by_session(connection: Connection, *, session_ids: li
     if not session_ids:
         return {}
     table = SessionProviderFact.__table__
-    kinds = (*_SESSION_READ_LATEST_FACT_KINDS, "turn.duration", "turn.end", "delegation.scheduled", "session.checklist")
-    ranked = (
-        select(
-            table,
-            func.row_number()
-            .over(
-                partition_by=(table.c.session_id, table.c.kind),
-                order_by=(table.c.at.desc(), table.c.source_position.desc(), table.c.id.desc()),
-            )
-            .label("fact_rank"),
-        )
-        .where(table.c.session_id.in_(session_ids), table.c.kind.in_(kinds))
-        .subquery()
-    )
-    rows = connection.execute(
-        select(ranked).where(
-            ranked.c.fact_rank
-            <= case(
-                (ranked.c.kind == "delegation.scheduled", 32),
-                (ranked.c.kind == "session.checklist", 64),
-                else_=1,
-            )
-        )
-    ).mappings()
+    newest_first = (table.c.at.desc(), table.c.source_position.desc(), table.c.id.desc())
+    # One newest-first seek per (session, kind) on ix_session_provider_facts_session_kind_at.
+    # A row_number() window over every fact of these kinds ranked the whole
+    # history to keep a handful: 21 ms of the 29 ms detail read for a dogfood
+    # session with 5,227 turn.usage facts, against ~1 ms for the seeks.
     by_session: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        by_session.setdefault(str(row["session_id"]), []).append(_provider_fact_dto(row))
+    for session_id in dict.fromkeys(session_ids):
+        for kind, limit in _LATEST_PROVIDER_FACT_LIMITS:
+            for row in connection.execute(
+                select(table).where(table.c.session_id == session_id, table.c.kind == kind).order_by(*newest_first).limit(limit)
+            ).mappings():
+                by_session.setdefault(session_id, []).append(_provider_fact_dto(row))
     return by_session
 
 

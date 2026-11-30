@@ -739,6 +739,7 @@ async def _read_session_and_storage(
     *,
     owner_id: int,
     timing: ServerTimingRecorder,
+    with_page: bool,
 ) -> tuple[object, str, dict[str, object] | None]:
     """The session shell and its storage read, issued together.
 
@@ -748,7 +749,14 @@ async def _read_session_and_storage(
     `/events` page (live p50 39 ms and 30 ms). The storage read matters only
     when the session exists, so its failure is ignored when the session is
     absent, exactly as when it was never issued.
+
+    Without a page (``with_page=False``, a header refresh) the storage read
+    skips the per-position turn facts and media refs only a page joins.
     """
+
+    storage_params: dict[str, object] = {"session_id": str(session_id)}
+    if not with_page:
+        storage_params["scope"] = "header"
 
     async def read_session():
         with timing.span("catalog_session"):
@@ -758,7 +766,7 @@ async def _read_session_and_storage(
         with timing.span("storage_manifest"):
             return await catalogd.call(
                 "storage.session.read.v2",
-                {"session_id": str(session_id)},
+                storage_params,
                 timeout_seconds=_SESSION_DETAIL_CATALOG_TIMEOUT_SECONDS,
             )
 
@@ -787,6 +795,7 @@ async def _resolve_storage_v2_session(
     *,
     owner_id: int,
     timing: ServerTimingRecorder,
+    with_page: bool = True,
 ) -> tuple[UUID, object, str, dict[str, object] | None, dict[str, object] | None] | None:
     """Resolve a requested id (or its alias) to a served session.
 
@@ -798,7 +807,7 @@ async def _resolve_storage_v2_session(
     alias_resolution_attempted = False
     while True:
         session, session_commit_seq, storage_result = await _read_session_and_storage(
-            catalogd, session_id, owner_id=owner_id, timing=timing
+            catalogd, session_id, owner_id=owner_id, timing=timing, with_page=with_page
         )
         storage = storage_result if storage_result is not None and storage_result.get("found") is True else None
         storage_session = storage.get("session") if storage is not None else None
@@ -875,7 +884,7 @@ async def _build_storage_v2_workspace(
     if catalogd is None:
         return None
     timing = timing or ServerTimingRecorder()
-    resolved = await _resolve_storage_v2_session(catalogd, session_id, owner_id=owner_id, timing=timing)
+    resolved = await _resolve_storage_v2_session(catalogd, session_id, owner_id=owner_id, timing=timing, with_page=include_projection)
     if resolved is None:
         return None
     session_id, session, session_commit_seq, storage, storage_result = resolved

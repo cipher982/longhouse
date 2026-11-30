@@ -40,6 +40,7 @@ from zerg.catalogd.store import ACTIVE_PROJECTORS
 from zerg.catalogd.store import KNOWN_PROJECTORS
 from zerg.catalogd.store import MAX_TITLE_ATTEMPTS
 from zerg.catalogd.store import RETRYABLE_TITLE_ROW_ERRORS
+from zerg.catalogd.store import STORAGE_SESSION_READ_SCOPES
 from zerg.catalogd.store import TITLE_BACKLOG_DEGRADED_AFTER
 from zerg.catalogd.store import TITLE_DEPENDENCY_AVAILABILITY_PROBE_DELAY
 from zerg.catalogd.store import TITLE_DEPENDENCY_LEGACY_REPAIR_VERSION
@@ -48,7 +49,6 @@ from zerg.catalogd.store import TITLE_DEPENDENCY_USE_CASE
 from zerg.catalogd.store import TITLE_ROW_TRANSIENT_RETRY_DELAY
 from zerg.catalogd.store import _advance_transcript_revision
 from zerg.catalogd.store import _as_aware_utc
-from zerg.catalogd.store import _delegation_fact_rows
 from zerg.catalogd.store import _delete_bounded_live_session_state
 from zerg.catalogd.store import _encode_datetime
 from zerg.catalogd.store import _input_receipt_rows
@@ -592,7 +592,16 @@ class StorageMixin:
                 "commit_seq": str(commit_seq),
             }
 
-    def read_storage_session(self, *, session_id: UUID) -> dict[str, Any]:
+    def read_storage_session(self, *, session_id: UUID, scope: str = "page") -> dict[str, Any]:
+        """One storage session at a catalog snapshot, with what its reader needs.
+
+        ``scope`` is ``page`` (a transcript page follows: every provenance row),
+        ``header`` (no page: chrome facts and input receipts, no per-position
+        turn facts or media refs) or ``session`` (the row alone, for the
+        projector, which reads nothing else).
+        """
+        if scope not in STORAGE_SESSION_READ_SCOPES:
+            raise ValueError(f"unknown storage session read scope: {scope}")
         table = StorageSession.__table__
         tombstone = LiveSessionTombstone.__table__
         session_key = str(session_id)
@@ -603,23 +612,27 @@ class StorageMixin:
             ).scalar_one_or_none()
             row = connection.execute(select(table).where(table.c.session_id == session_key)).mappings().first()
             found = row is not None and deleted is None
-            return {
+            result: dict[str, Any] = {
                 "found": found,
                 "deleted": deleted is not None,
                 "deletion_revision": str(deleted) if deleted is not None else None,
                 "session": _storage_session_dto(row) if found else None,
-                # Provenance rides the coalesced, lane-exempt session read: the
-                # workspace needs both on every page and a busy catalog's read
-                # lane rejected them as separate calls.
-                "provider_facts": _session_read_provider_facts(connection, session_id=session_key) if found else [],
-                "delegation_observations": _delegation_fact_rows(connection, session_id=session_key) if found else [],
-                "input_receipts": _input_receipt_rows(connection, session_id=session_key) if found else [],
-                # Same rule for media: the workspace joins these onto events by
-                # (envelope_id, source_position), so they must arrive with the page.
-                "media_refs": _session_read_media_refs(connection, session_id=session_key) if found else [],
                 "commit_seq": str(_current_commit_seq(connection)),
                 "observed_at": observed_at.isoformat(),
             }
+            if scope == "session":
+                return result
+            # Provenance rides the coalesced, lane-exempt session read: the
+            # workspace needs both on every page and a busy catalog's read
+            # lane rejected them as separate calls.
+            result["provider_facts"] = (
+                _session_read_provider_facts(connection, session_id=session_key, page_facts=scope == "page") if found else []
+            )
+            result["input_receipts"] = _input_receipt_rows(connection, session_id=session_key) if found else []
+            # Same rule for media: the workspace joins these onto events by
+            # (envelope_id, source_position), so they must arrive with the page.
+            result["media_refs"] = _session_read_media_refs(connection, session_id=session_key) if found and scope == "page" else []
+            return result
 
     def lookup_storage_canary_session(self, *, observed_at: datetime, max_age_seconds: int) -> dict[str, Any]:
         """Return the freshest live canary StorageSession joined to LiveSession liveness.
