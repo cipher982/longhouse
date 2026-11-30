@@ -1603,6 +1603,12 @@ fn unrecorded_stdout_liveness(stdout_path: &Path, claimed_at: &str) -> ClaimLive
     })
 }
 
+/// Looks at one young, inconclusive process before calling the scan unknown.
+#[cfg(target_os = "linux")]
+const STDOUT_SCAN_ATTEMPTS: usize = 3;
+#[cfg(target_os = "linux")]
+const STDOUT_SCAN_RETRY_DELAY: Duration = Duration::from_millis(10);
+
 #[cfg(target_os = "linux")]
 fn stdout_liveness_from_processes(
     processes: impl IntoIterator<Item = std::io::Result<std::fs::DirEntry>>,
@@ -1611,7 +1617,7 @@ fn stdout_liveness_from_processes(
     mut fresh_start_time: impl FnMut(u32) -> Option<chrono::DateTime<Utc>>,
 ) -> ClaimLiveness {
     let mut incomplete = false;
-    for entry in processes {
+    'processes: for entry in processes {
         let entry = match entry {
             Ok(entry) => entry,
             Err(_) => {
@@ -1622,27 +1628,60 @@ fn stdout_liveness_from_processes(
         let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
             continue;
         };
-        match process_stdout_liveness(&entry.path(), stdout) {
-            Ok(ClaimLiveness::Live) => return ClaimLiveness::Live,
-            Ok(ClaimLiveness::Gone) => continue,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Ok(ClaimLiveness::Unknown) | Err(_) => {}
+        // A process in the middle of exec briefly denies its fd table even to
+        // its own uid, so an inconclusive young process is looked at again.
+        for attempt in 0..STDOUT_SCAN_ATTEMPTS {
+            if attempt > 0 {
+                std::thread::sleep(STDOUT_SCAN_RETRY_DELAY);
+            }
+            match process_stdout_liveness(&entry.path(), stdout) {
+                Ok(ClaimLiveness::Live) => return ClaimLiveness::Live,
+                Ok(ClaimLiveness::Gone) => continue 'processes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue 'processes,
+                Ok(ClaimLiveness::Unknown) | Err(_) => {}
+            }
+            // A process that exited while it was being inspected holds no
+            // files: a pid gone before its fd table could be read, or a zombie
+            // whose fd table is denied.
+            if process_has_exited(&entry.path()) {
+                continue 'processes;
+            }
+            // An inaccessible fd table is not evidence about every claim. The
+            // provider and its descendants are born after the durable claim; an
+            // older process cannot have inherited this invocation's stdout.
+            // Resolve identity after the failed inspection, not from the startup
+            // inventory, which could describe a previous occupant of this PID.
+            // Leave two seconds for ps/boot-time rounding, not a claim-age timeout.
+            let start = fresh_start_time(pid);
+            if start.is_none() && process_has_exited(&entry.path()) {
+                continue 'processes;
+            }
+            let predates_claim = start
+                .zip(claimed_at)
+                .is_some_and(|(start, claim)| start + chrono::Duration::seconds(2) < claim);
+            if predates_claim {
+                continue 'processes;
+            }
         }
-        // An inaccessible fd table is not evidence about every claim. The
-        // provider and its descendants are born after the durable claim; an
-        // older process cannot have inherited this invocation's stdout.
-        // Resolve identity after the failed inspection, not from the startup
-        // inventory, which could describe a previous occupant of this PID.
-        // Leave two seconds for ps/boot-time rounding, not a claim-age timeout.
-        let predates_claim = fresh_start_time(pid)
-            .zip(claimed_at)
-            .is_some_and(|(start, claim)| start + chrono::Duration::seconds(2) < claim);
-        incomplete |= !predates_claim;
+        incomplete = true;
     }
     if incomplete {
         ClaimLiveness::Unknown
     } else {
         ClaimLiveness::Gone
+    }
+}
+
+/// Whether `/proc/<pid>` is gone, or names a zombie or dead process. Neither
+/// can hold a file open. An unreadable `stat` proves nothing.
+#[cfg(target_os = "linux")]
+fn process_has_exited(process_path: &Path) -> bool {
+    match std::fs::read_to_string(process_path.join("stat")) {
+        Ok(stat) => stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.trim_start().chars().next())
+            .is_some_and(|state| matches!(state, 'Z' | 'X' | 'x')),
+        Err(_) => !process_path.exists(),
     }
 }
 
@@ -2260,6 +2299,20 @@ mod tests {
         );
         assert_eq!(inspect(Some(claimed_at), None), ClaimLiveness::Unknown);
         assert_eq!(inspect(None, Some(old_start)), ClaimLiveness::Unknown);
+
+        // An exited process holds nothing, however young: a zombie whose fd
+        // table cannot be read, and a pid that vanished mid-scan.
+        let young = Some(claimed_at + chrono::Duration::seconds(1));
+        std::fs::write(process.join("stat"), "123 (gh) Z 1 123 123 0 -1\n").unwrap();
+        assert_eq!(inspect(Some(claimed_at), young), ClaimLiveness::Gone);
+        std::fs::write(process.join("stat"), "123 (a) b) R 1 123 123 0 -1\n").unwrap();
+        assert_eq!(inspect(Some(claimed_at), young), ClaimLiveness::Unknown);
+        let entries: Vec<_> = std::fs::read_dir(&proc_root).unwrap().collect();
+        std::fs::remove_dir_all(&process).unwrap();
+        assert_eq!(
+            stdout_liveness_from_processes(entries, &stdout, Some(claimed_at), |_| young),
+            ClaimLiveness::Gone
+        );
     }
 
     #[test]
