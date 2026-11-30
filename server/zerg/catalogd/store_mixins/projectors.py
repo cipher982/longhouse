@@ -20,6 +20,8 @@ from sqlalchemy import or_
 from sqlalchemy import select
 from sqlalchemy import update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.engine import Connection
+from sqlalchemy.exc import OperationalError
 
 from zerg.catalogd.fact_reducer import _advance_commit_seq
 from zerg.catalogd.fact_reducer import _current_commit_seq
@@ -27,6 +29,8 @@ from zerg.catalogd.models import ProjectorState
 from zerg.catalogd.models import ProjectorStoreBinding
 from zerg.catalogd.models import SessionTombstone as LiveSessionTombstone
 from zerg.catalogd.models import StorageSession
+from zerg.catalogd.read_deadline import YieldToQueuedWrites
+from zerg.catalogd.read_deadline import bound_read_deadline
 
 # store.py imports this module after defining these, at its end.
 from zerg.catalogd.store import _PROJECTOR_REPAIR_BATCH
@@ -46,6 +50,21 @@ from zerg.catalogd.store import _projector_state_dto
 from zerg.catalogd.store import _read_snapshot
 from zerg.catalogd.store import _write_transaction
 from zerg.embedding_space import EMBEDDING_PROJECTOR_ID
+
+
+def _sampled_analyze(connection: Connection, target: str) -> None:
+    connection.exec_driver_sql("PRAGMA analysis_limit=1000")
+    try:
+        connection.exec_driver_sql(f'ANALYZE "{target}"')
+    finally:
+        connection.exec_driver_sql("PRAGMA analysis_limit=0")
+
+
+def _stamp_statistics(connection: Connection, table: str, now: datetime | None) -> None:
+    connection.exec_driver_sql(
+        "UPDATE catalog_meta SET planner_statistics_json = json_set(COALESCE(planner_statistics_json, '{}'), ?, ?) WHERE singleton = 1",
+        (f'$."{table}"', (now or datetime.now(UTC)).isoformat()),
+    )
 
 
 class ProjectorsMixin:
@@ -156,18 +175,60 @@ class ProjectorsMixin:
         if not table.replace("_", "").isalnum():
             raise ValueError(f"not a catalog table name: {table!r}")
         with _write_transaction(self.engine) as connection:
-            connection.exec_driver_sql("PRAGMA analysis_limit=1000")
-            try:
-                connection.exec_driver_sql(f'ANALYZE "{table}"')
-            finally:
-                connection.exec_driver_sql("PRAGMA analysis_limit=0")
+            _sampled_analyze(connection, table)
             # Stamped in the same transaction, per table: a restart part way
             # through the list keeps what finished and resumes with the rest.
-            connection.exec_driver_sql(
-                "UPDATE catalog_meta SET planner_statistics_json = json_set(COALESCE(planner_statistics_json, '{}'), ?, ?) WHERE singleton = 1",
-                (f'$."{table}"', (now or datetime.now(UTC)).isoformat()),
-            )
+            _stamp_statistics(connection, table, now)
         return {"sampled": 1}
+
+    def statistics_targets(self, table: str) -> list[str]:
+        """What catalogd ANALYZEs one at a time for ``table``: each index, or the table if it has none.
+
+        ANALYZE of one index writes the same sqlite_stat1 row ANALYZE of its
+        table writes for it, so the per-index passes together equal one table
+        pass, in pieces short enough to fit between live writes.
+        """
+
+        if not table.replace("_", "").isalnum():
+            raise ValueError(f"not a catalog table name: {table!r}")
+        with _read_snapshot(self.engine) as connection:
+            indexes = [str(row[1]) for row in connection.exec_driver_sql(f'PRAGMA index_list("{table}")')]
+        return [index for index in indexes if index.replace("_", "").isalnum()] or [table]
+
+    def analyze_statistics_target(self, target: str, *, yield_to: YieldToQueuedWrites | None = None) -> dict[str, int]:
+        """ANALYZE one index (or index-less table), sampled; give the writer back if a live write queues.
+
+        A table-at-a-time ANALYZE held the single writer 3.4, 12.6 and 21.4 s
+        on david010 after a deploy (2026-11-29, speed ledger), and 0.7-1.1 s
+        per large table on a 5.4 GB copy with the pages already read: every
+        heartbeat, runtime event and envelope commit queued behind it. With
+        ``yield_to`` bound, SQLite's progress handler interrupts the ANALYZE as
+        soon as live work is queued; nothing was written, and the caller runs
+        it again when the queue is clear. Returns ``{"yielded": 1}`` then.
+        """
+
+        if not target.replace("_", "").isalnum():
+            raise ValueError(f"not a catalog index or table name: {target!r}")
+        try:
+            with _write_transaction(self.engine) as connection:
+                if yield_to is None:
+                    _sampled_analyze(connection, target)
+                else:
+                    with bound_read_deadline(yield_to):
+                        _sampled_analyze(connection, target)
+        except OperationalError as exc:
+            if yield_to is not None and yield_to.tripped and "interrupted" in str(exc.orig):
+                return {"analyzed": 0, "yielded": 1}
+            raise
+        return {"analyzed": 1, "yielded": 0}
+
+    def stamp_table_statistics(self, table: str, now: datetime | None = None) -> None:
+        """Record that every statistics target of ``table`` was analyzed (planner_statistics_refreshed)."""
+
+        if not table.replace("_", "").isalnum():
+            raise ValueError(f"not a catalog table name: {table!r}")
+        with _write_transaction(self.engine) as connection:
+            _stamp_statistics(connection, table, now)
 
     def scan_projector_repairs(self) -> ProjectorRepairPlan:
         """Find the sessions ``ensure_known_projector_states`` must repair.

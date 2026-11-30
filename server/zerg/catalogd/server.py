@@ -34,6 +34,7 @@ from zerg.catalogd.protocol import ProtocolError
 from zerg.catalogd.protocol import read_frame
 from zerg.catalogd.protocol import write_frame
 from zerg.catalogd.read_deadline import ReadDeadline
+from zerg.catalogd.read_deadline import YieldToQueuedWrites
 from zerg.catalogd.read_deadline import bound_read_deadline
 from zerg.catalogd.schema import CATALOG_SCHEMA_GENERATION
 from zerg.catalogd.schema import CATALOG_SCHEMA_VERSION
@@ -92,6 +93,12 @@ _HEARTBEAT_PRUNE_MAX_BATCHES = 20
 # Startup refreshes planner statistics only when the last refresh is older.
 _PLANNER_STATISTICS_MAX_AGE = timedelta(hours=24)
 _PLANNER_STATISTICS_SLOW_TABLE_MS = 500.0
+# A statistics ANALYZE interrupted by live work retries after a backoff that
+# grows to a second. A target that keeps losing to live writes past the cap is
+# left for the next start: a writer that busy has no idle time to give it.
+_STATISTICS_RETRY_SECONDS = 0.05
+_STATISTICS_MAX_BACKOFF_SECONDS = 1.0
+_STATISTICS_MAX_YIELDS = 200
 _WRITER_RETRY_AFTER_MIN_MS = 1_000
 _WRITER_RETRY_AFTER_MAX_MS = 15_000
 
@@ -4860,15 +4867,29 @@ class CatalogDaemon:
                 if table in unanalyzed or table not in refreshed or now - refreshed[table] >= _PLANNER_STATISTICS_MAX_AGE
             ]
             slowest_ms = 0.0
+            yields = 0
+            left_due = 0
             for table in due:
                 table_started = time.perf_counter()
                 await asyncio.to_thread(self._store.warm_table_statistics_pages, table)
-                await self._run_startup_write(self._store.refresh_table_statistics, table)
+                targets = await asyncio.to_thread(self._store.statistics_targets, table)
+                analyzed = True
+                for target in targets:
+                    target_yields = await self._analyze_yielding_to_live_writes(target)
+                    if target_yields is None:
+                        analyzed = False
+                        break
+                    yields += target_yields
+                if not analyzed:
+                    # Stays due: the next start tries again.
+                    left_due += 1
+                    continue
+                await self._run_startup_write(self._store.stamp_table_statistics, table)
                 table_ms = (time.perf_counter() - table_started) * 1000.0
                 slowest_ms = max(slowest_ms, table_ms)
                 if table_ms >= _PLANNER_STATISTICS_SLOW_TABLE_MS:
-                    # The writer-held line names only the operation; this names
-                    # the table, so a slow one can be fixed rather than guessed.
+                    # Wall time, yields included; the writer-held line names
+                    # only the operation, this names the table.
                     logger.warning("catalogd statistics refresh slow table=%s elapsed_ms=%.0f", table, table_ms)
             _log_startup_stage(
                 "refresh_planner_statistics",
@@ -4876,6 +4897,8 @@ class CatalogDaemon:
                 tables=len(due),
                 skipped_recent=len(tables) - len(due),
                 slowest_table_ms=f"{slowest_ms:.0f}",
+                yields=yields,
+                left_due=left_due,
             )
             _log_startup_stage("deferred_projector_repair", repair_started)
         except asyncio.CancelledError:
@@ -4883,7 +4906,33 @@ class CatalogDaemon:
         except Exception:
             logger.exception("catalogd deferred projector repair failed")
 
-    async def _run_startup_write(self, operation, *args):
+    async def _analyze_yielding_to_live_writes(self, target: str) -> int | None:
+        """ANALYZE one statistics target in the writer's idle time; the yields it took, or None if it gave up.
+
+        Statistics are derived and can wait; a heartbeat or an envelope commit
+        cannot. The ANALYZE starts only into an empty live queue and is
+        interrupted (and redone later) when live work queues behind it, so a
+        live write waits for at most one progress-handler interval of it
+        instead of the whole pass.
+        """
+
+        assert self._store is not None and self._executor is not None
+        lanes = self._executor
+        for attempt in range(_STATISTICS_MAX_YIELDS + 1):
+            while lanes.live_work_waiting():
+                await asyncio.sleep(_STATISTICS_RETRY_SECONDS)
+            result = await self._run_startup_write(
+                self._store.analyze_statistics_target,
+                target,
+                yield_to=YieldToQueuedWrites(lanes.live_work_waiting),
+            )
+            if not result["yielded"]:
+                return attempt
+            await asyncio.sleep(min(_STATISTICS_MAX_BACKOFF_SECONDS, _STATISTICS_RETRY_SECONDS * (attempt + 1)))
+        logger.warning("catalogd statistics refresh gave up target=%s yields=%d; it stays due", target, _STATISTICS_MAX_YIELDS + 1)
+        return None
+
+    async def _run_startup_write(self, operation, *args, **kwargs):
         # A pending deployment records its activation only on a closed, idle
         # writer, and a drain waits for in-flight writes, so the repair writes
         # only while admission is open: at runtime reopen on a cutover, at once
@@ -4895,7 +4944,7 @@ class CatalogDaemon:
         # queued ahead of live writes after every restart (2026-11-16/17).
         while True:
             try:
-                return await self._run_store(operation, *args, lane=DERIVED)
+                return await self._run_store(operation, *args, lane=DERIVED, **kwargs)
             except CatalogWriterClosed:
                 await asyncio.sleep(0.25)
             except CatalogWriterBusy:

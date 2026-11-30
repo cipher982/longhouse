@@ -8,7 +8,9 @@ Each read runs with a ``ReadDeadline`` bound to its worker thread. Every
 catalog connection carries a SQLite progress handler that interrupts the
 running statement when the deadline bound to the thread running it has
 passed. Writer and maintenance threads never bind one, so a write is never
-interrupted. A read shared by several callers keeps one deadline, extended to
+interrupted, with one exception: a planner statistics refresh (ANALYZE) binds a
+``YieldToQueuedWrites`` instead, which fires as soon as a live write is queued
+behind it. A read shared by several callers keeps one deadline, extended to
 the latest of theirs, so it is cut only when the last caller has given up.
 """
 
@@ -17,6 +19,7 @@ from __future__ import annotations
 import threading
 import time
 from contextlib import contextmanager
+from typing import Callable
 from typing import Iterator
 
 # SQLite virtual machine instructions between progress-handler calls. A
@@ -67,8 +70,29 @@ class ReadDeadline:
             return self.tripped
 
 
+class YieldToQueuedWrites:
+    """Fires once ``waiting()`` reports a write queued behind the statement running now.
+
+    It has ReadDeadline's handler interface, so the same progress handler
+    interrupts the statement. Only work that is safe to abandon and redo binds
+    one: the statement fails with "interrupted", its transaction rolls back,
+    and the caller tries again once the queue is clear.
+    """
+
+    __slots__ = ("tripped", "_waiting")
+
+    def __init__(self, waiting: Callable[[], bool]) -> None:
+        self.tripped = False
+        self._waiting = waiting
+
+    def trip_if_expired(self) -> bool:
+        if not self.tripped and self._waiting():
+            self.tripped = True
+        return self.tripped
+
+
 @contextmanager
-def bound_read_deadline(deadline: ReadDeadline) -> Iterator[None]:
+def bound_read_deadline(deadline: ReadDeadline | YieldToQueuedWrites) -> Iterator[None]:
     previous = getattr(_bound, "deadline", None)
     _bound.deadline = deadline
     try:
