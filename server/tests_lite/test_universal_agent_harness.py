@@ -1189,6 +1189,20 @@ def test_old_new_release_diff_compares_explicit_proof_artifacts(tmp_path: Path) 
     assert operation["level"] == "artifact_diff"
 
 
+def _non_passing_suite_rows(payload: dict) -> list[dict]:
+    """Name what turned a full action suite red: a bare verdict mismatch says nothing."""
+    rows: list[dict] = []
+    for result in payload.get("results", []):
+        suite_path = result.get("data", {}).get("full_action_suite_path")
+        if not suite_path or not Path(suite_path).is_file():
+            rows.append({"result": result.get("status"), "error": str(result.get("error") or result.get("message"))[:500]})
+            continue
+        for row in json.loads(Path(suite_path).read_text(encoding="utf-8")).get("results", []):
+            if row.get("status") != "pass":
+                rows.append({key: str(row.get(key))[:500] for key in ("scenario", "status", "failure_code", "message", "error")})
+    return rows
+
+
 @pytest.mark.timeout(240)
 def test_full_action_suite_uses_provider_scoped_old_new_artifacts(tmp_path: Path, monkeypatch) -> None:
     from zerg.qa import codex_provider_release_canary
@@ -1235,7 +1249,7 @@ def test_full_action_suite_uses_provider_scoped_old_new_artifacts(tmp_path: Path
     # old/new artifact test does not supply the installed live canary, so that
     # unrelated evidence gap is explicit without turning a passing proof diff
     # into a semantic failure.
-    assert payload["verdict"] == "yellow"
+    assert payload["verdict"] == "yellow", _non_passing_suite_rows(payload)
     execution_rows = {row["action_id"]: row for row in payload["provider_execution_coverage_matrix"]["actions"]}
     assert execution_rows["old_new_release_diff"]["coverage_status_counts"] == {"pass": len(providers)}
     for result in payload["results"]:
