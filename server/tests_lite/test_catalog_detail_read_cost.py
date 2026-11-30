@@ -114,7 +114,9 @@ def test_latest_provider_facts_are_the_ranked_rows_without_ranking_history(tmp_p
         plans = [
             str(row)
             for statement in set(seeks)
-            for row in connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", ("x", "turn.usage", 1, 0)).all()
+            for row in connection.exec_driver_sql(
+                f"EXPLAIN QUERY PLAN {statement}", ("x", "turn.usage", 1, 0)[: statement.count("?")]
+            ).all()
         ]
     assert len(seeks) == len(sessions) * len(catalog_store._LATEST_PROVIDER_FACT_LIMITS)
     assert all("ix_session_provider_facts_session_kind_at" in plan for plan in plans if "SEARCH" in plan or "SCAN" in plan), plans

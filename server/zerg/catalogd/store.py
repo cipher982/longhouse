@@ -1988,21 +1988,31 @@ def _session_read_provider_facts(connection: Connection, *, session_id: str, pag
     return [_provider_fact_dto(row) for row in rows]
 
 
+_LATEST_PROVIDER_FACTS_SEEK = text(
+    "SELECT "
+    + ", ".join(column.name for column in SessionProviderFact.__table__.c)
+    + " FROM session_provider_facts INDEXED BY ix_session_provider_facts_session_kind_at"
+    " WHERE session_id = :session_id AND kind = :kind"
+    " ORDER BY at DESC, source_position DESC, id DESC LIMIT :limit"
+).columns(*SessionProviderFact.__table__.c)
+
+
 def _latest_provider_facts_by_session(connection: Connection, *, session_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
     """Newest HUD provider facts per session for catalog detail reads."""
     if not session_ids:
         return {}
-    table = SessionProviderFact.__table__
-    newest_first = (table.c.at.desc(), table.c.source_position.desc(), table.c.id.desc())
     # One newest-first seek per (session, kind) on ix_session_provider_facts_session_kind_at.
     # A row_number() window over every fact of these kinds ranked the whole
     # history to keep a handful: 21 ms of the 29 ms detail read for a dogfood
     # session with 5,227 turn.usage facts, against ~1 ms for the seeks.
+    # The index is named, not left to the planner: with some statistics it picks
+    # ix_session_provider_facts_kind_at and walks every session's facts of the kind.
     by_session: dict[str, list[dict[str, Any]]] = {}
     for session_id in dict.fromkeys(session_ids):
         for kind, limit in _LATEST_PROVIDER_FACT_LIMITS:
             for row in connection.execute(
-                select(table).where(table.c.session_id == session_id, table.c.kind == kind).order_by(*newest_first).limit(limit)
+                _LATEST_PROVIDER_FACTS_SEEK,
+                {"session_id": session_id, "kind": kind, "limit": limit},
             ).mappings():
                 by_session.setdefault(session_id, []).append(_provider_fact_dto(row))
     return by_session
