@@ -227,7 +227,7 @@ export function isFinalAnswerTool(toolName: string): boolean {{
 }}
 
 // --- Shell classifier constants (grammar is handwritten in shellSalience.ts;
-// parity with Swift is enforced by config/shell-salience-fixtures.json). ---
+// config/shell-salience-fixtures.json is its conformance corpus). ---
 
 /** Lowercased; compare with `name.toLowerCase()`. */
 export const SHELL_TOOLS: ReadonlySet<string> = new Set({json.dumps([t.lower() for t in shell["shell_tools"]])});
@@ -387,8 +387,8 @@ public enum ToolTiers {{
     }}
 }}
 
-// --- Shell classifier constants (grammar is handwritten in ShellSalience.swift;
-// parity with TS is enforced by config/shell-salience-fixtures.json). ---
+// --- Shell classifier constants (the grammar is handwritten in web
+// shellSalience.ts, which the iOS transcript embed runs). ---
 
 public enum ShellClassifierConstants {{
     /// Lowercased; compare with `name.lowercased()`.

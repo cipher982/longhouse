@@ -168,7 +168,7 @@
     "gdrive":     { "icon": "G", "color": "success" }
   },
   "mcp_default_tier": "noise",
-  "_shell_classifier": "Content-aware salience for shell tools (matched case-insensitively, so Bash covers bash and shell covers Cursor Shell) (docs/specs/timeline-reading-experience.md, Change B). The generator emits these as constants; the grammar lives handwritten in web/src/shared/session/model/shellSalience.ts and ios/Sources/Shared/Transcript/ShellSalience.swift, kept in lockstep by config/shell-salience-fixtures.json.",
+  "_shell_classifier": "Content-aware salience for shell tools (matched case-insensitively, so Bash covers bash and shell covers Cursor Shell) (docs/specs/timeline-reading-experience.md, Change B). The generator emits these as constants; the grammar lives handwritten in web/src/shared/session/model/shellSalience.ts, which web and the iOS transcript embed both run, and config/shell-salience-fixtures.json is its conformance corpus.",
   "shell_classifier": {
     "shell_tools": ["Bash", "shell", "shell_command", "exec_command", "run_shell_command", "run_terminal_cmd", "run_command", "exec", "local_shell_call"],
     "read_only_commands": [

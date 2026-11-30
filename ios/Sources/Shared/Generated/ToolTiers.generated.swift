@@ -244,8 +244,8 @@ public enum ToolTiers {
     }
 }
 
-// --- Shell classifier constants (grammar is handwritten in ShellSalience.swift;
-// parity with TS is enforced by config/shell-salience-fixtures.json). ---
+// --- Shell classifier constants (the grammar is handwritten in web
+// shellSalience.ts, which the iOS transcript embed runs). ---
 
 public enum ShellClassifierConstants {
     /// Lowercased; compare with `name.lowercased()`.

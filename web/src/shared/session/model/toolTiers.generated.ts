@@ -269,7 +269,7 @@ export function isFinalAnswerTool(toolName: string): boolean {
 }
 
 // --- Shell classifier constants (grammar is handwritten in shellSalience.ts;
-// parity with Swift is enforced by config/shell-salience-fixtures.json). ---
+// config/shell-salience-fixtures.json is its conformance corpus). ---
 
 /** Lowercased; compare with `name.toLowerCase()`. */
 export const SHELL_TOOLS: ReadonlySet<string> = new Set(["bash", "shell", "shell_command", "exec_command", "run_shell_command", "run_terminal_cmd", "run_command", "exec", "local_shell_call"]);
