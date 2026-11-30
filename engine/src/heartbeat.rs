@@ -2083,6 +2083,59 @@ fn control_observed_at(
     envelope_observed_at.to_string()
 }
 
+/// Lease on an Antigravity control fact; the Runtime Host serves it as current
+/// until `observed_at` plus this.
+const ANTIGRAVITY_CONTROL_LEASE_TTL_MS: u64 = 15 * 60 * 1000;
+
+static RENEWED_CONTROL_OBSERVED_AT: LazyLock<
+    std::sync::Mutex<HashMap<(String, String, String), (String, DateTime<Utc>, String)>>,
+> = LazyLock::new(Default::default);
+
+/// `observed_at` for a control fact that is restated only when it changes or
+/// its lease needs renewing.
+///
+/// `observed_at` is part of the fact's evidence hash, so stamping every scan
+/// with the scan time made each heartbeat a changed fact: the Runtime Host
+/// rewrote the catalog head and its receipt and woke the session's stream for
+/// a fact that said nothing new (about 69 Antigravity control facts a minute on
+/// one machine). Like `continuation_evidence_digest`, this compares everything
+/// except the timestamp: an unchanged fact keeps the time it was first stated,
+/// any change is stamped with this scan at once, and an unchanged fact is
+/// renewed once a third of its lease has passed, so the served lease
+/// (`observed_at + lease_ttl_ms`) never lapses while the engine runs.
+fn renewed_control_observed_at(
+    machine_id: &str,
+    fact: &ControlEvidence,
+    now: DateTime<Utc>,
+    envelope_observed_at: &str,
+) -> String {
+    let key = (
+        machine_id.to_string(),
+        fact.provider.clone(),
+        fact.session_id.clone(),
+    );
+    let content = serde_json::to_string(&ControlEvidence {
+        observed_at: String::new(),
+        ..fact.clone()
+    })
+    .expect("typed control evidence must serialize");
+    let renew_after = chrono::Duration::milliseconds((fact.lease_ttl_ms / 3) as i64);
+    let Ok(mut stated) = RENEWED_CONTROL_OBSERVED_AT.lock() else {
+        return envelope_observed_at.to_string();
+    };
+    if let Some((stated_content, stated_now, stated_at)) = stated.get(&key) {
+        let age = now.signed_duration_since(*stated_now);
+        if *stated_content == content && age >= chrono::Duration::zero() && age < renew_after {
+            return stated_at.clone();
+        }
+    }
+    if stated.len() > 8192 {
+        stated.clear();
+    }
+    stated.insert(key, (content, now, envelope_observed_at.to_string()));
+    envelope_observed_at.to_string()
+}
+
 /// Regroup the flattened candidate identities into their reducer families.
 fn family_identities(candidates: &[EvidenceIdentity]) -> [Vec<EvidenceIdentity>; 7] {
     let mut families: [Vec<EvidenceIdentity>; 7] = Default::default();
@@ -2216,7 +2269,7 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
             continue;
         };
         let attached = antigravity_control_is_live(observation, now);
-        control.push(ControlEvidence {
+        let mut fact = ControlEvidence {
             authority_class: "provider_control".to_string(),
             provider: "antigravity".to_string(),
             // PTY-launched sessions record `provider_pid` and own the terminal;
@@ -2236,10 +2289,13 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
             state: if attached { "attached" } else { "detached" }.to_string(),
             bridge_status: Some(if attached { "ready" } else { "unavailable" }.to_string()),
             thread_subscription_status: None,
-            lease_ttl_ms: 15 * 60 * 1000,
+            lease_ttl_ms: ANTIGRAVITY_CONTROL_LEASE_TTL_MS,
             source: "antigravity_hook_scan".to_string(),
-            observed_at: envelope_observed_at.clone(),
-        });
+            observed_at: String::new(),
+        };
+        fact.observed_at =
+            renewed_control_observed_at(machine_id, &fact, now, &envelope_observed_at);
+        control.push(fact);
     }
     let scanned_continuation;
     let continuation_observations = if let Some(observations) = continuation_observations {
@@ -7925,6 +7981,95 @@ mod tests {
         assert_eq!(control.len(), 1);
         assert_eq!(control[0].state, "detached");
         assert!(control[0].granted_operations.is_empty());
+    }
+
+    #[test]
+    fn unchanged_antigravity_control_is_restated_only_at_renewal_and_a_change_goes_out_at_once() {
+        // Every scan used to stamp each Antigravity control fact with the scan
+        // time. `observed_at` is hashed, so a fact that said nothing new was a
+        // changed fact every heartbeat, and the Runtime Host rewrote its head.
+        let start = parse_utc(Some("2026-11-30T12:00:00Z")).unwrap();
+        let machine = "agy-renewal-test";
+        let mut observation = antigravity_observation(None, true);
+        observation.session_id = "agy-renewal".to_string();
+        observation.provider_pid = Some(4242);
+        observation.provider_alive = true;
+        let beat = |observation: &AntigravityHookObservation, now: DateTime<Utc>| {
+            let evidence = machine_evidence_from_observations(
+                machine,
+                &[],
+                std::slice::from_ref(observation),
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+                true,
+                true,
+                now,
+                Some(&[]),
+                0,
+            );
+            let control = evidence
+                .control
+                .iter()
+                .find(|fact| fact.session_id == "agy-renewal")
+                .cloned()
+                .expect("owned session has a control fact");
+            let identity = evidence
+                .candidate_identities
+                .iter()
+                .find(|identity| {
+                    identity.fact_family == "control" && identity.source == "antigravity_hook_scan"
+                })
+                .cloned()
+                .expect("control identity");
+            (control, identity)
+        };
+        // What the Runtime Host has already applied; a fact whose hash matches
+        // is not a change, so the heartbeat has nothing new to say about it.
+        let mut host = AcknowledgedEvidenceHashes::default();
+        let ack = |host: &mut AcknowledgedEvidenceHashes, identity: &EvidenceIdentity| {
+            host.record_send_result(
+                &Ok(HeartbeatPostAck {
+                    evidence_ack: Some("applied".to_string()),
+                    evidence_refused: None,
+                }),
+                std::slice::from_ref(identity),
+            );
+        };
+
+        let (first, first_identity) = beat(&observation, start);
+        assert_eq!(first.state, "attached");
+        assert_eq!(first.observed_at, start.to_rfc3339());
+        ack(&mut host, &first_identity);
+        let lease = chrono::Duration::milliseconds(first.lease_ttl_ms as i64);
+        let renewal_at = start + lease / 3;
+
+        // Unchanged heartbeats up to the renewal point restate nothing.
+        let mut at = start + chrono::Duration::seconds(60);
+        while at < renewal_at {
+            let (unchanged, identity) = beat(&observation, at);
+            assert_eq!(unchanged.observed_at, first.observed_at, "at {at}");
+            assert!(!host.identity_changed(&identity), "at {at}");
+            at += chrono::Duration::seconds(60);
+        }
+
+        // Renewed a third of the way into the lease, long before it lapses.
+        let (renewed, renewed_identity) = beat(&observation, renewal_at);
+        assert_eq!(renewed.observed_at, renewal_at.to_rfc3339());
+        assert!(host.identity_changed(&renewed_identity));
+        assert!(parse_utc(Some(&first.observed_at)).unwrap() + lease > renewal_at);
+        ack(&mut host, &renewed_identity);
+
+        // A change is stamped with the scan that saw it, not held.
+        let changed_at = renewal_at + chrono::Duration::seconds(30);
+        observation.provider_alive = false;
+        let (changed, changed_identity) = beat(&observation, changed_at);
+        assert_eq!(changed.state, "detached");
+        assert_eq!(changed.observed_at, changed_at.to_rfc3339());
+        assert!(host.identity_changed(&changed_identity));
     }
 
     #[test]
