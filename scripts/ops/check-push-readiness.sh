@@ -18,7 +18,7 @@ git fetch --quiet "$remote" main 2>/dev/null || true
 
 
 # The verifier/subject import allowlist only shrinks: no new crossing import, no new entry
-# (scripts/ci/verifier_boundary.py; control-plane spec provider-factory-findings-loop.md 3.3a).
+# (scripts/ci/verifier_boundary.py).
 # Without a resolvable $remote/main the growth comparison is skipped, like the fetch below.
 boundary_base=()
 if git rev-parse --verify --quiet "$remote/main^{commit}" >/dev/null; then

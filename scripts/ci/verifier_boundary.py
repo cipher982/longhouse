@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The verifier/subject import boundary and the verifier digest.
 
-The provider factory's verifier (the oracles and producers that judge a run) must
-not depend on the code it judges, and the subject must not depend on the verifier.
-This is step 3.3a of `control-plane/docs/specs/provider-factory-findings-loop.md`.
+The verifier (the QA oracles and producers behind Terminal Truth and Hosted Live QA)
+must not depend on the code it judges, and the subject must not depend on the verifier.
+The rule came from the retired provider factory; it still guards the release gates.
 
 Sides, by path:
   verifier   server/zerg/qa/**  and  scripts/qa/provider-control-e2e-canary.py
@@ -18,8 +18,8 @@ ratchet: a new edge fails, a listed edge that no longer exists fails (delete the
 line), and with --base REV an entry the base did not already carry fails.
 
 `verifier_digest` is a sha256 over {path: sha256(file bytes)} of the verifier files.
-The provider factory computes the same digest over the files it pins
-(control-plane provider_factory/verifier.py); both sides carry the same golden vector.
+`make ship` and push-readiness print it as a receipt of which oracle version judged a
+commit. The provider factory that also pinned it is retired (2026-11-21).
 
   verifier_boundary.py [check] [--root DIR] [--rev REV] [--base REV]
   verifier_boundary.py digest [--root DIR] [--paths-file FILE]

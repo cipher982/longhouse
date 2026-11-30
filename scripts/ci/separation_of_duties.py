@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Separation of duties: no single commit changes both the verifier and the code it judges.
 
-The provider factory's verifier decides whether the product works. An agent that can edit the oracle and the
-product in one commit can make a red check green by weakening the check, and nothing downstream can tell. Each
+The verifier (the QA oracles behind Terminal Truth and Hosted Live QA, which gate releases) decides whether the
+product works. An agent that can edit the oracle and the product in one commit can make a red check green by weakening the check, and nothing downstream can tell. Each
 commit may therefore touch only one of these classes:
 
   verifier  server/zerg/qa/**, the provider-control canary script, server/zerg/provider_contract/** (shared proof
