@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Generate TypeScript and Swift tool-tier modules from config/tool-tiers.json.
+"""Generate the TypeScript tool-tier module from config/tool-tiers.json.
 
 Single source of truth: config/tool-tiers.json.
-Outputs:
-  - web/src/shared/session/model/toolTiers.generated.ts
-  - ios/Sources/Shared/Generated/ToolTiers.generated.swift
+Output: web/src/shared/session/model/toolTiers.generated.ts (web and the iOS
+transcript embed both run it).
 """
 from __future__ import annotations
 
@@ -15,7 +14,6 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 CONFIG = REPO / "config" / "tool-tiers.json"
 TS_OUT = REPO / "web" / "src" / "shared" / "session" / "model" / "toolTiers.generated.ts"
-SWIFT_OUT = REPO / "ios" / "Sources" / "Shared" / "Generated" / "ToolTiers.generated.swift"
 
 
 def load() -> dict:
@@ -36,10 +34,6 @@ def validate(data: dict) -> None:
         status = meta.get("status")
         if not isinstance(status, str) or not status.strip():
             raise ValueError(f"tool {name!r}: missing `status` phrase")
-        for field in ("icon", "label", "status"):
-            # render_swift interpolates these into string literals unescaped.
-            if any(ch in str(meta.get(field, "")) for ch in '"\\\n'):
-                raise ValueError(f"tool {name!r}: {field} must not contain a quote, backslash or newline")
         key = name.lower()
         if key in seen:
             raise ValueError(f"tools {seen[key]!r} and {name!r} differ only in case; lookup is case-insensitive, keep one")
@@ -238,159 +232,10 @@ export const SHELL_DEFAULT_READ_AGGREGATE: ToolAggregate = {json.dumps(shell["de
 """
 
 
-def render_swift(data: dict) -> str:
-    tools = data["tools"]
-    final_answer_tools_swift = ", ".join(f'"{t}"' for t in data.get("final_answer_tools", []))
-    mcp_ns = data["mcp_namespaces"]
-    default_aggregate = data.get("default_aggregate", None)
-    mcp_default_aggregate = data.get("mcp_default_aggregate", None)
-
-    def swift_aggregate(value: object) -> str:
-        if value is None:
-            return "nil"
-        return f".{value}"
-
-    tool_entries = []
-    for name, meta in tools.items():
-        aggregate = meta.get("aggregate", default_aggregate)
-        tool_entries.append(
-            f'        "{name}": ToolTierMeta(tier: .{meta["tier"]}, '
-            f'aggregate: {swift_aggregate(aggregate)}, '
-            f'icon: "{meta["icon"]}", label: "{meta["label"]}", color: .{meta["color"]}, '
-            f'status: "{meta["status"]}"),'
-        )
-
-    mcp_entries = []
-    for ns, meta in mcp_ns.items():
-        mcp_entries.append(
-            f'        "{ns}": McpNamespaceMeta(icon: "{meta["icon"]}", color: .{meta["color"]}),'
-        )
-
-    return f"""// @generated from config/tool-tiers.json — do not edit by hand.
-// Run: python3 scripts/generate/tool_tiers.py
-
-import Foundation
-
-public enum ToolTier: String, Sendable {{
-    case noise
-    case context
-    case action
-}}
-
-public enum ToolAggregate: String, Sendable {{
-    case search
-    case read
-    case list
-    case wait
-}}
-
-public enum ToolColorToken: String, Sendable {{
-    case brand, cyan, success, warning, secondary, tertiary, accent, muted
-}}
-
-public struct ToolTierMeta: Sendable {{
-    public let tier: ToolTier
-    public let aggregate: ToolAggregate?
-    public let icon: String
-    public let label: String
-    public let color: ToolColorToken
-    public let status: String
-}}
-
-public struct McpNamespaceMeta: Sendable {{
-    public let icon: String
-    public let color: ToolColorToken
-}}
-
-public enum ToolTiers {{
-    public static let defaultTier: ToolTier = .{data["default_tier"]}
-    public static let mcpDefaultTier: ToolTier = .{data["mcp_default_tier"]}
-    public static let defaultAggregate: ToolAggregate? = {swift_aggregate(default_aggregate)}
-    public static let mcpDefaultAggregate: ToolAggregate? = {swift_aggregate(mcp_default_aggregate)}
-
-    public static let tools: [String: ToolTierMeta] = [
-{chr(10).join(tool_entries)}
-    ]
-
-    /// Lowercased tool name -> entry; lookup is case-insensitive on every surface.
-    private static let toolsByLower: [String: ToolTierMeta] = Dictionary(
-        uniqueKeysWithValues: tools.map {{ ($0.key.lowercased(), $0.value) }}
-    )
-
-    public static let mcpNamespaces: [String: McpNamespaceMeta] = [
-{chr(10).join(mcp_entries)}
-    ]
-
-    public struct Resolved: Sendable {{
-        public let tier: ToolTier
-        public let aggregate: ToolAggregate?
-        public let icon: String
-        public let label: String
-        public let color: ToolColorToken
-        public let status: String
-        public let mcpNamespace: String?
-    }}
-
-    public static func resolve(_ name: String) -> Resolved {{
-        if let mcp = parseMcp(name) {{
-            let ns = mcp.namespace.lowercased()
-            let parts = Set(ns.split(whereSeparator: {{ $0 == "-" || $0 == "_" }}).map(String.init))
-            for (prefix, meta) in mcpNamespaces {{
-                if ns == prefix || parts.contains(prefix) ||
-                   ns.hasPrefix(prefix + "-") || ns.hasPrefix(prefix + "_") {{
-                    return Resolved(tier: mcpDefaultTier, aggregate: mcpDefaultAggregate,
-                                    icon: meta.icon, label: mcp.method, color: meta.color,
-                                    status: mcpStatus(mcp.method), mcpNamespace: mcp.namespace)
-                }}
-            }}
-            return Resolved(tier: mcpDefaultTier, aggregate: mcpDefaultAggregate, icon: "M",
-                            label: mcp.method, color: .muted,
-                            status: mcpStatus(mcp.method), mcpNamespace: mcp.namespace)
-        }}
-        if let known = tools[name] ?? toolsByLower[name.lowercased()] {{
-            return Resolved(tier: known.tier, aggregate: known.aggregate, icon: known.icon,
-                            label: known.label, color: known.color, status: known.status,
-                            mcpNamespace: nil)
-        }}
-        let fallbackIcon = String(name.first.map {{ String($0).uppercased() }} ?? " ")
-        return Resolved(tier: defaultTier, aggregate: defaultAggregate, icon: fallbackIcon,
-                        label: name, color: .muted, status: "Using \\(name)", mcpNamespace: nil)
-    }}
-
-    private static func mcpStatus(_ method: String) -> String {{
-        "Using " + method.replacingOccurrences(of: "_", with: " ")
-    }}
-
-    public static func tier(_ name: String) -> ToolTier {{
-        resolve(name).tier
-    }}
-
-    public static func aggregate(_ name: String) -> ToolAggregate? {{
-        resolve(name).aggregate
-    }}
-
-    /// Tools whose call input IS the agent's final answer (schema-constrained
-    /// returns). Timeline builders render the payload as the closing assistant
-    /// message instead of an opaque tool row.
-    public static let finalAnswerTools: Set<String> = [{final_answer_tools_swift}]
-
-    public static func isFinalAnswerTool(_ name: String) -> Bool {{
-        let lower = name.lowercased()
-        return finalAnswerTools.contains {{ $0.lowercased() == lower }}
-    }}
-
-    private static func parseMcp(_ name: String) -> (namespace: String, method: String)? {{
-        let parts = name.components(separatedBy: "__")
-        guard parts.count == 3, parts[0] == "mcp" else {{ return nil }}
-        return (parts[1], parts[2])
-    }}
-}}
-"""
-
 
 def main() -> int:
     data = load()
-    outputs = {TS_OUT: render_ts(data), SWIFT_OUT: render_swift(data)}
+    outputs = {TS_OUT: render_ts(data)}
     if "--check" in sys.argv[1:]:
         stale = [path for path, text in outputs.items() if not path.is_file() or path.read_text() != text]
         for path in stale:

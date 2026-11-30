@@ -1192,7 +1192,7 @@ validate-provider-brands: ## @internal Provider brand config drift check
 		exit 1; \
 	fi
 
-validate-tool-tiers: ## @internal Tool-tier config drift check (TypeScript and Swift outputs)
+validate-tool-tiers: ## @internal Tool-tier config drift check (TypeScript output)
 	@python3 scripts/generate/tool_tiers.py --check
 
 validate-makefile: ## @internal Verify .PHONY vs documented targets
