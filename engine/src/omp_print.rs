@@ -1,4 +1,4 @@
-//! OMP Console turns through the stock `omp -p --mode json` surface.
+//! OMP Console turns through the stock `omp --mode rpc` surface.
 //!
 //! OMP is Pi-shaped, but its native archive and identity rules are separate.
 //! Fresh runs let OMP create its source and capture the exact path it reports;

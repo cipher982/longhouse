@@ -1,7 +1,8 @@
-//! Pi Console turns through stock `pi -p`.
+//! Pi Console turns through stock `pi --mode rpc`.
 //!
-//! Turn-scoped one-shot adapter: one bounded stock `pi -p --mode json`
-//! invocation per Console turn. The JSON event stream is projected live while
+//! Turn-scoped adapter: one bounded stock `pi --mode rpc` process per Console
+//! turn, fed its prompt as an RPC command over a FIFO stdin and stopped once
+//! the agent settles. The JSON event stream is projected live while
 //! Pi's native JSONL remains the only durable transcript. Native identity is
 //! reserved before spawn and exact session files are verified for every resume.
 

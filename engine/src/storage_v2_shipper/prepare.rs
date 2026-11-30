@@ -11,8 +11,8 @@ use super::*;
 /// accepted, so a rewound client re-sends bytes that land nowhere. Minting a
 /// replacement epoch is what the Cursor path does when its render revision
 /// changes, and it is what makes the host treat the same bytes as new
-/// material. Events still deduplicate by hash, so history is refreshed rather
-/// than duplicated.
+/// material. The host retires the old epoch's envelopes and render objects
+/// when the new one commits, so history is replaced rather than duplicated.
 ///
 /// Returns the new epoch, or `None` when the source was never shipped and a
 /// normal ship will pick it up anyway.

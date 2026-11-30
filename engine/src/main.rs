@@ -598,9 +598,9 @@ enum Commands {
         #[arg(long)]
         require_reply_evidence: bool,
 
-        /// When using --file, rewind the source and re-parse it from the start.
-        /// Reaches sessions ingested before the parser learned to recover their
-        /// workspace; re-shipped events deduplicate by hash on the host.
+        /// When using --file, re-parse the whole file under a new source epoch.
+        /// The host retires everything the old epoch shipped and serves the
+        /// re-parsed copy, so this refreshes a session after a parser fix.
         #[arg(long)]
         replay: bool,
     },

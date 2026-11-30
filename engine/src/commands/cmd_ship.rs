@@ -317,7 +317,7 @@ pub async fn cmd_ship_file(
             Some(epoch) => tracing::info!(
                 path = %path.display(),
                 source_epoch = %epoch,
-                "Opened a replacement epoch for replay; the host deduplicates re-shipped events by hash"
+                "Opened a replacement epoch for replay; the host retires the old epoch's events"
             ),
             None => tracing::info!(
                 path = %path.display(),
