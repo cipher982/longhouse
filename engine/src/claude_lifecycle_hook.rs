@@ -131,13 +131,13 @@ fn persist_presence_and_edges(
         }
         if is_permission_prompt(event, input) {
             release_held_permissions(home, session_id)?;
-        } else if matches!(
-            event,
-            "SessionStart" | "UserPromptSubmit" | "Stop" | "SessionEnd"
-        ) {
-            // No permission dialog of this session can be open at a turn
-            // boundary, so a request still held here was answered by another
+        } else if matches!(event, "SessionStart" | "Stop" | "SessionEnd") {
+            // No permission dialog of this session can be open once its turn
+            // has ended, so a request still held here was answered by another
             // hook or denied, and must never be published later.
+            // `UserPromptSubmit` is left out on purpose: a prompt queued while
+            // a dialog waits may be submitted into the running turn, and
+            // clearing then would hide the approval the user still owes.
             clear_held_permissions(home, session_id);
         }
     }
@@ -2500,6 +2500,22 @@ mod tests {
             handle_input(&hook("Stop", json!({}))).unwrap();
             handle_input(&permission_prompt()).unwrap();
             assert!(opened_permissions().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_prompt_submitted_while_a_dialog_waits_does_not_hide_it() {
+        let home = tempfile::tempdir().unwrap();
+        with_home(home.path(), || {
+            handle_input(&permission_request("rm -rf build")).unwrap();
+            handle_input(&hook(
+                "UserPromptSubmit",
+                json!({"prompt": "also check docs"}),
+            ))
+            .unwrap();
+            age_held_permissions(home.path(), "sess-permission", 6);
+            handle_input(&permission_prompt()).unwrap();
+            assert_eq!(opened_permissions().len(), 1);
         });
     }
 
