@@ -280,12 +280,15 @@ runs:
         set +e
         rc=0
         declare -A home=([claude]=.claude/projects [codex]=.codex/sessions [pi]=.pi [omp]=.omp [opencode]=.local/share/opencode [antigravity]=.gemini)
+        # census.json is {provider: "ok" | why not}: the nightly bumps each provider on its own results.
+        results=()
         for p in ${TT_PROVIDERS//,/ }; do
           mapfile -t roots < <(find "$TT_SCRATCH_ROOT" -type d -path "*/h/${home[$p]}" 2>/dev/null)
           echo "census $p: ${#roots[@]} provider homes"
-          if [[ "${#roots[@]}" == 0 ]]; then echo "::error::census $p: no provider home under $TT_SCRATCH_ROOT (was the shard scratch deleted?)"; rc=1; continue; fi
-          python3 scripts/qa/transcript_census.py check --provider "$p" "${roots[@]}" || { echo "::error::transcript census failed for $p"; rc=1; }
+          if [[ "${#roots[@]}" == 0 ]]; then echo "::error::census $p: no provider home under $TT_SCRATCH_ROOT (was the shard scratch deleted?)"; rc=1; results+=("$p=no provider home to read"); continue; fi
+          if python3 scripts/qa/transcript_census.py check --provider "$p" "${roots[@]}"; then results+=("$p=ok"); else echo "::error::transcript census failed for $p"; rc=1; results+=("$p=transcript census failed"); fi
         done
+        python3 -c 'import json,sys; print(json.dumps(dict(item.split("=", 1) for item in sys.argv[2:]), indent=2)); open(sys.argv[1], "w").write(json.dumps(dict(item.split("=", 1) for item in sys.argv[2:])))' "$TT_OUT/census.json" "${results[@]}"
         exit $rc
     - name: Collect recordings and keep the results
       if: always()

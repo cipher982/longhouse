@@ -15,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PINS = ROOT / "scripts" / "ci" / "terminal-truth-providers.toml"
 SUMMARY = ROOT / "scripts" / "ci" / "terminal_truth_summary.py"
+BUMP = ROOT / "scripts" / "ci" / "provider_bump.py"
 WORKFLOW = ROOT / ".github" / "actions" / "terminal-truth" / "action.yml"  # the steps; CI and the nightly call it
 CI = ROOT / ".github" / "workflows" / "contract-first-ci.yml"
 NIGHTLY = ROOT / ".github" / "workflows" / "provider-nightly.yml"
@@ -428,6 +429,110 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("::error::terminal truth NEW failure claude/helm [thinking]", result.stdout)
         self.assertIn("::warning::terminal truth still failing pi/helm [tool]", result.stdout)
+
+
+PINS_TEXT = """# comment kept
+[codex]
+kind = "npm"
+package = "@openai/codex"
+version = "1.0.0"
+binary = "codex"
+reports = "codex-cli 1.0.0"
+
+[omp]
+kind = "omp"
+version = "19.1.0"
+binary = "omp"
+reports = "omp/19.1.0"
+
+[pi]
+kind = "npm"
+package = "@earendil-works/pi-coding-agent"
+version = "1.7.0"
+binary = "pi"
+reports = "1.7.0"
+"""
+CANDIDATE_TEXT = PINS_TEXT.replace("1.0.0", "1.1.0").replace("19.1.0", "19.4.0")
+ALL_OK = {"codex": "ok", "omp": "ok", "pi": "ok"}
+
+
+class BumpTests(unittest.TestCase):
+    """The nightly moves each provider on its own checks (scripts/ci/provider_bump.py)."""
+
+    def bump(self, gate, census=ALL_OK, live=ALL_OK):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "current.toml").write_text(PINS_TEXT)
+            (root / "candidate.toml").write_text(CANDIDATE_TEXT)
+            args = [sys.executable, str(BUMP), str(root / "current.toml"), str(root / "candidate.toml")]
+            for name, value in (("gate", gate), ("census", census), ("live", live)):
+                if value is not None:
+                    (root / f"{name}.json").write_text(json.dumps(value))
+                args += [f"--{name}", str(root / f"{name}.json")]
+            args += ["--out-pins", str(root / "out.toml"), "--report", str(root / "drift.json"), "--summary", str(root / "summary.md")]
+            args += ["--run-url", "https://github.com/cipher982/longhouse/actions/runs/1"]
+            result = subprocess.run(args, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return (
+                result.stdout,
+                tomllib.loads((root / "out.toml").read_text()),
+                json.loads((root / "drift.json").read_text()),
+                (root / "out.toml").read_text(),
+            )
+
+    def gate_from(self, verdicts: dict[str, str]) -> dict:
+        """A real gate.json: the summary script's verdict over a candidate run."""
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "fleet.json").write_text(json.dumps(fleet(verdicts)))
+            subprocess.run([sys.executable, str(SUMMARY), tmp], capture_output=True, text=True)
+            return json.loads((Path(tmp) / "gate.json").read_text())
+
+    def test_a_failing_provider_stays_behind_and_the_others_move(self):
+        gate = self.gate_from({"slash_command:omp/helm": "fail", "tool:codex/helm": "pass", "tool:pi/helm": "pass"})
+        stdout, pins, drift, text = self.bump(gate)
+        self.assertEqual((pins["codex"]["version"], pins["codex"]["reports"]), ("1.1.0", "codex-cli 1.1.0"))
+        self.assertEqual((pins["omp"]["version"], pins["omp"]["reports"]), ("19.1.0", "omp/19.1.0"))
+        self.assertEqual(pins["pi"]["version"], "1.7.0")  # unchanged release: never in the report
+        self.assertTrue(text.startswith("# comment kept\n"))
+        self.assertEqual([entry["provider"] for entry in drift], ["omp"])
+        self.assertEqual((drift[0]["pinned"], drift[0]["release"]), ("19.1.0", "19.4.0"))
+        self.assertTrue(drift[0]["reasons"][0].startswith("Terminal Truth omp/helm [slash_command]:"), drift[0]["reasons"])
+        self.assertEqual(drift[0]["changelog"], "https://github.com/can1357/oh-my-pi/releases/tag/v19.4.0")
+        self.assertIn("::error title=Provider drift: omp 19.1.0 -> 19.4.0::Terminal Truth omp/helm [slash_command]", stdout)
+        self.assertIn("%0ARun: https://github.com/cipher982/longhouse/actions/runs/1", stdout)
+
+    def test_a_run_level_problem_or_a_missing_result_holds_every_changed_provider(self):
+        _, pins, drift, _ = self.bump(None)
+        self.assertEqual(pins["codex"]["version"], "1.0.0")
+        self.assertEqual({entry["provider"] for entry in drift}, {"codex", "omp"})
+        gate = {"problems": ["pass 1 (long_reply): no readable result file"]}
+        _, _, drift, _ = self.bump(gate)
+        self.assertIn("Terminal Truth run: pass 1 (long_reply): no readable result file", drift[0]["reasons"])
+        _, pins, drift, _ = self.bump({"problems": []}, live=None)
+        self.assertEqual({entry["provider"] for entry in drift}, {"codex", "omp"})
+        self.assertIn("real-model turn: no result recorded", drift[0]["reasons"])
+
+    def test_a_census_or_real_turn_failure_holds_only_its_provider(self):
+        _, pins, drift, _ = self.bump({"problems": []}, census={**ALL_OK, "omp": "transcript census failed"}, live={**ALL_OK, "codex": "exit 1"})
+        self.assertEqual((pins["codex"]["version"], pins["omp"]["version"]), ("1.0.0", "19.1.0"))
+        reasons = {entry["provider"]: entry["reasons"] for entry in drift}
+        self.assertEqual(reasons, {"codex": ["real-model turn: exit 1"], "omp": ["transcript census: transcript census failed"]})
+
+    def test_every_check_passing_moves_every_changed_provider_and_reports_nothing(self):
+        stdout, pins, drift, _ = self.bump({"problems": []})
+        self.assertEqual((pins["codex"]["version"], pins["omp"]["version"]), ("1.1.0", "19.4.0"))
+        self.assertEqual(drift, [])
+        self.assertNotIn("::error", stdout)
+
+    def test_no_pin_is_held_and_the_nightly_bumps_per_provider_whatever_the_suite_concluded(self):
+        self.assertFalse(any("hold" in pin for pin in tomllib.loads(PINS.read_text()).values()))
+        nightly = NIGHTLY.read_text()
+        bump = nightly[nightly.index("  bump:"):]
+        self.assertIn("if: always() && needs.detect.outputs.changed == 'true'", bump)
+        self.assertIn("scripts/ci/provider_bump.py", bump)
+        self.assertIn("if: github.ref == 'refs/heads/main'", bump)
+        self.assertIn("put provider-nightly-suite", nightly)
+        self.assertIn("put provider-nightly-live", nightly)
 
 
 if __name__ == "__main__":

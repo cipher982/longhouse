@@ -703,6 +703,26 @@ impl<'a> ManagedLaunchTransaction<'a> {
         Ok(())
     }
 
+    /// Settle a launch as aborted with the reason the owner sees, while the
+    /// provider process may keep running on its own. Best effort: the launch
+    /// is settled either way, so `Drop` never reports a second outcome.
+    pub fn abort(&mut self, reason: &str, notices: &DeferredNotices) {
+        self.confirmed = true;
+        let error = anyhow::anyhow!("{reason}");
+        if let Err(error) = self.runtime.block_on(report_launch_outcome(
+            self.url,
+            self.device_token,
+            self.session_id,
+            self.run_id,
+            LaunchOutcome::Aborted,
+            Some(&error),
+        )) {
+            notices.push(format!(
+                "Longhouse warning: the launch abort could not be recorded: {error:#}"
+            ));
+        }
+    }
+
     /// Settle a launch whose provider process already exists.
     ///
     /// Confirmation is bookkeeping about a process that is already spawned, so

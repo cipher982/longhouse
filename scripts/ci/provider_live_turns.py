@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One real-model turn per provider, then the transcript census on what each wrote.
 
-    provider_live_turns.py SCRATCH_DIR [--providers codex,claude,...]
+    provider_live_turns.py SCRATCH_DIR [--providers codex,claude,...] [--report FILE]
 
 Runs the provider CLIs on PATH headless, each in its own HOME under SCRATCH_DIR, with one tool call forced: the model must run a
 shell command whose output it cannot guess (a hash of a fresh nonce) and reply with that output. A turn passes when the CLI exits 0
@@ -10,10 +10,12 @@ scripted fake model cannot: a provider API change, a changed model reply format,
 
 Claude uses ANTHROPIC_API_KEY directly. Codex, OpenCode, Pi and OMP go through OpenRouter (OPENROUTER_API_KEY). Models come from the
 environment (the repo's CONSOLE_QA_*_MODEL variables); a provider whose key or model is unset is a failure, not a skip.
+`--report` writes {provider: "ok" | why it failed} as JSON for scripts/ci/provider_bump.py.
 """
 
 import argparse
 import hashlib
+import json
 import os
 import secrets
 import subprocess
@@ -96,17 +98,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scratch", type=Path)
     parser.add_argument("--providers", default=",".join(TRANSCRIPTS))
+    parser.add_argument("--report", type=Path)
     args = parser.parse_args()
-    failures = {}
+    results = {}
     for provider in args.providers.split(","):
         try:
             why = run_provider(provider, args.scratch)
         except KeyError as exc:
             why = f"{exc} is not set"
         print(f"{provider}: {'ok' if why is None else 'FAILED: ' + why}", flush=True)
-        if why is not None:
-            failures[provider] = why
-    return 1 if failures else 0
+        results[provider] = "ok" if why is None else why
+        if args.report:
+            args.report.write_text(json.dumps(results, indent=2) + "\n")
+    return 0 if all(value == "ok" for value in results.values()) else 1
 
 
 if __name__ == "__main__":

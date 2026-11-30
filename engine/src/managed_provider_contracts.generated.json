@@ -5352,8 +5352,9 @@
       },
       "support_tier": "launch",
       "slash_commands": {
-        "helm": "run",
+        "helm": "refuse",
         "console": "run",
+        "refuse_reason": "OMP gives extensions no way to run a command as typed, so Longhouse cannot run one in an OMP terminal session",
         "reads_leading_slash": [
           "console"
         ],
@@ -5381,13 +5382,14 @@
         "cases": [
           {
             "command": "ttcheck",
-            "expect": "ran",
-            "note": "a custom command the harness writes"
+            "expect": "refused",
+            "note": "Helm refuses every command"
           },
           {
             "command": "rename",
             "args": "TTNAME",
-            "expect": "ran"
+            "expect": "refused",
+            "note": "Helm refuses every command"
           },
           {
             "command": "model",

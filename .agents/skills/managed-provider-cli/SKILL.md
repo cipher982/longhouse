@@ -125,6 +125,16 @@ lands, never whether it survives. Contract:
   (`engine/src/console_rpc.rs` bounds it). Reproduce on the bench only.
 - Pi and OMP: bind exact native identity, workspace and source file before
   claiming ownership; cold Resume refuses a live prior owner.
+- OMP Helm refuses slash commands from the app: OMP's extension API cannot
+  submit a command as typed (19.2 removed `ctx.ui.setEditorComponent`).
+- If OMP does not load the Longhouse extension within 30 s (a provider update
+  that breaks it), the launcher never kills OMP: it settles the launch as
+  aborted, closes its channel, releases its claim so Shadow records the
+  transcript, and on exit prints OMP's own log line saying why
+  (`engine/tests/omp_helm_startup.rs`).
+- A Longhouse extension imports only `node:` built-ins and the provider's
+  package root; OMP refuses the whole file over one moved internal path,
+  dynamic imports included (`engine/assets/extension-imports.test.ts`).
 
 ### Cursor, Antigravity and future CLIs
 
@@ -214,9 +224,13 @@ put a change on this Mac, see `zerg-ship` ("Local dogfood refresh").
 ## Provider checks
 
 Terminal Truth (`.github/actions/terminal-truth`) runs the real CLIs against the
-scripted model on every push. `.github/workflows/provider-nightly.yml` picks up new
-CLI versions, runs Terminal Truth, one real cheap-model turn per provider and the
-census, and commits pin bumps to main. Other gates: `longhouse-concepts`.
+scripted model on every push. `.github/workflows/provider-nightly.yml` tests every
+provider's newest release every night (Terminal Truth, the census, one real
+cheap-model turn) and moves each pin only when that provider's own checks pass
+(`scripts/ci/provider_bump.py`). There are no manual holds: a failing release
+stays visible, is retested nightly, keeps the `bump` job red with a "Provider
+drift" annotation, and Sauron's `longhouse-provider-drift` job emails it. Fix the
+break, and the next nightly moves the pin. Other gates: `longhouse-concepts`.
 
 - A check needs a real model only for the provider's side of the wire: its auth
   and endpoint, and what its real responses write (the census). Everything

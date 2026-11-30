@@ -3384,16 +3384,19 @@ providers:
     continuous: privacy_safe_live_replay
   support_tier: launch
   slash_commands:
-    # Helm: the Longhouse OMP extension submits the text through OMP's own
-    # editor submit path, as Enter does. Console: OMP's RPC prompt runs
-    # commands with a text-mode handler.
-    helm: run
+    # Helm: OMP's extension API cannot submit a command as typed.
+    # pi.sendUserMessage skips command expansion, and OMP 19.2 removed
+    # ctx.ui.setEditorComponent (the editor swap the extension used); the
+    # composer hooks that replaced it cannot submit. Console: OMP's RPC prompt
+    # runs commands with a text-mode handler.
+    helm: refuse
     console: run
+    refuse_reason: OMP gives extensions no way to run a command as typed, so Longhouse cannot run one in an OMP terminal session
     reads_leading_slash: [console]
     pickers: [settings, resume, model, tree, hub, agents, extensions, debug, copy, open, git, local, hotkeys, plan-review, guided-goal, stats, trace, context, record]
     cases:
-    - {command: ttcheck, expect: ran, note: a custom command the harness writes}
-    - {command: rename, args: TTNAME, expect: ran}
+    - {command: ttcheck, expect: refused, note: Helm refuses every command}
+    - {command: rename, args: TTNAME, expect: refused, note: Helm refuses every command}
     - {command: model, expect: refused, note: bare picker}
     - {command: ttlit, args: TTLIT, literal: true, expect: text, note: "//ttlit reaches the model as /ttlit, one slash dropped"}
   interaction_probes:

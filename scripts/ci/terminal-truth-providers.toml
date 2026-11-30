@@ -13,8 +13,8 @@
 #                 updates itself in the background, so the lane never runs the installer.
 #
 # `reports` is the exact first line of `<binary> --version`.
-# `hold` (optional) keeps the nightly bump (scripts/ci/provider_latest.py) off this provider and says
-# why. Delete the line once the reason is gone.
+# The nightly (provider-nightly.yml) tests every provider's newest release and moves a pin only when
+# that provider's own checks pass (scripts/ci/provider_bump.py).
 
 [codex]
 kind = "npm"
@@ -46,10 +46,9 @@ reports = "1.7.0"
 
 [omp]
 kind = "omp"
-version = "19.1.0"
-hold = "OMP 19.2 removed ctx.ui.setEditorComponent; its composer hooks cannot submit, so Helm cannot run a slash command sent from the app"
+version = "19.4.0"
 binary = "omp"
-reports = "omp/19.1.0"
+reports = "omp/19.4.0"
 
 [antigravity]
 kind = "agy"

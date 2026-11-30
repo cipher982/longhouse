@@ -461,7 +461,7 @@ test-engine: test-engine-single ## Rust engine tests (~20s; TEST=filter runs one
 endif
 
 test-engine-omp-helm: ## @internal OMP and Pi Helm extension and Claude mod contract tests
-	@cd engine && bun test assets/longhouse-omp-helm.test.ts assets/longhouse-pi-helm.test.ts assets/claude-mod.test.ts
+	@cd engine && bun test assets/longhouse-omp-helm.test.ts assets/longhouse-pi-helm.test.ts assets/claude-mod.test.ts assets/extension-imports.test.ts
 
 test-engine-projection-failure: ## @internal Isolated real-daemon failed-observation recovery
 	@python3 scripts/build/generate_build_identity.py

@@ -42,7 +42,21 @@ const SOCKET_TIMEOUT: Duration = Duration::from_secs(8);
 /// A Helm launch is not adopted until OMP binds its native session identity.
 /// Keep the wait bounded so a provider that never opens cannot leave a pending
 /// launch looking live.
+/// How long OMP has to load the Longhouse extension and report its session.
+/// Past this the launch steps down instead of killing OMP (see
+/// [`OmpHelmServer::abandon_control`]).
 const OMP_READY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Tests shorten [`OMP_READY_TIMEOUT`] with this (milliseconds).
+const OMP_READY_TIMEOUT_ENV: &str = "LONGHOUSE_OMP_READY_TIMEOUT_MS";
+
+fn omp_ready_timeout() -> Duration {
+    std::env::var(OMP_READY_TIMEOUT_ENV)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(OMP_READY_TIMEOUT)
+}
+const EXTENSION_NOT_LOADED: &str = "extension_not_loaded";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
 const NATIVE_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const TRANSITION_RECONCILE_GRACE: Duration = Duration::from_secs(5);
@@ -2385,24 +2399,35 @@ impl OmpHelmServer {
         }
         write_json_private(&self.state_path(), &snapshot)
     }
-    fn wait_until_provider_session_started(&self) -> Result<()> {
-        let deadline = Instant::now() + OMP_READY_TIMEOUT;
-        loop {
-            let state = self.current_state();
-            if state.provider_session_started {
-                return Ok(());
+    /// Give up control of a provider whose Longhouse extension never checked
+    /// in. OMP keeps running as the user's own process: the launch's claim on
+    /// a transcript is released and the state file says the run is over, so
+    /// the daemon stops holding OMP's sessions for this launch and records
+    /// the transcript as an observed (Shadow) session instead. The control
+    /// socket closes so an extension that loads later cannot bind a launch
+    /// the Runtime Host already settled as aborted.
+    fn abandon_control(&self) {
+        {
+            let _persist_lock = self.persist_lock.lock();
+            let mut state = self.shared.lock();
+            state.state.status = "stopped".into();
+            state.state.ready = false;
+            state.state.phase = "idle".into();
+            state.state.terminal_state = Some("launch_aborted".into());
+            state.state.terminal_reason = Some(EXTENSION_NOT_LOADED.into());
+            state.state.updated_at = Utc::now().to_rfc3339();
+            let snapshot = state.state.clone();
+            drop(state);
+            if let Err(error) = write_json_private(&self.state_path(), &snapshot) {
+                tracing::warn!(error = %format!("{error:#}"), "recording the abandoned OMP launch failed");
             }
-            if state.status == "stopped" || state.terminal_state.is_some() {
-                anyhow::bail!("OMP exited before reporting its native session identity and path");
+            if let Err(error) = crate::managed_source_claim::release(&snapshot.session_id) {
+                tracing::warn!(error = %format!("{error:#}"), "releasing the OMP source claim failed");
             }
-            if Instant::now() >= deadline {
-                anyhow::bail!(
-                    "OMP did not report its native session identity and path within {} seconds",
-                    OMP_READY_TIMEOUT.as_secs()
-                );
-            }
-            thread::sleep(Duration::from_millis(25));
+            self.status
+                .retire_run(&snapshot.session_id, &snapshot.run_id);
         }
+        self.shutdown();
     }
 
     fn shutdown(&self) {
@@ -3131,11 +3156,77 @@ fn resume_run_id(session_id: &str, resume_attempt_id: &str) -> String {
     .to_string()
 }
 
+/// What the user sees after a launch whose extension never loaded: that OMP
+/// ran without Longhouse control, and OMP's own reason from its log when the
+/// log names this extension. OMP writes `omp.<day>.<pid>.log` under its logs
+/// directory (`~/.omp/logs`, or `$XDG_STATE_HOME/omp/logs`); a log Longhouse
+/// cannot find or read leaves the pointer alone.
+fn extension_not_loaded_notice(provider_pid: Option<u32>, cwd: &Path) -> String {
+    let mut lines = vec![format!(
+        "Longhouse: OMP did not load the Longhouse extension, so this session ran without Longhouse control. Its transcript is recorded as an observed session in {}.",
+        cwd.display()
+    )];
+    match provider_pid.and_then(omp_extension_load_error) {
+        Some((log, error)) => {
+            lines.push(format!("OMP: {error}"));
+            lines.push(format!("OMP log: {}", log.display()));
+        }
+        None => lines.push(
+            "OMP's log (~/.omp/logs) says why. Check `omp --version` against the OMP version Longhouse supports."
+                .to_string(),
+        ),
+    }
+    lines.join("\n")
+}
+
+fn omp_log_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(state) = std::env::var_os("XDG_STATE_HOME").filter(|value| !value.is_empty()) {
+        dirs.push(PathBuf::from(state).join("omp").join("logs"));
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) {
+        dirs.push(PathBuf::from(home).join(".omp").join("logs"));
+    }
+    dirs
+}
+
+/// OMP's logged reason for refusing the Longhouse extension, from the log of
+/// process `pid`.
+fn omp_extension_load_error(pid: u32) -> Option<(PathBuf, String)> {
+    let suffix = format!(".{pid}.log");
+    omp_log_dirs().into_iter().find_map(|dir| {
+        let log = fs::read_dir(&dir)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("omp.") && name.ends_with(&suffix))
+            })?;
+        let error = extension_load_error_in(&fs::read_to_string(&log).ok()?)?;
+        Some((log, error))
+    })
+}
+
+/// The first "Failed to load extension" record about a Longhouse extension in
+/// an OMP log (one JSON object per line).
+fn extension_load_error_in(log: &str) -> Option<String> {
+    log.lines().find_map(|line| {
+        let record: Value = serde_json::from_str(line).ok()?;
+        let error = record.get("error").and_then(Value::as_str)?;
+        (record.get("message").and_then(Value::as_str) == Some("Failed to load extension")
+            && error.contains(EXTENSION_FILE_NAME))
+        .then(|| error.chars().take(600).collect())
+    })
+}
+
 fn run_provider(
     command: &mut Command,
     server: &OmpHelmServer,
     runtime: &tokio::runtime::Runtime,
     after_spawn: impl FnOnce(u32) -> Result<()>,
+    mut on_tick: impl FnMut(),
 ) -> Result<i32> {
     let signal = Arc::new(AtomicUsize::new(0));
     for number in [libc::SIGHUP, libc::SIGTERM, libc::SIGINT] {
@@ -3164,6 +3255,7 @@ fn run_provider(
     let mut escalation_sent = false;
     let mut native_shutdown_deadline = None;
     let status = loop {
+        on_tick();
         if server.terminate_requested.load(Ordering::Acquire) && native_shutdown_deadline.is_none()
         {
             native_shutdown_deadline = Some(Instant::now() + NATIVE_SHUTDOWN_GRACE);
@@ -3511,36 +3603,64 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
         .apply(&mut command, &owned_env);
     let server_for_spawn = server.clone();
     let run_started = std::time::Instant::now();
-    let exit = match run_provider(&mut command, &server, &runtime, |pid| {
-        let mut state = server_for_spawn.shared.lock();
-        state.state.provider_pid = Some(pid);
-        state.state.provider_process_start_time = process_start_time(Some(pid));
-        state.state.status = "running".into();
-        state.state.updated_at = Utc::now().to_rfc3339();
-        drop(state);
-        server_for_spawn.persist_state()?;
-        server_for_spawn.wait_until_provider_session_started()?;
-        if let Some(transaction) = transaction.as_mut() {
-            transaction.confirm_or_degrade(
-                "OMP",
-                &crate::config::get_agent_dir()?,
-                &deferred,
-                None,
-            );
-        }
-        if let Some(registration) = server_for_spawn.launch_registration_retry.lock().as_ref() {
-            registration.provider_alive.store(true, Ordering::Release);
-        }
-        let current = server_for_spawn.current_state();
-        crate::warp_cli_agent::emit_session_event(
-            "omp",
-            "session_start",
-            &current.session_id,
-            Path::new(&current.cwd),
-            None,
-        );
-        Ok(())
-    }) {
+    let agent_dir = crate::config::get_agent_dir().unwrap_or_else(|_| PathBuf::from("."));
+    // The launch is settled once OMP's extension reports the native session
+    // (confirmed) or misses its deadline (aborted, OMP keeps running). OMP is
+    // the user's tool: Longhouse failing to attach never ends it.
+    let mut control_deadline = None;
+    let mut control_settled = false;
+    let mut control_abandoned = false;
+    let exit = match run_provider(
+        &mut command,
+        &server,
+        &runtime,
+        |pid| {
+            let mut state = server_for_spawn.shared.lock();
+            state.state.provider_pid = Some(pid);
+            state.state.provider_process_start_time = process_start_time(Some(pid));
+            state.state.status = "running".into();
+            state.state.updated_at = Utc::now().to_rfc3339();
+            drop(state);
+            server_for_spawn.persist_state()
+        },
+        || {
+            if control_settled {
+                return;
+            }
+            let deadline =
+                *control_deadline.get_or_insert_with(|| Instant::now() + omp_ready_timeout());
+            if server.current_state().provider_session_started {
+                control_settled = true;
+                if let Some(transaction) = transaction.as_mut() {
+                    transaction.confirm_or_degrade("OMP", &agent_dir, &deferred, None);
+                }
+                if let Some(registration) = server.launch_registration_retry.lock().as_ref() {
+                    registration.provider_alive.store(true, Ordering::Release);
+                }
+                let current = server.current_state();
+                crate::warp_cli_agent::emit_session_event(
+                    "omp",
+                    "session_start",
+                    &current.session_id,
+                    Path::new(&current.cwd),
+                    None,
+                );
+            } else if Instant::now() >= deadline {
+                control_settled = true;
+                control_abandoned = true;
+                let reason = format!(
+                    "OMP did not load the Longhouse extension within {} seconds; the session runs without Longhouse control and its transcript is recorded as an observed session",
+                    omp_ready_timeout().as_secs()
+                );
+                tracing::warn!("{reason}");
+                if let Some(transaction) = transaction.as_mut() {
+                    transaction.abort(&reason, &deferred);
+                }
+                drop(server.take_launch_registration_retry());
+                server.abandon_control();
+            }
+        },
+    ) {
         Ok(exit) => exit,
         Err(error) => {
             let _ = server.mark_stopped(None, "launcher_error");
@@ -3548,6 +3668,14 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
             return Err(error);
         }
     };
+    if control_abandoned {
+        let provider_pid = server.current_state().provider_pid;
+        for notice in deferred.drain() {
+            eprintln!("{notice}");
+        }
+        eprintln!("{}", extension_not_loaded_notice(provider_pid, &cwd));
+        return Ok(exit);
+    }
     let run_elapsed = run_started.elapsed();
     let remote_terminated = server.terminate_requested.load(Ordering::Acquire);
     let (terminal_state, reason) =

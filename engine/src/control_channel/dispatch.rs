@@ -682,11 +682,11 @@ pub(super) async fn execute_command(
                     code: error.code().to_string(),
                     message: error.message().to_string(),
                 })?;
-                let mut result = json!({"exit_code":0,"stdout":"","stderr":"","provider":"omp","transport":crate::omp_helm_control::OMP_HELM_TRANSPORT,"provider_session_id":summary.native_session_id,"status":summary.status});
-                if let Some(command) = crate::slash_input::command(&text) {
-                    mark_helm_command(&mut result, &command, summary.turn_started);
-                }
-                return Ok(result);
+                // No slash command gets here: OMP Helm refuses them in
+                // admit_owner_text (schemas/managed_providers.yml).
+                return Ok(
+                    json!({"exit_code":0,"stdout":"","stderr":"","provider":"omp","transport":crate::omp_helm_control::OMP_HELM_TRANSPORT,"provider_session_id":summary.native_session_id,"status":summary.status}),
+                );
             }
             validate_codex_bridge_attached(&session_id, None)
                 .map_err(CommandError::session_not_attached)?;
@@ -1588,9 +1588,9 @@ pub(super) fn claude_channel_control_result(provider_session_id: Option<String>)
     result
 }
 
-/// Mark a Pi or OMP Helm send of a slash command. Their extension submits
-/// the command through the editor and says whether a model turn began; an
-/// older extension says nothing, and the turn is left unknown.
+/// Mark a Pi Helm send of a slash command. Its extension submits the command
+/// through the editor and says whether a model turn began; an older extension
+/// says nothing, and the turn is left unknown.
 fn mark_helm_command(
     result: &mut Value,
     command: &crate::slash_input::SlashCommand,

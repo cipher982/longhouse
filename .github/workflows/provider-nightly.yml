@@ -2,7 +2,9 @@
 # canary breaks something. Every job is independent (no `needs` between them), so one red job never hides another and the
 # failed job names in Sauron's ci-scheduled-red alert say what broke.
 #   detect, live, suite, bump  provider CLI releases: Terminal Truth (scripted model) and the transcript census on the
-#                              latest versions, one real-model turn per provider; green with new versions commits the pins
+#                              latest versions, one real-model turn per provider. Each provider whose own checks pass
+#                              moves to its new release; one that fails stays at its pin, is tested again every night,
+#                              and keeps the bump job red with a "Provider drift" annotation (Sauron emails it)
 #   terminal-truth-mutations   the 43 checks that put each known defect back and require the Terminal Truth gate to fail it
 #                              (CI runs them too when the harness changes); the cells themselves run in CI on every push
 #   hosted-live-qa             Hosted Live QA of the newest published runtime image on the dedicated QA instance (Release
@@ -689,6 +691,11 @@ jobs:
       CONSOLE_QA_OPENCODE_MODEL: ${{ vars.CONSOLE_QA_OPENCODE_MODEL }}
       CONSOLE_QA_PI_MODEL: ${{ vars.CONSOLE_QA_PI_MODEL }}
       CONSOLE_QA_OMP_MODEL: ${{ vars.CONSOLE_QA_OMP_MODEL }}
+      CI_RECEIPTS_S3_ENDPOINT: ${{ secrets.CI_RECEIPTS_S3_ENDPOINT }}
+      CI_RECEIPTS_S3_BUCKET: ${{ secrets.CI_RECEIPTS_S3_BUCKET }}
+      CI_RECEIPTS_S3_PREFIX: ${{ secrets.CI_RECEIPTS_S3_PREFIX }}
+      CI_RECEIPTS_S3_ACCESS_KEY_ID: ${{ secrets.CI_RECEIPTS_S3_ACCESS_KEY_ID }}
+      CI_RECEIPTS_S3_SECRET_ACCESS_KEY: ${{ secrets.CI_RECEIPTS_S3_SECRET_ACCESS_KEY }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -705,7 +712,12 @@ jobs:
           python3 scripts/ci/terminal_truth_providers.py install --providers "$providers" --root "$root/providers" --home "$root/home"
           export PATH="$root/providers/node_modules/.bin:$root/home/.local/bin:$PATH"
           python3 scripts/ci/terminal_truth_providers.py verify --providers "$providers"
-          python3 scripts/ci/provider_live_turns.py "$root/runs" --providers "$providers"
+          python3 scripts/ci/provider_live_turns.py "$root/runs" --providers "$providers" --report "$RUNNER_TEMP/live.json"
+      - name: Keep each provider's result for the bump
+        if: always()
+        run: |
+          [[ -f "$RUNNER_TEMP/live.json" ]] || { echo "::warning::no live-turn results"; exit 0; }
+          python3 scripts/ops/ci_receipts.py put provider-nightly-live "$GITHUB_RUN_ID" "$RUNNER_TEMP/live.json" || echo "::warning::live-turn results not stored"
   suite:
     # Terminal Truth on the candidate pins: every cell, no mutation checks, then the transcript census.
     needs: detect
@@ -726,6 +738,13 @@ jobs:
       - uses: ./.github/actions/terminal-truth
         with:
           pins: ${{ needs.detect.outputs.pins }}
+      - name: Keep each provider's result for the bump
+        if: always()
+        run: |
+          files=()
+          for f in "$TT_OUT/gate.json" "$TT_OUT/census.json"; do [[ -f "$f" ]] && files+=("$f"); done
+          [[ "${#files[@]}" != 0 ]] || { echo "::warning::no candidate results"; exit 0; }
+          python3 scripts/ops/ci_receipts.py put provider-nightly-suite "$GITHUB_RUN_ID" "${files[@]}" || echo "::warning::candidate results not stored"
   terminal-truth-mutations:
     # The whole gate with reruns off, so a red night is the raw rate; new failing cells are marked against the previous
     # night's verdict. Sauron's ci-scheduled-red pages after three red nights in a row.
@@ -749,9 +768,12 @@ jobs:
           rerun: "false"
           nightly: "true"
   bump:
-    # A branch run (a test of this workflow) must never push to main.
+    # Each provider moves to its new release only when its own Terminal Truth cells, census and real turn passed. One
+    # that failed stays at its pin, is tested again every night, and keeps this job red with a "Provider drift"
+    # annotation, which Sauron's longhouse-provider-drift job turns into an email. A branch run decides and reports
+    # but never pushes to main.
     needs: [detect, suite, live]
-    if: needs.detect.outputs.changed == 'true' && github.ref == 'refs/heads/main'
+    if: always() && needs.detect.outputs.changed == 'true' && github.repository == 'cipher982/longhouse'
     runs-on: ci-browser
     permissions:
       contents: write
@@ -759,16 +781,36 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       PINS: ${{ needs.detect.outputs.pins }}
+      CI_RECEIPTS_S3_ENDPOINT: ${{ secrets.CI_RECEIPTS_S3_ENDPOINT }}
+      CI_RECEIPTS_S3_BUCKET: ${{ secrets.CI_RECEIPTS_S3_BUCKET }}
+      CI_RECEIPTS_S3_PREFIX: ${{ secrets.CI_RECEIPTS_S3_PREFIX }}
+      CI_RECEIPTS_S3_ACCESS_KEY_ID: ${{ secrets.CI_RECEIPTS_S3_ACCESS_KEY_ID }}
+      CI_RECEIPTS_S3_SECRET_ACCESS_KEY: ${{ secrets.CI_RECEIPTS_S3_SECRET_ACCESS_KEY }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - name: Commit the new pins to main and start what a push would have started
+      - name: Decide each provider's pin
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$PINS" > "$RUNNER_TEMP/candidate.toml"
+          results="$RUNNER_TEMP/results"
+          mkdir -p "$results"
+          # A missing result fails the providers it covers: an unrecorded check never passes.
+          python3 scripts/ops/ci_receipts.py get provider-nightly-suite "$GITHUB_RUN_ID" --dir "$results" || echo "::warning::no candidate Terminal Truth results"
+          python3 scripts/ops/ci_receipts.py get provider-nightly-live "$GITHUB_RUN_ID" --dir "$results" || echo "::warning::no live-turn results"
+          python3 scripts/ci/provider_bump.py scripts/ci/terminal-truth-providers.toml "$RUNNER_TEMP/candidate.toml" \
+            --gate "$results/gate.json" --census "$results/census.json" --live "$results/live.json" \
+            --out-pins "$RUNNER_TEMP/pins.toml" --report "$RUNNER_TEMP/drift.json" --summary "$GITHUB_STEP_SUMMARY" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+      - name: Commit the pins that moved to main and start what a push would have started
+        if: github.ref == 'refs/heads/main'
         run: |
           set -euo pipefail
           file=scripts/ci/terminal-truth-providers.toml
+          if cmp -s "$RUNNER_TEMP/pins.toml" "$file"; then echo "no provider moved"; exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           for attempt in 1 2 3; do
-            printf '%s\n' "$PINS" > "$file"
+            cp "$RUNNER_TEMP/pins.toml" "$file"
             git commit -q -m "ci: bump provider pins to latest releases" -- "$file"
             git push origin HEAD:main && break
             [[ "$attempt" != 3 ]] || { echo "::error::main kept moving; pins not pushed"; exit 1; }
@@ -780,3 +822,7 @@ jobs:
           # a push made with GITHUB_TOKEN triggers no workflows. Dispatch CI, which a push would have started: it runs
           # Terminal Truth with its commit status (the pins file is a live-preview path), and Release follows it.
           gh workflow run contract-first-ci.yml --ref main
+      - name: Stay red while a provider's newest release fails its checks
+        run: |
+          count="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$RUNNER_TEMP/drift.json")"
+          [[ "$count" == 0 ]] || { echo "$count provider release(s) fail their checks: see the Provider drift annotations"; exit 1; }
