@@ -335,9 +335,10 @@ http
         res.end(JSON.stringify({ id: "browser-fixture-token-id", device_id: "native-installer-smoke-device", token: "zdt_browser_fixture_token", created_at: "2026-01-01T00:00:00Z" }));
         return;
       }
-      // A device token names its device; `longhouse auth` adopts that name.
+      // A device token names its device and tenant; `longhouse auth` adopts the device
+      // name and refuses an answer without a tenant.
       if (/\/api\/agents\/storage\/v2\/capabilities$/.test(req.url || "")) {
-        res.end(JSON.stringify({ protocol_version: 2, machine_id: "native-installer-smoke-device" }));
+        res.end(JSON.stringify({ protocol_version: 2, tenant_id: "native-installer-smoke", machine_id: "native-installer-smoke-device" }));
         return;
       }
       if (/coordination-token/.test(req.url || "")) {
