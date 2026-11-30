@@ -62,14 +62,18 @@ scripts/ops/bench.sh run 'python3 scripts/qa/simlab.py up --build && python3 scr
 ```
 
 - Scenarios are hidden **Shadow** imports, not Console launches; do not use the
-  Console session-creation API to register them. Do not run two simlab jobs at
+  Console session-creation API to register them. They need no physical phone,
+  provider credentials or personal transcripts. Do not run two simlab jobs at
   once (shared `current` state and simulator).
+- A verdict needs the final synthetic source reply in the server projection and
+  a matching client-render acknowledgement; server-only progress cannot pass.
 - `simlab up` without `--build` runs the newest binary across the `release` and
   `ci` cargo profiles, which may not match `HEAD`, and a stale engine drops newer
   behavior silently. Compare `longhouse-engine --version` with the commit under
   test, or use `up --build`, before believing a negative result.
 - Read `artifacts/simlab/current/summary.json` (on the bench, under
-  `/tmp/agents/bench/<job>/`; for a dispatched run, in the downloaded evidence).
+  `/tmp/agents/bench/<job>/`; for a dispatched run, in the native CI artifact
+  downloaded under the run's `artifacts/test-isolation/` directory).
   Open the PNGs; a render callback alone does not prove a usable layout. `current`
   is overwritten by the next run, so record conclusions in session notes, not raw
   logs.

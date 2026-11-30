@@ -78,22 +78,10 @@ For native status layouts, use `make ios-previews` and `make ios-ui-shot`.
 
 ## Native pipeline recovery
 
-`make simlab-run` dispatches a clean pushed-SHA native job off the laptop.
-
-```bash
-make simlab-run SCENARIOS="interrupted-client-recovery client-network-recovery"
-make test-ios-helper
-```
-
-A verdict needs the final synthetic source reply in the server projection and a
-matching client-render acknowledgement; server-only progress cannot pass.
-Screenshots, logs, projections, timings and verdicts are retained in the native
-CI artifact and downloaded under the run's `artifacts/test-isolation/`
-directory. Read the screenshots as well as the verdict. The loopback relay
-models connection loss, not cellular hardware, and app termination is not iOS
-background suspension. These runs use hidden Shadow imports, not real provider
-or Console commands, and need no physical phone, provider credentials or
-personal transcripts.
+simlab runs the real-pipeline iOS recovery journeys (`make simlab-run`). How to
+run it, what a verdict needs, where its evidence lands and what it cannot prove
+are in the [`zerg-ui` skill](../../.agents/skills/zerg-ui/SKILL.md), under
+"simlab".
 
 ## Live proofs
 
