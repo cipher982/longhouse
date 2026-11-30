@@ -661,10 +661,13 @@ def load_credentials(path: Path) -> dict[str, str]:
 # The runner that owns the Docker daemon sizes the guest; cube's shared DinD
 # pods keep the historical 2 CPU / 4 GiB default.
 CONTAINER_CPUS = os.environ.get("LONGHOUSE_TEST_CPUS", "2")
-# The backend suite runs one xdist worker per CPU at about 0.7 GiB each, so an
-# unset memory limit follows the CPU count (never below the historical 4 GiB)
-# instead of letting LONGHOUSE_TEST_CPUS=8 alone OOM a 4 GiB guest.
-CONTAINER_MEMORY = os.environ.get("LONGHOUSE_TEST_MEMORY") or f"{max(4, math.ceil(float(CONTAINER_CPUS)))}g"
+# The backend suite runs one xdist worker per CPU, each with its own catalogd,
+# catalogd reader and render workers. At 8 CPUs it peaked at 6.4 GiB of an 8 GiB
+# guest in 2 s samples (2026-11-30), and the spikes between samples OOM-killed an
+# xdist worker or a render worker in two release validations in a row. An unset
+# memory limit is 2 GiB per CPU, never below the historical 4 GiB. It is a
+# ceiling, not a reservation.
+CONTAINER_MEMORY = os.environ.get("LONGHOUSE_TEST_MEMORY") or f"{max(4, 2 * math.ceil(float(CONTAINER_CPUS)))}g"
 # The engine lanes are the same shape: ~1700 Rust tests plus the shipper E2E
 # open SQLite databases in tempdirs under /tmp, and on a disk-backed /tmp the
 # unit suite ran ~6x slower than the same guest locally. Their tempdirs are
