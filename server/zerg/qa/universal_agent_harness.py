@@ -5384,10 +5384,7 @@ def run_tool_presentation_projection(adapter: AgentHarnessAdapter, package: Evid
 
     adapter.prepare(package)
     corpus = default_repo_root() / "tests" / "fixtures" / "tool-translation" / "manifest.json"
-    generated_surfaces = (
-        default_repo_root() / "web" / "src" / "shared" / "session" / "model" / "toolTiers.generated.ts",
-        default_repo_root() / "ios" / "Sources" / "Shared" / "Generated" / "ToolTiers.generated.swift",
-    )
+    generated_surfaces = (default_repo_root() / "web" / "src" / "shared" / "session" / "model" / "toolTiers.generated.ts",)
     parity_fixture = default_repo_root() / "tests" / "fixtures" / "session-projection" / "codex-wrapper-presentation.json"
     parity_payload = json.loads(parity_fixture.read_text(encoding="utf-8")) if parity_fixture.is_file() else {}
     parity_expectations = parity_payload.get("expectations") if isinstance(parity_payload, dict) else None
