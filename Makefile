@@ -974,8 +974,9 @@ validate-managed-provider-contracts: ## @internal Guard the generated managed-pr
 	@cd server && uv run python ../scripts/generate/generate_managed_provider_contracts.py --check
 
 validate-coordination-contract: ## @internal Guard every rendering of schemas/coordination_contract.yml
-	@# The engine MCP server, the Python MCP server and the OMP extension all
-	@# take the coordination tools from this one contract; a stale copy drifts.
+	@# The engine MCP server's JSON, the server's delivery facts, the OMP and Pi
+	@# Helm extensions and the session-start hook bootstrap are all rendered from
+	@# this one contract; a stale copy drifts.
 	@cd server && uv run python ../scripts/generate/generate_coordination_contract.py --check
 
 generate-provider-capabilities: ## @internal Regenerate the web provider capability claims from the contract

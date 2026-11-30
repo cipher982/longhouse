@@ -619,8 +619,9 @@ def test_codex_exec_is_direct_one_shot_control_not_a_steer_alias():
         ("pi", "session.turn.interrupt", "pi.turn_interrupt"),
         ("omp", "session.turn.start", "omp.turn_start"),
         ("omp", "session.turn.interrupt", "omp.turn_interrupt"),
-        # Antigravity Helm is hook-driven and grants send only until the
-        # parity steps in antigravity-parity.md land.
+        # Antigravity grants send, steer, interrupt and terminate (steps 3 and 4
+        # of antigravity-parity.md). answer_pause stays unmapped: agy runs in
+        # bypass and exposes no structured pause to answer.
         ("antigravity", "session.send_text", "antigravity.send"),
         ("antigravity", "session.interrupt", "antigravity.interrupt"),
         ("antigravity", "session.steer_text", "antigravity.steer"),
