@@ -2087,53 +2087,118 @@ fn control_observed_at(
 /// until `observed_at` plus this.
 const ANTIGRAVITY_CONTROL_LEASE_TTL_MS: u64 = 15 * 60 * 1000;
 
-static RENEWED_CONTROL_OBSERVED_AT: LazyLock<
-    std::sync::Mutex<HashMap<(String, String, String), (String, DateTime<Utc>, String)>>,
+/// What each standing fact last said and the timestamps it said it with, keyed
+/// by fact family, machine and subject. See `held_restatement_times`.
+type RestatementKey = (&'static str, String, String);
+
+static RESTATED_FACTS: LazyLock<
+    std::sync::Mutex<HashMap<RestatementKey, (String, DateTime<Utc>, Vec<String>)>>,
 > = LazyLock::new(Default::default);
 
-/// `observed_at` for a control fact that is restated only when it changes or
-/// its lease needs renewing.
+/// The timestamps to send for a standing fact that is restated only when it
+/// changes or needs renewing.
 ///
-/// `observed_at` is part of the fact's evidence hash, so stamping every scan
-/// with the scan time made each heartbeat a changed fact: the Runtime Host
-/// rewrote the catalog head and its receipt and woke the session's stream for
-/// a fact that said nothing new (about 69 Antigravity control facts a minute on
-/// one machine). Like `continuation_evidence_digest`, this compares everything
-/// except the timestamp: an unchanged fact keeps the time it was first stated,
-/// any change is stamped with this scan at once, and an unchanged fact is
-/// renewed once a third of its lease has passed, so the served lease
-/// (`observed_at + lease_ttl_ms`) never lapses while the engine runs.
+/// A standing fact (a control lease, a retained launch contract) is
+/// re-observed on every scan, and its timestamps are part of its evidence
+/// hash, so stamping each scan's time made every heartbeat carry it as a
+/// changed fact. `content` is the fact without its timestamps, the rule
+/// `continuation_evidence_digest` and the Runtime Host's continuation
+/// coalescing use. While it is unchanged, the timestamps it was first stated
+/// with are returned; any change, or `renew_after` passing since then, takes
+/// `current` (this scan's) at once.
+fn held_restatement_times(
+    key: RestatementKey,
+    content: String,
+    observed: DateTime<Utc>,
+    renew_after: chrono::Duration,
+    current: Vec<String>,
+) -> Vec<String> {
+    let Ok(mut stated) = RESTATED_FACTS.lock() else {
+        return current;
+    };
+    if let Some((stated_content, stated_observed, stated_times)) = stated.get(&key) {
+        let age = observed.signed_duration_since(*stated_observed);
+        if *stated_content == content && age >= chrono::Duration::zero() && age < renew_after {
+            return stated_times.clone();
+        }
+    }
+    if stated.len() > 16_384 {
+        stated.clear();
+    }
+    stated.insert(key, (content, observed, current.clone()));
+    current
+}
+
+/// `observed_at` for a control fact, renewed a third of the way into its lease
+/// so the served lease (`observed_at + lease_ttl_ms`) never lapses while the
+/// engine runs. Unchanged Antigravity hook-scan control was restated every
+/// scan (about 69 facts a minute on one machine), and each restatement
+/// rewrote the catalog head and woke the session's stream.
 fn renewed_control_observed_at(
     machine_id: &str,
     fact: &ControlEvidence,
     now: DateTime<Utc>,
     envelope_observed_at: &str,
 ) -> String {
-    let key = (
-        machine_id.to_string(),
-        fact.provider.clone(),
-        fact.session_id.clone(),
-    );
     let content = serde_json::to_string(&ControlEvidence {
         observed_at: String::new(),
         ..fact.clone()
     })
     .expect("typed control evidence must serialize");
-    let renew_after = chrono::Duration::milliseconds((fact.lease_ttl_ms / 3) as i64);
-    let Ok(mut stated) = RENEWED_CONTROL_OBSERVED_AT.lock() else {
-        return envelope_observed_at.to_string();
+    held_restatement_times(
+        (
+            "control",
+            machine_id.to_string(),
+            format!("{}:{}", fact.provider, fact.session_id),
+        ),
+        content,
+        now,
+        chrono::Duration::milliseconds((fact.lease_ttl_ms / 3) as i64),
+        vec![envelope_observed_at.to_string()],
+    )
+    .swap_remove(0)
+}
+
+/// Hold a retained launch contract's `observed_at` and `valid_until` while it
+/// is unchanged, renewing a third of the way into its validity window.
+///
+/// The scan restamps every contract each pass. The Runtime Host already
+/// coalesces those renewals before they reach the catalog
+/// (`fact_reducer.coalesce_renewals`), but on the engine each one was still a
+/// changed fact that led the heartbeat's identity window and crowded out real
+/// changes. Readers keep a contract for 12 hours past `observed_at` and only
+/// rank fresh heads first, so a head renewed with two thirds of its window
+/// left serves the same as one restamped every scan.
+fn renew_continuation_times(machine_id: &str, fact: &mut ContinuationEvidence) {
+    let (Some(observed), Some(valid_until)) = (
+        parse_utc(Some(&fact.observed_at)),
+        parse_utc(Some(&fact.valid_until)),
+    ) else {
+        return;
     };
-    if let Some((stated_content, stated_now, stated_at)) = stated.get(&key) {
-        let age = now.signed_duration_since(*stated_now);
-        if *stated_content == content && age >= chrono::Duration::zero() && age < renew_after {
-            return stated_at.clone();
-        }
+    let window = valid_until.signed_duration_since(observed);
+    if window <= chrono::Duration::zero() {
+        return;
     }
-    if stated.len() > 8192 {
-        stated.clear();
-    }
-    stated.insert(key, (content, now, envelope_observed_at.to_string()));
-    envelope_observed_at.to_string()
+    let content = serde_json::to_string(&ContinuationEvidence {
+        observed_at: String::new(),
+        valid_until: String::new(),
+        ..fact.clone()
+    })
+    .expect("typed continuation evidence must serialize");
+    let mut times = held_restatement_times(
+        (
+            "continuation",
+            machine_id.to_string(),
+            format!("{}:{}:{}", fact.provider, fact.session_id, fact.raw_locator),
+        ),
+        content,
+        observed,
+        window / 3,
+        vec![fact.observed_at.clone(), fact.valid_until.clone()],
+    );
+    fact.valid_until = times.pop().unwrap_or_default();
+    fact.observed_at = times.pop().unwrap_or_default();
 }
 
 /// Regroup the flattened candidate identities into their reducer families.
@@ -2322,6 +2387,10 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
             valid_until: observation.valid_until,
             source: observation.source,
             raw_locator: observation.raw_locator,
+        })
+        .map(|mut fact| {
+            renew_continuation_times(machine_id, &mut fact);
+            fact
         })
         .collect::<Vec<_>>();
 
@@ -7981,6 +8050,94 @@ mod tests {
         assert_eq!(control.len(), 1);
         assert_eq!(control[0].state, "detached");
         assert!(control[0].granted_operations.is_empty());
+    }
+
+    #[test]
+    fn unchanged_continuation_is_restated_only_at_renewal_and_a_change_goes_out_at_once() {
+        // The resume-contract scan restamps every contract each pass with a
+        // 20-minute `valid_until`. Both timestamps are hashed, so every contract
+        // was a changed fact on every heartbeat.
+        let start = parse_utc(Some("2026-11-30T13:00:00Z")).unwrap();
+        let machine = "continuation-renewal-test";
+        let scan = |now: DateTime<Utc>, state: &str| {
+            crate::managed_resume_scan::ResumeContractObservation {
+                provider: "codex".to_string(),
+                session_id: "continuation-renewal".to_string(),
+                provider_session_id: Some("thread-renewal".to_string()),
+                cwd: Some("/repo".to_string()),
+                contract_state: state.to_string(),
+                unavailable_reason: None,
+                source: "managed_resume_contract_scan".to_string(),
+                raw_locator: "codex/continuation-renewal".to_string(),
+                observed_at: now.to_rfc3339(),
+                valid_until: (now + chrono::Duration::minutes(20)).to_rfc3339(),
+            }
+        };
+        let beat = |now: DateTime<Utc>, state: &str| {
+            let evidence = machine_evidence_from_observations(
+                machine,
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+                true,
+                true,
+                now,
+                Some(&[scan(now, state)]),
+                0,
+            );
+            let identity = evidence
+                .candidate_identities
+                .iter()
+                .find(|identity| identity.fact_family == "continuation")
+                .cloned()
+                .expect("continuation identity");
+            (evidence.continuation[0].clone(), identity)
+        };
+        let mut host = AcknowledgedEvidenceHashes::default();
+        let ack = |host: &mut AcknowledgedEvidenceHashes, identity: &EvidenceIdentity| {
+            host.record_send_result(
+                &Ok(HeartbeatPostAck {
+                    evidence_ack: Some("applied".to_string()),
+                    evidence_refused: None,
+                }),
+                std::slice::from_ref(identity),
+            );
+        };
+
+        let (first, first_identity) = beat(start, "valid");
+        assert_eq!(first.observed_at, start.to_rfc3339());
+        ack(&mut host, &first_identity);
+        let window = chrono::Duration::minutes(20);
+        let renewal_at = start + window / 3;
+
+        let mut at = start + chrono::Duration::seconds(60);
+        while at < renewal_at {
+            let (unchanged, identity) = beat(at, "valid");
+            assert_eq!(unchanged.observed_at, first.observed_at, "at {at}");
+            assert_eq!(unchanged.valid_until, first.valid_until, "at {at}");
+            assert!(!host.identity_changed(&identity), "at {at}");
+            at += chrono::Duration::seconds(60);
+        }
+
+        // Renewed with two thirds of its window still left.
+        let (renewed, renewed_identity) = beat(renewal_at, "valid");
+        assert_eq!(renewed.observed_at, renewal_at.to_rfc3339());
+        assert_eq!(renewed.valid_until, (renewal_at + window).to_rfc3339());
+        assert!(host.identity_changed(&renewed_identity));
+        assert!(parse_utc(Some(&first.valid_until)).unwrap() > renewal_at);
+        ack(&mut host, &renewed_identity);
+
+        // A change is stamped with the scan that saw it.
+        let changed_at = renewal_at + chrono::Duration::seconds(30);
+        let (changed, changed_identity) = beat(changed_at, "invalid");
+        assert_eq!(changed.contract_state, "invalid");
+        assert_eq!(changed.observed_at, changed_at.to_rfc3339());
+        assert!(host.identity_changed(&changed_identity));
     }
 
     #[test]
