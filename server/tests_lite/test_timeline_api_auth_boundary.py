@@ -367,6 +367,14 @@ def test_timeline_session_projection_pages_the_catalog_transcript(live_catalog, 
     assert payload["focus_session_id"] == str(seeded.session_id)
     assert payload["total"] == 3
     assert [item["event"]["content_text"] for item in payload["items"]] == ["turn two", "turn three"]
+    # The route builds the projection alone; it is the workspace's own, in both details.
+    for detail in ("full", "lite"):
+        projection = live_catalog_client.get(
+            f"/timeline/sessions/{seeded.session_id}/projection", params={"limit": 2, "anchor": "tail", "detail": detail}
+        )
+        workspace = live_catalog_client.get(f"/timeline/sessions/{seeded.session_id}/workspace", params={"limit": 2, "detail": detail})
+        assert projection.status_code == 200 and workspace.status_code == 200, (projection.text, workspace.text)
+        assert projection.json() == workspace.json()["projection"]
 
     missing = live_catalog_client.get(f"/timeline/sessions/{uuid4()}/projection")
     assert missing.status_code == 404, missing.text

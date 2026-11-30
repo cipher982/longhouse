@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from collections import OrderedDict
 from collections.abc import AsyncIterator
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -23,6 +24,47 @@ from zerg.storage_v2.render_objects import RenderObjectSpec
 from zerg.storage_v2.render_objects import SealedRenderObject
 from zerg.storage_v2.render_objects import read_render_object
 from zerg.storage_v2.render_objects import seal_render_object
+
+
+class DecodedRenderObjectCache:
+    """Verified render objects a session read already decoded, by content hash.
+
+    A render object never changes once sealed: its path names its hash and a
+    read verifies the bytes against it. Session reads re-read the same tail
+    objects on every open, minute tail refresh and delta (a 200-event tail is
+    ~120 objects, 30 ms of decode plus several worker round trips on the one
+    user-read worker), so the decoded objects are kept in this process,
+    bounded by their uncompressed size. Callers gate every read on the catalog
+    manifest first, so a cached object is only served for a session that still
+    lists it. Objects are frozen dataclasses; readers copy what they serve.
+    """
+
+    def __init__(self, max_bytes: int) -> None:
+        self.max_bytes = max_bytes
+        self._entries: OrderedDict[tuple[str, str], tuple[DecodedRenderObject, int]] = OrderedDict()
+        self._bytes = 0
+
+    def get(self, object_path: str, object_hash: str) -> DecodedRenderObject | None:
+        entry = self._entries.get((object_path, object_hash))
+        if entry is None:
+            return None
+        self._entries.move_to_end((object_path, object_hash))
+        return entry[0]
+
+    def put(self, object_path: str, object_hash: str, decoded: DecodedRenderObject, size: int) -> None:
+        key = (object_path, object_hash)
+        # Every entry costs something, so the bound holds for a descriptor without a size.
+        size = max(size, 1024)
+        if size > self.max_bytes or key in self._entries or decoded.object_hash != object_hash:
+            return
+        self._entries[key] = (decoded, size)
+        self._bytes += size
+        while self._bytes > self.max_bytes:
+            _key, (_decoded, evicted) = self._entries.popitem(last=False)
+            self._bytes -= evicted
+
+    def __len__(self) -> int:
+        return len(self._entries)
 
 
 class RenderObjectWorkerError(RuntimeError):
@@ -84,6 +126,7 @@ class RenderObjectWorkerPool:
         repair_workers: int = 1,
         user_read_workers: int = 1,
         queue_multiplier: int = 2,
+        decoded_cache_bytes: int = 16 * 1024 * 1024,
     ) -> None:
         if live_workers < 1 or repair_workers < 1 or user_read_workers < 1 or queue_multiplier < 1:
             raise ValueError("render worker counts and queue multiplier must be positive")
@@ -101,6 +144,7 @@ class RenderObjectWorkerPool:
         self._user_read_pool = _OwnedProcessPool(user_read_workers)
         self._slot_drainers: set[asyncio.Task[None]] = set()
         self._user_reads: dict[tuple[str, str, str, float, float], asyncio.Task[DecodedRenderObject]] = {}
+        self.decoded_cache = DecodedRenderObjectCache(decoded_cache_bytes)
         self._closed = False
         self._cleanup_complete = False
 

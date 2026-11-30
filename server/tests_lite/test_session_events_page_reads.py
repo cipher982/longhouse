@@ -14,6 +14,7 @@ import os
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
+from uuid import UUID
 from uuid import uuid4
 
 import pytest
@@ -122,7 +123,7 @@ def test_poller_pages_cost_one_read_of_each_kind(live_catalog, live_catalog_clie
         # 1000 objects) for branch inference, so its first page grows once.
         assert counts["storage.session.render_manifest.v2"] <= (1 if provider == "codex" else 2)
         # Read-ahead batches of up to 32 objects; a page needs about 101.
-        assert counts["render_worker_round_trip"] <= (10 if provider == "codex" else 12)
+        assert counts.get("render_worker_round_trip", 0) <= (10 if provider == "codex" else 12)
 
 
 def test_events_pages_serve_the_workspace_projection(live_catalog, live_catalog_client):
@@ -168,3 +169,54 @@ def test_events_pages_serve_the_workspace_projection(live_catalog, live_catalog_
                 break
         else:
             pytest.fail(f"paging did not finish: {params}")
+
+
+def test_a_reread_tail_page_decodes_nothing_it_already_holds(live_catalog, live_catalog_client, rpc_counts):
+    """Render objects are immutable, so the tail a page re-reads every open and refresh is decoded once."""
+
+    _owner_id, token, session_id = _seed(live_catalog, provider="codex")
+    params = {"anchor": "tail", "limit": _PAGE, "branch_mode": "head"}
+    headers = {"X-Agents-Token": token}
+
+    first = live_catalog_client.get(f"/agents/sessions/{session_id}/events", params=params, headers=headers)
+    assert first.status_code == 200, first.text
+    assert rpc_counts["render_worker_round_trip"] >= 1
+    manifest_calls = rpc_counts["storage.session.render_manifest.v2"]
+
+    rpc_counts.clear()
+    again = live_catalog_client.get(f"/agents/sessions/{session_id}/events", params=params, headers=headers)
+    assert again.status_code == 200, again.text
+    assert again.json() == first.json()
+    assert rpc_counts["render_worker_round_trip"] == 0
+    # The manifest is still read every time: it gates what the cache may serve.
+    assert rpc_counts["storage.session.render_manifest.v2"] == manifest_calls
+
+    # One more object lands: only it is decoded.
+    live_catalog.commit_session(
+        owner_id=_owner_id,
+        session_id=session_id,
+        generation_id=UUID(first.json()["generation_id"]),
+        provider="codex",
+        texts=("question new", "answer new"),
+        now=datetime(2026, 11, 2, tzinfo=UTC),
+    )
+    rpc_counts.clear()
+    grown = live_catalog_client.get(f"/agents/sessions/{session_id}/events", params=params, headers=headers)
+    assert grown.status_code == 200, grown.text
+    assert [event["content_text"] for event in grown.json()["events"][-2:]] == ["question new", "answer new"]
+    assert rpc_counts["render_worker_round_trip"] == 1
+
+
+def test_decoded_object_cache_holds_its_byte_bound_and_evicts_the_oldest():
+    from types import SimpleNamespace
+
+    cache = render_object_workers.DecodedRenderObjectCache(max_bytes=10_000)
+    objects = {name: SimpleNamespace(object_hash=name) for name in ("a", "b", "c")}
+    cache.put("p/a", "a", objects["a"], 4_000)
+    cache.put("p/b", "b", objects["b"], 4_000)
+    assert cache.get("p/a", "a") is objects["a"]  # a is now the newest use
+    cache.put("p/c", "c", objects["c"], 4_000)
+    assert cache.get("p/b", "b") is None and cache.get("p/a", "a") is objects["a"] and len(cache) == 2
+    cache.put("p/x", "x", SimpleNamespace(object_hash="x"), 20_000)  # larger than the whole bound
+    cache.put("p/y", "y", SimpleNamespace(object_hash="other"), 10)  # does not match its hash
+    assert cache.get("p/x", "x") is None and cache.get("p/y", "y") is None

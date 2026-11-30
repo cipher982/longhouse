@@ -2198,13 +2198,26 @@ async def _read_storage_v2_session_events_page_admitted(
                 covered += _manifest_event_count(item)
                 stop += 1
             batch = objects[first:stop]
-            results = await workers.read_many(
-                [(str(item["object_path"]), str(item["object_hash"])) for item in batch],
-                lane="user",
-                queue_timeout_seconds=_SESSION_DETAIL_WORKER_QUEUE_TIMEOUT_SECONDS,
-            )
-            for offset, result in enumerate(results):
-                read_ahead[first + offset] = result
+            # Sealed objects are immutable: decode only those this process has not.
+            cache = getattr(workers, "decoded_cache", None)
+            misses: list[int] = []
+            for offset, item in enumerate(batch):
+                cached = cache.get(str(item["object_path"]), str(item["object_hash"])) if cache is not None else None
+                if cached is None:
+                    misses.append(offset)
+                else:
+                    read_ahead[first + offset] = cached
+            if misses:
+                results = await workers.read_many(
+                    [(str(batch[offset]["object_path"]), str(batch[offset]["object_hash"])) for offset in misses],
+                    lane="user",
+                    queue_timeout_seconds=_SESSION_DETAIL_WORKER_QUEUE_TIMEOUT_SECONDS,
+                )
+                for offset, result in zip(misses, results, strict=True):
+                    read_ahead[first + offset] = result
+                    if cache is not None and not isinstance(result, BaseException):
+                        item = batch[offset]
+                        cache.put(str(item["object_path"]), str(item["object_hash"]), result, int(item.get("uncompressed_size") or 0))
             read_ahead_end = stop
             read_ahead_size = min(read_ahead_size * 2, _RENDER_READ_AHEAD_MAX_OBJECTS)
         decoded = [read_ahead.pop(index) for index in range(start, start + count)]

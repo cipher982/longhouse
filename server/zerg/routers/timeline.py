@@ -92,6 +92,7 @@ from zerg.services.session_views import SessionTurnIndexResponse
 from zerg.services.session_workspace_revision import load_session_workspace_revision
 from zerg.services.storage_v2_export import build_storage_v2_raw_export
 from zerg.services.storage_v2_turn_index import read_session_turn_index
+from zerg.services.storage_v2_workspace import build_storage_v2_projection
 from zerg.services.storage_v2_workspace import build_storage_v2_workspace
 from zerg.services.storage_v2_workspace import read_storage_v2_event_bodies
 from zerg.services.storage_v2_workspace import transcript_revision as transcript_revision_of
@@ -100,6 +101,9 @@ from zerg.services.timeline_session_listing import TimelineSessionCardResponse
 from zerg.services.timeline_session_listing import TimelineSessionListParams
 from zerg.services.timeline_session_listing import TimelineSessionsListResponse
 from zerg.services.timeline_session_stream import validate_timeline_stream_contract
+from zerg.services.transcript_lite import DETAIL_FULL
+from zerg.services.transcript_lite import DETAIL_MODES
+from zerg.services.transcript_lite import lite_projection
 from zerg.speed.ledger import earliest_publish
 from zerg.speed.ledger import observe_push
 from zerg.utils.server_timing import ServerTimingRecorder
@@ -1042,18 +1046,21 @@ async def get_timeline_session_projection(
     ),
     current_user=Depends(get_current_browser_caller),
 ):
-    storage_workspace = await build_storage_v2_workspace(
+    if detail not in DETAIL_MODES:
+        raise HTTPException(status_code=400, detail="detail must be one of: full, lite")
+    # The projection alone: the session header, HUD and checklist a full
+    # workspace also builds would be thrown away here.
+    projection = await build_storage_v2_projection(
         session_id=session_id,
         owner_id=int(current_user.owner_id),
         branch_mode=branch_mode,
         limit=limit,
         cursor=cursor,
         anchor=anchor,
-        detail=detail,
     )
-    if storage_workspace is None:
+    if projection is None:
         raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
-    return storage_workspace["projection"]
+    return projection if detail == DETAIL_FULL else lite_projection(projection)
 
 
 @router.get("/sessions/{session_id}/workspace")
