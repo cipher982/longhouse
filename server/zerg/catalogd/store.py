@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -2829,9 +2830,21 @@ def _raw_transcript_heads(connection: Connection, session_ids: Sequence[str]) ->
     requested = list(dict.fromkeys(str(value) for value in session_ids))
     if not requested:
         return {}
+    rows = connection.execute(_raw_transcript_heads_statement(), {"raw_transcript_ids_json": json.dumps(requested)}).mappings()
+    return {str(row["session_id"]): row for row in rows if row["last_append_at"] is not None}
+
+
+@functools.cache
+def _raw_transcript_heads_statement() -> Any:
+    """``_raw_transcript_heads``'s statement, built once; the ids are one bound JSON array."""
+
     # json_each drives one row per requested id; SQLite cannot name a VALUES
     # list's columns, and IN (...) has no row to correlate against.
-    ids = func.json_each(json.dumps(requested)).table_valued(column("value", String)).alias("raw_transcript_ids")
+    ids = (
+        func.json_each(bindparam("raw_transcript_ids_json", type_=String()))
+        .table_valued(column("value", String))
+        .alias("raw_transcript_ids")
+    )
     raw = LiveRawObject.__table__
     source_revision = (
         select(raw.c.commit_seq)
@@ -2856,27 +2869,25 @@ def _raw_transcript_heads(connection: Connection, session_ids: Sequence[str]) ->
         .limit(1)
         .scalar_subquery()
     )
-    rows = connection.execute(
-        select(
-            ids.c.value.label("session_id"),
-            source_revision.label("source_revision"),
-            last_append_at.label("last_append_at"),
-        ).select_from(ids)
-    ).mappings()
-    return {str(row["session_id"]): row for row in rows if row["last_append_at"] is not None}
+    statement = select(
+        ids.c.value.label("session_id"),
+        source_revision.label("source_revision"),
+        last_append_at.label("last_append_at"),
+    ).select_from(ids)
+    statement._generate_cache_key()
+    return statement
 
 
-def _assemble_session_facts(
-    connection,
-    *,
-    session_ids: list[str],
-    observed_at: datetime,
-    compact: bool,
-) -> list[dict[str, Any]]:
-    """Bulk-load response-relevant session facts without presentation inference."""
+@functools.cache
+def _session_fact_statements() -> SimpleNamespace:
+    """Every statement ``_assemble_session_facts`` runs, built once with its values bound.
 
-    if not session_ids:
-        return []
+    Building these selects and generating their cache keys was most of the
+    assembly's cost: ~4 ms of Python per session on the dogfood catalog,
+    against 0.35 ms in SQLite. Lists bind as expanding parameters, exactly as
+    ``in_([...])`` binds them when built per call.
+    """
+
     catalog_table = LiveSessionCatalog.__table__
     card_table = LiveTimelineCard.__table__
     runtime_table = LiveRuntimeState.__table__
@@ -2893,37 +2904,156 @@ def _assemble_session_facts(
     storage_table = StorageSession.__table__
     live_session_table = LiveSession.__table__
     tombstone_table = LiveSessionTombstone.__table__
+    outbox_table = LiveArchiveOutbox.__table__
+    receipt_table = LiveSessionInputReceipt.__table__
+    session_ids = bindparam("session_ids", expanding=True)
+    thread_ids = bindparam("thread_ids", expanding=True)
+    observed_at = bindparam("observed_at", type_=DateTime(timezone=True))
+    turn_priority = ("queued", "starting", "active", "draining")
 
+    ranked_console_prompts = (
+        select(
+            console_turn_table.c.session_id,
+            func.substr(receipt_table.c.text, 1, 500).label("console_prompt_preview"),
+            func.row_number()
+            .over(
+                partition_by=console_turn_table.c.session_id,
+                order_by=(console_turn_table.c.created_at.asc(), console_turn_table.c.id.asc()),
+            )
+            .label("prompt_rank"),
+        )
+        .select_from(console_turn_table.join(receipt_table, receipt_table.c.id == console_turn_table.c.receipt_id))
+        .where(
+            console_turn_table.c.session_id.in_(bindparam("console_session_ids", expanding=True)),
+            func.coalesce(console_turn_table.c.origin, "user") == "user",
+            func.length(func.trim(receipt_table.c.text)) > 0,
+        )
+        .subquery()
+    )
+    ranked_control_leases = (
+        select(
+            control_lease_table,
+            func.row_number()
+            .over(
+                partition_by=control_lease_table.c.session_id,
+                order_by=(control_lease_table.c.heartbeat_at.desc(), control_lease_table.c.id.desc()),
+            )
+            .label("lease_rank"),
+        )
+        .where(control_lease_table.c.session_id.in_(session_ids))
+        .subquery()
+    )
+    statements = SimpleNamespace(
+        tombstoned=select(tombstone_table.c.session_id).where(tombstone_table.c.session_id.in_(session_ids)),
+        catalogs=select(catalog_table).where(catalog_table.c.session_id.in_(session_ids)),
+        cards=select(card_table).where(card_table.c.session_id.in_(session_ids)),
+        storage=select(storage_table).where(
+            storage_table.c.session_id.in_(session_ids),
+            ~select(tombstone_table.c.session_id).where(tombstone_table.c.session_id == storage_table.c.session_id).exists(),
+        ),
+        owners=select(live_session_table.c.session_id, live_session_table.c.owner_id).where(
+            live_session_table.c.session_id.in_(session_ids)
+        ),
+        console_owners=select(
+            outbox_table.c.idempotency_key,
+            func.json_extract(outbox_table.c.payload_json, "$.session.owner_id").label("owner_id"),
+        ).where(outbox_table.c.idempotency_key.in_(bindparam("outbox_keys", expanding=True))),
+        render_revisions=select(RenderGeneration.generation_id, RenderGeneration.commit_seq).where(
+            RenderGeneration.generation_id.in_(bindparam("render_generation_ids", expanding=True))
+        ),
+        runtime=select(runtime_table)
+        .where(runtime_table.c.session_id.in_(session_ids))
+        .order_by(
+            runtime_table.c.updated_at.desc(),
+            runtime_table.c.runtime_version.desc(),
+            runtime_table.c.runtime_key.desc(),
+        ),
+        readiness=select(readiness_table).where(readiness_table.c.session_id.in_(session_ids)),
+        pending_interactions=select(interaction_table)
+        .where(
+            interaction_table.c.session_id.in_(session_ids),
+            interaction_table.c.status == "pending",
+            or_(interaction_table.c.expires_at.is_(None), interaction_table.c.expires_at > observed_at),
+        )
+        .order_by(
+            interaction_table.c.last_seen_at.desc(),
+            interaction_table.c.occurred_at.desc(),
+            interaction_table.c.id.desc(),
+        ),
+        latest_heartbeat=select(heartbeat_table)
+        .where(heartbeat_table.c.device_id == bindparam("device_id"))
+        .order_by(heartbeat_table.c.received_at.desc(), heartbeat_table.c.id.desc())
+        .limit(1),
+        threads=select(thread_table)
+        .where(thread_table.c.session_id.in_(session_ids))
+        .order_by(thread_table.c.created_at.asc(), thread_table.c.id.asc()),
+        runs=select(run_table).where(run_table.c.thread_id.in_(thread_ids)).order_by(run_table.c.started_at.desc(), run_table.c.id.desc()),
+        connections=select(connection_table)
+        .where(connection_table.c.run_id.in_(bindparam("run_ids", expanding=True)))
+        .order_by(connection_table.c.acquired_at.asc(), connection_table.c.id.asc()),
+        console_turns=select(console_turn_table)
+        .where(
+            console_turn_table.c.session_id.in_(session_ids),
+            console_turn_table.c.state.in_(turn_priority),
+        )
+        .order_by(console_turn_table.c.created_at.asc(), console_turn_table.c.id.asc()),
+        console_prompts=select(ranked_console_prompts.c.session_id, ranked_console_prompts.c.console_prompt_preview).where(
+            ranked_console_prompts.c.prompt_rank == 1
+        ),
+        control_leases=select(ranked_control_leases)
+        .where(ranked_control_leases.c.lease_rank <= 8)
+        .order_by(
+            ranked_control_leases.c.session_id.asc(),
+            ranked_control_leases.c.heartbeat_at.desc(),
+            ranked_control_leases.c.id.desc(),
+        ),
+        live_previews=select(live_preview_table).where(
+            live_preview_table.c.session_id.in_(session_ids),
+            live_preview_table.c.superseded_at.is_(None),
+        ),
+        aliases=select(alias_table)
+        .where(alias_table.c.thread_id.in_(thread_ids))
+        .order_by(alias_table.c.last_seen_at.desc(), alias_table.c.id.desc()),
+        ever_managed_threads=select(run_table.c.thread_id)
+        .join(connection_table, connection_table.c.run_id == run_table.c.id)
+        .where(run_table.c.thread_id.in_(thread_ids))
+        .distinct(),
+        runtime_meta=select(FactHead.__table__.c.session_id, FactHead.__table__.c.value_json).where(
+            FactHead.__table__.c.family == "runtime_meta",
+            FactHead.__table__.c.session_id.in_(session_ids),
+        ),
+    )
+    for statement in vars(statements).values():
+        statement._generate_cache_key()
+    return statements
+
+
+def _assemble_session_facts(
+    connection,
+    *,
+    session_ids: list[str],
+    observed_at: datetime,
+    compact: bool,
+) -> list[dict[str, Any]]:
+    """Bulk-load response-relevant session facts without presentation inference."""
+
+    if not session_ids:
+        return []
+    statements = _session_fact_statements()
     tombstoned_session_ids = {
-        str(row["session_id"])
-        for row in connection.execute(select(tombstone_table.c.session_id).where(tombstone_table.c.session_id.in_(session_ids))).mappings()
+        str(row["session_id"]) for row in connection.execute(statements.tombstoned, {"session_ids": list(session_ids)}).mappings()
     }
     session_ids = [session_id for session_id in session_ids if session_id not in tombstoned_session_ids]
     if not session_ids:
         return []
+    by_session = {"session_ids": session_ids}
 
-    catalogs = {
-        str(row["session_id"]): row
-        for row in connection.execute(select(catalog_table).where(catalog_table.c.session_id.in_(session_ids))).mappings()
-    }
-    cards = {
-        str(row["session_id"]): row
-        for row in connection.execute(select(card_table).where(card_table.c.session_id.in_(session_ids))).mappings()
-    }
-    storage_rows = {
-        str(row["session_id"]): row
-        for row in connection.execute(
-            select(storage_table).where(
-                storage_table.c.session_id.in_(session_ids),
-                ~select(tombstone_table.c.session_id).where(tombstone_table.c.session_id == storage_table.c.session_id).exists(),
-            )
-        ).mappings()
-    }
+    catalogs = {str(row["session_id"]): row for row in connection.execute(statements.catalogs, by_session).mappings()}
+    cards = {str(row["session_id"]): row for row in connection.execute(statements.cards, by_session).mappings()}
+    storage_rows = {str(row["session_id"]): row for row in connection.execute(statements.storage, by_session).mappings()}
     owner_by_session = {
         str(row["session_id"]): int(row["owner_id"])
-        for row in connection.execute(
-            select(live_session_table.c.session_id, live_session_table.c.owner_id).where(live_session_table.c.session_id.in_(session_ids))
-        ).mappings()
+        for row in connection.execute(statements.owners, by_session).mappings()
         if row["owner_id"] is not None
     }
     for session_id, row in storage_rows.items():
@@ -2933,14 +3063,8 @@ def _assemble_session_facts(
         session_id for session_id, row in catalogs.items() if session_id not in owner_by_session and row.get("origin_kind") == "console"
     ]
     if missing_console_owner_ids:
-        outbox_table = LiveArchiveOutbox.__table__
         keys = [f"console_session_create.v1:{session_id}" for session_id in missing_console_owner_ids]
-        for row in connection.execute(
-            select(
-                outbox_table.c.idempotency_key,
-                func.json_extract(outbox_table.c.payload_json, "$.session.owner_id").label("owner_id"),
-            ).where(outbox_table.c.idempotency_key.in_(keys))
-        ).mappings():
+        for row in connection.execute(statements.console_owners, {"outbox_keys": keys}).mappings():
             if row["owner_id"] is not None:
                 owner_by_session[str(row["idempotency_key"]).rsplit(":", 1)[-1]] = int(row["owner_id"])
     for session_id, row in storage_rows.items():
@@ -2958,42 +3082,18 @@ def _assemble_session_facts(
     ]
     render_revision_by_generation = {
         str(row["generation_id"]): int(row["commit_seq"])
-        for row in connection.execute(
-            select(RenderGeneration.generation_id, RenderGeneration.commit_seq).where(
-                RenderGeneration.generation_id.in_(current_render_ids)
-            )
-        ).mappings()
+        for row in connection.execute(statements.render_revisions, {"render_generation_ids": current_render_ids}).mappings()
     }
     runtime_by_session: dict[str, Any] = {}
-    for row in connection.execute(
-        select(runtime_table)
-        .where(runtime_table.c.session_id.in_(session_ids))
-        .order_by(
-            runtime_table.c.updated_at.desc(),
-            runtime_table.c.runtime_version.desc(),
-            runtime_table.c.runtime_key.desc(),
-        )
-    ).mappings():
+    for row in connection.execute(statements.runtime, by_session).mappings():
         runtime_by_session.setdefault(str(row["session_id"]), row)
     readiness_by_session = {
         str(row["session_id"]): row
-        for row in connection.execute(select(readiness_table).where(readiness_table.c.session_id.in_(session_ids))).mappings()
+        for row in connection.execute(statements.readiness, by_session).mappings()
         if _as_aware_utc(row["expires_at"]) is None or _as_aware_utc(row["expires_at"]) > observed_at
     }
     pending_interaction_by_session: dict[str, Any] = {}
-    for row in connection.execute(
-        select(interaction_table)
-        .where(
-            interaction_table.c.session_id.in_(session_ids),
-            interaction_table.c.status == "pending",
-            or_(interaction_table.c.expires_at.is_(None), interaction_table.c.expires_at > observed_at),
-        )
-        .order_by(
-            interaction_table.c.last_seen_at.desc(),
-            interaction_table.c.occurred_at.desc(),
-            interaction_table.c.id.desc(),
-        )
-    ).mappings():
+    for row in connection.execute(statements.pending_interactions, {**by_session, "observed_at": observed_at}).mappings():
         pending_interaction_by_session.setdefault(str(row["session_id"]), row)
 
     device_ids = {str(row.get("device_id") or "").strip() for row in catalogs.values() if str(row.get("device_id") or "").strip()}
@@ -3011,26 +3111,11 @@ def _assemble_session_facts(
         # for the requested devices instead, ~180k for one busy machine on the
         # dogfood catalog, 21 ms of every timeline read.
         for device_id in sorted(device_ids):
-            row = (
-                connection.execute(
-                    select(heartbeat_table)
-                    .where(heartbeat_table.c.device_id == device_id)
-                    .order_by(heartbeat_table.c.received_at.desc(), heartbeat_table.c.id.desc())
-                    .limit(1)
-                )
-                .mappings()
-                .first()
-            )
+            row = connection.execute(statements.latest_heartbeat, {"device_id": device_id}).mappings().first()
             if row is not None:
                 heartbeat_by_device[str(row["device_id"])] = row
 
-    thread_rows = list(
-        connection.execute(
-            select(thread_table)
-            .where(thread_table.c.session_id.in_(session_ids))
-            .order_by(thread_table.c.created_at.asc(), thread_table.c.id.asc())
-        ).mappings()
-    )
+    thread_rows = list(connection.execute(statements.threads, by_session).mappings())
     threads_by_session: dict[str, list[Any]] = {}
     for row in thread_rows:
         threads_by_session.setdefault(str(row["session_id"]), []).append(row)
@@ -3045,30 +3130,17 @@ def _assemble_session_facts(
     thread_ids = [str(row["id"]) for row in primary_by_session.values()]
     latest_run_by_thread: dict[str, Any] = {}
     if thread_ids:
-        for row in connection.execute(
-            select(run_table).where(run_table.c.thread_id.in_(thread_ids)).order_by(run_table.c.started_at.desc(), run_table.c.id.desc())
-        ).mappings():
+        for row in connection.execute(statements.runs, {"thread_ids": thread_ids}).mappings():
             latest_run_by_thread.setdefault(str(row["thread_id"]), row)
     run_ids = [str(row["id"]) for row in latest_run_by_thread.values()]
     connections_by_run: dict[str, list[Any]] = {}
     if run_ids:
-        for row in connection.execute(
-            select(connection_table)
-            .where(connection_table.c.run_id.in_(run_ids))
-            .order_by(connection_table.c.acquired_at.asc(), connection_table.c.id.asc())
-        ).mappings():
+        for row in connection.execute(statements.connections, {"run_ids": run_ids}).mappings():
             connections_by_run.setdefault(str(row["run_id"]), []).append(row)
 
     console_turn_by_session: dict[str, Any] = {}
     turn_priority = {"queued": 1, "starting": 2, "active": 3, "draining": 4}
-    for row in connection.execute(
-        select(console_turn_table)
-        .where(
-            console_turn_table.c.session_id.in_(session_ids),
-            console_turn_table.c.state.in_(tuple(turn_priority)),
-        )
-        .order_by(console_turn_table.c.created_at.asc(), console_turn_table.c.id.asc())
-    ).mappings():
+    for row in connection.execute(statements.console_turns, by_session).mappings():
         session_id = str(row["session_id"])
         current = console_turn_by_session.get(session_id)
         if current is None or turn_priority[str(row["state"])] > turn_priority[str(current["state"])]:
@@ -3079,31 +3151,7 @@ def _assemble_session_facts(
     ]
     console_prompt_by_session: dict[str, str] = {}
     if console_session_ids:
-        receipt_table = LiveSessionInputReceipt.__table__
-        ranked_console_prompts = (
-            select(
-                console_turn_table.c.session_id,
-                func.substr(receipt_table.c.text, 1, 500).label("console_prompt_preview"),
-                func.row_number()
-                .over(
-                    partition_by=console_turn_table.c.session_id,
-                    order_by=(console_turn_table.c.created_at.asc(), console_turn_table.c.id.asc()),
-                )
-                .label("prompt_rank"),
-            )
-            .select_from(console_turn_table.join(receipt_table, receipt_table.c.id == console_turn_table.c.receipt_id))
-            .where(
-                console_turn_table.c.session_id.in_(console_session_ids),
-                func.coalesce(console_turn_table.c.origin, "user") == "user",
-                func.length(func.trim(receipt_table.c.text)) > 0,
-            )
-            .subquery()
-        )
-        for row in connection.execute(
-            select(ranked_console_prompts.c.session_id, ranked_console_prompts.c.console_prompt_preview).where(
-                ranked_console_prompts.c.prompt_rank == 1
-            )
-        ).mappings():
+        for row in connection.execute(statements.console_prompts, {"console_session_ids": console_session_ids}).mappings():
             prompt = str(row["console_prompt_preview"] or "").strip()
             if prompt:
                 console_prompt_by_session[str(row["session_id"])] = _truncate_utf8(prompt, 2_000)
@@ -3111,71 +3159,26 @@ def _assemble_session_facts(
     control_leases_by_session: dict[str, list[Any]] = {}
     live_preview_by_session: dict[str, Any] = {}
     if not compact:
-        ranked_control_leases = (
-            select(
-                control_lease_table,
-                func.row_number()
-                .over(
-                    partition_by=control_lease_table.c.session_id,
-                    order_by=(control_lease_table.c.heartbeat_at.desc(), control_lease_table.c.id.desc()),
-                )
-                .label("lease_rank"),
-            )
-            .where(control_lease_table.c.session_id.in_(session_ids))
-            .subquery()
-        )
-        for row in connection.execute(
-            select(ranked_control_leases)
-            .where(ranked_control_leases.c.lease_rank <= 8)
-            .order_by(
-                ranked_control_leases.c.session_id.asc(),
-                ranked_control_leases.c.heartbeat_at.desc(),
-                ranked_control_leases.c.id.desc(),
-            )
-        ).mappings():
+        for row in connection.execute(statements.control_leases, by_session).mappings():
             control_leases_by_session.setdefault(str(row["session_id"]), []).append(row)
         live_preview_by_session = {
-            str(row["session_id"]): row
-            for row in connection.execute(
-                select(live_preview_table).where(
-                    live_preview_table.c.session_id.in_(session_ids),
-                    live_preview_table.c.superseded_at.is_(None),
-                )
-            ).mappings()
+            str(row["session_id"]): row for row in connection.execute(statements.live_previews, by_session).mappings()
         }
 
     provider_alias_by_thread: dict[str, Any] = {}
     source_alias_by_thread: dict[str, Any] = {}
     if thread_ids:
-        for row in connection.execute(
-            select(alias_table)
-            .where(alias_table.c.thread_id.in_(thread_ids))
-            .order_by(alias_table.c.last_seen_at.desc(), alias_table.c.id.desc())
-        ).mappings():
+        for row in connection.execute(statements.aliases, {"thread_ids": thread_ids}).mappings():
             target = provider_alias_by_thread if row["alias_kind"] == "provider_session_id" else source_alias_by_thread
             if row["alias_kind"] in {"provider_session_id", "source_path"}:
                 target.setdefault(str(row["thread_id"]), row)
 
     ever_managed_threads: set[str] = set()
     if thread_ids:
-        ever_managed_threads = {
-            str(row[0])
-            for row in connection.execute(
-                select(run_table.c.thread_id)
-                .join(connection_table, connection_table.c.run_id == run_table.c.id)
-                .where(run_table.c.thread_id.in_(thread_ids))
-                .distinct()
-            )
-        }
+        ever_managed_threads = {str(row[0]) for row in connection.execute(statements.ever_managed_threads, {"thread_ids": thread_ids})}
 
     runtime_meta_by_session: dict[str, dict[str, Any]] = {}
-    head_table = FactHead.__table__
-    for row in connection.execute(
-        select(head_table.c.session_id, head_table.c.value_json).where(
-            head_table.c.family == "runtime_meta",
-            head_table.c.session_id.in_(session_ids),
-        )
-    ).mappings():
+    for row in connection.execute(statements.runtime_meta, by_session).mappings():
         try:
             decoded = json.loads(row["value_json"])
         except (TypeError, ValueError, json.JSONDecodeError):
