@@ -54,9 +54,11 @@ with a 10-minute window. A session working for minutes can still read
   require a pending interaction row; a provider saying it is blocked is not enough,
   and `blocked` is not a presentation state.
 - Claude's waits are keyed by its hooks: `PreToolUse` on the pause tool opens a
-  question keyed by `tool_use_id`; `PermissionRequest` opens an approval (keyed by
-  tool name plus a digest of the input); `PostToolUse` and `PostToolUseFailure`
-  retire both. They ride the durable runtime-events lane. A lost hook is retired
+  question keyed by `tool_use_id`; `PermissionRequest` holds an approval (keyed by
+  tool name plus a digest of the input) under `~/.longhouse/agent/permission-holds/`,
+  and Claude's `permission_prompt` notification, sent about 6 s after a dialog
+  that no other PermissionRequest hook answered, publishes it; `PostToolUse` and
+  `PostToolUseFailure` retire both. They ride the durable runtime-events lane. A lost hook is retired
   when the provider continues or its run ends.
 - A hook provider publishes on transitions, so its last phase stays current for the
   contract window. A quiet badge does not mean the session stopped.

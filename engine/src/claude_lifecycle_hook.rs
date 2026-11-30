@@ -115,10 +115,169 @@ fn persist_presence_and_edges(
         crate::hook_outbox::enqueue_presence(home, payload)?;
     }
     if !child_origin {
-        if let Some(edge) = observation.edge.as_ref() {
-            enqueue_interaction_edge(session_id, edge)?;
+        match observation.edge.as_ref() {
+            // Not published yet: another PermissionRequest hook may already
+            // have answered it. See `hold_permission`.
+            Some(edge @ InteractionEdge::OpenPermission { .. }) if event == "PermissionRequest" => {
+                hold_permission(home, session_id, edge)?;
+            }
+            Some(edge) => {
+                if let InteractionEdge::ResolvePermission { request_key, .. } = edge {
+                    drop_held_permission(home, session_id, request_key);
+                }
+                enqueue_interaction_edge(session_id, edge)?;
+            }
+            None => {}
+        }
+        if is_permission_prompt(event, input) {
+            release_held_permissions(home, session_id)?;
+        } else if matches!(
+            event,
+            "SessionStart" | "UserPromptSubmit" | "Stop" | "SessionEnd"
+        ) {
+            // No permission dialog of this session can be open at a turn
+            // boundary, so a request still held here was answered by another
+            // hook or denied, and must never be published later.
+            clear_held_permissions(home, session_id);
         }
     }
+    Ok(())
+}
+
+/// Claude's own "the permission dialog is on screen and waiting" notification.
+fn is_permission_prompt(event: &str, input: &Value) -> bool {
+    event == "Notification"
+        && string(input, "notification_type").as_deref() == Some("permission_prompt")
+}
+
+/// How long a held approval can still be published by a `permission_prompt`.
+///
+/// Claude sends that notification about six seconds after the dialog appears,
+/// later only while the user keeps typing in that terminal. A request held
+/// longer than this was answered by another hook and is still running; it must
+/// not ride along when a later, real dialog's notification arrives.
+const PERMISSION_HOLD_TTL_SECS: i64 = 10 * 60;
+
+/// Claude waits 6 s (its `permission_prompt` delay) after a request before
+/// notifying; a second of slack covers hook process start-up on both ends.
+const PERMISSION_PROMPT_MIN_AGE_MS: i64 = 5_000;
+
+fn permission_hold_dir(home: &Path, session_id: &str) -> PathBuf {
+    let digest = Sha256::digest(session_id.as_bytes());
+    home.join("agent")
+        .join("permission-holds")
+        .join(format!("{digest:x}"))
+}
+
+/// Hold an approval until Claude shows the user its dialog.
+///
+/// Every `PermissionRequest` hook runs in parallel, so this one cannot know
+/// whether another (a command guard answering `allow`, say) has already decided
+/// it. Publishing at the request made a session read "needs approval" for the
+/// whole run of a command nobody was asked about. Claude's `permission_prompt`
+/// notification is the evidence that a person faces the dialog; it carries no
+/// tool identity, so the request is kept here, under the same key the
+/// resolving tool event computes, and published when that notification comes.
+fn hold_permission(home: &Path, session_id: &str, edge: &InteractionEdge) -> anyhow::Result<()> {
+    let InteractionEdge::OpenPermission {
+        request_key,
+        tool_name,
+        request_payload,
+    } = edge
+    else {
+        return Ok(());
+    };
+    let dir = permission_hold_dir(home, session_id);
+    std::fs::create_dir_all(&dir)?;
+    let record = json!({
+        "request_key": request_key,
+        "tool_name": tool_name,
+        "request_payload": request_payload,
+        "held_at": Utc::now().to_rfc3339(),
+    });
+    let digest = Sha256::digest(request_key.as_bytes());
+    let temporary = dir.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    std::fs::write(&temporary, serde_json::to_vec(&record)?)?;
+    std::fs::rename(&temporary, dir.join(format!("{digest:x}.json")))?;
+    Ok(())
+}
+
+fn drop_held_permission(home: &Path, session_id: &str, request_key: &str) {
+    let digest = Sha256::digest(request_key.as_bytes());
+    let _ = std::fs::remove_file(
+        permission_hold_dir(home, session_id).join(format!("{digest:x}.json")),
+    );
+}
+
+fn clear_held_permissions(home: &Path, session_id: &str) {
+    let _ = std::fs::remove_dir_all(permission_hold_dir(home, session_id));
+}
+
+/// Publish the held approval this `permission_prompt` is about.
+///
+/// The notification names no tool, but it is timed: Claude sends one per
+/// dialog, about six seconds after that request arrived. So it belongs to the
+/// newest request at least that old; a request younger than that cannot have
+/// produced it, which keeps a call another hook allowed a moment later (and
+/// that is still running) off the card. With nothing that old held, the newest
+/// hold is published rather than none: a person is facing a dialog either way.
+/// Other holds stay held for their own notification.
+fn release_held_permissions(home: &Path, session_id: &str) -> anyhow::Result<()> {
+    let dir = permission_hold_dir(home, session_id);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let mut held: Vec<(i64, PathBuf, Value)> = Vec::new();
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let record = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let age_ms = record
+            .as_ref()
+            .and_then(|record| record.get("held_at"))
+            .and_then(Value::as_str)
+            .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+            .map(|at| (now - at.with_timezone(&Utc)).num_milliseconds());
+        match (record, age_ms) {
+            (Some(record), Some(age_ms)) if age_ms <= PERMISSION_HOLD_TTL_SECS * 1000 => {
+                held.push((age_ms, path, record));
+            }
+            _ => {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    let chosen = held
+        .iter()
+        .filter(|(age_ms, _, _)| *age_ms >= PERMISSION_PROMPT_MIN_AGE_MS)
+        .min_by_key(|(age_ms, _, _)| *age_ms)
+        .or_else(|| held.iter().min_by_key(|(age_ms, _, _)| *age_ms));
+    let Some((_, path, record)) = chosen else {
+        return Ok(());
+    };
+    let (Some(request_key), Some(tool_name)) = (
+        record.get("request_key").and_then(Value::as_str),
+        record.get("tool_name").and_then(Value::as_str),
+    ) else {
+        let _ = std::fs::remove_file(path);
+        return Ok(());
+    };
+    enqueue_interaction_edge(
+        session_id,
+        &InteractionEdge::OpenPermission {
+            request_key: request_key.to_string(),
+            tool_name: tool_name.to_string(),
+            request_payload: record
+                .get("request_payload")
+                .cloned()
+                .unwrap_or(Value::Null),
+        },
+    )?;
+    let _ = std::fs::remove_file(path);
     Ok(())
 }
 
@@ -181,7 +340,8 @@ fn evaluate_input_outcome(
     if !matches!(
         event.as_str(),
         "SessionEnd" | "CwdChanged" | "ClaudeModState" | "PermissionRequest"
-    ) && observation.status.is_none()
+    ) && !is_permission_prompt(&event, input)
+        && observation.status.is_none()
         && observation.edge.is_none()
         && registry.is_none()
         && lifecycle_update.is_none()
@@ -1646,7 +1806,8 @@ fn observation_for_event(event: &str, input: &Value) -> HookObservation {
             // No phase. "Blocked" was this hook asserting that the user owes
             // something, on a signal whose own payload carries no tool identity
             // to key it by; the request is the obligation, and the badge reads
-            // the obligation rather than the phase.
+            // the obligation rather than the phase. The edge is held, not
+            // published, until Claude shows the dialog (`hold_permission`).
             status: None,
             edge: match tool_name {
                 Some(tool_name) if !is_pause_tool && !tool_input.is_null() => {
@@ -1671,8 +1832,9 @@ fn observation_for_event(event: &str, input: &Value) -> HookObservation {
                 status: Some("idle"),
                 edge: None,
             },
-            // Repeats an obligation already opened by `PermissionRequest`, and
-            // carries no tool identity of its own.
+            // `permission_prompt` carries no tool identity of its own; it is
+            // what publishes the approval `PermissionRequest` held (see
+            // `release_held_permissions`), not an edge in itself.
             _ => HookObservation {
                 status: None,
                 edge: None,
@@ -2140,6 +2302,216 @@ mod tests {
             }
             other => panic!("expected an approval resolution, got {other:?}"),
         }
+    }
+
+    const GUARDED_COMMAND: &str = "cargo test --workspace";
+
+    fn hook(event: &str, extra: Value) -> Value {
+        let mut payload = json!({
+            "hook_event_name": event,
+            "session_id": "sess-permission",
+            "cwd": "/tmp",
+            "permission_mode": "bypassPermissions",
+        });
+        if let Value::Object(extra) = extra {
+            for (key, value) in extra {
+                payload[key] = value;
+            }
+        }
+        payload
+    }
+
+    fn permission_request(command: &str) -> Value {
+        hook(
+            "PermissionRequest",
+            json!({"tool_name": "Bash", "tool_input": {"command": command}}),
+        )
+    }
+
+    fn tool_end(command: &str) -> Value {
+        hook(
+            "PostToolUse",
+            json!({
+                "tool_name": "Bash",
+                "tool_use_id": "toolu_01bash",
+                "tool_input": {"command": command},
+            }),
+        )
+    }
+
+    fn permission_prompt() -> Value {
+        hook(
+            "Notification",
+            json!({
+                "notification_type": "permission_prompt",
+                "message": "Claude needs your permission",
+            }),
+        )
+    }
+
+    /// Every runtime event the hook enqueued, oldest first.
+    fn runtime_events() -> Vec<Value> {
+        let dir = crate::config::get_agent_runtime_events_outbox_dir().unwrap();
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut events: Vec<Value> = entries
+            .flatten()
+            .filter(|entry| entry.path().extension().and_then(|e| e.to_str()) == Some("json"))
+            .map(|entry| serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap())
+            .collect();
+        events.sort_by(|a: &Value, b: &Value| {
+            a["occurred_at"]
+                .as_str()
+                .unwrap_or_default()
+                .cmp(b["occurred_at"].as_str().unwrap_or_default())
+        });
+        events
+    }
+
+    fn opened_permissions() -> Vec<Value> {
+        runtime_events()
+            .into_iter()
+            .filter(|event| event["kind"] == "pause_request")
+            .filter(|event| event["payload"]["kind"] == "permission")
+            .collect()
+    }
+
+    /// Age every held request as if Claude asked `seconds` ago.
+    fn age_held_permissions(home: &Path, session_id: &str, seconds: i64) {
+        let dir = permission_hold_dir(home, session_id);
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let mut record: Value =
+                serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap();
+            let held_at = DateTime::parse_from_rfc3339(record["held_at"].as_str().unwrap())
+                .unwrap()
+                - chrono::Duration::seconds(seconds);
+            record["held_at"] = json!(held_at.to_rfc3339());
+            std::fs::write(entry.path(), serde_json::to_vec(&record).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_request_another_hook_answered_never_opens_an_approval() {
+        // A command guard answers `allow` from its own PermissionRequest hook and
+        // Claude never shows a dialog. Hooks run in parallel, so this one still
+        // sees the request; the tool then runs, and only its end retires it.
+        // Opening at the request read "needs approval" for that whole run.
+        let home = tempfile::tempdir().unwrap();
+        let opened = with_home(home.path(), || {
+            handle_input(&permission_request(GUARDED_COMMAND)).unwrap();
+            let while_running = opened_permissions();
+            handle_input(&tool_end(GUARDED_COMMAND)).unwrap();
+            assert!(
+                runtime_events()
+                    .iter()
+                    .any(|event| event["kind"] == "pause_resolution"),
+                "the tool end still retires by key, held or not"
+            );
+            while_running
+        });
+        assert!(opened.is_empty(), "no dialog, no card: {opened:?}");
+        let holds = std::fs::read_dir(permission_hold_dir(home.path(), "sess-permission"))
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(holds, 0, "the tool end drops the hold");
+    }
+
+    #[test]
+    fn a_dialog_claude_actually_shows_opens_the_approval_and_the_tool_end_retires_it() {
+        // When no other hook answers, Claude shows its dialog and, about six
+        // seconds later, sends `permission_prompt`. That is the card the user
+        // approves from: it must open, under the key the tool end retires.
+        let home = tempfile::tempdir().unwrap();
+        with_home(home.path(), || {
+            handle_input(&permission_request("rm -rf build")).unwrap();
+            age_held_permissions(home.path(), "sess-permission", 6);
+            handle_input(&permission_prompt()).unwrap();
+            let opened = opened_permissions();
+            assert_eq!(opened.len(), 1, "{opened:?}");
+            assert_eq!(opened[0]["tool_name"], "Bash");
+            assert_eq!(
+                opened[0]["payload"]["request_payload"]["command"],
+                "rm -rf build"
+            );
+            let request_key = opened[0]["payload"]["request_key"].clone();
+            assert_eq!(
+                request_key,
+                json!(permission_request_key(
+                    "Bash",
+                    &json!({"command": "rm -rf build"})
+                ))
+            );
+            assert_eq!(
+                opened[0]["dedupe_key"],
+                format!(
+                    "claude-hook:open-permission:sess-permission:{}",
+                    request_key.as_str().unwrap()
+                )
+            );
+
+            // A repeat notification for the same dialog publishes nothing new.
+            handle_input(&permission_prompt()).unwrap();
+            assert_eq!(opened_permissions().len(), 1);
+
+            handle_input(&tool_end("rm -rf build")).unwrap();
+            let resolved: Vec<Value> = runtime_events()
+                .into_iter()
+                .filter(|event| event["kind"] == "pause_resolution")
+                .collect();
+            assert_eq!(resolved.len(), 1, "{resolved:?}");
+            assert_eq!(resolved[0]["payload"]["request_key"], request_key);
+        });
+    }
+
+    #[test]
+    fn a_prompt_publishes_the_request_old_enough_to_have_raised_it() {
+        // A real dialog for one call, and a moment later a second call the
+        // guard allowed, still running when the first dialog's notification
+        // arrives. The notification names no tool; its timing does.
+        let home = tempfile::tempdir().unwrap();
+        with_home(home.path(), || {
+            handle_input(&permission_request("rm -rf build")).unwrap();
+            age_held_permissions(home.path(), "sess-permission", 6);
+            handle_input(&permission_request(GUARDED_COMMAND)).unwrap();
+            handle_input(&permission_prompt()).unwrap();
+            let opened = opened_permissions();
+            assert_eq!(opened.len(), 1, "{opened:?}");
+            assert_eq!(
+                opened[0]["payload"]["request_payload"]["command"],
+                "rm -rf build"
+            );
+        });
+    }
+
+    #[test]
+    fn a_turn_boundary_forgets_held_requests_and_a_bare_prompt_opens_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        with_home(home.path(), || {
+            // A sandbox network prompt or a peer-message approval raises
+            // `permission_prompt` with no PermissionRequest behind it.
+            handle_input(&permission_prompt()).unwrap();
+            assert!(opened_permissions().is_empty());
+
+            // Allowed by another hook but its tool end was lost, or denied:
+            // either way the turn ended with no dialog open.
+            handle_input(&permission_request(GUARDED_COMMAND)).unwrap();
+            age_held_permissions(home.path(), "sess-permission", 6);
+            handle_input(&hook("Stop", json!({}))).unwrap();
+            handle_input(&permission_prompt()).unwrap();
+            assert!(opened_permissions().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_held_request_past_its_window_is_not_published() {
+        let home = tempfile::tempdir().unwrap();
+        with_home(home.path(), || {
+            handle_input(&permission_request(GUARDED_COMMAND)).unwrap();
+            age_held_permissions(home.path(), "sess-permission", PERMISSION_HOLD_TTL_SECS + 1);
+            handle_input(&permission_prompt()).unwrap();
+            assert!(opened_permissions().is_empty());
+        });
     }
 
     fn parsed_event(
