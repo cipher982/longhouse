@@ -46,8 +46,8 @@ _STRING_LIST_FIELDS = (
     "harness_safe_managed_session_scenarios",
 )
 _FACTORY_STRING_FIELDS = ("normalization_ruleset", "presentation_ruleset")
-# The factory's supported-provider set is derived from this field rather than
-# from hand-maintained tuples in each lane. ``launch`` providers run every lane;
+# The provider sets of the release-proof and QA lanes (factory_provider_names) are
+# derived from this field rather than from hand-maintained tuples in each lane. ``launch`` providers run every lane;
 # ``maintenance`` providers keep ingest, archive, and transcript scenarios but
 # are excluded from control-proof lanes.
 _SUPPORT_TIERS = frozenset({"launch", "maintenance"})
@@ -88,8 +88,7 @@ _OPERATION_EVIDENCE_FIELDS = (
     "fork_thread",
 )
 # Every managed operation a contract declares, with evidence; provider_support_state
-# reports one row per entry. The private name stays: provider_factory/capability_coverage.py
-# reads it from the subject tree.
+# reports one row per entry.
 CONTRACT_OPERATIONS = _OPERATION_EVIDENCE_FIELDS
 MACHINE_CONTROL_SUPPORT_OPERATION_BY_SUFFIX = {
     "send": "send_input",
@@ -1170,8 +1169,8 @@ def managed_provider_contract_entry_digest(provider: str) -> str:
 def contract_source_root() -> Path:
     """Where adapter sources are read: ``LONGHOUSE_SOURCE_ROOT`` or this checkout.
 
-    The provider factory runs producers from a verifier bundle that holds only
-    pinned files, so it exports the head checkout under qualification here.
+    The override existed for the provider factory (retired 2026-11-21), whose
+    verifier bundle held only pinned files; only a test sets it now.
     """
 
     override = os.environ.get("LONGHOUSE_SOURCE_ROOT")

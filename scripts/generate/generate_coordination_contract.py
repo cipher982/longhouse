@@ -7,12 +7,13 @@ peers line vectors, pending and delivery wording). This writes:
 
 - engine/src/coordination_contract.generated.json   (engine MCP server, include_str!)
 - server/zerg/config/coordination_contract.json      (delivery facts)
-- the generated block in engine/assets/longhouse-omp-helm.ts (the extension ships
-  as one file, so it cannot import JSON)
-- the generated block in server/zerg/provider_contract/hook_scripts.py. The provider
-  factory's verifier imports it, and its pinned bundle may never gain a file
-  (SUBJECT_PINNED only shrinks), so it carries the contract inline instead of
-  reading the JSON.
+- the generated blocks in engine/assets/longhouse-omp-helm.ts and
+  engine/assets/longhouse-pi-helm.ts (each extension ships as one file, so it
+  cannot import JSON)
+- the generated block in server/zerg/provider_contract/hook_scripts.py. It is
+  inline because the provider factory, retired 2026-11-21, pinned that module
+  into a verifier bundle that could never gain a file. Nothing needs that now:
+  the module could read server/zerg/config/coordination_contract.json instead.
 `--check` exits non-zero when any rendered copy differs from the schema.
 """
 

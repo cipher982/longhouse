@@ -1,7 +1,8 @@
-"""The provider factory's verifier imports these modules from a pinned bundle that may never gain
-a file (control-plane ``verifier.SUBJECT_PINNED`` only shrinks). When they read
-``config/coordination_contract.json`` at import, every factory image past the contract refactor
-failed to build (Factory Image run 38020297427). They carry the contract inline instead."""
+"""These modules carry the coordination contract inline instead of reading
+``config/coordination_contract.json`` at import. The reason was the provider factory (retired
+2026-11-21): its verifier imported them from a pinned bundle that could never gain a file, and
+reading the JSON broke every factory image build (Factory Image run 38020297427). No current
+consumer needs the inline copy; these tests keep it in step with the schema while it exists."""
 
 from __future__ import annotations
 

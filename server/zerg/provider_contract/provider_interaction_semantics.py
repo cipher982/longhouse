@@ -17,11 +17,10 @@ from collections.abc import Mapping
 from collections.abc import MutableMapping
 from typing import Any
 
-# Decodes a raw provider record given as text. This module takes on no new import from the rest of the server: the
-# provider factory pins this file and every file it imports into its verifier bundle, and that set may only shrink. On
-# 2026-11-11 it imported zerg.utils.fast_json for the ingest path, and from then on the factory refused every new
-# epoch (control-plane provider_factory/bundle_lock.py). The server installs its faster decoder with
-# ``use_json_decoder`` instead; a verifier decodes with the standard library.
+# Decodes a raw provider record given as text. This module imports nothing from the rest of the server
+# (scripts/ci/verifier_boundary.py: provider_contract is neutral ground), so the server installs its faster
+# decoder with ``use_json_decoder`` and a verifier decodes with the standard library. The rule dates from
+# 2026-11-11, when importing zerg.utils.fast_json here made the now-retired provider factory refuse every epoch.
 _loads: Callable[[str], Any] = json.loads
 
 

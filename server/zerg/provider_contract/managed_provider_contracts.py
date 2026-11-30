@@ -94,9 +94,9 @@ class ManagedProviderContract:
     normalization_ruleset: str = ""
     presentation_ruleset: str = ""
     proof_profiles: Mapping[str, str] = field(default_factory=dict)
-    # ``launch`` providers run every factory lane. ``maintenance`` providers keep
+    # ``launch`` providers run every proof lane. ``maintenance`` providers keep
     # ingest, archive, and transcript scenarios but are excluded from
-    # control-proof lanes. The factory derives its provider set from this field.
+    # control-proof lanes. factory_provider_names() derives lane sets from this field.
     support_tier: str = "launch"
     interaction_probes: tuple[ProviderInteractionProbe, ...] = ()
     # Facts the universal harness used to hardcode as provider name checks.
@@ -364,11 +364,13 @@ def managed_provider_names() -> frozenset[str]:
 
 
 def factory_provider_names(*, include_maintenance: bool = False) -> tuple[str, ...]:
-    """Providers the automation factory covers, derived from the contract.
+    """Providers the proof and QA lanes cover, derived from the contract.
 
-    Every factory lane resolves its provider set here. Hand-maintained tuples in
-    each lane are what let Cursor ship as a first-tier provider while remaining
-    invisible to the release factory, so there is exactly one authority.
+    The name predates the provider factory's retirement (2026-11-21); callers
+    are the release-proof scripts, the QA harness, heartbeat lease tracking and
+    the managed launcher. Hand-maintained tuples per lane once let Cursor ship
+    as a first-tier provider while the factory never saw it, so there is
+    exactly one authority.
 
     Control-proof lanes take the default. Ingest, archive, and transcript lanes
     pass ``include_maintenance=True`` because those keep working for a provider
