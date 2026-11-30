@@ -571,7 +571,9 @@ export function useSessionWorkspace(
           armFreshnessDeadline();
           const frameKind = classifyWorkspaceChange(data);
           if (frameKind) activityFeed.push(frameKind);
-          if (data.catalog_commit_seq != null && data.catalog_commit_seq > 0) {
+          // A wake replayed on reconnect is not a live change: timing its
+          // render would time how long the tab was away.
+          if (!data.replayed && data.catalog_commit_seq != null && data.catalog_commit_seq > 0) {
             pendingStateRenderBeaconRef.current = {
               sessionId,
               catalogCommitSeq: data.catalog_commit_seq,

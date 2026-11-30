@@ -65,17 +65,74 @@ def _client() -> tuple[TestClient, sessionmaker]:
 
 
 def _beacon(**kwargs):
+    now = int(time.time() * 1000)
     base = {
         "event_id": "evt-1",
         "session_id": "sess-1",
         "surface": "web",
         "managed": True,
-        "emitted_at_ms": int(time.time() * 1000) - 150,
-        "rendered_at_ms": int(time.time() * 1000),
+        "emitted_at_ms": now - 150,
+        "rendered_at_ms": now,
         "clock_skew_ms": 0,
+        # The live stream frame that woke this render.
+        "server_fanout_at_ms": now - 120,
+        "client_received_at_ms": now - 100,
     }
     base.update(kwargs)
     return base
+
+
+def _outcome_count(surface: str, outcome: str) -> float:
+    from zerg.metrics import event_render_beacons_total
+
+    return event_render_beacons_total.labels(surface=surface, outcome=outcome)._value.get()
+
+
+def test_only_a_render_woken_by_a_live_frame_is_timed():
+    """iOS beaconed every WebKit render with the newest row's provider timestamp.
+
+    A session opened 30 s after its last row recorded 30 s of "latency", and a
+    phone back from the background timed frames replayed from the topic
+    buffer by how long it was away. Neither is a live change reaching the
+    screen; both are kept for forensics and counted by outcome, never timed.
+    """
+
+    c, _factory = _client()
+    now = int(time.time() * 1000)
+    before = {outcome: _outcome_count("ios", outcome) for outcome in ("ok", "unanchored", "replayed")}
+    resp = c.post(
+        "/telemetry/client-render",
+        json=[
+            # A session open: the newest row is 30 s old and no frame woke the render.
+            _beacon(event_id="open", surface="ios", emitted_at_ms=now - 30_000, server_fanout_at_ms=None, client_received_at_ms=None),
+            # Back from the background: a replayed frame published 40 s before the phone received it.
+            _beacon(
+                event_id="state:7",
+                surface="ios",
+                render_kind="state",
+                emitted_at_ms=now - 41_000,
+                server_fanout_at_ms=now - 41_000,
+                client_received_at_ms=now - 900,
+            ),
+            # A live frame, with a phone clock 2 s ahead of the server's.
+            _beacon(
+                event_id="live",
+                surface="ios",
+                emitted_at_ms=now - 600,
+                rendered_at_ms=now + 2_000,
+                clock_skew_ms=2_000,
+                server_fanout_at_ms=now - 400,
+                client_received_at_ms=now + 1_700,
+            ),
+        ],
+    )
+    assert resp.status_code == 200
+    assert resp.json()["accepted"] == 3
+    assert [sample.event_id for sample in telemetry_mod._samples] == ["live"]
+    assert 0.55 <= telemetry_mod._samples[0].latency_s <= 0.65
+    assert _outcome_count("ios", "ok") - before["ok"] == 1
+    assert _outcome_count("ios", "unanchored") - before["unanchored"] == 1
+    assert _outcome_count("ios", "replayed") - before["replayed"] == 1
 
 
 def test_beacon_accepts_single_and_batch():
@@ -367,6 +424,8 @@ def test_beacon_persists_queryable_render_observation():
             event_id="123",
             emitted_at_ms=now - 250,
             rendered_at_ms=now,
+            server_fanout_at_ms=None,
+            client_received_at_ms=None,
         ),
     )
     assert resp.status_code == 200

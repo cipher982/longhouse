@@ -456,3 +456,45 @@ def test_a_resume_cursor_whose_replay_cannot_fit_gets_a_replay_gap_and_stays_att
     assert json.loads(frames[2]["data"])["reason"] == "replay_exceeds_queue"
     assert frames[2]["id"] == "10"  # the client resumes from here, not from the cursor that could not fit
     assert frames[-1]["id"] == "11"
+
+
+def test_a_wake_replayed_on_resume_is_marked_so_clients_do_not_time_it():
+    """A phone back from the background gets the wakes it missed, stamped when they were published.
+
+    Its render beacons timed those as live changes: the age was how long the
+    phone was away (iOS state end-to-end p95 5 s against web's 1 s).
+    """
+
+    bus = SessionPubsub()
+    session_id = uuid4()
+    topic = topic_session(str(session_id))
+    bus.publish(topic, {"kind": "runtime", "session_id": str(session_id)})
+    bus.publish(topic, {"kind": "runtime", "session_id": str(session_id)})
+
+    async def run():
+        request = _Request()
+        stream = timeline_mod._live_catalog_workspace_stream(
+            request,
+            session_id=session_id,
+            skip_initial=True,
+            last_event_id=1,
+            stream_epoch=bus.stream_epoch,
+        )
+        try:
+            frames = await _frames_until(stream, 3)  # connected, lifecycle, the replayed wake 2
+            live = asyncio.ensure_future(anext(stream))
+            await asyncio.sleep(0.05)
+            bus.publish(topic, {"kind": "runtime", "session_id": str(session_id)})
+            frames.append(await asyncio.wait_for(live, timeout=5.0))
+            return frames
+        finally:
+            request.disconnected = True
+            await stream.aclose()
+
+    with patch.object(session_pubsub, "_bus", bus):
+        frames = asyncio.run(run())
+
+    assert [frame["event"] for frame in frames] == ["connected", "host_lifecycle", "workspace_changed", "workspace_changed"]
+    replayed, live = (json.loads(frame["data"]) for frame in frames[2:])
+    assert (replayed["pubsub_seq"], replayed.get("replayed")) == (2, True)
+    assert (live["pubsub_seq"], "replayed" in live) == (3, False)

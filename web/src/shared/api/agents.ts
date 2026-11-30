@@ -1020,6 +1020,8 @@ export interface SessionWorkspaceStreamChange {
   projection_delta?: "follows" | null;
   /** Where the transcript is after this wake; absent on preview frames. */
   transcript_revision?: number | null;
+  /** Replayed from the server's buffer on reconnect: its fanout stamp is how long this tab was away. */
+  replayed?: boolean;
 }
 
 /** The newest head rows, pushed after an ingest wake (opt-in). */

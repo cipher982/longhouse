@@ -1374,6 +1374,52 @@ describe("useSessionWorkspace", () => {
     });
   });
 
+  it("does not time the render of a wake replayed on reconnect", async () => {
+    let handlers:
+      | {
+          onWorkspaceChanged?: (data: {
+            session_id: string;
+            latest_event_id: number;
+            thread_session_count: number;
+            server_fanout_at_ms?: number | null;
+            catalog_commit_seq?: number | null;
+            pubsub_seq?: number;
+            replayed?: boolean;
+          }) => void;
+        }
+      | undefined;
+    streamMocks.connectSessionWorkspaceStream.mockImplementation((_sessionId, nextHandlers) => {
+      handlers = nextHandlers;
+      return vi.fn();
+    });
+
+    seedHookMocks(80);
+    const { rerender } = renderHook(() => useSessionWorkspace(baseSession.id));
+
+    act(() => {
+      handlers?.onWorkspaceChanged?.({
+        session_id: baseSession.id,
+        latest_event_id: 80,
+        thread_session_count: 1,
+        // Published five minutes before the tab came back.
+        server_fanout_at_ms: Date.now() - 300_000,
+        catalog_commit_seq: 43,
+        pubsub_seq: 9,
+        replayed: true,
+      });
+    });
+    seedHookMocks(80, {
+      session_state: {
+        ...makeSessionStateFacts({ activity: "thinking", observedAt: "2026-03-14T12:01:22.000Z" }),
+        commit_seq: 43,
+      },
+    });
+    rerender();
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(renderBeaconMocks.emitStateRenderBeacon).not.toHaveBeenCalled();
+  });
+
   it("stops polling settled sessions when the document is hidden", () => {
     visibilityMocks.useDocumentVisible.mockReturnValue(false);
     agentSessionMocks.useAgentSessionWorkspace.mockReturnValue({

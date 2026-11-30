@@ -160,6 +160,39 @@ class _Sample:
 _samples: deque[_Sample] = deque(maxlen=2000)
 _MAX_CLOCK_SKEW_MS = 30_000
 _MAX_LATENCY_S = 60.0
+# Publish -> client receipt of the stream frame that woke the render, in server
+# time. A live workspace frame is written p50 2 ms / p95 0.5 s after its wake
+# (stream_push_seconds on david010); one that reaches the client more than 10 s
+# later was replayed on reconnect or sat in a suspended app, and its age is
+# how long the client was away. 10 s is 20x that p95 and still under the
+# latency histograms' top bucket (15 s).
+_MAX_LIVE_DELIVERY_MS = 10_000
+
+
+def _live_frame_delivery_ms(beacon: RenderBeacon) -> int | None:
+    """Server-clock delay from a frame's fanout to its receipt, or None when the beacon names no frame."""
+
+    if beacon.server_fanout_at_ms is None or beacon.client_received_at_ms is None or beacon.server_fanout_at_ms <= 0:
+        return None
+    return (beacon.client_received_at_ms - beacon.clock_skew_ms) - beacon.server_fanout_at_ms
+
+
+def _not_live_reason(beacon: RenderBeacon) -> str | None:
+    """Why a beacon cannot time a live change, or None when it can.
+
+    End-to-end latency is the time a live change takes to reach the screen.
+    A render with no frame behind it (a session open, a foreground refresh,
+    an older page) is not one: iOS beaconed every WebKit render with the
+    newest row's provider timestamp, so a session opened 30 s after its last
+    row recorded 30 s. Neither is a frame replayed after the client was away.
+    """
+
+    delivery_ms = _live_frame_delivery_ms(beacon)
+    if delivery_ms is None:
+        return "unanchored"
+    if delivery_ms > _MAX_LIVE_DELIVERY_MS:
+        return "replayed"
+    return None
 
 
 def _utc_from_ms(ms: int) -> datetime:
@@ -279,8 +312,12 @@ async def client_render_beacon(
             continue
 
         webkit_stage = b.webkit.stage if b.webkit else None
+        not_live = _not_live_reason(b)
         if webkit_stage == "failed":
             event_render_beacons_total.labels(surface=b.surface, outcome="render_failed").inc()
+        elif not_live is not None:
+            # Kept for forensics, never timed.
+            event_render_beacons_total.labels(surface=b.surface, outcome=not_live).inc()
         else:
             managed_label = "true" if b.managed else "false"
             if b.render_kind == "state":

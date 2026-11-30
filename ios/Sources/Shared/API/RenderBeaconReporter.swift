@@ -1,6 +1,29 @@
 import Foundation
 import OSLog
 
+/// Which renders an end-to-end latency beacon may time.
+///
+/// End-to-end latency is how long a live change takes to reach the screen.
+/// Beaconing every WebKit render with the newest row's timestamp timed session
+/// opens, foreground refreshes and replayed wakes as well (david010 2026-11-29:
+/// iOS event p50 above 15 s on 414 beacons), so only a render that a live
+/// stream frame woke, and only a row that render added, is timed.
+enum LiveRenderBeacon {
+    /// A frame that announces a live change: stamped at fanout and not
+    /// replayed from the server's buffer on reconnect.
+    static func isLive(serverFanoutAtMs: Int64?, replayed: Bool?) -> Bool {
+        guard let serverFanoutAtMs, serverFanoutAtMs > 0 else { return false }
+        return replayed != true
+    }
+
+    /// The newest row this render added to a transcript already on screen.
+    /// The first render of a session adds every row, none of them live.
+    static func addedRow(in events: [SessionEvent], previouslyRendered: Set<String>) -> SessionEvent? {
+        guard !previouslyRendered.isEmpty else { return nil }
+        return events.last(where: { !previouslyRendered.contains($0.id) })
+    }
+}
+
 /// Client-side realtime latency beacon.
 ///
 /// Measures provider-emitted → iOS-rendered latency. Posts fire-and-forget

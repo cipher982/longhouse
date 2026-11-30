@@ -1915,6 +1915,11 @@ async def _live_catalog_workspace_stream(
                         else:
                             delta_rerun = True
                             delta_rerun_published = earliest_publish([message], delta_rerun_published)
+                    published = earliest_publish([message])
+                    # A wake published before this stream subscribed is a replay from the topic
+                    # buffer on reconnect (a phone back from the background): its fanout stamp says
+                    # how long the client was away, so clients must not time it as a live change.
+                    replayed = published is not None and published[0] < subscribed_at
                     yield {
                         "event": "workspace_changed",
                         "id": str(message.seq),
@@ -1929,13 +1934,14 @@ async def _live_catalog_workspace_stream(
                                 "catalog_commit_seq": catalog_commit_seq,
                                 "server_fanout_at_ms": _workspace_server_fanout_at_ms(message.payload),
                                 "pubsub_seq": message.seq,
+                                **({"replayed": True} if replayed else {}),
                                 **(_canary_workspace_marker_fields(message.payload) if include_canary_markers else {}),
                                 "transcript_preview": preview,
                                 **({"transcript_revision": frame_transcript_revision} if frame_transcript_revision is not None else {}),
                             }
                         ),
                     }
-                    observe_push(push_stream, earliest_publish([message]), session_id=str(session_id), subscribed_at=subscribed_at)
+                    observe_push(push_stream, published, session_id=str(session_id), subscribed_at=subscribed_at)
         finally:
             if delta_task is not None:
                 delta_task.cancel()

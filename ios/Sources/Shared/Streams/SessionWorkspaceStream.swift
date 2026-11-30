@@ -111,6 +111,9 @@ actor SessionWorkspaceStream {
         var catalog_commit_seq: Int64? = nil
         let pubsub_seq: Int?
         var stream_epoch: String? = nil
+        /// A wake the server replayed from its buffer on reconnect: its fanout
+        /// stamp is how long this client was away, not a live change.
+        var replayed: Bool? = nil
         let transcript_preview: TranscriptPreview?
     }
 

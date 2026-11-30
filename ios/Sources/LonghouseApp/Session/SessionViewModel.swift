@@ -173,6 +173,8 @@ final class SessionViewModel: ObservableObject {
     /// submitted rows or receipt reconciliation.
     private var activeAuthGeneration: String?
     private var lastWorkspaceEvents: [SessionEvent] = []
+    /// Row ids of the last WebKit render, so a beacon times only rows a render added.
+    private var beaconRenderedEventIds: Set<String> = []
     private var lastWorkspaceProjectionItems: [SessionProjectionItem] = []
     /// What the last full tail read: a delta continues the held pages only
     /// from the same render generation and head session.
@@ -370,6 +372,7 @@ final class SessionViewModel: ObservableObject {
             transcriptDiagnostics = nil
             pendingRealtimeTelemetry = nil
             lastWorkspaceEvents = []
+            beaconRenderedEventIds = []
             lastWorkspaceProjectionItems = []
             heldTailGenerationId = nil
             heldTailHeadSessionId = nil
@@ -598,6 +601,9 @@ final class SessionViewModel: ObservableObject {
         openWaterfall?.mark("pause")
         routeLoadGeneration &+= 1
         realtimePaused = true
+        // A wake received before the background is rendered only after it:
+        // timing it would time the background.
+        pendingRealtimeTelemetry = nil
         // A metadata request has no value after the route leaves the
         // foreground. Cancel it with the rest of the route work; the next
         // active start will issue it again if the title is still unresolved.
@@ -2318,14 +2324,21 @@ final class SessionViewModel: ObservableObject {
                   !realtimePaused,
                   !Task.isCancelled
             else { return }
-            pendingRealtimeTelemetry = PendingRealtimeTelemetry(
-                latestEventId: change.latest_event_id,
+            // Only a live wake times the render it causes; a replayed one
+            // (back from the background) would time the absence.
+            pendingRealtimeTelemetry = LiveRenderBeacon.isLive(
                 serverFanoutAtMs: change.server_fanout_at_ms,
-                clientReceivedAtMs: nowMs,
-                clockSkewMs: clockSkewMs,
-                catalogCommitSeq: change.catalog_commit_seq,
-                pubsubSeq: change.pubsub_seq
+                replayed: change.replayed
             )
+                ? PendingRealtimeTelemetry(
+                    latestEventId: change.latest_event_id,
+                    serverFanoutAtMs: change.server_fanout_at_ms,
+                    clientReceivedAtMs: nowMs,
+                    clockSkewMs: clockSkewMs,
+                    catalogCommitSeq: change.catalog_commit_seq,
+                    pubsubSeq: change.pubsub_seq
+                )
+                : nil
             if let seq = change.pubsub_seq {
                 lastPubsubSeq = seq
             }
@@ -3957,16 +3970,26 @@ final class SessionViewModel: ObservableObject {
         events: [SessionEvent],
         webkitDiagnostics: RenderBeaconReporter.WebKitDiagnostics?
     ) async {
-        guard let latest = events.last else { return }
+        let previouslyRendered = beaconRenderedEventIds
+        beaconRenderedEventIds = Set(events.map(\.id))
         let pendingTelemetry = pendingRealtimeTelemetry
-        let eventForBeacon = pendingTelemetry.flatMap { pending in
-            events.last(where: { $0.legacyNumericId == pending.latestEventId })
-        } ?? latest
-        guard let emittedAt = LonghouseDateParser.parse(eventForBeacon.timestamp) else { return }
+        if pendingTelemetry != nil {
+            // This render consumes the wake, whether or not it added a row.
+            pendingRealtimeTelemetry = nil
+        }
+        // Time only a row this render added after a live wake: storage-v2 rows
+        // have opaque ids, so the frame's numeric id never named one and every
+        // render was timed against the newest row's age. A failed render is
+        // still reported, untimed, for its WebKit diagnostics.
+        let liveRow = pendingTelemetry == nil
+            ? nil
+            : LiveRenderBeacon.addedRow(in: events, previouslyRendered: previouslyRendered)
+        let failedRender = webkitDiagnostics?.stage == "failed"
+        guard let eventForBeacon = liveRow ?? (failedRender ? events.last : nil),
+              let emittedAt = LonghouseDateParser.parse(eventForBeacon.timestamp)
+        else { return }
+        let realtimeTelemetry = liveRow == nil ? nil : pendingTelemetry
         let managed = detail?.stateFacts.controlOwnership == "owned"
-        let realtimeTelemetry = pendingTelemetry?.latestEventId == eventForBeacon.legacyNumericId
-            ? pendingTelemetry
-            : nil
         if let payload = await RenderBeaconReporter.shared.payload(
             sessionId: sessionId,
             latestEventId: eventForBeacon.id,
@@ -3983,9 +4006,6 @@ final class SessionViewModel: ObservableObject {
             webkit: webkitDiagnostics
         ) {
             await api.postRenderBeacon(payload)
-        }
-        if pendingTelemetry != nil {
-            pendingRealtimeTelemetry = nil
         }
     }
 

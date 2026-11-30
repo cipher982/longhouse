@@ -2868,31 +2868,41 @@ struct SessionViewModelTests {
     }
 
     @Test
-    func transcriptDiagnosticsPostsRenderBeaconAfterWebKitRender() async throws {
+    func aRenderNoLiveWakeCausedIsNotTimedButAFailedRenderIsStillReported() async throws {
+        // Opening a session renders rows written long before: timing that
+        // render against the newest row's timestamp is how iOS end-to-end
+        // latency read 15 s. A failed render still carries its diagnostics.
         let workspace = try makeWorkspace(eventId: 10, content: "Rendered in WebKit")
         let api = FakeSessionWorkspaceClient(workspaces: [workspace])
         let appState = AppState()
         appState.serverURL = "https://example.longhouse.ai"
         let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, pendingInputStore: Self.isolatedPendingInputStore())
-        let diagnostics = RenderBeaconReporter.WebKitDiagnostics(
-            stage: "rendered",
-            payload_byte_size: 2048,
-            row_count: 1,
-            latest_item_id: "event:10",
-            render_sequence: 1,
-            js_failure_count: 0,
-            should_stick_to_bottom: true,
-            web_view_loaded: true,
-            error_description: nil
-        )
+        func diagnostics(_ stage: String, sequence: Int) -> RenderBeaconReporter.WebKitDiagnostics {
+            RenderBeaconReporter.WebKitDiagnostics(
+                stage: stage,
+                payload_byte_size: 2048,
+                row_count: 1,
+                latest_item_id: "event:10",
+                render_sequence: sequence,
+                js_failure_count: stage == "failed" ? 1 : 0,
+                should_stick_to_bottom: true,
+                web_view_loaded: true,
+                error_description: stage == "failed" ? "boom" : nil
+            )
+        }
 
         await model.start(sessionId: "session-1", appState: appState)
-        await model.recordTranscriptDiagnostics(diagnostics, sessionId: "session-1", appState: appState)
+        await model.recordTranscriptDiagnostics(diagnostics("rendered", sequence: 1), sessionId: "session-1", appState: appState)
+        #expect(await api.renderBeacons().isEmpty)
 
+        let failed = diagnostics("failed", sequence: 2)
+        await model.recordTranscriptDiagnostics(failed, sessionId: "session-1", appState: appState)
         let beacons = await api.renderBeacons()
         #expect(beacons.count == 1)
         #expect(beacons.first?.event_id == "10")
-        #expect(beacons.first?.webkit == diagnostics)
+        #expect(beacons.first?.webkit == failed)
+        // Untimed: it names no live frame, so the server records it as a failure only.
+        #expect(beacons.first?.server_fanout_at_ms == nil)
     }
 
     @Test
