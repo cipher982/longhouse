@@ -28,6 +28,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import secrets
 import shutil
 import tempfile
@@ -65,6 +66,10 @@ STEER_ACCEPT_S = 8.0  # the host refuses a steer (409) until it serves the turn 
 STEERED_WAIT_S = TOOL_SLEEP_S + 45.0  # the steer sent to the steered reply in the model receipt
 SETTLE_S = 3.0  # after the steered reply, how long a late `closed` request still counts against the cell
 SERVED_WAIT_S = 30.0  # the steered reply to the served transcript showing it
+# What a provider's terminal prints when a steer lands, for providers whose steer path is otherwise invisible there.
+# Claude's lifecycle hook passes the steer to the model as hidden hook context and to the person as a `systemMessage`;
+# the model must never see that second copy.
+STEER_NOTICE = {"claude": "Longhouse steer:"}
 
 
 @dataclass
@@ -232,6 +237,27 @@ def judge_served(plan: SteerPlan, rows: Sequence[dict[str, Any]]) -> tuple[bool,
     return ok, f"steer user rows={len(steer_at)} steered reply rows={len(reply_at)} of {len(rows)} events"
 
 
+def notice_kept_from_model(plan: SteerPlan, notice: str) -> tuple[bool, str]:
+    """No model request carries the terminal notice, judged over requests that prove the steer itself got through."""
+
+    dump = os.environ.get("TT_DUMP_REQUESTS_DIR")
+    bodies = [path.read_text() for path in sorted(Path(dump).glob("*.json"))] if dump else []
+    marker = json.dumps(plan.steer)[1:-1]
+    carried = sum(1 for body in bodies if marker in body)
+    leaked = sum(1 for body in bodies if notice in body)
+    return carried > 0 and leaked == 0, f"requests={len(bodies)} carrying_steer={carried} carrying_notice={leaked}"
+
+
+def notice_on_screen(recording: Path, plan: SteerPlan, notice: str) -> bool:
+    """The notice and the steer's own text on the rendered terminal (the model's reply never repeats the text)."""
+
+    with contextlib.suppress(OSError):
+        raw = recording.read_bytes().decode("utf-8", errors="replace")
+        text = " ".join(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07", " ", raw).split())
+        return re.search(re.escape(notice) + r"\s*" + re.escape(plan.steer), text) is not None
+    return False
+
+
 def _wait(predicate: Callable[[], bool], seconds: float) -> bool:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -347,6 +373,19 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
 
         ok = _wait(shown, SERVED_WAIT_S)
         checks.append(("served", "the served transcript shows the steer once, then one reply to it", ok, judge_served(plan, rows)[1]))
+        notice = STEER_NOTICE.get(provider)
+        if notice is not None:
+            checks.append(("display_only", "the terminal copy of the steer never reaches the model", *notice_kept_from_model(plan, notice)))
+            if mode == "helm":
+                on_screen = _wait(lambda: notice_on_screen(recording, plan, notice), 5.0)
+                checks.append(
+                    (
+                        "terminal",
+                        "the person at the terminal sees the steer they sent",
+                        on_screen,
+                        "" if on_screen else _tail_text(recording, 600),
+                    )
+                )
 
         end = send(api, sid, plan.end, intent="auto")
         sends.append(end)

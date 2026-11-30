@@ -9,7 +9,7 @@
     "opencode",
     "pi"
   ],
-  "file_count": 356,
+  "file_count": 357,
   "files": [
     {
       "path": "desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/ActionSink.swift",
@@ -2709,6 +2709,13 @@
         "omp",
         "opencode",
         "pi"
+      ]
+    },
+    {
+      "path": "server/zerg/qa/terminal_truth_steer.py",
+      "providers": [
+        "antigravity",
+        "claude"
       ]
     },
     {

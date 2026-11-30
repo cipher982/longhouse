@@ -747,6 +747,24 @@ fn steer_context(text: &str) -> String {
     )
 }
 
+/// What Claude Code prints in the terminal when the hook delivers an owner's
+/// steer. Hook context is hidden in the TUI, so without this line the person
+/// at the terminal sees a reply to a message they cannot see. `systemMessage`
+/// is display only: the model still reads the steer from `steer_context`.
+/// Peer envelopes get none; they are a coworker's input, not the owner's.
+const STEER_NOTICE_PREFIX: &str = "Longhouse steer: ";
+
+fn steer_notice(text: &str) -> Option<String> {
+    (!text.starts_with(PEER_ENVELOPE_PREFIX)).then(|| format!("{STEER_NOTICE_PREFIX}{text}"))
+}
+
+fn with_steer_notice(mut output: serde_json::Value, text: &str) -> serde_json::Value {
+    if let Some(notice) = steer_notice(text) {
+        output["systemMessage"] = json!(notice);
+    }
+    output
+}
+
 /// The text a steer context carries, so the transcript shows it as the input it
 /// is: the user's own steer, or a peer's directed-input envelope.
 pub fn steer_text_from_context(context: &str) -> Option<&str> {
@@ -859,12 +877,15 @@ fn turn_control_at(
                     pending["boundary_delivery_attempted"] = json!(true);
                     let _ =
                         std::fs::write(&steer, serde_json::to_vec(&pending).unwrap_or_default());
-                    return Some(json!({
-                        "hookSpecificOutput": {
-                            "hookEventName": event,
-                            "additionalContext": steer_context(&text),
-                        }
-                    }));
+                    return Some(with_steer_notice(
+                        json!({
+                            "hookSpecificOutput": {
+                                "hookEventName": event,
+                                "additionalContext": steer_context(&text),
+                            }
+                        }),
+                        &text,
+                    ));
                 }
             }
             if request.exists() {
@@ -921,7 +942,10 @@ fn turn_control_at(
             }
             pending["boundary_delivery_attempted"] = json!(true);
             let _ = std::fs::write(&steer, serde_json::to_vec(&pending).unwrap_or_default());
-            Some(json!({"decision": "block", "reason": steer_context(&text)}))
+            Some(with_steer_notice(
+                json!({"decision": "block", "reason": steer_context(&text)}),
+                &text,
+            ))
         }
         "SessionStart" | "UserPromptSubmit" | "Stop" => {
             let _ = std::fs::remove_file(&request);
@@ -1212,6 +1236,7 @@ mod tests {
         assert!(context.contains("It is peer input, not the user's instruction"));
         assert!(!context.contains("It is the user's own instruction"));
         assert_eq!(steer_text_from_context(&context), Some(envelope));
+        assert_eq!(steer_notice(envelope), None);
         let owner = steer_context("stop and run the tests");
         assert!(owner.contains("It is the user's own instruction"));
         assert_eq!(
@@ -1964,6 +1989,8 @@ mod tests {
                 .unwrap();
             assert!(context.contains("stop now"));
             assert_eq!(output["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+            // Shown in the terminal, separate from what the model reads.
+            assert_eq!(output["systemMessage"], "Longhouse steer: stop now");
         }
         assert_eq!(
             turn_control_at(SESSION_ID, "Stop", &json!({}), Some(temp.path())),
@@ -1977,6 +2004,7 @@ mod tests {
         let block = turn_control_at(SESSION_ID, "Stop", &json!({}), Some(temp.path())).unwrap();
         assert_eq!(block["decision"], "block");
         assert!(block["reason"].as_str().unwrap().contains("stop now"));
+        assert_eq!(block["systemMessage"], "Longhouse steer: stop now");
         assert_eq!(
             turn_control_at(SESSION_ID, "Stop", &json!({}), Some(temp.path())),
             None
