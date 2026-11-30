@@ -30,11 +30,13 @@ Run them on their own, never in the same `make` invocation as a host goal like
 `dev` or `ship`. Receipts land in `artifacts/test-isolation/<run-id>/`. How the
 isolation works: [maintainer testing runbook](../../../docs/runbooks/maintainer-testing.md).
 
-One heavy build at a time on this Mac (cargo, xcodebuild, Docker, release
-validation): wrap it in `lockf /tmp/agents/longhouse-heavy-build.lock <command>`.
-Heavy Docker-dispatched goals can go to the `ci` VM instead:
-`scripts/ops/remote.sh run 'make test'` (`remote.sh status` shows load). Keep
-`release` and `validate-build-identity` on the laptop. Each worktree builds its own cargo target; if cargo refuses a stale
+Heavy work mostly runs off the Mac: the isolated goals above in a container,
+real-provider cells on `cube-proof`, and Docker goals on the `ci` VM with
+`scripts/ops/remote.sh run 'make test'` (`remote.sh status` shows load). On the
+Mac, `release` and `make dogfood-refresh` take the shared heavy-build lock
+themselves; wrap any other cargo, xcodebuild or Docker build there in
+`lockf /tmp/agents/longhouse-heavy-build.lock <command>`. Keep `release` and
+`validate-build-identity` on the laptop. Each worktree builds its own cargo target; if cargo refuses a stale
 build identity, run `python3 scripts/build/generate_build_identity.py`.
 
 ## Real-provider cells: `make prove`

@@ -29,10 +29,6 @@ Antigravity hooks (when Antigravity is installed):
   transcript binding is persisted by the daemon after the presence record is
   published.
 
-Startup continuity injection (fetching recent project context on
-SessionStart) is not part of the default hook. See
-``labs/startup-continuity/`` for the opt-in installer that adds it.
-
 Usage:
     from zerg.services.shipper.hooks import install_hooks
 

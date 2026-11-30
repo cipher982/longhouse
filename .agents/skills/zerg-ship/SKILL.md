@@ -71,9 +71,8 @@ A commit that spans lanes needs each lane run and verified on its own.
    nothing pushed). Without `WAIT`, exit 0 means the push stood, not that CI
    passed; non-zero means ship failed, never report it as success.
 
-Landing by hand instead of `make ship`:
-`git fetch && git rebase origin/main && make validate && make check-push-readiness && git push origin HEAD:main`.
-Chain gates with `&&`, never `;`, and never pipe a gate into `tail` or `grep`
+Land with `make ship`, never a hand-built `git push` chain. When you chain any
+gates yourself, use `&&`, never `;`, and never pipe a gate into `tail` or `grep`
 before `&&` (the pipe hides its exit status).
 
 ## Shared-checkout and CI rules
