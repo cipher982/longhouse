@@ -232,6 +232,16 @@ stays visible, is retested nightly, keeps the `bump` job red with a "Provider
 drift" annotation, and Sauron's `longhouse-provider-drift` job emails it. Fix the
 break, and the next nightly moves the pin. Other gates: `longhouse-concepts`.
 
+`make provider-parity` prints every provider's features in four honest states:
+`impl` (built and checked), `gap` (not built), `n/a` (the provider lacks the API
+it needs) and `off` (policy). A refused feature says whose gap it is
+(`refused_because`); an `upstream_absent` one names an `upstream_watch`, the
+provider API it waits on as last reviewed. The nightly's `live` job probes each
+new release for it (`scripts/ci/provider_api_watch.py`) and stays red with a
+"Provider watch" annotation, emailed by the same Sauron job, until someone builds
+the feature or records the new API as reviewed. A watch with no probe is not
+allowed without `unwatched_because`.
+
 - A check needs a real model only for the provider's side of the wire: its auth
   and endpoint, and what its real responses write (the census). Everything
   Longhouse does with a provider is proven against the scripted model
