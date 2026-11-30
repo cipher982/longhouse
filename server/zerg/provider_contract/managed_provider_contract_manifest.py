@@ -922,7 +922,7 @@ def _validate_slash_commands(item: dict[str, Any]) -> None:
         # A refusal says whose gap it is, and one that waits on upstream says how Longhouse will notice
         # upstream catching up (scripts/ci/provider_api_watch.py), or why nothing can.
         because = section.get("refused_because")
-        if because is not None and because not in _REFUSED_BECAUSE:
+        if because not in _REFUSED_BECAUSE:
             raise ValueError(f"{prefix}.refused_because must be one of {sorted(_REFUSED_BECAUSE)}")
         if because == "upstream_absent":
             watch = section.get("upstream_watch")
