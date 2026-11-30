@@ -243,15 +243,3 @@ public enum ToolTiers {
         return (parts[1], parts[2])
     }
 }
-
-// --- Shell classifier constants (the grammar is handwritten in web
-// shellSalience.ts, which the iOS transcript embed runs). ---
-
-public enum ShellClassifierConstants {
-    /// Lowercased; compare with `name.lowercased()`.
-    public static let shellTools: Set<String> = ["bash", "shell", "shell_command", "exec_command", "run_shell_command", "run_terminal_cmd", "run_command", "exec", "local_shell_call"]
-    public static let readOnlyCommands: Set<String> = ["grep", "rg", "ls", "cat", "head", "tail", "nl", "wc", "stat", "which", "echo", "pwd", "du", "df", "ps", "printenv", "whoami", "tree", "diff", "column", "uniq", "jq", "basename", "dirname", "type", "true", "man"]
-    public static let gitReadSubcommands: Set<String> = ["status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "shortlog"]
-    public static let aggregateByHead: [String: ToolAggregate] = ["grep": .search, "rg": .search, "ls": .list, "tree": .list, "du": .list, "df": .list]
-    public static let defaultReadAggregate: ToolAggregate = .read
-}

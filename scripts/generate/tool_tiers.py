@@ -241,7 +241,6 @@ export const SHELL_DEFAULT_READ_AGGREGATE: ToolAggregate = {json.dumps(shell["de
 def render_swift(data: dict) -> str:
     tools = data["tools"]
     final_answer_tools_swift = ", ".join(f'"{t}"' for t in data.get("final_answer_tools", []))
-    shell = data["shell_classifier"]
     mcp_ns = data["mcp_namespaces"]
     default_aggregate = data.get("default_aggregate", None)
     mcp_default_aggregate = data.get("mcp_default_aggregate", None)
@@ -385,18 +384,6 @@ public enum ToolTiers {{
         guard parts.count == 3, parts[0] == "mcp" else {{ return nil }}
         return (parts[1], parts[2])
     }}
-}}
-
-// --- Shell classifier constants (the grammar is handwritten in web
-// shellSalience.ts, which the iOS transcript embed runs). ---
-
-public enum ShellClassifierConstants {{
-    /// Lowercased; compare with `name.lowercased()`.
-    public static let shellTools: Set<String> = [{", ".join(f'"{t.lower()}"' for t in shell["shell_tools"])}]
-    public static let readOnlyCommands: Set<String> = [{", ".join(f'"{t}"' for t in shell["read_only_commands"])}]
-    public static let gitReadSubcommands: Set<String> = [{", ".join(f'"{t}"' for t in shell["git_read_subcommands"])}]
-    public static let aggregateByHead: [String: ToolAggregate] = [{", ".join(f'"{k}": .{v}' for k, v in shell["aggregate_by_head"].items())}]
-    public static let defaultReadAggregate: ToolAggregate = .{shell["default_read_aggregate"]}
 }}
 """
 
