@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write the catalog a released catalogd creates, for the upgrade-path test.
 
-Run by hand: after each release tag, so the fixture is the catalog the previous
+Run it after each release tag, so the fixture is the catalog the previous
 release left behind. It runs that release's own code, which CI should not do on
 every commit, and its output is a checked-in file a reviewer reads in the diff.
 
