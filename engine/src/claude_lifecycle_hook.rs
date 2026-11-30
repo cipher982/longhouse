@@ -116,32 +116,53 @@ fn persist_presence_and_edges(
     }
     if !child_origin {
         match observation.edge.as_ref() {
-            // Not published yet: another PermissionRequest hook may already
-            // have answered it. See `hold_permission`.
-            Some(edge @ InteractionEdge::OpenPermission { .. }) if event == "PermissionRequest" => {
-                hold_permission(home, session_id, edge)?;
-            }
-            Some(edge) => {
-                if let InteractionEdge::ResolvePermission { request_key, .. } = edge {
-                    drop_held_permission(home, session_id, request_key);
-                }
-                enqueue_interaction_edge(session_id, edge)?;
-            }
+            // Held, not published: see `track_permission_holds`.
+            Some(InteractionEdge::OpenPermission { .. }) if event == "PermissionRequest" => {}
+            Some(edge) => enqueue_interaction_edge(session_id, edge)?,
             None => {}
-        }
-        if is_permission_prompt(event, input) {
-            release_held_permissions(home, session_id)?;
-        } else if matches!(event, "SessionStart" | "Stop" | "SessionEnd") {
-            // No permission dialog of this session can be open once its turn
-            // has ended, so a request still held here was answered by another
-            // hook or denied, and must never be published later.
-            // `UserPromptSubmit` is left out on purpose: a prompt queued while
-            // a dialog waits may be submitted into the running turn, and
-            // clearing then would hide the approval the user still owes.
-            clear_held_permissions(home, session_id);
         }
     }
     Ok(())
+}
+
+/// Keep this session's held approvals (`hold_permission`) in step with the
+/// event, and return the approval a `permission_prompt` just released.
+///
+/// Runs whether or not the session's presence is admitted, because the Warp
+/// permission marker follows the same rule as the card; `publish` says whether
+/// the released approval is also enqueued for the Runtime Host.
+fn track_permission_holds(
+    home: &Path,
+    session_id: &str,
+    event: &str,
+    input: &Value,
+    observation: &HookObservation,
+    publish: bool,
+) -> anyhow::Result<Option<(String, Value)>> {
+    match observation.edge.as_ref() {
+        // Not published yet: another PermissionRequest hook may already have
+        // answered it. See `hold_permission`.
+        Some(edge @ InteractionEdge::OpenPermission { .. }) if event == "PermissionRequest" => {
+            hold_permission(home, session_id, edge)?;
+        }
+        Some(InteractionEdge::ResolvePermission { request_key, .. }) => {
+            drop_held_permission(home, session_id, request_key);
+        }
+        _ => {}
+    }
+    if is_permission_prompt(event, input) {
+        return release_held_permissions(home, session_id, publish);
+    }
+    if matches!(event, "SessionStart" | "Stop" | "SessionEnd") {
+        // No permission dialog of this session can be open once its turn
+        // has ended, so a request still held here was answered by another
+        // hook or denied, and must never be published later.
+        // `UserPromptSubmit` is left out on purpose: a prompt queued while
+        // a dialog waits may be submitted into the running turn, and
+        // clearing then would hide the approval the user still owes.
+        clear_held_permissions(home, session_id);
+    }
+    Ok(None)
 }
 
 /// Claude's own "the permission dialog is on screen and waiting" notification.
@@ -222,10 +243,14 @@ fn clear_held_permissions(home: &Path, session_id: &str) {
 /// that is still running) off the card. With nothing that old held, the newest
 /// hold is published rather than none: a person is facing a dialog either way.
 /// Other holds stay held for their own notification.
-fn release_held_permissions(home: &Path, session_id: &str) -> anyhow::Result<()> {
+fn release_held_permissions(
+    home: &Path,
+    session_id: &str,
+    publish: bool,
+) -> anyhow::Result<Option<(String, Value)>> {
     let dir = permission_hold_dir(home, session_id);
     let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(());
+        return Ok(None);
     };
     let now = Utc::now();
     let mut held: Vec<(i64, PathBuf, Value)> = Vec::new();
@@ -257,28 +282,31 @@ fn release_held_permissions(home: &Path, session_id: &str) -> anyhow::Result<()>
         .min_by_key(|(age_ms, _, _)| *age_ms)
         .or_else(|| held.iter().min_by_key(|(age_ms, _, _)| *age_ms));
     let Some((_, path, record)) = chosen else {
-        return Ok(());
+        return Ok(None);
     };
     let (Some(request_key), Some(tool_name)) = (
         record.get("request_key").and_then(Value::as_str),
         record.get("tool_name").and_then(Value::as_str),
     ) else {
         let _ = std::fs::remove_file(path);
-        return Ok(());
+        return Ok(None);
     };
-    enqueue_interaction_edge(
-        session_id,
-        &InteractionEdge::OpenPermission {
-            request_key: request_key.to_string(),
-            tool_name: tool_name.to_string(),
-            request_payload: record
-                .get("request_payload")
-                .cloned()
-                .unwrap_or(Value::Null),
-        },
-    )?;
+    let request_payload = record
+        .get("request_payload")
+        .cloned()
+        .unwrap_or(Value::Null);
+    if publish {
+        enqueue_interaction_edge(
+            session_id,
+            &InteractionEdge::OpenPermission {
+                request_key: request_key.to_string(),
+                tool_name: tool_name.to_string(),
+                request_payload: request_payload.clone(),
+            },
+        )?;
+    }
     let _ = std::fs::remove_file(path);
-    Ok(())
+    Ok(Some((tool_name.to_string(), request_payload)))
 }
 
 fn evaluate_input_outcome(
@@ -492,6 +520,20 @@ fn evaluate_input_outcome(
     // the producer payload: the daemon preserves the complete snapshot while
     // reducing the exact child edge independently.
     let home = longhouse_home();
+    let (released_permission, hold_result) = match home.as_ref() {
+        Ok(home) if !child_origin => match track_permission_holds(
+            home,
+            &session_id,
+            &event,
+            input,
+            &observation,
+            admit_presence,
+        ) {
+            Ok(released) => (released, Ok(())),
+            Err(error) => (None, Err(error)),
+        },
+        _ => (None, Ok(())),
+    };
     let observe_result = match home.as_ref() {
         Ok(home) if admit_presence => persist_presence_and_edges(
             home,
@@ -504,7 +546,8 @@ fn evaluate_input_outcome(
         ),
         Ok(_) => Ok(()),
         Err(error) => Err(anyhow::anyhow!("{error}")),
-    };
+    }
+    .and(hold_result);
     let record_state = crate::warp_cli_agent::has_warp_state_file();
     if warp_enabled || record_state {
         let stopping_agent_id = (event == "SubagentStop")
@@ -513,16 +556,23 @@ fn evaluate_input_outcome(
         let notification_type = (event == "Notification")
             .then(|| string(input, "notification_type"))
             .flatten();
-        if let Some(marker_event) = warp_marker_for_event_at(
-            home.as_deref().ok(),
-            &session_id,
-            &event,
-            child_origin,
-            stopping_agent_id.as_deref(),
-            payload.get("delegation"),
-            notification_type.as_deref(),
-            turn_control_blocked_stop,
-        ) {
+        // The permission marker follows the card: it goes out when Claude
+        // shows the dialog (the released hold), not at PermissionRequest.
+        let marker_event = if released_permission.is_some() {
+            Some("permission_request")
+        } else {
+            warp_marker_for_event_at(
+                home.as_deref().ok(),
+                &session_id,
+                &event,
+                child_origin,
+                stopping_agent_id.as_deref(),
+                payload.get("delegation"),
+                notification_type.as_deref(),
+                turn_control_blocked_stop,
+            )
+        };
+        if let Some(marker_event) = marker_event {
             if record_state {
                 crate::warp_cli_agent::record_warp_state(
                     "claude",
@@ -533,7 +583,13 @@ fn evaluate_input_outcome(
                 );
             }
             if warp_enabled {
-                let extra_owned = warp_extra_fields(marker_event, input);
+                let extra_owned = match released_permission.as_ref() {
+                    Some((tool_name, tool_input)) => warp_extra_fields(
+                        marker_event,
+                        &json!({"tool_name": tool_name, "tool_input": tool_input}),
+                    ),
+                    None => warp_extra_fields(marker_event, input),
+                };
                 let extra_refs: Vec<(&str, &str)> = extra_owned
                     .iter()
                     .map(|(key, value)| (*key, value.as_str()))
@@ -903,7 +959,9 @@ fn warp_marker_for_event_at(
             clear_deferred();
             Some("prompt_submit")
         }
-        "PermissionRequest" => Some("permission_request"),
+        // Another PermissionRequest hook may answer it without a dialog; the
+        // marker goes out from the released hold instead.
+        "PermissionRequest" => None,
         "PostToolUse" | "PostToolUseFailure" => Some("tool_complete"),
         "Notification" if notification_type == Some("idle_prompt") => Some("idle_prompt"),
         "SessionEnd" => {
@@ -3624,8 +3682,29 @@ mod tests {
                 true,
                 false,
             )
+            .unwrap();
+            // Another PermissionRequest hook may answer it with no dialog, so
+            // the marker waits for Claude's own `permission_prompt`.
+            assert!(
+                perm.as_ref()
+                    .and_then(|output| output.get("terminalSequence"))
+                    .is_none(),
+                "PermissionRequest alone must not raise a permission marker: {perm:?}"
+            );
+            age_held_permissions(home.path(), "lh-warp-sess", 6);
+            let perm = evaluate_input(
+                &json!({
+                    "hook_event_name": "Notification",
+                    "notification_type": "permission_prompt",
+                    "session_id": "native-warp",
+                    "cwd": "/tmp/demo-proj",
+                    "message": "Claude needs your permission",
+                }),
+                true,
+                false,
+            )
             .unwrap()
-            .expect("PermissionRequest output");
+            .expect("permission_prompt output");
             let perm_marker = parse_warp_terminal_sequence(&perm);
             assert_eq!(perm_marker["event"], "permission_request");
             assert_eq!(perm_marker["tool_name"], "Bash");
