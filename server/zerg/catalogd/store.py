@@ -48,6 +48,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import BindParameter
 
 from zerg.catalogd.fact_reducer import MAX_DELEGATION_VALUE_JSON_BYTES
 from zerg.catalogd.fact_reducer import MAX_REDUCER_FACTS
@@ -285,7 +286,7 @@ def _delegated_work_is_pending(*, session_id, observed_at: datetime, prefix: str
     )
 
 
-def _console_turn_is_in_flight(*, session_id, observed_at: datetime, prefix: str) -> Any:
+def _console_turn_is_in_flight(*, session_id, observed_at: datetime, prefix: str, fresh_after: Any = None) -> Any:
     """A Console turn dispatched and not yet terminal, and recently touched.
 
     Console dispatches are open before they carry any activity evidence, so the
@@ -293,8 +294,14 @@ def _console_turn_is_in_flight(*, session_id, observed_at: datetime, prefix: str
     `live_console_turns` retains stale in-flight rows whose runs never ended
     (105 of them on the dogfood catalog), and admitting those would refill the
     page with the same dead rows this predicate exists to keep out.
+
+    ``fresh_after`` is ``observed_at - _CONSOLE_TURN_FRESHNESS``; a statement
+    built once with bound parameters passes it as its own parameter, since a
+    bound ``observed_at`` cannot do date arithmetic in Python.
     """
 
+    if fresh_after is None:
+        fresh_after = observed_at - _CONSOLE_TURN_FRESHNESS
     turn = LiveConsoleTurn.__table__.alias(f"{prefix}_console_turn")
     return (
         select(1)
@@ -303,7 +310,7 @@ def _console_turn_is_in_flight(*, session_id, observed_at: datetime, prefix: str
             turn.c.session_id == session_id,
             turn.c.state.in_(("queued", "starting", "active", "draining")),
             turn.c.terminal_at.is_(None),
-            turn.c.updated_at > observed_at - _CONSOLE_TURN_FRESHNESS,
+            turn.c.updated_at > fresh_after,
         )
         .exists()
     )
@@ -314,7 +321,7 @@ def _empty_human_helm_is_open(
     session_id,
     thread_id,
     observed_at: datetime,
-    possibly_open_ids: list[str] | None = None,
+    possibly_open_ids: Any = None,
 ) -> Any:
     """Admit an empty human Helm only on canonical current-work evidence.
 
@@ -351,7 +358,8 @@ def _timeline_current_work_is_open(
     session_id,
     thread_id,
     observed_at: datetime,
-    possibly_open_ids: list[str] | None = None,
+    possibly_open_ids: Any = None,
+    console_fresh_after: Any = None,
 ) -> Any:
     """SQL superset of the served `open` working set, for page admission and rank.
 
@@ -412,12 +420,18 @@ def _timeline_current_work_is_open(
                 session_id=session_id,
                 observed_at=observed_at,
                 prefix="timeline_open_console",
+                fresh_after=console_fresh_after,
             ),
         ),
     )
 
 
-def _timeline_possibly_open_session_ids(*, observed_at: datetime, session_ids: Sequence[str] | None = None) -> Any:
+def _timeline_possibly_open_session_ids(
+    *,
+    observed_at: datetime,
+    session_ids: Sequence[str] | BindParameter | None = None,
+    console_fresh_after: Any = None,
+) -> Any:
     """Session ids that could satisfy `_timeline_current_work_is_open`.
 
     One SELECT per branch over that branch's driving table, keeping only the
@@ -425,8 +439,13 @@ def _timeline_possibly_open_session_ids(*, observed_at: datetime, session_ids: S
     session only if its driving table has a qualifying row for it, so the union
     is a superset of every branch; the exact predicate still decides within it.
     ``session_ids`` narrows every branch to those sessions, for a read that
-    asks about only them (the live stream's per-wake refresh).
+    asks about only them (the live stream's per-wake refresh). Both may be
+    bound parameters (an expanding one for ``session_ids``), with
+    ``console_fresh_after`` then bound too (see ``_console_turn_is_in_flight``).
     """
+
+    if console_fresh_after is None:
+        console_fresh_after = observed_at - _CONSOLE_TURN_FRESHNESS
 
     activity = FactHead.__table__.alias("timeline_possibly_open_activity")
     control = FactHead.__table__.alias("timeline_possibly_open_control")
@@ -438,7 +457,9 @@ def _timeline_possibly_open_session_ids(*, observed_at: datetime, session_ids: S
     )
 
     def only(table: Any) -> Any:
-        return table.c.session_id.in_(list(session_ids)) if session_ids is not None else true()
+        if session_ids is None:
+            return true()
+        return table.c.session_id.in_(session_ids if isinstance(session_ids, BindParameter) else list(session_ids))
 
     return union(
         select(activity.c.session_id).where(
@@ -471,7 +492,7 @@ def _timeline_possibly_open_session_ids(*, observed_at: datetime, session_ids: S
             only(turn),
             turn.c.state.in_(("queued", "starting", "active", "draining")),
             turn.c.terminal_at.is_(None),
-            turn.c.updated_at > observed_at - _CONSOLE_TURN_FRESHNESS,
+            turn.c.updated_at > console_fresh_after,
         ),
     )
 

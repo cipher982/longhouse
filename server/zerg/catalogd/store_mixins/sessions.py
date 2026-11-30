@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import re
+import threading
 from collections.abc import Mapping
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from typing import Any
+from typing import NamedTuple
 from uuid import UUID
 
 from sqlalchemy import Connection
+from sqlalchemy import DateTime
+from sqlalchemy import Integer
 from sqlalchemy import and_
+from sqlalchemy import bindparam
 from sqlalchemy import case
 from sqlalchemy import func
 from sqlalchemy import or_
@@ -33,6 +39,7 @@ from zerg.catalogd.models import FactReceipt
 from zerg.catalogd.models import SessionTombstone as LiveSessionTombstone
 from zerg.catalogd.models import StorageSession
 from zerg.catalogd.schema import catalog_meta
+from zerg.catalogd.store import _CONSOLE_TURN_FRESHNESS
 from zerg.catalogd.store import _SESSION_READ_DELEGATION_FACT_LIMIT
 from zerg.catalogd.store import _SHADOW_PARITY_ENV
 from zerg.catalogd.store import _STATE_HEAD_FAMILIES
@@ -83,6 +90,436 @@ from zerg.provider_contract.session_visibility_policy import effective_system_hi
 from zerg.provider_contract.session_visibility_policy import evaluate_origin_visibility
 from zerg.provider_contract.session_visibility_policy import primary_worker_only_clause
 from zerg.provider_contract.session_visibility_policy import visible_in_test_scope
+
+# ---------------------------------------------------------------------------
+# Timeline list statements, built once per shape
+# ---------------------------------------------------------------------------
+#
+# The timeline statement is a union of two candidate selects with a dozen
+# correlated predicates. Building it as a SQLAlchemy expression and generating
+# its cache key cost ~30 ms of Python per read on the dogfood catalog, while
+# SQLite ran its 23 statements in 0.6 ms (2026-11-30, read-only measurement).
+# The stream refreshes a session with exactly this read on every wake, so each
+# statement is now built once per shape (which filters are set, which mode),
+# with every value bound at execution: the clock, the window start, the ids,
+# the owner and the filter values. A reused statement keeps its memoized
+# cache key, so the engine's compiled cache answers it at once.
+#
+# ``_TIMELINE_STATEMENTS_BOUND = False`` builds the same statements with the
+# values inlined, as every read did before; the differential tests compare the
+# two. A title search always builds that way: its terms are part of the SQL.
+
+
+class _TimelineShape(NamedTuple):
+    """Everything about a timeline read that changes its SQL, and nothing else."""
+
+    mode: str  # "page", "title" or "machine"
+    targeted: bool
+    windowed: bool
+    include_test: bool
+    hide_autonomous: bool
+    include_automation: bool
+    include_hidden: bool
+    project: bool
+    provider: bool
+    environment: bool
+    device_id: bool
+    owner_scoped: bool
+
+
+class _TimelineValues(NamedTuple):
+    """The values a timeline statement reads: Python values, or bound parameters."""
+
+    observed_at: Any
+    console_fresh_after: Any
+    since: Any
+    session_ids: Any
+    possibly_open_ids: Any
+    project: Any
+    provider: Any
+    environment: Any
+    device_id: Any
+    owner_text: Any
+    owner_id: Any
+    limit: Any
+    offset: Any
+    title_terms: tuple[str, ...] = ()
+
+    def params(self) -> dict[str, Any]:
+        """Execution parameters for the statements built with ``_BOUND_TIMELINE_VALUES``."""
+
+        return {
+            "observed_at": self.observed_at,
+            "console_fresh_after": self.console_fresh_after,
+            "since": self.since,
+            "session_ids": list(self.session_ids) if self.session_ids is not None else [],
+            "possibly_open_ids": list(self.possibly_open_ids) if self.possibly_open_ids is not None else [],
+            "project": self.project,
+            "provider": self.provider,
+            "environment": self.environment,
+            "device_id": self.device_id,
+            "owner_text": self.owner_text,
+            "owner_id": self.owner_id,
+            "limit": self.limit,
+            "offset": self.offset,
+        }
+
+
+# Typed exactly as the inlined values were: every datetime these predicates
+# compare against is a DateTime(timezone=True) column (or julianday() of the
+# clock), and SQLite's DateTime bind format is the same either way. Untyped
+# parameters take the type of the column they are compared with, as an
+# inlined value does.
+_BOUND_TIMELINE_VALUES = _TimelineValues(
+    observed_at=bindparam("observed_at", type_=DateTime(timezone=True)),
+    console_fresh_after=bindparam("console_fresh_after", type_=DateTime(timezone=True)),
+    since=bindparam("since", type_=DateTime(timezone=True)),
+    session_ids=bindparam("session_ids", expanding=True),
+    possibly_open_ids=bindparam("possibly_open_ids", expanding=True),
+    project=bindparam("project"),
+    provider=bindparam("provider"),
+    environment=bindparam("environment"),
+    device_id=bindparam("device_id"),
+    owner_text=bindparam("owner_text"),
+    owner_id=bindparam("owner_id"),
+    limit=bindparam("limit", type_=Integer()),
+    offset=bindparam("offset", type_=Integer()),
+)
+
+_TIMELINE_STATEMENTS_BOUND = True
+
+
+class _TimelineStatements(NamedTuple):
+    page: Any = None
+    count: Any = None
+    title: Any = None
+    machine: Any = None
+
+
+def _timeline_possibly_open_statement(shape: _TimelineShape, v: _TimelineValues) -> Any:
+    return _timeline_possibly_open_session_ids(
+        observed_at=v.observed_at,
+        session_ids=v.session_ids if shape.targeted else None,
+        console_fresh_after=v.console_fresh_after,
+    )
+
+
+def _timeline_statements(shape: _TimelineShape, v: _TimelineValues) -> _TimelineStatements:
+    """The timeline candidate set and the statement(s) its mode runs over it.
+
+    ``list_session_timeline`` documents the rules; this only builds them.
+    """
+
+    card = LiveTimelineCard.__table__
+    catalog = LiveSessionCatalog.__table__
+    storage = StorageSession.__table__
+    tombstones = LiveSessionTombstone.__table__
+    # Unread sessions must survive the recency window and pagination:
+    # a Console result nobody has acknowledged stays listed until it is
+    # read or archived (docs/specs/console-unread-acknowledgement.md).
+    legacy_unread = and_(
+        catalog.c.last_console_result_at.isnot(None),
+        or_(
+            catalog.c.last_read_at.is_(None),
+            catalog.c.last_console_result_at > catalog.c.last_read_at,
+        ),
+    )
+    storage_unread = and_(
+        storage.c.last_console_result_at.isnot(None),
+        or_(
+            storage.c.last_read_at.is_(None),
+            storage.c.last_console_result_at > storage.c.last_read_at,
+        ),
+    )
+    legacy_activity_at = func.coalesce(card.c.last_activity_at, card.c.started_at)
+    storage_activity_at = func.coalesce(storage.c.last_activity_at, storage.c.started_at)
+    # Current work is admitted by predicate, not by rank: a session the
+    # served state calls open must survive the recency window and the
+    # page cut no matter how quiet its transcript is.
+    # The caller read the possibly-open ids once in this snapshot; the open
+    # predicate appears four times in the candidate statement below.
+    legacy_open = _timeline_current_work_is_open(
+        session_id=card.c.session_id,
+        thread_id=catalog.c.primary_thread_id,
+        observed_at=v.observed_at,
+        possibly_open_ids=v.possibly_open_ids,
+        console_fresh_after=v.console_fresh_after,
+    )
+    storage_open = _timeline_current_work_is_open(
+        session_id=storage.c.session_id,
+        thread_id=catalog.c.primary_thread_id,
+        observed_at=v.observed_at,
+        possibly_open_ids=v.possibly_open_ids,
+        console_fresh_after=v.console_fresh_after,
+    )
+    legacy_where = [
+        or_(legacy_activity_at >= v.since, legacy_unread, legacy_open) if shape.windowed else True,
+        catalog.c.user_state.notin_(("archived", "snoozed", "deleted")),
+        ~select(storage.c.session_id).where(storage.c.session_id == card.c.session_id).exists(),
+    ]
+    storage_where = [
+        or_(storage_activity_at >= v.since, storage_unread, storage_open) if shape.windowed else True,
+        storage.c.user_state.notin_(("archived", "snoozed", "deleted")),
+        ~select(tombstones.c.session_id).where(tombstones.c.session_id == storage.c.session_id).exists(),
+    ]
+    if not shape.include_hidden:
+        legacy_where.append(card.c.user_hidden_from_timeline == 0)
+        storage_where.append(storage.c.user_hidden_from_timeline == 0)
+    if shape.targeted:
+        legacy_where.append(card.c.session_id.in_(v.session_ids))
+        storage_where.append(storage.c.session_id.in_(v.session_ids))
+    # Storage-v2 providers do not always repeat launch identity in
+    # their native transcript metadata. The live catalog is the
+    # authoritative identity for a managed session, so a durable
+    # storage row with a NULL project/machine/provenance must still
+    # survive the same filtered timeline request as its live shell.
+    storage_project = func.coalesce(catalog.c.project, storage.c.project)
+    storage_provider = func.coalesce(catalog.c.provider, storage.c.provider)
+    storage_environment = func.coalesce(catalog.c.environment, storage.c.environment)
+    storage_device = func.coalesce(catalog.c.device_id, storage.c.machine_id)
+    storage_launch_actor = func.coalesce(catalog.c.launch_actor, storage.c.launch_actor)
+    storage_launch_surface = func.coalesce(catalog.c.launch_surface, storage.c.launch_surface)
+    legacy_empty_open = and_(
+        catalog.c.launch_actor == "human_shell",
+        catalog.c.launch_surface == "terminal",
+        _empty_human_helm_is_open(
+            session_id=card.c.session_id,
+            thread_id=catalog.c.primary_thread_id,
+            observed_at=v.observed_at,
+            possibly_open_ids=v.possibly_open_ids,
+        ),
+    )
+    storage_empty_open = and_(
+        storage_launch_actor == "human_shell",
+        storage_launch_surface == "terminal",
+        _empty_human_helm_is_open(
+            session_id=storage.c.session_id,
+            thread_id=catalog.c.primary_thread_id,
+            observed_at=v.observed_at,
+            possibly_open_ids=v.possibly_open_ids,
+        ),
+    )
+    # Policy visibility is independent from shell readiness. Content
+    # may enter history; a zero-content human Helm is admitted only
+    # while the canonical heads would place it in Open.
+    legacy_where.append(or_(_has_durable_timeline_content(card), legacy_empty_open))
+    storage_where.append(or_(_has_durable_timeline_content(storage), storage_empty_open))
+    if shape.project:
+        legacy_where.append(card.c.project == v.project)
+        storage_where.append(storage_project == v.project)
+    if shape.provider:
+        legacy_where.append(card.c.provider == v.provider)
+        storage_where.append(storage_provider == v.provider)
+    if shape.environment:
+        legacy_where.append(card.c.environment == v.environment)
+        storage_where.append(storage_environment == v.environment)
+    elif not shape.include_test and not shape.include_automation and not shape.include_hidden:
+        legacy_where.append(card.c.environment.notin_(("test", "e2e")))
+        storage_where.append(storage_environment.notin_(("test", "e2e")))
+    if shape.device_id:
+        legacy_where.append(card.c.device_id == v.device_id)
+        storage_where.append(storage_device == v.device_id)
+    if shape.hide_autonomous and not shape.include_hidden:
+        legacy_where.append(
+            or_(
+                card.c.user_messages > 0,
+                card.c.archive_state == "pending",
+                card.c.launch_actor == "human_ui",
+                card.c.launch_surface.in_(("web", "ios", "api")),
+                legacy_empty_open,
+            )
+        )
+        storage_where.append(
+            or_(
+                storage.c.user_messages > 0,
+                storage_launch_actor == "human_ui",
+                storage_launch_surface.in_(("web", "ios", "api")),
+                storage_empty_open,
+            )
+        )
+    if not shape.include_automation and not shape.include_hidden:
+        legacy_worker_only = primary_worker_only_clause(card, LiveSessionThread.__table__)
+        storage_worker_only = primary_worker_only_clause(storage, LiveSessionThread.__table__)
+        legacy_where.append(
+            ~or_(
+                effective_system_hidden_clause(
+                    card,
+                    include_test=shape.include_test,
+                    worker_only_evidence=legacy_worker_only,
+                ),
+                effective_system_hidden_clause(
+                    catalog,
+                    include_test=shape.include_test,
+                    worker_only_evidence=legacy_worker_only,
+                ),
+            )
+        )
+        storage_where.append(
+            ~or_(
+                effective_system_hidden_clause(
+                    storage,
+                    include_test=shape.include_test,
+                    worker_only_evidence=storage_worker_only,
+                ),
+                effective_system_hidden_clause(
+                    catalog,
+                    include_test=shape.include_test,
+                    worker_only_evidence=storage_worker_only,
+                ),
+            )
+        )
+    if shape.owner_scoped:
+        # The detail read's ownership rule (_resolve_session_owner_id):
+        # the live-session owner when one is bound, else the one owner
+        # its Helm launch attempts name. Between launch and the Machine
+        # Agent's first lease heartbeat the attempt is the only owner a
+        # managed session has, and the detail page already serves it.
+        attempt = LiveSessionLaunchAttempt.__table__
+        live_owner_bound = (
+            select(LiveSession.session_id).where(LiveSession.session_id == card.c.session_id, LiveSession.owner_id.is_not(None)).exists()
+        )
+        legacy_where.append(
+            or_(
+                select(LiveSession.session_id)
+                .where(
+                    LiveSession.session_id == card.c.session_id,
+                    LiveSession.owner_id == v.owner_text,
+                )
+                .exists(),
+                and_(
+                    ~live_owner_bound,
+                    select(attempt.c.session_id)
+                    .where(attempt.c.session_id == card.c.session_id, attempt.c.owner_id == v.owner_id)
+                    .exists(),
+                    ~select(attempt.c.session_id)
+                    .where(
+                        attempt.c.session_id == card.c.session_id,
+                        attempt.c.owner_id.is_not(None),
+                        attempt.c.owner_id != v.owner_id,
+                    )
+                    .exists(),
+                ),
+            )
+        )
+        # Storage-v2 ingest may not carry the machine token's owner
+        # binding, while the managed lease has already bound the
+        # session in the live store. Match the detail/read ownership
+        # rule: live ownership wins, with storage ownership as the
+        # fallback for sessions that have no live row yet.
+        storage_owner = func.coalesce(LiveSession.__table__.c.owner_id, storage.c.owner_id)
+        storage_where.append(storage_owner == v.owner_text)
+
+    legacy_title = func.coalesce(
+        func.nullif(catalog.c.anchor_title, ""), func.nullif(card.c.summary_title, ""), card.c.first_user_message_preview, ""
+    )
+    storage_title = func.coalesce(
+        func.nullif(storage.c.anchor_title, ""), func.nullif(storage.c.summary_title, ""), storage.c.first_user_message_preview, ""
+    )
+    if shape.mode == "title":
+        for term in v.title_terms:
+            legacy_where.append(func.lower(legacy_title).contains(term.lower(), autoescape=True))
+            storage_where.append(func.lower(storage_title).contains(term.lower(), autoescape=True))
+        # A search range is strict; unlike an ordinary timeline, unread
+        # or current work cannot escape the range the caller requested.
+        if shape.windowed:
+            legacy_where.append(legacy_activity_at >= v.since)
+            storage_where.append(storage_activity_at >= v.since)
+
+    joined = card.join(catalog, catalog.c.session_id == card.c.session_id)
+    storage_joined = storage.outerjoin(catalog, catalog.c.session_id == storage.c.session_id).outerjoin(
+        LiveSession.__table__, LiveSession.__table__.c.session_id == storage.c.session_id
+    )
+    candidates = union_all(
+        select(
+            card.c.session_id.label("session_id"),
+            legacy_activity_at.label("order_at"),
+            legacy_title.label("title"),
+            card.c.project.label("project"),
+            card.c.provider.label("provider"),
+            card.c.device_id.label("device_id"),
+            card.c.environment.label("environment"),
+            card.c.started_at.label("started_at"),
+            card.c.user_messages.label("user_messages"),
+            case((legacy_unread, 1), else_=0).label("unread"),
+            case((legacy_open, 1), else_=0).label("open_now"),
+        )
+        .select_from(joined)
+        .where(*legacy_where),
+        select(
+            storage.c.session_id.label("session_id"),
+            storage_activity_at.label("order_at"),
+            storage_title.label("title"),
+            storage_project.label("project"),
+            storage_provider.label("provider"),
+            storage_device.label("device_id"),
+            storage_environment.label("environment"),
+            storage.c.started_at.label("started_at"),
+            storage.c.user_messages.label("user_messages"),
+            case((storage_unread, 1), else_=0).label("unread"),
+            case((storage_open, 1), else_=0).label("open_now"),
+        )
+        .select_from(storage_joined)
+        .where(*storage_where),
+    ).subquery()
+
+    if shape.mode == "title":
+        return _TimelineStatements(
+            title=select(candidates).order_by(candidates.c.order_at.desc(), candidates.c.session_id.asc()).limit(v.limit)
+        )
+    if shape.mode == "machine":
+        return _TimelineStatements(
+            machine=select(
+                candidates.c.session_id,
+                candidates.c.device_id,
+                candidates.c.order_at,
+                candidates.c.title,
+                candidates.c.project,
+                candidates.c.provider,
+                candidates.c.started_at,
+                candidates.c.unread,
+                candidates.c.open_now,
+            ).where(candidates.c.device_id.isnot(None), candidates.c.device_id != "")
+        )
+    # Unread first, then current work, then transcript recency. A session the
+    # served state calls open, or whose Console result nobody has read, must
+    # never be paged out of the first window. Nothing here may rank on when
+    # the reducer last wrote a head: that clock moves while the session does
+    # not, which is what made the page rotate under a watcher. Clients keep
+    # doing their own visual sort.
+    # The total rides on the page query as a window over the whole candidate
+    # set. Counting separately evaluated every candidate's correlated
+    # predicates a second time: half the statement's cost on a real catalog.
+    # An empty page (offset past the end) still counts.
+    return _TimelineStatements(
+        page=select(candidates.c.session_id, func.count().over().label("total"))
+        .order_by(
+            candidates.c.unread.desc(),
+            candidates.c.open_now.desc(),
+            candidates.c.order_at.desc(),
+            candidates.c.session_id.desc(),
+        )
+        .limit(v.limit)
+        .offset(v.offset),
+        count=select(func.count()).select_from(candidates),
+    )
+
+
+_bound_statement_lock = threading.Lock()
+
+
+@functools.lru_cache(maxsize=128)
+def _bound_timeline_statements(shape: _TimelineShape) -> tuple[Any, _TimelineStatements]:
+    """One possibly-open statement and one candidate statement set per shape, all values bound."""
+
+    with _bound_statement_lock:
+        possibly_open = _timeline_possibly_open_statement(shape, _BOUND_TIMELINE_VALUES)
+        statements = _timeline_statements(shape, _BOUND_TIMELINE_VALUES)
+        # Memoize each cache key now, under the lock, rather than on first use
+        # from several reader threads at once.
+        for statement in (possibly_open, *statements):
+            if statement is not None:
+                statement._generate_cache_key()
+        return possibly_open, statements
 
 
 class SessionsMixin:
@@ -245,280 +682,67 @@ class SessionsMixin:
         if machine_activity:
             if days_back is None or owner_id is None:
                 raise ValueError("machine activity requires days_back and owner_id")
-            offset = timedelta(minutes=utc_offset_minutes)
-            local_first_day = (observed_at + offset).date() - timedelta(days=days_back - 1)
-            machine_window_start = datetime.combine(local_first_day, datetime.min.time(), tzinfo=UTC) - offset
+            utc_offset = timedelta(minutes=utc_offset_minutes)
+            local_first_day = (observed_at + utc_offset).date() - timedelta(days=days_back - 1)
+            machine_window_start = datetime.combine(local_first_day, datetime.min.time(), tzinfo=UTC) - utc_offset
             since = machine_window_start
         title_terms = list(dict.fromkeys(re.findall(r"\w+", title_query, flags=re.UNICODE))) if title_query is not None else []
         if title_query is not None and not title_terms:
             return {"matches": []}
-        card = LiveTimelineCard.__table__
-        catalog = LiveSessionCatalog.__table__
-        storage = StorageSession.__table__
-        tombstones = LiveSessionTombstone.__table__
+        owner_scoped = include_state_heads or title_query is not None or machine_activity
+        if owner_scoped and owner_id is None:
+            raise ValueError("canonical timeline projection requires owner_id")
+        if session_ids is not None:
+            limit = max(1, len(session_ids))
+            offset = 0
+        shape = _TimelineShape(
+            mode="title" if title_query is not None else "machine" if machine_activity else "page",
+            targeted=session_ids is not None,
+            windowed=since is not None,
+            include_test=include_test,
+            hide_autonomous=hide_autonomous,
+            include_automation=include_automation,
+            include_hidden=include_hidden,
+            project=project is not None,
+            provider=provider is not None,
+            environment=environment is not None,
+            device_id=device_id is not None,
+            owner_scoped=owner_scoped,
+        )
+        values = _TimelineValues(
+            observed_at=observed_at,
+            console_fresh_after=observed_at - _CONSOLE_TURN_FRESHNESS,
+            since=since,
+            session_ids=list(session_ids) if session_ids is not None else None,
+            possibly_open_ids=None,
+            project=project,
+            provider=provider,
+            environment=environment,
+            device_id=device_id,
+            owner_text=str(owner_id) if owner_id is not None else None,
+            owner_id=owner_id,
+            limit=limit,
+            offset=offset,
+            title_terms=tuple(title_terms),
+        )
+        bound = _TIMELINE_STATEMENTS_BOUND and shape.mode != "title"
         with _read_snapshot(self.engine) as connection:
-            # Unread sessions must survive the recency window and pagination:
-            # a Console result nobody has acknowledged stays listed until it is
-            # read or archived (docs/specs/console-unread-acknowledgement.md).
-            legacy_unread = and_(
-                catalog.c.last_console_result_at.isnot(None),
-                or_(
-                    catalog.c.last_read_at.is_(None),
-                    catalog.c.last_console_result_at > catalog.c.last_read_at,
-                ),
-            )
-            storage_unread = and_(
-                storage.c.last_console_result_at.isnot(None),
-                or_(
-                    storage.c.last_read_at.is_(None),
-                    storage.c.last_console_result_at > storage.c.last_read_at,
-                ),
-            )
-            legacy_activity_at = func.coalesce(card.c.last_activity_at, card.c.started_at)
-            storage_activity_at = func.coalesce(storage.c.last_activity_at, storage.c.started_at)
             # Current work is admitted by predicate, not by rank: a session the
             # served state calls open must survive the recency window and the
-            # page cut no matter how quiet its transcript is.
-            # Read once in this snapshot; the open predicate appears four times
-            # in the candidate statement below.
-            possibly_open_ids = [
-                str(value)
-                for value in connection.execute(
-                    _timeline_possibly_open_session_ids(observed_at=observed_at, session_ids=session_ids)
-                ).scalars()
-            ]
-            legacy_open = _timeline_current_work_is_open(
-                session_id=card.c.session_id,
-                thread_id=catalog.c.primary_thread_id,
-                observed_at=observed_at,
-                possibly_open_ids=possibly_open_ids,
-            )
-            storage_open = _timeline_current_work_is_open(
-                session_id=storage.c.session_id,
-                thread_id=catalog.c.primary_thread_id,
-                observed_at=observed_at,
-                possibly_open_ids=possibly_open_ids,
-            )
-            legacy_where = [
-                or_(legacy_activity_at >= since, legacy_unread, legacy_open) if since is not None else True,
-                catalog.c.user_state.notin_(("archived", "snoozed", "deleted")),
-                ~select(storage.c.session_id).where(storage.c.session_id == card.c.session_id).exists(),
-            ]
-            storage_where = [
-                or_(storage_activity_at >= since, storage_unread, storage_open) if since is not None else True,
-                storage.c.user_state.notin_(("archived", "snoozed", "deleted")),
-                ~select(tombstones.c.session_id).where(tombstones.c.session_id == storage.c.session_id).exists(),
-            ]
-            if not include_hidden:
-                legacy_where.append(card.c.user_hidden_from_timeline == 0)
-                storage_where.append(storage.c.user_hidden_from_timeline == 0)
-            if session_ids is not None:
-                legacy_where.append(card.c.session_id.in_(session_ids))
-                storage_where.append(storage.c.session_id.in_(session_ids))
-                limit = max(1, len(session_ids))
-                offset = 0
-            # Storage-v2 providers do not always repeat launch identity in
-            # their native transcript metadata. The live catalog is the
-            # authoritative identity for a managed session, so a durable
-            # storage row with a NULL project/machine/provenance must still
-            # survive the same filtered timeline request as its live shell.
-            storage_project = func.coalesce(catalog.c.project, storage.c.project)
-            storage_provider = func.coalesce(catalog.c.provider, storage.c.provider)
-            storage_environment = func.coalesce(catalog.c.environment, storage.c.environment)
-            storage_device = func.coalesce(catalog.c.device_id, storage.c.machine_id)
-            storage_launch_actor = func.coalesce(catalog.c.launch_actor, storage.c.launch_actor)
-            storage_launch_surface = func.coalesce(catalog.c.launch_surface, storage.c.launch_surface)
-            legacy_empty_open = and_(
-                catalog.c.launch_actor == "human_shell",
-                catalog.c.launch_surface == "terminal",
-                _empty_human_helm_is_open(
-                    session_id=card.c.session_id,
-                    thread_id=catalog.c.primary_thread_id,
-                    observed_at=observed_at,
-                    possibly_open_ids=possibly_open_ids,
-                ),
-            )
-            storage_empty_open = and_(
-                storage_launch_actor == "human_shell",
-                storage_launch_surface == "terminal",
-                _empty_human_helm_is_open(
-                    session_id=storage.c.session_id,
-                    thread_id=catalog.c.primary_thread_id,
-                    observed_at=observed_at,
-                    possibly_open_ids=possibly_open_ids,
-                ),
-            )
-            # Policy visibility is independent from shell readiness. Content
-            # may enter history; a zero-content human Helm is admitted only
-            # while the canonical heads would place it in Open.
-            legacy_where.append(or_(_has_durable_timeline_content(card), legacy_empty_open))
-            storage_where.append(or_(_has_durable_timeline_content(storage), storage_empty_open))
-            if project is not None:
-                legacy_where.append(card.c.project == project)
-                storage_where.append(storage_project == project)
-            if provider is not None:
-                legacy_where.append(card.c.provider == provider)
-                storage_where.append(storage_provider == provider)
-            if environment is not None:
-                legacy_where.append(card.c.environment == environment)
-                storage_where.append(storage_environment == environment)
-            elif not include_test and not include_automation and not include_hidden:
-                legacy_where.append(card.c.environment.notin_(("test", "e2e")))
-                storage_where.append(storage_environment.notin_(("test", "e2e")))
-            if device_id is not None:
-                legacy_where.append(card.c.device_id == device_id)
-                storage_where.append(storage_device == device_id)
-            if hide_autonomous and not include_hidden:
-                legacy_where.append(
-                    or_(
-                        card.c.user_messages > 0,
-                        card.c.archive_state == "pending",
-                        card.c.launch_actor == "human_ui",
-                        card.c.launch_surface.in_(("web", "ios", "api")),
-                        legacy_empty_open,
-                    )
-                )
-                storage_where.append(
-                    or_(
-                        storage.c.user_messages > 0,
-                        storage_launch_actor == "human_ui",
-                        storage_launch_surface.in_(("web", "ios", "api")),
-                        storage_empty_open,
-                    )
-                )
-            if not include_automation and not include_hidden:
-                legacy_worker_only = primary_worker_only_clause(card, LiveSessionThread.__table__)
-                storage_worker_only = primary_worker_only_clause(storage, LiveSessionThread.__table__)
-                legacy_where.append(
-                    ~or_(
-                        effective_system_hidden_clause(
-                            card,
-                            include_test=include_test,
-                            worker_only_evidence=legacy_worker_only,
-                        ),
-                        effective_system_hidden_clause(
-                            catalog,
-                            include_test=include_test,
-                            worker_only_evidence=legacy_worker_only,
-                        ),
-                    )
-                )
-                storage_where.append(
-                    ~or_(
-                        effective_system_hidden_clause(
-                            storage,
-                            include_test=include_test,
-                            worker_only_evidence=storage_worker_only,
-                        ),
-                        effective_system_hidden_clause(
-                            catalog,
-                            include_test=include_test,
-                            worker_only_evidence=storage_worker_only,
-                        ),
-                    )
-                )
-            if include_state_heads or title_query is not None or machine_activity:
-                if owner_id is None:
-                    raise ValueError("canonical timeline projection requires owner_id")
-                owner_text = str(owner_id)
-                # The detail read's ownership rule (_resolve_session_owner_id):
-                # the live-session owner when one is bound, else the one owner
-                # its Helm launch attempts name. Between launch and the Machine
-                # Agent's first lease heartbeat the attempt is the only owner a
-                # managed session has, and the detail page already serves it.
-                attempt = LiveSessionLaunchAttempt.__table__
-                live_owner_bound = (
-                    select(LiveSession.session_id)
-                    .where(LiveSession.session_id == card.c.session_id, LiveSession.owner_id.is_not(None))
-                    .exists()
-                )
-                legacy_where.append(
-                    or_(
-                        select(LiveSession.session_id)
-                        .where(
-                            LiveSession.session_id == card.c.session_id,
-                            LiveSession.owner_id == owner_text,
-                        )
-                        .exists(),
-                        and_(
-                            ~live_owner_bound,
-                            select(attempt.c.session_id)
-                            .where(attempt.c.session_id == card.c.session_id, attempt.c.owner_id == owner_id)
-                            .exists(),
-                            ~select(attempt.c.session_id)
-                            .where(
-                                attempt.c.session_id == card.c.session_id,
-                                attempt.c.owner_id.is_not(None),
-                                attempt.c.owner_id != owner_id,
-                            )
-                            .exists(),
-                        ),
-                    )
-                )
-                # Storage-v2 ingest may not carry the machine token's owner
-                # binding, while the managed lease has already bound the
-                # session in the live store. Match the detail/read ownership
-                # rule: live ownership wins, with storage ownership as the
-                # fallback for sessions that have no live row yet.
-                storage_owner = func.coalesce(LiveSession.__table__.c.owner_id, storage.c.owner_id)
-                storage_where.append(storage_owner == owner_text)
-
-            legacy_title = func.coalesce(
-                func.nullif(catalog.c.anchor_title, ""), func.nullif(card.c.summary_title, ""), card.c.first_user_message_preview, ""
-            )
-            storage_title = func.coalesce(
-                func.nullif(storage.c.anchor_title, ""), func.nullif(storage.c.summary_title, ""), storage.c.first_user_message_preview, ""
-            )
-            if title_query is not None:
-                for term in title_terms:
-                    legacy_where.append(func.lower(legacy_title).contains(term.lower(), autoescape=True))
-                    storage_where.append(func.lower(storage_title).contains(term.lower(), autoescape=True))
-                # A search range is strict; unlike an ordinary timeline, unread
-                # or current work cannot escape the range the caller requested.
-                if since is not None:
-                    legacy_where.append(legacy_activity_at >= since)
-                    storage_where.append(storage_activity_at >= since)
-
-            joined = card.join(catalog, catalog.c.session_id == card.c.session_id)
-            storage_joined = storage.outerjoin(catalog, catalog.c.session_id == storage.c.session_id).outerjoin(
-                LiveSession.__table__, LiveSession.__table__.c.session_id == storage.c.session_id
-            )
-            candidates = union_all(
-                select(
-                    card.c.session_id.label("session_id"),
-                    legacy_activity_at.label("order_at"),
-                    legacy_title.label("title"),
-                    card.c.project.label("project"),
-                    card.c.provider.label("provider"),
-                    card.c.device_id.label("device_id"),
-                    card.c.environment.label("environment"),
-                    card.c.started_at.label("started_at"),
-                    card.c.user_messages.label("user_messages"),
-                    case((legacy_unread, 1), else_=0).label("unread"),
-                    case((legacy_open, 1), else_=0).label("open_now"),
-                )
-                .select_from(joined)
-                .where(*legacy_where),
-                select(
-                    storage.c.session_id.label("session_id"),
-                    storage_activity_at.label("order_at"),
-                    storage_title.label("title"),
-                    storage_project.label("project"),
-                    storage_provider.label("provider"),
-                    storage_device.label("device_id"),
-                    storage_environment.label("environment"),
-                    storage.c.started_at.label("started_at"),
-                    storage.c.user_messages.label("user_messages"),
-                    case((storage_unread, 1), else_=0).label("unread"),
-                    case((storage_open, 1), else_=0).label("open_now"),
-                )
-                .select_from(storage_joined)
-                .where(*storage_where),
-            ).subquery()
-            if title_query is not None:
-                matches = connection.execute(
-                    select(candidates).order_by(candidates.c.order_at.desc(), candidates.c.session_id.asc()).limit(limit)
-                ).mappings()
+            # page cut no matter how quiet its transcript is. Read once in this
+            # snapshot; the open predicate appears four times in the candidate
+            # statement.
+            if bound:
+                possibly_open_statement, statements = _bound_timeline_statements(shape)
+                params = values.params()
+                possibly_open_ids = [str(value) for value in connection.execute(possibly_open_statement, params).scalars()]
+                params["possibly_open_ids"] = possibly_open_ids
+            else:
+                possibly_open_ids = [str(value) for value in connection.execute(_timeline_possibly_open_statement(shape, values)).scalars()]
+                statements = _timeline_statements(shape, values._replace(possibly_open_ids=possibly_open_ids))
+                params = {}
+            if shape.mode == "title":
+                matches = connection.execute(statements.title, params).mappings()
                 return {
                     "matches": [
                         {
@@ -534,21 +758,9 @@ class SessionsMixin:
                         for row in matches
                     ]
                 }
-            if machine_activity:
+            if shape.mode == "machine":
                 assert machine_window_start is not None
-                activity_rows = connection.execute(
-                    select(
-                        candidates.c.session_id,
-                        candidates.c.device_id,
-                        candidates.c.order_at,
-                        candidates.c.title,
-                        candidates.c.project,
-                        candidates.c.provider,
-                        candidates.c.started_at,
-                        candidates.c.unread,
-                        candidates.c.open_now,
-                    ).where(candidates.c.device_id.isnot(None), candidates.c.device_id != "")
-                ).mappings()
+                activity_rows = connection.execute(statements.machine, params).mappings()
                 return {
                     "observed_at": observed_at.isoformat(),
                     "window_start": machine_window_start.isoformat(),
@@ -559,33 +771,12 @@ class SessionsMixin:
                     ),
                 }
 
-            # Unread first, then current work, then transcript recency. A
-            # session the served state calls open, or whose Console result
-            # nobody has read, must never be paged out of the first window.
-            # Nothing here may rank on when the reducer last wrote a head:
-            # that clock moves while the session does not, which is what made
-            # the page rotate under a watcher. Clients keep doing their own
-            # visual sort.
-            # The total rides on the page query as a window over the whole
-            # candidate set. Counting separately evaluated every candidate's
-            # correlated predicates a second time: half the statement's cost on
-            # a real catalog. An empty page (offset past the end) still counts.
-            page = connection.execute(
-                select(candidates.c.session_id, func.count().over().label("total"))
-                .order_by(
-                    candidates.c.unread.desc(),
-                    candidates.c.open_now.desc(),
-                    candidates.c.order_at.desc(),
-                    candidates.c.session_id.desc(),
-                )
-                .limit(limit)
-                .offset(offset)
-            ).all()
+            page = connection.execute(statements.page, params).all()
             session_ids = [str(row.session_id) for row in page]
             if page:
                 total = int(page[0].total)
             else:
-                total = int(connection.execute(select(func.count()).select_from(candidates)).scalar_one())
+                total = int(connection.execute(statements.count, params).scalar_one())
             facts = _assemble_session_facts(
                 connection,
                 session_ids=session_ids,
