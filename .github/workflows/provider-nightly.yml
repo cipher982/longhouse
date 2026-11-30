@@ -4,9 +4,7 @@
 #   detect, live, suite, bump  provider CLI releases: Terminal Truth (scripted model) and the transcript census on the
 #                              latest versions, one real-model turn per provider. Each provider whose own checks pass
 #                              moves to its new release; one that fails stays at its pin, is tested again every night,
-#                              and keeps the bump job red with a "Provider drift" annotation (Sauron emails it).
-#                              live also probes the upstream API each upstream_absent feature waits on, and stays
-#                              red with a "Provider watch" annotation when a release changes it
+#                              and keeps the bump job red with a "Provider drift" annotation (Sauron emails it)
 #   terminal-truth-mutations   the 43 checks that put each known defect back and require the Terminal Truth gate to fail it
 #                              (CI runs them too when the harness changes); the cells themselves run in CI on every push
 #   hosted-live-qa             Hosted Live QA of the newest published runtime image on the dedicated QA instance (Release
@@ -714,11 +712,7 @@ jobs:
           python3 scripts/ci/terminal_truth_providers.py install --providers "$providers" --root "$root/providers" --home "$root/home"
           export PATH="$root/providers/node_modules/.bin:$root/home/.local/bin:$PATH"
           python3 scripts/ci/terminal_truth_providers.py verify --providers "$providers"
-          # The upstream APIs refused features wait on (upstream_watches): red until a change is reviewed.
-          watch=0
-          python3 scripts/ci/provider_api_watch.py --report "$RUNNER_TEMP/watch.json" || watch=$?
           python3 scripts/ci/provider_live_turns.py "$root/runs" --providers "$providers" --report "$RUNNER_TEMP/live.json"
-          exit "$watch"
       - name: Keep each provider's result for the bump
         if: always()
         run: |

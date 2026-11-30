@@ -3954,8 +3954,6 @@
         "helm": "run",
         "console": "refuse",
         "refuse_reason": "Cursor's headless mode (cursor-agent --print), which Longhouse Console sessions run, has no slash commands",
-        "refused_because": "upstream_absent",
-        "unwatched_because": "cursor-agent has no extension API to probe and its CLI talks only to Cursor's servers; the Helm path types commands into Cursor's terminal instead",
         "reads_leading_slash": [
           "helm"
         ],
@@ -5687,8 +5685,6 @@
         "helm": "refuse",
         "console": "run",
         "refuse_reason": "OMP gives extensions no way to run a command as typed, so Longhouse cannot run one in an OMP terminal session",
-        "refused_because": "upstream_absent",
-        "upstream_watch": "omp_command_submit",
         "reads_leading_slash": [
           "console"
         ],
@@ -5738,32 +5734,6 @@
             "note": "//ttlit reaches the model as /ttlit, one slash dropped"
           }
         ]
-      },
-      "upstream_watches": {
-        "omp_command_submit": {
-          "feature": "slash commands sent from the app to an OMP Helm session",
-          "needs": "an extension API that submits composer text as if typed (for example ctx.ui.composer.submit), so OMP runs its own command handling",
-          "surface": {
-            "composer": [
-              "addDecorator",
-              "addKeyHandler",
-              "setShape",
-              "setSubmitTransform"
-            ],
-            "ui": [],
-            "context": [
-              "getSystemPrompt",
-              "runEphemeralTurn"
-            ],
-            "extension_api": [
-              "exec",
-              "getCommands",
-              "registerCommand",
-              "sendMessage",
-              "sendUserMessage"
-            ]
-          }
-        }
       },
       "interaction_probes": [
         {

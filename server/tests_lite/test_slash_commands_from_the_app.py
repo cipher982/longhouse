@@ -126,24 +126,3 @@ def test_the_slash_command_scenario_sends_a_literal_and_wants_one_slash_dropped(
 
     assert not plan_command_cell(CellSpec("codex", "console", "slash_command")).not_measured
     assert plan_command_cell(CellSpec("pi", "console", "slash_command")).not_measured
-
-
-@pytest.mark.parametrize(
-    ("change", "message"),
-    [
-        (lambda i: i["slash_commands"].pop("refused_because"), "refused_because must be one of"),
-        (lambda i: i["slash_commands"].pop("upstream_watch"), "needs an upstream_watch"),
-        (lambda i: i["slash_commands"].update(upstream_watch="nope"), "not in upstream_watches"),
-        (lambda i: i["upstream_watches"]["omp_command_submit"].pop("needs"), "exactly feature, needs and surface"),
-        (lambda i: i["upstream_watches"]["omp_command_submit"].update(surface={}), "surface must map"),
-        (
-            lambda i: i["slash_commands"].update(helm="run", console="run"),
-            "describe a refusal, and no mode refuses",
-        ),
-    ],
-)
-def test_a_refusal_says_whose_gap_it_is_and_how_upstream_catching_up_is_noticed(change, message: str) -> None:
-    item = copy.deepcopy(_contract("omp"))
-    change(item)
-    with pytest.raises(ValueError, match=message):
-        _validate_slash_commands(item)

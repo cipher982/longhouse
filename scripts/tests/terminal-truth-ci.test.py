@@ -16,8 +16,6 @@ ROOT = Path(__file__).resolve().parents[2]
 PINS = ROOT / "scripts" / "ci" / "terminal-truth-providers.toml"
 SUMMARY = ROOT / "scripts" / "ci" / "terminal_truth_summary.py"
 BUMP = ROOT / "scripts" / "ci" / "provider_bump.py"
-WATCH = ROOT / "scripts" / "ci" / "provider_api_watch.py"
-CONTRACTS = ROOT / "server" / "zerg" / "config" / "managed_provider_contracts.json"
 WORKFLOW = ROOT / ".github" / "actions" / "terminal-truth" / "action.yml"  # the steps; CI and the nightly call it
 CI = ROOT / ".github" / "workflows" / "contract-first-ci.yml"
 NIGHTLY = ROOT / ".github" / "workflows" / "provider-nightly.yml"
@@ -535,56 +533,6 @@ class BumpTests(unittest.TestCase):
         self.assertIn("if: github.ref == 'refs/heads/main'", bump)
         self.assertIn("put provider-nightly-suite", nightly)
         self.assertIn("put provider-nightly-live", nightly)
-
-
-class WatchTests(unittest.TestCase):
-    """A feature refused because upstream lacks an API keeps a watch on that API (scripts/ci/provider_api_watch.py)."""
-
-    def recorded(self) -> dict:
-        omp = next(item for item in json.loads(CONTRACTS.read_text())["providers"] if item["provider"] == "omp")
-        return omp["upstream_watches"]["omp_command_submit"]["surface"]
-
-    def watch(self, surface: dict | None):
-        """Run the watch against a stand-in `omp` that writes `surface` where the probe would (None: never runs it)."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            fake = root / "bin" / "omp"
-            fake.parent.mkdir()
-            body = f"printf '%s' '{json.dumps(surface)}' > \"$LONGHOUSE_API_WATCH_OUT\"" if surface is not None else "exit 3"
-            fake.write_text(f"#!/bin/sh\n{body}\n")
-            fake.chmod(0o755)
-            env = {"PATH": f"{fake.parent}:/usr/bin:/bin"}
-            result = subprocess.run(
-                [sys.executable, str(WATCH), "--report", str(root / "watch.json"), "--providers", "omp"],
-                capture_output=True, text=True, env=env, timeout=90,
-            )
-            return result, json.loads((root / "watch.json").read_text())
-
-    def test_the_omp_slash_refusal_waits_on_upstream_and_names_its_watch(self):
-        omp = next(item for item in json.loads(CONTRACTS.read_text())["providers"] if item["provider"] == "omp")
-        self.assertEqual(omp["slash_commands"]["helm"], "refuse")
-        self.assertEqual(omp["slash_commands"]["refused_because"], "upstream_absent")
-        self.assertEqual(omp["slash_commands"]["upstream_watch"], "omp_command_submit")
-        self.assertIn("composer", self.recorded())
-
-    def test_the_recorded_surface_is_unchanged_and_green(self):
-        result, report = self.watch(self.recorded())
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(report["omp_command_submit"]["state"], "unchanged")
-        self.assertNotIn("::error", result.stdout)
-
-    def test_a_new_composer_method_is_a_red_watch_annotation(self):
-        surface = {**self.recorded(), "composer": [*self.recorded()["composer"], "submit"]}
-        result, report = self.watch(surface)
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(report["omp_command_submit"]["state"], "changed")
-        self.assertIn("composer: +submit", report["omp_command_submit"]["detail"])
-        self.assertIn("::error title=Provider watch: omp omp_command_submit changed::", result.stdout)
-
-    def test_a_provider_that_never_runs_the_probe_is_unobserved_and_red(self):
-        result, report = self.watch(None)
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(report["omp_command_submit"]["state"], "unobserved")
 
 
 if __name__ == "__main__":

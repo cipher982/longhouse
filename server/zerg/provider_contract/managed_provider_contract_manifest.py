@@ -846,36 +846,6 @@ def _validate_factory_contract(item: dict[str, Any]) -> None:
 
 
 _SLASH_MODE_VALUES = frozenset({"run", "refuse"})
-_REFUSED_BECAUSE = frozenset({"upstream_absent", "not_implemented", "policy_disabled"})
-
-
-def _validate_upstream_watches(item: dict[str, Any]) -> None:
-    """``upstream_watches``: the provider API a feature waits on, as Longhouse last reviewed it.
-
-    ``{id: {feature, needs, surface: {key: [function names]}}}``. The provider nightly probes each candidate
-    release (scripts/ci/provider_api_watch.py) and stays red while the observed surface differs from ``surface``.
-    """
-
-    provider = str(item.get("provider") or "<unknown>")
-    watches = item.get("upstream_watches") or {}
-    if not isinstance(watches, dict):
-        raise ValueError(f"managed provider contract {provider}: upstream_watches must be an object")
-    for watch_id, watch in watches.items():
-        prefix = f"managed provider contract {provider}: upstream_watches.{watch_id}"
-        if not isinstance(watch, dict) or set(watch) != {"feature", "needs", "surface"}:
-            raise ValueError(f"{prefix} must have exactly feature, needs and surface")
-        for key in ("feature", "needs"):
-            if not isinstance(watch[key], str) or not watch[key].strip():
-                raise ValueError(f"{prefix}.{key} must be a non-empty string")
-        surface = watch["surface"]
-        if (
-            not isinstance(surface, dict)
-            or not surface
-            or not all(isinstance(names, list) and all(isinstance(name, str) for name in names) for names in surface.values())
-        ):
-            raise ValueError(f"{prefix}.surface must map each probed object to its list of function names")
-
-
 _SLASH_CASE_KEYS = frozenset({"command", "args", "literal", "expect", "note"})
 _SLASH_CASE_EXPECTS = frozenset({"ran", "refused", "text"})
 
@@ -899,17 +869,7 @@ def _validate_slash_commands(item: dict[str, Any]) -> None:
     section = item.get("slash_commands")
     if not isinstance(section, dict):
         raise ValueError(f"{prefix} must be an object")
-    unknown = set(section) - {
-        "helm",
-        "console",
-        "refuse_reason",
-        "refused_because",
-        "upstream_watch",
-        "unwatched_because",
-        "pickers",
-        "reads_leading_slash",
-        "cases",
-    }
+    unknown = set(section) - {"helm", "console", "refuse_reason", "pickers", "reads_leading_slash", "cases"}
     if unknown:
         raise ValueError(f"{prefix} has unknown keys {', '.join(sorted(unknown))}")
     for mode in ("helm", "console"):
@@ -919,21 +879,6 @@ def _validate_slash_commands(item: dict[str, Any]) -> None:
         reason = section.get("refuse_reason")
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError(f"{prefix} refuses a mode but names no refuse_reason")
-        # A refusal says whose gap it is, and one that waits on upstream says how Longhouse will notice
-        # upstream catching up (scripts/ci/provider_api_watch.py), or why nothing can.
-        because = section.get("refused_because")
-        if because not in _REFUSED_BECAUSE:
-            raise ValueError(f"{prefix}.refused_because must be one of {sorted(_REFUSED_BECAUSE)}")
-        if because == "upstream_absent":
-            watch = section.get("upstream_watch")
-            unwatched = section.get("unwatched_because")
-            if watch is not None and watch not in (item.get("upstream_watches") or {}):
-                raise ValueError(f"{prefix}.upstream_watch {watch!r} is not in upstream_watches")
-            if watch is None and not (isinstance(unwatched, str) and unwatched.strip()):
-                raise ValueError(f"{prefix}: upstream_absent needs an upstream_watch, or unwatched_because saying why none can exist")
-    elif any(key in section for key in ("refused_because", "upstream_watch", "unwatched_because")):
-        raise ValueError(f"{prefix}: refused_because, upstream_watch and unwatched_because describe a refusal, and no mode refuses")
-    _validate_upstream_watches(item)
     pickers = section.get("pickers")
     if not isinstance(pickers, list) or not all(isinstance(p, str) and p and not p.startswith("/") for p in pickers):
         raise ValueError(f"{prefix}.pickers must be a list of command names without the slash")
