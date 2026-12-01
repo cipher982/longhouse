@@ -63,4 +63,28 @@ struct SessionWireContractTests {
         #expect(tail.projection.generationId == "fixture-generation")
         #expect(tail.projection.hasMore == true)
     }
+
+    @Test
+    func wireEncoderSortsToolInputKeysDeterministically() throws {
+        struct WireToolEnvelope: Encodable {
+            let toolInputValue: [String: String]
+        }
+
+        let payload = WireToolEnvelope(toolInputValue: [
+            "zebra": "last",
+            "description": "Inspect console runner state",
+            "command": "ls -la",
+            "alpha": "first",
+        ])
+
+        let encoded = try (0..<10).map { _ -> String in
+            let data = try JSONEncoder.wire.encode(payload)
+            return try #require(String(data: data, encoding: .utf8))
+        }
+
+        let expected = #"{"tool_input_json":{"alpha":"first","command":"ls -la","description":"Inspect console runner state","zebra":"last"}}"#
+        for sample in encoded {
+            #expect(sample == expected)
+        }
+    }
 }

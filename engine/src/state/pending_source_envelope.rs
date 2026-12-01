@@ -2107,17 +2107,44 @@ fn frozen_body_guard_sql(sha_placeholder: &str, bytes_placeholder: &str) -> Stri
 pub struct PayloadReconciliation {
     /// Files no row references, removed.
     pub orphans_removed: usize,
-    /// Rows whose frozen payload is gone, now blocked and visible.
+    /// Rows whose frozen payload is gone and source file could not be verified
+    /// intact on disk, now blocked and visible.
     pub missing_blocked: usize,
+    /// Rows whose frozen payload was gone while the original backing file is
+    /// still intact on disk through `range_end`, cleared so shipping can
+    /// re-prepare from disk without manual intervention.
+    pub missing_cleared: usize,
+}
+
+fn source_file_intact_for_reprepare(
+    source_path: &str,
+    range_end: u64,
+    stored_incarnation: Option<&str>,
+) -> bool {
+    let Some(stored_incarnation) = stored_incarnation else {
+        return false;
+    };
+    let path = Path::new(source_path);
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() < range_end {
+        return false;
+    }
+    let current = crate::state::file_identity::identity_from_metadata(&metadata);
+    crate::state::file_identity::file_identities_match(Some(stored_incarnation), current.as_deref())
 }
 
 /// Reconcile the payload store against the rows that reference it.
 ///
-/// Run at startup, before anything ships. The two shapes are not symmetrical: an
-/// orphaned file wastes space and is deleted, while a row without its bytes is
-/// *held* — blocked with a typed kind and counted in the outbox diagnostics —
-/// because it is an intent that cannot be sent and must not be silently dropped.
-/// Re-preparing it from the source is a separate decision with its own proof.
+/// Run at startup, before anything ships. An orphaned file wastes space and is
+/// deleted. When a row's frozen payload is missing:
+/// - If the original source file is still intact on disk through `range_end`
+///   with a matching file incarnation, clear the stale pending row so the
+///   shipper re-prepares from disk (and resyncs via the host manifest if that
+///   range was already accepted before a crash).
+/// - Otherwise hold the row blocked as `payload_missing` so evidence-at-risk
+///   stays visible until inspected.
 pub fn reconcile_frozen_payloads(conn: &Connection) -> Result<PayloadReconciliation> {
     // Publication and reclamation both use SQLite's writer lock. Holding an
     // immediate transaction across the reference snapshot and filesystem sweep
@@ -2127,16 +2154,21 @@ pub fn reconcile_frozen_payloads(conn: &Connection) -> Result<PayloadReconciliat
     let root = crate::state::payload_store::root_for_connection(&tx)?;
     let rows = {
         let mut statement = tx.prepare(
-            "SELECT source_epoch, envelope_id, media_objects_path, request_body_path
-             FROM pending_source_envelope",
+            "SELECT p.source_epoch, p.envelope_id, p.source_path, p.range_end,
+                    p.media_objects_path, p.request_body_path, r.file_incarnation
+             FROM pending_source_envelope p
+             LEFT JOIN source_epoch_registry r ON r.source_epoch = p.source_epoch",
         )?;
         let rows = statement
             .query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, u64>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2144,13 +2176,41 @@ pub fn reconcile_frozen_payloads(conn: &Connection) -> Result<PayloadReconciliat
     };
 
     let mut referenced = Vec::new();
-    let mut missing = Vec::new();
-    for (source_epoch, envelope_id, media_path, request_path) in rows {
+    let mut missing_to_block = Vec::new();
+    let mut missing_to_clear = Vec::new();
+    for (
+        source_epoch,
+        envelope_id,
+        source_path,
+        range_end,
+        media_path,
+        request_path,
+        file_incarnation,
+    ) in rows
+    {
+        let mut present_paths = Vec::new();
+        let mut absent_paths = Vec::new();
         for relative_path in [media_path, request_path].into_iter().flatten() {
             if crate::state::payload_store::exists(&root, &relative_path) {
-                referenced.push(relative_path);
+                present_paths.push(relative_path);
             } else {
-                missing.push((source_epoch.clone(), envelope_id.clone(), relative_path));
+                absent_paths.push(relative_path);
+            }
+        }
+        if absent_paths.is_empty() {
+            referenced.extend(present_paths);
+        } else if source_file_intact_for_reprepare(
+            &source_path,
+            range_end,
+            file_incarnation.as_deref(),
+        ) {
+            // Do not keep surviving sibling payloads referenced; sweep will
+            // reclaim them once the row is cleared.
+            missing_to_clear.push((source_epoch, envelope_id));
+        } else {
+            referenced.extend(present_paths);
+            for relative_path in absent_paths {
+                missing_to_block.push((source_epoch.clone(), envelope_id.clone(), relative_path));
             }
         }
     }
@@ -2164,8 +2224,17 @@ pub fn reconcile_frozen_payloads(conn: &Connection) -> Result<PayloadReconciliat
 
     let report = crate::state::payload_store::sweep(&root, &referenced)?;
     let now = Utc::now().to_rfc3339();
+    let mut missing_cleared = 0;
+    for (source_epoch, envelope_id) in missing_to_clear {
+        let removed = tx.execute(
+            "DELETE FROM pending_source_envelope
+             WHERE source_epoch = ?1 AND envelope_id = ?2",
+            params![source_epoch, envelope_id],
+        )?;
+        missing_cleared += removed;
+    }
     let mut missing_blocked = 0;
-    for (source_epoch, envelope_id, relative_path) in missing {
+    for (source_epoch, envelope_id, relative_path) in missing_to_block {
         let changed = tx.execute(
             "UPDATE pending_source_envelope
              SET blocked_at = COALESCE(blocked_at, ?1),
@@ -2186,6 +2255,7 @@ pub fn reconcile_frozen_payloads(conn: &Connection) -> Result<PayloadReconciliat
     let reconciliation = PayloadReconciliation {
         orphans_removed: report.orphans_removed,
         missing_blocked,
+        missing_cleared,
     };
     tx.commit()?;
     Ok(reconciliation)
@@ -3320,6 +3390,57 @@ mod tests {
         );
         assert_eq!(state.pending_count, 0);
         assert_eq!(persisted.source_epoch, epoch);
+    }
+
+    #[test]
+    fn reconciliation_clears_missing_payload_when_source_file_is_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let source_path = dir.path().join("session.jsonl");
+        std::fs::write(&source_path, vec![b'x'; 256]).unwrap();
+        let metadata = std::fs::metadata(&source_path).unwrap();
+        let incarnation = crate::state::file_identity::identity_from_metadata(&metadata).unwrap();
+
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let root = crate::state::payload_store::root_for_connection(&conn).unwrap();
+        let epoch = Uuid::new_v4();
+        let now = chrono::Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO source_epoch_registry (
+                source_epoch, provider, opaque_source_id, file_incarnation,
+                start_reason, max_observed_len, created_at, updated_at
+             ) VALUES (?1, 'claude', 'src', ?2, 'initial', 256, ?3, ?3)",
+            params![epoch.to_string(), incarnation, now],
+        )
+        .unwrap();
+
+        let env = candidate(epoch, source_path.to_str().unwrap());
+        persist_or_load(&mut conn, &env).unwrap();
+
+        // Simulate a WAL rollback after the frozen payload was unlinked on ACK:
+        // the pending row remains, one or both .zst files are gone, and the
+        // original source file is still intact on disk through range_end.
+        let (media_path, request_path): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT media_objects_path, request_body_path FROM pending_source_envelope
+                 WHERE source_epoch = ?1",
+                [epoch.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        std::fs::remove_file(root.join(request_path.unwrap())).unwrap();
+
+        let report = super::reconcile_frozen_payloads(&conn).unwrap();
+        assert_eq!(report.missing_cleared, 1);
+        assert_eq!(report.missing_blocked, 0);
+        assert_eq!(
+            super::count(&conn).unwrap(),
+            0,
+            "stale row must be cleared so shipping re-prepares from the intact source file"
+        );
+        // The surviving sibling media file is now unreferenced and swept as an orphan.
+        if let Some(media_rel) = media_path {
+            assert!(!root.join(media_rel).exists());
+        }
     }
 
     #[test]

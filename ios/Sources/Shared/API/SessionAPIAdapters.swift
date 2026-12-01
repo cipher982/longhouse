@@ -279,6 +279,14 @@ extension APISessionResponse {
             inputReceipts: inputReceipts?.map(\.sessionInputReceipt),
             lastTurn: lastTurn?.sessionLastTurn,
             recap: recap.map { SessionRecap(text: $0.text, at: $0.at) },
+            syncWarning: syncWarning.map {
+                SessionSyncWarning(
+                    status: $0.status,
+                    deviceId: $0.deviceId,
+                    headline: $0.headline,
+                    detail: $0.detail
+                )
+            },
             checklist: checklist?.sessionChecklist,
             usageLatest: usageLatest.map { $0.sessionUsageLatest },
             selectedModel: selectedModel,

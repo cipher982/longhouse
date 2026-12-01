@@ -7,6 +7,10 @@ extension JSONEncoder {
     /// provider's own object; this is its inverse.
     static let wire: JSONEncoder = {
         let encoder = JSONEncoder()
+        // Keep free-form tool input dictionaries in deterministic key order so
+        // repeated fetches serialize identically and do not trigger spurious
+        // WKWebView row rebuilds in `reconcile.ts`.
+        encoder.outputFormatting = [.sortedKeys]
         encoder.keyEncodingStrategy = .custom { codingPath in
             guard let key = codingPath.last else { return WireCodingKey("") }
             if codingPath.dropLast().contains(where: { freeFormKeys.contains($0.stringValue) }) {

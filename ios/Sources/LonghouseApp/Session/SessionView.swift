@@ -73,8 +73,13 @@ struct SessionView: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             // A bar over a scrolling transcript needs its own bottom edge, or
             // the text sliding under it reads as part of the banner.
-            if let recap = activeRecap {
-                VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                if let syncWarning = viewModel.detail?.syncWarning {
+                    SessionSyncWarningBanner(warning: syncWarning)
+                        .background(.bar)
+                    Divider()
+                }
+                if let recap = activeRecap {
                     SessionRecapBanner(
                         recap: recap,
                         usage: viewModel.detail?.usageLatest,
@@ -85,9 +90,7 @@ struct SessionView: View {
                     )
                     .background(.bar)
                     Divider()
-                }
-            } else if viewModel.detail?.usageLatest != nil || hasTopHudDetails {
-                VStack(spacing: 0) {
+                } else if viewModel.detail?.usageLatest != nil || hasTopHudDetails {
                     SessionUsageChip(
                         usage: viewModel.detail?.usageLatest,
                         detail: viewModel.detail
@@ -1105,6 +1108,37 @@ struct SessionLoadingDock: View {
         .shadow(color: .black.opacity(0.28), radius: 16, y: 5)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("session-loading-dock")
+    }
+}
+
+/// Loud banner shown above the transcript when the session's host machine has
+/// broken or stalled transcript shipping, so live activity never masks a stale view.
+struct SessionSyncWarningBanner: View {
+    let warning: SessionSyncWarning
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(Ember.ember)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(warning.headline)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Ember.ember)
+                if let detail = warning.detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("session-sync-warning-banner")
     }
 }
 

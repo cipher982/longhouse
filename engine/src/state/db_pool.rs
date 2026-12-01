@@ -158,6 +158,14 @@ impl ConnectionPool {
             pool: Arc::clone(&self.inner),
         })
     }
+
+    /// Drop every parked idle connection so poisoned SQLite handles are not
+    /// handed back out after a storage fault.
+    pub fn clear_idle(&self) {
+        if let Ok(mut idle) = self.inner.idle.lock() {
+            idle.clear();
+        }
+    }
 }
 
 impl PooledConnection {
@@ -167,6 +175,11 @@ impl PooledConnection {
 
     pub fn as_conn_mut(&mut self) -> &mut Connection {
         self.conn.as_mut().expect("connection already returned")
+    }
+
+    /// Prevent this lease from being returned to the idle pool on drop.
+    pub fn discard(&mut self) {
+        self.file_id = None;
     }
 }
 

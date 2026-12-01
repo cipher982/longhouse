@@ -23,7 +23,9 @@ from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.client import CatalogUnavailable
 from zerg.config import get_settings
 from zerg.routers.agents_storage_v2 import read_storage_v2_session_events_page
+from zerg.services.agent_heartbeat_health import machine_transport_health_from_catalog_rows
 from zerg.services.catalog_read_gateway import CatalogReadError
+from zerg.services.catalog_read_gateway import machine_heartbeats
 from zerg.services.catalog_read_gateway import resolve_session_alias
 from zerg.services.catalogd_supervisor import get_catalogd_client
 from zerg.services.live_catalog_timeline import read_live_catalog_session
@@ -49,6 +51,49 @@ from zerg.storage_v2.contracts import render_detail_cursor_token
 from zerg.utils.server_timing import ServerTimingRecorder
 
 _SESSION_DETAIL_CATALOG_TIMEOUT_SECONDS = 4.25
+_SYNC_WARNING_REASONS = frozenset(
+    {
+        "storage_v2_outbox_unreadable",
+        "ship_stalled",
+        "storage_v2_sources_blocked",
+        "spool_dead",
+    }
+)
+
+
+def _session_sync_warning(*, owner_id: int, device_id: str | None) -> dict[str, object] | None:
+    """Return a sync warning when the session's host has broken or stalled transcript shipping."""
+
+    if not device_id:
+        return None
+    try:
+        payload = machine_heartbeats(
+            owner_id=owner_id,
+            device_id=device_id,
+            recent_after=None,
+            limit=1,
+        )
+    except CatalogReadError:
+        return None
+    summaries, _total = machine_transport_health_from_catalog_rows(payload.get("heartbeats", []), limit=1)
+    if not summaries:
+        return None
+    summary = summaries[0]
+    if summary.is_stale or summary.is_offline:
+        return None
+    active_reasons = set(summary.reasons or [])
+    if summary.status_reason:
+        active_reasons.add(summary.status_reason)
+    if not (active_reasons & _SYNC_WARNING_REASONS):
+        return None
+    is_broken = summary.status == "broken" or "storage_v2_outbox_unreadable" in active_reasons
+    return {
+        "status": "broken" if is_broken else "degraded",
+        "device_id": summary.device_id,
+        "headline": (f"Transcript sync broken on {summary.device_id}" if is_broken else f"Transcript sync stalled on {summary.device_id}"),
+        "detail": summary.status_summary,
+    }
+
 
 # Engine media references encode the provider source position of the line that
 # mentioned the image: `inline_data_url:{source_position}:{line_sha}:{index}`.
@@ -396,6 +441,7 @@ def _workspace_envelope(
     receipts: list[dict[str, object]],
     facts: list[dict[str, object]] | None = None,
     media_refs: list[dict[str, object]] | None = None,
+    sync_warning: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Build one workspace shape; archive readiness only controls its event page."""
 
@@ -427,6 +473,7 @@ def _workspace_envelope(
     session_json["input_receipts"] = receipts
     session_json["last_turn"] = last_turn(facts, turn_ends)
     session_json["recap"] = recap(facts)
+    session_json["sync_warning"] = sync_warning
     session_state_obj = getattr(session, "session_state", None)
     last_user_ts = getattr(session_state_obj, "last_user_input_at", None)
     if last_user_ts is None:
@@ -901,7 +948,10 @@ async def _build_storage_v2_workspace(
         if storage is not None and include_projection
         else None
     )
-    receipts, facts = await _session_provenance(catalogd, session_id, storage)
+    (receipts, facts), sync_warning = await asyncio.gather(
+        _session_provenance(catalogd, session_id, storage),
+        asyncio.to_thread(_session_sync_warning, owner_id=owner_id, device_id=getattr(session, "device_id", None)),
+    )
     # Media rides the same coalesced session read as the facts above; a
     # catalog that predates the key simply has no images to place. Media
     # tokens are minted per row; without rows there is nothing to place.
@@ -919,6 +969,7 @@ async def _build_storage_v2_workspace(
         receipts=receipts,
         facts=facts,
         media_refs=media_refs if isinstance(media_refs, list) and page is not None else [],
+        sync_warning=sync_warning,
     )
 
 

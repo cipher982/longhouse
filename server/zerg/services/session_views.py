@@ -727,6 +727,15 @@ class SessionRecapResponse(BaseModel):
     at: datetime = Field(..., description="When the provider wrote the recap")
 
 
+class SessionSyncWarningResponse(BaseModel):
+    """Host machine transcript-shipping fault surfaced when output may lag live activity."""
+
+    status: str = Field(..., description="Machine sync status: broken|degraded")
+    device_id: str = Field(..., description="Host machine device id")
+    headline: str = Field(..., description="Short user-facing warning headline")
+    detail: Optional[str] = Field(None, description="Concrete sync fault summary from machine heartbeat")
+
+
 class SessionChecklistItemResponse(BaseModel):
     """One item in an agent-maintained work checklist."""
 
@@ -950,6 +959,10 @@ class SessionResponse(UTCBaseModel):
     recap: Optional[SessionRecapResponse] = Field(
         None,
         description="The provider's latest away recap for this session, when it wrote one.",
+    )
+    sync_warning: Optional[SessionSyncWarningResponse] = Field(
+        None,
+        description="Present when this session's host machine has broken or stalled transcript shipping, so output may lag behind live activity.",
     )
     checklist: Optional[SessionChecklistResponse] = Field(
         None,

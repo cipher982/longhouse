@@ -1021,6 +1021,7 @@ function SessionDetailWorkspaceRoute({
             outbox={outboxEntries}
             liveness={{ facts: displaySession.session_state, host: identityHost }}
             topBanner={
+              Boolean(displaySession.sync_warning) ||
               showAttentionBanner ||
               primaryModelLabel ||
               gitContextLabel ||
@@ -1029,6 +1030,24 @@ function SessionDetailWorkspaceRoute({
               costLabel ||
               showAwayRecap ? (
                 <div className="session-top-stack">
+                  {displaySession.sync_warning ? (
+                    <div
+                      className="session-attention-banner"
+                      role="alert"
+                      data-testid="session-sync-warning-banner"
+                    >
+                      <div className="session-attention-banner__copy">
+                        <span className="session-attention-banner__badge">
+                          {displaySession.sync_warning.status === "broken" ? "Sync broken" : "Sync stalled"}
+                        </span>
+                        <span className="session-attention-banner__text">
+                          {displaySession.sync_warning.detail
+                            ? `${displaySession.sync_warning.headline}: ${displaySession.sync_warning.detail}`
+                            : displaySession.sync_warning.headline}
+                        </span>
+                      </div>
+                    </div>
+                  ) : null}
                   {showAttentionBanner ? (
                     <div
                       className="session-attention-banner"

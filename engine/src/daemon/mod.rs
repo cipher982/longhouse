@@ -233,6 +233,11 @@ const MANAGED_WAKE_FSEVENT_DEFER_WINDOW: Duration = Duration::from_secs(30);
 const MANAGED_WAKE_FSEVENT_FALLBACK_DELAY: Duration = Duration::from_millis(250);
 const MAX_TRANSCRIPT_WAKE_TRACKED_PATHS: usize = 4096;
 const OFFLINE_CONNECT_FAILURE_THRESHOLD: u32 = 3;
+/// Consecutive fatal SQLite storage errors (`SQLITE_CORRUPT`, `SQLITE_NOTADB`,
+/// `SQLITE_IOERR`) before the daemon exits non-zero so systemd/launchd restarts
+/// it with fresh file descriptors (preserving live Console processes via
+/// `KillMode=process`).
+const FATAL_DB_ERROR_EXIT_THRESHOLD: u32 = 3;
 // Stable telemetry strings for the retry/archive lane. Keep the wire names
 // for historical engine-status/log readers, but keep code names explicit.
 const FAILED_SHIPMENT_RETRY_CONTEXT: &str = "spool_replay";
@@ -344,6 +349,7 @@ struct PathTaskResult {
     events_shipped: usize,
     bytes_shipped: u64,
     had_connect_error: bool,
+    had_fatal_db_error: bool,
     rerun_priority: Option<WorkPriority>,
     local_retry_after: Option<Duration>,
     local_retry_priority: Option<WorkPriority>,
@@ -836,6 +842,7 @@ struct DaemonState {
     last_runtime_truth_signature: Option<String>,
     last_ship_at: Option<String>,
     offline: OfflineState,
+    consecutive_fatal_db_errors: u32,
     startup_reconciliation_pending: bool,
     last_phase_watermark: Option<i64>,
     phase_projection_pending: bool,
@@ -935,10 +942,15 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
     // no row references, and hold — never silently drop — a row whose payload is
     // missing, because that intent cannot be sent and can be re-prepared.
     match crate::state::pending_source_envelope::reconcile_frozen_payloads(&conn) {
-        Ok(report) if report.orphans_removed > 0 || report.missing_blocked > 0 => {
+        Ok(report)
+            if report.orphans_removed > 0
+                || report.missing_blocked > 0
+                || report.missing_cleared > 0 =>
+        {
             tracing::warn!(
                 orphans_removed = report.orphans_removed,
                 missing_blocked = report.missing_blocked,
+                missing_cleared = report.missing_cleared,
                 "Frozen payload reconciliation found work to do"
             );
         }
@@ -1472,6 +1484,7 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
         last_runtime_truth_signature,
         last_ship_at,
         offline,
+        consecutive_fatal_db_errors: 0,
         startup_reconciliation_pending,
         last_phase_watermark,
         phase_projection_pending,

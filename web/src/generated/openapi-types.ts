@@ -8070,6 +8070,8 @@ export interface components {
             last_turn?: components["schemas"]["LastTurnResponse"] | null;
             /** @description The provider's latest away recap for this session, when it wrote one. */
             recap?: components["schemas"]["SessionRecapResponse"] | null;
+            /** @description Present when this session's host machine has broken or stalled transcript shipping, so output may lag behind live activity. */
+            sync_warning?: components["schemas"]["SessionSyncWarningResponse"] | null;
             /** @description Current agent-maintained task checklist (steps/todos/plan) projected from transcript facts. */
             checklist?: components["schemas"]["SessionChecklistResponse"] | null;
             /**
@@ -8743,6 +8745,32 @@ export interface components {
              * @description Last assistant message (truncated)
              */
             last_ai_message?: string | null;
+        };
+        /**
+         * SessionSyncWarningResponse
+         * @description Host machine transcript-shipping fault surfaced when output may lag live activity.
+         */
+        SessionSyncWarningResponse: {
+            /**
+             * Status
+             * @description Machine sync status: broken|degraded
+             */
+            status: string;
+            /**
+             * Device Id
+             * @description Host machine device id
+             */
+            device_id: string;
+            /**
+             * Headline
+             * @description Short user-facing warning headline
+             */
+            headline: string;
+            /**
+             * Detail
+             * @description Concrete sync fault summary from machine heartbeat
+             */
+            detail?: string | null;
         };
         /** SessionTerminateResponse */
         SessionTerminateResponse: {

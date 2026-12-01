@@ -714,6 +714,24 @@ fn restrict_agent_dir(parent: &Path) {
     }
 }
 
+/// Whether an error chain contains a fatal SQLite storage error indicating the
+/// process's database handles are poisoned (corrupt b-tree, non-database file,
+/// or WAL/SHM split-brain disk I/O error).
+pub fn is_fatal_sqlite_storage_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(ffi_err, _))
+                if matches!(
+                    ffi_err.code,
+                    rusqlite::ErrorCode::DatabaseCorrupt
+                        | rusqlite::ErrorCode::NotADatabase
+                        | rusqlite::ErrorCode::SystemIoFailure
+                )
+        )
+    })
+}
+
 /// Create the database 0600, and tighten it plus its WAL sidecars on every open.
 ///
 /// This spool re-derives the provider transcripts — verbatim prompts, tool
@@ -726,12 +744,24 @@ fn restrict_agent_dir(parent: &Path) {
 fn restrict_db_files(path: &Path) -> Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
+    // Only create the DB file when absent; never open and close an existing
+    // SQLite DB file outside SQLite. On POSIX/Linux, closing *any* file
+    // descriptor to an inode drops every fcntl advisory lock held by the entire
+    // process on that inode — including SQLite's WAL SHARED lock on the main
+    // `.db` file, which lets another process checkpoint and unlink `-wal`/`-shm`
+    // out from under the live daemon.
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
         .mode(0o600)
         .open(path)
-        .with_context(|| format!("creating SQLite DB: {}", path.display()))?;
+    {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => {
+            return Err(err).with_context(|| format!("creating SQLite DB: {}", path.display()));
+        }
+    }
 
     for suffix in ["", "-wal", "-shm"] {
         let mut sidecar = path.as_os_str().to_owned();

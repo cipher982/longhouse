@@ -256,52 +256,66 @@ final class TimelineViewModel: ObservableObject {
             return
         }
         let startedAt = Date()
-        let generation = streamGeneration
         isRefreshInFlight = true
         defer { isRefreshInFlight = false }
 
-        do {
-            let sessions = scopedSessions(try await api.recentSessions(limit: limit, deviceId: deviceId), fromScopedEndpoint: true)
-            // Drop stale snapshots from a previous stream lifetime — a slow
-            // reconnect bootstrap mustn't overwrite newer stream-applied state.
-            guard generation == streamGeneration || generation == 0 else {
-                logger.info("timeline refresh dropped stale generation=\(generation, privacy: .public) current=\(self.streamGeneration, privacy: .public)")
-                return
-            }
-            let attentionIds = Set(sessions.filter(\.needsAttention).map(\.id))
-            applySessions(sessions, source: "network")
-            applyConnectivity(.snapshotSucceeded(hasLoadedData: !sessions.isEmpty))
-            // Machine-scoped timelines must not overwrite the all-machine
-            // cache or widget snapshot with a narrowed projection.
-            if deviceId == nil {
-                schedulePersist(sessions: sessions, appState: appState)
-                PushNotificationStore.removeResolvedAttentionNotifications(activeSessionIDs: attentionIds)
-                if reloadWidget {
-                    reloadWidgetTimelineIfNeeded()
+        // If the realtime stream restarts while a refresh is in flight, retry
+        // once under the new generation so a slow pre-reconnect snapshot cannot
+        // overwrite newer stream events AND a forced/active refresh never gets
+        // silently discarded leaving stale rows on screen.
+        for attempt in 0..<2 {
+            let generation = streamGeneration
+            do {
+                let sessions = scopedSessions(try await api.recentSessions(limit: limit, deviceId: deviceId), fromScopedEndpoint: true)
+                let generationChanged = generation != streamGeneration && generation != 0
+                if generationChanged {
+                    if attempt == 0 && (force || streamTask != nil) {
+                        logger.info("timeline refresh retrying after generation change old=\(generation, privacy: .public) current=\(self.streamGeneration, privacy: .public)")
+                        continue
+                    }
+                    if !force {
+                        logger.info("timeline refresh dropped stale generation=\(generation, privacy: .public) current=\(self.streamGeneration, privacy: .public)")
+                        return
+                    }
                 }
-            }
-            logger.info("timeline refresh finished sessions=\(sessions.count, privacy: .public) elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
-        } catch LonghouseAPIError.notAuthenticated {
-            guard generation == streamGeneration || generation == 0 else {
-                logger.info("timeline refresh auth failure dropped stale generation=\(generation, privacy: .public) current=\(self.streamGeneration, privacy: .public)")
+                let attentionIds = Set(sessions.filter(\.needsAttention).map(\.id))
+                applySessions(sessions, source: "network")
+                applyConnectivity(.snapshotSucceeded(hasLoadedData: !sessions.isEmpty))
+                // Machine-scoped timelines must not overwrite the all-machine
+                // cache or widget snapshot with a narrowed projection.
+                if deviceId == nil {
+                    schedulePersist(sessions: sessions, appState: appState)
+                    PushNotificationStore.removeResolvedAttentionNotifications(activeSessionIDs: attentionIds)
+                    if reloadWidget {
+                        reloadWidgetTimelineIfNeeded()
+                    }
+                }
+                logger.info("timeline refresh finished sessions=\(sessions.count, privacy: .public) elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
+                return
+            } catch LonghouseAPIError.notAuthenticated {
+                guard generation == streamGeneration || generation == 0 || force else {
+                    logger.info("timeline refresh auth failure dropped stale generation=\(generation, privacy: .public) current=\(self.streamGeneration, privacy: .public)")
+                    return
+                }
+                applyConnectivity(.authFailed)
+                appState.handleExpiredSession()
+                logger.error("timeline refresh unauthenticated elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
+                return
+            } catch {
+                guard generation == streamGeneration || generation == 0 || force else {
+                    logger.info("timeline refresh failure dropped stale generation=\(generation, privacy: .public) current=\(self.streamGeneration, privacy: .public)")
+                    return
+                }
+                applyConnectivity(.snapshotFailed)
+                // While we have data on screen, refresh failures are silent —
+                // the connection strip is the signal. Only surface an error
+                // page when there's nothing else to show.
+                if !hasLoadedSessions {
+                    state = .error("Couldn't load sessions: \(error.localizedDescription)")
+                }
+                logger.error("timeline refresh failed elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public) error=\(error.localizedDescription, privacy: .public)")
                 return
             }
-            applyConnectivity(.authFailed)
-            appState.handleExpiredSession()
-            logger.error("timeline refresh unauthenticated elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public)")
-        } catch {
-            guard generation == streamGeneration || generation == 0 else {
-                logger.info("timeline refresh failure dropped stale generation=\(generation, privacy: .public) current=\(self.streamGeneration, privacy: .public)")
-                return
-            }
-            applyConnectivity(.snapshotFailed)
-            // While we have data on screen, refresh failures are silent —
-            // the connection strip is the signal. Only surface an error
-            // page when there's nothing else to show.
-            if !hasLoadedSessions {
-                state = .error("Couldn't load sessions: \(error.localizedDescription)")
-            }
-            logger.error("timeline refresh failed elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public) error=\(error.localizedDescription, privacy: .public)")
         }
     }
 

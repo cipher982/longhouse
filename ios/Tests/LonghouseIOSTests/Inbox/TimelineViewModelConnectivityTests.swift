@@ -299,6 +299,48 @@ struct TimelineViewModelConnectivityTests {
         #expect(await api.requestCount() == 2)
     }
 
+    @Test
+    func refreshRetriesInsteadOfSilentlyDroppingWhenStreamGenerationChangesMidFlight() async {
+        let stale = makeSession(id: "stale-row")
+        let fresh = makeSession(id: "fresh-row")
+        let stream = TimelineStreamRecorder()
+        let appState = makeAppState()
+        let gate = RefreshGate()
+
+        let api = FakeTimelineSessionsClient(
+            [.success([stale]), .success([stale]), .success([fresh])],
+            onRequest: { requestNumber in
+                if requestNumber == 2 {
+                    await gate.signalStartedAndWait()
+                }
+            }
+        )
+        let model = makeModel(api: api, stream: stream)
+
+        await model.refresh(using: appState, force: true)
+        #expect(model.state == .loaded([stale]))
+
+        model.startStream(using: appState)
+        await waitUntil { stream.startCount() >= 1 }
+        stream.emit(.connected)
+        await drain()
+
+        let refreshTask = Task {
+            await model.refresh(using: appState, force: true)
+        }
+        await gate.waitUntilStarted()
+        // Restart the stream while request #2 is in flight, bumping streamGeneration.
+        model.stopStream()
+        model.startStream(using: appState)
+        await waitUntil { stream.startCount() >= 2 }
+        await gate.resume()
+
+        await refreshTask.value
+
+        #expect(await api.requestCount() == 3)
+        #expect(model.state == .loaded([fresh]))
+    }
+
     private func makeModel(
         api: FakeTimelineSessionsClient,
         stream: TimelineStreamRecorder
@@ -397,19 +439,52 @@ private enum FakeTimelineResponse: Sendable {
     case notAuthenticated
 }
 
+private actor RefreshGate {
+    private var started = false
+    private var startedWaiter: CheckedContinuation<Void, Never>?
+    private var resumeWaiter: CheckedContinuation<Void, Never>?
+    private var resumed = false
+
+    func signalStartedAndWait() async {
+        started = true
+        startedWaiter?.resume()
+        startedWaiter = nil
+        if resumed { return }
+        await withCheckedContinuation { continuation in
+            resumeWaiter = continuation
+        }
+    }
+
+    func waitUntilStarted() async {
+        if started { return }
+        await withCheckedContinuation { continuation in
+            startedWaiter = continuation
+        }
+    }
+
+    func resume() {
+        resumed = true
+        resumeWaiter?.resume()
+        resumeWaiter = nil
+    }
+}
+
 private actor FakeTimelineSessionsClient: TimelineSessionsClient {
     private var responses: [FakeTimelineResponse]
     private var searchResponse: FakeTimelineResponse
+    private let onRequest: (@Sendable (Int) async -> Void)?
     private var requests = 0
     private var searchRequests = 0
     private var observedLanes: [TimelineSearchLane] = []
 
     init(
         _ responses: [FakeTimelineResponse],
-        searchResponse: FakeTimelineResponse = .success([])
+        searchResponse: FakeTimelineResponse = .success([]),
+        onRequest: (@Sendable (Int) async -> Void)? = nil
     ) {
         self.responses = responses
         self.searchResponse = searchResponse
+        self.onRequest = onRequest
     }
 
     func requestCount() -> Int {
@@ -422,6 +497,10 @@ private actor FakeTimelineSessionsClient: TimelineSessionsClient {
 
     func recentSessions(limit: Int, deviceId: String?) async throws -> [SessionSummary] {
         requests += 1
+        let currentRequest = requests
+        if let onRequest {
+            await onRequest(currentRequest)
+        }
         guard !responses.isEmpty else { return [] }
         switch responses.removeFirst() {
         case .success(let sessions):

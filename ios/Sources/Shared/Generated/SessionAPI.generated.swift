@@ -489,6 +489,13 @@ struct APISessionStateFacts: Codable, Hashable, Sendable {
     let commitSeq: Int?
 }
 
+struct APISessionSyncWarningResponse: Codable, Hashable, Sendable {
+    let status: String
+    let deviceId: String
+    let headline: String
+    let detail: String?
+}
+
 struct APISessionTranscriptPreviewResponse: Codable, Hashable, Sendable {
     let eventId: Int
     let text: String
@@ -624,6 +631,7 @@ struct APISessionResponse: Codable, Hashable, Sendable {
     let inputReceipts: [APISessionInputReceiptResponse]?
     let lastTurn: APILastTurnResponse?
     let recap: APISessionRecapResponse?
+    let syncWarning: APISessionSyncWarningResponse?
     let checklist: APISessionChecklistResponse?
     let selectedModel: String?
     let usageLatest: APIUsageLatestResponse?

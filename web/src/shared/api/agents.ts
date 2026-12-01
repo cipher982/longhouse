@@ -87,6 +87,13 @@ export interface AgentSession {
   anchor_title?: string | null;
   /** The provider's latest away recap, when it wrote one. */
   recap?: { text: string; at: string } | null;
+  /** Host machine transcript sync warning when output may lag live activity. */
+  sync_warning?: {
+    status: string;
+    device_id: string;
+    headline: string;
+    detail?: string | null;
+  } | null;
   /** Current agent-maintained task checklist projected from transcript facts. */
   checklist?: SessionChecklist | null;
   /** The most recent turn the provider reported as finished. */

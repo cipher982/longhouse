@@ -233,6 +233,7 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
         events_shipped: 0,
         bytes_shipped: 0,
         had_connect_error: false,
+        had_fatal_db_error: false,
         rerun_priority: None,
         local_retry_after: None,
         local_retry_priority: None,
@@ -252,6 +253,10 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
         None => match tokio::task::spawn_blocking(move || db_pool.get()).await {
             Ok(Ok(conn)) => conn,
             Ok(Err(e)) => {
+                if crate::state::db::is_fatal_sqlite_storage_error(&e) {
+                    result.had_fatal_db_error = true;
+                    task_context.db_pool.clear_idle();
+                }
                 if task_context.tracker.record_error() {
                     tracing::warn!(
                         "Error opening shipper DB for {}: {}",
@@ -434,6 +439,11 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
             result.rerun_priority = Some(result.job.priority);
         }
         Err(error) => {
+            if crate::state::db::is_fatal_sqlite_storage_error(&error) {
+                conn.discard();
+                task_context.db_pool.clear_idle();
+                result.had_fatal_db_error = true;
+            }
             if let Some(blocked) =
                 error.downcast_ref::<crate::storage_v2_shipper::StorageV2SourceBlocked>()
             {
@@ -585,6 +595,42 @@ impl DaemonState {
                     // without creating a new upload receipt.
                     if reconciled_to_head || result.events_shipped > 0 || result.bytes_shipped > 0 {
                         self.shipping_progress.record_progress(Instant::now());
+                        self.consecutive_fatal_db_errors = 0;
+                    }
+                    if result.had_fatal_db_error {
+                        self.task_context.db_pool.clear_idle();
+                        // Probe our own shipper DB rather than trusting a third-party
+                        // provider SQLite error (e.g. OpenCode or Cursor).
+                        let local_db_probe = self
+                            .conn
+                            .query_row("SELECT count(*) FROM pending_source_envelope", [], |row| {
+                                row.get::<_, i64>(0)
+                            })
+                            .and_then(|_| {
+                                self.conn.query_row(
+                                    "SELECT count(*) FROM session_phase_state",
+                                    [],
+                                    |row| row.get::<_, i64>(0),
+                                )
+                            });
+                        if let Err(probe_err) = local_db_probe {
+                            let probe_anyhow = anyhow::Error::from(probe_err);
+                            if crate::state::db::is_fatal_sqlite_storage_error(&probe_anyhow) {
+                                self.consecutive_fatal_db_errors += 1;
+                                tracing::error!(
+                                    consecutive_fatal_db_errors = self.consecutive_fatal_db_errors,
+                                    threshold = FATAL_DB_ERROR_EXIT_THRESHOLD,
+                                    error = %probe_anyhow,
+                                    "Local shipper database failed runtime storage probe"
+                                );
+                                if self.consecutive_fatal_db_errors >= FATAL_DB_ERROR_EXIT_THRESHOLD
+                                {
+                                    anyhow::bail!(
+                                        "local state database became unreadable at runtime ({probe_anyhow}); exiting for supervisor restart"
+                                    );
+                                }
+                            }
+                        }
                     }
                     if result.had_connect_error {
                         if self.offline.record_connect_error() {

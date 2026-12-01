@@ -454,14 +454,17 @@ fn evaluate_input_outcome(
     if !child_origin {
         payload["state"] = json!(observation.status);
     }
-    // Managed launchers carry the exact durable run generation in the
-    // environment. Preserve it on the hook event so Runtime Host can bind
-    // provider facts to the run without a timestamp or session join.
-    if managed_session_id.is_some() {
-        if let Some(run_id) = std::env::var("LONGHOUSE_RUN_ID")
+    // Managed launchers carry the launch-time run generation in the
+    // environment, but a Console `claude --print` process outlives its first
+    // run when background tasks or follow-up turns open newer runs under the
+    // same `launch_id`. Resolve the current run from turn claims when the env
+    // run belongs to a Console launch; otherwise preserve `LONGHOUSE_RUN_ID`.
+    if let Some(session_id) = managed_session_id.as_deref() {
+        let env_run_id = std::env::var("LONGHOUSE_RUN_ID")
             .ok()
-            .filter(|value| !value.trim().is_empty())
-        {
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        if let Some(run_id) = resolve_managed_run_id(session_id, env_run_id.as_deref()) {
             payload["run_id"] = json!(run_id);
         }
     }
@@ -630,6 +633,52 @@ fn evaluate_input_outcome(
 /// it on every managed presence record lets the server re-bind the alias
 /// immediately (e.g. after an out-of-band `claude --resume` rotates the native
 /// id). Unmanaged payloads skip it: their `session_id` is already the native id.
+fn resolve_managed_run_id(managed_session_id: &str, env_run_id: Option<&str>) -> Option<String> {
+    let claims = crate::turn_claims::default_registry()
+        .ok()
+        .and_then(|registry| registry.list_all_shared().ok());
+
+    if let Some(claims) = claims {
+        if let Some(env_id) = env_run_id {
+            // Only replace an env run id when it corresponds to a Console
+            // launch recorded in turn claims: a Helm launcher's LONGHOUSE_RUN_ID
+            // has no turn claim and must never be overwritten by an older
+            // Console claim for the same session.
+            if let Some(env_claim) = claims.iter().find(|claim| claim.run_id == env_id) {
+                if let Some(launch_id) = env_claim.launch_id.as_deref() {
+                    let matching = claims.iter().rev().filter(|claim| {
+                        claim.provider == "claude"
+                            && claim.session_id == managed_session_id
+                            && claim.launch_id.as_deref() == Some(launch_id)
+                    });
+                    if let Some(active) = matching
+                        .clone()
+                        .find(|claim| claim.state != "terminal" && claim.state != "failed")
+                    {
+                        return Some(active.run_id.clone());
+                    }
+                    if let Some(latest) = matching.into_iter().next() {
+                        return Some(latest.run_id.clone());
+                    }
+                }
+            }
+            return Some(env_id.to_string());
+        }
+
+        // No env run id: adopt an active non-terminal Console claim if present.
+        if let Some(active) = claims.iter().rev().find(|claim| {
+            claim.provider == "claude"
+                && claim.session_id == managed_session_id
+                && claim.state != "terminal"
+                && claim.state != "failed"
+        }) {
+            return Some(active.run_id.clone());
+        }
+    }
+
+    env_run_id.map(str::to_string)
+}
+
 fn attach_provider_session_id(
     payload: &mut Value,
     managed: bool,
@@ -3153,6 +3202,65 @@ mod tests {
         );
         assert_eq!(payload["delegation_update"]["operation"], "remove");
         assert_eq!(payload["delegation_update"]["source_agent_id"], "child-1");
+    }
+
+    #[test]
+    fn managed_hook_resolves_newer_console_run_id_for_same_launch() {
+        let home = tempfile::tempdir().unwrap();
+        let claims_dir = home.path().join("agent/turn-claims");
+        std::fs::create_dir_all(&claims_dir).unwrap();
+
+        let write_claim = |run_id: &str, state: &str, claimed_at: &str, launch_id: &str| {
+            let claim = serde_json::json!({
+                "schema_version": 1,
+                "run_id": run_id,
+                "session_id": "longhouse-console-session",
+                "thread_id": "longhouse-console-session",
+                "provider": "claude",
+                "state": state,
+                "claimed_at": claimed_at,
+                "updated_at": claimed_at,
+                "pid": 4242,
+                "launch_id": launch_id,
+                "adapter": "claude_print",
+                "invocation_state": "parked",
+                "result": null,
+                "error": null,
+            });
+            std::fs::write(
+                claims_dir.join(format!("{run_id}.json")),
+                serde_json::to_vec(&claim).unwrap(),
+            )
+            .unwrap();
+        };
+
+        // First run (launch env) closed; a background wake opened run-2 on the
+        // same live process (`launch-1`).
+        write_claim("run-1", "terminal", "2026-12-01T19:00:00Z", "launch-1");
+        write_claim("run-2", "spawned", "2026-12-01T19:05:00Z", "launch-1");
+
+        let resolved = with_managed_home(home.path(), "longhouse-console-session", "run-1", || {
+            resolve_managed_run_id("longhouse-console-session", Some("run-1"))
+        });
+        assert_eq!(resolved.as_deref(), Some("run-2"));
+
+        // Even once run-2 marks terminal right before Stop hook fires, stay on run-2.
+        write_claim("run-2", "terminal", "2026-12-01T19:05:00Z", "launch-1");
+        let resolved_after_stop =
+            with_managed_home(home.path(), "longhouse-console-session", "run-1", || {
+                resolve_managed_run_id("longhouse-console-session", Some("run-1"))
+            });
+        assert_eq!(resolved_after_stop.as_deref(), Some("run-2"));
+
+        // A Helm run id that is not in turn-claims must NOT be overwritten by
+        // older Console claims for the same session.
+        let helm_resolved = with_managed_home(
+            home.path(),
+            "longhouse-console-session",
+            "helm-run-99",
+            || resolve_managed_run_id("longhouse-console-session", Some("helm-run-99")),
+        );
+        assert_eq!(helm_resolved.as_deref(), Some("helm-run-99"));
     }
 
     fn with_managed_home<T>(

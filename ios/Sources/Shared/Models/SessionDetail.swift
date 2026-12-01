@@ -50,6 +50,8 @@ struct SessionDetail: Codable, Identifiable, Sendable {
     var lastTurn: SessionLastTurn? = nil
     /// The provider's latest away recap, when it wrote one.
     var recap: SessionRecap? = nil
+    /// Host machine transcript-sync fault when output may lag live activity.
+    var syncWarning: SessionSyncWarning? = nil
     /// Current agent-maintained task checklist projected from transcript facts.
     var checklist: SessionChecklist? = nil
     /// The model/context line from the provider's last turn-ending response.
@@ -391,6 +393,14 @@ extension SessionDetail {
 struct SessionRecap: Codable, Hashable, Sendable {
     let text: String
     let at: String
+}
+
+/// Host machine transcript-sync warning surfaced when live activity outpaces shipping.
+struct SessionSyncWarning: Codable, Hashable, Sendable {
+    let status: String
+    let deviceId: String
+    let headline: String
+    let detail: String?
 }
 
 struct SessionChecklistCounts: Codable, Hashable, Sendable {

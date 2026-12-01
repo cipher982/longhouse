@@ -198,4 +198,91 @@ mod tests {
             );
         }
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn daily_maintenance_open_preserves_wal_locks_against_external_reader() {
+        // Regression for the 2026-12-01 cube-ws outage: `restrict_db_files`
+        // used `OpenOptions::create(true).append(true).open(path)` on an
+        // already-open SQLite DB, which closed a fresh fd to the same inode and
+        // dropped the process's POSIX fcntl SHARED lock on `longhouse-shipper.db`.
+        // Any external `sqlite3` open+close then acquired EXCLUSIVE on close,
+        // checkpointed and unlinked `-wal`/`-shm` out from under the running
+        // daemon, wedging shipping with SQLITE_CORRUPT / SQLITE_IOERR.
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("longhouse-shipper.db");
+        let daemon_conn = open_db(Some(&db_path)).unwrap();
+        daemon_conn
+            .execute(
+                "INSERT INTO session_phase_state (
+                    session_id, provider, phase, source, observed_at
+                 ) VALUES ('s-1', 'claude', 'thinking', 'test', '2026-12-01T19:00:00Z')",
+                [],
+            )
+            .unwrap();
+
+        let wal_path = dir.path().join("longhouse-shipper.db-wal");
+        let shm_path = dir.path().join("longhouse-shipper.db-shm");
+        assert!(wal_path.exists(), "WAL file must exist after initial write");
+        assert!(shm_path.exists(), "SHM file must exist after initial write");
+
+        use std::os::unix::fs::MetadataExt;
+        let shm_ino_before = std::fs::metadata(&shm_path).unwrap().ino();
+
+        // Simulate daily maintenance opening a second connection in the same process.
+        {
+            let maint = crate::state::db::open_client_connection(
+                &db_path,
+                std::time::Duration::from_secs(1),
+            )
+            .unwrap();
+            let count: i64 = maint
+                .query_row("SELECT count(*) FROM session_phase_state", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, 1);
+        }
+
+        // Simulate an external process (`sqlite3` CLI / python sqlite3) opening,
+        // reading, and closing the DB cleanly. While `daemon_conn` is alive,
+        // the external process must NOT unlink `-wal` / `-shm`.
+        let status = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(
+                "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); \
+                 assert c.execute('SELECT count(*) FROM session_phase_state').fetchone()[0] == 1; \
+                 c.close()",
+            )
+            .arg(&db_path)
+            .status()
+            .expect("spawn python3 sqlite3 external reader");
+        assert!(status.success(), "external sqlite3 reader failed: {status}");
+
+        assert!(
+            wal_path.exists(),
+            "external reader unlinked -wal while daemon still held the DB"
+        );
+        assert!(
+            shm_path.exists(),
+            "external reader unlinked -shm while daemon still held the DB"
+        );
+        assert_eq!(
+            std::fs::metadata(&shm_path).unwrap().ino(),
+            shm_ino_before,
+            "-shm inode changed under live daemon connection"
+        );
+
+        // Subsequent writes and reads on the original daemon connection must succeed.
+        daemon_conn
+            .execute(
+                "INSERT INTO session_phase_state (
+                    session_id, provider, phase, source, observed_at
+                 ) VALUES ('s-2', 'claude', 'idle', 'test', '2026-12-01T19:01:00Z')",
+                [],
+            )
+            .unwrap();
+        let count: i64 = daemon_conn
+            .query_row("SELECT count(*) FROM session_phase_state", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+    }
 }

@@ -951,6 +951,26 @@ describe("SessionDetailPage", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("surfaces a loud banner when the host machine's transcript sync is broken", () => {
+    const session = makeSession({
+      ended_at: null,
+      sync_warning: {
+        status: "broken",
+        device_id: "cube-ws",
+        headline: "Transcript sync broken on cube-ws",
+        detail: "Source upload state unavailable",
+      },
+    });
+
+    mockWorkspaceState({ session, model: buildTimelineModel([]) });
+    renderSessionDetailPage();
+
+    const banner = screen.getByTestId("session-sync-warning-banner");
+    expect(banner).toHaveTextContent("Sync broken");
+    expect(banner).toHaveTextContent("Transcript sync broken on cube-ws");
+    expect(banner).toHaveTextContent("Source upload state unavailable");
+  });
+
   it("marks unresolved ended-session tool calls as dropped in both row and inspector", () => {
     const session = makeSession({
       ended_at: "2026-03-22T22:05:00Z",
