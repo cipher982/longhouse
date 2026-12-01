@@ -28,6 +28,7 @@ import {
   postSessionInputMultipart,
   type ConsoleTurnReceipt,
   type QueuedInputSummary,
+  type SessionInputIntent,
   type SessionInputResponse,
   type SessionLockInfo,
 } from "@/shared/api/index";
@@ -45,7 +46,12 @@ import { AttachmentTray } from "./AttachmentTray";
 import { isSessionClosed } from "@/shared/session/sessionRuntime";
 import { copyToClipboard } from "@/shared/lib/clipboard";
 import { ManagedLaunchHintCard } from "../ManagedLaunchHintCard";
-import type { OutboxEntry } from "../OutboxRow";
+import {
+  OUTBOX_STATE_LABEL,
+  receiptOutboxState,
+  type OutboxEntry,
+  type OutboxEntryState,
+} from "../OutboxRow";
 import { StatusBulb } from "@/shared/instruments/StatusLamp";
 import {
   getRunningTurnStartMs,
@@ -88,7 +94,7 @@ interface PendingManagedLocalInput {
   sentAt: string;
   serverInputId: number | null;
   serverLiveInputId?: string | null;
-  intent: "auto" | "queue" | "steer";
+  intent: SessionInputIntent;
   model?: string | null;
   legacyModelMissing?: boolean;
   attachments: { blob: Blob; filename: string }[];
@@ -171,7 +177,7 @@ const UNCONFIRMED_DELIVERY_ERROR =
   "Delivery is not confirmed; retry with the same request.";
 // The server keeps a Console turn fresh while its machine reports the run (a
 // long tool call included), so a stale turn means no signal, not a failure.
-// When the receipt says the agent took the message, the row still says "Sent".
+// When the receipt says the agent took the message, the row still says "Delivered".
 const STALE_CONSOLE_TURN_DETAIL =
   "no recent signal from its machine, so its status is unknown";
 const LEGACY_MODEL_WARNING =
@@ -208,16 +214,16 @@ interface SessionChatProps {
   composerDisabledAction?: ReactNode;
   managedLaunchSuggestion?: ManagedLaunchSuggestion | null;
   /**
-   * When true, sending while the session is locked persists as a queued
-   * input that auto-dispatches at the next turn boundary. Gated by the
-   * `can_queue_next_input` capability on managed-local sessions.
+   * When true, the user can follow up: a message sent while a turn runs
+   * waits at the server and starts the next turn when this one ends. Gated
+   * by the `can_follow_up` capability on managed-local sessions.
    */
-  canQueueNextInput?: boolean;
+  canFollowUp?: boolean;
   /**
    * When true, the managed transport supports mid-turn steer. Shows a
-   * primary "Send" action while the session is working (Enter); queueing
-   * becomes a secondary action (Tab). Turn-ended races surface as an inline
-   * error with a "Queue instead" affordance.
+   * primary "Send" action while the session is working (Enter); following
+   * up becomes a secondary action (Tab). Turn-ended races surface as an
+   * inline error with a "Follow up instead" affordance.
    */
   canSteerActiveTurn?: boolean;
   /**
@@ -270,7 +276,7 @@ const INPUT_OUTBOX_PREFIX = "longhouse:session-input:";
 interface StoredInputOutbox {
   sessionId: string;
   text: string;
-  intent: "auto" | "queue" | "steer";
+  intent: SessionInputIntent;
   clientRequestId: string;
   /** Null is an explicit no-override selection; absent means legacy metadata. */
   model?: string | null;
@@ -369,7 +375,7 @@ async function persistInputOutbox(
   sessionId: string,
   pending: {
     text: string;
-    intent: "auto" | "queue" | "steer";
+    intent: SessionInputIntent;
     clientRequestId: string;
     model?: string | null;
     attachments: { blob: Blob; filename: string }[];
@@ -525,6 +531,9 @@ function readInputOutboxes(sessionId: string): StoredInputOutbox[] {
         parsed.clientRequestId &&
         key === inputOutboxKey(sessionId, parsed.clientRequestId)
       ) {
+        // A send stored before the rename carries the old wire value; replay
+        // it under the current one.
+        if ((parsed.intent as string) === "queue") parsed.intent = "follow_up";
         entries.push(parsed);
       }
     } catch {
@@ -619,8 +628,9 @@ function hasProviderDeliveryUnknownError(error?: string | null): boolean {
 }
 
 // The server has the input: a Console turn is running on it, or delivery
-// finished. The user's row reads "Sent" and clears once its echo appears;
-// what the agent is doing belongs to the activity headline, not the row.
+// finished. The user's row says where the message is ("Delivered", or
+// "Steering at next step" for a steer whose turn still runs) and clears once
+// its echo appears; what the agent is doing belongs to the activity headline.
 const ACCEPTED_INPUT_PHASES = new Set(["starting", "active", "draining", "delivered"]);
 
 // A delivered input whose Console turn was then stopped: the message reached
@@ -732,7 +742,7 @@ export function SessionChat({
   composerDisabledTitle = null,
   composerDisabledAction,
   managedLaunchSuggestion = null,
-  canQueueNextInput = false,
+  canFollowUp = false,
   canSteerActiveTurn = false,
   timelineItems,
   activityFeed = null,
@@ -1424,7 +1434,7 @@ export function SessionChat({
         row.status === "delivering" ||
         hasUnknownDeliveryError(row.last_error)),
   );
-  const queueFull =
+  const followUpsFull =
     activeQueuedInputs.filter((row) => row.status === "queued").length >= 5;
   const failedInputs = (queuedInputsQuery.data ?? []).filter(
     (row) =>
@@ -1435,7 +1445,7 @@ export function SessionChat({
       !hasUnknownDeliveryError(row.last_error) &&
       !inTranscript(row),
   );
-  // Offer an explicit "Queue instead" fallback instead of silently remapping
+  // Offer an explicit "Follow up instead" fallback instead of silently remapping
   // the user's original steer intent.
   const [turnEndedDraft, setTurnEndedDraft] =
     useState<TurnEndedDraft | null>(null);
@@ -1443,7 +1453,7 @@ export function SessionChat({
   const queueSendUntilHostServes = useCallback(
     (
       message: string,
-      intent: "auto" | "queue" | "steer",
+      intent: SessionInputIntent,
       attachments: { blob: Blob; filename: string }[],
       options: ManagedSendOptions,
       clientRequestId: string,
@@ -1482,7 +1492,7 @@ export function SessionChat({
   const handleManagedLocalSend = useCallback(
     async (
       message: string,
-      intent: "auto" | "queue" | "steer" = "auto",
+      intent: SessionInputIntent = "auto",
       attachments: { blob: Blob; filename: string }[] = [],
       options: ManagedSendOptions = {},
     ): Promise<ManagedSendResult> => {
@@ -2202,7 +2212,7 @@ export function SessionChat({
   ]);
 
   const canSteerNow = isSendLocked && canSteerActiveTurn;
-  const canQueueNow = isSendLocked && canQueueNextInput && !queueFull;
+  const canFollowUpNow = isSendLocked && canFollowUp && !followUpsFull;
   const canInterruptTurn =
     isManagedLocal &&
     session.session_state.control.actions.interrupt.state === "available";
@@ -2212,7 +2222,7 @@ export function SessionChat({
     session.session_state.delegation?.state === "pending" &&
     (session.session_state.delegation.count ?? 0) > 0;
   const interruptActionLabel = parkedBackgroundWork ? "Stop background work" : "Stop";
-  // Images ride whichever intent the action uses (send, steer or queue).
+  // Images ride whichever intent the action uses (send, steer or follow up).
   const attachmentInputEnabled = attachImagesEnabled;
   // A parked Console invocation has no active turn, but its provider-owned
   // work is still live and the served interrupt action closes that invocation.
@@ -2221,11 +2231,11 @@ export function SessionChat({
   // The primary action is always `auto`: the server decides when the message
   // arrives whether a running turn takes it as a steer or it starts one. This
   // tab's view of the turn can be stale, so it never picks the semantic;
-  // queueing behind the turn is only the explicit secondary action.
+  // following up after the turn is only the explicit secondary action.
   const primaryIntent = "auto" as const;
   // Primary send is blocked when there's no available action.
-  const isSendBlocked = isSendLocked && !canSteerNow && !canQueueNow;
-  // Attachment-only sends and queues are valid.
+  const isSendBlocked = isSendLocked && !canSteerNow && !canFollowUpNow;
+  // Attachment-only sends and follow-ups are valid.
   const hasComposerContent =
     Boolean(draft.trim()) || composerAttachments.attachments.length > 0;
 
@@ -2318,8 +2328,8 @@ export function SessionChat({
     [attachmentInputEnabled],
   );
 
-  const handleSecondaryQueue = useCallback(async () => {
-    if (isSubmitting || isComposerDisabled || !canQueueNow) return;
+  const handleSecondaryFollowUp = useCallback(async () => {
+    if (isSubmitting || isComposerDisabled || !canFollowUpNow) return;
     if (composerAttachments.isCompressing) return;
     const message = draft.trim();
     const pendingAttachments = composerAttachments.attachments;
@@ -2330,7 +2340,7 @@ export function SessionChat({
       blob: attachment.blob,
       filename: attachment.filename,
     }));
-    const result = await handleManagedLocalSend(message, "queue", attachmentArgs, {
+    const result = await handleManagedLocalSend(message, "follow_up", attachmentArgs, {
       replacementClientRequestId: editingPendingId ?? undefined,
       onPersisted: () => {
         composerAttachments.clear();
@@ -2344,15 +2354,15 @@ export function SessionChat({
     editingPendingId,
     isSubmitting,
     isComposerDisabled,
-    canQueueNow,
+    canFollowUpNow,
     handleManagedLocalSend,
   ]);
 
-  const handleQueueInsteadAfterTurnEnded = useCallback(async () => {
+  const handleFollowUpInsteadAfterTurnEnded = useCallback(async () => {
     const draft = turnEndedDraft;
     if (!draft) return;
     setError(null);
-    await handleManagedLocalSend(draft.text, "queue", [], {
+    await handleManagedLocalSend(draft.text, "follow_up", [], {
       model: draft.model,
       replacementClientRequestId: draft.clientRequestId,
       onPersisted: () =>
@@ -2410,14 +2420,14 @@ export function SessionChat({
   const outboxActionsRef = useRef({
     retry: handleManagedLocalSend,
     cancel: handleCancelQueuedInput,
-    queueInstead: handleQueueInsteadAfterTurnEnded,
+    followUpInstead: handleFollowUpInsteadAfterTurnEnded,
     edit: handleEditPending,
     discard: handleDiscardPending,
   });
   outboxActionsRef.current = {
     retry: handleManagedLocalSend,
     cancel: handleCancelQueuedInput,
-    queueInstead: handleQueueInsteadAfterTurnEnded,
+    followUpInstead: handleFollowUpInsteadAfterTurnEnded,
     edit: handleEditPending,
     discard: handleDiscardPending,
   };
@@ -2496,6 +2506,29 @@ export function SessionChat({
       label: "Discard",
       onClick: () => outboxActionsRef.current.discard(clientRequestId),
     });
+    // A delivered steer is still on its way in while the turn it entered
+    // runs: that turn started before the steer was sent. Once the session's
+    // turn ends (or a later turn starts), it is just Delivered.
+    const turnStartedMs = session.session_state.turn?.started_at
+      ? parseUTC(session.session_state.turn.started_at).getTime()
+      : Number.NaN;
+    const steerPointAhead = (at: string | null | undefined) => {
+      if (!isSendLocked) return false;
+      if (!Number.isFinite(turnStartedMs) || !at) return true;
+      const atMs = parseUTC(at).getTime();
+      return !Number.isFinite(atMs) || atMs >= turnStartedMs;
+    };
+    const waitingState = (intent: string | null | undefined): OutboxEntryState =>
+      intent === "follow_up" ? "followUp" : "waiting";
+    // A running Console turn holds its input: active or draining means the
+    // provider has it; a starting turn is still being handed its input.
+    const consoleTurnState = (
+      turnState: string | null | undefined,
+      status: string | null | undefined,
+    ): OutboxEntryState =>
+      turnState === "active" || turnState === "draining" || status === "delivered"
+        ? "delivered"
+        : "sending";
     const failed: OutboxEntry[] = [];
     const inFlight: OutboxEntry[] = [];
     const queued: OutboxEntry[] = [];
@@ -2536,7 +2569,7 @@ export function SessionChat({
           sentAt: row.created_at ?? null,
           text: row.text,
           attachments,
-          state: "sent",
+          state: "delivered",
           origin,
         });
         continue;
@@ -2573,7 +2606,7 @@ export function SessionChat({
           sentAt: row.created_at ?? null,
           text: row.text,
           attachments,
-          state: unconfirmed ? "unconfirmed" : "sent",
+          state: unconfirmed ? "unconfirmed" : "delivered",
           detail: STALE_CONSOLE_TURN_DETAIL,
           actions:
             unconfirmed && clientRequestId
@@ -2587,16 +2620,30 @@ export function SessionChat({
           sentAt: row.created_at ?? null,
           text: row.text,
           attachments,
-          state: "queued",
+          state: waitingState(row.intent),
           actions: [cancelAction(row)],
         });
       } else if (
         turnState &&
         NONTERMINAL_CONSOLE_TURN_STATES.has(turnState)
       ) {
-        inFlight.push({ key, clientRequestId, sentAt: row.created_at ?? null, text: row.text, attachments, state: "sent" });
+        inFlight.push({
+          key,
+          clientRequestId,
+          sentAt: row.created_at ?? null,
+          text: row.text,
+          attachments,
+          state: consoleTurnState(turnState, row.status),
+        });
       } else if (row.status === "delivering") {
-        inFlight.push({ key, clientRequestId, sentAt: row.created_at ?? null, text: row.text, attachments, state: "sending" });
+        inFlight.push({
+          key,
+          clientRequestId,
+          sentAt: row.created_at ?? null,
+          text: row.text,
+          attachments,
+          state: receiptOutboxState(row.intent, row.status, false) ?? "sending",
+        });
       } else if (row.status === "queued") {
         queued.push({
           key,
@@ -2604,7 +2651,7 @@ export function SessionChat({
           sentAt: row.created_at ?? null,
           text: row.text,
           attachments,
-          state: "queued",
+          state: waitingState(row.intent),
           actions: [cancelAction(row)],
         });
       } else if (isSettledDelivery(row) && row.created_at) {
@@ -2620,7 +2667,13 @@ export function SessionChat({
           text: row.text,
           attachments,
           at: row.created_at,
-          state: lost ? "failed" : "sent",
+          state: lost
+            ? "failed"
+            : (receiptOutboxState(
+                row.intent,
+                row.status,
+                steerPointAhead(row.created_at),
+              ) ?? "delivered"),
           detail: lost ? "the run ended before the agent read it" : null,
           actions:
             lost && clientRequestId
@@ -2664,14 +2717,25 @@ export function SessionChat({
           summarizeInputAttachments(pending.attachments),
         warning: pending.legacyModelMissing ? LEGACY_MODEL_WARNING : null,
       };
+      // The intent the server applied (`steer` when an `auto` entered a
+      // running turn) once its receipt is here, else the one this page sent.
+      const appliedIntent = receipt?.intent ?? pending.intent;
       if (pending.phase === "delivered") {
-        inFlight.push({ ...base, state: "sent" });
+        inFlight.push({
+          ...base,
+          state:
+            receiptOutboxState(
+              appliedIntent,
+              "delivered",
+              steerPointAhead(receipt?.created_at ?? pending.sentAt),
+            ) ?? "delivered",
+        });
       } else if (
         pending.phase === "unknown" &&
         pending.deliveryStatus === "delivered" &&
         pending.detail === STALE_CONSOLE_TURN_DETAIL
       ) {
-        inFlight.push({ ...base, state: "sent", detail: pending.detail });
+        inFlight.push({ ...base, state: "delivered", detail: pending.detail });
       } else if (pending.phase === "unknown") {
         const unknownActions = [
           ...(pending.attachmentsLost
@@ -2735,11 +2799,14 @@ export function SessionChat({
       } else if (pending.phase === "queued") {
         queued.push({
           ...base,
-          state: "queued",
+          state: waitingState(appliedIntent),
           actions: receipt ? [cancelAction(receipt)] : undefined,
         });
       } else if (ACCEPTED_INPUT_PHASES.has(pending.phase)) {
-        inFlight.push({ ...base, state: "sent" });
+        inFlight.push({
+          ...base,
+          state: consoleTurnState(pending.phase, receipt?.status),
+        });
       } else {
         inFlight.push({
           ...base,
@@ -2760,8 +2827,8 @@ export function SessionChat({
         detail: "the turn ended before it arrived",
         actions: [
           {
-            label: "Queue instead",
-            onClick: () => void outboxActionsRef.current.queueInstead(),
+            label: "Follow up instead",
+            onClick: () => void outboxActionsRef.current.followUpInstead(),
           },
           { label: "Dismiss", onClick: () => setTurnEndedDraft(null) },
         ],
@@ -2774,12 +2841,14 @@ export function SessionChat({
     bridgeClock,
     isComposerDisabled,
     isManagedLocal,
+    isSendLocked,
     isSubmitting,
     ownsManagedInputs,
     pendingManagedLocalInputs,
     receiptRows,
     receiptsShownInTranscript,
     session.id,
+    session.session_state.turn?.started_at,
     timelineItems,
     turnEndedDraft,
   ]);
@@ -2793,7 +2862,7 @@ export function SessionChat({
     return () => onOutboxChange([]);
   }, [onOutboxChange]);
   // The transcript row already says "Not confirmed" / "Not delivered" with
-  // its own Retry or Queue-instead action; repeating it above the composer
+  // its own Retry or Follow-up-instead action; repeating it above the composer
   // is noise.
   const errorShownInTranscript =
     outboxInTranscript &&
@@ -2823,11 +2892,11 @@ export function SessionChat({
       !e.ctrlKey &&
       !e.metaKey &&
       !e.nativeEvent.isComposing &&
-      canQueueNow &&
+      canFollowUpNow &&
       (draft.trim() || composerAttachments.attachments.length > 0)
     ) {
       e.preventDefault();
-      void handleSecondaryQueue();
+      void handleSecondaryFollowUp();
     }
   };
 
@@ -2835,14 +2904,14 @@ export function SessionChat({
     ? submitLabel
     : canSteerNow
       ? "Send"
-      : canQueueNow
-        ? "Queue"
-        : queueFull
-          ? "Queue full"
+      : canFollowUpNow
+        ? "Follow up"
+        : followUpsFull
+          ? "Too many follow-ups"
           : "Waiting";
   const turnNoticeText = canSteerNow
-    ? "Enter sends this into the running turn. Tab queues it for after this turn."
-    : "Enter queues this for after the running turn.";
+    ? "Enter steers this into the running turn. Tab follows up after it ends."
+    : "Enter follows up after the running turn.";
 
   // Composer status line: ember + the server's working label + a mono timer
   // while a turn is active, ember + the server's attention copy when a
@@ -2982,7 +3051,9 @@ export function SessionChat({
                   hasProviderDeliveryUnknownError(row.last_error),
               )
               ? "Delivery status uncertain"
-              : "Queued, sends next"}
+              : activeQueuedInputs.every((row) => row.intent === "follow_up")
+                ? "Follow-up waiting"
+                : "Waiting to send"}
         </div>
         <ul className="session-chat-queued__list">
           {activeQueuedInputs.map((row) => (
@@ -3000,7 +3071,9 @@ export function SessionChat({
                 hasUnknownDeliveryError(row.last_error)
                   ? row.last_error ||
                     "Not confirmed — retry with the same request"
-                  : "Queued"}
+                  : OUTBOX_STATE_LABEL[
+                      row.intent === "follow_up" ? "followUp" : "waiting"
+                    ]}
               </span>
               {row.status === "queued" ? (
                 <button
@@ -3073,22 +3146,22 @@ export function SessionChat({
         <span className="session-chat-sent-notice">Sent</span>
       ) : null}
       {!(isMobileComposer && composerHeadVisible) ? stopInterruptButton : null}
-      {canSteerNow && canQueueNow ? (
+      {canSteerNow && canFollowUpNow ? (
         <Button
           type="button"
           variant="secondary"
           size="sm"
-          className="session-chat-btn session-chat-btn--queue"
-          onClick={() => void handleSecondaryQueue()}
+          className="session-chat-btn session-chat-btn--follow-up"
+          onClick={() => void handleSecondaryFollowUp()}
           disabled={
             isComposerDisabled ||
             (!draft.trim() && composerAttachments.attachments.length === 0) ||
             isSubmitting
           }
-          aria-label="Queue"
-          title="Queue for after this turn (Tab)"
+          aria-label="Follow up"
+          title="Follow up after this turn (Tab)"
         >
-          <span className="session-chat-action-label">Queue</span>
+          <span className="session-chat-action-label">Follow up</span>
           <kbd className="session-chat-key-hint" aria-hidden="true">
             Tab
           </kbd>
@@ -3196,9 +3269,9 @@ export function SessionChat({
             <button
               type="button"
               className="session-chat-queued__cancel"
-              onClick={() => void handleQueueInsteadAfterTurnEnded()}
+              onClick={() => void handleFollowUpInsteadAfterTurnEnded()}
             >
-              Queue instead
+              Follow up instead
             </button>
             <button
               type="button"
@@ -3379,7 +3452,11 @@ export function SessionChat({
                       : pendingInput.phase === "failed"
                         ? pendingInput.detail || "Not delivered"
                         : pendingInput.phase === "queued"
-                          ? "Queued — server has this request"
+                          ? OUTBOX_STATE_LABEL[
+                              pendingInput.intent === "follow_up"
+                                ? "followUp"
+                                : "waiting"
+                            ]
                           : pendingInput.phase === "active"
                             ? "Console turn active"
                             : "Delivering..."}

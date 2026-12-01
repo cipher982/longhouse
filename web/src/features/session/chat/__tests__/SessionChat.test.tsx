@@ -462,7 +462,7 @@ describe("SessionChat", () => {
     const view = renderSessionChat({
       chatMode: "managed_local",
       canSteerActiveTurn: true,
-      canQueueNextInput: true,
+      canFollowUp: true,
       session: makeSession({
         device_id: "cinder",
         provider: "omp",
@@ -503,7 +503,7 @@ describe("SessionChat", () => {
     const view = renderSessionChat({
       chatMode: "managed_local",
       canSteerActiveTurn: true,
-      canQueueNextInput: true,
+      canFollowUp: true,
       session: makeSession({
         session_state: makeSessionStateFacts({
           activity: "executing",
@@ -517,12 +517,12 @@ describe("SessionChat", () => {
       const draft = screen.getByRole("textbox");
       fireEvent.change(draft, { target: { value: "Keep this instruction" } });
       draft.focus();
-      expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Follow up" })).toBeEnabled();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3_000);
       });
       expect(
-        screen.queryByRole("button", { name: "Queue" }),
+        screen.queryByRole("button", { name: "Follow up" }),
       ).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
       expect(screen.getByRole("textbox")).toBe(draft);
@@ -545,7 +545,7 @@ describe("SessionChat", () => {
         }),
       }),
       canSteerActiveTurn: true,
-      canQueueNextInput: true,
+      canFollowUp: true,
     });
     const draft = screen.getByRole("textbox");
     await user.type(draft, "Preserve this instruction");
@@ -556,7 +556,7 @@ describe("SessionChat", () => {
     expect(draft).toHaveFocus();
     expect(draft).toHaveValue("Preserve this instruction");
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Queue" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Follow up" })).toBeDisabled();
     view.rerenderSessionChat({ composerDisabledReason: null });
     expect(screen.getByRole("textbox")).toBe(draft);
     expect(draft).toHaveValue("Preserve this instruction");
@@ -610,7 +610,7 @@ describe("SessionChat", () => {
 
     renderSessionChat({
       chatMode: "managed_local",
-      canQueueNextInput: true,
+      canFollowUp: true,
       session: makeSession({
         session_state: makeSessionStateFacts({
           activity: "stalled",
@@ -1485,6 +1485,51 @@ describe("SessionChat", () => {
     second.unmount();
   });
 
+  it("replays a send stored with the old queue intent as a follow-up", async () => {
+    const user = userEvent.setup();
+    const clientRequestId = "web-legacy-queue";
+    window.localStorage.setItem(
+      `longhouse:session-input:sess-1:${clientRequestId}`,
+      JSON.stringify({
+        sessionId: "sess-1",
+        text: "stored before the rename",
+        intent: "queue",
+        clientRequestId,
+        attachments: [],
+        createdAt: 1,
+      }),
+    );
+    const posted: { intent: string; client_request_id: string }[] = [];
+    requestMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (String(path).endsWith("/lock")) {
+        return Promise.resolve({ locked: false, fork_available: false });
+      }
+      if (String(path).endsWith("/inputs") && !init) return Promise.resolve([]);
+      if (String(path).endsWith("/input") && init?.method === "POST") {
+        const payload = JSON.parse(String(init.body ?? "{}"));
+        posted.push(payload);
+        return Promise.resolve({
+          disposition: "accepted",
+          outcome: "queued",
+          input_id: 9,
+          intent: payload.intent,
+          client_request_id: payload.client_request_id,
+          queued: [],
+        });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+
+    renderSessionChat({
+      chatMode: "managed_local",
+      session: makeSession({ id: "sess-1" }),
+    });
+    expect(await screen.findByText("stored before the rename")).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]).toMatchObject({ intent: "follow_up", client_request_id: clientRequestId });
+  });
+
   it("keeps other stored sends when one attachment payload is missing", async () => {
     window.localStorage.setItem(
       "longhouse:session-input:sess-1:web-lost-images",
@@ -1876,7 +1921,7 @@ describe("SessionChat", () => {
     await waitFor(() => expect(inputCalls).toBe(1));
   });
 
-  it("queues an auto send when the session is locked and capability is on", async () => {
+  it("sends auto behind a turn the provider cannot steer and shows it waiting", async () => {
     const user = userEvent.setup();
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -1935,24 +1980,26 @@ describe("SessionChat", () => {
     });
 
     renderSessionChat(
-      { chatMode: "managed_local", canQueueNextInput: true },
+      { chatMode: "managed_local", canFollowUp: true },
       { queryClient },
     );
 
     expect(screen.getByRole("button", { name: /stop/i })).toBeEnabled();
 
     await user.type(screen.getByRole("textbox"), "wait for it");
-    // Button says "Queue" while working with queue capability, and is
-    // enabled once a draft exists.
-    const queueButton = await screen.findByRole("button", {
-      name: /^queue/i,
+    // The provider cannot steer, so the primary action reads "Follow up"
+    // while a turn runs; it still sends `auto` and the server holds it.
+    const followUpButton = await screen.findByRole("button", {
+      name: /^follow up/i,
     });
-    expect(queueButton).toBeEnabled();
-    await user.click(queueButton);
+    expect(followUpButton).toBeEnabled();
+    await user.click(followUpButton);
 
     const chip = await screen.findByTestId("session-chat-queued");
     expect(chip).toHaveTextContent("wait for it");
-    expect(chip).toHaveTextContent(/queued/i);
+    // An `auto` receipt waiting at the server is not a follow-up.
+    expect(chip).toHaveTextContent("Waiting to send");
+    expect(chip).not.toHaveTextContent(/queue/i);
     expect(
       screen.getByRole("button", { name: /cancel queued message/i }),
     ).toBeEnabled();
@@ -1979,7 +2026,7 @@ describe("SessionChat", () => {
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
-    renderSessionChat({ chatMode: "managed_local", canQueueNextInput: true });
+    renderSessionChat({ chatMode: "managed_local", canFollowUp: true });
 
     const chip = await screen.findByTestId("session-chat-queued");
     expect(chip).toHaveTextContent("survive the reconnect");
@@ -2049,7 +2096,7 @@ describe("SessionChat", () => {
 
     renderSessionChat({
       chatMode: "managed_local",
-      canQueueNextInput: true,
+      canFollowUp: true,
       onOutboxChange,
     });
 
@@ -2119,7 +2166,7 @@ describe("SessionChat", () => {
       const entries = (calls[calls.length - 1]?.[0] ?? []) as OutboxEntry[];
       const user = entries.filter((entry) => entry.origin !== "wake");
       expect(user).toEqual([
-        expect.objectContaining({ text: "TLDR please", state: "sent", at: "2026-10-07T04:35:20Z" }),
+        expect.objectContaining({ text: "TLDR please", state: "delivered", at: "2026-10-07T04:35:20Z" }),
         expect.objectContaining({ text: "keep pushing", state: "failed", at: "2026-10-07T13:17:33Z" }),
       ]);
     });
@@ -2215,7 +2262,7 @@ describe("SessionChat", () => {
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
-    renderSessionChat({ chatMode: "managed_local", canQueueNextInput: false });
+    renderSessionChat({ chatMode: "managed_local", canFollowUp: false });
 
     const failure = await screen.findByTestId("session-chat-queued-failed");
     expect(failure).toHaveTextContent("launch from missing cwd");
@@ -2224,7 +2271,7 @@ describe("SessionChat", () => {
     );
   });
 
-  it("shows Send primary + Queue secondary when steer capability is on", async () => {
+  it("shows Send primary + Follow up secondary when steer capability is on", async () => {
     const user = userEvent.setup();
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -2261,12 +2308,12 @@ describe("SessionChat", () => {
             queued: [],
           });
         }
-        if (payload.intent === "queue") {
+        if (payload.intent === "follow_up") {
           queueCalls += 1;
           return Promise.resolve({
             outcome: "queued",
             input_id: 100 + queueCalls,
-            intent: "queue",
+            intent: "follow_up",
             client_request_id: payload.client_request_id,
             queued: [],
           });
@@ -2278,7 +2325,7 @@ describe("SessionChat", () => {
     renderSessionChat(
       {
         chatMode: "managed_local",
-        canQueueNextInput: true,
+        canFollowUp: true,
         canSteerActiveTurn: true,
       },
       { queryClient },
@@ -2286,7 +2333,7 @@ describe("SessionChat", () => {
 
     await user.type(screen.getByRole("textbox"), "redirect the test");
     expect(screen.getByRole("button", { name: /^send$/i })).toBeEnabled();
-    expect(screen.getByRole("button", { name: /^queue/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^follow up/i })).toBeEnabled();
 
     await user.click(screen.getByRole("button", { name: /^send$/i }));
     await waitFor(() => expect(steerCalls).toBe(1));
@@ -2333,7 +2380,7 @@ describe("SessionChat", () => {
     renderSessionChat(
       {
         chatMode: "managed_local",
-        canQueueNextInput: true,
+        canFollowUp: true,
         canSteerActiveTurn: true,
         session: makeSession({
           session_state: makeSessionStateFacts({
@@ -2392,7 +2439,7 @@ describe("SessionChat", () => {
     renderSessionChat(
       {
         chatMode: "managed_local",
-        canQueueNextInput: true,
+        canFollowUp: true,
         canSteerActiveTurn: true,
         session: makeSession({
           session_state: makeSessionStateFacts({
@@ -2442,7 +2489,7 @@ describe("SessionChat", () => {
           const payload = JSON.parse(String(init.body ?? "{}"));
           sent.push({ path: "input", intent: payload.intent, text: payload.text });
           return Promise.resolve({
-            outcome: payload.intent === "queue" ? "queued" : "sent",
+            outcome: payload.intent === "follow_up" ? "queued" : "sent",
             input_id: sent.length,
             intent: payload.intent,
             client_request_id: payload.client_request_id,
@@ -2458,7 +2505,7 @@ describe("SessionChat", () => {
             text: String(form.get("text") ?? ""),
           });
           return Promise.resolve({
-            outcome: intent === "queue" ? "queued" : "sent",
+            outcome: intent === "follow_up" ? "queued" : "sent",
             input_id: sent.length,
             intent,
             client_request_id: String(form.get("client_request_id")),
@@ -2470,7 +2517,7 @@ describe("SessionChat", () => {
       const view = renderSessionChat(
         {
           chatMode: "managed_local",
-          canQueueNextInput: true,
+          canFollowUp: true,
           canSteerActiveTurn: true,
           session: makeSession({ capabilities: { attach_images: true } }),
         },
@@ -2511,26 +2558,26 @@ describe("SessionChat", () => {
       );
     });
 
-    it("Tab queues the draft and keeps focus handling local", async () => {
+    it("Tab follows up with the draft and keeps focus handling local", async () => {
       const user = userEvent.setup();
       const { sent } = setup(true);
       await user.type(screen.getByRole("textbox"), "after this");
       await user.tab();
       await waitFor(() => expect(sent).toHaveLength(1));
-      expect(sent[0]).toMatchObject({ path: "input", intent: "queue", text: "after this" });
+      expect(sent[0]).toMatchObject({ path: "input", intent: "follow_up", text: "after this" });
     });
 
-    it("Tab queues with an image attached", async () => {
+    it("Tab follows up with an image attached", async () => {
       const user = userEvent.setup();
       const { sent, view } = setup(true);
       await attachImage(view);
       await user.type(screen.getByRole("textbox"), "later");
       await user.tab();
       await waitFor(() => expect(sent).toHaveLength(1));
-      expect(sent[0]).toMatchObject({ path: "multipart", intent: "queue", text: "later" });
+      expect(sent[0]).toMatchObject({ path: "multipart", intent: "follow_up", text: "later" });
     });
 
-    it("Tab with an empty draft moves focus and queues nothing", async () => {
+    it("Tab with an empty draft moves focus and sends nothing", async () => {
       const user = userEvent.setup();
       const { sent } = setup(true);
       const box = screen.getByRole("textbox");
@@ -2540,11 +2587,19 @@ describe("SessionChat", () => {
       expect(box).not.toHaveFocus();
     });
 
-    it("shows a Tab hint on the Queue button only while steer and queue are both available", async () => {
+    it("keeps Follow up secondary, with its Tab hint, while Send stays primary", async () => {
       setup(true);
-      const queue = screen.getByRole("button", { name: "Queue" });
-      expect(queue).toHaveTextContent("Tab");
-      expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+      const followUp = screen.getByRole("button", { name: "Follow up" });
+      expect(followUp).toHaveTextContent("Tab");
+      expect(followUp).toHaveAttribute("type", "button");
+      expect(followUp).toHaveAttribute("title", "Follow up after this turn (Tab)");
+      const send = screen.getByRole("button", { name: "Send" });
+      expect(send).toHaveAttribute("type", "submit");
+      expect(send).toHaveAttribute(
+        "title",
+        "Enter steers this into the running turn. Tab follows up after it ends.",
+      );
+      expect(screen.queryByText(/queue/i)).not.toBeInTheDocument();
     });
 
     it("Enter at a turn boundary sends as a new turn", async () => {
@@ -2562,7 +2617,12 @@ describe("SessionChat", () => {
       return (calls[calls.length - 1]?.[0] ?? []) as OutboxEntry[];
     }
 
-    function mockSendOutcome(outcome: "sent" | "queued", text: string) {
+    function mockSendOutcome(
+      outcome: "sent" | "queued",
+      text: string,
+      // The intent the server applied, and whether a turn holds the lock.
+      { intent = "auto", lock = { locked: false } }: { intent?: string; lock?: { locked: boolean } } = {},
+    ) {
       const serverInputs = new Map<
         string,
         {
@@ -2577,7 +2637,7 @@ describe("SessionChat", () => {
       requestMock.mockImplementation((path: string, init?: RequestInit) => {
         const requestPath = String(path);
         if (requestPath.endsWith("/lock")) {
-          return Promise.resolve({ locked: false, fork_available: false });
+          return Promise.resolve({ locked: lock.locked, fork_available: false });
         }
         if (requestPath.includes("/inputs?client_request_id=")) {
           const clientRequestId = new URLSearchParams(
@@ -2597,7 +2657,7 @@ describe("SessionChat", () => {
             id: 7,
             client_request_id: payload.client_request_id as string,
             text,
-            intent: "auto",
+            intent,
             status: outcome === "sent" ? "delivered" : "queued",
             created_at: null,
           };
@@ -2606,7 +2666,7 @@ describe("SessionChat", () => {
             disposition: "accepted",
             outcome,
             input_id: 7,
-            intent: "auto",
+            intent,
             client_request_id: row.client_request_id,
             queued: [row],
           });
@@ -2665,7 +2725,7 @@ describe("SessionChat", () => {
         expect(lastOutbox(onOutboxChange)).toEqual([
           expect.objectContaining({
             text: "updates?",
-            state: "sent",
+            state: "delivered",
             at: "2026-10-07T00:46:24Z",
           }),
         ]),
@@ -2686,7 +2746,7 @@ describe("SessionChat", () => {
       await user.click(screen.getByRole("button", { name: /send/i }));
       await waitFor(() =>
         expect(lastOutbox(onOutboxChange)).toMatchObject([
-          { state: "sent" },
+          { state: "delivered" },
         ]),
       );
 
@@ -3267,13 +3327,13 @@ describe("SessionChat", () => {
       });
       await waitFor(() =>
         expect(lastOutbox(onOutboxChange)).toMatchObject([
-          { text: "keep this model", state: "sent" },
+          { text: "keep this model", state: "delivered" },
         ]),
       );
       expect(lastOutbox(onOutboxChange)).toHaveLength(1);
     });
 
-    it("replaces the failed operation being edited when Queue sends", async () => {
+    it("replaces the failed operation being edited when Follow up sends", async () => {
       const user = userEvent.setup();
       const onOutboxChange = vi.fn();
       const clientRequestId = "failed-queue-next";
@@ -3338,13 +3398,13 @@ describe("SessionChat", () => {
             outcome: "queued",
             input_id: 32,
             client_request_id: payload.client_request_id,
-            intent: "queue",
+            intent: "follow_up",
             queued: [
               {
                 id: 32,
                 client_request_id: payload.client_request_id,
                 text: payload.text,
-                intent: "queue",
+                intent: "follow_up",
                 status: "queued",
                 created_at: null,
               },
@@ -3357,7 +3417,7 @@ describe("SessionChat", () => {
       renderSessionChat({
         chatMode: "managed_local",
         canSteerActiveTurn: true,
-        canQueueNextInput: true,
+        canFollowUp: true,
         timelineItems: [],
         onOutboxChange,
         session: makeSession({ provider: "codex" }),
@@ -3377,7 +3437,7 @@ describe("SessionChat", () => {
           ?.onClick();
       });
       expect(screen.getByRole("textbox")).toHaveValue(text);
-      await user.click(screen.getByRole("button", { name: /^queue/i }));
+      await user.click(screen.getByRole("button", { name: /^follow up/i }));
 
       await waitFor(() => expect(requestIds).toHaveLength(1));
       const replacementId = requestIds[0];
@@ -3390,13 +3450,13 @@ describe("SessionChat", () => {
       ).not.toBeNull();
       await waitFor(() =>
         expect(lastOutbox(onOutboxChange)).toMatchObject([
-          { text, state: "queued" },
+          { text, state: "followUp" },
         ]),
       );
       expect(lastOutbox(onOutboxChange)).toHaveLength(1);
     });
 
-    it("sends an edited image with Queue", async () => {
+    it("sends an edited image with Follow up", async () => {
       const user = userEvent.setup();
       const onOutboxChange = vi.fn();
       const text = "include this image";
@@ -3480,7 +3540,7 @@ describe("SessionChat", () => {
           return Promise.resolve({
             disposition: "accepted",
             outcome: "queued",
-            intent: "queue",
+            intent: "follow_up",
             client_request_id: "unexpected-queue",
             queued: [],
           });
@@ -3491,7 +3551,7 @@ describe("SessionChat", () => {
       const view = renderSessionChat(
         {
           chatMode: "managed_local",
-          canQueueNextInput: true,
+          canFollowUp: true,
           canSteerActiveTurn: true,
           timelineItems: [],
           onOutboxChange,
@@ -3539,15 +3599,15 @@ describe("SessionChat", () => {
           },
         );
       });
-      await screen.findByRole("button", { name: /^queue/i });
-      await user.click(screen.getByRole("button", { name: /^queue/i }));
+      await screen.findByRole("button", { name: /^follow up/i });
+      await user.click(screen.getByRole("button", { name: /^follow up/i }));
 
       await waitFor(() => expect(multipartPosts).toBe(2));
-      expect(lastMultipartIntent).toBe("queue");
+      expect(lastMultipartIntent).toBe("follow_up");
       expect(textPosts).toBe(0);
     });
 
-    it("reports a queued send with a cancel action", async () => {
+    it("reports an auto send the server holds as waiting, with a cancel action", async () => {
       const user = userEvent.setup();
       const onOutboxChange = vi.fn();
       mockSendOutcome("queued", "after this");
@@ -3560,9 +3620,10 @@ describe("SessionChat", () => {
       await user.type(screen.getByRole("textbox"), "after this");
       await user.click(screen.getByRole("button", { name: /send/i }));
 
+      // Parked behind an older input, not a follow-up the user chose.
       await waitFor(() => {
         const [entry] = lastOutbox(onOutboxChange);
-        expect(entry).toMatchObject({ text: "after this", state: "queued" });
+        expect(entry).toMatchObject({ text: "after this", state: "waiting" });
         expect(entry.actions?.map((action) => action.label)).toEqual([
           "Cancel",
         ]);
@@ -3570,6 +3631,77 @@ describe("SessionChat", () => {
       expect(
         screen.queryByTestId("session-chat-queued"),
       ).not.toBeInTheDocument();
+    });
+
+    it("reports a follow-up receipt as following up after this turn", async () => {
+      const user = userEvent.setup();
+      const onOutboxChange = vi.fn();
+      mockSendOutcome("queued", "after this", { intent: "follow_up" });
+      renderSessionChat({
+        chatMode: "managed_local",
+        timelineItems: [],
+        onOutboxChange,
+      });
+
+      await user.type(screen.getByRole("textbox"), "after this");
+      await user.click(screen.getByRole("button", { name: /send/i }));
+
+      await waitFor(() => {
+        const [entry] = lastOutbox(onOutboxChange);
+        expect(entry).toMatchObject({ text: "after this", state: "followUp" });
+        expect(entry.actions?.map((action) => action.label)).toEqual([
+          "Cancel",
+        ]);
+      });
+    });
+
+    it("says a delivered steer is steering until its turn ends, then Delivered", async () => {
+      const user = userEvent.setup();
+      const onOutboxChange = vi.fn();
+      const lock = { locked: true };
+      mockSendOutcome("sent", "go left", { intent: "steer", lock });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      queryClient.setQueryData<SessionLockInfo | null>(
+        ["session-lock", "sess-1"],
+        { locked: true, holder: null, time_remaining_seconds: null, fork_available: false },
+      );
+      const view = renderSessionChat(
+        {
+          chatMode: "managed_local",
+          canSteerActiveTurn: true,
+          timelineItems: [],
+          onOutboxChange,
+        },
+        { queryClient },
+      );
+      try {
+        await user.type(screen.getByRole("textbox"), "go left");
+        await user.click(screen.getByRole("button", { name: /^send$/i }));
+        await waitFor(() =>
+          expect(lastOutbox(onOutboxChange)).toMatchObject([
+            { text: "go left", state: "steering" },
+          ]),
+        );
+
+        // The turn it entered ended without echoing it: just Delivered.
+        lock.locked = false;
+        await act(async () => {
+          queryClient.setQueryData<SessionLockInfo | null>(
+            ["session-lock", "sess-1"],
+            { locked: false, holder: null, time_remaining_seconds: null, fork_available: false },
+          );
+        });
+        await waitFor(() =>
+          expect(lastOutbox(onOutboxChange)).toMatchObject([
+            { text: "go left", state: "delivered" },
+          ]),
+        );
+      } finally {
+        view.unmount();
+        queryClient.clear();
+      }
     });
     it("retains Console input bytes until the exact turn completes", async () => {
       const user = userEvent.setup();
@@ -3628,7 +3760,7 @@ describe("SessionChat", () => {
       await user.click(screen.getByRole("button", { name: /send/i }));
       await waitFor(() =>
         expect(lastOutbox(onOutboxChange)).toMatchObject([
-          { state: "sent", text: "keep this Console turn" },
+          { state: "delivered", text: "keep this Console turn" },
         ]),
       );
       const outboxKey = `longhouse:session-input:sess-1:${clientRequestId}`;
@@ -3646,7 +3778,7 @@ describe("SessionChat", () => {
           attachments: [],
         });
         expect(lastOutbox(onOutboxChange)).toMatchObject([
-          { state: "sent", text: "keep this Console turn" },
+          { state: "delivered", text: "keep this Console turn" },
         ]);
       });
     });
@@ -3690,7 +3822,7 @@ describe("SessionChat", () => {
       try {
         await waitFor(() =>
           expect(lastOutbox(onOutboxChange)).toMatchObject([
-            { origin: "wake", text: wakeText, state: "sent" },
+            { origin: "wake", text: wakeText, state: "delivered" },
           ]),
         );
       } finally {
@@ -3753,7 +3885,7 @@ describe("SessionChat", () => {
           () =>
             expect(lastOutbox(onOutboxChange)).toMatchObject([
               {
-                state: "sent",
+                state: "delivered",
                 text: "",
                 attachments: [
                   {
@@ -3855,17 +3987,17 @@ describe("SessionChat", () => {
           lastOutbox(onOutboxChange).map((entry) => [entry.text, entry]),
         );
       try {
-        // The agent took the first message, so it stays "Sent"; only the
+        // The agent took the first message, so it stays "Delivered"; only the
         // undelivered one is "Not confirmed". Neither claims a failure.
         await waitFor(() =>
           expect(stateByText()).toMatchObject({
-            "stale remote input": { state: "sent", detail: noSignal },
+            "stale remote input": { state: "delivered", detail: noSignal },
             "stale undelivered input": { state: "unconfirmed", detail: noSignal },
           }),
         );
         await waitForDuration(2_100);
         expect(listRequests).toBe(1);
-        expect(stateByText()["stale remote input"]?.state).toBe("sent");
+        expect(stateByText()["stale remote input"]?.state).toBe("delivered");
       } finally {
         view.unmount();
         queryClient.clear();
@@ -3977,7 +4109,7 @@ describe("SessionChat", () => {
       fireEvent.click(screen.getByRole("button", { name: /send/i }));
       await waitFor(() => {
         expect(lastOutbox(onOutboxChange)).toMatchObject([
-          { state: "sent", text: "start the turn" },
+          { state: "delivered", text: "start the turn" },
         ]);
       });
 
@@ -4123,7 +4255,7 @@ describe("SessionChat", () => {
       await waitFor(() =>
         expect(lastOutbox(onOutboxChange)).toMatchObject([
           {
-            state: "sent",
+            state: "delivered",
             text: "no transcript echo yet",
             attachments: [
               { filename: "reference.png", mimeType: "image/png", byteSize: 3 },
@@ -4157,7 +4289,7 @@ describe("SessionChat", () => {
       expect(await payloadRead.promise).toBeUndefined();
       if (typeof database.close === "function") database.close();
       await waitForDuration(2_100);
-      expect(lastOutbox(onOutboxChange)[0]?.state).toBe("sent");
+      expect(lastOutbox(onOutboxChange)[0]?.state).toBe("delivered");
       first.unmount();
 
       const reopened = renderSessionChat({
@@ -4169,7 +4301,7 @@ describe("SessionChat", () => {
       await waitFor(() =>
         expect(lastOutbox(onOutboxChange)).toMatchObject([
           {
-            state: "sent",
+            state: "delivered",
             text: "no transcript echo yet",
             attachments: [
               { filename: "reference.png", mimeType: "image/png", byteSize: 3 },
@@ -4260,7 +4392,7 @@ describe("SessionChat", () => {
       fireEvent.click(screen.getByRole("button", { name: /send/i }));
       await waitFor(() => {
         expect(lastOutbox(onOutboxChange)).toMatchObject([
-          { state: "sent", text: "keep bytes" },
+          { state: "delivered", text: "keep bytes" },
         ]);
       });
       expect(
@@ -4316,7 +4448,7 @@ describe("SessionChat", () => {
       });
       fireEvent.click(screen.getByRole("button", { name: /send/i }));
       await waitFor(() =>
-        expect(lastOutbox(onOutboxChange)).toMatchObject([{ state: "sent" }]),
+        expect(lastOutbox(onOutboxChange)).toMatchObject([{ state: "delivered" }]),
       );
       view.rerenderSessionChat({
         chatMode: "managed_local",

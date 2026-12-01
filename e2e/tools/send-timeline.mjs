@@ -124,7 +124,7 @@ async function serverLoop() {
   }
 }
 
-async function send(text, label = /^(Send|Queue|Send now)$/) {
+async function send(text, label = /^(Send|Follow up|Send now)$/) {
   const box = page.locator(".session-chat-composer textarea");
   await box.fill(text);
   record("user", "click send", { text: text.slice(0, 60), button: String(label) });
@@ -230,7 +230,7 @@ for (const [index, click] of clicks.entries()) {
     (e) => accepted && e.t > accepted.t + 250 && e.t < until && e.what === "outbox" && /sending:/.test(e.value ?? ""),
   );
   const failed = events.find((e) => e.t >= click.t && e.t < until && e.what === "outbox" && /failed:/.test(e.value ?? ""));
-  // The ordering rule: a send that started a turn reads "Sent" (or its echo
+  // The ordering rule: a send that started a turn reads "Delivered" (or its echo
   // already replaced it) no later than the agent first shows activity.
   let sentBeforeBusy = true;
   const headAtClick = [...events].reverse().find((e) => e.t < click.t && e.what === "head");
@@ -238,7 +238,7 @@ for (const [index, click] of clicks.entries()) {
   if (idleAtClick && accepted?.status === 200 && /"outcome":"sent"/.test(accepted.body ?? "")) {
     // Anchor on the click: the DOM can flip before Playwright reports the
     // response, and "Sending…" can be shorter than one sample.
-    const settled = firstAfter(click.t, (e) => e.what === "outbox" && /(^|; )(sent|queued):/.test(e.value ?? ""));
+    const settled = firstAfter(click.t, (e) => e.what === "outbox" && /(^|; )(delivered|steering|followUp|waiting):/.test(e.value ?? ""));
     const busy = firstAfter(click.t, (e) => e.what === "head" && e.value && !/^idle$/i.test(e.value));
     sentBeforeBusy = Boolean(settled) && (!busy || settled.t <= busy.t);
   }

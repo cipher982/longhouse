@@ -1866,13 +1866,16 @@ button.timeline-pane__status-chip:hover {
   box-shadow: inset 0 0 0 1px rgba(226, 190, 112, 0.9);
   animation: tl-outbox-breathe 1.8s ease-in-out infinite;
 }
-.tl-msg--outbox-sent .tl-msg__node-ring {
+.tl-msg--outbox-steering .tl-msg__node-ring,
+.tl-msg--outbox-delivered .tl-msg__node-ring {
   box-shadow: inset 0 0 0 1px rgba(226, 190, 112, 0.9);
 }
-.tl-msg--outbox-queued .tl-msg__body {
+.tl-msg--outbox-followUp .tl-msg__body,
+.tl-msg--outbox-waiting .tl-msg__body {
   opacity: 0.5;
 }
-.tl-msg--outbox-queued .tl-msg__node-ring {
+.tl-msg--outbox-followUp .tl-msg__node-ring,
+.tl-msg--outbox-waiting .tl-msg__node-ring {
   box-shadow: none;
   box-sizing: border-box;
   border: 1px dashed var(--color-text-secondary);

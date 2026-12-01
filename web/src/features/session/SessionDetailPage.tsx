@@ -1265,8 +1265,8 @@ function SessionDetailWorkspaceRoute({
                     }
                     managedLaunchSuggestion={null}
                     submitLabel={interaction.submitLabel}
-                    canQueueNextInput={Boolean(
-                      displaySession.capabilities?.can_queue_next_input,
+                    canFollowUp={Boolean(
+                      displaySession.capabilities?.can_follow_up,
                     )}
                     canSteerActiveTurn={Boolean(
                       displaySession.capabilities?.can_steer_active_turn,

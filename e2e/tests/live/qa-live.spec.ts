@@ -599,7 +599,7 @@ test("owned imported transcript never exposes live composer", async ({
   const session = workspace?.session;
   expect(session?.capabilities?.live_control_available).toBe(false);
   expect(session?.capabilities?.reply_to_live_session_available).toBe(false);
-  expect(session?.capabilities?.can_queue_next_input).toBe(false);
+  expect(session?.capabilities?.can_follow_up).toBe(false);
   expect(session?.capabilities?.can_steer_active_turn).toBe(false);
   expect(session?.capabilities?.host_reattach_available).toBe(false);
   expect(session?.capabilities?.composer_enabled).toBe(false);

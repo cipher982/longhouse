@@ -5,7 +5,13 @@ export async function fetchSessionLockStatus(sessionId: string): Promise<Session
   return request<SessionLockInfo>(`/sessions/${sessionId}/lock`);
 }
 
-export type SessionInputIntent = "auto" | "queue" | "steer";
+/**
+ * `auto` is Send: the server steers a running turn at its next steer point or
+ * starts a turn. `follow_up` is the explicit choice to wait for the running
+ * turn to end. `steer` is what the server reports when an `auto` entered a
+ * running turn.
+ */
+export type SessionInputIntent = "auto" | "follow_up" | "steer";
 export type SessionInputStatus =
   | "queued"
   | "delivering"
@@ -98,7 +104,7 @@ export async function postSessionInputMultipart(
     attachments: MultipartAttachment[];
     client_request_id: string;
     model?: string | null;
-    /** `queue` only behind a running Console turn; the server refuses it elsewhere. */
+    /** `follow_up` only behind a running Console turn; the server refuses it elsewhere. */
     intent?: SessionInputIntent;
   },
   options: { signal?: AbortSignal } = {},

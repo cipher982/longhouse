@@ -463,10 +463,10 @@ export default function App() {
                         type="button"
                         className="lab-queue"
                         disabled
-                        aria-label="Queue draft (preview only)"
+                        aria-label="Follow up with draft (preview only)"
                         title="Design preview; never sends to the session"
                       >
-                        <span className="lab-queue__label">Queue</span>
+                        <span className="lab-queue__label">Follow up</span>
                         <span aria-hidden="true">↑</span>
                       </button>
                     </div>

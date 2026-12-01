@@ -1200,7 +1200,7 @@ export interface paths {
         put?: never;
         /**
          * Create Session Input Agents Endpoint
-         * @description Machine-facing explicit input path with auto, queue, and steer intent.
+         * @description Machine-facing explicit input path with auto, steer, and follow_up intent.
          */
         post: operations["create_session_input_agents_endpoint_agents_sessions__session_id__input_post"];
         delete?: never;
@@ -1220,10 +1220,10 @@ export interface paths {
         put?: never;
         /**
          * Create Session Input With Attachments
-         * @description Send, queue or steer a user input that carries one or more images.
+         * @description Send, steer or follow up with a user input that carries one or more images.
          *
-         *     Any intent the JSON route accepts (``auto``, ``queue``, ``steer``) on any
-         *     session that accepts images; text may be empty.
+         *     Any intent the JSON route accepts (``auto``, ``steer``, ``follow_up``) on
+         *     any session that accepts images; text may be empty.
          */
         post: operations["create_session_input_with_attachments_sessions__session_id__inputs_multipart_post"];
         delete?: never;
@@ -5937,7 +5937,7 @@ export interface components {
              * Intent
              * @enum {string}
              */
-            intent: "auto" | "queue" | "steer";
+            intent: "auto" | "follow_up" | "steer";
             /**
              * Status
              * @enum {string}
@@ -6569,11 +6569,11 @@ export interface components {
              */
             reply_to_live_session_available: boolean;
             /**
-             * Can Queue Next Input
-             * @description True when the user can queue input to auto-send at the next safe turn boundary
+             * Can Follow Up
+             * @description True when the user can send a follow-up that waits for the running turn to end
              * @default false
              */
-            can_queue_next_input: boolean;
+            can_follow_up: boolean;
             /**
              * Can Steer Active Turn
              * @description True when mid-turn steer is likely to land; the active turn may still end before the call arrives
@@ -6611,7 +6611,7 @@ export interface components {
              * @default none
              * @enum {string}
              */
-            default_input_intent: "auto" | "steer" | "queue" | "none";
+            default_input_intent: "auto" | "steer" | "follow_up" | "none";
             /**
              * Composer Enabled
              * @description True when clients should render an enabled composer
@@ -7176,7 +7176,7 @@ export interface components {
             client_request_id?: string | null;
             /**
              * Intent
-             * @description auto|steer|queue
+             * @description auto|steer|follow_up
              */
             intent: string;
             /**
@@ -7220,11 +7220,11 @@ export interface components {
             text: string;
             /**
              * Intent
-             * @description auto | queue | steer
+             * @description auto | steer | follow_up
              * @default auto
              * @enum {string}
              */
-            intent: "auto" | "queue" | "steer";
+            intent: "auto" | "follow_up" | "steer";
             /**
              * Client Request Id
              * @description Caller-owned idempotency key. If delivery is unknown, retry the exact payload with this same identity.
@@ -7267,7 +7267,7 @@ export interface components {
              * Intent
              * @enum {string}
              */
-            intent: "auto" | "queue" | "steer";
+            intent: "auto" | "follow_up" | "steer";
             /** Queued */
             queued?: components["schemas"]["QueuedInputSummary"][];
         };
@@ -8077,7 +8077,7 @@ export interface components {
              * @description Model selected for future Console turns from the session's provider configuration. Distinct from usage_latest.model, which is the model the provider observed on the last completed turn.
              */
             selected_model?: string | null;
-            /** @description Model, effort and context size from the provider's last turn-ending response. */
+            /** @description Model, effort and context size from the provider's last model response. */
             usage_latest?: components["schemas"]["UsageLatestResponse"] | null;
             /**
              * Permission Mode
@@ -8784,6 +8784,22 @@ export interface components {
             /** Hidden */
             hidden: boolean;
         };
+        /**
+         * SessionToolCall
+         * @description One tool call running in the current turn.
+         */
+        SessionToolCall: {
+            /** Tool Call Id */
+            tool_call_id: string;
+            /** Tool */
+            tool: string;
+            /** Status */
+            status: string;
+            /** Headline */
+            headline?: string | null;
+            /** Started At */
+            started_at?: string | null;
+        };
         /** SessionTranscriptFacts */
         SessionTranscriptFacts: {
             /**
@@ -8923,22 +8939,6 @@ export interface components {
             preview?: string | null;
         };
         /**
-         * SessionTurnCall
-         * @description One tool call running in the current turn.
-         */
-        SessionTurnCall: {
-            /** Tool Call Id */
-            tool_call_id: string;
-            /** Tool */
-            tool: string;
-            /** Status */
-            status: string;
-            /** Headline */
-            headline?: string | null;
-            /** Started At */
-            started_at?: string | null;
-        };
-        /**
          * SessionTurnFacts
          * @description The turn in progress, read from the stored transcript.
          *
@@ -8956,7 +8956,7 @@ export interface components {
             started_at?: string | null;
             /** Active Call Count */
             active_call_count?: number | null;
-            lead_call?: components["schemas"]["SessionTurnCall"] | null;
+            lead_call?: components["schemas"]["SessionToolCall"] | null;
         };
         /**
          * SessionTurnIndexResponse
@@ -10123,7 +10123,7 @@ export interface components {
         };
         /**
          * UsageLatestResponse
-         * @description The provider's usage on the last turn-ending response: model, effort, context size.
+         * @description The provider's usage on the last model response (step): model, effort, context size.
          */
         UsageLatestResponse: {
             /**
@@ -10138,7 +10138,7 @@ export interface components {
             effort?: string | null;
             /**
              * Context Tokens
-             * @description The provider's own context size after the last turn-ending response
+             * @description The provider's own context size after the last model response
              */
             context_tokens: number;
             /**

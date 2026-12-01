@@ -253,13 +253,13 @@ export interface SessionCapabilities {
   live_control_available: boolean;
   host_reattach_available: boolean;
   reply_to_live_session_available: boolean;
-  can_queue_next_input?: boolean;
+  can_follow_up?: boolean;
   can_steer_active_turn?: boolean;
   display_label?: string;
   display_detail?: string;
   display_tone?: "success" | "warning" | "neutral" | (string & {});
   input_mode?: "live" | "offline" | "read_only" | (string & {});
-  default_input_intent?: "auto" | "steer" | "queue" | "none" | (string & {});
+  default_input_intent?: "auto" | "steer" | "follow_up" | "none" | (string & {});
   composer_enabled?: boolean;
   composer_placeholder?: string;
   composer_disabled_reason?: string | null;

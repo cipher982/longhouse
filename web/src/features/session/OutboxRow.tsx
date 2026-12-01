@@ -7,13 +7,23 @@
  * here.
  */
 
-/** `sent` is a brief Runtime Host delivery confirmation, independent of transcript echo. */
+/**
+ * Where a send is until its transcript echo retires the row:
+ * - `sending`: this page's request is out, or a non-steer receipt is delivering.
+ * - `followUp`: a follow-up waiting at the server for the running turn to end.
+ * - `waiting`: any other input waiting at the server (behind an older input,
+ *   or re-queued after a transport failure).
+ * - `steering`: a steer the provider takes at the running turn's next step.
+ * - `delivered`: the provider has it (not that the model read it).
+ */
 export type OutboxEntryState =
   | "sending"
-  | "queued"
+  | "followUp"
+  | "waiting"
+  | "steering"
+  | "delivered"
   | "unconfirmed"
-  | "failed"
-  | "sent";
+  | "failed";
 
 export interface OutboxAttachmentSummary {
   filename: string;
@@ -50,13 +60,39 @@ export interface OutboxEntry {
   at?: string | null;
 }
 
+/**
+ * One vocabulary with iOS (WebTranscriptPayloadBuilder.submittedStatus).
+ * iOS also has "Needs choice"; no web send reaches that state.
+ */
 export const OUTBOX_STATE_LABEL: Record<OutboxEntryState, string> = {
   sending: "Sending…",
-  sent: "Sent",
-  queued: "Queued for after this turn",
+  followUp: "Follows up after this turn",
+  waiting: "Waiting to send",
+  steering: "Steering at next step",
+  delivered: "Delivered",
   unconfirmed: "Not confirmed",
   failed: "Not delivered",
 };
+
+/**
+ * The row state a server receipt with no transcript echo yet stands for, from
+ * the intent the server applied and the receipt status. `steerPointAhead`
+ * says the turn a delivered steer entered is still running (the caller
+ * decides from the session's turn); once it ends, the steer is just
+ * Delivered. Null for statuses this does not label (cancelled, failed).
+ */
+export function receiptOutboxState(
+  intent: string | null | undefined,
+  status: string | null | undefined,
+  steerPointAhead: boolean,
+): OutboxEntryState | null {
+  if (status === "queued") return intent === "follow_up" ? "followUp" : "waiting";
+  if (status === "delivering") return intent === "steer" ? "steering" : "sending";
+  if (status === "delivered") {
+    return intent === "steer" && steerPointAhead ? "steering" : "delivered";
+  }
+  return null;
+}
 
 /** A wake or Longhouse notice; user sends render as transcript message rows. */
 export function OutboxRow({ entry }: { entry: OutboxEntry }) {

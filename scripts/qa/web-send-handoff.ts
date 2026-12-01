@@ -102,7 +102,7 @@ const INIT_SCRIPT = `
   let ingestAt = null;
   const label = (el) => (el ? el.textContent.replace(/\\s+/g, " ").trim() : "");
   // The header without its delivery status and actions: the status word is
-  // meant to change ("Sending…", "Sent", then gone); the rest is the row's shape.
+  // meant to change ("Sending…", "Delivered", then gone); the rest is the row's shape.
   const shape = (el) => {
     if (!el) return "";
     const copy = el.cloneNode(true);

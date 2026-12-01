@@ -596,7 +596,7 @@
 }
 
 @media (max-width: 767px) {
-  .session-chat-btn--queue {
+  .session-chat-btn--follow-up {
     display: none;
   }
 }

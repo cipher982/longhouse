@@ -998,7 +998,7 @@ export async function installSceneMocks(
             {
               id: 9001,
               text: "Tighten the transcript rows first; the side pane can wait.",
-              intent: "queue",
+              intent: "follow_up",
               status: "queued",
               created_at: "2026-04-15T16:10:50Z",
             },

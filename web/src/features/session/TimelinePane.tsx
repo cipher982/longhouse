@@ -2128,10 +2128,10 @@ export const TimelinePane = memo(function TimelinePane({
   const hasFinitePreviewMs = Number.isFinite(earliestPreviewMs);
 
   // The live preview is the provider answering now, so a send it answers came
-  // before it: sending, sent and unconfirmed sends render above the preview
+  // before it: sending, steering, delivered and unconfirmed sends render above the preview
   // rows, where the transcript echo will land, unless the preview was already
   // on screen before this send or is older than the send (previous turn's
-  // reply or question). Queued sends wait for the next turn and failed ones
+  // reply or question). Follow-ups and waiting sends wait at the server and failed ones
   // sit by the composer, so those stay at the tail.
   const tailOutbox = visibleOutbox.filter((entry) => !entry.at && isShownSend(entry));
   const previewPrecedesSend = (entry: OutboxEntry): boolean => {
@@ -2148,7 +2148,10 @@ export const TimelinePane = memo(function TimelinePane({
     return earliestPreviewMs < sendMs - PREVIEW_CLOCK_SKEW_MS;
   };
   const answersThisTurn = (entry: OutboxEntry) =>
-    (entry.state === "sending" || entry.state === "sent" || entry.state === "unconfirmed") &&
+    (entry.state === "sending" ||
+      entry.state === "steering" ||
+      entry.state === "delivered" ||
+      entry.state === "unconfirmed") &&
     !previewPrecedesSend(entry);
   const outboxBeforePreview = hasLivePreview
     ? tailOutbox.filter(answersThisTurn)

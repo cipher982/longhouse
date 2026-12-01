@@ -1619,7 +1619,7 @@ describe("TimelinePane outbox", () => {
           {
             key: "b",
             text: "after this",
-            state: "queued",
+            state: "followUp",
             actions: [{ label: "Cancel", onClick: onCancel }],
           },
         ]}
@@ -1630,10 +1630,10 @@ describe("TimelinePane outbox", () => {
     const rows = screen.getAllByTestId("session-outbox-row");
     expect(rows.map((row) => row.getAttribute("data-outbox-state"))).toEqual([
       "sending",
-      "queued",
+      "followUp",
     ]);
     expect(rows[0]).toHaveTextContent("Sending…");
-    expect(rows[1]).toHaveTextContent("Queued for after this turn");
+    expect(rows[1]).toHaveTextContent("Follows up after this turn");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
@@ -1656,7 +1656,7 @@ describe("TimelinePane outbox", () => {
           {
             key: "wake:1",
             text: "Background task finished: the branch is ready",
-            state: "sent",
+            state: "delivered",
             origin: "wake",
           },
         ]}
@@ -1690,7 +1690,7 @@ describe("TimelinePane outbox", () => {
           {
             key: "close:invocation-1",
             text: "Stopped 2 background tasks: watch the branch; run the tests",
-            state: "sent",
+            state: "delivered",
             origin: "longhouse",
           },
         ]}
@@ -1726,8 +1726,8 @@ describe("TimelinePane outbox", () => {
         selectedKey={null}
         onSelectKey={vi.fn()}
         outbox={[
-          { key: "a", text: "Reply with exactly one word", state: "sent" },
-          { key: "b", text: "after this", state: "queued" },
+          { key: "a", text: "Reply with exactly one word", state: "delivered" },
+          { key: "b", text: "after this", state: "followUp" },
         ]}
       />,
     );
@@ -1735,8 +1735,8 @@ describe("TimelinePane outbox", () => {
     const order = [
       ...document.querySelectorAll('[data-testid="session-outbox-row"], #event--3, #event-1'),
     ].map((node) => node.getAttribute("data-outbox-state") ?? node.id);
-    expect(order).toEqual(["event-1", "sent", "event--3", "queued"]);
-    expect(screen.getAllByTestId("session-outbox-row")[0]).toHaveTextContent("Sent");
+    expect(order).toEqual(["event-1", "delivered", "event--3", "followUp"]);
+    expect(screen.getAllByTestId("session-outbox-row")[0]).toHaveTextContent("Delivered");
   });
 
   it("keeps a new send below a live preview that was already on screen before the send", () => {
@@ -1789,13 +1789,13 @@ describe("TimelinePane outbox", () => {
       <TimelinePane
         {...baseProps}
         items={[durable, questionsPreview]}
-        outbox={[{ ...sendEntry, state: "sent" }]}
+        outbox={[{ ...sendEntry, state: "delivered" }]}
       />,
     );
     const orderWhileSent = [
       ...document.querySelectorAll('[data-testid="session-outbox-row"], #event--3, #event-1'),
     ].map((node) => node.getAttribute("data-outbox-state") ?? node.id);
-    expect(orderWhileSent).toEqual(["event-1", "event--3", "sent"]);
+    expect(orderWhileSent).toEqual(["event-1", "event--3", "delivered"]);
 
     // Once the provider begins answering the new send with a fresh live preview, the send moves above the new reply.
     const questionsDurable: TimelineItem = {
@@ -1816,13 +1816,13 @@ describe("TimelinePane outbox", () => {
       <TimelinePane
         {...baseProps}
         items={[durable, questionsDurable, nextTurnPreview]}
-        outbox={[{ ...sendEntry, state: "sent" }]}
+        outbox={[{ ...sendEntry, state: "delivered" }]}
       />,
     );
     const orderOnNextTurn = [
       ...document.querySelectorAll('[data-testid="session-outbox-row"], #event--4, #event-2, #event-1'),
     ].map((node) => node.getAttribute("data-outbox-state") ?? node.id);
-    expect(orderOnNextTurn).toEqual(["event-1", "event-2", "sent", "event--4"]);
+    expect(orderOnNextTurn).toEqual(["event-1", "event-2", "delivered", "event--4"]);
   });
 
   it("keeps a newer send below an older live preview on initial mount", () => {
@@ -1856,7 +1856,7 @@ describe("TimelinePane outbox", () => {
             clientRequestId: "req-late",
             sentAt: "2026-11-28T22:33:26Z",
             text: "1\n1\n1",
-            state: "sent",
+            state: "delivered",
           },
         ]}
       />,
@@ -1865,7 +1865,7 @@ describe("TimelinePane outbox", () => {
     const order = [
       ...document.querySelectorAll('[data-testid="session-outbox-row"], #event--3, #event-1'),
     ].map((node) => node.getAttribute("data-outbox-state") ?? node.id);
-    expect(order).toEqual(["event-1", "event--3", "sent"]);
+    expect(order).toEqual(["event-1", "event--3", "delivered"]);
   });
 
   it("renders single newlines in user messages as line breaks for both durable and outbox rows", () => {
@@ -1928,7 +1928,7 @@ describe("TimelinePane outbox", () => {
       clientRequestId: "req-1",
       sentAt: "2026-03-19T16:50:00Z",
       text: "keep it provider neutral",
-      state: "sent" as const,
+      state: "delivered" as const,
     };
     const echo = (origin: boolean): TimelineItem => ({
       kind: "message",
@@ -1954,7 +1954,7 @@ describe("TimelinePane outbox", () => {
       expect(row).toHaveClass("tl-msg--user");
       expect(row.querySelector("[data-testid=session-ask-time]")).not.toBeNull();
       expect(row).toHaveTextContent("Longhouse");
-      expect(row).toHaveTextContent("Sent");
+      expect(row).toHaveTextContent("Delivered");
     });
 
     it("keeps the same DOM node when the echo replaces the send, and never shows both", () => {
@@ -2071,9 +2071,9 @@ describe("TimelinePane outbox", () => {
       onSelectKey: vi.fn(),
       outbox: [
         { key: "tail", text: "still sending", state: "sending" as const },
-        { key: "steer", text: "a steer", state: "sent" as const, at: "2026-03-19T16:05:00Z" },
+        { key: "steer", text: "a steer", state: "delivered" as const, at: "2026-03-19T16:05:00Z" },
         // Older than the loaded page: it belongs to a page not loaded yet.
-        { key: "old", text: "an old send", state: "sent" as const, at: "2026-03-19T15:00:00Z" },
+        { key: "old", text: "an old send", state: "delivered" as const, at: "2026-03-19T15:00:00Z" },
       ],
     };
     const order = () =>
@@ -2114,7 +2114,7 @@ describe("TimelinePane outbox", () => {
         onSelectKey={vi.fn()}
         outbox={[
           { key: "tail", text: "still sending", state: "sending" },
-          { key: "steer", text: "a steer", state: "sent", at: "2026-03-19T16:05:00Z" },
+          { key: "steer", text: "a steer", state: "delivered", at: "2026-03-19T16:05:00Z" },
         ]}
       />,
     );

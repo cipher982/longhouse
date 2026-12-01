@@ -133,7 +133,7 @@ function resetFixture() {
     ...session.capabilities,
     live_control_available: true,
     reply_to_live_session_available: true,
-    can_queue_next_input: true,
+    can_follow_up: true,
     can_steer_active_turn: true,
     default_input_intent: "auto",
     composer_placeholder: "Steer this turn",
