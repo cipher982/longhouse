@@ -302,7 +302,18 @@ def run(args: argparse.Namespace) -> int:
         if interrupted:
             raise KeyboardInterrupt
         watch = subprocess.Popen(
-            ["gh", "run", "watch", run_id, "--repo", repository, "--exit-status"],
+            [
+                "gh",
+                "run",
+                "watch",
+                run_id,
+                "--repo",
+                repository,
+                "--interval",
+                "45",
+                "--compact",
+                "--exit-status",
+            ],
             start_new_session=True,
         )
         status = watch.wait(timeout=args.timeout)

@@ -262,3 +262,6 @@ video/public/audio/
 ios/Resources/build-identity.json
 server/zerg/build_identity.json
 video/public/shots/
+
+# Worktree janitor keep marker (zerg-ship / prepush_gate.py)
+.wt-keep

@@ -99,6 +99,12 @@ class DispatchRunsOnTheBenchTests(unittest.TestCase):
         self.assertNotIn("upload-artifact", workflow)
         self.assertIn(native.EVIDENCE_DIR, workflow)
 
+    def test_gh_run_watch_uses_rate_budget_interval(self):
+        source = (ROOT / "scripts/qa/native-test-isolation.py").read_text()
+        self.assertIn('"--interval"', source)
+        self.assertIn('"45"', source)
+        self.assertIn('"--compact"', source)
+
 
 class DispatchTargetsTheCallerRevisionTests(unittest.TestCase):
     def test_workflow_checks_out_the_dispatched_source_sha(self):

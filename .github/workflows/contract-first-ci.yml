@@ -2,6 +2,10 @@ name: CI
 
 on:
   push:
+    # Only main runs push-triggered CI. Topic branches pushed for native-test-isolation
+    # (wisp) and version tags on already-green main commits should not fire duplicate
+    # 17-job runs; use pull_request or workflow_dispatch for branch CI.
+    branches: [main]
     paths-ignore:
       - "blog/**"
       - "scripts/ci/check-static-blog.py"
