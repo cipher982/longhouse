@@ -936,6 +936,7 @@ def _create_console_turn_rows(
     attachments_json: str | None = None,
     model: str | None = None,
     receipt_id: str | None = None,
+    intent: str = "auto",
 ) -> tuple[LiveConsoleTurn, LiveSessionInputReceipt, str | None]:
     """Create a receipt and its FIFO turn, claiming it if the thread is idle."""
 
@@ -964,7 +965,7 @@ def _create_console_turn_rows(
         provider=session.provider,
         device_id=thread.device_id,
         client_request_id=client_request_id,
-        intent="auto",
+        intent=intent,
         status="queued",
         text=message,
         created_at=now,

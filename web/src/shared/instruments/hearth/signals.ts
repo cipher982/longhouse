@@ -7,8 +7,7 @@
  *
  * Deliberately coarse (David, 2026-09-27): idle, working and very busy must
  * read apart at a glance; exact rates must not. There is no token signal on
- * the served card (Claude's turn usage is written only on the turn-ending
- * reply), so work is inferred from what the card does carry:
+ * the served card (step usage arrives only with each model response), so work is inferred from what the card does carry:
  *   - activity state (thinking / executing)    -> a base flame while working
  *   - tool_calls / assistant_messages deltas    -> flares, sparks, work
  *   - lifetime tool density                     -> a busy session starts busy

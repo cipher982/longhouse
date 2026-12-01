@@ -431,3 +431,40 @@ def test_continue_session_refuses_to_speak_for_the_owner_from_an_agent_shell(mon
     )
     with pytest.raises(RuntimeError, match="reached the send"):
         continue_session(**kwargs, as_owner=True)
+
+
+def test_continue_session_reports_what_the_server_applied_not_the_flag(monkeypatch, capsys):
+    """`--steer "/compact"` becomes a follow-up on the server (a command never enters a running turn)."""
+
+    session_id = str(uuid4())
+    monkeypatch.setattr("zerg.cli.sessions._load_api_credentials", lambda **kwargs: ("http://test", "zdt_tok"))
+
+    def mock_post(url, headers=None, json=None):
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "application/json"},
+            content=b'{"outcome":"queued","live_input_id":"live-7","intent":"follow_up","client_request_id":"req-7"}',
+            request=httpx.Request("POST", url),
+        )
+
+    client_mock = MagicMock()
+    client_mock.__enter__.return_value = client_mock
+    client_mock.post = mock_post
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client_mock)
+
+    continue_session(
+        session_id=session_id,
+        message="/compact",
+        steer=True,
+        follow_up=False,
+        output_json=False,
+        client_request_id=None,
+        current_session_id=None,
+        url=None,
+        token=None,
+        claude_dir=None,
+    )
+
+    printed = capsys.readouterr().out
+    assert "Steered" not in printed
+    assert "Waiting to start" in printed

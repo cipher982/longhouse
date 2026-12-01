@@ -2890,7 +2890,9 @@ export function SessionChat({
           ? "Too many follow-ups"
           : "Waiting";
   const turnNoticeText = canSteerNow
-    ? "Enter steers this into the running turn. Tab follows up after it ends."
+    ? canFollowUpNow
+      ? "Enter steers this into the running turn. Tab follows up after it ends."
+      : "Enter steers this into the running turn."
     : canFollowUpNow
       ? "Enter follows up after the running turn."
       : followUpsFull

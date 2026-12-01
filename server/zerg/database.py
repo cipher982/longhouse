@@ -1341,14 +1341,22 @@ def _migrate_agents_columns(engine: Engine) -> None:
     # (server_default=0, NOT NULL — auto path emits matching DDL).
 
     # session_inputs table migrations
+    # The follow-up intent was named `queue` before 2026-12-01. Kept apart from
+    # the DDL below so a failure there cannot skip the rename, or the reverse.
+    try:
+        with engine.connect() as conn:
+            if conn.execute(text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_inputs'")).fetchone():
+                conn.execute(text("UPDATE session_inputs SET intent = 'follow_up' WHERE intent = 'queue'"))
+                conn.commit()
+    except Exception:
+        logger.warning("session_inputs intent rename failed", exc_info=True)
+
     try:
         with engine.connect() as conn:
             session_inputs_exists = conn.execute(
                 text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_inputs'")
             ).fetchone()
             if session_inputs_exists:
-                # The follow-up intent was named `queue` before 2026-12-01.
-                conn.execute(text("UPDATE session_inputs SET intent = 'follow_up' WHERE intent = 'queue'"))
                 conn.execute(
                     text(
                         """

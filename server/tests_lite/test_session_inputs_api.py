@@ -920,7 +920,7 @@ def test_console_input_preserves_ambiguous_start_as_queued(monkeypatch):
             owner_id=1,
             body=SessionInputRequest(
                 text="attach this",
-                # `queue` goes straight to a new Console turn; `auto` would look for one to steer first.
+                # `follow_up` goes straight to a new Console turn; `auto` would look for one to steer first.
                 intent="follow_up",
                 client_request_id="console-ambiguous-1",
             ),
@@ -930,6 +930,32 @@ def test_console_input_preserves_ambiguous_start_as_queued(monkeypatch):
 
     assert response.outcome == "queued"
     assert response.turn.state == "starting"
+
+
+def test_console_follow_up_is_stored_and_reported_as_follow_up(monkeypatch):
+    """The sender's choice reaches the turn row and the response, not a hardcoded `auto`."""
+    from zerg.routers.session_chat import SessionInputRequest
+    from zerg.routers.session_chat import _create_catalog_session_input_response
+    from zerg.services.console_turns import CatalogConsoleTurn
+
+    seen: dict = {}
+
+    async def enqueue(**kwargs):
+        seen.update(kwargs)
+        return CatalogConsoleTurn(turn_id=uuid4(), run_id=uuid4(), state="queued", created=True)
+
+    monkeypatch.setattr("zerg.routers.session_chat.enqueue_catalog_console_turn", enqueue)
+    response = asyncio.run(
+        _create_catalog_session_input_response(
+            source_session=SimpleNamespace(id=uuid4(), command_family="console_turn"),
+            owner_id=1,
+            body=SessionInputRequest(text="after this", intent="follow_up", client_request_id="console-follow-up-1"),
+            db=None,
+        )
+    )
+
+    assert seen["intent"] == "follow_up"
+    assert response.intent == "follow_up"
 
 
 def test_report_id_is_rejected_for_non_console_input():

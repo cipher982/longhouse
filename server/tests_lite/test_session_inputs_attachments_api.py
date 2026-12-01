@@ -729,9 +729,9 @@ async def test_console_multipart_queues_images_behind_a_running_turn(monkeypatch
     )
 
     assert response.turn is not None
-    # Console SEND and QUEUE are the same FIFO enqueue; the JSON route has
-    # always answered "auto" for both, and images now take that same path.
-    assert response.intent == "auto"
+    # A Console send and follow-up are the same FIFO enqueue; the response
+    # still reports the intent the sender chose, with or without images.
+    assert response.intent == "follow_up"
     assert calls["enqueue"]["message"] == "look at this"
     assert len(calls["enqueue"]["attachments"]) == 1
 

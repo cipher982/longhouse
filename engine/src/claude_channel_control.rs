@@ -1706,7 +1706,7 @@ mod tests {
         send_text(ClaudeChannelSendConfig {
             session_id: SESSION_ID.to_string(),
             text: "course correct".to_string(),
-            meta: vec![("intent".to_string(), "queue".to_string())],
+            meta: vec![("intent".to_string(), "follow_up".to_string())],
             state_root: Some(temp.path().to_path_buf()),
             wait_timeout: None,
             input_id: None,
@@ -1716,7 +1716,7 @@ mod tests {
 
         let request = rx.await.unwrap();
         assert_eq!(request.body["content"], "course correct");
-        assert_eq!(request.body["meta"]["intent"], "queue");
+        assert_eq!(request.body["meta"]["intent"], "follow_up");
     }
 
     /// A steer that arrives after the turn ended is refused, never injected as

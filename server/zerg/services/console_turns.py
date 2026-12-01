@@ -475,6 +475,7 @@ async def enqueue_catalog_console_turn(
     attachments: list[dict] | None = None,
     attachments_digest: str | None = None,
     receipt_id: str | None = None,
+    intent: str = "auto",
     registry=None,
 ) -> CatalogConsoleTurn:
     """Live-catalog equivalent of enqueue + claim + machine dispatch.
@@ -514,6 +515,7 @@ async def enqueue_catalog_console_turn(
                 "report_id": str(report_id) if report_id is not None else None,
                 "attachments": list(attachments or []),
                 "attachments_digest": attachments_digest,
+                "intent": intent,
                 **({"model": model} if model is not None else {}),
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }

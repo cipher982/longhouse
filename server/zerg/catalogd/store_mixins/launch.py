@@ -959,6 +959,7 @@ class LaunchMixin:
                     attachments_json=attachments_json,
                     model=turn_model,
                     receipt_id=requested_receipt_id,
+                    intent=data.get("intent") or "auto",
                 )
                 orm.commit()
                 result = _live_console_turn_dto(

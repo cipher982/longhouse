@@ -93,6 +93,7 @@ from zerg.services.session_inputs import INPUT_STATUS_DELIVERING
 from zerg.services.session_inputs import INPUT_STATUS_FAILED
 from zerg.services.session_inputs import INPUT_STATUS_QUEUED
 from zerg.services.session_inputs import MAX_QUEUED_PER_SESSION
+from zerg.services.session_inputs import VALID_INTENTS
 from zerg.services.session_inputs import InputConflictReason
 from zerg.services.session_inputs import InputDisposition
 from zerg.services.session_inputs import InputIntent
@@ -1527,7 +1528,7 @@ def _live_queued_summary(receipt: LiveInputReceiptSnapshot) -> QueuedInputSummar
         client_request_id=receipt.client_request_id,
         durable_event_id=receipt.durable_event_id,
         text=receipt.text,
-        intent=receipt.intent if receipt.intent in (INPUT_INTENT_AUTO, INPUT_INTENT_FOLLOW_UP, INPUT_INTENT_STEER) else INPUT_INTENT_AUTO,
+        intent=intent if (intent := canonical_intent(receipt.intent)) in VALID_INTENTS else INPUT_INTENT_AUTO,
         status=receipt.status,
         disposition="accepted",
         delivery_status=receipt.status,
@@ -1875,7 +1876,7 @@ def _live_receipt_response(
         live_input_id=receipt.id,
         client_request_id=receipt.client_request_id,
         turn=summary.turn,
-        intent=receipt.intent if receipt.intent in (INPUT_INTENT_AUTO, INPUT_INTENT_FOLLOW_UP, INPUT_INTENT_STEER) else INPUT_INTENT_AUTO,
+        intent=intent if (intent := canonical_intent(receipt.intent)) in VALID_INTENTS else INPUT_INTENT_AUTO,
         queued=recent,
     )
 
@@ -2644,7 +2645,7 @@ async def _steer_console_session_input(
     if attachments:
         await delete_input_uploads(owner_id=owner_id, session_id=source_session.id, receipt_id=receipt_id)
     # The turn finished between the check and the adapter: the client offers
-    # "Queue instead" for exactly this code.
+    # "Follow up instead" for exactly this code.
     ended = code in {"turn_ended", "turn_not_steerable"}
     if ended and starts_turn_instead:
         # `auto` was "now", and now there is no turn to enter: start one. The
@@ -2694,6 +2695,8 @@ async def _enqueue_console_turn_input(
     or a conflict.
     """
     client_request_id = body.client_request_id
+    # A Console turn is started either way; follow_up only says the sender chose to wait.
+    console_intent = INPUT_INTENT_FOLLOW_UP if body.intent == INPUT_INTENT_FOLLOW_UP else INPUT_INTENT_AUTO
     group_id: str | None = None
     stored_refs: list[dict] = []
 
@@ -2745,6 +2748,7 @@ async def _enqueue_console_turn_input(
         "message": body.text,
         "client_request_id": client_request_id,
         "report_id": body.report_id,
+        "intent": console_intent,
     }
     if uploads is not None:
         enqueue_kwargs.update(attachments=stored_refs, attachments_digest=uploads.console_digest, receipt_id=group_id)
@@ -2835,7 +2839,7 @@ async def _enqueue_console_turn_input(
         live_input_id=str(turn.receipt_id) if getattr(turn, "receipt_id", None) is not None else None,
         client_request_id=client_request_id,
         turn=_console_turn_response(turn),
-        intent=INPUT_INTENT_AUTO,
+        intent=console_intent,
         queued=[],
     )
 
@@ -2995,7 +2999,7 @@ async def _create_catalog_session_input_response(
 
     # A turn start is dispatched only at an observed turn boundary, because a
     # provider answers a mid-turn send from a queue it holds in memory. `auto`
-    # and `queue` differ only in whether that boundary is used straight away.
+    # and `follow_up` differ only in whether that boundary is used straight away.
     #
     # turn start is also ordered, and the ordering decision is made under the same
     # per-session lock the drain takes: a receipt the drain has already claimed

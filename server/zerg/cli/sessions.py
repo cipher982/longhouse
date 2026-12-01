@@ -734,7 +734,7 @@ def _report_continue_outcome(body: dict[str, object], *, session_id: str, steer:
         typer.secho(f"Delivery outcome unknown for {session_id}.", fg=typer.colors.YELLOW, bold=True)
         typer.echo(f"Receipt: {receipt_id}")
         typer.echo("Read the target transcript before sending again: this message may already have landed.")
-    elif steer or body.get("intent") == "steer":
+    elif body.get("intent", "steer" if steer else None) == "steer":
         typer.secho(f"Steered into {session_id}'s running turn.", fg=typer.colors.CYAN, bold=True)
         typer.echo(f"Receipt: {receipt_id}")
         typer.echo("Best effort: the provider applies this at its next steer point, not instantly.")

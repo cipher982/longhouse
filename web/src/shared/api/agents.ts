@@ -98,7 +98,7 @@ export interface AgentSession {
   checklist?: SessionChecklist | null;
   /** The most recent turn the provider reported as finished. */
   last_turn?: AgentSessionLastTurn | null;
-  /** Model, effort and context size from the provider's last turn-ending response. */
+  /** Model, effort and context size from the provider's last model response (step). */
   usage_latest?: {
     model?: string | null;
     effort?: string | null;

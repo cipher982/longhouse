@@ -2314,6 +2314,8 @@ class CatalogDaemon:
             return self._error(request, "invalid_request", "console turn is missing required fields")
         if "model" in data and data["model"] is not None and (not isinstance(data["model"], str) or len(data["model"]) > 255):
             return self._error(request, "invalid_request", "console turn model must be a string of at most 255 characters or null")
+        if data.get("intent", "auto") not in {"auto", "follow_up"}:
+            return self._error(request, "invalid_request", "console turn intent must be auto or follow_up")
         try:
             uuid.UUID(str(data["session_id"]))
             data["created_at"] = _parse_datetime(data["created_at"], "console turn.created_at")

@@ -871,8 +871,8 @@ class SessionTask(AgentsBase):
 class SessionInput(AgentsBase):
     """Durable user-originated input for a managed session.
 
-    Holds queued drafts that drain at the next safe turn boundary and records the effective delivery
-    mode (turn_start, steer, or queued) chosen by the dispatch path.
+    One row per send: the sender's intent (auto, steer or follow_up) and its delivery status.
+    Rows still `queued` start the session's next turn when the current one ends.
     """
 
     __tablename__ = "session_inputs"
