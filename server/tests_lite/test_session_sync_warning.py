@@ -161,3 +161,29 @@ def test_sync_warning_is_none_when_healthy_offline_stale_or_catalog_unavailable(
 
     monkeypatch.setattr(storage_v2_workspace, "machine_heartbeats", _raise_catalog_error)
     assert storage_v2_workspace._session_sync_warning(owner_id=1, device_id="cube-ws") is None
+
+    # A single unrelated blocked source on the machine must not flag every healthy session.
+    blocked_other_source_row = _heartbeat_row(
+        received_at=now,
+        raw_json={
+            "shipping_progress": {
+                "observed_at": now.isoformat(),
+                "pending_work": False,
+                "stalled": False,
+                "seconds_without_progress": 0,
+            },
+            "storage_v2_outbox": {
+                "error": None,
+                "blocked_source_count": 1,
+                "unresolved_blocked_source_count": 1,
+                "pending_count": 0,
+            },
+        },
+    )
+    blocked_other_source_row["ship_successes_1h"] = 100
+    monkeypatch.setattr(
+        storage_v2_workspace,
+        "machine_heartbeats",
+        lambda **_kwargs: {"heartbeats": [blocked_other_source_row]},
+    )
+    assert storage_v2_workspace._session_sync_warning(owner_id=1, device_id="cube-ws") is None

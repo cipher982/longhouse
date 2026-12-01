@@ -2116,11 +2116,26 @@ pub struct PayloadReconciliation {
     pub missing_cleared: usize,
 }
 
+fn is_append_only_file_provider(provider: &str) -> bool {
+    matches!(
+        provider,
+        "claude" | "codex" | "antigravity" | "gemini" | "pi" | "omp"
+    )
+}
+
 fn source_file_intact_for_reprepare(
+    provider: Option<&str>,
     source_path: &str,
     range_end: u64,
     stored_incarnation: Option<&str>,
 ) -> bool {
+    // Only append-only file-backed JSONL providers use byte offsets directly
+    // against `source_path`. Store-backed providers (Cursor, OpenCode) track
+    // logical snapshot positions rather than file byte lengths, so their rows
+    // must remain blocked as `payload_missing`.
+    if !provider.is_some_and(is_append_only_file_provider) {
+        return false;
+    }
     let Some(stored_incarnation) = stored_incarnation else {
         return false;
     };
@@ -2139,10 +2154,11 @@ fn source_file_intact_for_reprepare(
 ///
 /// Run at startup, before anything ships. An orphaned file wastes space and is
 /// deleted. When a row's frozen payload is missing:
-/// - If the original source file is still intact on disk through `range_end`
-///   with a matching file incarnation, clear the stale pending row so the
-///   shipper re-prepares from disk (and resyncs via the host manifest if that
-///   range was already accepted before a crash).
+/// - If the row belongs to an append-only file-backed provider and the original
+///   source file is still intact on disk through `range_end` with a matching
+///   file incarnation, clear the stale pending row so the shipper re-prepares
+///   from disk (and resyncs via the host manifest if that range was already
+///   accepted before a crash).
 /// - Otherwise hold the row blocked as `payload_missing` so evidence-at-risk
 ///   stays visible until inspected.
 pub fn reconcile_frozen_payloads(conn: &Connection) -> Result<PayloadReconciliation> {
@@ -2155,7 +2171,8 @@ pub fn reconcile_frozen_payloads(conn: &Connection) -> Result<PayloadReconciliat
     let rows = {
         let mut statement = tx.prepare(
             "SELECT p.source_epoch, p.envelope_id, p.source_path, p.range_end,
-                    p.media_objects_path, p.request_body_path, r.file_incarnation
+                    p.media_objects_path, p.request_body_path,
+                    r.provider, r.file_incarnation
              FROM pending_source_envelope p
              LEFT JOIN source_epoch_registry r ON r.source_epoch = p.source_epoch",
         )?;
@@ -2169,6 +2186,7 @@ pub fn reconcile_frozen_payloads(conn: &Connection) -> Result<PayloadReconciliat
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2185,6 +2203,7 @@ pub fn reconcile_frozen_payloads(conn: &Connection) -> Result<PayloadReconciliat
         range_end,
         media_path,
         request_path,
+        provider,
         file_incarnation,
     ) in rows
     {
@@ -2200,6 +2219,7 @@ pub fn reconcile_frozen_payloads(conn: &Connection) -> Result<PayloadReconciliat
         if absent_paths.is_empty() {
             referenced.extend(present_paths);
         } else if source_file_intact_for_reprepare(
+            provider.as_deref(),
             &source_path,
             range_end,
             file_incarnation.as_deref(),
@@ -3441,6 +3461,75 @@ mod tests {
         if let Some(media_rel) = media_path {
             assert!(!root.join(media_rel).exists());
         }
+    }
+
+    #[test]
+    fn reconciliation_keeps_truncated_and_store_provider_rows_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let truncated_path = dir.path().join("truncated.jsonl");
+        std::fs::write(&truncated_path, vec![b'x'; 256]).unwrap();
+        let truncated_incarnation = crate::state::file_identity::identity_from_metadata(
+            &std::fs::metadata(&truncated_path).unwrap(),
+        )
+        .unwrap();
+
+        let cursor_db_path = dir.path().join("state.vscdb");
+        std::fs::write(&cursor_db_path, vec![b'y'; 4096]).unwrap();
+        let cursor_incarnation = crate::state::file_identity::identity_from_metadata(
+            &std::fs::metadata(&cursor_db_path).unwrap(),
+        )
+        .unwrap();
+
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let root = crate::state::payload_store::root_for_connection(&conn).unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+
+        let truncated_epoch = Uuid::new_v4();
+        conn.execute(
+            "INSERT INTO source_epoch_registry (
+                source_epoch, provider, opaque_source_id, file_incarnation,
+                start_reason, max_observed_len, created_at, updated_at
+             ) VALUES (?1, 'claude', 'src-trunc', ?2, 'initial', 256, ?3, ?3)",
+            params![truncated_epoch.to_string(), truncated_incarnation, now],
+        )
+        .unwrap();
+        let mut truncated_env = candidate(truncated_epoch, truncated_path.to_str().unwrap());
+        truncated_env.range_end = 256;
+        persist_or_load(&mut conn, &truncated_env).unwrap();
+
+        let cursor_epoch = Uuid::new_v4();
+        conn.execute(
+            "INSERT INTO source_epoch_registry (
+                source_epoch, provider, opaque_source_id, file_incarnation,
+                start_reason, max_observed_len, created_at, updated_at
+             ) VALUES (?1, 'cursor', 'src-cursor', ?2, 'initial', 4096, ?3, ?3)",
+            params![cursor_epoch.to_string(), cursor_incarnation, now],
+        )
+        .unwrap();
+        let mut cursor_env = candidate(cursor_epoch, cursor_db_path.to_str().unwrap());
+        cursor_env.request_body_zstd = b"distinct-cursor-request-body".to_vec();
+        persist_or_load(&mut conn, &cursor_env).unwrap();
+
+        // Truncate the JSONL file below range_end, and remove request payloads for both.
+        std::fs::write(&truncated_path, b"tiny").unwrap();
+        for epoch in [truncated_epoch, cursor_epoch] {
+            let req_path: Option<String> = conn
+                .query_row(
+                    "SELECT request_body_path FROM pending_source_envelope WHERE source_epoch = ?1",
+                    [epoch.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            std::fs::remove_file(root.join(req_path.unwrap())).unwrap();
+        }
+
+        let report = super::reconcile_frozen_payloads(&conn).unwrap();
+        assert_eq!(
+            report.missing_cleared, 0,
+            "neither truncated file nor cursor store row may be auto-cleared"
+        );
+        assert_eq!(report.missing_blocked, 2);
+        assert_eq!(super::count(&conn).unwrap(), 2);
     }
 
     #[test]

@@ -474,9 +474,12 @@
     {
       "path": "engine/src/state/pending_source_envelope.rs",
       "providers": [
+        "antigravity",
         "claude",
         "codex",
-        "cursor"
+        "cursor",
+        "omp",
+        "pi"
       ]
     },
     {

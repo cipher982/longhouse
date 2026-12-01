@@ -599,22 +599,36 @@ impl DaemonState {
                     }
                     if result.had_fatal_db_error {
                         self.task_context.db_pool.clear_idle();
-                        // Probe our own shipper DB rather than trusting a third-party
-                        // provider SQLite error (e.g. OpenCode or Cursor).
-                        let local_db_probe = self
-                            .conn
-                            .query_row("SELECT count(*) FROM pending_source_envelope", [], |row| {
-                                row.get::<_, i64>(0)
-                            })
-                            .and_then(|_| {
-                                self.conn.query_row(
+                        // Probe both the daemon's long-lived connection and a fresh
+                        // pooled connection to our own shipper DB (never a third-party
+                        // provider DB like OpenCode/Cursor): in a WAL/SHM unlink split-brain
+                        // `self.conn` can keep reading its deleted sidecars while newly opened
+                        // connections fail with SQLITE_CORRUPT / SQLITE_IOERR.
+                        let probe_shipper_db =
+                            |conn: &rusqlite::Connection| -> rusqlite::Result<()> {
+                                conn.query_row(
+                                    "SELECT count(*) FROM pending_source_envelope",
+                                    [],
+                                    |row| row.get::<_, i64>(0),
+                                )?;
+                                conn.query_row(
                                     "SELECT count(*) FROM session_phase_state",
                                     [],
                                     |row| row.get::<_, i64>(0),
-                                )
+                                )?;
+                                Ok(())
+                            };
+                        let local_db_probe = probe_shipper_db(&self.conn)
+                            .map_err(anyhow::Error::from)
+                            .and_then(|()| {
+                                let mut fresh = self.task_context.db_pool.get()?;
+                                let res = probe_shipper_db(&fresh).map_err(anyhow::Error::from);
+                                if res.is_err() {
+                                    fresh.discard();
+                                }
+                                res
                             });
-                        if let Err(probe_err) = local_db_probe {
-                            let probe_anyhow = anyhow::Error::from(probe_err);
+                        if let Err(probe_anyhow) = local_db_probe {
                             if crate::state::db::is_fatal_sqlite_storage_error(&probe_anyhow) {
                                 self.consecutive_fatal_db_errors += 1;
                                 tracing::error!(

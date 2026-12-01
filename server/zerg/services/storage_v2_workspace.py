@@ -55,7 +55,6 @@ _SYNC_WARNING_REASONS = frozenset(
     {
         "storage_v2_outbox_unreadable",
         "ship_stalled",
-        "storage_v2_sources_blocked",
         "spool_dead",
     }
 )
