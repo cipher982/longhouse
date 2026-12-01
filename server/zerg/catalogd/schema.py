@@ -843,25 +843,45 @@ def _reconcile_vocabulary(engine: Engine) -> None:
 
     Gated by its own ``catalog_meta`` marker, not ``CATALOG_SCHEMA_VERSION``.
     Measured on the largest dogfood catalog (844k facts, 531k renamed): 6.8 s
-    in one transaction. A legacy row whose step-named twin already exists (same
-    source line) is a duplicate and is dropped.
+    in one transaction, which takes the write lock before reading the marker
+    so a concurrent writer cannot fail it halfway. A legacy row whose
+    step-named twin already exists (the same source line, re-shipped) is a
+    duplicate and is dropped; no other legacy row is.
     """
 
-    with engine.begin() as connection:
-        marker = connection.execute(select(catalog_meta.c.vocabulary_generation).where(catalog_meta.c.singleton == 1)).scalar_one()
-        if marker == VOCABULARY_GENERATION:
-            return
-        tables = set(inspect(connection).get_table_names())
-        placeholders = ", ".join("?" for _ in _LEGACY_STEP_FACT_KINDS)
-        if "session_provider_facts" in tables:
-            connection.exec_driver_sql(
-                f"UPDATE OR IGNORE session_provider_facts SET kind = 'step.' || substr(kind, 6) WHERE kind IN ({placeholders})",
-                _LEGACY_STEP_FACT_KINDS,
-            )
-            connection.exec_driver_sql(f"DELETE FROM session_provider_facts WHERE kind IN ({placeholders})", _LEGACY_STEP_FACT_KINDS)
-        if "live_session_input_receipts" in tables:
-            connection.exec_driver_sql("UPDATE live_session_input_receipts SET intent = 'follow_up' WHERE intent = 'queue'")
-        connection.execute(catalog_meta.update().where(catalog_meta.c.singleton == 1).values(vocabulary_generation=VOCABULARY_GENERATION))
+    with engine.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            marker = connection.execute(select(catalog_meta.c.vocabulary_generation).where(catalog_meta.c.singleton == 1)).scalar_one()
+            if marker != VOCABULARY_GENERATION:
+                _rename_vocabulary_rows(connection)
+                connection.execute(
+                    catalog_meta.update().where(catalog_meta.c.singleton == 1).values(vocabulary_generation=VOCABULARY_GENERATION)
+                )
+        except BaseException:
+            connection.rollback()
+            raise
+        connection.commit()
+
+
+def _rename_vocabulary_rows(connection: Connection) -> None:
+    tables = set(inspect(connection).get_table_names())
+    placeholders = ", ".join("?" for _ in _LEGACY_STEP_FACT_KINDS)
+    if "session_provider_facts" in tables:
+        connection.exec_driver_sql(
+            f"UPDATE OR IGNORE session_provider_facts SET kind = 'step.' || substr(kind, 6) WHERE kind IN ({placeholders})",
+            _LEGACY_STEP_FACT_KINDS,
+        )
+        connection.exec_driver_sql(
+            f"DELETE FROM session_provider_facts WHERE kind IN ({placeholders}) AND EXISTS ("
+            "SELECT 1 FROM session_provider_facts twin WHERE twin.session_id = session_provider_facts.session_id "
+            "AND twin.source_epoch = session_provider_facts.source_epoch "
+            "AND twin.source_position = session_provider_facts.source_position "
+            "AND twin.kind = 'step.' || substr(session_provider_facts.kind, 6))",
+            _LEGACY_STEP_FACT_KINDS,
+        )
+    if "live_session_input_receipts" in tables:
+        connection.exec_driver_sql("UPDATE live_session_input_receipts SET intent = 'follow_up' WHERE intent = 'queue'")
 
 
 def _reconcile_session_render_state(engine: Engine) -> None:

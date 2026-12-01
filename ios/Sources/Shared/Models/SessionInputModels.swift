@@ -289,7 +289,7 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
     }
 }
 
-/// The composer's "N messages queued" line, read from the served receipts.
+/// The composer's "N messages wait for this turn to end" line, read from the served receipts.
 ///
 /// The queue is shared by every sender into a session. Counting it once at send
 /// time left the line stale after the queue drained, and counting an agent's

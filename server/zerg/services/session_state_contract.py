@@ -1115,8 +1115,8 @@ def helm_idle_persists(
 # one, and a turn start parks rather than dispatching into a turn whose state is unknown.
 # Whether a *present* activity observation is still fresh is the head reducer's
 # decision, and this gate inherits it rather than second-guessing it.
-SEND_DISPATCHABLE_ACTIVITY_STATES = frozenset({"quiescent", "blocked"})
-# A turn that STEER can enter. The composer's steer capability, the router's
+TURN_START_DISPATCHABLE_ACTIVITY_STATES = frozenset({"quiescent", "blocked"})
+# A turn a steer can enter. The composer's steer capability, the router's
 # delivery gate and `send_affordance`'s "this target is executing" all read this
 # one set, so the phone cannot offer a steer the server would refuse (or, the
 # 2026-10-01 case, queue a message the placeholder said it was steering).

@@ -2044,15 +2044,15 @@ struct SessionModelsTests {
         #expect(response.queuedElsewhereCount(excluding: ["ios-FF4C5568-6033-4EC8-AC2C-6D90BDACD37B"]) == 1)
         #expect(
             SessionComposerControlState.queuedIndicatorText(total: 2, elsewhere: 1)
-                == "2 messages queued (1 from another sender) — will send at next turn boundary."
+                == "2 messages (1 from another sender) wait for this turn to end."
         )
         #expect(
             SessionComposerControlState.queuedIndicatorText(total: 1, elsewhere: 1)
-                == "1 message queued (from another sender) — will send at next turn boundary."
+                == "1 message (from another sender) waits for this turn to end."
         )
         #expect(
             SessionComposerControlState.queuedIndicatorText(total: 1, elsewhere: 0)
-                == "1 message queued — will send at next turn boundary."
+                == "1 message waits for this turn to end."
         )
     }
 

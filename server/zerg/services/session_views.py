@@ -446,7 +446,7 @@ def project_compat_capabilities_from_state(
             # thinking: `thinking` is the most common phase of a turn, and this
             # used to demand `executing` (a tool in flight), so the phone's
             # composer read "Steer this turn" while offering only a queue. The
-            # phase set is the one the router gates STEER on.
+            # phase set is the one the router gates a steer on.
             "can_steer_active_turn": (
                 send_available
                 and session_state.activity.state in STEERABLE_ACTIVITY_STATES
@@ -546,7 +546,10 @@ class SessionCapabilitiesResponse(BaseModel):
     )
     default_input_intent: Literal["auto", "steer", "follow_up", "none"] = Field(
         "none",
-        description="Default POST input intent clients should use for the primary send action",
+        description=(
+            "What the primary Send does right now: steer the running turn, wait for it to end (follow_up, only when "
+            "the provider cannot steer), or start a turn (auto). Clients still post auto; the server decides on arrival."
+        ),
     )
     composer_enabled: bool = Field(False, description="True when clients should render an enabled composer")
     composer_placeholder: str = Field("Type a message...", description="Default composer placeholder text")

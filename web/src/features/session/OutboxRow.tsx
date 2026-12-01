@@ -10,7 +10,7 @@
 /**
  * Where a send is until its transcript echo retires the row:
  * - `sending`: this page's request is out, or a non-steer receipt is delivering.
- * - `followUp`: a follow-up waiting at the server for the running turn to end.
+ * - `follow-up`: a follow-up waiting at the server for the running turn to end.
  * - `waiting`: any other input waiting at the server (behind an older input,
  *   or re-queued after a transport failure).
  * - `steering`: a steer the provider takes at the running turn's next step.
@@ -18,7 +18,7 @@
  */
 export type OutboxEntryState =
   | "sending"
-  | "followUp"
+  | "follow-up"
   | "waiting"
   | "steering"
   | "delivered"
@@ -66,7 +66,7 @@ export interface OutboxEntry {
  */
 export const OUTBOX_STATE_LABEL: Record<OutboxEntryState, string> = {
   sending: "Sending…",
-  followUp: "Follows up after this turn",
+  "follow-up": "Follows up after this turn",
   waiting: "Waiting to send",
   steering: "Steering at next step",
   delivered: "Delivered",
@@ -92,7 +92,7 @@ export function receiptOutboxState(
   status: string | null | undefined,
   steerAwaitingEcho: boolean,
 ): OutboxEntryState | null {
-  if (status === "queued") return isFollowUpIntent(intent) ? "followUp" : "waiting";
+  if (status === "queued") return isFollowUpIntent(intent) ? "follow-up" : "waiting";
   if (status === "delivering") return intent === "steer" ? "steering" : "sending";
   if (status === "delivered") {
     return intent === "steer" && steerAwaitingEcho ? "steering" : "delivered";

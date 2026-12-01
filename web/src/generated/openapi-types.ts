@@ -6607,7 +6607,7 @@ export interface components {
             input_mode: "live" | "console" | "offline" | "read_only";
             /**
              * Default Input Intent
-             * @description Default POST input intent clients should use for the primary send action
+             * @description What the primary Send does right now: steer the running turn, wait for it to end (follow_up, only when the provider cannot steer), or start a turn (auto). Clients still post auto; the server decides on arrival.
              * @default none
              * @enum {string}
              */

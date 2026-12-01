@@ -5127,7 +5127,9 @@ def _validate_storage_identity_fields(params: dict) -> None:
 
 # Engines released before the turn/step vocabulary (2026-12) name per-response
 # facts `turn.*`. Map them on ingest until every machine runs a step-naming
-# engine, then delete this table (and its test).
+# engine, then delete this table (and its test). One direction only: a Runtime
+# Host must run this build before any machine runs a step-naming engine, which
+# the release order (hosted deploy, then `make release`) already guarantees.
 LEGACY_PROVIDER_FACT_KINDS = {
     "turn.usage": "step.usage",
     "turn.thinking": "step.thinking",

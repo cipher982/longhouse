@@ -470,7 +470,7 @@ async def live_control_session_activity_state(session_id: UUID | str, *, owner_i
     Both input semantics need it. A turn start is dispatched only at an observed turn
     boundary: the providers answer a mid-turn send by parking the text in
     whatever volatile queue they keep for mid-turn input, which is not durable
-    and looks exactly like a completed delivery. STEER is defined as entering a
+    and looks exactly like a completed delivery. A steer is defined as entering a
     running turn, so anything else is refused rather than silently upgraded to
     a new turn.
 
@@ -545,7 +545,7 @@ def _is_transient_delivery_failure(result: "ManagedControlDispatchResult") -> bo
 # Engine claim budgets for durable Antigravity input dispatches.
 # A turn start (`6.0s`) sits inside the engine RPC budget (`10s`), the HTTP route wait
 # budget (`10.0s`), and `RequestTimeoutMiddleware` (`15.0s`).
-# STEER (`30.0s`) runs inside a shielded background task (`35s` RPC < `60s`
+# A steer (`30.0s`) runs inside a shielded background task (`35s` RPC < `60s`
 # `delivering` sweeper), allowing mid-turn steers across 15-30s tool calls.
 ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS = 6.0
 ANTIGRAVITY_DURABLE_SEND_RPC_TIMEOUT_SECS = 10

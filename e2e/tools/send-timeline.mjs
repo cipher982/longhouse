@@ -238,7 +238,7 @@ for (const [index, click] of clicks.entries()) {
   if (idleAtClick && accepted?.status === 200 && /"outcome":"sent"/.test(accepted.body ?? "")) {
     // Anchor on the click: the DOM can flip before Playwright reports the
     // response, and "Sending…" can be shorter than one sample.
-    const settled = firstAfter(click.t, (e) => e.what === "outbox" && /(^|; )(delivered|steering|followUp|waiting):/.test(e.value ?? ""));
+    const settled = firstAfter(click.t, (e) => e.what === "outbox" && /(^|; )(delivered|steering|follow-up|waiting):/.test(e.value ?? ""));
     const busy = firstAfter(click.t, (e) => e.what === "head" && e.value && !/^idle$/i.test(e.value));
     sentBeforeBusy = Boolean(settled) && (!busy || settled.t <= busy.t);
   }

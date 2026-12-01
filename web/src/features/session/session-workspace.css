@@ -1870,11 +1870,11 @@ button.timeline-pane__status-chip:hover {
 .tl-msg--outbox-delivered .tl-msg__node-ring {
   box-shadow: inset 0 0 0 1px rgba(226, 190, 112, 0.9);
 }
-.tl-msg--outbox-followUp .tl-msg__body,
+.tl-msg--outbox-follow-up .tl-msg__body,
 .tl-msg--outbox-waiting .tl-msg__body {
   opacity: 0.5;
 }
-.tl-msg--outbox-followUp .tl-msg__node-ring,
+.tl-msg--outbox-follow-up .tl-msg__node-ring,
 .tl-msg--outbox-waiting .tl-msg__node-ring {
   box-shadow: none;
   box-sizing: border-box;

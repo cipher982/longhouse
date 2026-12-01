@@ -3452,7 +3452,7 @@ describe("SessionChat", () => {
       ).not.toBeNull();
       await waitFor(() =>
         expect(lastOutbox(onOutboxChange)).toMatchObject([
-          { text, state: "followUp" },
+          { text, state: "follow-up" },
         ]),
       );
       expect(lastOutbox(onOutboxChange)).toHaveLength(1);
@@ -3650,7 +3650,7 @@ describe("SessionChat", () => {
 
       await waitFor(() => {
         const [entry] = lastOutbox(onOutboxChange);
-        expect(entry).toMatchObject({ text: "after this", state: "followUp" });
+        expect(entry).toMatchObject({ text: "after this", state: "follow-up" });
         expect(entry.actions?.map((action) => action.label)).toEqual([
           "Cancel",
         ]);

@@ -1619,7 +1619,7 @@ describe("TimelinePane outbox", () => {
           {
             key: "b",
             text: "after this",
-            state: "followUp",
+            state: "follow-up",
             actions: [{ label: "Cancel", onClick: onCancel }],
           },
         ]}
@@ -1630,7 +1630,7 @@ describe("TimelinePane outbox", () => {
     const rows = screen.getAllByTestId("session-outbox-row");
     expect(rows.map((row) => row.getAttribute("data-outbox-state"))).toEqual([
       "sending",
-      "followUp",
+      "follow-up",
     ]);
     expect(rows[0]).toHaveTextContent("Sending…");
     expect(rows[1]).toHaveTextContent("Follows up after this turn");
@@ -1727,7 +1727,7 @@ describe("TimelinePane outbox", () => {
         onSelectKey={vi.fn()}
         outbox={[
           { key: "a", text: "Reply with exactly one word", state: "delivered" },
-          { key: "b", text: "after this", state: "followUp" },
+          { key: "b", text: "after this", state: "follow-up" },
         ]}
       />,
     );
@@ -1735,7 +1735,7 @@ describe("TimelinePane outbox", () => {
     const order = [
       ...document.querySelectorAll('[data-testid="session-outbox-row"], #event--3, #event-1'),
     ].map((node) => node.getAttribute("data-outbox-state") ?? node.id);
-    expect(order).toEqual(["event-1", "delivered", "event--3", "followUp"]);
+    expect(order).toEqual(["event-1", "delivered", "event--3", "follow-up"]);
     expect(screen.getAllByTestId("session-outbox-row")[0]).toHaveTextContent("Delivered");
   });
 

@@ -2510,13 +2510,14 @@ export function SessionChat({
     // Labels match iOS (WebTranscriptPayloadBuilder.submittedStatus): they
     // come from the receipt's status and the intent the server applied.
     const waitingState = (intent: string | null | undefined): OutboxEntryState =>
-      isFollowUpIntent(intent) ? "followUp" : "waiting";
+      isFollowUpIntent(intent) ? "follow-up" : "waiting";
     // A running Console turn's receipt says how far its input got.
     const consoleTurnState = (
       intent: string | null | undefined,
       status: string | null | undefined,
     ): OutboxEntryState =>
-      receiptOutboxState(intent, status ?? "delivering", false) ?? "delivered";
+      receiptOutboxState(intent, status ?? "delivering", false) ??
+      (status === "failed" ? "failed" : "unconfirmed");
     const failed: OutboxEntry[] = [];
     const inFlight: OutboxEntry[] = [];
     const queued: OutboxEntry[] = [];
@@ -2890,7 +2891,11 @@ export function SessionChat({
           : "Waiting";
   const turnNoticeText = canSteerNow
     ? "Enter steers this into the running turn. Tab follows up after it ends."
-    : "Enter follows up after the running turn.";
+    : canFollowUpNow
+      ? "Enter follows up after the running turn."
+      : followUpsFull
+        ? "Too many follow-ups are waiting for this turn to end."
+        : "Wait for the running turn to end.";
 
   // Composer status line: ember + the server's working label + a mono timer
   // while a turn is active, ember + the server's attention copy when a
@@ -3051,7 +3056,7 @@ export function SessionChat({
                   ? row.last_error ||
                     "Not confirmed — retry with the same request"
                   : OUTBOX_STATE_LABEL[
-                      isFollowUpIntent(row.intent) ? "followUp" : "waiting"
+                      isFollowUpIntent(row.intent) ? "follow-up" : "waiting"
                     ]}
               </span>
               {row.status === "queued" ? (
@@ -3433,7 +3438,7 @@ export function SessionChat({
                         : pendingInput.phase === "queued"
                           ? OUTBOX_STATE_LABEL[
                               isFollowUpIntent(pendingInput.intent)
-                                ? "followUp"
+                                ? "follow-up"
                                 : "waiting"
                             ]
                           : pendingInput.phase === "active"

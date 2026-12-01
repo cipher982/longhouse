@@ -96,7 +96,7 @@ enum SessionComposerControlState {
     /// bubble only for what it sent, so a message another sender parked is named
     /// rather than counted silently ("two queued" beside one bubble read as a bug).
     static func queuedIndicatorText(total: Int, elsewhere: Int) -> String {
-        let base = total == 1 ? "1 message queued" : "\(total) messages queued"
+        let base = total == 1 ? "1 message" : "\(total) messages"
         let origin: String
         if elsewhere <= 0 {
             origin = ""
@@ -105,7 +105,7 @@ enum SessionComposerControlState {
         } else {
             origin = " (\(elsewhere) from another sender)"
         }
-        return "\(base)\(origin) — will send at next turn boundary."
+        return "\(base)\(origin) \(total == 1 ? "waits" : "wait") for this turn to end."
     }
 
     static func placeholder(for detail: SessionDetail, asOf now: Date) -> String {
@@ -442,8 +442,8 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                 .accessibilityIdentifier("session-chat-stop-error")
         case .failed(let count):
             Text(count == 1
-                 ? "1 queued message failed to send."
-                 : "\(count) queued messages failed to send.")
+                 ? "1 waiting message failed to send."
+                 : "\(count) waiting messages failed to send.")
                 .font(.caption)
                 .foregroundStyle(Ember.ember)
                 .accessibilityIdentifier("session-chat-queued-failed")
@@ -453,7 +453,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("session-chat-queued-indicator")
         case .sent:
-            Text("Sent.")
+            Text("Delivered.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         case nil:

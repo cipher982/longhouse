@@ -2018,7 +2018,7 @@ async def _attempt_directed_input_delivery(
 
     # A coworker reads a message between tasks, not after the whole project:
     # a target with a running turn gets the message after its current tool
-    # call (STEER), as attributed peer input it may use or ignore. OMP turns
+    # call (a steer), as attributed peer input it may use or ignore. OMP turns
     # run for hours, so waiting for the turn boundary let most peer messages
     # expire undelivered (83 expired vs 35 delivered on david010, 14 days to
     # 2026-10-09). A target at a turn boundary gets an ordinary durable turn start.

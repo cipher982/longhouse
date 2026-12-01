@@ -569,7 +569,7 @@ class SessionsMixin:
         """Report whether the served projection sees a turn running right now.
 
         Delivering input uses this: a turn start is not dispatched into a running
-        turn, because the provider's mid-turn queue is not durable, and STEER
+        turn, because the provider's mid-turn queue is not durable, and a steer
         is only meaningful against one.
         """
 

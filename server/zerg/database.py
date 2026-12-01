@@ -1347,6 +1347,8 @@ def _migrate_agents_columns(engine: Engine) -> None:
                 text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_inputs'")
             ).fetchone()
             if session_inputs_exists:
+                # The follow-up intent was named `queue` before 2026-12-01.
+                conn.execute(text("UPDATE session_inputs SET intent = 'follow_up' WHERE intent = 'queue'"))
                 conn.execute(
                     text(
                         """

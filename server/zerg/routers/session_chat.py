@@ -2869,7 +2869,7 @@ async def _create_catalog_session_input_response(
         if uploads is not None and not attachments_supported(getattr(source_session, "provider", None), "console"):
             raise _attachments_unsupported(body.client_request_id)
         if body.intent == INPUT_INTENT_STEER or _auto_enters_running_turn(body):
-            # STEER enters the running Console turn through its adapter and is
+            # A steer enters the running Console turn through its adapter and is
             # never turned into a new turn. `auto` enters it too, and starts a
             # turn when none is running.
             return await _steer_console_session_input(source_session=source_session, owner_id=owner_id, body=body, db=db, uploads=uploads)
@@ -2962,15 +2962,15 @@ async def _create_catalog_session_input_response(
             )
 
     from zerg.services.live_control_catalog import live_control_session_activity_state
-    from zerg.services.session_state_contract import SEND_DISPATCHABLE_ACTIVITY_STATES
     from zerg.services.session_state_contract import STEERABLE_ACTIVITY_STATES
+    from zerg.services.session_state_contract import TURN_START_DISPATCHABLE_ACTIVITY_STATES
 
     activity_state = await live_control_session_activity_state(source_session.id, owner_id=owner_id)
-    at_turn_boundary = activity_state in SEND_DISPATCHABLE_ACTIVITY_STATES
+    at_turn_boundary = activity_state in TURN_START_DISPATCHABLE_ACTIVITY_STATES
     running_turn = activity_state in STEERABLE_ACTIVITY_STATES
 
     if body.intent == INPUT_INTENT_STEER and _provider_supports_steer(source_session) and not running_turn:
-        # STEER means "enter the turn that is running". Longhouse must not
+        # A steer means "enter the turn that is running". Longhouse must not
         # quietly turn it into a new turn: that is what a turn start is for, and the
         # difference decides which turn the answer belongs to. Anything other
         # than an observed running turn is refused, including no observation at
@@ -3554,7 +3554,7 @@ def _existing_input_response(
         outcome=outcome,
         input_id=int(existing.id),
         client_request_id=existing.client_request_id,
-        intent=existing.intent,
+        intent=canonical_intent(existing.intent),
         queued=recent,
     )
 

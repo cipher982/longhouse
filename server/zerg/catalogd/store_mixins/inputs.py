@@ -99,8 +99,8 @@ class InputsMixin:
         from zerg.services.live_session_inputs import expire_stale_live_receipts
         from zerg.services.live_session_inputs import extend_active_turn_live_receipts
         from zerg.services.live_session_inputs import sweep_stale_delivering_live_receipts
-        from zerg.services.session_state_contract import SEND_DISPATCHABLE_ACTIVITY_STATES
         from zerg.services.session_state_contract import STEERABLE_ACTIVITY_STATES
+        from zerg.services.session_state_contract import TURN_START_DISPATCHABLE_ACTIVITY_STATES
         from zerg.services.session_state_contract import input_activity_state
 
         observed_at = datetime.now(UTC)
@@ -158,7 +158,7 @@ class InputsMixin:
                         "reason": "session_not_found",
                         "commit_seq": str(_current_commit_seq(connection)),
                     }
-                if projection is None or activity_state not in SEND_DISPATCHABLE_ACTIVITY_STATES:
+                if projection is None or activity_state not in TURN_START_DISPATCHABLE_ACTIVITY_STATES:
                     orm.rollback()
                     return {
                         "claimed": False,
