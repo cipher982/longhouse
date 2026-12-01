@@ -4308,7 +4308,10 @@ def test_script_entrypoint_runs_all_provider_fake_no_token_release_surface(tmp_p
         text=True,
         capture_output=True,
         check=False,
-        timeout=90,
+        # 13 scenarios x 7 fake providers: ~48 s locally, 77.5 s on a green CI
+        # shard (2026-11-30) and over 90 s on a loaded one (2026-12-01, run
+        # 46731261129). 180 s keeps 2x headroom over the slow green run.
+        timeout=180,
     )
 
     assert result.returncode == 0, result.stderr
