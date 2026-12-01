@@ -80,7 +80,7 @@ private extension SessionDetail {
         project: String = "zerg",
         homeLabel: String = "clifford",
         canSteer: Bool = false,
-        canQueue: Bool = false,
+        canFollowUp: Bool = false,
         executing: Bool = false,
         placeholder: String = "Message",
         stateFactsJSON: String,
@@ -104,7 +104,7 @@ private extension SessionDetail {
           "userState": "active",
           "homeLabel": "\(homeLabel)",
           "capabilities": {
-            "canQueueNextInput": \(canQueue),
+            "canFollowUp": \(canFollowUp),
             "canSteerActiveTurn": \(canSteer),
             "composerPlaceholder": "\(placeholder)"
           },
@@ -335,7 +335,7 @@ private struct SessionScreenPreview: View {
                                 queuedInputCount: queuedInputCount,
                                 queuedElsewhereCount: queuedElsewhereCount,
                                 isSending: isSending,
-                                onQueueInstead: {},
+                                onFollowUpInstead: {},
                                 onDismissTurnEnded: {},
                                 onPauseRespond: { _, _, _, _ in false },
                                 onSend: { _ in },
@@ -421,7 +421,7 @@ private struct PreviewConnectionDrop: View {
         detail: .mock(
             provider: "codex",
             canSteer: true,
-            canQueue: true,
+            canFollowUp: true,
             executing: true,
             placeholder: "Steer this turn",
             stateFactsJSON: factsJSON(
@@ -474,9 +474,9 @@ private struct PreviewConnectionDrop: View {
     SessionScreenPreview(
         detail: .mock(
             provider: "omp",
-            canQueue: true,
+            canFollowUp: true,
             executing: true,
-            placeholder: "Queue for next turn",
+            placeholder: "Follow up after this turn",
             stateFactsJSON: factsJSON(
                 mode: "console",
                 activity: "executing",
@@ -506,9 +506,9 @@ private struct PreviewConnectionDrop: View {
         detail: .mock(
             provider: "claude",
             canSteer: false,
-            canQueue: true,
+            canFollowUp: true,
             executing: true,
-            placeholder: "Queue for next turn",
+            placeholder: "Follow up after this turn",
             stateFactsJSON: factsJSON(
                 activity: "executing",
                 tool: "Bash",
@@ -533,9 +533,9 @@ private struct PreviewConnectionDrop: View {
         detail: .mock(
             provider: "claude",
             canSteer: false,
-            canQueue: true,
+            canFollowUp: true,
             executing: true,
-            placeholder: "Queue for next turn",
+            placeholder: "Follow up after this turn",
             stateFactsJSON: factsJSON(
                 activity: "executing",
                 tool: "Bash",
@@ -553,7 +553,7 @@ private struct PreviewConnectionDrop: View {
         ),
         activity: claudeSparse(),
         transcript: ["Running the full restore now. This will take a while."],
-        draft: "Queue a checksum comparison for the next turn",
+        draft: "Compare the checksums after this turn",
         queuedInputCount: 2,
         queuedElsewhereCount: 1
     )
@@ -566,7 +566,7 @@ private struct PreviewConnectionDrop: View {
         detail: .mock(
             provider: "codex",
             canSteer: true,
-            canQueue: true,
+            canFollowUp: true,
             executing: true,
             placeholder: "Steer this turn",
             stateFactsJSON: factsJSON(
@@ -617,7 +617,7 @@ private struct PreviewConnectionDrop: View {
         detail: .mock(
             provider: "codex",
             canSteer: true,
-            canQueue: true,
+            canFollowUp: true,
             executing: true,
             placeholder: "Steer this turn",
             stateFactsJSON: factsJSON(
@@ -646,7 +646,7 @@ private struct PreviewConnectionDrop: View {
 #Preview("Ledger · Accessibility text") {
     SessionScreenPreview(
         detail: .mock(
-            provider: "codex", canSteer: true, canQueue: true, executing: true,
+            provider: "codex", canSteer: true, canFollowUp: true, executing: true,
             placeholder: "Steer this turn",
             stateFactsJSON: factsJSON(
                 activity: "executing", tool: "shell",
@@ -669,7 +669,7 @@ private struct PreviewConnectionDrop: View {
         detail: .mock(
             provider: "codex",
             canSteer: true,
-            canQueue: true,
+            canFollowUp: true,
             executing: true,
             placeholder: "Steer this turn",
             stateFactsJSON: factsJSON(
@@ -699,7 +699,7 @@ private struct PreviewConnectionDrop: View {
         detail: .mock(
             provider: "claude",
             executing: true,
-            placeholder: "Queue for next turn",
+            placeholder: "Follow up after this turn",
             stateFactsJSON: factsJSON(
                 activity: "executing",
                 tool: "Bash",
@@ -731,7 +731,7 @@ private struct PreviewConnectionDrop: View {
         detail: .mock(
             provider: "claude",
             executing: true,
-            placeholder: "Queue for next turn",
+            placeholder: "Follow up after this turn",
             stateFactsJSON: factsJSON(
                 activity: "executing",
                 tool: "Bash",
@@ -779,7 +779,7 @@ private struct PreviewConnectionDrop: View {
         detail: .mock(
             provider: "claude",
             executing: true,
-            placeholder: "Queue for next turn",
+            placeholder: "Follow up after this turn",
             stateFactsJSON: factsJSON(
                 activity: "executing",
                 tool: "Bash",
@@ -1228,7 +1228,7 @@ private func updatesPausedSessionPreview() -> SessionScreenPreview {
         detail: .mock(
             provider: "codex",
             canSteer: true,
-            canQueue: true,
+            canFollowUp: true,
             executing: true,
             stateFactsJSON: factsJSON(
                 activity: "executing",
@@ -1254,7 +1254,7 @@ private func claudeFidelityPreviewDetail() -> SessionDetail {
         project: "control-plane",
         homeLabel: "cinder",
         canSteer: true,
-        canQueue: true,
+        canFollowUp: true,
         executing: true,
         placeholder: "Steer this turn",
         stateFactsJSON: factsJSON(

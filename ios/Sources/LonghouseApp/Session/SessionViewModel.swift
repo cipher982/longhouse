@@ -18,7 +18,10 @@ final class SessionViewModel: ObservableObject {
     ]
 
     @Published var detail: SessionDetail? {
-        didSet { refreshQueuedIndicator() }
+        didSet {
+            refreshQueuedIndicator()
+            refreshSubmittedInputReceipts()
+        }
     }
     /// Viewer transport only. A connected stream is not provider liveness.
     @Published private(set) var realtimeConnection: SessionRealtimeConnection = .disconnected
@@ -125,7 +128,7 @@ final class SessionViewModel: ObservableObject {
     @Published var failedInputCount: Int = 0
     @Published var submittedInputs: [SubmittedInput] = [] { didSet { transcriptRevision &+= 1 } }
     /// Identity-bound prompt for the one rejected steer awaiting an explicit
-    /// Queue instead decision. Its transcript row is hidden while this prompt
+    /// Follow up instead decision. Its transcript row is hidden while this prompt
     /// is visible, so one operation has one visible owner.
     @Published var turnEndedDraft: TurnEndedInput?
     /// Monotonic counter; each send increments it. Used so a delayed "Sent."
@@ -1250,6 +1253,7 @@ final class SessionViewModel: ObservableObject {
                         turnId: receipt.turn?.turnId,
                         runId: receipt.turn?.runId,
                         deliveryStatus: receipt.deliveryStatus,
+                        appliedIntent: receipt.intent,
                         lastError: lastError
                     )
                 case .rejected:
@@ -1570,6 +1574,7 @@ final class SessionViewModel: ObservableObject {
                     turnId: response.turn?.turnId,
                     runId: response.turn?.runId,
                     deliveryStatus: response.deliveryStatus,
+                    appliedIntent: response.intent.rawValue,
                     lastError: terminalFailure
                         ? "The turn did not complete."
                         : (phase == .couldNotConfirm ? "Delivery status is not confirmed yet." : nil)
@@ -1723,9 +1728,9 @@ final class SessionViewModel: ObservableObject {
         }
     }
 
-    /// Replaces the exact rejected steer only after the queued operation has
-    /// been durably persisted with a new request ID.
-    func queueInsteadOfSteer(
+    /// Replaces the exact rejected steer only after the follow-up operation
+    /// has been durably persisted with a new request ID.
+    func followUpInsteadOfSteer(
         clientRequestId: String,
         sessionId: String,
         appState: AppState
@@ -1747,7 +1752,7 @@ final class SessionViewModel: ObservableObject {
             text: pending.text,
             sessionId: sessionId,
             appState: appState,
-            intent: "queue",
+            intent: SessionInputIntent.followUp.rawValue,
             model: pending.model,
             attachments: pending.composerAttachments(),
             replacingClientRequestId: clientRequestId
@@ -3689,6 +3694,51 @@ final class SessionViewModel: ObservableObject {
         if queuedElsewhereCount != counts.elsewhere { queuedElsewhereCount = counts.elsewhere }
     }
 
+    /// Served receipts move this phone's own waiting and running rows along:
+    /// a send parked at the server goes on to delivering and delivered, and the
+    /// receipt's intent is the one the server applied (`steer` when an `auto`
+    /// entered a running turn). Only the row's label reads these two fields;
+    /// the phase and every send decision stay where they are. A status only
+    /// moves forward, so a detail fetched before a newer response cannot pull
+    /// a delivered row back to waiting.
+    private func refreshSubmittedInputReceipts() {
+        guard !submittedInputs.isEmpty,
+              let receipts = detail?.inputReceipts, !receipts.isEmpty else { return }
+        var served: [String: SessionInputReceipt] = [:]
+        for receipt in receipts {
+            guard let id = receipt.clientRequestId, served[id] == nil else { continue }
+            served[id] = receipt
+        }
+        var next = submittedInputs
+        var changed = false
+        for index in next.indices {
+            let input = next[index]
+            guard input.phase == .queued || input.phase == .working,
+                  let receipt = served[input.clientRequestId],
+                  let rank = Self.receiptProgressRank[receipt.status.lowercased()]
+            else { continue }
+            let currentRank = input.deliveryStatus.flatMap { Self.receiptProgressRank[$0.lowercased()] } ?? -1
+            guard rank >= currentRank else { continue }
+            if input.deliveryStatus != receipt.status {
+                next[index].deliveryStatus = receipt.status
+                changed = true
+            }
+            if input.appliedIntent != receipt.intent {
+                next[index].appliedIntent = receipt.intent
+                changed = true
+            }
+        }
+        if changed { submittedInputs = next }
+    }
+
+    /// Receipt statuses a waiting or running row can move through, in order.
+    /// Failure and cancellation stay with the send machinery that owns them.
+    private static let receiptProgressRank: [String: Int] = [
+        "queued": 0,
+        "delivering": 1,
+        "delivered": 2,
+    ]
+
     /// Console shows each of this phone's queued turns as its own bubble, so its
     /// line counts only what another sender parked: that turn has no bubble here
     /// and was otherwise invisible until it started.
@@ -3704,6 +3754,7 @@ final class SessionViewModel: ObservableObject {
         turnId: String? = nil,
         runId: String? = nil,
         deliveryStatus: String? = nil,
+        appliedIntent: String? = nil,
         linkedEventId: String? = nil,
         linkedCreatedAt: Date? = nil,
         lastError: String?
@@ -3715,6 +3766,7 @@ final class SessionViewModel: ObservableObject {
         if let turnId { submittedInputs[index].turnId = turnId }
         if let runId { submittedInputs[index].runId = runId }
         if let deliveryStatus { submittedInputs[index].deliveryStatus = deliveryStatus }
+        if let appliedIntent { submittedInputs[index].appliedIntent = appliedIntent }
         if let linkedEventId { submittedInputs[index].linkedEventId = linkedEventId }
         if let linkedCreatedAt { submittedInputs[index].linkedCreatedAt = linkedCreatedAt }
         submittedInputs[index].lastError = lastError

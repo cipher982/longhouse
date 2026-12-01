@@ -74,7 +74,8 @@ final class WebTranscriptViewTests: XCTestCase {
         XCTAssertEqual(row["kind"] as? String, "submitted")
         XCTAssertEqual(row["body"] as? String, "queued text")
         XCTAssertEqual(row["status"] as? String, "queued")
-        XCTAssertEqual(row["subtitle"] as? String, "Queued for after this turn")
+        // An `auto` send held at the server is waiting, not a follow-up.
+        XCTAssertEqual(row["subtitle"] as? String, "Waiting to send")
         XCTAssertEqual(overlay.first?["placedAtSendTime"] as? Bool, false)
         XCTAssertEqual(overlay.first?["phase"] as? String, "queued")
     }
@@ -120,11 +121,77 @@ final class WebTranscriptViewTests: XCTestCase {
             ).first?.row.subtitle
         }
         XCTAssertEqual(subtitle(.couldNotConfirm), "Not confirmed")
-        XCTAssertEqual(subtitle(.sent), "Sent")
-        XCTAssertEqual(subtitle(.working), "Sent")
+        XCTAssertEqual(subtitle(.sent), "Delivered")
+        XCTAssertEqual(subtitle(.working), "Delivered")
+        XCTAssertEqual(subtitle(.queued), "Waiting to send")
+        XCTAssertEqual(subtitle(.submitting), "Sending…")
         XCTAssertEqual(subtitle(.submitting, "reconnecting to Longhouse"), "Sending…: reconnecting to Longhouse")
+        XCTAssertEqual(subtitle(.submitting, HostLinkCopy.sendQueued), HostLinkCopy.sendQueued)
+        XCTAssertEqual(subtitle(.couldNotConfirm, HostLinkCopy.sendQueued), HostLinkCopy.sendQueued)
         XCTAssertEqual(subtitle(.needsUserDecision, "The active turn already ended."), "Needs choice: The active turn already ended.")
         XCTAssertEqual(subtitle(.failed, "provider_auth_missing: run login"), "Not delivered: provider_auth_missing: run login")
+    }
+
+    /// The label says where the message is. Web keeps the same strings
+    /// (OUTBOX_STATE_LABEL in OutboxRow.tsx).
+    func testSubmittedLabelFollowsIntentAndReceiptStatus() {
+        func label(
+            _ phase: SubmittedInputPhase,
+            intent: String = "auto",
+            applied: String? = nil,
+            status: String? = nil,
+            linkedEventId: String? = nil,
+            placed: Bool = false
+        ) -> String {
+            var input = SubmittedInput(
+                id: "r",
+                clientRequestId: "r",
+                text: "t",
+                intent: intent,
+                appliedIntent: applied,
+                phase: phase,
+                serverInputId: nil,
+                deliveryStatus: status,
+                linkedEventId: linkedEventId,
+                lastError: nil,
+                createdAt: Date(timeIntervalSince1970: 0)
+            )
+            input.placedAtSendTime = placed
+            return WebTranscriptView.submittedStatus(input)
+        }
+
+        // Waiting at the server: only an explicit follow-up waits for the turn.
+        XCTAssertEqual(label(.queued, intent: "follow_up"), "Follows up after this turn")
+        XCTAssertEqual(label(.queued, intent: "follow_up", status: "queued"), "Follows up after this turn")
+        XCTAssertEqual(label(.queued, intent: "queue"), "Follows up after this turn")
+        XCTAssertEqual(label(.queued), "Waiting to send")
+        XCTAssertEqual(label(.queued, intent: "steer"), "Waiting to send")
+
+        // Handed to the provider for a running turn: read at its next step.
+        XCTAssertEqual(label(.queued, applied: "steer", status: "delivering"), "Steering at next step")
+        XCTAssertEqual(label(.working, applied: "steer", status: "delivered"), "Steering at next step")
+        XCTAssertEqual(label(.sent, applied: "steer"), "Steering at next step")
+        XCTAssertEqual(label(.sent, intent: "steer"), "Steering at next step")
+
+        // Not a steer: delivering is still sending, delivered is delivered.
+        XCTAssertEqual(label(.queued, status: "delivering"), "Sending…")
+        XCTAssertEqual(label(.queued, intent: "follow_up", status: "delivering"), "Sending…")
+        XCTAssertEqual(label(.queued, status: "delivered"), "Delivered")
+        XCTAssertEqual(label(.working, status: "delivering"), "Sending…")
+        XCTAssertEqual(label(.sent, applied: "auto"), "Delivered")
+        XCTAssertEqual(label(.sent, intent: "follow_up"), "Delivered")
+
+        // The applied intent wins over the one sent.
+        XCTAssertEqual(label(.sent, intent: "auto", applied: "steer"), "Steering at next step")
+        XCTAssertEqual(label(.queued, intent: "auto", applied: "follow_up", status: "queued"), "Follows up after this turn")
+
+        // `sent` is terminal success: an older status cannot pull it back.
+        XCTAssertEqual(label(.sent, status: "queued"), "Delivered")
+
+        // A steer whose echo exists off the page, or a settled receipt placed
+        // at its send time, is past its steer point.
+        XCTAssertEqual(label(.sent, applied: "steer", linkedEventId: "evt-1"), "Delivered")
+        XCTAssertEqual(label(.sent, applied: "steer", status: "delivered", placed: true), "Delivered")
     }
 
     func testOverlayCarriesBoundedAttachmentSummaryAndPlacementFacts() {

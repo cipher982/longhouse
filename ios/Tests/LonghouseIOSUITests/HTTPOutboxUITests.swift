@@ -170,8 +170,8 @@ final class HTTPOutboxUITests: XCTestCase {
         XCTAssertEqual(retryPost.attachmentSha256, firstPost.attachmentSha256)
         XCTAssertEqual(retryPost.attachmentBytes, firstPost.attachmentBytes)
         XCTAssertTrue(
-            waitForWebViewText(liveWebView, containing: "Sent", timeout: Self.timeout),
-            "the server accepted the retry; turn progress belongs to the activity dock"
+            waitForWebViewText(liveWebView, containing: "Delivered", timeout: Self.timeout),
+            "the server accepted the retry and its Console turn runs; turn progress belongs to the activity dock"
         )
         XCTAssertFalse(retrySend.exists, "active Console work must not offer another send retry")
         XCTAssertFalse(
@@ -208,8 +208,8 @@ final class HTTPOutboxUITests: XCTestCase {
                 && $0.workspaceReads.contains("proof-epoch-2")
         }
         XCTAssertTrue(
-            waitForWebViewText(reopenedWebView, containing: "Sent", timeout: Self.timeout),
-            "completed Console receipt should show Sent briefly even without a transcript echo"
+            waitForWebViewText(reopenedWebView, containing: "Delivered", timeout: Self.timeout),
+            "completed Console receipt should show Delivered briefly even without a transcript echo"
         )
         XCTAssertFalse(reopenedWebView.buttons["Retry"].exists)
         let completedFrame = XCTAttachment(screenshot: app.screenshot())

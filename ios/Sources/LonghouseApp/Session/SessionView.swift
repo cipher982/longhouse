@@ -752,9 +752,9 @@ struct SessionView: View {
             attachmentIsProcessing: attachmentStore.isProcessing,
             isLoadingPickerItems: isLoadingPickerItems,
             turnEndedDraft: viewModel.turnEndedDraft?.text,
-            onQueueInstead: {
+            onFollowUpInstead: {
                 guard let draft = viewModel.turnEndedDraft else { return }
-                _ = await viewModel.queueInsteadOfSteer(
+                _ = await viewModel.followUpInsteadOfSteer(
                     clientRequestId: draft.clientRequestId,
                     sessionId: sessionId,
                     appState: appState

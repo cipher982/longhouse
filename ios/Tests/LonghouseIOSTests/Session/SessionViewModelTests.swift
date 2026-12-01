@@ -1432,6 +1432,46 @@ struct SessionViewModelTests {
         #expect(await api.sendRequests() == [])
     }
 
+    /// A build from before the follow-up rename persisted its intent as
+    /// `queue`. After the update the same operation replays as `follow_up`.
+    @Test
+    func pendingSendStoredAsQueueReplaysAsFollowUp() async throws {
+        let before = try makeWorkspace(eventId: 10, content: "Before send")
+        let api = FakeSessionWorkspaceClient(workspaces: [before])
+        let appState = AppState()
+        appState.serverURL = "https://example.longhouse.ai"
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lh-legacy-queue-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PendingInputStore(directory: directory)
+        #expect(store.save(PendingInputIntent(
+            clientRequestId: "ios-legacy-queue",
+            serverURL: appState.serverURL,
+            authGeneration: SharedAuthStore.authGeneration(for: appState.serverURL),
+            sessionId: "session-1",
+            text: "after this",
+            intent: "queue",
+            attachments: [],
+            createdAt: Date(timeIntervalSince1970: 1_000)
+        )))
+
+        let model = SessionViewModel(
+            apiFactory: { _ in api },
+            enableRealtime: false,
+            pendingInputStore: store
+        )
+        await model.start(sessionId: "session-1", appState: appState)
+        #expect(model.submittedInputs.first?.intent == "follow_up")
+
+        let retried = await model.retryPendingInput(
+            clientRequestId: "ios-legacy-queue",
+            sessionId: "session-1",
+            appState: appState
+        )
+        #expect(retried)
+        #expect(await api.sendRequests() == ["after this:follow_up"])
+    }
+
     @Test
     func structuredSendRejectionIsTerminalFailure() async throws {
         let before = try makeWorkspace(eventId: 10, content: "Before send")
@@ -1464,12 +1504,12 @@ struct SessionViewModelTests {
                 outcome: .queued,
                 inputId: 7,
                 clientRequestId: nil,
-                intent: .queue,
+                intent: .followUp,
                 queued: [
                     QueuedInputSummary(
                         id: 7,
                         text: "next",
-                        intent: .queue,
+                        intent: .followUp,
                         status: .queued,
                         lastError: nil,
                         createdAt: "2026-05-02T20:00:00Z"
@@ -1482,13 +1522,69 @@ struct SessionViewModelTests {
         let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, pendingInputStore: Self.isolatedPendingInputStore())
 
         await model.start(sessionId: "session-1", appState: appState)
-        let sent = await model.sendResult(text: "next", sessionId: "session-1", appState: appState, intent: "queue")
+        let sent = await model.sendResult(text: "next", sessionId: "session-1", appState: appState, intent: "follow_up")
 
         #expect(sent.isSuccessfulHandoff)
         #expect(model.lastSendOutcome == .queued)
         #expect(model.queuedInputCount == 1)
         #expect(model.submittedInputs.first?.phase == .queued)
         #expect(model.submittedInputs.first?.serverInputId == 7)
+    }
+
+    /// A send the server held moves on with its served receipt: an `auto` the
+    /// server delivered into the running turn reads as a steer, and a detail
+    /// fetched before that cannot pull the row back to waiting.
+    @Test
+    func servedReceiptMovesAWaitingRowOnAndNeverBack() async throws {
+        let before = try makeWorkspace(eventId: 10, content: "Before send")
+        let api = FakeSessionWorkspaceClient(
+            workspaces: [before],
+            sendResponse: SessionInputResponse(
+                outcome: .queued,
+                inputId: 7,
+                clientRequestId: nil,
+                intent: .auto,
+                queued: []
+            )
+        )
+        let appState = AppState()
+        appState.serverURL = "https://example.longhouse.ai"
+        let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, pendingInputStore: Self.isolatedPendingInputStore())
+
+        await model.start(sessionId: "session-1", appState: appState)
+        _ = await model.sendResult(text: "next", sessionId: "session-1", appState: appState)
+        let sent = try #require(model.submittedInputs.first)
+        #expect(sent.phase == .queued)
+        #expect(sent.appliedIntent == "auto")
+        #expect(WebTranscriptView.submittedStatus(sent) == "Waiting to send")
+
+        func receipt(intent: String, status: String) -> SessionInputReceipt {
+            SessionInputReceipt(clientRequestId: sent.clientRequestId, intent: intent, status: status, createdAt: nil, eventId: nil)
+        }
+        var detail = try #require(model.detail)
+
+        detail.inputReceipts = [receipt(intent: "steer", status: "delivering")]
+        model.detail = detail
+        #expect(model.submittedInputs.first?.deliveryStatus == "delivering")
+        #expect(model.submittedInputs.first.map { WebTranscriptView.submittedStatus($0) } == "Steering at next step")
+
+        detail.inputReceipts = [receipt(intent: "steer", status: "delivered")]
+        model.detail = detail
+        #expect(model.submittedInputs.first?.deliveryStatus == "delivered")
+        #expect(model.submittedInputs.first?.appliedIntent == "steer")
+        #expect(model.submittedInputs.first.map { WebTranscriptView.submittedStatus($0) } == "Steering at next step")
+        // Only the label moved; the send machinery's phase is its own.
+        #expect(model.submittedInputs.first?.phase == .queued)
+
+        detail.inputReceipts = [receipt(intent: "auto", status: "queued")]
+        model.detail = detail
+        #expect(model.submittedInputs.first?.deliveryStatus == "delivered")
+        #expect(model.submittedInputs.first.map { WebTranscriptView.submittedStatus($0) } == "Steering at next step")
+
+        // Failure stays with the code that owns it.
+        detail.inputReceipts = [receipt(intent: "steer", status: "failed")]
+        model.detail = detail
+        #expect(model.submittedInputs.first?.deliveryStatus == "delivered")
     }
 
     @Test
@@ -1962,18 +2058,18 @@ struct SessionViewModelTests {
     }
 
     @Test
-    func queueInsteadOfSteerRemovesOriginalDecisionBubble() async throws {
+    func followUpInsteadOfSteerRemovesOriginalDecisionBubble() async throws {
         let before = try makeWorkspace(eventId: 10, content: "Before send")
         let queuedResponse = SessionInputResponse(
             outcome: .queued,
             inputId: 9,
             clientRequestId: nil,
-            intent: .queue,
+            intent: .followUp,
             queued: [
                 QueuedInputSummary(
                     id: 9,
                     text: "keep going",
-                    intent: .queue,
+                    intent: .followUp,
                     status: .queued,
                     lastError: nil,
                     createdAt: "2026-05-02T20:00:00Z"
@@ -1998,13 +2094,14 @@ struct SessionViewModelTests {
         let originalRequestId = try #require(model.submittedInputs.first?.clientRequestId)
         #expect(model.turnEndedDraft?.clientRequestId == originalRequestId)
 
-        let queued = await model.queueInsteadOfSteer(
+        let queued = await model.followUpInsteadOfSteer(
             clientRequestId: originalRequestId,
             sessionId: "session-1",
             appState: appState
         )
 
         #expect(queued)
+        #expect(await api.sendRequests() == ["keep going:steer", "keep going:follow_up"])
         #expect(model.turnEndedDraft == nil)
         #expect(model.submittedInputs.count == 1)
         #expect(model.submittedInputs.first?.phase == .queued)

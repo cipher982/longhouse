@@ -734,7 +734,7 @@ struct SessionModelsTests {
               "live_control_available": true,
               "host_reattach_available": true,
               "reply_to_live_session_available": true,
-              "can_queue_next_input": true,
+              "can_follow_up": true,
               "can_steer_active_turn": false,
               "display_label": "Live on this Mac",
               "display_detail": "Longhouse can send prompts into this live session.",
@@ -1632,7 +1632,7 @@ struct SessionModelsTests {
             "live_control_available": true,
             "host_reattach_available": true,
             "reply_to_live_session_available": true,
-            "can_queue_next_input": true,
+            "can_follow_up": true,
             "can_steer_active_turn": true,
             "attach_images": true,
             "display_label": "Live on this Mac",
@@ -1682,16 +1682,40 @@ struct SessionModelsTests {
         // turns it into a steer on arrival. The hint only labels the button.
         #expect(SessionComposerControlState.primaryIntent == "auto")
         #expect(SessionComposerControlState.primaryActionHint(for: detail, asOf: before) == "steer")
-        #expect(SessionComposerControlState.showsSecondaryQueueAction(for: detail, asOf: before))
+        #expect(SessionComposerControlState.showsSecondaryFollowUpAction(for: detail, asOf: before))
         // Images ride a steer or a queue like text, so the picker stays open mid-turn.
         #expect(detail.attachImagesEnabled)
 
         #expect(detail.canSendLive)
         #expect(SessionComposerControlState.primaryActionHint(for: detail, asOf: after) == "auto")
-        #expect(!SessionComposerControlState.showsSecondaryQueueAction(for: detail, asOf: after))
+        #expect(!SessionComposerControlState.showsSecondaryFollowUpAction(for: detail, asOf: after))
         #expect(detail.attachImagesEnabled)
         #expect(SessionComposerControlState.sendAccessibilityLabel(for: detail, asOf: before) == "Send to this turn")
         #expect(SessionComposerControlState.sendAccessibilityLabel(for: detail, asOf: after) == "Send")
+        #expect(SessionComposerControlState.sendIcon(for: detail, asOf: before) == "arrow.up")
+        // Follow up is the secondary action and sends `follow_up`.
+        #expect(SessionComposerControlState.followUpIntent == "follow_up")
+
+        // A provider that cannot steer: the server holds an `auto` send until
+        // the turn ends, so the primary button reads as Follow up and there is
+        // no second choice to offer.
+        let cannotSteerJSON = String(decoding: json, as: UTF8.self)
+            .replacingOccurrences(of: "\"can_steer_active_turn\": true", with: "\"can_steer_active_turn\": false")
+            .replacingOccurrences(of: "\"default_input_intent\": \"steer\"", with: "\"default_input_intent\": \"follow_up\"")
+        let cannotSteer = try JSONDecoder.snakeCase.decodeSessionFixture(
+            SessionDetail.self,
+            from: try addingSessionStateFacts(
+                makeSessionStateFacts(activity: "executing", activityValidUntil: "2026-09-10T12:00:00Z"),
+                to: Data(cannotSteerJSON.utf8)
+            )
+        )
+        #expect(!cannotSteer.canSteerActiveTurn)
+        #expect(cannotSteer.canFollowUp)
+        #expect(SessionComposerControlState.primaryActionHint(for: cannotSteer, asOf: before) == "follow_up")
+        #expect(!SessionComposerControlState.showsSecondaryFollowUpAction(for: cannotSteer, asOf: before))
+        #expect(SessionComposerControlState.sendAccessibilityLabel(for: cannotSteer, asOf: before) == "Follow up")
+        #expect(SessionComposerControlState.sendIcon(for: cannotSteer, asOf: before) == "clock.arrow.circlepath")
+        #expect(SessionComposerControlState.primaryActionHint(for: cannotSteer, asOf: after) == "auto")
 
         // Console takes images with steer and queue too.
         let consoleData = try addingSessionStateFacts(
@@ -1707,7 +1731,7 @@ struct SessionModelsTests {
         console.originKind = "console"
         #expect(console.attachImagesEnabled)
         #expect(SessionComposerControlState.primaryActionHint(for: console, asOf: before) == "steer")
-        #expect(SessionComposerControlState.showsSecondaryQueueAction(for: console, asOf: before))
+        #expect(SessionComposerControlState.showsSecondaryFollowUpAction(for: console, asOf: before))
     }
 
     @Test
@@ -1734,7 +1758,7 @@ struct SessionModelsTests {
             "live_control_available": true,
             "host_reattach_available": true,
             "reply_to_live_session_available": true,
-            "can_queue_next_input": true,
+            "can_follow_up": true,
             "can_steer_active_turn": true,
             "display_label": "Closed",
             "display_detail": "This session has ended.",
@@ -1806,7 +1830,7 @@ struct SessionModelsTests {
             "live_control_available": false,
             "host_reattach_available": false,
             "reply_to_live_session_available": false,
-            "can_queue_next_input": false,
+            "can_follow_up": false,
             "can_steer_active_turn": false,
             "display_label": "Launching",
             "display_detail": "Setting up Codex on cinder.",
@@ -1993,13 +2017,13 @@ struct SessionModelsTests {
         {
           "outcome": "queued",
           "client_request_id": "ios-FF4C5568-6033-4EC8-AC2C-6D90BDACD37B",
-          "intent": "queue",
+          "intent": "follow_up",
           "queued": [
             {
               "live_input_id": "90088d2b-db7f-4abb-8642-b1e857d67f87",
               "client_request_id": "ios-FF4C5568-6033-4EC8-AC2C-6D90BDACD37B",
               "text": "When does the verbose bg agent text dump issue get fixed on my phone.",
-              "intent": "queue",
+              "intent": "follow_up",
               "status": "queued",
               "created_at": "2026-10-01T01:45:33Z"
             },
@@ -2007,7 +2031,7 @@ struct SessionModelsTests {
               "live_input_id": "472dd94e-4612-4563-842c-18010e78858e",
               "client_request_id": "d978c0f2b6fc47d8acd8e24fc687cbab",
               "text": "Coordinator (acf5fa9e): your OMP background work landed.",
-              "intent": "queue",
+              "intent": "follow_up",
               "status": "queued",
               "created_at": "2026-10-01T01:19:05Z"
             }
@@ -2032,6 +2056,41 @@ struct SessionModelsTests {
         )
     }
 
+    @Test
+    func followUpIntentDecodesFromTheWireAndFromTheLegacyQueueValue() throws {
+        #expect(SessionInputIntent.followUp.rawValue == "follow_up")
+        #expect(SessionInputIntent(serverValue: "follow_up") == .followUp)
+        // Builds before the rename sent and stored `queue`.
+        #expect(SessionInputIntent(serverValue: "queue") == .followUp)
+        #expect(SessionInputIntent(serverValue: "auto") == .auto)
+        #expect(SessionInputIntent(serverValue: "steer") == .steer)
+        #expect(SessionInputIntent(serverValue: "later") == nil)
+        #expect(SessionInputIntent.currentWireValue("queue") == "follow_up")
+        #expect(SessionInputIntent.currentWireValue("auto") == "auto")
+
+        let json = """
+        {
+          "outcome": "queued",
+          "intent": "queue",
+          "queued": [
+            {"id": 3, "text": "after this", "intent": "queue", "status": "queued"}
+          ]
+        }
+        """.data(using: .utf8)!
+        let response = try JSONDecoder.snakeCase.decodeSessionFixture(SessionInputResponse.self, from: json)
+        #expect(response.intent == .followUp)
+        #expect(response.queued.first?.intent == .followUp)
+        let encoded = String(decoding: try JSONEncoder().encode(response.intent), as: UTF8.self)
+        #expect(encoded == "\"follow_up\"")
+
+        let unknown = """
+        {"outcome": "queued", "intent": "later", "queued": []}
+        """.data(using: .utf8)!
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder.snakeCase.decodeSessionFixture(SessionInputResponse.self, from: unknown)
+        }
+    }
+
     /// The g55 composer on 2026-10-01 would have read "1 queued message failed to
     /// send" for the duplicate "Stop it all" the coordinator relayed and that
     /// expired unread: not a message this phone sent.
@@ -2046,7 +2105,7 @@ struct SessionModelsTests {
               "live_input_id": "15c448e2-f217-4a87-b310-6105a269cca5",
               "client_request_id": "893b955584e040dd96de308470c0c9e0",
               "text": "Stop it all.",
-              "intent": "queue",
+              "intent": "follow_up",
               "status": "failed",
               "last_error": "delivery_expired: session input expired before delivery",
               "created_at": "2026-10-01T04:32:53Z"
@@ -2087,7 +2146,7 @@ struct SessionModelsTests {
         // Once the receipt is served it is counted once, not twice.
         let served = QueuedInputIndicator.counts(
             receipts: [
-                SessionInputReceipt(clientRequestId: "ios-A", intent: "queue", status: "queued", createdAt: nil, eventId: nil),
+                SessionInputReceipt(clientRequestId: "ios-A", intent: "follow_up", status: "queued", createdAt: nil, eventId: nil),
             ],
             ownClientRequestIds: ["ios-A"],
             ownQueuedClientRequestIds: ["ios-A"]
@@ -2098,7 +2157,7 @@ struct SessionModelsTests {
     @Test
     func queuedIndicatorFollowsTheServedReceiptsNotTheLastSend() {
         func receipt(_ id: String?, _ status: String) -> SessionInputReceipt {
-            SessionInputReceipt(clientRequestId: id, intent: "queue", status: status, createdAt: nil, eventId: nil)
+            SessionInputReceipt(clientRequestId: id, intent: "follow_up", status: status, createdAt: nil, eventId: nil)
         }
         let queued = QueuedInputIndicator.counts(
             receipts: [
@@ -2155,7 +2214,7 @@ struct SessionModelsTests {
           "live_control_available": true,
           "host_reattach_available": true,
           "reply_to_live_session_available": true,
-          "can_queue_next_input": true,
+          "can_follow_up": true,
           "can_steer_active_turn": true,
           "display_label": "Live on this Mac",
           "display_detail": "Longhouse can send prompts into this live session.",
@@ -2164,7 +2223,7 @@ struct SessionModelsTests {
         """.data(using: .utf8)!
 
         let caps = try JSONDecoder.snakeCase.decodeSessionFixture(SessionCapabilities.self, from: json)
-        #expect(caps.canQueueNextInput == true)
+        #expect(caps.canFollowUp == true)
         #expect(caps.canSteerActiveTurn == true)
     }
 

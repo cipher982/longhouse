@@ -598,16 +598,18 @@ struct LonghouseAPI: Sendable {
         return decoded
     }
 
-    /// Posts user input with server-decided outcome. When the session is idle
-    /// the input dispatches immediately (`outcome == .sent`). When it's
-    /// working, the row is durably queued and auto-drains at the next safe
-    /// turn boundary (`outcome == .queued`).
+    /// Posts user input with server-decided outcome. `intent` is `auto`
+    /// (Send: the server steers a running turn at its next steer point, or
+    /// starts a turn when the agent is idle), `steer`, or `follow_up` (wait for
+    /// the running turn to end, then start the next one). A send the server
+    /// delivers at once returns `outcome == .sent`; one it holds durably
+    /// returns `outcome == .queued` and is delivered later by the server.
     ///
     /// For `intent == "steer"` the server may return a structured 409 with
     /// `error_code: "turn_ended"` when the active turn ended between the
     /// UI's capability check and dispatch. That surfaces as
     /// `LonghouseAPIError.structured(...)` so the caller can offer a
-    /// "Queue instead" action instead of silently converting the intent.
+    /// "Follow up instead" action instead of silently converting the intent.
     func sendInput(
         id: String,
         text: String,

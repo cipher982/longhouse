@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The capability-derived decisions used by both the live composer and its
 /// preview. Keeping these decisions next to the controls prevents previews
-/// from quietly growing a second send/queue policy.
+/// from quietly growing a second send/follow-up policy.
 enum SessionComposerControlState {
     /// How long a first Stop tap stays armed before it quietly disarms.
     static let stopConfirmWindow: TimeInterval = 3
@@ -14,32 +14,39 @@ enum SessionComposerControlState {
     /// What the send button sends: always `auto`. The server decides when the
     /// message arrives whether a running turn takes it as a steer or it starts
     /// one. This device's view of the turn can be stale (a weak signal is
-    /// enough), so it never picks the semantic; queueing behind the turn is
-    /// only the explicit long-press action.
-    static let primaryIntent = "auto"
+    /// enough), so it never picks the semantic; following up after the turn is
+    /// only the explicit secondary action (long-press, Tab).
+    static let primaryIntent = SessionInputIntent.auto.rawValue
+
+    /// The secondary action: wait for the running turn to end, then start the
+    /// next one.
+    static let followUpIntent = SessionInputIntent.followUp.rawValue
 
     /// What the send button is expected to do, for its icon and label only.
+    /// It reads as a follow-up only while a turn runs on a provider that cannot
+    /// steer: there the server holds an `auto` send until the turn ends, so the
+    /// primary action has no other honest meaning.
     static func primaryActionHint(for detail: SessionDetail, asOf now: Date = Date()) -> String {
         guard detail.isSessionExecuting, detail.stateFacts.activityEvidenceIsLive(asOf: now) else { return "auto" }
         if detail.canSteerActiveTurn { return "steer" }
-        if detail.canQueueNextInput { return "queue" }
+        if detail.canFollowUp { return followUpIntent }
         return "auto"
     }
 
-    static func showsSecondaryQueueAction(for detail: SessionDetail, asOf now: Date = Date()) -> Bool {
+    static func showsSecondaryFollowUpAction(for detail: SessionDetail, asOf now: Date = Date()) -> Bool {
         detail.isSessionExecuting && detail.stateFacts.activityEvidenceIsLive(asOf: now)
-            && detail.canSteerActiveTurn && detail.canQueueNextInput
+            && detail.canSteerActiveTurn && detail.canFollowUp
     }
 
     static func sendIcon(for detail: SessionDetail, asOf now: Date = Date()) -> String {
-        primaryActionHint(for: detail, asOf: now) == "queue" ? "clock.arrow.circlepath" : "arrow.up"
+        primaryActionHint(for: detail, asOf: now) == followUpIntent ? "clock.arrow.circlepath" : "arrow.up"
     }
 
     static func sendAccessibilityLabel(for detail: SessionDetail, asOf now: Date = Date()) -> String {
         guard detail.canSendLive else { return detail.controlHealthMessage ?? "Send unavailable" }
         switch primaryActionHint(for: detail, asOf: now) {
         case "steer": return "Send to this turn"
-        case "queue": return "Queue"
+        case followUpIntent: return "Follow up"
         default: return "Send"
         }
     }
@@ -203,7 +210,7 @@ struct SessionComposerActionMenu: View {
 }
 
 /// Production composer controls with injectable actions for previews. The
-/// pause card, draft/queue affordance, attachment tray, and send row all share
+/// pause card, draft/follow-up affordance, attachment tray, and send row all share
 /// the same visibility and capability decisions in every surface.
 struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     let detail: SessionDetail
@@ -234,7 +241,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     let attachmentIsProcessing: Bool
     let isLoadingPickerItems: Bool
     let turnEndedDraft: String?
-    let onQueueInstead: () async -> Void
+    let onFollowUpInstead: () async -> Void
     let onDismissTurnEnded: () -> Void
     let pauseIsResponding: Bool
     let pauseErrorMessage: String?
@@ -266,7 +273,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         attachmentIsProcessing: Bool = false,
         isLoadingPickerItems: Bool = false,
         turnEndedDraft: String? = nil,
-        onQueueInstead: @escaping () async -> Void,
+        onFollowUpInstead: @escaping () async -> Void,
         onDismissTurnEnded: @escaping () -> Void,
         pauseIsResponding: Bool = false,
         pauseErrorMessage: String? = nil,
@@ -297,7 +304,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         self.attachmentIsProcessing = attachmentIsProcessing
         self.isLoadingPickerItems = isLoadingPickerItems
         self.turnEndedDraft = turnEndedDraft
-        self.onQueueInstead = onQueueInstead
+        self.onFollowUpInstead = onFollowUpInstead
         self.onDismissTurnEnded = onDismissTurnEnded
         self.pauseIsResponding = pauseIsResponding
         self.pauseErrorMessage = pauseErrorMessage
@@ -464,8 +471,8 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer(minLength: 0)
-            Button("Queue instead") {
-                Task { await onQueueInstead() }
+            Button("Follow up instead") {
+                Task { await onFollowUpInstead() }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -492,7 +499,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             }
             .accessibilityIdentifier("session-chat-composer")
             // Hardware keyboard only: Return sends (Shift-Return keeps the
-            // newline), Tab queues behind a running turn.
+            // newline), Tab follows up after the running turn ends.
             .onKeyPress(keys: [.return], phases: .down) { press in
                 guard !press.modifiers.contains(.shift), detail.canSendLive, detail.activePauseRequest == nil else { return .ignored }
                 Task { await onSend(nil) }
@@ -500,8 +507,8 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             }
             .onKeyPress(keys: [.tab], phases: .down) { _ in
                 guard detail.activePauseRequest == nil,
-                      SessionComposerControlState.showsSecondaryQueueAction(for: detail, asOf: evidenceNow) else { return .ignored }
-                Task { await onSend("queue") }
+                      SessionComposerControlState.showsSecondaryFollowUpAction(for: detail, asOf: evidenceNow) else { return .ignored }
+                Task { await onSend(SessionComposerControlState.followUpIntent) }
                 return .handled
             }
     }
@@ -643,11 +650,11 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         .contextMenu {
             // Tap already steers; long-press offers the other choice.
             if detail.activePauseRequest == nil
-                && SessionComposerControlState.showsSecondaryQueueAction(for: detail, asOf: evidenceNow) {
+                && SessionComposerControlState.showsSecondaryFollowUpAction(for: detail, asOf: evidenceNow) {
                 Button {
-                    Task { await onSend("queue") }
+                    Task { await onSend(SessionComposerControlState.followUpIntent) }
                 } label: {
-                    Label("Queue after this turn", systemImage: "clock.arrow.circlepath")
+                    Label("Follow up after this turn", systemImage: "clock.arrow.circlepath")
                 }
             }
         }

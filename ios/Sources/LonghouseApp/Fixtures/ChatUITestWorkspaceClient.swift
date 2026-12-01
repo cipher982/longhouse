@@ -267,7 +267,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             inputId: inputID,
             liveInputId: nil,
             clientRequestId: clientRequestId,
-            intent: SessionInputIntent(rawValue: intent) ?? .auto,
+            intent: SessionInputIntent(serverValue: intent) ?? .auto,
             queued: []
         )
     }
@@ -657,7 +657,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             homeLabel: isEndedCodexHelm ? "misleading-home" : "MacBook",
             originLabel: isEndedCodexHelm ? "misleading-origin" : "UI test",
             capabilities: SessionCapabilities(
-                canQueueNextInput: true,
+                canFollowUp: true,
                 canSteerActiveTurn: isWorkingSession,
                 defaultInputIntent: "auto",
                 composerPlaceholder: composerPlaceholder,

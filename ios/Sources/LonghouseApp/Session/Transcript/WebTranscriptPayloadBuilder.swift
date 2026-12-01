@@ -174,7 +174,7 @@ extension WebTranscriptView {
                 id: input.id,
                 kind: "submitted",
                 role: "user",
-                subtitle: submittedStatus(input.phase, lastError: input.lastError),
+                subtitle: submittedStatus(input),
                 body: input.text,
                 // A placed receipt is not this phone's to edit or discard: the
                 // extra class keeps its styling and drops the row's actions.
@@ -190,24 +190,57 @@ extension WebTranscriptView {
         )
     }
 
-    private nonisolated static func submittedStatus(_ phase: SubmittedInputPhase, lastError: String?) -> String {
-        switch phase {
-        // One vocabulary with web (OUTBOX_STATE_LABEL in OutboxRow.tsx, which
-        // joins a label and its reason with ": "): "Sending…" only while the
-        // POST is in flight. A running Console turn means the server has the
-        // input, so it reads "Sent"; turn progress belongs to the activity
-        // dock. "Not confirmed" carries no reason on either platform; its
-        // Retry and Discard actions say what to do.
+    /// The label under a sent message: where the message is, from what this
+    /// client knows. One vocabulary with web (OUTBOX_STATE_LABEL in
+    /// OutboxRow.tsx, which joins a label and its reason with ": "). Once the
+    /// transcript echoes the message the optimistic row retires, so no label
+    /// is needed for "in the transcript". "Not confirmed" carries no reason on
+    /// either platform; its Retry and Discard actions say what to do.
+    nonisolated static func submittedStatus(_ input: SubmittedInput) -> String {
+        let lastError = input.lastError
+        switch input.phase {
         case .submitting:
             if lastError == HostLinkCopy.sendQueued { return HostLinkCopy.sendQueued }
             return lastError.map { "Sending…: \($0)" } ?? "Sending…"
-        case .working, .sent: return "Sent"
-        case .queued: return "Queued for after this turn"
+        case .queued, .working, .sent:
+            // `sent` is terminal success, so delivered whatever an older
+            // status said. A queued or running row follows its served receipt
+            // (SessionViewModel syncs it) and otherwise reads from its phase.
+            let status: String
+            switch input.phase {
+            case .queued: status = input.deliveryStatus ?? "queued"
+            case .working: status = input.deliveryStatus ?? "delivered"
+            default: status = "delivered"
+            }
+            return deliveryStatusLabel(
+                intent: input.appliedIntent ?? input.intent,
+                status: status,
+                // An echo that exists but is not loaded, or a settled receipt
+                // placed at its send time, is past its steer point.
+                settled: input.placedAtSendTime || input.linkedEventId != nil
+            )
         case .couldNotConfirm:
             return lastError == HostLinkCopy.sendQueued ? HostLinkCopy.sendQueued : "Not confirmed"
         case .failed: return lastError.map { "Not delivered: \($0)" } ?? "Not delivered"
         case .needsUserDecision:
             return lastError.map { "Needs choice: \($0)" } ?? "Needs choice"
+        }
+    }
+
+    /// `intent` is the one the server applied when known (`steer` when an
+    /// `auto` entered a running turn); `status` is the receipt status
+    /// (`queued | delivering | delivered`). `delivered` means the provider has
+    /// the message, not that the model has read it: a steer is read at the
+    /// running turn's next steer point.
+    nonisolated static func deliveryStatusLabel(intent: String, status: String, settled: Bool = false) -> String {
+        let applied = SessionInputIntent(serverValue: intent.lowercased())
+        switch status.lowercased() {
+        case "queued":
+            return applied == .followUp ? "Follows up after this turn" : "Waiting to send"
+        case "delivering":
+            return applied == .steer ? "Steering at next step" : "Sending…"
+        default:
+            return applied == .steer && !settled ? "Steering at next step" : "Delivered"
         }
     }
 }

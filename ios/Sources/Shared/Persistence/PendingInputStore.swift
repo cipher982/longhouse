@@ -90,6 +90,38 @@ struct PendingInputIntent: Codable, Identifiable, Sendable, Equatable {
         self.createdAt = createdAt
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case clientRequestId
+        case serverURL
+        case authGeneration
+        case sessionId
+        case text
+        case intent
+        case model
+        case attachments
+        case deliveryConfirmed
+        case attachmentSummaries
+        case createdAt
+    }
+
+    /// A send persisted by a build from before the follow-up rename stored its
+    /// intent as `queue`. It replays as `follow_up`, the value current servers
+    /// name, so a relaunch after the update neither drops nor reshapes it.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        clientRequestId = try container.decode(String.self, forKey: .clientRequestId)
+        serverURL = try container.decode(String.self, forKey: .serverURL)
+        authGeneration = try container.decode(String.self, forKey: .authGeneration)
+        sessionId = try container.decode(String.self, forKey: .sessionId)
+        text = try container.decode(String.self, forKey: .text)
+        intent = SessionInputIntent.currentWireValue(try container.decode(String.self, forKey: .intent))
+        model = try container.decodeIfPresent(String.self, forKey: .model)
+        attachments = try container.decode([Attachment].self, forKey: .attachments)
+        deliveryConfirmed = try container.decodeIfPresent(Bool.self, forKey: .deliveryConfirmed)
+        attachmentSummaries = try container.decodeIfPresent([AttachmentSummary].self, forKey: .attachmentSummaries)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+    }
+
 
     func composerAttachments() -> [ComposerAttachment] {
         attachments.map {

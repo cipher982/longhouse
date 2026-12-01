@@ -120,16 +120,16 @@ final class LiveConsoleControlUITests: XCTestCase {
             configuration,
             equals: "thinking",
             timeout: Self.timeout,
-            description: "served OMP Console thinking activity before queueing"
+            description: "served OMP Console thinking activity before the follow-up"
         )
         try waitForSendLabel(send, equals: "Send to this turn", timeout: Self.uiTimeout)
 
-        let queueRequestID = "ios-live-machine-\(UUID().uuidString)"
+        let followUpRequestID = "ios-live-machine-\(UUID().uuidString)"
         let queuedResponse = try await postMachineInput(
             configuration,
-            text: "At the next turn boundary, reply with exactly \(markers.queued) and nothing else.",
-            intent: "queue",
-            clientRequestID: queueRequestID
+            text: "After this turn ends, reply with exactly \(markers.queued) and nothing else.",
+            intent: "follow_up",
+            clientRequestID: followUpRequestID
         )
         guard queuedResponse["outcome"] as? String == "queued" else {
             throw ProofFailure(description: "Machine Agent sender did not receive a queued outcome: \(queuedResponse)")

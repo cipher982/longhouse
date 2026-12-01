@@ -96,7 +96,11 @@ struct SubmittedInput: Identifiable, Sendable {
     let clientRequestId: String
     let text: String
     let origin: String
+    /// The intent this client sent.
     let intent: String
+    /// The intent the server applied, from its receipt: `steer` when an
+    /// `auto` send entered a running turn. Nil until a response or receipt says.
+    var appliedIntent: String?
     let attachmentSummaries: [SubmittedInputAttachmentSummary]
     var phase: SubmittedInputPhase
     var serverInputId: Int?
@@ -118,6 +122,7 @@ struct SubmittedInput: Identifiable, Sendable {
         text: String,
         origin: String = "user",
         intent: String,
+        appliedIntent: String? = nil,
         attachmentSummaries: [SubmittedInputAttachmentSummary] = [],
         phase: SubmittedInputPhase,
         serverInputId: Int?,
@@ -135,6 +140,7 @@ struct SubmittedInput: Identifiable, Sendable {
         self.text = text
         self.origin = origin
         self.intent = intent
+        self.appliedIntent = appliedIntent
         self.attachmentSummaries = attachmentSummaries
         self.phase = phase
         self.serverInputId = serverInputId

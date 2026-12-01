@@ -4,7 +4,7 @@ import SwiftUI
 /// The subset of the server capability projection the app actually consults.
 /// The response carries more fields; add one here when a screen reads it.
 struct SessionCapabilities: Codable, Sendable {
-    let canQueueNextInput: Bool?
+    let canFollowUp: Bool?
     let canSteerActiveTurn: Bool?
     let defaultInputIntent: String?
     let composerPlaceholder: String?
@@ -122,8 +122,8 @@ struct SessionDetail: Codable, Identifiable, Sendable {
         canSendLive && (capabilities.attachImages ?? false)
     }
 
-    var canQueueNextInput: Bool {
-        capabilities.canQueueNextInput ?? false
+    var canFollowUp: Bool {
+        capabilities.canFollowUp ?? false
     }
 
     var canSteerActiveTurn: Bool {

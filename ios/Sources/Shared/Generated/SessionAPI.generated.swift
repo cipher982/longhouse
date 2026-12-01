@@ -97,7 +97,7 @@ struct APISessionCapabilitiesResponse: Codable, Hashable, Sendable {
     let liveControlAvailable: Bool?
     let hostReattachAvailable: Bool?
     let replyToLiveSessionAvailable: Bool?
-    let canQueueNextInput: Bool?
+    let canFollowUp: Bool?
     let canSteerActiveTurn: Bool?
     let displayLabel: String?
     let displayDetail: String?
@@ -452,7 +452,7 @@ struct APISessionTranscriptFacts: Codable, Hashable, Sendable {
     let liveObservation: Bool?
 }
 
-struct APISessionTurnCall: Codable, Hashable, Sendable {
+struct APISessionToolCall: Codable, Hashable, Sendable {
     let toolCallId: String
     let tool: String
     let status: String
@@ -463,7 +463,7 @@ struct APISessionTurnCall: Codable, Hashable, Sendable {
 struct APISessionTurnFacts: Codable, Hashable, Sendable {
     let startedAt: String?
     let activeCallCount: Int?
-    let leadCall: APISessionTurnCall?
+    let leadCall: APISessionToolCall?
 }
 
 struct APISessionStateFacts: Codable, Hashable, Sendable {

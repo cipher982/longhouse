@@ -12,8 +12,8 @@ enum SessionInputDisposition: String, Codable, Sendable {
 /// Outcome returned from POST /api/sessions/{id}/input.
 ///
 /// - `sent`: Longhouse dispatched the message to the live session immediately.
-/// - `queued`: The session was working; the message is durably queued
-///   and will auto-send at the next safe turn boundary.
+/// - `queued`: Longhouse holds the message durably and delivers it later: a
+///   follow-up after the running turn ends, or a send waiting its turn.
 /// - `unknown`: provider handoff may have happened, but Longhouse cannot
 ///   confirm delivery; the client must retain the same operation identity.
 enum SessionInputOutcome: String, Codable, Sendable {
@@ -22,10 +22,47 @@ enum SessionInputOutcome: String, Codable, Sendable {
     case unknown
 }
 
+/// What the sender asked for. Send is `auto`: the server steers a running
+/// turn at its next steer point or starts a turn when the agent is idle.
+/// `followUp` is the rare explicit choice to wait until the running turn ends
+/// and then start the next one.
 enum SessionInputIntent: String, Codable, Sendable {
     case auto
-    case queue
+    case followUp = "follow_up"
     case steer
+
+    /// Before the rename the follow-up intent was sent and stored as `queue`.
+    /// A pending send persisted by an older build still carries it, and the
+    /// server still accepts it from old clients, so it reads as `followUp`.
+    static let legacyFollowUpValue = "queue"
+
+    init?(serverValue: String) {
+        if serverValue == Self.legacyFollowUpValue {
+            self = .followUp
+            return
+        }
+        guard let intent = SessionInputIntent(rawValue: serverValue) else { return nil }
+        self = intent
+    }
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer().decode(String.self)
+        guard let intent = SessionInputIntent(serverValue: value) else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Unknown session input intent: \(value)"
+                )
+            )
+        }
+        self = intent
+    }
+
+    /// The current wire value for a stored intent string: the legacy `queue`
+    /// becomes `follow_up`; anything else passes through unchanged.
+    static func currentWireValue(_ value: String) -> String {
+        SessionInputIntent(serverValue: value)?.rawValue ?? value
+    }
 }
 
 enum SessionInputStatus: String, Codable, Sendable {

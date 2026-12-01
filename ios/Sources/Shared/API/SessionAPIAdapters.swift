@@ -19,7 +19,7 @@ private func timelineCardTitle(for session: APISessionResponse) -> String {
 extension APISessionCapabilitiesResponse {
     var sessionCapabilities: SessionCapabilities {
         SessionCapabilities(
-            canQueueNextInput: canQueueNextInput,
+            canFollowUp: canFollowUp,
             canSteerActiveTurn: canSteerActiveTurn,
             defaultInputIntent: defaultInputIntent,
             composerPlaceholder: composerPlaceholder,
@@ -687,7 +687,7 @@ extension APIQueuedInputSummary {
             liveInputId: liveInputId,
             clientRequestId: clientRequestId,
             text: text,
-            intent: SessionInputIntent(rawValue: intent) ?? .auto,
+            intent: SessionInputIntent(serverValue: intent) ?? .auto,
             status: SessionInputStatus(rawValue: status) ?? .queued,
             lastError: lastError,
             createdAt: createdAt
@@ -703,7 +703,7 @@ extension APISessionInputResponse {
             liveInputId: liveInputId,
             clientRequestId: clientRequestId,
             turn: turn,
-            intent: SessionInputIntent(rawValue: intent) ?? .auto,
+            intent: SessionInputIntent(serverValue: intent) ?? .auto,
             queued: (queued ?? []).map(\.queuedInputSummary)
         )
     }
