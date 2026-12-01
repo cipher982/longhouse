@@ -472,7 +472,7 @@ def base_session(session_id: str, receipt: dict[str, Any] | None) -> dict[str, A
             "live_control_available": True,
             "host_reattach_available": False,
             "reply_to_live_session_available": True,
-            "can_queue_next_input": True,
+            "can_follow_up": True,
             "can_steer_active_turn": False,
             "display_label": "HTTP fixture",
             "display_detail": "Disposable loopback Runtime Host",

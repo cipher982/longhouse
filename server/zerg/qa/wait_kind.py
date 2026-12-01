@@ -13,8 +13,8 @@ So the wait itself says it. A wait that expires raises an error marked with one
 of five kinds, named for what was awaited, never for who is at fault:
 
 ``provider_turn``
-    The provider's model turn: a reply, a tool call, a tool result or the end
-    of the turn, read where the provider itself writes it (its transcript, its
+    The provider's own work inside a turn: a reply, a tool call, a tool result
+    or the end of the turn, read where the provider itself writes it (its transcript, its
     output stream, its own hooks). Nothing of Longhouse stands between the
     model and that record.
 ``provider_process``

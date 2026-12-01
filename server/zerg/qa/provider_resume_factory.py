@@ -725,7 +725,7 @@ async def _input_safety_observation(
                 "session_id": session_id,
                 "provider": provider,
                 "text": "input claimed by ended run",
-                "intent": "queue",
+                "intent": "follow_up",
                 "status": "delivering",
                 "client_request_id": receipt_id,
                 "device_id": machine_id,

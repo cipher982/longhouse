@@ -164,7 +164,7 @@ def test_continue_session_retries_on_429(monkeypatch, capsys):
         return httpx.Response(
             200,
             headers={"Content-Type": "application/json"},
-            content=b'{"outcome":"queued","live_input_id":"live-1","intent":"queue","client_request_id":"req-1"}',
+            content=b'{"outcome":"queued","live_input_id":"live-1","intent":"auto","client_request_id":"req-1"}',
             request=httpx.Request("POST", url),
         )
 
@@ -180,6 +180,7 @@ def test_continue_session_retries_on_429(monkeypatch, capsys):
         session_id=session_id,
         message="hello peer",
         steer=False,
+        follow_up=False,
         output_json=False,
         client_request_id=None,
         current_session_id=None,
@@ -192,9 +193,9 @@ def test_continue_session_retries_on_429(monkeypatch, capsys):
     assert attempts == 2
     # The point of the rewrite: the sender is told where the message is, not
     # merely that a transport accepted it.
-    assert "Queued for" in printed
+    assert "Waiting to start" in printed
     assert "live-1" in printed
-    assert "next turn boundary" in printed
+    assert "running turn ends" in printed
     assert "expires after 30 minutes" in printed
     assert "Accepted" not in printed
 
@@ -224,6 +225,7 @@ def test_continue_session_reports_its_key_for_an_ambiguous_api_failure(monkeypat
             session_id=session_id,
             message="maybe delivered",
             steer=False,
+            follow_up=False,
             output_json=False,
             client_request_id="stable-key-2",
             current_session_id=None,
@@ -259,6 +261,7 @@ def test_continue_session_reports_its_idempotency_key_on_timeout(monkeypatch, ca
             session_id=session_id,
             message="maybe delivered",
             steer=False,
+            follow_up=False,
             output_json=False,
             client_request_id="stable-key-1",
             current_session_id=None,
@@ -298,6 +301,7 @@ def test_continue_session_does_not_call_an_unresolved_steer_delivered(monkeypatc
         session_id=session_id,
         message="redirect hot",
         steer=True,
+        follow_up=False,
         output_json=False,
         client_request_id=None,
         current_session_id=None,
@@ -320,7 +324,7 @@ def test_continue_session_explains_a_refused_steer(monkeypatch, capsys):
         return httpx.Response(
             409,
             headers={"Content-Type": "application/json"},
-            content=b'{"detail":{"error_code":"steer_requires_active_turn","message":"This session has no active turn to steer; nothing was sent.","retry_with_intent":"queue"}}',
+            content=b'{"detail":{"error_code":"steer_requires_active_turn","message":"This session has no active turn to steer; nothing was sent.","retry_with_intent":"follow_up"}}',
             request=httpx.Request("POST", url),
         )
 
@@ -335,6 +339,7 @@ def test_continue_session_explains_a_refused_steer(monkeypatch, capsys):
             session_id=session_id,
             message="redirect hot",
             steer=True,
+            follow_up=False,
             output_json=False,
             client_request_id=None,
             current_session_id=None,
@@ -405,6 +410,7 @@ def test_continue_session_refuses_to_speak_for_the_owner_from_an_agent_shell(mon
         session_id=target,
         message="hello peer",
         steer=False,
+        follow_up=False,
         output_json=False,
         client_request_id=None,
         current_session_id=None,

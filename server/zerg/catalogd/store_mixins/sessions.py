@@ -568,7 +568,7 @@ class SessionsMixin:
     def read_session_activity(self, *, session_id: str, owner_id: int | None = None) -> dict[str, Any]:
         """Report whether the served projection sees a turn running right now.
 
-        Delivering input uses this: a SEND is not dispatched into a running
+        Delivering input uses this: a turn start is not dispatched into a running
         turn, because the provider's mid-turn queue is not durable, and STEER
         is only meaningful against one.
         """

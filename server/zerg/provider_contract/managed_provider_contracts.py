@@ -70,7 +70,7 @@ class ProviderInteractionProbe:
     raw_output_markers: tuple[str, ...]
     expected_interaction_kind: str
     expected_title_eligibility: bool
-    expected_model_turn: bool | None
+    expected_turn: bool | None
     changes_provider_state: bool | None
     source_surface: str
     state_mutation_scope: str
@@ -240,7 +240,7 @@ def managed_provider_contract_from_item(item: dict[str, object]) -> ManagedProvi
             raw_output_markers=tuple(str(value) for value in probe.get("raw_output_markers") or ()),
             expected_interaction_kind=str(probe["expected_interaction_kind"]),
             expected_title_eligibility=bool(probe["expected_title_eligibility"]),
-            expected_model_turn=(bool(probe["expected_model_turn"]) if probe.get("expected_model_turn") is not None else None),
+            expected_turn=(bool(probe["expected_turn"]) if probe.get("expected_turn") is not None else None),
             changes_provider_state=(bool(probe["changes_provider_state"]) if probe.get("changes_provider_state") is not None else None),
             source_surface=str(probe["source_surface"]),
             state_mutation_scope=str(probe["state_mutation_scope"]),

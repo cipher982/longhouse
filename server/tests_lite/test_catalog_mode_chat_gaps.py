@@ -27,7 +27,7 @@ def test_catalog_legacy_input_id_cancels_matching_live_receipt(monkeypatch):
                     id=91,
                     live_input_id="receipt-91",
                     text="queued prompt",
-                    intent="queue",
+                    intent="follow_up",
                     status="queued",
                 )
             ],

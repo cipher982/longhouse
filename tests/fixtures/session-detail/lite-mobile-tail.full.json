@@ -528,7 +528,7 @@
       "attach_images": false,
       "can_interrupt": false,
       "can_interrupt_active_turn": false,
-      "can_queue_next_input": false,
+      "can_follow_up": false,
       "can_resume": false,
       "can_send_input": false,
       "can_start_turn": false,

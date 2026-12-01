@@ -98,7 +98,7 @@ def generated_fake_observation(provider: str) -> dict[str, Any]:
         control = _synthetic_raw_event(provider, probe)
         output = _synthetic_raw_event(provider, probe, output=True)
         probe_events = [control, output]
-        if probe.get("expected_model_turn") is True:
+        if probe.get("expected_turn") is True:
             probe_events.append(
                 {
                     "type": "assistant",
@@ -682,7 +682,7 @@ def evaluate_observation(
                 "terminal_acknowledged": row.get("terminal_acknowledged") is True,
                 "control_not_title_eligible": probe.expected_title_eligibility is False,
                 "control_not_user_message": probe.expected_title_eligibility is False,
-                "expected_model_turn": probe.expected_model_turn is False
+                "expected_turn": probe.expected_turn is False
                 and row.get("capture_complete") is True
                 and row.get("post_interaction_quiescent") is True,
                 "expected_state_change": probe.changes_provider_state is False and row.get("provider_state_after") is False,
@@ -770,19 +770,19 @@ def evaluate_observation(
             if provenance_status != STATUS_PASS:
                 unresolved_evidence.append(provenance_failure_code or "interaction_raw_provenance_missing")
             assistant_observed = any(_event_role(event) == "assistant" for event in event_rows)
-            if probe.expected_model_turn is None:
+            if probe.expected_turn is None:
                 # ``None`` means the contract leaves the turn shape open, but
                 # the native window still has to prove that no assistant-role
                 # transcript row was smuggled into a provider-system probe.
-                expected_model_turn = not assistant_observed
+                expected_turn = not assistant_observed
             elif row.get("capture_complete") is True and row.get("post_interaction_quiescent") is True:
                 # A bounded, quiescent raw window is the evidence for a
                 # negative assertion. The classifier cannot manufacture this
                 # fact from a control row.
-                expected_model_turn = assistant_observed is (probe.expected_model_turn is True)
+                expected_turn = assistant_observed is (probe.expected_turn is True)
             else:
-                expected_model_turn = None
-                unresolved_evidence.append("model_turn_capture_incomplete")
+                expected_turn = None
+                unresolved_evidence.append("turn_capture_incomplete")
 
             if probe.changes_provider_state is None:
                 expected_state_change = True
@@ -798,13 +798,13 @@ def evaluate_observation(
                     expected_state_change = None
                     unresolved_evidence.append("provider_state_after_missing")
         else:
-            if probe.expected_model_turn is True:
-                expected_model_turn = any(
-                    _event_role(event) == "assistant" or semantics.get("starts_model_turn") is True
+            if probe.expected_turn is True:
+                expected_turn = any(
+                    _event_role(event) == "assistant" or semantics.get("starts_turn") is True
                     for event, semantics in zip(event_rows, semantic_rows, strict=True)
                 )
             else:
-                expected_model_turn = first.get("starts_model_turn") is probe.expected_model_turn
+                expected_turn = first.get("starts_turn") is probe.expected_turn
             expected_state_change = (
                 first.get("changes_provider_state") is probe.changes_provider_state if probe.changes_provider_state is not None else True
             )
@@ -812,7 +812,7 @@ def evaluate_observation(
             "expected_kind": expected_kind_present,
             "control_not_title_eligible": first.get("title_eligible") is probe.expected_title_eligibility,
             "control_not_user_message": first.get("counts_as_user_message") is False,
-            "expected_model_turn": expected_model_turn,
+            "expected_turn": expected_turn,
             "expected_state_change": expected_state_change,
             "raw_markers_present": all(marker in evidence_text for marker in probe.raw_markers),
             "raw_output_markers_present": raw_output_markers_present,

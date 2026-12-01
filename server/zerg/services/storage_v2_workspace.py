@@ -287,7 +287,7 @@ def _event_projection(
 
     reasoning_withheld = False
     if event.get("interaction_kind") == "provider_reasoning":
-        thinking_fact = pos_facts.get("turn.thinking")
+        thinking_fact = pos_facts.get("step.thinking")
         if (
             item_facts.get("visibility") == "withheld"
             # Stored renders before engine parser v5 carry the literal text.
@@ -312,7 +312,7 @@ def _event_projection(
 
     api_error: dict[str, Any] | None = None
     if subordinal in {0, None} and pos is not None:
-        api_err_fact = pos_facts.get("turn.api_error")
+        api_err_fact = pos_facts.get("step.api_error")
         if isinstance(api_err_fact, Mapping):
             api_error = dict(api_err_fact)
             if attached_api_error_positions is not None:
@@ -558,7 +558,7 @@ def _page_items(
         min_ts = min(event_timestamps)
         max_ts = max(event_timestamps)
         for fact_index, fact in enumerate(facts):
-            if fact.get("kind") != "turn.api_error":
+            if fact.get("kind") != "step.api_error":
                 continue
             pos = fact.get("source_position")
             if type(pos) is not int or pos in attached_api_error_positions:

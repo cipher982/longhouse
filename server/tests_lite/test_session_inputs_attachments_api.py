@@ -552,7 +552,7 @@ async def test_console_multipart_stores_blobs_then_enqueues_turn_with_refs(monke
         session_id=str(session_id),
         request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
         text="what color",
-        intent="queue",
+        intent="follow_up",
         model="gpt-5.6-luna",
         client_request_id="console-attach-1",
         attachments=[upload],
@@ -593,7 +593,7 @@ async def test_console_multipart_stores_blobs_then_enqueues_turn_with_refs(monke
         request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
         model="gpt-5.6-luna",
         text="what color",
-        intent="queue",
+        intent="follow_up",
         client_request_id="console-attach-1",
         attachments=[UploadFile(file=io.BytesIO(_PNG_BYTES), filename="a.png", headers=Headers({"content-type": "image/png"}))],
         user_agent="Longhouse-iOS",
@@ -650,7 +650,7 @@ async def test_console_multipart_stores_blobs_then_enqueues_turn_with_refs(monke
         session_id=str(session_id),
         request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
         text="what color",
-        intent="queue",
+        intent="follow_up",
         client_request_id="console-attach-race",
         attachments=[UploadFile(file=io.BytesIO(_PNG_BYTES), filename="a.png", headers=Headers({"content-type": "image/png"}))],
         user_agent="Longhouse-iOS",
@@ -719,7 +719,7 @@ async def test_console_multipart_queues_images_behind_a_running_turn(monkeypatch
         session_id=str(session_id),
         request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
         text="look at this",
-        intent="queue",
+        intent="follow_up",
         model=None,
         client_request_id="console-attach-queued",
         attachments=[UploadFile(file=io.BytesIO(_PNG_BYTES), filename="a.png", headers=Headers({"content-type": "image/png"}))],
@@ -785,7 +785,7 @@ async def test_console_multipart_keeps_group_when_catalog_reply_is_ambiguous(mon
             session_id=str(session_id),
             request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
             text="what color",
-            intent="queue",
+            intent="follow_up",
             client_request_id="console-attach-ambiguous",
             attachments=[
                 UploadFile(
@@ -862,7 +862,7 @@ async def test_console_multipart_cleans_group_after_definite_dispatch_rejection(
             session_id=str(session_id),
             request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
             text="what color",
-            intent="queue",
+            intent="follow_up",
             client_request_id="console-attach-rejected",
             attachments=[
                 UploadFile(
@@ -1827,14 +1827,14 @@ async def test_helm_queue_with_an_image_parks_after_its_images_are_stored(monkey
 
     monkeypatch.setattr("zerg.routers.session_chat._build_managed_local_chat_response", no_dispatch)
 
-    response = await _send_image("queue", session.id, "helm-queue-image")
+    response = await _send_image("follow_up", session.id, "helm-queue-image")
 
     assert response.outcome == "queued"
     receipt_id = log["receipt_id"]
     # Recorded as delivering (invisible to the drain), images stored, then queued.
     assert log["events"] == [("record", INPUT_STATUS_DELIVERING), ("store", receipt_id), ("finish", "queued")]
     assert log["receipt"]["payload_digest"]
-    assert log["receipt"]["intent"] == "queue"
+    assert log["receipt"]["intent"] == "follow_up"
     assert log["released"], "the SEND ordering lock is released once the receipt is durable"
 
 
@@ -1880,7 +1880,7 @@ async def test_helm_steer_with_an_image_and_no_running_turn_is_refused_and_store
 
     assert caught.value.status_code == 409
     assert caught.value.detail["error_code"] == "steer_requires_active_turn"
-    assert caught.value.detail["retry_with_intent"] == "queue"
+    assert caught.value.detail["retry_with_intent"] == "follow_up"
     assert log["events"] == []
 
 
@@ -1920,7 +1920,7 @@ async def test_console_steer_with_an_image_passes_refs_and_a_refused_steer_delet
     assert f"/inputs/{receipt_id}/attachments/" in seen["attachments"][0]["blob_url"]
     assert caught.value.status_code == 409
     assert caught.value.detail["error_code"] == "turn_ended"
-    assert caught.value.detail["retry_with_intent"] == "queue"
+    assert caught.value.detail["retry_with_intent"] == "follow_up"
     # A definite refusal: the receipt fails and its images are deleted.
     assert log["events"] == [
         ("record", INPUT_STATUS_DELIVERING),
@@ -2294,7 +2294,7 @@ async def test_a_mid_turn_image_send_waits_durably_with_its_images(monkeypatch, 
     """
 
     _set_activity(monkeypatch, "executing")
-    response, calls, receipt_id = await _multipart_mid_turn(monkeypatch, tmp_path, intent="queue")
+    response, calls, receipt_id = await _multipart_mid_turn(monkeypatch, tmp_path, intent="follow_up")
 
     assert response.outcome == "queued"
     assert "dispatched" not in calls

@@ -768,7 +768,7 @@ class MachinesMixin:
                         )
                         .where(
                             facts.c.session_id.in_(list(session_device_map)),
-                            facts.c.kind == "turn.usage",
+                            facts.c.kind == "step.usage",
                             model_expr.is_not(None),
                             func.typeof(model_expr) == "text",
                             func.trim(model_expr) != "",

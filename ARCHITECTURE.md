@@ -95,12 +95,32 @@ A persistent no-terminal process is not a fourth mode and not a valid Helm launc
   not vendor, pin, proxy or update it.
 - **Wall** - live overview of current sessions across machines. It is a query
   (`GET /api/agents/sessions/wall`) and the browser view over it, not a CLI command.
+- **Run** - one provider process, from launch to exit (`live_session_runs`). A
+  Helm run holds many turns; a Console run usually holds one.
+- **Turn** - the agent's work on one input, from that input to the agent's final
+  reply. `turn.end`, `turn.duration`, `last_turn` and the served `turn` object
+  are turn-level. Harnesses disagree here (the Claude Agent SDK and the OpenAI
+  Agents SDK count one model call as a turn; Codex, Cursor and ACP count what
+  Longhouse does), so code says `step` for the smaller unit, never `turn`.
+- **Step** - one model request and the tool calls it asks for, inside a turn.
+  `step.usage` (model, context size), `step.thinking` and `step.api_error` are
+  step-level facts. Antigravity, OpenCode and the Vercel AI SDK use the same word.
+- **Steer point** - where a message sent into a running turn enters it: the next
+  tool boundary for Claude, the next model request for Antigravity. Each
+  provider's steer point is in the delivery contract
+  (`control-plane/docs/specs/peer-input-delivery-contract.md`). A turn boundary
+  is different: the turn has ended and the agent is idle.
+- **Send, steer, follow up** - Send is the user's action (the composer button;
+  intent `auto`). The server applies it as a steer into a running turn (at the
+  next steer point) or starts a turn when the agent is idle. Follow up (intent
+  `follow_up`) is the rare explicit choice to wait until the turn ends and then
+  start the next one.
 - **Recall** - semantic and full-text retrieval over past sessions.
 - **Tail** - stream a session's recent events.
 - **Peers** - other machines and agents reporting into the same Runtime Host.
 - **Provider fact** - something the provider's own terminal shows that sits on a
   transcript line the transcript view never renders: turn duration, away recap,
-  the provider's session title, model and context usage. The Machine Agent
+  the provider's session title, and each step's model and context usage. The Machine Agent
   parses these beside the transcript and ships them with the bytes that carry
   them. The Runtime Host keeps one row per source line and projects them as
   `turn_end`, `last_turn`, `recap` and `usage_latest`. Each provider's signals
@@ -168,7 +188,7 @@ Python projector, OpenAPI and both clients.
 | Status wording ("Thinking", "Running a command", "Waiting on 2 subagents · 1 command") | `_primary` in `server/zerg/services/session_state_contract.py` authors it from the canonical tool `status` phrases in `config/tool-tiers.json` (`tool_status_phrase`); `server/zerg/services/session_state_facts_projector.py` serves it | `web/src/shared/session/sessionStatus.ts` (freshness gate, served label) | `ios/Sources/Shared/Models/TimelineSignal.swift`, `ios/Sources/Shared/Models/SessionRuntimeCopy.swift`, `ios/Sources/LonghouseApp/Session/Runtime/SessionRuntimeDock.swift`, `ios/Sources/Shared/LiveActivity/` |
 | Transcript rendering | `server/zerg/services/transcript_content.py`, `server/zerg/services/tool_presentation.py` | `web/src/features/session/TimelinePane.tsx` over `web/src/shared/session/model/timelineModel.ts` | `ios/Sources/LonghouseApp/Session/Transcript/WebTranscriptView.swift` sends served events (payload in `WebTranscriptPayloadBuilder.swift`, bridge and scroll in `WebTranscriptCoordinator.swift`) to the document from `web/src/embeds/ios-transcript/`, which groups them with `web/src/shared/session/model/presentTranscript.ts` |
 | Session titles | `server/zerg/services/title_generator.py`, `server/zerg/provider_contract/session_title.py`, `server/zerg/services/storage_session_titles.py`; engine `engine/src/state/session_title.rs` | `web/src/shared/session/sessionLabels.ts` | `ios/Sources/Shared/Models/SessionSummary.swift` (`driftTitle`), `ios/Sources/Shared/Models/SessionDetail.swift` (`displayTitle`) |
-| Model/context line ("opus 5 · high · 501k ctx") | `usage_label` in `server/zerg/services/session_provider_facts.py` authors `usage_latest.label` from the newest `turn.usage` fact; clients render it verbatim | header identity line in `web/src/features/session/SessionDetailPage.tsx`; `ReadoutRail.tsx` draws the fill bar only when a window is reported | `SessionUsageChip` in `ios/Sources/LonghouseApp/Session/SessionView.swift` |
+| Model/context line ("opus 5 · high · 501k ctx") | `usage_label` in `server/zerg/services/session_provider_facts.py` authors `usage_latest.label` from the newest `step.usage` fact; clients render it verbatim | header identity line in `web/src/features/session/SessionDetailPage.tsx`; `ReadoutRail.tsx` draws the fill bar only when a window is reported | `SessionUsageChip` in `ios/Sources/LonghouseApp/Session/SessionView.swift` |
 | Timeline stream | `server/zerg/services/timeline_session_stream.py`, `server/zerg/routers/timeline.py` | `web/src/features/timeline/useTimelineSessionStream.ts` | `ios/Sources/Shared/Streams/TimelineSessionsStream.swift` |
 | Launch | `server/zerg/services/session_launch_lifecycle.py`, `server/zerg/services/managed_local_launcher.py`; engine `engine/src/managed_launch_lifecycle.rs` | `web/src/features/launch/` | `ios/Sources/LonghouseApp/Launch/` |
 | Hearth (row flame) | none: reads served facts | `web/src/shared/instruments/hearth/` (`signals.ts` maps facts to flame) | `ios/Sources/LonghouseApp/DesignSystem/EmberChrome.swift` (background light only) |

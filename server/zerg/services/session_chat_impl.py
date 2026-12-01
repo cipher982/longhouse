@@ -900,10 +900,10 @@ async def _release_catalog_lock_after_terminal(
         except Exception as exc:
             # A busy catalog ("catalog read lane is full") answers with a remote
             # error, not an outage. Any failed poll is retried until the
-            # deadline above; letting one escape left the SEND lock held for
+            # deadline above; letting one escape left the turn-start lock held for
             # its whole 300 s TTL and parked every later input (2026-11-06).
             if not isinstance(exc, (CatalogUnavailable, CatalogRemoteError)):
-                logger.warning("SEND lock watcher poll failed for %s", session_id, exc_info=True)
+                logger.warning("turn-start lock watcher poll failed for %s", session_id, exc_info=True)
             await asyncio.sleep(MANAGED_LOCAL_POLL_INTERVAL_SECS)
             continue
         facts = snapshot.get("facts")
@@ -962,7 +962,7 @@ def dispatch_started_no_turn(data: dict | None) -> bool:
     The engine marks a command's send result with ``command`` and
     ``turn_started`` (engine/src/slash_input.rs). Such a command (``/model x``,
     ``/rename``) never reaches a turn end, so waiting for one would hold the
-    session's SEND lock for its whole TTL and park every later input.
+    session's turn-start lock for its whole TTL and park every later input.
     """
 
     return isinstance(data, dict) and bool(data.get("command")) and data.get("turn_started") is False
@@ -984,7 +984,7 @@ def schedule_release_after_send(
     request_id: str,
     dispatched_at: datetime,
 ) -> None:
-    """Free the session's SEND lock after a delivered send, by what it started.
+    """Free the session's turn-start lock after a delivered send, by what it started.
 
     A message opens a turn: the lock is released when that turn ends. A slash
     command says whether it opened one (``turn_started``); one that did not is

@@ -1514,7 +1514,7 @@ def test_console_steer_negative_control_is_accepted_by_every_steer_producer():
 
 def _steer_409_turn_ended() -> RuntimeError:
     # The route's real body: an adapter's turn_not_steerable arrives as turn_ended.
-    detail = {"detail": {"error_code": "turn_ended", "retry_with_intent": "queue"}}
+    detail = {"detail": {"error_code": "turn_ended", "retry_with_intent": "follow_up"}}
     return RuntimeError(f"POST /api/agents/sessions/s1/input returned HTTP 409: {json.dumps(detail)}")
 
 

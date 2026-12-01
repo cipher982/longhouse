@@ -1853,7 +1853,7 @@ _SESSION_READ_CHECKLIST_FACT_LIMIT = 256
 _SESSION_READ_LATEST_FACT_KINDS = (
     "session.recap",
     "session.title",
-    "turn.usage",
+    "step.usage",
     "session.cost",
     "session.permission_mode",
     "session.worktree",
@@ -1863,10 +1863,10 @@ _SESSION_READ_LATEST_FACT_KINDS = (
 _SESSION_READ_TURN_FACT_KINDS = (
     "turn.duration",
     "turn.end",
-    "turn.thinking",
+    "step.thinking",
     "message.phase",
     "tool.intent",
-    "turn.api_error",
+    "step.api_error",
     "context.compaction",
     "delegation.task_notification",
 )
@@ -2004,7 +2004,7 @@ def _latest_provider_facts_by_session(connection: Connection, *, session_ids: li
     # One newest-first seek per (session, kind) on ix_session_provider_facts_session_kind_at.
     # A row_number() window over every fact of these kinds ranked the whole
     # history to keep a handful: 21 ms of the 29 ms detail read for a dogfood
-    # session with 5,227 turn.usage facts, against ~1 ms for the seeks.
+    # session with 5,227 step.usage facts, against ~1 ms for the seeks.
     # The index is named, not left to the planner: with some statistics it picks
     # ix_session_provider_facts_kind_at and walks every session's facts of the kind.
     by_session: dict[str, list[dict[str, Any]]] = {}
@@ -5181,7 +5181,7 @@ def _enrich_subagent_child_stats(
             )
             .where(
                 fact_table.c.session_id.in_(child_ids),
-                fact_table.c.kind.in_(("delegation.metadata", "turn.usage", "turn.duration")),
+                fact_table.c.kind.in_(("delegation.metadata", "step.usage", "turn.duration")),
             )
             .order_by(fact_table.c.at.asc(), fact_table.c.source_position.asc(), fact_table.c.id.asc())
         )
@@ -5208,7 +5208,7 @@ def _enrich_subagent_child_stats(
                 tool_use_id = meta.get("parent_tool_call_id") or meta.get("tool_use_id") or meta.get("toolUseId")
                 if isinstance(tool_use_id, str) and tool_use_id.strip():
                     entry.setdefault("parent_tool_call_id", tool_use_id.strip())
-        elif kind == "turn.usage":
+        elif kind == "step.usage":
             if type(payload.get("output_tokens")) is not int:
                 continue
             entry["has_usage"] = True

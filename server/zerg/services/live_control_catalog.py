@@ -467,7 +467,7 @@ async def live_control_session_activity_state(session_id: UUID | str, *, owner_i
     uses to decide whether an input may be dispatched, so the router and the
     drain cannot disagree about whether a turn is running.
 
-    Both input semantics need it. SEND is dispatched only at an observed turn
+    Both input semantics need it. A turn start is dispatched only at an observed turn
     boundary: the providers answer a mid-turn send by parking the text in
     whatever volatile queue they keep for mid-turn input, which is not durable
     and looks exactly like a completed delivery. STEER is defined as entering a
@@ -531,7 +531,7 @@ def _is_transient_delivery_failure(result: "ManagedControlDispatchResult") -> bo
     return str(getattr(result, "failure_reason", "") or "") in RETRYABLE_SEND_PRECONDITIONS
 
 
-# Refusals a later attempt can plausibly satisfy, so a SEND's durable receipt
+# Refusals a later attempt can plausibly satisfy, so a turn start's durable receipt
 # goes back to the queue: catalogd prepare reasons for a control path that has
 # not converged yet, and the adapter's turn_active (its turn started after the
 # observed boundary). The boundary drain and the OMP/Pi native-send path share
@@ -543,7 +543,7 @@ def _is_transient_delivery_failure(result: "ManagedControlDispatchResult") -> bo
 # identity_diverged, control_head_rejected, not_granted, grant_revoked — all
 # decisions about this session that waiting will not change.
 # Engine claim budgets for durable Antigravity input dispatches.
-# SEND (`6.0s`) sits inside the engine RPC budget (`10s`), the HTTP route wait
+# A turn start (`6.0s`) sits inside the engine RPC budget (`10s`), the HTTP route wait
 # budget (`10.0s`), and `RequestTimeoutMiddleware` (`15.0s`).
 # STEER (`30.0s`) runs inside a shielded background task (`35s` RPC < `60s`
 # `delivering` sweeper), allowing mid-turn steers across 15-30s tool calls.

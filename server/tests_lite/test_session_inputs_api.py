@@ -655,7 +655,7 @@ def test_session_input_api_schema_exposes_typed_lifecycle_contract():
 
     assert response_schema["properties"]["outcome"]["enum"] == ["sent", "queued", "unknown"]
     assert response_schema["properties"]["disposition"]["enum"] == ["accepted", "rejected", "unknown"]
-    assert response_schema["properties"]["intent"]["enum"] == ["auto", "queue", "steer"]
+    assert response_schema["properties"]["intent"]["enum"] == ["auto", "follow_up", "steer"]
     turn_schema = response_schema["properties"]["turn"]
     assert "ConsoleTurnReceiptResponse" in str(turn_schema)
     assert queued_schema["properties"]["disposition"]["enum"] == ["accepted", "rejected", "unknown"]
@@ -664,7 +664,7 @@ def test_session_input_api_schema_exposes_typed_lifecycle_contract():
     assert set(attachment_schema["properties"]) == {"filename", "mime_type", "byte_size"}
     assert "cancelled" in str(queued_schema["properties"]["delivery_status"])
     assert "failed" in str(queued_schema["properties"]["delivery_status"])
-    assert queued_schema["properties"]["intent"]["enum"] == ["auto", "queue", "steer"]
+    assert queued_schema["properties"]["intent"]["enum"] == ["auto", "follow_up", "steer"]
     assert queued_schema["properties"]["status"]["enum"] == [
         "queued",
         "delivering",
@@ -921,7 +921,7 @@ def test_console_input_preserves_ambiguous_start_as_queued(monkeypatch):
             body=SessionInputRequest(
                 text="attach this",
                 # `queue` goes straight to a new Console turn; `auto` would look for one to steer first.
-                intent="queue",
+                intent="follow_up",
                 client_request_id="console-ambiguous-1",
             ),
             db=None,
@@ -1307,7 +1307,7 @@ def test_omp_disconnected_input_stays_queued_for_recovery(live_catalog, live_cat
 
     response = live_catalog_client.post(
         f"/sessions/{session_id}/input",
-        json={"text": "deliver after reconnect", "intent": "queue", "client_request_id": request_id},
+        json={"text": "deliver after reconnect", "intent": "follow_up", "client_request_id": request_id},
         cookies=cookies,
     )
 
@@ -1472,7 +1472,7 @@ def test_queue_input_acks_from_live_receipt_without_archive_row(live_catalog, li
     try:
         resp = live_catalog_client.post(
             f"/sessions/{session_id}/input",
-            json={"text": "queued hot", "intent": "queue", "client_request_id": "live-queue-1"},
+            json={"text": "queued hot", "intent": "follow_up", "client_request_id": "live-queue-1"},
             cookies=cookies,
         )
         assert resp.status_code == 200, resp.text
@@ -1513,7 +1513,7 @@ def test_cancel_live_queued_input_uses_live_receipt(live_catalog, live_catalog_c
 
     queued = live_catalog_client.post(
         f"/sessions/{session_id}/input",
-        json={"text": "cancel hot", "intent": "queue", "client_request_id": "live-cancel-1"},
+        json={"text": "cancel hot", "intent": "follow_up", "client_request_id": "live-cancel-1"},
         cookies=cookies,
     )
     assert queued.status_code == 200, queued.text
@@ -1548,7 +1548,7 @@ def test_client_request_id_unique_constraint_blocks_duplicate_rows(tmp_path):
             session_id=session_id,
             text="once",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id="ios-unique-1",
         )
@@ -1558,7 +1558,7 @@ def test_client_request_id_unique_constraint_blocks_duplicate_rows(tmp_path):
                 session_id=session_id,
                 text="twice",
                 owner_id=user_id,
-                intent="queue",
+                intent="follow_up",
                 status=INPUT_STATUS_QUEUED,
                 client_request_id="ios-unique-1",
             )
@@ -1585,7 +1585,7 @@ def test_client_request_id_same_key_different_owner_creates_separate_inputs(tmp_
             session_id=session_id,
             text="same owner scoped id",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id="shared-client-key",
         )
@@ -1594,7 +1594,7 @@ def test_client_request_id_same_key_different_owner_creates_separate_inputs(tmp_
             session_id=session_id,
             text="same owner scoped id",
             owner_id=second_user.id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id="shared-client-key",
         )
@@ -1664,7 +1664,7 @@ def test_queue_drain_preserves_client_request_id(tmp_path):
             session_id=session_id,
             text="drain me",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id="ios-drain-1",
         )
@@ -1698,7 +1698,7 @@ def test_live_queue_drain_dispatches_catalog_receipt_without_archive_projection(
     try:
         queued = live_catalog_client.post(
             f"/sessions/{session_id}/input",
-            json={"text": "drain hot receipt", "intent": "queue", "client_request_id": "live-drain-1"},
+            json={"text": "drain hot receipt", "intent": "follow_up", "client_request_id": "live-drain-1"},
             cookies=cookies,
         )
         assert queued.status_code == 200, queued.text
@@ -1747,7 +1747,7 @@ def test_queue_wake_defers_behind_active_turn(monkeypatch, tmp_path):
             session_id=session_id,
             text="wait behind active turn",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id="ios-active-gate-1",
         )
@@ -1792,7 +1792,7 @@ def test_queue_wake_drains_after_prior_turn_terminal(monkeypatch, tmp_path):
             session_id=session_id,
             text="drain after terminal prior turn",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id="ios-terminal-gate-1",
         )
@@ -1836,7 +1836,7 @@ def test_queue_wake_drains_needs_user_phase(monkeypatch, tmp_path):
             session_id=session_id,
             text="answer needs user",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id="ios-needs-user-gate-1",
         )
@@ -1876,7 +1876,7 @@ def test_concurrent_queue_wakes_dispatch_at_most_one_input(monkeypatch, tmp_path
             session_id=session_id,
             text="first concurrent",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id="ios-concurrent-1",
         )
@@ -1885,7 +1885,7 @@ def test_concurrent_queue_wakes_dispatch_at_most_one_input(monkeypatch, tmp_path
             session_id=session_id,
             text="second concurrent",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id="ios-concurrent-2",
         )
@@ -1936,7 +1936,7 @@ def test_active_attempt_blocks_queue_readiness(tmp_path):
             session_id=session_id,
             text="held by active lease",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id="ios-active-lease-1",
         )
@@ -1975,7 +1975,7 @@ def test_concurrent_queue_wakes_different_lock_scopes_create_one_attempt(monkeyp
             session_id=session_id,
             text="first durable lease",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id="ios-durable-concurrent-1",
         )
@@ -1984,7 +1984,7 @@ def test_concurrent_queue_wakes_different_lock_scopes_create_one_attempt(monkeyp
             session_id=session_id,
             text="second durable lease",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id="ios-durable-concurrent-2",
         )
@@ -2035,7 +2035,7 @@ def test_expired_attempt_allows_retry(monkeypatch, tmp_path):
             session_id=session_id,
             text="retry expired lease",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_DELIVERING,
             client_request_id="ios-expired-attempt-1",
             delivery_request_id="expired-attempt",
@@ -2149,7 +2149,7 @@ def test_expired_attachment_attempt_is_failed_not_requeued(tmp_path):
             session_id=session_id,
             text="stale attachment",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_DELIVERING,
             client_request_id="ios-stale-attachment-1",
             delivery_request_id="expired-attachment-attempt",
@@ -2218,7 +2218,7 @@ def test_queue_drain_requeues_transient_machine_control_unavailable(monkeypatch,
             session_id=session_id,
             text="wait for control reconnect",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id="ios-drain-requeue-1",
         )
@@ -2282,7 +2282,7 @@ def test_queue_drain_requeues_the_shared_precondition_refusals(monkeypatch, tmp_
             session_id=session_id,
             text="arrives at the boundary",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id=f"drain-requeue-{error_code}",
         )
@@ -2318,7 +2318,7 @@ def test_next_attempt_at_is_respected_after_transient_failure(monkeypatch, tmp_p
             session_id=session_id,
             text="respect retry time",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id="ios-next-attempt-1",
         )
@@ -2383,7 +2383,7 @@ def test_attempt_count_increments_on_retry(monkeypatch, tmp_path):
             session_id=session_id,
             text="retry then succeed",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id="ios-retry-count-1",
         )
@@ -2470,7 +2470,7 @@ def test_permanent_dispatch_failure_marks_input_and_attempt_failed(monkeypatch, 
             session_id=session_id,
             text="permanent failure",
             owner_id=user_id,
-            intent="queue",
+            intent="follow_up",
             status=INPUT_STATUS_QUEUED,
             client_request_id="ios-permanent-failure-1",
         )
@@ -2517,12 +2517,12 @@ def test_client_request_id_different_text_conflicts(live_catalog, live_catalog_c
 
     first = live_catalog_client.post(
         f"/sessions/{session_id}/input",
-        json={"text": "original", "intent": "queue", "client_request_id": "live-conflict-1"},
+        json={"text": "original", "intent": "follow_up", "client_request_id": "live-conflict-1"},
         cookies=cookies,
     )
     second = live_catalog_client.post(
         f"/sessions/{session_id}/input",
-        json={"text": "edited", "intent": "queue", "client_request_id": "live-conflict-1"},
+        json={"text": "edited", "intent": "follow_up", "client_request_id": "live-conflict-1"},
         cookies=cookies,
     )
 
@@ -2926,7 +2926,7 @@ def test_mid_turn_send_parks_durably_instead_of_provider_queue(live_catalog, liv
     try:
         resp = live_catalog_client.post(
             f"/sessions/{session_id}/input",
-            json={"text": "land it", "intent": "queue", "client_request_id": "omp-midturn-1"},
+            json={"text": "land it", "intent": "follow_up", "client_request_id": "omp-midturn-1"},
             cookies=cookies,
         )
         assert resp.status_code == 200, resp.text
@@ -3155,7 +3155,7 @@ def test_send_does_not_overtake_an_older_parked_receipt(live_catalog, live_catal
     try:
         first = live_catalog_client.post(
             f"/sessions/{session_id}/input",
-            json={"text": "first", "intent": "queue", "client_request_id": "order-1"},
+            json={"text": "first", "intent": "follow_up", "client_request_id": "order-1"},
             cookies=cookies,
         )
         assert first.status_code == 200, first.text
@@ -3172,7 +3172,7 @@ def test_send_does_not_overtake_an_older_parked_receipt(live_catalog, live_catal
 
         second = live_catalog_client.post(
             f"/sessions/{session_id}/input",
-            json={"text": "second", "intent": "queue", "client_request_id": "order-2"},
+            json={"text": "second", "intent": "follow_up", "client_request_id": "order-2"},
             cookies=cookies,
         )
         assert second.status_code == 200, second.text
@@ -3194,7 +3194,7 @@ def test_idle_omp_send_still_reaches_the_provider_directly(live_catalog, live_ca
     try:
         resp = live_catalog_client.post(
             f"/sessions/{session_id}/input",
-            json={"text": "start work", "intent": "queue", "client_request_id": "omp-idle-1"},
+            json={"text": "start work", "intent": "follow_up", "client_request_id": "omp-idle-1"},
             cookies=cookies,
         )
         assert resp.status_code == 200, resp.text
@@ -3224,7 +3224,7 @@ def test_steer_intent_requires_an_active_turn(live_catalog, live_catalog_client)
         assert detail["error_code"] == "steer_requires_active_turn"
         # The caller is told how to get the message there instead of the
         # server guessing on its behalf.
-        assert detail["retry_with_intent"] == "queue"
+        assert detail["retry_with_intent"] == "follow_up"
         assert websocket.sent == []
         rejected = live_catalog.rpc(
             "session.input.receipt.read.v2",
@@ -3254,7 +3254,7 @@ def test_input_activity_read_reports_the_drain_predicate(live_catalog):  # noqa:
     assert activity(idle_id, other_owner_id)["found"] is False
 
 
-def test_capability_includes_can_queue_next_input():
+def test_capability_includes_can_follow_up():
     from tests_lite._capability_test_helper import build_session_capabilities
 
     session = SimpleNamespace(
@@ -3266,7 +3266,7 @@ def test_capability_includes_can_queue_next_input():
     )
     caps = build_session_capabilities(session)
     assert caps.live_control_available is True
-    assert caps.can_queue_next_input is True
+    assert caps.can_follow_up is True
 
     imported = SimpleNamespace(
         execution_home="unmanaged_local",
@@ -3277,7 +3277,7 @@ def test_capability_includes_can_queue_next_input():
     )
     caps2 = build_session_capabilities(imported)
     assert caps2.live_control_available is False
-    assert caps2.can_queue_next_input is False
+    assert caps2.can_follow_up is False
 
 
 def test_parked_send_persists_under_the_ordering_lock(live_catalog, live_catalog_client):  # noqa: F811
@@ -3304,7 +3304,7 @@ def test_parked_send_persists_under_the_ordering_lock(live_catalog, live_catalog
     with patch.object(router_module, "_record_live_input_receipt_for_body", spy):
         queued = live_catalog_client.post(
             f"/sessions/{session_id}/input",
-            json={"text": "park behind the turn", "intent": "queue", "client_request_id": "park-order-1"},
+            json={"text": "park behind the turn", "intent": "follow_up", "client_request_id": "park-order-1"},
             cookies=cookies,
         )
 
@@ -3327,14 +3327,14 @@ def test_queue_cap_rejection_does_not_hold_the_ordering_lock(live_catalog, live_
     for index in range(MAX_QUEUED_PER_SESSION):
         queued = live_catalog_client.post(
             f"/sessions/{session_id}/input",
-            json={"text": f"msg {index}", "intent": "queue", "client_request_id": f"cap-lock-{index}"},
+            json={"text": f"msg {index}", "intent": "follow_up", "client_request_id": f"cap-lock-{index}"},
             cookies=cookies,
         )
         assert queued.status_code == 200, queued.text
 
     over = live_catalog_client.post(
         f"/sessions/{session_id}/input",
-        json={"text": "one too many", "intent": "queue", "client_request_id": "cap-lock-over"},
+        json={"text": "one too many", "intent": "follow_up", "client_request_id": "cap-lock-over"},
         cookies=cookies,
     )
 
@@ -3354,13 +3354,13 @@ def test_queue_cap_rejects_over_limit(live_catalog, live_catalog_client):  # noq
     for index in range(MAX_QUEUED_PER_SESSION):
         queued = live_catalog_client.post(
             f"/sessions/{session_id}/input",
-            json={"text": f"msg {index}", "intent": "queue", "client_request_id": f"live-cap-{index}"},
+            json={"text": f"msg {index}", "intent": "follow_up", "client_request_id": f"live-cap-{index}"},
             cookies=cookies,
         )
         assert queued.status_code == 200, queued.text
     over = live_catalog_client.post(
         f"/sessions/{session_id}/input",
-        json={"text": "one too many", "intent": "queue", "client_request_id": "live-cap-over"},
+        json={"text": "one too many", "intent": "follow_up", "client_request_id": "live-cap-over"},
         cookies=cookies,
     )
     assert over.status_code == 409, over.text
@@ -3375,7 +3375,7 @@ def test_inputs_etag_returns_304_when_unchanged(live_catalog, live_catalog_clien
     # Seed one queued receipt so the list is non-trivial.
     queued = live_catalog_client.post(
         f"/sessions/{session_id}/input",
-        json={"text": "etag test", "intent": "queue", "client_request_id": "live-etag-1"},
+        json={"text": "etag test", "intent": "follow_up", "client_request_id": "live-etag-1"},
         cookies=cookies,
     )
     assert queued.status_code == 200, queued.text
@@ -3621,7 +3621,7 @@ def test_startup_reconciliation_returns_queued_sessions_for_boot_drain_idempoten
             db,
             session_id=queued_session_id,
             text="already queued",
-            intent="queue",
+            intent="follow_up",
             status="queued",
             client_request_id="boot-queued",
         )

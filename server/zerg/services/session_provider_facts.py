@@ -28,7 +28,7 @@ TURN_DURATION = "turn.duration"
 TURN_END = "turn.end"
 SESSION_RECAP = "session.recap"
 SESSION_TITLE = "session.title"
-TURN_USAGE = "turn.usage"
+STEP_USAGE = "step.usage"
 SESSION_COST = "session.cost"
 SESSION_PERMISSION_MODE = "session.permission_mode"
 SESSION_WORKTREE = "session.worktree"
@@ -447,10 +447,10 @@ def checklist(
 
 
 def usage_latest(facts: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The newest turn-ending usage: what the next prompt starts from."""
+    """The newest step usage: the last model response, which is what the next request starts from."""
     latest = None
     for fact in facts:
-        if fact.get("kind") != TURN_USAGE or type(fact["payload"].get("output_tokens")) is not int:
+        if fact.get("kind") != STEP_USAGE or type(fact["payload"].get("output_tokens")) is not int:
             continue
         if latest is None or fact["at"] > latest["at"]:
             latest = fact
@@ -848,7 +848,7 @@ __all__ = [
     "SESSION_TITLE",
     "SESSION_WORKTREE",
     "TURN_DURATION",
-    "TURN_USAGE",
+    "STEP_USAGE",
     "checklist",
     "last_turn",
     "project_session_hud",

@@ -115,7 +115,7 @@ async def test_console_steer_without_a_running_turn_is_refused_before_enqueueing
 
     assert refused.value.status_code == 409
     assert refused.value.detail["error_code"] == "steer_requires_active_turn"
-    assert refused.value.detail["retry_with_intent"] == "queue"
+    assert refused.value.detail["retry_with_intent"] == "follow_up"
     facts = live_catalog.rpc("session.read.v2", {"session_id": str(created.session_id)})["facts"]
     assert not facts.get("latest_console_turn")
 

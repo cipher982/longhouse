@@ -1193,12 +1193,12 @@ def test_transcript_signals_axis_is_declared_for_every_provider_and_signal():
         "session.checklist",
         "session.recap",
         "session.title",
+        "step.api_error",
+        "step.thinking",
+        "step.usage",
         "tool.intent",
-        "turn.api_error",
         "turn.duration",
         "turn.end",
-        "turn.thinking",
-        "turn.usage",
     ]
     assert claude.transcript_signals["turn.duration"]["entrypoints"] == ["cli"], "print-mode Claude never writes turn_duration"
 
@@ -1249,7 +1249,7 @@ def test_transcript_signal_cells_are_validated_strictly():
             {
                 "provider": "test",
                 "transcript_signals": cells(
-                    **{"turn.usage": {"disposition": "not_implemented", "raw_source": "x", "canary": "c", "trigger": "turn_end"}}
+                    **{"step.usage": {"disposition": "not_implemented", "raw_source": "x", "canary": "c", "trigger": "turn_end"}}
                 ),
             }
         )
@@ -1258,7 +1258,7 @@ def test_transcript_signal_cells_are_validated_strictly():
             {
                 "provider": "test",
                 "transcript_signals": cells(
-                    **{"turn.usage": {"disposition": "upstream_absent", "raw_source": "x", "canary": "c", "trigger": "whenever"}}
+                    **{"step.usage": {"disposition": "upstream_absent", "raw_source": "x", "canary": "c", "trigger": "whenever"}}
                 ),
             }
         )
@@ -1282,15 +1282,15 @@ def test_outstanding_factory_work_names_unprojected_transcript_signals():
             and row["operation"]
             in {
                 "transcript_signal:turn.duration",
-                "transcript_signal:turn.usage",
+                "transcript_signal:step.usage",
                 "transcript_signal:message.phase",
-                "transcript_signal:turn.thinking",
+                "transcript_signal:step.thinking",
                 "transcript_signal:turn.end",
             }
             for row in rows
         ), f"{provider} turn signals are implemented"
     for signal in (
-        "turn.thinking",
+        "step.thinking",
         "input.queue",
         "message.phase",
         "turn.end",
@@ -1333,7 +1333,7 @@ def test_live_stream_signals_are_declared_and_strictly_validated():
 
 def test_transcript_signal_surfaces_and_usage_fields_are_declared_and_strict():
     from zerg.provider_contract.managed_provider_contract_manifest import TRANSCRIPT_SIGNAL_IDS
-    from zerg.provider_contract.managed_provider_contract_manifest import TURN_USAGE_FIELD_NAMES
+    from zerg.provider_contract.managed_provider_contract_manifest import STEP_USAGE_FIELD_NAMES
     from zerg.provider_contract.managed_provider_contract_manifest import _validate_transcript_signal_surfaces
     from zerg.provider_contract.managed_provider_contract_manifest import _validate_transcript_signals
     from zerg.provider_contract.managed_provider_contract_manifest import managed_provider_contract_manifest
@@ -1344,18 +1344,18 @@ def test_transcript_signal_surfaces_and_usage_fields_are_declared_and_strict():
     surfaces = transcript_signal_surfaces()
     assert set(surfaces) == TRANSCRIPT_SIGNAL_IDS
     assert surfaces["context.compaction"]["disposition"] == "implemented"
-    assert surfaces["turn.usage"]["disposition"] == "implemented"
+    assert surfaces["step.usage"]["disposition"] == "implemented"
 
     for contract in all_managed_provider_contracts():
-        usage_cell = contract.transcript_signals["turn.usage"]
+        usage_cell = contract.transcript_signals["step.usage"]
         if usage_cell["disposition"] == "implemented":
             fields = usage_cell.get("fields")
-            assert isinstance(fields, dict) and set(fields) == set(TURN_USAGE_FIELD_NAMES), contract.provider
+            assert isinstance(fields, dict) and set(fields) == set(STEP_USAGE_FIELD_NAMES), contract.provider
         else:
             assert "fields" not in usage_cell, contract.provider
 
     open_surfaces = {row["operation"] for row in outstanding_factory_work() if row["operation"].startswith("transcript_signal_surface:")}
-    assert "transcript_signal_surface:turn.api_error" not in open_surfaces
+    assert "transcript_signal_surface:step.api_error" not in open_surfaces
     assert "transcript_signal_surface:delegation.workflow" in open_surfaces
     assert "transcript_signal_surface:context.compaction" not in open_surfaces
 
@@ -1363,14 +1363,14 @@ def test_transcript_signal_surfaces_and_usage_fields_are_declared_and_strict():
         _validate_transcript_signal_surfaces({"transcript_signal_surfaces": {}}, manifest["providers"])
     with pytest.raises(ValueError, match="names no surface_proof"):
         bad_surfaces = {k: dict(v) for k, v in surfaces.items()}
-        bad_surfaces["turn.usage"] = {"disposition": "implemented", "consumer": "UI"}
+        bad_surfaces["step.usage"] = {"disposition": "implemented", "consumer": "UI"}
         _validate_transcript_signal_surfaces({"transcript_signal_surfaces": bad_surfaces}, manifest["providers"])
     with pytest.raises(ValueError, match="cannot be implemented without at least one launch-tier provider"):
         bad_surfaces = {k: dict(v) for k, v in surfaces.items()}
         bad_surfaces["delegation.workflow"] = {"disposition": "implemented", "surface_proof": "tests_lite/test_x.py"}
         _validate_transcript_signal_surfaces({"transcript_signal_surfaces": bad_surfaces}, manifest["providers"])
 
-    # turn.usage fields validation
+    # step.usage fields validation
     def cells(**overrides: dict) -> dict:
         base = {
             signal: {"disposition": "upstream_absent", "raw_source": "none", "canary": "test_signals", "trigger": "census"}
@@ -1379,14 +1379,14 @@ def test_transcript_signal_surfaces_and_usage_fields_are_declared_and_strict():
         base.update(overrides)
         return base
 
-    valid_fields = {name: "native" for name in TURN_USAGE_FIELD_NAMES}
+    valid_fields = {name: "native" for name in STEP_USAGE_FIELD_NAMES}
     with pytest.raises(ValueError, match="cannot claim native or derived"):
         _validate_transcript_signals(
             {
                 "provider": "test",
                 "transcript_signals": cells(
                     **{
-                        "turn.usage": {
+                        "step.usage": {
                             "disposition": "not_implemented",
                             "raw_source": "x",
                             "canary": "c",
@@ -1405,7 +1405,7 @@ def test_transcript_signal_surfaces_and_usage_fields_are_declared_and_strict():
                 "provider": "test",
                 "transcript_signals": cells(
                     **{
-                        "turn.usage": {
+                        "step.usage": {
                             "disposition": "implemented",
                             "raw_source": "x",
                             "canary": "c",
@@ -1423,7 +1423,7 @@ def test_validate_signal_golden_fixtures_rejects_missing_signal_in_expected_json
     import json
 
     from zerg.provider_contract.managed_provider_contract_manifest import TRANSCRIPT_SIGNAL_IDS
-    from zerg.provider_contract.managed_provider_contract_manifest import TURN_USAGE_FIELD_NAMES
+    from zerg.provider_contract.managed_provider_contract_manifest import STEP_USAGE_FIELD_NAMES
     from zerg.provider_contract.managed_provider_contract_manifest import _validate_signal_golden_fixtures
 
     fixture = tmp_path / "fixture.jsonl"
@@ -1435,16 +1435,16 @@ def test_validate_signal_golden_fixtures_rejects_missing_signal_in_expected_json
         signal: {"disposition": "upstream_absent", "raw_source": "none", "canary": "c", "trigger": "census"}
         for signal in TRANSCRIPT_SIGNAL_IDS
     }
-    signals["turn.usage"] = {
+    signals["step.usage"] = {
         "disposition": "implemented",
         "raw_source": "x",
         "canary": "c",
         "trigger": "turn_end",
         "fixture": "fixture.jsonl",
-        "fields": {name: "native" for name in TURN_USAGE_FIELD_NAMES},
+        "fields": {name: "native" for name in STEP_USAGE_FIELD_NAMES},
     }
 
-    with pytest.raises(ValueError, match="turn.usage"):
+    with pytest.raises(ValueError, match="step.usage"):
         _validate_signal_golden_fixtures(
             [{"provider": "test", "transcript_signals": signals}],
             None,

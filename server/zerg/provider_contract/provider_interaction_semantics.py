@@ -1000,7 +1000,7 @@ def classify_provider_interaction(
 
     kind = INTERACTION_DURABLE_USER_MESSAGE if normalized_role == "user" else INTERACTION_PROVIDER_SYSTEM
     changes_provider_state: bool | None = None
-    starts_model_turn: bool | None = None
+    starts_turn: bool | None = None
 
     claude_native_command = any(
         _claude_native_command_record(raw, value, sequence_context) for value in (text, raw_text, combined) if value
@@ -1023,44 +1023,44 @@ def classify_provider_interaction(
     if claude_system_notification:
         kind = INTERACTION_PROVIDER_NOTIFICATION
         changes_provider_state = False
-        starts_model_turn = False
+        starts_turn = False
     elif codex_provider_system or claude_provider_system:
         kind = INTERACTION_PROVIDER_SYSTEM
         changes_provider_state = False
-        starts_model_turn = False
+        starts_turn = False
     elif compaction_boundary:
         kind = INTERACTION_COMPACTION_BOUNDARY
         changes_provider_state = False
-        starts_model_turn = False
+        starts_turn = False
     elif provider_reasoning:
         kind = INTERACTION_PROVIDER_REASONING
         changes_provider_state = False
-        starts_model_turn = False
+        starts_turn = False
     elif provider_display_message:
         kind = INTERACTION_PROVIDER_NOTIFICATION
         changes_provider_state = False
-        starts_model_turn = False
+        starts_turn = False
     elif claude_task_notification:
         kind = INTERACTION_PROVIDER_NOTIFICATION
         changes_provider_state = False
-        starts_model_turn = False
+        starts_turn = False
     elif claude_native_image_placeholder:
         kind = INTERACTION_PROVIDER_SYSTEM
         changes_provider_state = False
-        starts_model_turn = False
+        starts_turn = False
     elif normalized_provider == "claude" and normalized_role == "user" and claude_native_command:
         if "<local-command-stdout>" in combined:
             kind = INTERACTION_LOCAL_CONTROL_OUTPUT
             changes_provider_state = False
-            starts_model_turn = False
+            starts_turn = False
         elif "<command-name>/clear</command-name>" in combined:
             kind = INTERACTION_CONVERSATION_BOUNDARY
             changes_provider_state = True
-            starts_model_turn = False
+            starts_turn = False
         elif any(marker in combined for marker in ("<local-command-caveat>", "<command-name>", "<command-message>", "<command-args>")):
             kind = INTERACTION_LOCAL_CONTROL
             changes_provider_state = True
-            starts_model_turn = False
+            starts_turn = False
 
     # A provider parser may attach an exact semantic marker to its normalized
     # event. Accept only the small vocabulary owned by this module; arbitrary
@@ -1082,16 +1082,16 @@ def classify_provider_interaction(
         kind = str(explicit_kind)
         if kind in {INTERACTION_LOCAL_CONTROL, INTERACTION_CONVERSATION_BOUNDARY}:
             changes_provider_state = True
-            starts_model_turn = False
+            starts_turn = False
         elif kind == INTERACTION_LOCAL_CONTROL_OUTPUT:
             changes_provider_state = False
-            starts_model_turn = False
+            starts_turn = False
         elif kind == INTERACTION_PROVIDER_SYSTEM:
             changes_provider_state = False
-            starts_model_turn = False
+            starts_turn = False
         elif kind in {INTERACTION_PROVIDER_NOTIFICATION, INTERACTION_COMPACTION_BOUNDARY}:
             changes_provider_state = False
-            starts_model_turn = False
+            starts_turn = False
 
     if parser_changes_provider_state is not None:
         changes_provider_state = bool(parser_changes_provider_state)
@@ -1105,7 +1105,7 @@ def classify_provider_interaction(
         "interaction_context_key": _interaction_context_key(normalized_provider, raw),
         "counts_as_user_message": counts_as_user_message,
         "title_eligible": title_eligible,
-        "starts_model_turn": starts_model_turn,
+        "starts_turn": starts_turn,
         "changes_provider_state": changes_provider_state,
         "source_surface": source_surface or "unknown",
     }
@@ -1264,7 +1264,7 @@ def interaction_contract_snapshot(provider: str) -> tuple[dict[str, Any], ...]:
             "raw_output_markers": list(probe.raw_output_markers),
             "expected_interaction_kind": probe.expected_interaction_kind,
             "expected_title_eligibility": probe.expected_title_eligibility,
-            "expected_model_turn": probe.expected_model_turn,
+            "expected_turn": probe.expected_turn,
             "changes_provider_state": probe.changes_provider_state,
             "source_surface": probe.source_surface,
             "state_mutation_scope": probe.state_mutation_scope,

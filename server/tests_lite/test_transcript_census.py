@@ -75,7 +75,7 @@ def test_every_implemented_claude_signal_has_a_classified_shape():
         "system/turn_duration": "turn.duration",
         "system/away_summary": "session.recap",
         "ai-title": "session.title",
-        "system/api_error": "turn.api_error",
+        "system/api_error": "step.api_error",
         "system/compact_boundary": "context.compaction",
     }.items():
         assert shapes[raw_source]["classification"] == f"signal:{signal}", raw_source
@@ -90,9 +90,9 @@ def test_every_implemented_codex_signal_has_a_classified_shape():
     for raw_source, signal in {
         "event_msg/task_complete": "turn.duration",
         "event_msg/turn_aborted": "turn.duration",
-        "event_msg/token_count": "turn.usage",
-        "event_msg/error": "turn.api_error",
-        "event_msg/stream_error": "turn.api_error",
+        "event_msg/token_count": "step.usage",
+        "event_msg/error": "step.api_error",
+        "event_msg/stream_error": "step.api_error",
         "compacted": "context.compaction",
     }.items():
         assert shapes[raw_source]["classification"] == f"signal:{signal}", raw_source
@@ -137,7 +137,7 @@ def test_codex_per_response_usage_record_is_classified_as_state(tmp_path: Path):
     shapes = json.loads((REPO_ROOT / "schemas" / "transcript_shapes" / "codex.json").read_text())["shapes"]
     assert shapes["token_usage_record"]["classification"] == "state:token usage record"
     assert "required_keys" not in shapes["token_usage_record"]
-    assert shapes["event_msg/token_count"]["classification"] == "signal:turn.usage"
+    assert shapes["event_msg/token_count"]["classification"] == "signal:step.usage"
 
 
 CLAUDE_ASSISTANT_BLOCKS = {

@@ -2,7 +2,7 @@
   "fact_count": 5,
   "facts": [
     {
-      "kind": "turn.api_error",
+      "kind": "step.api_error",
       "at": "2026-09-03T14:18:31Z",
       "source_offset": 299,
       "payload": {
@@ -13,7 +13,7 @@
       }
     },
     {
-      "kind": "turn.usage",
+      "kind": "step.usage",
       "at": "2026-09-03T14:18:35Z",
       "source_offset": 672,
       "payload": {
@@ -31,7 +31,7 @@
       }
     },
     {
-      "kind": "turn.usage",
+      "kind": "step.usage",
       "at": "2026-09-03T14:18:40Z",
       "source_offset": 1791,
       "payload": {

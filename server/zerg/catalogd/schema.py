@@ -58,6 +58,7 @@ STORAGE_TELEMETRY_ACCOUNTING_GENERATION = "storage-telemetry-v1"
 SESSION_RENDER_STATE_GENERATION = "session-render-state-v1"
 SUBAGENT_PARENT_GENERATION = "subagent-parent-retired-v1"
 HUMAN_ROOT_WORKER_FLAG_GENERATION = "human-root-worker-flag-v1"
+VOCABULARY_GENERATION = "turn-step-follow-up-v1"
 
 
 class CatalogSchemaError(RuntimeError):
@@ -120,6 +121,8 @@ catalog_meta = Table(
     Column("subagent_parent_generation", Text, nullable=True),
     # One-shot release of human-launched roots a merged worker flagged; additive.
     Column("human_root_worker_flag_generation", Text, nullable=True),
+    # One-shot rename of stored vocabulary (step.* facts, follow_up intent); additive.
+    Column("vocabulary_generation", Text, nullable=True),
     # JSON {table: ISO time} of each table's last statistics refresh.
     # Additive; startup refreshes only tables whose entry is old (server.py).
     Column("planner_statistics_json", Text, nullable=True),
@@ -830,6 +833,37 @@ def _migrate_catalog_schema(engine: Engine, *, from_version: int) -> None:
             connection.exec_driver_sql(f"PRAGMA user_version={next_version}")
 
 
+# Per-response facts were named `turn.*` before the turn/step vocabulary
+# (ARCHITECTURE.md glossary); the receipt intent `queue` is now `follow_up`.
+_LEGACY_STEP_FACT_KINDS = ("turn.usage", "turn.thinking", "turn.api_error")
+
+
+def _reconcile_vocabulary(engine: Engine) -> None:
+    """Once per catalog, rename stored rows to the turn/step and follow-up vocabulary.
+
+    Gated by its own ``catalog_meta`` marker, not ``CATALOG_SCHEMA_VERSION``.
+    Measured on the largest dogfood catalog (844k facts, 531k renamed): 6.8 s
+    in one transaction. A legacy row whose step-named twin already exists (same
+    source line) is a duplicate and is dropped.
+    """
+
+    with engine.begin() as connection:
+        marker = connection.execute(select(catalog_meta.c.vocabulary_generation).where(catalog_meta.c.singleton == 1)).scalar_one()
+        if marker == VOCABULARY_GENERATION:
+            return
+        tables = set(inspect(connection).get_table_names())
+        placeholders = ", ".join("?" for _ in _LEGACY_STEP_FACT_KINDS)
+        if "session_provider_facts" in tables:
+            connection.exec_driver_sql(
+                f"UPDATE OR IGNORE session_provider_facts SET kind = 'step.' || substr(kind, 6) WHERE kind IN ({placeholders})",
+                _LEGACY_STEP_FACT_KINDS,
+            )
+            connection.exec_driver_sql(f"DELETE FROM session_provider_facts WHERE kind IN ({placeholders})", _LEGACY_STEP_FACT_KINDS)
+        if "live_session_input_receipts" in tables:
+            connection.exec_driver_sql("UPDATE live_session_input_receipts SET intent = 'follow_up' WHERE intent = 'queue'")
+        connection.execute(catalog_meta.update().where(catalog_meta.c.singleton == 1).values(vocabulary_generation=VOCABULARY_GENERATION))
+
+
 def _reconcile_session_render_state(engine: Engine) -> None:
     """Once per catalog, re-derive ``sessions.render_state`` that raw-only commits demoted.
 
@@ -1220,6 +1254,7 @@ def initialize_catalog_schema(engine: Engine) -> CatalogMeta:
             connection.exec_driver_sql(f"PRAGMA user_version={CATALOG_SCHEMA_VERSION}")
 
     _reconcile_session_render_state(engine)
+    _reconcile_vocabulary(engine)
     _initialize_storage_telemetry_accounting(engine)
 
     return read_catalog_meta(engine)

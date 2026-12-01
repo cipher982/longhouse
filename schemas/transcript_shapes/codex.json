@@ -54,7 +54,7 @@
    ]
   },
   "event_msg/error": {
-   "classification": "signal:turn.api_error",
+   "classification": "signal:step.api_error",
    "first_seen_version": "0.151.0",
    "last_seen_version": "0.151.0",
    "entrypoints": [
@@ -230,7 +230,7 @@
    ]
   },
   "event_msg/item_completed/Reasoning": {
-   "classification": "signal:turn.thinking",
+   "classification": "signal:step.thinking",
    "first_seen_version": "0.151.0",
    "last_seen_version": "0.151.0",
    "entrypoints": [
@@ -301,7 +301,7 @@
    ]
   },
   "event_msg/stream_error": {
-   "classification": "signal:turn.api_error",
+   "classification": "signal:step.api_error",
    "first_seen_version": "0.151.0",
    "last_seen_version": "0.151.0",
    "entrypoints": [
@@ -362,7 +362,7 @@
    ]
   },
   "event_msg/task_started": {
-   "classification": "signal:turn.usage",
+   "classification": "signal:step.usage",
    "first_seen_version": "0.142.2",
    "last_seen_version": "0.163.0-alpha.5",
    "entrypoints": [
@@ -427,7 +427,7 @@
    ]
   },
   "event_msg/token_count": {
-   "classification": "signal:turn.usage",
+   "classification": "signal:step.usage",
    "first_seen_version": "0.133.0",
    "last_seen_version": "0.171.0",
    "entrypoints": [
@@ -721,7 +721,7 @@
    ]
   },
   "response_item/reasoning": {
-   "classification": "signal:turn.thinking",
+   "classification": "signal:step.thinking",
    "first_seen_version": "0.142.2",
    "last_seen_version": "0.151.0",
    "entrypoints": [

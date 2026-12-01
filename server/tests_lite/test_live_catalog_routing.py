@@ -266,7 +266,7 @@ def test_directed_input_delivery_links_real_input_receipt(monkeypatch, provider)
     # message to a busy peer was queued safely. Directed input is always
     # durable now; the target's phase decides when it lands, not whether it
     # survives.
-    assert observed["input"].intent == "queue"
+    assert observed["input"].intent == "follow_up"
     assert '"type":"longhouse_directed_input"' in observed["input"].text
 
 
@@ -379,7 +379,7 @@ def test_directed_input_delivery_queues_until_quiescent(monkeypatch, target_phas
     )
 
     assert response["input_receipt"]["status"] == "queued"
-    assert observed["input"].intent == "queue"
+    assert observed["input"].intent == "follow_up"
     assert observed["method"] == "directed_input.link_receipt.v2"
 
 
@@ -464,7 +464,7 @@ def test_a_refused_peer_steer_falls_back_to_a_durable_send(monkeypatch):
         )
     )
 
-    assert observed["intents"] == ["steer", "queue"]
+    assert observed["intents"] == ["steer", "follow_up"]
     assert observed["links"] == ["queue-receipt"]
 
 
@@ -516,7 +516,7 @@ def test_a_busy_target_that_cannot_steer_gets_a_durable_send(monkeypatch):
         )
     )
 
-    assert observed["intents"] == ["queue"]
+    assert observed["intents"] == ["follow_up"]
 
 
 def test_an_unexpected_peer_steer_error_is_not_sent_twice(monkeypatch):

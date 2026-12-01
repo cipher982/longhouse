@@ -744,7 +744,7 @@ async def test_pi_auto_and_queue_inputs_use_one_immediate_native_send_path(tmp_p
         queued = await _create_session_input_response(
             source_session=session,
             owner_id=7,
-            body=SessionInputRequest(text="native busy queue", intent="queue", client_request_id="pi-queue"),
+            body=SessionInputRequest(text="native busy queue", intent="follow_up", client_request_id="pi-queue"),
             db=db,
         )
 
@@ -755,7 +755,7 @@ async def test_pi_auto_and_queue_inputs_use_one_immediate_native_send_path(tmp_p
     with factory() as db:
         receipts = db.query(LiveSessionInputReceipt).order_by(LiveSessionInputReceipt.created_at.asc()).all()
         assert [receipt.status for receipt in receipts] == ["delivered", "delivered"]
-        assert [receipt.intent for receipt in receipts] == ["auto", "queue"]
+        assert [receipt.intent for receipt in receipts] == ["auto", "follow_up"]
 
 
 @pytest.mark.asyncio

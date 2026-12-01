@@ -13,7 +13,7 @@
       }
     },
     {
-      "kind": "turn.usage",
+      "kind": "step.usage",
       "at": "2026-09-03T11:25:31.445Z",
       "source_offset": 2395,
       "payload": {
@@ -29,7 +29,7 @@
       }
     },
     {
-      "kind": "turn.api_error",
+      "kind": "step.api_error",
       "at": "2026-09-03T14:41:00Z",
       "source_offset": 4065,
       "payload": {
@@ -50,7 +50,7 @@
       }
     },
     {
-      "kind": "turn.usage",
+      "kind": "step.usage",
       "at": "2026-09-03T17:26:39.735Z",
       "source_offset": 4366,
       "payload": {
@@ -75,7 +75,7 @@
       }
     },
     {
-      "kind": "turn.api_error",
+      "kind": "step.api_error",
       "at": "2026-09-03T17:28:00Z",
       "source_offset": 4973,
       "payload": {

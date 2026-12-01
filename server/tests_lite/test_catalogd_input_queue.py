@@ -357,7 +357,7 @@ async def test_catalogd_claims_and_finishes_queued_input_exactly_once(daemon_pat
                     "session_id": str(session_id),
                     "provider": "codex",
                     "text": "a second queued input",
-                    "intent": "queue",
+                    "intent": "follow_up",
                     "status": "queued",
                     "client_request_id": "queued-2",
                     "device_id": "cinder",

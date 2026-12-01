@@ -31,16 +31,16 @@ transcript_signal_surfaces:
   session.title:
     disposition: implemented
     surface_proof: server/tests_lite/test_storage_v2_provider_facts.py
-  turn.usage:
+  step.usage:
     disposition: implemented
     surface_proof: server/tests_lite/test_storage_v2_provider_facts.py
-  turn.thinking:
+  step.thinking:
     disposition: implemented
     surface_proof: web/src/shared/session/model/__tests__/sessionWorkspace.test.ts
   context.compaction:
     disposition: implemented
     surface_proof: e2e/tests/core/signal-fidelity.spec.ts
-  turn.api_error:
+  step.api_error:
     disposition: implemented
     surface_proof: web/src/embeds/ios-transcript/__tests__/render.test.ts
   input.queue:
@@ -155,7 +155,7 @@ providers:
     raw_output_markers: []
     expected_interaction_kind: local_control
     expected_title_eligibility: false
-    expected_model_turn: false
+    expected_turn: false
     changes_provider_state: false
     source_surface: helm_tui
     state_mutation_scope: session_model
@@ -677,7 +677,7 @@ providers:
       canary: codex_transcript_signals
       trigger: first_turn
       owner_action: "read threads.name from the Codex state store; Codex named 11 of 2257 threads on the reference machine, so the Longhouse title stays the default until that changes"
-    turn.usage:
+    step.usage:
       disposition: implemented
       raw_source: event_msg/token_count + turn_context, stamped on the turn's closing line
       first_seen_version: "0.142.2"
@@ -692,7 +692,7 @@ providers:
         cache_tokens: native
         cost_usd: absent
         effort: native
-    turn.api_error:
+    step.api_error:
       disposition: implemented
       raw_source: event_msg/error + event_msg/stream_error
       fixture: engine/tests/fixtures/golden/codex/rollout-turn_signals.jsonl
@@ -712,7 +712,7 @@ providers:
       canary: codex_transcript_signals
       trigger: send_while_working
       owner_action: "read queued items from the Codex queue store"
-    turn.thinking:
+    step.thinking:
       disposition: implemented
       raw_source: "response_item/reasoning (summary text: summary; encrypted_content only: withheld)"
       first_seen_version: "0.142.2"
@@ -791,7 +791,7 @@ providers:
     raw_output_markers: ["<local-command-stdout>"]
     expected_interaction_kind: local_control
     expected_title_eligibility: false
-    expected_model_turn: false
+    expected_turn: false
     changes_provider_state: true
     source_surface: helm_tui
     state_mutation_scope: session_effort
@@ -807,7 +807,7 @@ providers:
     raw_output_markers: []
     expected_interaction_kind: local_control
     expected_title_eligibility: false
-    expected_model_turn: false
+    expected_turn: false
     changes_provider_state: false
     source_surface: helm_tui
     state_mutation_scope: session_model
@@ -823,7 +823,7 @@ providers:
     raw_output_markers: ["<local-command-stdout>"]
     expected_interaction_kind: conversation_boundary
     expected_title_eligibility: false
-    expected_model_turn: false
+    expected_turn: false
     changes_provider_state: true
     source_surface: helm_tui
     state_mutation_scope: conversation_identity
@@ -1339,7 +1339,7 @@ providers:
       fixture: engine/tests/fixtures/golden/claude/recap_title.jsonl
       canary: claude_transcript_signals
       trigger: first_turn
-    turn.usage:
+    step.usage:
       disposition: implemented
       raw_source: assistant.message.usage
       entrypoints: [cli, sdk-cli]
@@ -1355,7 +1355,7 @@ providers:
         cache_tokens: native
         cost_usd: derived
         effort: native
-    turn.api_error:
+    step.api_error:
       disposition: implemented
       raw_source: system/api_error
       entrypoints: [cli]
@@ -1379,7 +1379,7 @@ providers:
       fixture: engine/tests/fixtures/golden/claude/claude_fidelity_signals.jsonl
       canary: claude_transcript_signals
       trigger: send_while_working
-    turn.thinking:
+    step.thinking:
       disposition: implemented
       raw_source: "assistant.content.thinking (text: full; signature only or redacted_thinking: withheld)"
       entrypoints: [cli, sdk-cli]
@@ -1441,7 +1441,7 @@ providers:
     raw_output_markers: ["sessionID"]
     expected_interaction_kind: provider_system
     expected_title_eligibility: false
-    expected_model_turn: false
+    expected_turn: false
     changes_provider_state: true
     source_surface: helm_tui
     state_mutation_scope: conversation_identity
@@ -1460,7 +1460,7 @@ providers:
     raw_output_markers: []
     expected_interaction_kind: local_control
     expected_title_eligibility: false
-    expected_model_turn: false
+    expected_turn: false
     changes_provider_state: false
     source_surface: helm_tui
     state_mutation_scope: command_help
@@ -1790,18 +1790,18 @@ providers:
       canary: opencode_transcript_signals
       trigger: first_turn
       owner_action: "freeze session.title from the OpenCode session row"
-    turn.usage:
+    step.usage:
       disposition: not_implemented
       raw_source: sidecar:opencode.db/message.data.tokens
       canary: opencode_transcript_signals
       trigger: turn_end
-      owner_action: "parse message.data.tokens, modelID and cost into turn.usage"
-    turn.api_error:
+      owner_action: "parse message.data.tokens, modelID and cost into step.usage"
+    step.api_error:
       disposition: not_implemented
       raw_source: sidecar:opencode.db/message.data.error
       canary: opencode_transcript_signals
       trigger: none_reliable
-      owner_action: "surface message.data.error as turn.api_error"
+      owner_action: "surface message.data.error as step.api_error"
     context.compaction:
       disposition: not_implemented
       raw_source: sidecar:opencode.db/session.time_compacting
@@ -1813,7 +1813,7 @@ providers:
       raw_source: none
       canary: opencode_transcript_signals
       trigger: send_while_working
-    turn.thinking:
+    step.thinking:
       disposition: implemented
       raw_source: "sidecar:opencode.db/part.data type reasoning .text"
       fixture: engine/tests/fixtures/golden/opencode/items.json
@@ -1890,7 +1890,7 @@ providers:
     raw_output_markers: [native_archive, hooks]
     expected_interaction_kind: provider_system
     expected_title_eligibility: false
-    expected_model_turn: false
+    expected_turn: false
     changes_provider_state: null
     source_surface: shadow
     state_mutation_scope: none
@@ -2343,7 +2343,7 @@ providers:
       raw_source: "none in the transcript or the brain directory; the title exists only on the ACP stream (session_info_update) and session/list"
       canary: antigravity_transcript_signals
       trigger: census
-    turn.usage:
+    step.usage:
       disposition: implemented
       raw_source: "PLANNER_RESPONSE.input_tokens + cache_read_tokens + output_tokens + model"
       fixture: engine/tests/fixtures/golden/antigravity/native.jsonl
@@ -2357,7 +2357,7 @@ providers:
         cache_tokens: native
         cost_usd: absent
         effort: absent
-    turn.api_error:
+    step.api_error:
       disposition: implemented
       raw_source: "SYSTEM/ERROR_MESSAGE.error (\"API error (attempt N): ...\")"
       fixture: engine/tests/fixtures/golden/antigravity/native.jsonl
@@ -2374,7 +2374,7 @@ providers:
       raw_source: "none: no queue or absorption record; a steer lands as USER_INPUT with source SYSTEM_SDK"
       canary: antigravity_transcript_signals
       trigger: send_while_working
-    turn.thinking:
+    step.thinking:
       disposition: implemented
       raw_source: PLANNER_RESPONSE.thinking
       fixture: engine/tests/fixtures/golden/antigravity/thinking.jsonl
@@ -2459,8 +2459,8 @@ providers:
     expected_interaction_kind: provider_system
     expected_title_eligibility: false
     # The qualification request intentionally invokes one short provider
-    # response; the stream proves that model turn and its usage receipt.
-    expected_model_turn: true
+    # response; the stream proves that turn and its step.usage receipt.
+    expected_turn: true
     changes_provider_state: true
     source_surface: console
     state_mutation_scope: session_model
@@ -2821,17 +2821,17 @@ providers:
       canary: cursor_transcript_signals
       trigger: census
       owner_action: "read the store meta name as the provider title fact"
-    turn.usage:
+    step.usage:
       disposition: upstream_absent
       raw_source: "none: no usage or tokens key in store JSON blobs or meta across 260 stores (2026-11-15)"
       canary: cursor_transcript_signals
       trigger: census
-    turn.api_error:
+    step.api_error:
       disposition: not_implemented
       raw_source: "agent-transcripts turn_ended.error with status error (35 of 384 turns in 400 transcripts, 2026-11-15)"
       canary: cursor_transcript_signals
       trigger: census
-      owner_action: "emit turn.api_error from turn_ended.error"
+      owner_action: "emit step.api_error from turn_ended.error"
     context.compaction:
       disposition: not_implemented
       raw_source: "store:user blob providerOptions.cursor.isSummary == true (7 in 260 stores, 2026-11-15)"
@@ -2843,7 +2843,7 @@ providers:
       raw_source: "none: no queue or queued-input record in store JSON blobs or meta across 260 stores (2026-11-15)"
       canary: cursor_transcript_signals
       trigger: census
-    turn.thinking:
+    step.thinking:
       disposition: implemented
       raw_source: "store/assistant/reasoning and redacted-reasoning (withheld); transcript reasoning blocks"
       fixture: engine/tests/fixtures/golden/cursor/store_items.json
@@ -2912,7 +2912,7 @@ providers:
     raw_output_markers: ["message"]
     expected_interaction_kind: provider_notification
     expected_title_eligibility: false
-    expected_model_turn: false
+    expected_turn: false
     changes_provider_state: false
     source_surface: provider_file
     state_mutation_scope: none
@@ -2931,7 +2931,7 @@ providers:
     raw_output_markers: ["message"]
     expected_interaction_kind: provider_system
     expected_title_eligibility: false
-    expected_model_turn: true
+    expected_turn: true
     changes_provider_state: true
     source_surface: console
     state_mutation_scope: session_model
@@ -3280,7 +3280,7 @@ providers:
       fixture: engine/tests/fixtures/golden/pi/native.jsonl
       canary: pi_transcript_signals
       trigger: none_reliable
-    turn.usage:
+    step.usage:
       disposition: implemented
       raw_source: message/message.usage
       fixture: engine/tests/fixtures/golden/pi/native.jsonl
@@ -3294,7 +3294,7 @@ providers:
         cache_tokens: native
         cost_usd: absent
         effort: absent
-    turn.api_error:
+    step.api_error:
       disposition: implemented
       raw_source: message/message.errorMessage + message.stopReason
       fixture: engine/tests/fixtures/golden/pi/native.jsonl
@@ -3312,7 +3312,7 @@ providers:
       canary: pi_transcript_signals
       trigger: send_while_working
       owner_action: "native steer/follow-up queues are live state, not durable transcript records"
-    turn.thinking:
+    step.thinking:
       disposition: implemented
       raw_source: message/message.content.thinking
       fixture: engine/tests/fixtures/golden/pi/items.jsonl
@@ -3424,7 +3424,7 @@ providers:
     raw_output_markers: ["message"]
     expected_interaction_kind: provider_notification
     expected_title_eligibility: false
-    expected_model_turn: false
+    expected_turn: false
     changes_provider_state: false
     source_surface: provider_file
     state_mutation_scope: none
@@ -3440,7 +3440,7 @@ providers:
     raw_output_markers: ["message", "agent_end"]
     expected_interaction_kind: provider_system
     expected_title_eligibility: false
-    expected_model_turn: true
+    expected_turn: true
     changes_provider_state: true
     source_surface: console
     state_mutation_scope: conversation_identity
@@ -3752,7 +3752,7 @@ providers:
     turn.duration: {disposition: not_implemented, raw_source: none, canary: omp_transcript_signals, trigger: turn_end, owner_action: "Survey OMP turn duration in Phase 2"}
     session.recap: {disposition: not_implemented, raw_source: none, canary: omp_transcript_signals, trigger: idle_after_turn, owner_action: "Survey OMP recaps in Phase 2"}
     session.title: {disposition: implemented, raw_source: title/title_change, fixture: engine/tests/fixtures/golden/omp/native.jsonl, canary: omp_transcript_signals, trigger: none_reliable}
-    turn.usage:
+    step.usage:
       disposition: implemented
       raw_source: message/message.usage
       fixture: engine/tests/fixtures/golden/omp/native.jsonl
@@ -3766,7 +3766,7 @@ providers:
         cache_tokens: native
         cost_usd: absent
         effort: absent
-    turn.api_error: {disposition: implemented, raw_source: message/message.errorMessage+message.stopReason, fixture: engine/tests/fixtures/golden/omp/native.jsonl, canary: omp_transcript_signals, trigger: none_reliable}
+    step.api_error: {disposition: implemented, raw_source: message/message.errorMessage+message.stopReason, fixture: engine/tests/fixtures/golden/omp/native.jsonl, canary: omp_transcript_signals, trigger: none_reliable}
     context.compaction: {disposition: implemented, raw_source: compaction/tokensBefore, fixture: engine/tests/fixtures/golden/omp/native.jsonl, canary: omp_transcript_signals, trigger: slash_compact}
     input.queue: {disposition: not_implemented, raw_source: none, canary: omp_transcript_signals, trigger: send_while_working, owner_action: "Add OMP managed queue authority in Phase 2"}
-    turn.thinking: {disposition: implemented, raw_source: message/message.content.thinking, fixture: engine/tests/fixtures/golden/omp/items.jsonl, canary: omp_transcript_signals, trigger: turn_end}
+    step.thinking: {disposition: implemented, raw_source: message/message.content.thinking, fixture: engine/tests/fixtures/golden/omp/items.jsonl, canary: omp_transcript_signals, trigger: turn_end}

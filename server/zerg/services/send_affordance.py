@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from zerg.services.agents.kernel_capabilities import KernelSessionCapabilities
 
 InputMode = Literal["live", "console", "offline", "read_only"]
-InputIntent = Literal["auto", "steer", "queue", "none"]
+InputIntent = Literal["auto", "steer", "follow_up", "none"]
 SendDisabledReason = Literal["session_closed", "control_offline", "input_not_supported", "read_only"]
 
 OFFLINE_HOST_STATES = frozenset({"stale", "offline", "lost", "unknown"})
@@ -115,7 +115,7 @@ def project_send_affordance(
         if can_steer and is_executing:
             default_intent = "steer"
         elif is_executing:
-            default_intent = "queue"
+            default_intent = "follow_up"
         else:
             default_intent = "auto"
         return SendAffordance(
@@ -123,7 +123,11 @@ def project_send_affordance(
             default_input_intent=default_intent,
             composer_enabled=True,
             composer_placeholder=(
-                "Steer this turn" if default_intent == "steer" else "Queue for next turn" if default_intent == "queue" else "Message"
+                "Steer this turn"
+                if default_intent == "steer"
+                else "Follow up after this turn"
+                if default_intent == "follow_up"
+                else "Message"
             ),
             composer_disabled_reason=None,
             send_disabled_reason=None,

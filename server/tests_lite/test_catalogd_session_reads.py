@@ -2691,7 +2691,7 @@ async def test_nested_subagent_bfs_and_child_token_duration_enrichment(daemon_pa
                 },
                 {
                     "session_id": child_id,
-                    "kind": "turn.usage",
+                    "kind": "step.usage",
                     "at": now,
                     "source_epoch": "e1",
                     "source_position": 1,
@@ -2738,7 +2738,7 @@ async def test_nested_subagent_bfs_and_child_token_duration_enrichment(daemon_pa
                 },
                 {
                     "session_id": grandchild_id,
-                    "kind": "turn.usage",
+                    "kind": "step.usage",
                     "at": now + timedelta(seconds=3),
                     "source_epoch": "e2",
                     "source_position": 1,

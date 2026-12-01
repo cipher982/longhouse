@@ -521,13 +521,21 @@ def events(
 @app.command(name="continue")
 def continue_session(
     session_id: str = typer.Argument(..., help="Session UUID to continue."),
-    message: str = typer.Argument(..., help="Follow-up message."),
+    message: str = typer.Argument(..., help="Message to send."),
     steer: bool = typer.Option(
         False,
         "--steer",
         help=(
-            "Enter the target's running turn instead of queueing for its next turn boundary. "
-            "Best effort: the provider applies it at its next boundary, and an idle target is refused."
+            "Only enter the target's running turn (at its next steer point); refuse if it is idle. "
+            "The default already steers a running turn and starts a turn on an idle target."
+        ),
+    ),
+    follow_up: bool = typer.Option(
+        False,
+        "--follow-up",
+        help=(
+            "Wait until the target's running turn ends, then start the next turn with this message. "
+            "Rarely what you want: a queued follow-up expires after 30 minutes."
         ),
     ),
     output_json: bool = typer.Option(
@@ -576,22 +584,19 @@ def continue_session(
         ),
     ),
 ) -> None:
-    """Send a peer a message with an explicit delivery semantic.
+    """Send a session a message, the same way the app's Send button does.
 
-    Two semantics exist and they are not interchangeable:
+    * default (``auto``): the server decides on arrival. A running turn takes
+      the message at its next steer point (for example after the current tool
+      call); an idle target starts a turn with it.
+    * ``--steer``: only enter the running turn; a target that is not running a
+      turn is refused rather than silently given a new one.
+    * ``--follow-up``: durable and ordered. The message waits until the running
+      turn ends and then starts the next turn. It survives the wait, up to 30
+      minutes.
 
-    * default (SEND): durable and ordered. The message is committed to the
-      target's input queue and the target takes it at its next turn boundary.
-      A target that is mid-turn waits for its current turn to end, and the
-      message survives the wait.
-    * ``--steer``: immediate and best effort. The text enters the turn the
-      target is running right now, which can change what that turn does. The
-      provider decides exactly when it lands (for example after the current
-      tool call), and a target that is not running a turn is refused rather
-      than silently upgraded to a new one.
-
-    Both report the receipt the delivery was recorded under; read the target
-    transcript to confirm the model received it.
+    Every path reports the receipt the delivery was recorded under; read the
+    target transcript to confirm the model received it.
     """
 
     resolved_session_id = parse_uuid_or_exit(session_id, label="session_id")
@@ -613,7 +618,10 @@ def continue_session(
 
     config_dir = Path(claude_dir) if claude_dir else None
     base_url, resolved_token = _load_api_credentials(url=url, token=token, config_dir=config_dir)
-    intent = "steer" if steer else "queue"
+    if steer and follow_up:
+        typer.secho("Pass at most one of --steer and --follow-up.", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2)
+    intent = "steer" if steer else "follow_up" if follow_up else "auto"
     resolved_client_request_id = (client_request_id or "").strip() or uuid.uuid4().hex
 
     headers = {"X-Agents-Token": resolved_token}
@@ -700,7 +708,7 @@ def _report_continue_failure(
     if code in {"steer_requires_active_turn", "turn_ended"}:
         typer.secho(f"Not sent: {message}", fg=typer.colors.YELLOW, bold=True)
         if steer:
-            typer.echo("The target is not running a turn. Re-run without --steer to queue it durably.")
+            typer.echo("The target is not running a turn. Re-run without --steer to start one with it.")
         else:
             typer.echo("The target is not running a turn this steer could join.")
         return 1
@@ -726,19 +734,19 @@ def _report_continue_outcome(body: dict[str, object], *, session_id: str, steer:
         typer.secho(f"Delivery outcome unknown for {session_id}.", fg=typer.colors.YELLOW, bold=True)
         typer.echo(f"Receipt: {receipt_id}")
         typer.echo("Read the target transcript before sending again: this message may already have landed.")
-    elif steer:
+    elif steer or body.get("intent") == "steer":
         typer.secho(f"Steered into {session_id}'s running turn.", fg=typer.colors.CYAN, bold=True)
         typer.echo(f"Receipt: {receipt_id}")
-        typer.echo("Best effort: the provider applies this at its next boundary, not instantly.")
+        typer.echo("Best effort: the provider applies this at its next steer point, not instantly.")
     elif outcome == "sent":
         typer.secho(f"Delivered to {session_id}.", fg=typer.colors.GREEN, bold=True)
         typer.echo(f"Receipt: {receipt_id}")
     else:
-        typer.secho(f"Queued for {session_id}.", fg=typer.colors.CYAN, bold=True)
+        typer.secho(f"Waiting to start {session_id}'s next turn.", fg=typer.colors.CYAN, bold=True)
         typer.echo(f"Receipt: {receipt_id}")
         typer.echo(
-            "Not delivered yet: the target takes it at its next turn boundary. "
-            "A queued input expires after 30 minutes and is then reported failed."
+            "Not delivered yet: the target takes it when its running turn ends. "
+            "A waiting input expires after 30 minutes and is then reported failed."
         )
 
     typer.echo(f"Confirm: longhouse-server tail {session_id}")

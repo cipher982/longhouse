@@ -137,7 +137,7 @@ class KernelSessionCapabilities:
         return bool(self.live_control_available and self.can_send_input)
 
     @property
-    def can_queue_next_input(self) -> bool:
+    def can_follow_up(self) -> bool:
         return bool(self.live_control_available and self.can_send_input)
 
     @property

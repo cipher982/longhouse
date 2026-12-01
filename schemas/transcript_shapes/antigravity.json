@@ -219,7 +219,7 @@
    "evidence": "extract_antigravity_events: a SYSTEM step; most carry no content and make no row"
   },
   "SYSTEM/ERROR_MESSAGE": {
-   "classification": "signal:turn.api_error",
+   "classification": "signal:step.api_error",
    "first_seen_version": "1.5.9",
    "last_seen_version": "1.5.9",
    "entrypoints": [],

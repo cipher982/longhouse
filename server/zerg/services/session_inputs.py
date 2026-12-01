@@ -27,7 +27,7 @@ from zerg.models.agents import SessionInputDeliveryAttempt
 
 logger = logging.getLogger(__name__)
 
-InputIntent = Literal["auto", "queue", "steer"]
+InputIntent = Literal["auto", "follow_up", "steer"]
 InputStatus = Literal["queued", "delivering", "delivered", "cancelled", "failed"]
 RetryInputStatus = Literal["queued", "delivering"]
 InputOutcome = Literal["sent", "queued", "unknown"]
@@ -35,7 +35,7 @@ InputDisposition = Literal["accepted", "rejected", "unknown"]
 InputConflictReason = Literal["cancelled", "different_text"]
 
 INPUT_INTENT_AUTO: InputIntent = "auto"
-INPUT_INTENT_QUEUE: InputIntent = "queue"
+INPUT_INTENT_FOLLOW_UP: InputIntent = "follow_up"
 INPUT_INTENT_STEER: InputIntent = "steer"
 
 INPUT_STATUS_QUEUED: InputStatus = "queued"
@@ -44,7 +44,18 @@ INPUT_STATUS_DELIVERED: InputStatus = "delivered"
 INPUT_STATUS_CANCELLED: InputStatus = "cancelled"
 INPUT_STATUS_FAILED: InputStatus = "failed"
 
-VALID_INTENTS: frozenset[InputIntent] = frozenset({INPUT_INTENT_AUTO, INPUT_INTENT_QUEUE, INPUT_INTENT_STEER})
+VALID_INTENTS: frozenset[InputIntent] = frozenset({INPUT_INTENT_AUTO, INPUT_INTENT_FOLLOW_UP, INPUT_INTENT_STEER})
+# Released phone and web builds (and sends they persisted offline) still post
+# `queue` for a follow-up. Delete with LEGACY_PROVIDER_FACT_KINDS once every
+# client runs a follow_up build.
+LEGACY_INPUT_INTENTS: dict[str, InputIntent] = {"queue": INPUT_INTENT_FOLLOW_UP}
+
+
+def canonical_intent(value: object) -> object:
+    """The current name for an intent a released client may still send."""
+    return LEGACY_INPUT_INTENTS.get(value, value) if isinstance(value, str) else value
+
+
 ACTIVE_DELIVERY_ATTEMPT_STATUSES = frozenset({"acquired", "submitted", "accepted"})
 
 ATTEMPT_STATUS_ACQUIRED = "acquired"
@@ -533,7 +544,7 @@ def requeue_stuck_delivering(db: Session, *, stale_after_secs: float = DELIVERIN
     Called once at runtime startup; wedged rows usually mean the process died
     mid-dispatch.
 
-    - `intent=auto` / `intent=queue` rows without attachments: rewind to
+    - `intent=auto` / `intent=follow_up` rows without attachments: rewind to
       `queued` so the next terminal-phase drain picks them up. Safe because
       the user asked for either "best-effort dispatch" or "wait for the next
       boundary" — both are compatible with a later retry.

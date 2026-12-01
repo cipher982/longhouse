@@ -5125,18 +5125,27 @@ def _validate_storage_identity_fields(params: dict) -> None:
         raise ValueError("range_kind must be byte_offset or record_ordinal")
 
 
+# Engines released before the turn/step vocabulary (2026-12) name per-response
+# facts `turn.*`. Map them on ingest until every machine runs a step-naming
+# engine, then delete this table (and its test).
+LEGACY_PROVIDER_FACT_KINDS = {
+    "turn.usage": "step.usage",
+    "turn.thinking": "step.thinking",
+    "turn.api_error": "step.api_error",
+}
+
 PROVIDER_FACT_KINDS = frozenset(
     {
         "turn.duration",
         "turn.end",
-        "turn.thinking",
+        "step.thinking",
         "session.recap",
         "session.title",
         "session.cost",
         "session.permission_mode",
         "session.worktree",
-        "turn.usage",
-        "turn.api_error",
+        "step.usage",
+        "step.api_error",
         "message.phase",
         "tool.intent",
         "input.queue",
@@ -5259,6 +5268,8 @@ def _validate_provider_fact(item: object, *, range_start: int | None, range_end:
     if not isinstance(item, dict) or set(item) != {"kind", "at", "source_position", "payload"}:
         raise ValueError("each provider fact needs kind, at, source_position and payload")
     kind = item["kind"]
+    if isinstance(kind, str):
+        kind = LEGACY_PROVIDER_FACT_KINDS.get(kind, kind)
     if not isinstance(kind, str) or kind not in PROVIDER_FACT_KINDS:
         raise ValueError(f"provider fact kind {kind!r} is not catalogued")
     position = item["source_position"]
@@ -5300,8 +5311,8 @@ def _validate_provider_fact(item: object, *, range_start: int | None, range_end:
         raise ValueError("session.recap facts need non-empty text")
     if kind == "session.title" and not (isinstance(payload.get("title"), str) and payload["title"].strip()):
         raise ValueError("session.title facts need a non-empty title")
-    if kind == "turn.usage" and type(payload.get("output_tokens")) is not int:
-        raise ValueError("turn.usage facts need integer output_tokens")
+    if kind == "step.usage" and type(payload.get("output_tokens")) is not int:
+        raise ValueError("step.usage facts need integer output_tokens")
     if kind == "context.compaction" and not any(
         type(payload.get(key)) is int for key in ("pre_tokens", "post_tokens", "replacement_items", "tokens_saved")
     ):
@@ -5310,8 +5321,8 @@ def _validate_provider_fact(item: object, *, range_start: int | None, range_end:
         raise ValueError("turn.end facts need a non-empty outcome")
     if kind == "message.phase" and payload.get("phase") not in {"commentary", "final_answer"}:
         raise ValueError("message.phase facts need phase commentary or final_answer")
-    if kind == "turn.thinking" and type(payload.get("block_count")) is not int:
-        raise ValueError("turn.thinking facts need integer block_count")
+    if kind == "step.thinking" and type(payload.get("block_count")) is not int:
+        raise ValueError("step.thinking facts need integer block_count")
     if kind == "session.permission_mode":
         mode_value = payload.get("permission_mode")
         if not (isinstance(mode_value, str) and mode_value.strip()):

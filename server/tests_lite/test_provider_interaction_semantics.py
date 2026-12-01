@@ -205,7 +205,7 @@ def test_live_observation_uses_raw_capture_for_turn_and_state_assertions(tmp_pat
 
     row = next(row for row in result["assertions"] if row["probe_id"] == "claude_effort_command")
     assert row["status"] == "pass"
-    assert row["assertions"]["expected_model_turn"] is True
+    assert row["assertions"]["expected_turn"] is True
     assert row["assertions"]["expected_state_change"] is True
     assert row["evidence_basis"]["raw_output_markers"] == "raw_events"
     assert row["evidence_basis"]["raw_provenance"] == "pass"
@@ -557,7 +557,7 @@ def test_claude_native_local_command_rows_are_not_user_or_title_events() -> None
     assert command_semantics["interaction_kind"] == INTERACTION_LOCAL_CONTROL
     assert command_semantics["counts_as_user_message"] is False
     assert command_semantics["title_eligible"] is False
-    assert command_semantics["starts_model_turn"] is False
+    assert command_semantics["starts_turn"] is False
     assert output_semantics["interaction_kind"] == INTERACTION_LOCAL_CONTROL_OUTPUT
     assert output_semantics["counts_as_user_message"] is False
     assert output_semantics["title_eligible"] is False
@@ -604,7 +604,7 @@ def test_claude_task_notification_is_a_visible_status_not_a_user_message() -> No
     assert semantics["interaction_kind"] == INTERACTION_PROVIDER_NOTIFICATION
     assert semantics["counts_as_user_message"] is False
     assert semantics["title_eligible"] is False
-    assert semantics["starts_model_turn"] is False
+    assert semantics["starts_turn"] is False
     assert semantics["changes_provider_state"] is False
     assert semantic_event_included("claude", role="user", content_text=content, raw_json=raw) is False
 
@@ -1084,7 +1084,7 @@ def test_provider_reasoning_row_reaches_the_semantic_projection() -> None:
         )
         assert classification["interaction_kind"] == INTERACTION_PROVIDER_REASONING
         assert classification["changes_provider_state"] is False
-        assert classification["starts_model_turn"] is False
+        assert classification["starts_turn"] is False
         assert classification["title_eligible"] is False
 
     assert (
@@ -1217,7 +1217,7 @@ def test_provider_displayed_custom_message_is_a_served_notification() -> None:
         )
         assert classification["interaction_kind"] == INTERACTION_PROVIDER_NOTIFICATION
         assert classification["changes_provider_state"] is False
-        assert classification["starts_model_turn"] is False
+        assert classification["starts_turn"] is False
         assert classification["title_eligible"] is False
         assert classification["counts_as_user_message"] is False
 
@@ -1354,7 +1354,7 @@ def test_full_compaction_records_classify_as_compaction_boundary_and_stay_out_of
         )
         assert classified["interaction_kind"] == INTERACTION_COMPACTION_BOUNDARY, provider
         assert classified["title_eligible"] is False
-        assert classified["starts_model_turn"] is False
+        assert classified["starts_turn"] is False
         assert (
             semantic_event_included(
                 provider,
@@ -1374,7 +1374,7 @@ def test_full_compaction_records_classify_as_compaction_boundary_and_stay_out_of
     )
     assert micro["interaction_kind"] == INTERACTION_COMPACTION_BOUNDARY
     assert micro["title_eligible"] is False
-    assert micro["starts_model_turn"] is False
+    assert micro["starts_turn"] is False
 
 
 def test_claude_queue_operation_task_notifications_and_system_notifications_classify() -> None:
@@ -1394,7 +1394,7 @@ def test_claude_queue_operation_task_notifications_and_system_notifications_clas
         raw_json={"type": "queue-operation", "operation": "enqueue", "content": queued_xml},
     )
     assert q_class["interaction_kind"] == INTERACTION_PROVIDER_NOTIFICATION
-    assert q_class["starts_model_turn"] is False
+    assert q_class["starts_turn"] is False
 
     # Plain user prompt quoting task-notification tags without structural origin stays a user message.
     pasted = classify_provider_interaction(

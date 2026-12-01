@@ -2,7 +2,7 @@
   "fact_count": 5,
   "facts": [
     {
-      "kind": "turn.usage",
+      "kind": "step.usage",
       "at": "2026-09-03T14:20:38Z",
       "source_offset": 292,
       "payload": {

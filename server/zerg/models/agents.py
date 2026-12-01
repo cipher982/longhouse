@@ -884,7 +884,7 @@ class SessionInput(AgentsBase):
     thread_id = Column(GUID(), nullable=True, index=True)
     body = Column("text", Text, nullable=False)
     owner_id = Column(Integer, nullable=True, index=True)  # authoring user, null on legacy rows
-    intent = Column(String(16), nullable=False)  # auto | queue | steer
+    intent = Column(String(16), nullable=False)  # auto | steer | follow_up
     status = Column(String(16), nullable=False, server_default=text("'queued'"))
     # queued | delivering | delivered | cancelled | failed
     client_request_id = Column(String(64), nullable=True)

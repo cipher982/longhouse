@@ -480,11 +480,11 @@ async def _dispatch_claimed_live_input(
     from zerg.services.session_input_attachments import attachment_ref_for_engine
     from zerg.services.session_input_attachments import list_catalog_attachments
 
-    # A parked SEND keeps its images; replay them with the text. Failing to
+    # A parked turn start keeps its images; replay them with the text. Failing to
     # read them is transient catalog trouble, not a delivery failure: the
     # receipt goes back to the queue rather than being terminalized.
     try:
-        # Only a multipart receipt carries a payload digest, so a text SEND
+        # Only a multipart receipt carries a payload digest, so a text turn start
         # never waits on the attachment store.
         stored = (
             await list_catalog_attachments(

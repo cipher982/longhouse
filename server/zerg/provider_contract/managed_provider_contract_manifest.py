@@ -530,11 +530,11 @@ TRANSCRIPT_SIGNAL_IDS = frozenset(
         "turn.duration",
         "session.recap",
         "session.title",
-        "turn.usage",
-        "turn.api_error",
+        "step.usage",
+        "step.api_error",
         "context.compaction",
         "input.queue",
-        "turn.thinking",
+        "step.thinking",
         # Turn structure: how one turn's records relate to each other. Every
         # frontier model interleaves reasoning, text and tool calls until the
         # turn ends; providers differ in whether they mark in-turn commentary
@@ -581,7 +581,7 @@ _TRANSCRIPT_SIGNAL_TRIGGERS = frozenset(
 _TRANSCRIPT_SIGNAL_KEYS = frozenset(
     {"disposition", "raw_source", "entrypoints", "first_seen_version", "fixture", "canary", "trigger", "owner_action", "fields"}
 )
-TURN_USAGE_FIELD_NAMES = (
+STEP_USAGE_FIELD_NAMES = (
     "context_tokens",
     "context_window",
     "output_tokens",
@@ -590,17 +590,17 @@ TURN_USAGE_FIELD_NAMES = (
     "cost_usd",
     "effort",
 )
-_TURN_USAGE_FIELD_STATES = frozenset({"native", "derived", "absent"})
+_STEP_USAGE_FIELD_STATES = frozenset({"native", "derived", "absent"})
 _SURFACE_DISPOSITIONS = frozenset({"implemented", "not_implemented", "internal_only"})
 _SURFACE_KEYS = frozenset({"disposition", "consumer", "owner_action", "surface_proof", "notes"})
 
 
-def _validate_turn_usage_fields(prefix: str, disposition: str, fields: Any) -> None:
+def _validate_step_usage_fields(prefix: str, disposition: str, fields: Any) -> None:
     if fields is None:
         return
     if not isinstance(fields, dict):
         raise ValueError(f"{prefix}.fields must be an object")
-    expected = set(TURN_USAGE_FIELD_NAMES)
+    expected = set(STEP_USAGE_FIELD_NAMES)
     missing = expected - set(fields)
     unknown = set(fields) - expected
     if missing:
@@ -608,10 +608,10 @@ def _validate_turn_usage_fields(prefix: str, disposition: str, fields: Any) -> N
     if unknown:
         raise ValueError(f"{prefix}.fields has unknown keys {', '.join(sorted(unknown))}")
     for field_name, state in fields.items():
-        if state not in _TURN_USAGE_FIELD_STATES:
-            raise ValueError(f"{prefix}.fields.{field_name} must be one of {sorted(_TURN_USAGE_FIELD_STATES)}")
+        if state not in _STEP_USAGE_FIELD_STATES:
+            raise ValueError(f"{prefix}.fields.{field_name} must be one of {sorted(_STEP_USAGE_FIELD_STATES)}")
     if disposition != "implemented" and any(state != "absent" for state in fields.values()):
-        raise ValueError(f"{prefix}.fields cannot claim native or derived while turn.usage is {disposition}")
+        raise ValueError(f"{prefix}.fields cannot claim native or derived while step.usage is {disposition}")
 
 
 def _validate_transcript_signal_surfaces(payload: dict[str, Any], items: list[dict[str, Any]]) -> dict[str, dict[str, Any]] | None:
@@ -664,7 +664,7 @@ def _validate_transcript_signal_surfaces(payload: dict[str, Any], items: list[di
 # (engine/src/pipeline/items.rs), and what a row must hold to prove each.
 _ITEM_SIGNAL_PROOF: dict[str, Any] = {
     "message.phase": lambda item: "phase" in item and "phase_source" in item,
-    "turn.thinking": lambda item: item.get("kind") == "reasoning" and "visibility" in item,
+    "step.thinking": lambda item: item.get("kind") == "reasoning" and "visibility" in item,
     "turn.end": lambda item: item.get("kind") == "turn_end" and "end_reason" in item,
     "tool.intent": lambda item: bool(item.get("intent")),
 }
@@ -713,7 +713,7 @@ def _validate_signal_golden_fixtures(
                         raise ValueError(
                             f"managed provider contract {provider}: {expected_facts.relative_to(source_root)} has no {signal_id} fact"
                         )
-                    if signal_id == "turn.usage" and isinstance(cell.get("fields"), dict):
+                    if signal_id == "step.usage" and isinstance(cell.get("fields"), dict):
                         payload_keys = {k for fact in matching for k in (fact.get("payload") or {})}
                         for field_name, state in cell["fields"].items():
                             if state != "native":
@@ -724,7 +724,7 @@ def _validate_signal_golden_fixtures(
                                 has_field = field_name in payload_keys
                             if not has_field:
                                 raise ValueError(
-                                    f"managed provider contract {provider}: turn.usage.fields.{field_name}=native missing from {expected_facts.relative_to(source_root)}"
+                                    f"managed provider contract {provider}: step.usage.fields.{field_name}=native missing from {expected_facts.relative_to(source_root)}"
                                 )
     if surfaces:
         for signal_id, entry in surfaces.items():
@@ -780,9 +780,9 @@ def _validate_transcript_signals(item: dict[str, Any]) -> None:
         if version is not None and (not isinstance(version, str) or not version.strip()):
             raise ValueError(f"{prefix}.first_seen_version must be a non-empty string when present")
         if "fields" in cell:
-            if signal_id != "turn.usage":
-                raise ValueError(f"{prefix}.fields is only supported on turn.usage")
-            _validate_turn_usage_fields(prefix, str(disposition), cell["fields"])
+            if signal_id != "step.usage":
+                raise ValueError(f"{prefix}.fields is only supported on step.usage")
+            _validate_step_usage_fields(prefix, str(disposition), cell["fields"])
 
 
 _LIVE_STREAM_MODES = ("console", "helm")
@@ -969,7 +969,7 @@ def _validate_interaction_probes(item: dict[str, Any]) -> None:
         "raw_output_markers",
         "expected_interaction_kind",
         "expected_title_eligibility",
-        "expected_model_turn",
+        "expected_turn",
         "changes_provider_state",
         "source_surface",
         "state_mutation_scope",
@@ -1017,7 +1017,7 @@ def _validate_interaction_probes(item: dict[str, Any]) -> None:
             raise ValueError(
                 f"managed provider contract {provider}: interaction probe {probe_id}.expected_title_eligibility must be boolean"
             )
-        for field in ("expected_model_turn", "changes_provider_state"):
+        for field in ("expected_turn", "changes_provider_state"):
             if probe[field] is not None and not isinstance(probe[field], bool):
                 raise ValueError(f"managed provider contract {provider}: interaction probe {probe_id}.{field} must be boolean or null")
         if probe["evidence_class"] not in _INTERACTION_PROBE_EVIDENCE_CLASSES:

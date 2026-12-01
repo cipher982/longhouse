@@ -108,7 +108,7 @@ fact_families:
   delegation_task: [id, kind, status, 'description?', 'first_observed_at?', 'started_at?', 'last_activity_at?', 'session_id?']
   # The turn in progress, from the stored transcript. A null count is unknown, not zero.
   turn: ['started_at?', 'active_call_count?', 'lead_call?']
-  turn_call: [tool_call_id, tool, status, 'headline?', 'started_at?']
+  tool_call: [tool_call_id, tool, status, 'headline?', 'started_at?']
   control: [ownership, connection, 'connection_id?', 'lease_generation?', 'control_plane?', 'observed_at?', 'valid_until?', actions]
   interaction: [id, kind, 'opened_at?', 'resolved_at?', 'provider_request_id?', can_respond]
   transcript: [convergence, 'source_revision?', 'durable_revision?', 'render_revision?', 'last_append_at?', searchable, live_observation]

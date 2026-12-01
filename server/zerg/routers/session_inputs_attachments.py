@@ -2,7 +2,7 @@
 
 The browser/iOS composer hits ``POST /api/sessions/{id}/inputs-multipart``
 when the user attaches one or more images. This route only reads and
-validates the files; delivery (SEND, QUEUE or STEER, Helm or Console) is the
+validates the files; delivery (auto, steer or follow_up, Helm or Console) is the
 same code the JSON ``POST /sessions/{id}/input`` route runs
 (``_create_catalog_session_input_response``).
 
@@ -61,8 +61,9 @@ from zerg.services.session_input_links import input_attachment_token_subject
 from zerg.services.session_input_uploads import InputUpload
 from zerg.services.session_input_uploads import InputUploads
 from zerg.services.session_inputs import INPUT_INTENT_AUTO
-from zerg.services.session_inputs import INPUT_INTENT_QUEUE
+from zerg.services.session_inputs import INPUT_INTENT_FOLLOW_UP
 from zerg.services.session_inputs import INPUT_INTENT_STEER
+from zerg.services.session_inputs import canonical_intent
 from zerg.services.session_preferences import stamp_owner_input_soon
 from zerg.services.slash_input import is_slash_command
 
@@ -146,10 +147,10 @@ async def create_session_input_with_attachments(
     db: Session | None = Depends(no_request_db),
     current_user: Caller = Depends(get_current_browser_route_caller),
 ) -> SessionInputResponse:
-    """Send, queue or steer a user input that carries one or more images.
+    """Send, steer or follow up with a user input that carries one or more images.
 
-    Any intent the JSON route accepts (``auto``, ``queue``, ``steer``) on any
-    session that accepts images; text may be empty.
+    Any intent the JSON route accepts (``auto``, ``steer``, ``follow_up``) on
+    any session that accepts images; text may be empty.
     """
 
     try:
@@ -218,7 +219,8 @@ async def _create_session_input_with_attachments(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=_rejected_detail("multipart input requires at least one attachment", code="empty_attachments"),
         )
-    if intent not in (INPUT_INTENT_AUTO, INPUT_INTENT_QUEUE, INPUT_INTENT_STEER):
+    intent = canonical_intent(intent)
+    if intent not in (INPUT_INTENT_AUTO, INPUT_INTENT_FOLLOW_UP, INPUT_INTENT_STEER):
         _record_outcome("rejected_intent")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -251,7 +253,7 @@ async def _create_session_input_with_attachments(
             raise HTTPException(status_code=exc.status_code, detail=_rejected_detail(exc.detail)) from exc
         files.append(InputUpload(filename=upload.filename, mime_type=str(upload.content_type), data=data))
     if intent == INPUT_INTENT_STEER and is_slash_command(text):
-        intent = INPUT_INTENT_QUEUE  # as SessionInputRequest does: a command waits for the session to be idle
+        intent = INPUT_INTENT_FOLLOW_UP  # as SessionInputRequest does: a command waits for the turn to end
     uploads = InputUploads.build(text=text, intent=intent, files=files)
 
     try:

@@ -19,7 +19,7 @@ if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
 from zerg.provider_contract.managed_provider_contract_manifest import TRANSCRIPT_SIGNAL_IDS  # noqa: E402
-from zerg.provider_contract.managed_provider_contract_manifest import TURN_USAGE_FIELD_NAMES  # noqa: E402
+from zerg.provider_contract.managed_provider_contract_manifest import STEP_USAGE_FIELD_NAMES  # noqa: E402
 from zerg.provider_contract.managed_provider_contract_manifest import managed_provider_contract_manifest  # noqa: E402
 from zerg.provider_contract.managed_provider_contracts import outstanding_factory_work  # noqa: E402
 
@@ -48,8 +48,8 @@ def build_parity_report() -> dict[str, object]:
             }
             for signal in sorted(TRANSCRIPT_SIGNAL_IDS)
         },
-        "turn_usage_fields": {
-            str(item["provider"]): dict(((item.get("transcript_signals") or {}).get("turn.usage") or {}).get("fields") or {})
+        "step_usage_fields": {
+            str(item["provider"]): dict(((item.get("transcript_signals") or {}).get("step.usage") or {}).get("fields") or {})
             for item in providers
         },
         "open_work": open_work,
@@ -118,14 +118,14 @@ def main() -> int:
     print("Legend: impl=ingested/surfaced  gap=upstream supports, not implemented  n/a=upstream absent  off=policy disabled\n")
     print(_render_table(["signal", "surface", *provider_names], signal_rows))
 
-    usage_fields: dict[str, dict[str, str]] = report["turn_usage_fields"]  # type: ignore[assignment]
+    usage_fields: dict[str, dict[str, str]] = report["step_usage_fields"]  # type: ignore[assignment]
     usage_rows: list[list[str]] = []
     for provider in provider_names:
         fields = usage_fields.get(provider) or {}
-        usage_rows.append([provider, *(str(fields.get(name) or "-") for name in TURN_USAGE_FIELD_NAMES)])
+        usage_rows.append([provider, *(str(fields.get(name) or "-") for name in STEP_USAGE_FIELD_NAMES)])
 
-    print("\nTurn Usage Field Provenance (for implemented turn.usage providers)")
-    print(_render_table(["provider", *TURN_USAGE_FIELD_NAMES], usage_rows))
+    print("\nStep Usage Field Provenance (for implemented step.usage providers)")
+    print(_render_table(["provider", *STEP_USAGE_FIELD_NAMES], usage_rows))
 
     control: dict[str, dict[str, dict[str, object]]] = report["control"]  # type: ignore[assignment]
     features = sorted({feature for by_feature in control.values() for feature in by_feature})

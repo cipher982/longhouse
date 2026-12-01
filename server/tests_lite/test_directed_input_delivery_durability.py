@@ -55,7 +55,7 @@ def _receipt(orm: Session, *, status: str = "delivering", attempts: int | None =
             owner_id=1,
             session_id=str(uuid4()),
             provider="claude",
-            intent="queue",
+            intent="follow_up",
             status=status,
             text="hello",
             delivery_request_id="attempt-1",
@@ -274,7 +274,7 @@ def test_directed_input_never_selects_a_live_only_intent():
     region = body[start : start + 4000]
 
     assert "INPUT_INTENT_AUTO" not in region, "directed input must not dispatch with the live-only auto intent"
-    assert "INPUT_INTENT_QUEUE" in region
+    assert "INPUT_INTENT_FOLLOW_UP" in region
 
 
 def test_command_id_is_stable_across_delivery_attempts():
@@ -427,7 +427,7 @@ def test_claiming_skips_an_input_that_aged_out_while_unclaimable(orm: Session):
         owner_id=1,
         session_id=session_id,
         provider="claude",
-        intent="queue",
+        intent="follow_up",
         status="queued",
         text="sent hours ago",
         created_at=datetime.now(UTC) - MAX_DELIVERY_AGE - timedelta(minutes=5),
@@ -453,7 +453,7 @@ def test_claiming_still_takes_a_fresh_input(orm: Session):
         owner_id=1,
         session_id=session_id,
         provider="claude",
-        intent="queue",
+        intent="follow_up",
         status="queued",
         text="sent a minute ago",
         created_at=datetime.now(UTC) - timedelta(minutes=1),
@@ -564,7 +564,7 @@ def test_helm_queued_receipt_survives_long_active_turn_via_extend_and_claims_at_
         owner_id=1,
         session_id=session_id,
         provider="claude",
-        intent="queue",
+        intent="follow_up",
         status="queued",
         text="next task after long turn",
         created_at=t0,

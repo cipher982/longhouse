@@ -275,7 +275,7 @@
       ]
     },
     "assistant/text+thinking+tool_use": {
-      "classification": "signal:turn.thinking",
+      "classification": "signal:step.thinking",
       "first_seen_version": "2.1.150",
       "last_seen_version": "2.1.258",
       "entrypoints": [
@@ -360,7 +360,7 @@
       ]
     },
     "assistant/thinking": {
-      "classification": "signal:turn.thinking",
+      "classification": "signal:step.thinking",
       "first_seen_version": "2.1.121",
       "last_seen_version": "2.1.332",
       "entrypoints": [
@@ -423,7 +423,7 @@
       ]
     },
     "assistant/thinking+tool_use": {
-      "classification": "signal:turn.thinking",
+      "classification": "signal:step.thinking",
       "first_seen_version": "2.1.233",
       "last_seen_version": "2.1.292",
       "entrypoints": [
@@ -1585,7 +1585,7 @@
       ]
     },
     "system/api_error": {
-      "classification": "signal:turn.api_error",
+      "classification": "signal:step.api_error",
       "first_seen_version": "2.1.152",
       "last_seen_version": "2.1.319",
       "entrypoints": [
@@ -2787,7 +2787,7 @@
   },
   "families": [
     {
-      "parser": "engine/src/pipeline/parser.rs extract_assistant_events and the turn.usage fact: one assistant line, whatever blocks it carries",
+      "parser": "engine/src/pipeline/parser.rs extract_assistant_events and the step.usage fact: one assistant line, whatever blocks it carries",
       "segments": [
         "assistant",
         {

@@ -2000,7 +2000,7 @@ async def _attempt_directed_input_delivery(
         input_id=int(directed_input["id"]),
         text=str(directed_input["text"]),
     )
-    from zerg.routers.session_chat import INPUT_INTENT_QUEUE
+    from zerg.routers.session_chat import INPUT_INTENT_FOLLOW_UP
     from zerg.routers.session_chat import INPUT_INTENT_STEER
     from zerg.routers.session_chat import SessionInputRequest
     from zerg.routers.session_chat import _create_catalog_session_input_response
@@ -2021,7 +2021,7 @@ async def _attempt_directed_input_delivery(
     # call (STEER), as attributed peer input it may use or ignore. OMP turns
     # run for hours, so waiting for the turn boundary let most peer messages
     # expire undelivered (83 expired vs 35 delivered on david010, 14 days to
-    # 2026-10-09). A target at a turn boundary gets an ordinary durable SEND.
+    # 2026-10-09). A target at a turn boundary gets an ordinary durable turn start.
     response = None
     steer_request_id = f"{input_request_id}-steer"
     try:
@@ -2047,7 +2047,7 @@ async def _attempt_directed_input_delivery(
                 receipt = await _directed_input_receipt_for(owner_id, target_session, steer_request_id)
                 return await _link_directed_input_receipt(owner_id, directed_input, receipt)
             # The turn ended between the observation and the steer: deliver it
-            # as an ordinary SEND instead of dropping it.
+            # as an ordinary turn start instead of dropping it.
             response = None
         except Exception:
             # Not a definite refusal: the steer may have reached the model, so
@@ -2066,7 +2066,7 @@ async def _attempt_directed_input_delivery(
         # target's phase is a fact about timing, never about whether the message
         # survives; the sender chose to send, and that choice owns the
         # semantics.
-        response = await _deliver(INPUT_INTENT_QUEUE, input_request_id)
+        response = await _deliver(INPUT_INTENT_FOLLOW_UP, input_request_id)
     except HTTPException as exc:
         logger.info("Directed input %s was persisted without live delivery: %s", directed_input.get("id"), exc.detail)
         response = None

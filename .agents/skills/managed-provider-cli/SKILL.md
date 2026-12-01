@@ -1,6 +1,6 @@
 ---
 name: managed-provider-cli
-description: Change or investigate how Longhouse launches, observes, steers, or repairs provider CLIs (Claude, Codex, OpenCode, Pi, OMP, Cursor, Antigravity). Use for managed vs unmanaged sessions, `longhouse claude|codex|opencode|pi|omp`, bridge/relay/hook/channel behavior, SEND vs STEER delivery, slash commands or question answers sent from the app, local-health liveness, reattach, provider binary drift, provider CLI version pins, or stale Codex runtime artifacts.
+description: Change or investigate how Longhouse launches, observes, steers, or repairs provider CLIs (Claude, Codex, OpenCode, Pi, OMP, Cursor, Antigravity). Use for managed vs unmanaged sessions, `longhouse claude|codex|opencode|pi|omp`, bridge/relay/hook/channel behavior, steer, turn start and follow-up delivery, slash commands or question answers sent from the app, local-health liveness, reattach, provider binary drift, provider CLI version pins, or stale Codex runtime artifacts.
 ---
 
 # Managed Provider CLI
@@ -21,32 +21,34 @@ runtime.
   (`scripts/ops/bench.sh run ...`) or `make prove`. On the bench, a `cursor-agent`
   with a relocated `HOME` needs `AGENT_CLI_CREDENTIAL_STORE=file`.
 
-## SEND and STEER
+## Steer, turn start and follow-up
 
-The sender picks the semantic. The target's phase decides only when the message
+The sender picks the intent. The target's phase decides only when the message
 lands, never whether it survives. Contract:
-`control-plane/docs/specs/peer-input-delivery-contract.md`.
+`control-plane/docs/specs/peer-input-delivery-contract.md`. Vocabulary (turn,
+step, steer point): the `ARCHITECTURE.md` glossary.
 
-| Semantic | Intent | Delivery | Receipt |
-|---|---|---|---|
-| SEND | `queue` | durable, ordered, dispatched at a turn boundary | `queued`, then `delivered` |
-| STEER | `steer` | enters the running turn | `delivered`, or `409 steer_requires_active_turn` (`retry_with_intent: queue`) when no turn is running |
-| NOW | `auto` (the app's send button) | the server picks steer or SEND on arrival; a refused steer waits for the boundary (Helm) or starts a turn (Console), never fails | response `intent` names what was applied |
+| Intent | Delivery | Receipt |
+|---|---|---|
+| `auto` (Send: the app's button, the CLI default) | the server decides on arrival: a running turn takes it as a steer at the next steer point; an idle target starts a turn with it. A refused steer waits for the turn boundary (Helm) or starts a turn (Console), never fails | response `intent` names what was applied |
+| `steer` | enters the running turn at its next steer point | `delivered`, or `409 steer_requires_active_turn` (`retry_with_intent: follow_up`) when no turn is running |
+| `follow_up` (rare, secondary) | durable, ordered, waits for the running turn to end and starts the next one | `queued`, then `delivered` |
 
-- Clients never choose between steer and queue from their own view of the turn:
-  that view can be stale (a weak phone signal is enough), and on 2026-11-29 it
-  silently turned a steer into a queue. The app's button always sends `auto`;
-  only the explicit "Queue after this turn" action sends `queue`.
-- Longhouse does not use a provider's own mid-turn queue (OMP/Pi
-  `deliverAs: "followUp"`): it lives in process memory and dies with the turn.
-- `delivered` means the provider accepted the input, not that the model saw it.
+- Clients never choose between steer and follow-up from their own view of the
+  turn: that view can be stale (a weak phone signal is enough), and on
+  2026-11-29 it silently turned a steer into a queued message. The app's button
+  always sends `auto`; only the explicit "Follow up" action sends `follow_up`.
+- Longhouse does not use a provider's own in-memory follow-up queue (OMP/Pi
+  `deliverAs: "followUp"`): it dies with the turn. A Longhouse follow-up is
+  durable in Longhouse.
+- `delivered` means the provider has the input, not that the model saw it.
   Confirm with `longhouse-server tail <id>`.
 - Agent-to-agent messages use the coordination tools (`send`, `inbox`, `reply`).
   In a Helm session they answer `registration_pending` until launch registration
   recovers, then work without a restart; if the launcher exited first (detached
   launch) they stay pending until relaunch. OMP gets its credential through its
   extension; Cursor only when authority exists at launch.
-- `longhouse-server continue <session_id> <text>` (`--steer` to steer) sends with
+- `longhouse-server continue <session_id> <text>` (`auto`; `--steer` or `--follow-up` to force one) sends with
   the owner's device credential, so the target reads it as the owner typing.
   Inside a managed session, `continue` to another target is refused unless
   `--as-owner` says the words are the owner's.
@@ -144,9 +146,10 @@ lands, never whether it survives. Contract:
 - Antigravity Console ownership comes from stock stream-json
   `init.conversation_id`, not result timing or log text. A pending identity must
   not let its transcript become an unrelated Shadow session.
-- Antigravity's hook inbox is claimed only at model invocations, so an idle `send`
-  is typed into the TUI by the launcher (claim receipt `hook_event: IdleWake`);
-  mid-turn sends and steers go through the hook. The launcher's exit event is what
+- Antigravity's hook inbox is claimed only at model invocations (its steer
+  point), so a turn start on an idle session is typed into the TUI by the
+  launcher (claim receipt `hook_event: IdleWake`); input for a running turn goes
+  through the hook. The launcher's exit event is what
   ends the served run after a terminate.
 - Antigravity's source is `.system_generated/logs/transcript_full.jsonl`. The
   shorter `transcript.jsonl` truncates tool output; never ingest both or prefer it.

@@ -28,6 +28,7 @@ from fastapi import Response
 from fastapi import status
 from pydantic import BaseModel
 from pydantic import Field
+from pydantic import field_validator
 from pydantic import model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -84,7 +85,7 @@ from zerg.services.session_input_uploads import delete_input_uploads
 from zerg.services.session_input_uploads import store_input_uploads
 from zerg.services.session_input_uploads import stored_input_refs
 from zerg.services.session_inputs import INPUT_INTENT_AUTO
-from zerg.services.session_inputs import INPUT_INTENT_QUEUE
+from zerg.services.session_inputs import INPUT_INTENT_FOLLOW_UP
 from zerg.services.session_inputs import INPUT_INTENT_STEER
 from zerg.services.session_inputs import INPUT_STATUS_CANCELLED
 from zerg.services.session_inputs import INPUT_STATUS_DELIVERED
@@ -97,6 +98,7 @@ from zerg.services.session_inputs import InputDisposition
 from zerg.services.session_inputs import InputIntent
 from zerg.services.session_inputs import InputOutcome
 from zerg.services.session_inputs import InputStatus
+from zerg.services.session_inputs import canonical_intent
 from zerg.services.session_inputs import create_session_input
 from zerg.services.session_inputs import retry_failed_input
 from zerg.services.session_kernel_projection import session_lock_scope_id
@@ -408,7 +410,7 @@ class SessionInputRequest(BaseModel):
     """User input targeted at a managed session."""
 
     text: str = Field(..., min_length=1, max_length=10000)
-    intent: InputIntent = Field(INPUT_INTENT_AUTO, description="auto | queue | steer")
+    intent: InputIntent = Field(INPUT_INTENT_AUTO, description="auto | steer | follow_up")
     client_request_id: str = Field(
         ...,
         min_length=1,
@@ -421,14 +423,19 @@ class SessionInputRequest(BaseModel):
     )
     model: str | None = None
 
+    @field_validator("intent", mode="before")
+    @classmethod
+    def _legacy_intent(cls, value: object) -> object:
+        return canonical_intent(value)
+
     @model_validator(mode="after")
     def _commands_wait_for_idle(self) -> "SessionInputRequest":
-        # A slash command never enters a running turn: sent as a steer it is
-        # queued and runs when the session is idle (services/slash_input.py).
+        # A slash command never enters a running turn: sent as a steer it
+        # becomes a follow-up and runs when the session is idle (services/slash_input.py).
         from zerg.services.slash_input import is_slash_command
 
         if self.intent == INPUT_INTENT_STEER and is_slash_command(self.text):
-            self.intent = INPUT_INTENT_QUEUE
+            self.intent = INPUT_INTENT_FOLLOW_UP
         return self
 
 
@@ -1520,7 +1527,7 @@ def _live_queued_summary(receipt: LiveInputReceiptSnapshot) -> QueuedInputSummar
         client_request_id=receipt.client_request_id,
         durable_event_id=receipt.durable_event_id,
         text=receipt.text,
-        intent=receipt.intent if receipt.intent in (INPUT_INTENT_AUTO, INPUT_INTENT_QUEUE, INPUT_INTENT_STEER) else INPUT_INTENT_AUTO,
+        intent=receipt.intent if receipt.intent in (INPUT_INTENT_AUTO, INPUT_INTENT_FOLLOW_UP, INPUT_INTENT_STEER) else INPUT_INTENT_AUTO,
         status=receipt.status,
         disposition="accepted",
         delivery_status=receipt.status,
@@ -1868,7 +1875,7 @@ def _live_receipt_response(
         live_input_id=receipt.id,
         client_request_id=receipt.client_request_id,
         turn=summary.turn,
-        intent=receipt.intent if receipt.intent in (INPUT_INTENT_AUTO, INPUT_INTENT_QUEUE, INPUT_INTENT_STEER) else INPUT_INTENT_AUTO,
+        intent=receipt.intent if receipt.intent in (INPUT_INTENT_AUTO, INPUT_INTENT_FOLLOW_UP, INPUT_INTENT_STEER) else INPUT_INTENT_AUTO,
         queued=recent,
     )
 
@@ -2266,9 +2273,9 @@ async def _dispatch_provider_native_send(
     requeue_preconditions: frozenset[str],
     uploads: InputUploads | None = None,
 ) -> SessionInputResponse:
-    """Hand a SEND to a provider that owns the turn it starts.
+    """Hand a turn start to a provider that owns the turn it starts.
 
-    Reached only at an observed turn boundary, with the SEND lock held and no
+    Reached only at an observed turn boundary, with the turn-start lock held and no
     older receipt queued. The lock is what makes that true against a racing
     drain or a second send: the drain holds the same lock from claim through
     delivery, so a receipt it has already claimed cannot be overtaken here.
@@ -2392,7 +2399,7 @@ async def _park_catalog_session_input(
 ) -> SessionInputResponse:
     """Record a durable `queued` receipt and let delivery happen at the boundary.
 
-    This is the only way a SEND reaches a target that is already running a
+    This is the only way a turn start reaches a target that is already running a
     turn. Handing the text to the provider instead parks it in whatever
     volatile queue that provider keeps for mid-turn input, where it can be
     discarded without ever reaching the model while the receipt reports a
@@ -2413,7 +2420,7 @@ async def _park_catalog_session_input(
         uploads=uploads,
         send_lock=send_lock,
     )
-    # The receipt is durable before the ordering lock is given up: a newer SEND
+    # The receipt is durable before the ordering lock is given up: a newer turn start
     # that acquires it next must be able to see this message already waiting.
     if send_lock is not None:
         await session_lock_manager.release(send_lock[0], send_lock[1])
@@ -2434,7 +2441,7 @@ async def _queued_input_response(
     body: SessionInputRequest,
     source: str,
 ) -> SessionInputResponse:
-    """Answer a SEND whose durable receipt now waits as `queued`, and say so.
+    """Answer a turn start whose durable receipt now waits as `queued`, and say so.
 
     Only the receipt changed: no runtime, transcript or provider frame follows
     until delivery, so without this wake a viewer on a healthy stream never
@@ -2525,7 +2532,7 @@ async def _steer_console_session_input(
                     disposition="unknown" if unknown else "rejected",
                     client_request_id=client_request_id,
                 )
-                | ({} if unknown else {"retry_with_intent": INPUT_INTENT_QUEUE}),
+                | ({} if unknown else {"retry_with_intent": INPUT_INTENT_FOLLOW_UP}),
             ) from exc
 
     # `auto` with no running turn is a new turn, whose enqueue owns its own
@@ -2655,7 +2662,7 @@ async def _steer_console_session_input(
             client_request_id=client_request_id,
             live_input_id=receipt_id,
         )
-        | {"retry_with_intent": INPUT_INTENT_QUEUE},
+        | {"retry_with_intent": INPUT_INTENT_FOLLOW_UP},
     )
 
 
@@ -2678,7 +2685,7 @@ async def _enqueue_console_turn_input(
     body: SessionInputRequest,
     uploads: InputUploads | None,
 ) -> SessionInputResponse:
-    """SEND or QUEUE on a Console session: enqueue a turn, images included.
+    """auto or follow_up on a Console session: enqueue a turn, images included.
 
     The turn record carries the image refs, so a FIFO or reconnect dispatch
     after a restart still delivers them. A replay with the same
@@ -2841,7 +2848,7 @@ async def _create_catalog_session_input_response(
     db: Session,
     uploads: InputUploads | None = None,
 ) -> SessionInputResponse:
-    """The one input path: SEND, QUEUE or STEER, with or without images.
+    """The one input path: auto, steer or follow_up, with or without images.
 
     ``uploads`` are images the multipart route has read and validated. They are
     stored against the input's receipt and delivered with it on every branch:
@@ -2868,7 +2875,7 @@ async def _create_catalog_session_input_response(
             return await _steer_console_session_input(source_session=source_session, owner_id=owner_id, body=body, db=db, uploads=uploads)
         return await _enqueue_console_turn_input(source_session=source_session, owner_id=owner_id, body=body, uploads=uploads)
 
-    if body.intent not in (INPUT_INTENT_AUTO, INPUT_INTENT_QUEUE, INPUT_INTENT_STEER):
+    if body.intent not in (INPUT_INTENT_AUTO, INPUT_INTENT_FOLLOW_UP, INPUT_INTENT_STEER):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=_input_error_detail(
@@ -2964,7 +2971,7 @@ async def _create_catalog_session_input_response(
 
     if body.intent == INPUT_INTENT_STEER and _provider_supports_steer(source_session) and not running_turn:
         # STEER means "enter the turn that is running". Longhouse must not
-        # quietly turn it into a new turn: that is what SEND is for, and the
+        # quietly turn it into a new turn: that is what a turn start is for, and the
         # difference decides which turn the answer belongs to. Anything other
         # than an observed running turn is refused, including no observation at
         # all. A provider that cannot steer is refused later by its own
@@ -2977,7 +2984,7 @@ async def _create_catalog_session_input_response(
                 disposition="rejected",
                 client_request_id=client_request_id,
             )
-            | {"retry_with_intent": INPUT_INTENT_QUEUE},
+            | {"retry_with_intent": INPUT_INTENT_FOLLOW_UP},
         )
 
     requested = body
@@ -2986,11 +2993,11 @@ async def _create_catalog_session_input_response(
         # refuses it (the turn ended first), it waits for the boundary instead.
         body = body.model_copy(update={"intent": INPUT_INTENT_STEER})
 
-    # A SEND is dispatched only at an observed turn boundary, because a
+    # A turn start is dispatched only at an observed turn boundary, because a
     # provider answers a mid-turn send from a queue it holds in memory. `auto`
     # and `queue` differ only in whether that boundary is used straight away.
     #
-    # SEND is also ordered, and the ordering decision is made under the same
+    # turn start is also ordered, and the ordering decision is made under the same
     # per-session lock the drain takes: a receipt the drain has already claimed
     # is no longer "queued", so counting outside that lock would let a newer
     # message overtake the one being delivered, and two direct sends could both
@@ -2998,7 +3005,7 @@ async def _create_catalog_session_input_response(
     delivery_request_id = uuid.uuid4().hex
     lock_scope_id = session_lock_scope_id(source_session.id)
     send_lock_held = False
-    if body.intent in {INPUT_INTENT_AUTO, INPUT_INTENT_QUEUE}:
+    if body.intent in {INPUT_INTENT_AUTO, INPUT_INTENT_FOLLOW_UP}:
         send_lock_held = await session_lock_manager.acquire(
             session_id=lock_scope_id,
             holder=delivery_request_id,
@@ -3024,11 +3031,11 @@ async def _create_catalog_session_input_response(
 
     if (
         str(getattr(source_session, "provider", "") or "").strip().lower() == "pi"
-        and body.intent in {INPUT_INTENT_AUTO, INPUT_INTENT_QUEUE}
+        and body.intent in {INPUT_INTENT_AUTO, INPUT_INTENT_FOLLOW_UP}
         and send_can_dispatch
     ):
         # Pi's native send owns the turn it starts, so it is reached only at an
-        # observed turn boundary, with the SEND lock held and nothing older
+        # observed turn boundary, with the turn-start lock held and nothing older
         # waiting. A turn that started after that observation makes Pi refuse
         # with turn_active, which requeues the receipt; a direct send ahead of
         # a parked receipt would deliver this message out of order.
@@ -3047,10 +3054,10 @@ async def _create_catalog_session_input_response(
 
     if (
         str(getattr(source_session, "provider", "") or "").strip().lower() == "omp"
-        and body.intent in {INPUT_INTENT_AUTO, INPUT_INTENT_QUEUE}
+        and body.intent in {INPUT_INTENT_AUTO, INPUT_INTENT_FOLLOW_UP}
         and send_can_dispatch
     ):
-        # Reached only at an observed turn boundary, with the SEND lock held and
+        # Reached only at an observed turn boundary, with the turn-start lock held and
         # nothing older waiting. A turn that started after that observation
         # makes the extension refuse with turn_active, which requeues the
         # receipt for the boundary drain; everything else takes the durable
@@ -3082,7 +3089,7 @@ async def _create_catalog_session_input_response(
             ),
         )
 
-    if body.intent == INPUT_INTENT_QUEUE or park_for_turn_boundary:
+    if body.intent == INPUT_INTENT_FOLLOW_UP or park_for_turn_boundary:
         return await _park_catalog_session_input(
             source_session=source_session,
             owner_id=owner_id,
@@ -3653,7 +3660,7 @@ async def create_session_input_agents_endpoint(
     device_token: DeviceToken | None = Depends(verify_agents_caller),
     _single: None = Depends(require_single_tenant),
 ) -> SessionInputResponse:
-    """Machine-facing explicit input path with auto, queue, and steer intent."""
+    """Machine-facing explicit input path with auto, steer, and follow_up intent."""
     settings = get_settings()
     principal = caller_principal(device_token)
     resolved_device_token = principal if isinstance(principal, DeviceToken) else None

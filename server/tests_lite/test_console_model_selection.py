@@ -310,7 +310,7 @@ def _insert_usage(live_catalog, *, session_id: str, source_epoch: str, model: st
             "source_epoch": source_epoch,
             "provider_facts": [
                 {
-                    "kind": "turn.usage",
+                    "kind": "step.usage",
                     "at": at.isoformat(),
                     "source_position": position,
                     "payload": {"model": model, "output_tokens": 1},

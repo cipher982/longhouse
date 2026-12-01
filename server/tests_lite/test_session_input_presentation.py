@@ -202,7 +202,7 @@ def test_closed_session_lifecycle_overrides_stale_live_capabilities():
     assert response.live_control_available is False
     assert response.host_reattach_available is False
     assert response.reply_to_live_session_available is False
-    assert response.can_queue_next_input is False
+    assert response.can_follow_up is False
     assert response.can_steer_active_turn is False
     assert response.can_send_input is False
     assert response.can_interrupt is False
@@ -275,7 +275,7 @@ def test_executing_console_session_offers_steer_only_with_a_console_steer_adapte
 
     response = _projected_response(_session(), state)
 
-    assert response.can_queue_next_input is True
+    assert response.can_follow_up is True
     assert response.can_steer_active_turn is False
 
     # A provider with a Console steer adapter offers it mid-turn.
@@ -316,7 +316,7 @@ def test_thinking_helm_turn_is_steerable_so_the_composer_does_what_its_placehold
 
     assert response.composer_placeholder == "Steer this turn"
     assert response.can_steer_active_turn is True
-    assert response.can_queue_next_input is True
+    assert response.can_follow_up is True
 
 
 def test_steer_is_not_offered_without_a_running_turn_or_a_steering_control_path():
@@ -326,7 +326,7 @@ def test_steer_is_not_offered_without_a_running_turn_or_a_steering_control_path(
     for activity in ("quiescent", "unknown"):
         response = _projected_response(claude, _state(activity_state=activity))
         assert response.can_steer_active_turn is False, activity
-        assert response.can_queue_next_input is True, activity
+        assert response.can_follow_up is True, activity
 
     # A control path that cannot enter a running turn never offers it, whatever
     # the phase.
@@ -339,4 +339,4 @@ def test_steer_is_not_offered_without_a_running_turn_or_a_steering_control_path(
         state,
     )
     assert response.can_steer_active_turn is False
-    assert response.can_queue_next_input is True
+    assert response.can_follow_up is True

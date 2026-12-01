@@ -490,7 +490,7 @@ fn golden_codex_turn_signal_facts() {
     let usages = facts
         .facts
         .iter()
-        .filter(|f| f.kind == "turn.usage")
+        .filter(|f| f.kind == "step.usage")
         .count();
     assert_eq!((durations, usages), (3, 2));
     let stopped = facts
@@ -502,7 +502,7 @@ fn golden_codex_turn_signal_facts() {
         !facts
             .facts
             .iter()
-            .any(|f| f.kind == "turn.usage" && f.source_offset == stopped.source_offset),
+            .any(|f| f.kind == "step.usage" && f.source_offset == stopped.source_offset),
         "a turn without token_count yields no usage fact"
     );
 }
@@ -542,7 +542,7 @@ fn golden_codex_facts_survive_incremental_resume() {
     assert_eq!(full_at_offset, resumed_at_offset);
     let usage = resumed_at_offset
         .iter()
-        .find(|fact| fact.kind == "turn.usage")
+        .find(|fact| fact.kind == "step.usage")
         .expect("resume still yields the usage fact");
     assert_eq!(usage.payload["model"], "gpt-5.6-luna");
     assert_eq!(usage.payload["effort"], "xhigh");
@@ -570,7 +570,7 @@ fn golden_claude_usage_error_and_compaction_facts() {
 }
 
 // ---------------------------------------------------------------------------
-// Canonical item facts: message.phase, turn.thinking, turn.end, tool.intent
+// Canonical item facts: message.phase, step.thinking, turn.end, tool.intent
 // ---------------------------------------------------------------------------
 
 fn items_of(snapshot: &Snapshot) -> Vec<&Value> {

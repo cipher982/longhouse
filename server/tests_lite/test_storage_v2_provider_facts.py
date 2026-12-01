@@ -196,7 +196,7 @@ async def test_session_read_serves_the_newest_session_facts_and_every_turn_durat
         ]
         for turn in range(400):
             at = t0 + timedelta(minutes=2 + turn)
-            facts.append({"kind": "turn.usage", "at": at.isoformat(), "source_position": 10 + 2 * turn, "payload": {"output_tokens": turn}})
+            facts.append({"kind": "step.usage", "at": at.isoformat(), "source_position": 10 + 2 * turn, "payload": {"output_tokens": turn}})
             facts.append(
                 {"kind": "turn.duration", "at": at.isoformat(), "source_position": 11 + 2 * turn, "payload": {"duration_ms": 1_000 + turn}}
             )
@@ -212,7 +212,7 @@ async def test_session_read_serves_the_newest_session_facts_and_every_turn_durat
         assert len(by_kind["turn.duration"]) == 400, "every turn keeps its footer"
         assert [fact["payload"]["text"] for fact in by_kind["session.recap"]] == ["newest recap"]
         assert [fact["payload"]["title"] for fact in by_kind["session.title"]] == ["The provider's name"]
-        assert [fact["payload"]["output_tokens"] for fact in by_kind["turn.usage"]] == [399]
+        assert [fact["payload"]["output_tokens"] for fact in by_kind["step.usage"]] == [399]
         # The flat list RPC keeps its newest-N view for other callers.
         listed = await stack.catalog.call("session.provider_facts.list.v2", {"session_id": str(session_id)})
         assert len(listed["facts"]) == 200
@@ -512,11 +512,11 @@ def test_workspace_envelope_serves_the_recap():
     assert envelope["session"]["last_turn"] is None
 
 
-def test_usage_latest_is_the_newest_turn_ending_usage_with_context_size():
+def test_usage_latest_is_the_newest_step_usage_with_context_size():
     t0 = datetime(2026, 9, 3, 14, 18, 40, tzinfo=UTC)
     facts = [
         {
-            "kind": "turn.usage",
+            "kind": "step.usage",
             "at": t0,
             "payload": {
                 "model": "claude-opus-5",
@@ -529,11 +529,11 @@ def test_usage_latest_is_the_newest_turn_ending_usage_with_context_size():
             },
         },
         {
-            "kind": "turn.usage",
+            "kind": "step.usage",
             "at": t0 - timedelta(minutes=5),
             "payload": {"model": "claude-opus-5", "input_tokens": 2, "cache_read_input_tokens": 300_000, "output_tokens": 40},
         },
-        {"kind": "turn.usage", "at": t0 + timedelta(minutes=1), "payload": {"model": "claude-opus-5", "output_tokens": "many"}},
+        {"kind": "step.usage", "at": t0 + timedelta(minutes=1), "payload": {"model": "claude-opus-5", "output_tokens": "many"}},
     ]
     assert usage_latest(facts) == {
         "model": "claude-opus-5",
@@ -554,7 +554,7 @@ def test_usage_latest_trusts_the_providers_own_context_accounting():
     t0 = datetime(2026, 9, 3, 11, 25, 31, tzinfo=UTC)
     facts = [
         {
-            "kind": "turn.usage",
+            "kind": "step.usage",
             "at": t0,
             "payload": {
                 "model": "gpt-5.6-luna",
@@ -608,13 +608,13 @@ async def test_usage_error_and_compaction_facts_are_accepted_and_listed(monkeypa
         at = datetime(2026, 9, 3, 14, 18, 40, tzinfo=UTC).isoformat()
         payload["facts"] = [
             {
-                "kind": "turn.usage",
+                "kind": "step.usage",
                 "at": at,
                 "source_position": 1,
                 "payload": {"model": "claude-opus-5", "effort": "high", "cache_read_input_tokens": 401_000, "output_tokens": 177},
             },
             {
-                "kind": "turn.api_error",
+                "kind": "step.api_error",
                 "at": at,
                 "source_position": 2,
                 "payload": {"error": "API Error: 529 Overloaded", "retry_attempt": 1, "max_retries": 10, "retry_in_ms": 1000},
@@ -629,9 +629,9 @@ async def test_usage_error_and_compaction_facts_are_accepted_and_listed(monkeypa
         response = await stack.client.post("/agents/storage/v2/envelopes", json=payload, headers={"X-Longhouse-Storage-Lane": "live"})
         assert response.status_code == 200, response.text
         listed = await stack.catalog.call("session.provider_facts.list.v2", {"session_id": str(session_id)})
-        assert sorted(fact["kind"] for fact in listed["facts"]) == ["context.compaction", "turn.api_error", "turn.usage"]
+        assert sorted(fact["kind"] for fact in listed["facts"]) == ["context.compaction", "step.api_error", "step.usage"]
 
-        payload["facts"] = [{"kind": "turn.usage", "at": at, "source_position": 4, "payload": {"model": "x"}}]
+        payload["facts"] = [{"kind": "step.usage", "at": at, "source_position": 4, "payload": {"model": "x"}}]
         rejected = await stack.client.post("/agents/storage/v2/envelopes", json=payload, headers={"X-Longhouse-Storage-Lane": "live"})
         assert rejected.status_code == 422, rejected.text
 
@@ -896,13 +896,13 @@ async def test_claude_fidelity_facts_are_accepted_and_projected_into_hud(monkeyp
                 "payload": {"outcome": "interrupted", "stop_hook_continued": True, "stop_hook_summary": "hook ran", "source": "hook"},
             },
             {
-                "kind": "turn.thinking",
+                "kind": "step.thinking",
                 "at": (t0 + timedelta(seconds=7)).isoformat(),
                 "source_position": 7,
                 "payload": {"block_count": 1, "withheld": True},
             },
             {
-                "kind": "turn.api_error",
+                "kind": "step.api_error",
                 "at": (t0 + timedelta(seconds=8)).isoformat(),
                 "source_position": 8,
                 "payload": {"error": "API Error: 529 Overloaded", "retry_attempt": 2, "max_retries": 5, "retry_in_ms": 1500},
@@ -944,7 +944,7 @@ async def test_claude_fidelity_facts_are_accepted_and_projected_into_hud(monkeyp
                 "payload": {"cost_usd": 53.89, "cumulative_duration_ms": 28_860_000},
             },
             {
-                "kind": "turn.usage",
+                "kind": "step.usage",
                 "at": (t0 + timedelta(seconds=15)).isoformat(),
                 "source_position": 15,
                 "payload": {
@@ -968,15 +968,15 @@ async def test_claude_fidelity_facts_are_accepted_and_projected_into_hud(monkeyp
             "delegation.scheduled",
             "delegation.task_notification",
             "turn.end",
-            "turn.thinking",
-            "turn.api_error",
+            "step.thinking",
+            "step.api_error",
             "message.phase",
             "tool.intent",
             "context.compaction",
             "session.worktree",
             "session.permission_mode",
             "session.cost",
-            "turn.usage",
+            "step.usage",
         }.issubset(kinds)
 
         hud = project_session_hud(listed["facts"], base_hud={"provider": "claude"})
@@ -1079,7 +1079,7 @@ def test_workspace_envelope_projects_claude_fidelity_fields_and_dedups_task_noti
     facts = [
         {"kind": "message.phase", "at": t1, "source_position": 1, "payload": {"phase": "commentary"}},
         {"kind": "tool.intent", "at": t1_tool, "source_position": 2, "payload": {"tool_call_id": "tc-1", "intent": "Run fast unit checks"}},
-        {"kind": "turn.thinking", "at": t1_think, "source_position": 3, "payload": {"block_count": 1, "withheld": True, "chars": 0}},
+        {"kind": "step.thinking", "at": t1_think, "source_position": 3, "payload": {"block_count": 1, "withheld": True, "chars": 0}},
         {
             "kind": "delegation.task_notification",
             "at": t2,
@@ -1129,7 +1129,7 @@ def test_workspace_envelope_projects_claude_fidelity_fields_and_dedups_task_noti
             },
         },
         {
-            "kind": "turn.api_error",
+            "kind": "step.api_error",
             "at": t5,
             "source_position": 8,
             "payload": {"error": "API Error: 529 Overloaded", "retry_attempt": 1, "max_retries": 3, "retry_in_ms": 800},
@@ -1531,3 +1531,20 @@ def test_tool_presentation_formats_checklist_tool_summaries():
     assert extract_derived_tool_intent("TaskCreate", {"subject": "Ship web dock"}) == "Add: Ship web dock"
     assert extract_derived_tool_intent("TaskUpdate", {"taskId": "2", "status": "in_progress"}) == "#2 → in_progress"
     assert extract_derived_tool_intent("todo", {"op": "done", "task": "Read code"}) == "✓ Read code"
+
+
+def test_pre_step_engines_turn_facts_are_catalogued_under_step_names():
+    """Released engines still name per-response facts `turn.*`; ingest maps them to `step.*`.
+
+    Delete with LEGACY_PROVIDER_FACT_KINDS once every machine runs a step-naming engine.
+    """
+    from zerg.catalogd.server import LEGACY_PROVIDER_FACT_KINDS
+    from zerg.catalogd.server import _validate_provider_fact
+
+    at = "2026-12-01T17:00:00+00:00"
+    payloads = {"turn.usage": {"output_tokens": 3}, "turn.thinking": {"block_count": 1}, "turn.api_error": {"error": "overloaded"}}
+    for legacy, payload in payloads.items():
+        fact = _validate_provider_fact(
+            {"kind": legacy, "at": at, "source_position": 1, "payload": payload}, range_start=None, range_end=None
+        )
+        assert fact["kind"] == LEGACY_PROVIDER_FACT_KINDS[legacy] == legacy.replace("turn.", "step.")

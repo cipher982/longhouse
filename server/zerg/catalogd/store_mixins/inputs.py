@@ -453,8 +453,8 @@ class InputsMixin:
     ) -> dict[str, Any]:
         """Every unexpired attachment of one receipt, in upload order.
 
-        The queue drain replays a parked SEND with its images, so a mid-turn
-        image send waits durably like any SEND instead of in provider memory.
+        The queue drain replays a parked turn start with its images, so a mid-turn
+        image send waits durably like any turn start instead of in provider memory.
         """
 
         table = LiveSessionInputAttachment.__table__

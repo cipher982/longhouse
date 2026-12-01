@@ -266,7 +266,7 @@ class SessionDelegationFacts(_FrozenModel):
     valid_until: datetime | None = None
 
 
-class SessionTurnCall(_FrozenModel):
+class SessionToolCall(_FrozenModel):
     """One tool call running in the current turn."""
 
     tool_call_id: str
@@ -297,7 +297,7 @@ class SessionTurnFacts(_FrozenModel):
     started_at: datetime | None = None
     active_call_count: int | None = None
     #: The oldest running call, when any is running.
-    lead_call: SessionTurnCall | None = None
+    lead_call: SessionToolCall | None = None
 
 
 class SessionActionAvailability(_FrozenModel):
@@ -1095,7 +1095,7 @@ def helm_idle_persists(
     A managed Helm session reports every turn start through its hooks or channel,
     so while its control lease or terminal attachment is live, an idle observation
     whose own short lease lapsed has not been contradicted: Longhouse would have
-    seen a new turn begin. The headline ("Idle") and the input gate (SEND, the
+    seen a new turn begin. The headline ("Idle") and the input gate (turn start, the
     queue drain) both ask this one question; answering it twice is how a session
     headlined Idle parked a message for a turn boundary that was never coming.
     """
@@ -1110,9 +1110,9 @@ def helm_idle_persists(
     )
 
 
-# The activity states the SEND queue drain dispatches into: a turn boundary.
+# The activity states the queue drain dispatches into: a turn boundary.
 # Anything else, including a session the catalog cannot project at all, is not
-# one, and SEND parks rather than dispatching into a turn whose state is unknown.
+# one, and a turn start parks rather than dispatching into a turn whose state is unknown.
 # Whether a *present* activity observation is still fresh is the head reducer's
 # decision, and this gate inherits it rather than second-guessing it.
 SEND_DISPATCHABLE_ACTIVITY_STATES = frozenset({"quiescent", "blocked"})
@@ -1124,7 +1124,7 @@ STEERABLE_ACTIVITY_STATES = frozenset({"thinking", "executing"})
 
 
 def input_activity_state(facts: SessionStateFacts) -> str:
-    """The activity state SEND and the queue drain gate on.
+    """The activity state a turn start and the queue drain gate on.
 
     It is the served activity state, except that an idle Helm session whose idle
     observation expired reads as ``quiescent`` exactly where the headline reads
@@ -1587,7 +1587,7 @@ def infer_context_window(
     model: str | None,
     context_tokens: int | None = None,
 ) -> int | None:
-    """Derive model context window when the provider omits it from turn.usage.
+    """Derive model context window when the provider omits it from step.usage.
 
     Only infers documented 1M Claude models (Opus 4.6/4.7/5, Sonnet 4.6, explicit
     `[1m]` tags, or observed Claude context > 200k). Returns None otherwise so
@@ -1642,7 +1642,7 @@ __all__ = [
     "SessionRunFacts",
     "SessionStateFacts",
     "SessionTranscriptFacts",
-    "SessionTurnCall",
+    "SessionToolCall",
     "SessionTurnFacts",
     "assemble_session_state_facts",
     "build_session_state_facts",

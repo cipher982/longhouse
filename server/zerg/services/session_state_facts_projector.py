@@ -51,8 +51,8 @@ from zerg.services.session_state_contract import SessionMode
 from zerg.services.session_state_contract import SessionPendingInteractionFacts
 from zerg.services.session_state_contract import SessionRunFacts
 from zerg.services.session_state_contract import SessionStateFacts
+from zerg.services.session_state_contract import SessionToolCall
 from zerg.services.session_state_contract import SessionTranscriptFacts
-from zerg.services.session_state_contract import SessionTurnCall
 from zerg.services.session_state_contract import SessionTurnFacts
 from zerg.services.session_state_contract import assemble_session_state_facts
 from zerg.services.session_state_contract import helm_activity_held_by_lease
@@ -355,7 +355,7 @@ def project_turn_facts(turn_state: Any) -> SessionTurnFacts:
         started_at=turn_time(state.get("turn_at_us")),
         active_call_count=len(calls) if calls is not None else None,
         lead_call=(
-            SessionTurnCall(
+            SessionToolCall(
                 tool_call_id=lead_id,
                 tool=lead_tool,
                 status=tool_status_phrase(lead_tool) or "Working",

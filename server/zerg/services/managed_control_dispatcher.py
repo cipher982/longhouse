@@ -555,7 +555,7 @@ async def _dispatch_engine_channel(
             failure_reason="control_unavailable",
         )
     if code in {"turn_active", "input_not_claimed"}:
-        # The provider adapter refused or atomically withdrew a SEND before
+        # The provider adapter refused or atomically withdrew a turn start before
         # anything reached the model (e.g., turn started after boundary check,
         # or local user typing held off an idle wake). Return the durable
         # receipt to the queue for the boundary drain.

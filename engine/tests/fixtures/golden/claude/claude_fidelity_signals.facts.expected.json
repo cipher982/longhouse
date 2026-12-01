@@ -2,7 +2,7 @@
   "fact_count": 25,
   "facts": [
     {
-      "kind": "turn.usage",
+      "kind": "step.usage",
       "at": "2026-11-14T10:00:03Z",
       "source_offset": 261,
       "payload": {
@@ -17,7 +17,7 @@
       }
     },
     {
-      "kind": "turn.thinking",
+      "kind": "step.thinking",
       "at": "2026-11-14T10:00:03Z",
       "source_offset": 261,
       "payload": {
@@ -77,7 +77,7 @@
       }
     },
     {
-      "kind": "turn.usage",
+      "kind": "step.usage",
       "at": "2026-11-14T10:00:10Z",
       "source_offset": 1423,
       "payload": {
@@ -91,7 +91,7 @@
       }
     },
     {
-      "kind": "turn.thinking",
+      "kind": "step.thinking",
       "at": "2026-11-14T10:00:10Z",
       "source_offset": 1423,
       "payload": {

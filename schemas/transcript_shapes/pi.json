@@ -95,7 +95,7 @@
    ]
   },
   "message/assistant/?": {
-   "classification": "signal:turn.api_error",
+   "classification": "signal:step.api_error",
    "first_seen_version": null,
    "last_seen_version": null,
    "entrypoints": [],

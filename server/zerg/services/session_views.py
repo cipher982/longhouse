@@ -113,7 +113,7 @@ def build_session_capabilities_response(
     control_available = not runtime_offline and not lifecycle_closed
     effective_live_control = bool(capability_flags.live_control_available) and control_available
     effective_reply = bool(capability_flags.reply_to_live_session_available) and control_available
-    effective_queue = bool(capability_flags.can_queue_next_input) and control_available
+    effective_queue = bool(capability_flags.can_follow_up) and control_available
     effective_steer = bool(capability_flags.can_steer_active_turn) and control_available
     effective_host_reattach = bool(capability_flags.host_reattach_available) and not lifecycle_closed
     input_presentation = project_send_affordance(
@@ -143,7 +143,7 @@ def build_session_capabilities_response(
         live_control_available=False if launch_failed else effective_live_control,
         host_reattach_available=effective_host_reattach,
         reply_to_live_session_available=False if launch_failed else effective_reply,
-        can_queue_next_input=False if launch_failed else effective_queue,
+        can_follow_up=False if launch_failed else effective_queue,
         can_steer_active_turn=False if launch_failed else effective_steer,
         display_label=display_label,
         display_detail=display_detail,
@@ -439,7 +439,7 @@ def project_compat_capabilities_from_state(
             "live_control_available": False if console else send_available,
             "host_reattach_available": reattach_available,
             "reply_to_live_session_available": send_available,
-            "can_queue_next_input": send_available,
+            "can_follow_up": send_available,
             # A Console turn is steerable only through its provider's Console
             # steer adapter; offering it otherwise ends in a refusal.
             # Steerable while a turn is running, which includes the model
@@ -526,9 +526,9 @@ class SessionCapabilitiesResponse(BaseModel):
         False,
         description="True when operator flows may send a direct reply into the live session",
     )
-    can_queue_next_input: bool = Field(
+    can_follow_up: bool = Field(
         False,
-        description="True when the user can queue input to auto-send at the next safe turn boundary",
+        description="True when the user can send a follow-up that waits for the running turn to end",
     )
     can_steer_active_turn: bool = Field(
         False,
@@ -544,7 +544,7 @@ class SessionCapabilitiesResponse(BaseModel):
         "read_only",
         description="Canonical input/composer availability state for clients",
     )
-    default_input_intent: Literal["auto", "steer", "queue", "none"] = Field(
+    default_input_intent: Literal["auto", "steer", "follow_up", "none"] = Field(
         "none",
         description="Default POST input intent clients should use for the primary send action",
     )
@@ -783,11 +783,11 @@ class SessionWorktreeResponse(BaseModel):
 
 
 class UsageLatestResponse(BaseModel):
-    """The provider's usage on the last turn-ending response: model, effort, context size."""
+    """The provider's usage on the last model response (step): model, effort, context size."""
 
     model: Optional[str] = Field(None, description="Model id the provider reported")
     effort: Optional[str] = Field(None, description="Reasoning effort the provider reported")
-    context_tokens: int = Field(..., description="The provider's own context size after the last turn-ending response")
+    context_tokens: int = Field(..., description="The provider's own context size after the last model response")
     context_window: Optional[int] = Field(None, description="The model's context window, when the provider reports it")
     context_window_source: Optional[Literal["native", "derived"]] = Field(
         None,
@@ -825,7 +825,7 @@ class SessionInputReceiptResponse(BaseModel):
     """
 
     client_request_id: Optional[str] = Field(None, description="Client idempotency key supplied with the send")
-    intent: str = Field(..., description="auto|steer|queue")
+    intent: str = Field(..., description="auto|steer|follow_up")
     status: str = Field(..., description="queued|delivering|delivered|cancelled|failed")
     text: Optional[str] = Field(None, description="Accepted input text; absent from older Runtime Hosts")
     origin: str = Field("user", description="Turn origin: user|wake")
@@ -961,7 +961,7 @@ class SessionResponse(UTCBaseModel):
     )
     usage_latest: Optional[UsageLatestResponse] = Field(
         None,
-        description="Model, effort and context size from the provider's last turn-ending response.",
+        description="Model, effort and context size from the provider's last model response.",
     )
     permission_mode: Optional[str] = Field(
         None,
@@ -2331,7 +2331,7 @@ def build_live_launch_placeholder_response(
         live_control_available=False,
         host_reattach_available=False,
         reply_to_live_session_available=False,
-        can_queue_next_input=False,
+        can_follow_up=False,
         can_steer_active_turn=False,
         display_label=capability_label,
         display_detail=capability_detail,

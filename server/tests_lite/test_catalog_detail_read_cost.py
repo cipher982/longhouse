@@ -1,7 +1,7 @@
 """Session detail reads carry what their reader uses, found by index seeks.
 
 A session open costs a shadow-state read and a storage read in catalogd. On a
-long dogfood session (5,227 `turn.usage` facts, 2,000 turn facts served) the
+long dogfood session (5,227 `step.usage` facts, 2,000 turn facts served) the
 first spent 21 ms ranking every fact with a window function and the second
 shipped 1.2 MB of per-position turn facts to a header refresh that has no
 page to place them on.
@@ -37,7 +37,7 @@ from zerg.services.session_provider_facts import provider_facts_from_rows
 _KINDS = (
     "session.recap",
     "session.title",
-    "turn.usage",
+    "step.usage",
     "session.cost",
     "session.permission_mode",
     "turn.duration",
@@ -115,7 +115,7 @@ def test_latest_provider_facts_are_the_ranked_rows_without_ranking_history(tmp_p
             str(row)
             for statement in set(seeks)
             for row in connection.exec_driver_sql(
-                f"EXPLAIN QUERY PLAN {statement}", ("x", "turn.usage", 1, 0)[: statement.count("?")]
+                f"EXPLAIN QUERY PLAN {statement}", ("x", "step.usage", 1, 0)[: statement.count("?")]
             ).all()
         ]
     assert len(seeks) == len(sessions) * len(catalog_store._LATEST_PROVIDER_FACT_LIMITS)

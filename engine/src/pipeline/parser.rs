@@ -368,7 +368,7 @@ struct RawMessage {
     /// OMP toolResult structured details (e.g. `todo` phases snapshot).
     details: Option<Box<RawValue>>,
     /// Claude assistant lines: the provider's own model/usage accounting.
-    /// Kept raw; only turn-ending lines are turned into a usage fact.
+    /// Kept raw; each model response line with usage becomes one `step.usage` fact.
     usage: Option<Box<RawValue>>,
 }
 
@@ -3486,7 +3486,7 @@ fn extract_claude_assistant_facts(
             .filter_map(|key| payload.get(*key).and_then(|v| v.as_u64()))
             .sum();
             payload.insert("context_tokens".to_string(), Value::from(context_tokens));
-            push_claude_fact(facts, "turn.usage", at, line_offset, Value::Object(payload));
+            push_claude_fact(facts, "step.usage", at, line_offset, Value::Object(payload));
         }
     }
 
@@ -3587,7 +3587,7 @@ fn extract_claude_assistant_facts(
         let withheld = visible_thinking_blocks == 0 && withheld_thinking_blocks > 0;
         push_claude_fact(
             facts,
-            "turn.thinking",
+            "step.thinking",
             at,
             line_offset,
             serde_json::json!({
@@ -3911,7 +3911,7 @@ fn extract_claude_provider_facts(
             if !payload.is_empty() {
                 push_claude_fact(
                     facts,
-                    "turn.api_error",
+                    "step.api_error",
                     at,
                     line_offset,
                     Value::Object(payload),
@@ -5317,7 +5317,7 @@ fn extract_pi_provider_facts(obj: &RawLine, line_offset: u64, facts: &mut Vec<Pa
                 if let Some(model) = message.model_id.as_deref() {
                     payload.insert("model".to_string(), json!(model));
                 }
-                push("turn.usage", Value::Object(payload));
+                push("step.usage", Value::Object(payload));
             }
             if message.stop_reason.as_deref() == Some("error")
                 || message
@@ -5326,7 +5326,7 @@ fn extract_pi_provider_facts(obj: &RawLine, line_offset: u64, facts: &mut Vec<Pa
                     .is_some_and(|value| !value.trim().is_empty())
             {
                 push(
-                    "turn.api_error",
+                    "step.api_error",
                     json!({
                         "error": bounded_text(message.error_message.as_deref().unwrap_or("Provider request failed"), 500),
                         "stop_reason": message.stop_reason,
@@ -5485,7 +5485,7 @@ fn extract_omp_provider_facts(
         }
         if let Value::Object(payload) = &mut fact.payload {
             payload.insert("provider".to_string(), Value::String("omp".to_string()));
-            if fact.kind == "turn.usage" {
+            if fact.kind == "step.usage" {
                 if let Some(provider) = obj
                     .message
                     .as_ref()
@@ -6690,7 +6690,7 @@ fn extract_antigravity_events(
             }
             push_bounded_provider_fact(
                 facts,
-                "turn.api_error",
+                "step.api_error",
                 timestamp,
                 line_offset,
                 Value::Object(payload),
@@ -6769,7 +6769,7 @@ fn extract_antigravity_events(
             payload.insert("context_tokens".to_string(), json!(input + cache_read));
             push_bounded_provider_fact(
                 facts,
-                "turn.usage",
+                "step.usage",
                 timestamp,
                 line_offset,
                 Value::Object(payload),
@@ -7905,7 +7905,7 @@ fn extract_codex_provider_facts(
             // The context the next prompt starts from is whatever the last
             // model call reported, whether the turn finished or was stopped.
             if let Some(usage) = state.usage_payload() {
-                push("turn.usage", usage);
+                push("step.usage", usage);
             }
         }
         ("event_msg", "error" | "stream_error") => {
@@ -7934,7 +7934,7 @@ fn extract_codex_provider_facts(
                     serde_json::Value::from(bounded_text(details, 500)),
                 );
             }
-            push("turn.api_error", serde_json::Value::Object(fact));
+            push("step.api_error", serde_json::Value::Object(fact));
         }
         _ => {}
     }
@@ -9426,7 +9426,7 @@ mod tests {
         let usage = result
             .provider_facts
             .iter()
-            .find(|fact| fact.kind == "turn.usage")
+            .find(|fact| fact.kind == "step.usage")
             .unwrap();
         assert_eq!(usage.payload["model"], "gpt-5.2");
         assert_eq!(usage.payload["native_provider"], "openai");
@@ -9793,7 +9793,7 @@ mod tests {
         let usage = result
             .provider_facts
             .iter()
-            .find(|fact| fact.kind == "turn.usage")
+            .find(|fact| fact.kind == "step.usage")
             .unwrap();
         assert_eq!(usage.payload["output_tokens"], 4);
         assert_eq!(usage.payload["context_tokens"], 11);
@@ -9873,7 +9873,7 @@ mod tests {
         let usage: Vec<_> = result
             .provider_facts
             .iter()
-            .filter(|fact| fact.kind == "turn.usage")
+            .filter(|fact| fact.kind == "step.usage")
             .collect();
         assert_eq!(usage.last().unwrap().payload["output_tokens"], 5);
     }
@@ -10866,7 +10866,7 @@ mod tests {
     /// its turn with a duration and no usage, which is what this pins: if
     /// Codex ever drops the event, that is the day usage stops.
     #[test]
-    fn codex_turn_usage_is_read_from_token_count_and_not_from_the_usage_record() {
+    fn codex_step_usage_is_read_from_token_count_and_not_from_the_usage_record() {
         let usage = r#"{"input_tokens":120,"cached_input_tokens":100,"cache_write_input_tokens":0,"output_tokens":30,"reasoning_output_tokens":10,"total_tokens":150}"#;
         let session_meta = r#"{"timestamp":"2026-10-11T00:00:00.000Z","type":"session_meta","payload":{"id":"019c638d-ea04-7983-a845-d0b68a77fa62","cwd":"/tmp","originator":"codex_exec","cli_version":"0.163.0-alpha.5"}}"#.to_string();
         let task_started = r#"{"timestamp":"2026-10-11T00:00:01.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1","model_context_window":258400}}"#.to_string();
@@ -10908,7 +10908,7 @@ mod tests {
         );
         let usage_facts: Vec<_> = written
             .iter()
-            .filter(|fact| fact.kind == "turn.usage")
+            .filter(|fact| fact.kind == "step.usage")
             .collect();
         assert_eq!(usage_facts.len(), 1);
         assert_eq!(usage_facts[0].payload["model"], "gpt-fixture");
@@ -10932,7 +10932,7 @@ mod tests {
             "the turn still closes"
         );
         assert!(
-            dropped.iter().all(|fact| fact.kind != "turn.usage"),
+            dropped.iter().all(|fact| fact.kind != "step.usage"),
             "without token_count the turn has no usage, whatever the usage record says"
         );
     }
@@ -10965,7 +10965,7 @@ mod tests {
         let usage_facts: Vec<_> = result
             .provider_facts
             .iter()
-            .filter(|fact| fact.kind == "turn.usage")
+            .filter(|fact| fact.kind == "step.usage")
             .collect();
         assert_eq!(usage_facts.len(), 1);
         assert_eq!(usage_facts[0].payload["output_tokens"], 30);
@@ -11067,7 +11067,7 @@ mod tests {
         let errors: Vec<_> = result
             .provider_facts
             .iter()
-            .filter(|fact| fact.kind == "turn.api_error")
+            .filter(|fact| fact.kind == "step.api_error")
             .map(|fact| fact.payload["error"].clone())
             .collect();
         assert_eq!(
@@ -13396,8 +13396,8 @@ please research the steering shaft options"#;
         let thinking_fact = result
             .provider_facts
             .iter()
-            .find(|f| f.kind == "turn.thinking")
-            .expect("signature-only thinking should emit withheld turn.thinking");
+            .find(|f| f.kind == "step.thinking")
+            .expect("signature-only thinking should emit withheld step.thinking");
         assert_eq!(thinking_fact.payload["withheld"], true);
         assert!(result
             .events
