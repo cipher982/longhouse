@@ -48,6 +48,7 @@ import { copyToClipboard } from "@/shared/lib/clipboard";
 import { ManagedLaunchHintCard } from "../ManagedLaunchHintCard";
 import {
   OUTBOX_STATE_LABEL,
+  isFollowUpIntent,
   receiptOutboxState,
   type OutboxEntry,
   type OutboxEntryState,
@@ -629,8 +630,8 @@ function hasProviderDeliveryUnknownError(error?: string | null): boolean {
 
 // The server has the input: a Console turn is running on it, or delivery
 // finished. The user's row says where the message is ("Delivered", or
-// "Steering at next step" for a steer whose turn still runs) and clears once
-// its echo appears; what the agent is doing belongs to the activity headline.
+// "Steering at next step" for a steer with no transcript echo yet) and clears
+// once its echo appears; what the agent is doing belongs to the activity headline.
 const ACCEPTED_INPUT_PHASES = new Set(["starting", "active", "draining", "delivered"]);
 
 // A delivered input whose Console turn was then stopped: the message reached
@@ -2506,29 +2507,16 @@ export function SessionChat({
       label: "Discard",
       onClick: () => outboxActionsRef.current.discard(clientRequestId),
     });
-    // A delivered steer is still on its way in while the turn it entered
-    // runs: that turn started before the steer was sent. Once the session's
-    // turn ends (or a later turn starts), it is just Delivered.
-    const turnStartedMs = session.session_state.turn?.started_at
-      ? parseUTC(session.session_state.turn.started_at).getTime()
-      : Number.NaN;
-    const steerPointAhead = (at: string | null | undefined) => {
-      if (!isSendLocked) return false;
-      if (!Number.isFinite(turnStartedMs) || !at) return true;
-      const atMs = parseUTC(at).getTime();
-      return !Number.isFinite(atMs) || atMs >= turnStartedMs;
-    };
+    // Labels match iOS (WebTranscriptPayloadBuilder.submittedStatus): they
+    // come from the receipt's status and the intent the server applied.
     const waitingState = (intent: string | null | undefined): OutboxEntryState =>
-      intent === "follow_up" ? "followUp" : "waiting";
-    // A running Console turn holds its input: active or draining means the
-    // provider has it; a starting turn is still being handed its input.
+      isFollowUpIntent(intent) ? "followUp" : "waiting";
+    // A running Console turn's receipt says how far its input got.
     const consoleTurnState = (
-      turnState: string | null | undefined,
+      intent: string | null | undefined,
       status: string | null | undefined,
     ): OutboxEntryState =>
-      turnState === "active" || turnState === "draining" || status === "delivered"
-        ? "delivered"
-        : "sending";
+      receiptOutboxState(intent, status ?? "delivering", false) ?? "delivered";
     const failed: OutboxEntry[] = [];
     const inFlight: OutboxEntry[] = [];
     const queued: OutboxEntry[] = [];
@@ -2633,7 +2621,7 @@ export function SessionChat({
           sentAt: row.created_at ?? null,
           text: row.text,
           attachments,
-          state: consoleTurnState(turnState, row.status),
+          state: consoleTurnState(row.intent, row.status),
         });
       } else if (row.status === "delivering") {
         inFlight.push({
@@ -2669,11 +2657,7 @@ export function SessionChat({
           at: row.created_at,
           state: lost
             ? "failed"
-            : (receiptOutboxState(
-                row.intent,
-                row.status,
-                steerPointAhead(row.created_at),
-              ) ?? "delivered"),
+            : "delivered",
           detail: lost ? "the run ended before the agent read it" : null,
           actions:
             lost && clientRequestId
@@ -2724,11 +2708,8 @@ export function SessionChat({
         inFlight.push({
           ...base,
           state:
-            receiptOutboxState(
-              appliedIntent,
-              "delivered",
-              steerPointAhead(receipt?.created_at ?? pending.sentAt),
-            ) ?? "delivered",
+            receiptOutboxState(appliedIntent, "delivered", !inTranscript(receipt)) ??
+            "delivered",
         });
       } else if (
         pending.phase === "unknown" &&
@@ -2805,7 +2786,7 @@ export function SessionChat({
       } else if (ACCEPTED_INPUT_PHASES.has(pending.phase)) {
         inFlight.push({
           ...base,
-          state: consoleTurnState(pending.phase, receipt?.status),
+          state: consoleTurnState(appliedIntent, receipt?.status),
         });
       } else {
         inFlight.push({
@@ -2841,14 +2822,12 @@ export function SessionChat({
     bridgeClock,
     isComposerDisabled,
     isManagedLocal,
-    isSendLocked,
     isSubmitting,
     ownsManagedInputs,
     pendingManagedLocalInputs,
     receiptRows,
     receiptsShownInTranscript,
     session.id,
-    session.session_state.turn?.started_at,
     timelineItems,
     turnEndedDraft,
   ]);
@@ -3051,7 +3030,7 @@ export function SessionChat({
                   hasProviderDeliveryUnknownError(row.last_error),
               )
               ? "Delivery status uncertain"
-              : activeQueuedInputs.every((row) => row.intent === "follow_up")
+              : activeQueuedInputs.every((row) => isFollowUpIntent(row.intent))
                 ? "Follow-up waiting"
                 : "Waiting to send"}
         </div>
@@ -3072,7 +3051,7 @@ export function SessionChat({
                   ? row.last_error ||
                     "Not confirmed — retry with the same request"
                   : OUTBOX_STATE_LABEL[
-                      row.intent === "follow_up" ? "followUp" : "waiting"
+                      isFollowUpIntent(row.intent) ? "followUp" : "waiting"
                     ]}
               </span>
               {row.status === "queued" ? (
@@ -3143,7 +3122,7 @@ export function SessionChat({
   const composerActions = (
     <>
       {isManagedLocal && sentConfirmation && !outboxInTranscript ? (
-        <span className="session-chat-sent-notice">Sent</span>
+        <span className="session-chat-sent-notice">Delivered</span>
       ) : null}
       {!(isMobileComposer && composerHeadVisible) ? stopInterruptButton : null}
       {canSteerNow && canFollowUpNow ? (
@@ -3453,7 +3432,7 @@ export function SessionChat({
                         ? pendingInput.detail || "Not delivered"
                         : pendingInput.phase === "queued"
                           ? OUTBOX_STATE_LABEL[
-                              pendingInput.intent === "follow_up"
+                              isFollowUpIntent(pendingInput.intent)
                                 ? "followUp"
                                 : "waiting"
                             ]

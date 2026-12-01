@@ -74,22 +74,28 @@ export const OUTBOX_STATE_LABEL: Record<OutboxEntryState, string> = {
   failed: "Not delivered",
 };
 
+/** A follow-up, including one a pre-rename client stored as `queue`. */
+export function isFollowUpIntent(intent: string | null | undefined): boolean {
+  return intent === "follow_up" || intent === "queue";
+}
+
 /**
- * The row state a server receipt with no transcript echo yet stands for, from
- * the intent the server applied and the receipt status. `steerPointAhead`
- * says the turn a delivered steer entered is still running (the caller
- * decides from the session's turn); once it ends, the steer is just
- * Delivered. Null for statuses this does not label (cancelled, failed).
+ * The row state a server receipt stands for, from the intent the server
+ * applied (falling back to the one the client sent) and the receipt status.
+ * `steerAwaitingEcho` is true only for this client's own delivered steer
+ * whose transcript echo does not exist yet; a steer whose echo exists but is
+ * not loaded, or an older receipt placed at its send time, is Delivered.
+ * Null for statuses this does not label (cancelled, failed).
  */
 export function receiptOutboxState(
   intent: string | null | undefined,
   status: string | null | undefined,
-  steerPointAhead: boolean,
+  steerAwaitingEcho: boolean,
 ): OutboxEntryState | null {
-  if (status === "queued") return intent === "follow_up" ? "followUp" : "waiting";
+  if (status === "queued") return isFollowUpIntent(intent) ? "followUp" : "waiting";
   if (status === "delivering") return intent === "steer" ? "steering" : "sending";
   if (status === "delivered") {
-    return intent === "steer" && steerPointAhead ? "steering" : "delivered";
+    return intent === "steer" && steerAwaitingEcho ? "steering" : "delivered";
   }
   return null;
 }

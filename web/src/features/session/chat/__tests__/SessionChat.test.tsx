@@ -1225,7 +1225,7 @@ describe("SessionChat", () => {
         }),
       );
       const releaseAttachmentPersistence = await delayedWrite.promise;
-      await screen.findByText("Sent");
+      await screen.findByText("Delivered");
       let attachmentPosts = 0;
       for (const send of sends) {
         if (send.clientRequestId === attachmentRequestId) {
@@ -1878,7 +1878,7 @@ describe("SessionChat", () => {
     expect(multipartBody?.get("text")).toBe("");
     expect(multipartBody?.get("intent")).toBe("auto");
     expect(multipartBody?.get("attachments")).toBeInstanceOf(File);
-    await waitFor(() => expect(screen.getByText("Sent")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Delivered")).toBeInTheDocument());
   });
 
   it("requires an explicit click for the first message when configured", async () => {
@@ -2460,7 +2460,7 @@ describe("SessionChat", () => {
       expect(screen.queryByText("redirect now")).not.toBeInTheDocument();
       expect(screen.queryByText("Delivering...")).not.toBeInTheDocument();
     });
-    expect(screen.getByText("Sent")).toBeInTheDocument();
+    expect(screen.getByText("Delivered")).toBeInTheDocument();
   });
 
   describe("keyboard actions while a turn is running", () => {
@@ -2631,7 +2631,8 @@ describe("SessionChat", () => {
           text: string;
           intent: string;
           status: string;
-          created_at: null;
+          created_at: string | null;
+          durable_event_id?: string;
         }
       >();
       requestMock.mockImplementation((path: string, init?: RequestInit) => {
@@ -2673,6 +2674,7 @@ describe("SessionChat", () => {
         }
         return Promise.reject(new Error(`Unexpected request: ${path}`));
       });
+      return serverInputs;
     }
 
 
@@ -3655,11 +3657,13 @@ describe("SessionChat", () => {
       });
     });
 
-    it("says a delivered steer is steering until its turn ends, then Delivered", async () => {
+    it("says a delivered steer is steering until its echo exists, then Delivered", async () => {
       const user = userEvent.setup();
       const onOutboxChange = vi.fn();
-      const lock = { locked: true };
-      mockSendOutcome("sent", "go left", { intent: "steer", lock });
+      const serverInputs = mockSendOutcome("sent", "go left", {
+        intent: "steer",
+        lock: { locked: true },
+      });
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false } },
       });
@@ -3685,18 +3689,22 @@ describe("SessionChat", () => {
           ]),
         );
 
-        // The turn it entered ended without echoing it: just Delivered.
-        lock.locked = false;
+        // The transcript now holds it, but this page has not loaded that
+        // row: the receipt stands in for it and says Delivered.
+        for (const row of serverInputs.values()) {
+          row.created_at = new Date().toISOString();
+          row.durable_event_id = "evt-steer";
+        }
         await act(async () => {
-          queryClient.setQueryData<SessionLockInfo | null>(
-            ["session-lock", "sess-1"],
-            { locked: false, holder: null, time_remaining_seconds: null, fork_available: false },
-          );
+          await queryClient.invalidateQueries({ queryKey: ["session-inputs", "sess-1"] });
+          await queryClient.invalidateQueries({ queryKey: ["session-input", "sess-1"] });
         });
-        await waitFor(() =>
-          expect(lastOutbox(onOutboxChange)).toMatchObject([
-            { text: "go left", state: "delivered" },
-          ]),
+        await waitFor(
+          () =>
+            expect(lastOutbox(onOutboxChange)).toMatchObject([
+              { text: "go left", state: "delivered" },
+            ]),
+          { timeout: 5_000 },
         );
       } finally {
         view.unmount();
@@ -4416,7 +4424,7 @@ describe("SessionChat", () => {
         "Edit",
         "Discard",
       ]);
-      expect(screen.queryByText("Sent")).not.toBeInTheDocument();
+      expect(screen.queryByText("Delivered")).not.toBeInTheDocument();
     });
 
     it("keeps a same-text identity-less transcript row from clearing another operation", async () => {

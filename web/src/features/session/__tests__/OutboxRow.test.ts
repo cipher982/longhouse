@@ -2,18 +2,19 @@ import { describe, expect, it } from "vitest";
 import { OUTBOX_STATE_LABEL, receiptOutboxState } from "../OutboxRow";
 
 describe("receiptOutboxState", () => {
-  const label = (intent: string, status: string, steerPointAhead = true) => {
-    const state = receiptOutboxState(intent, status, steerPointAhead);
+  const label = (intent: string, status: string, steerAwaitingEcho = true) => {
+    const state = receiptOutboxState(intent, status, steerAwaitingEcho);
     return state ? OUTBOX_STATE_LABEL[state] : null;
   };
 
   it("says a waiting follow-up follows up, and any other waiting input waits", () => {
     expect(label("follow_up", "queued")).toBe("Follows up after this turn");
+    expect(label("queue", "queued")).toBe("Follows up after this turn");
     expect(label("auto", "queued")).toBe("Waiting to send");
     expect(label("steer", "queued")).toBe("Waiting to send");
   });
 
-  it("says a steer is steering while it is delivering or its turn still runs", () => {
+  it("says a steer is steering until its transcript echo exists", () => {
     expect(label("steer", "delivering")).toBe("Steering at next step");
     expect(label("steer", "delivered")).toBe("Steering at next step");
     expect(label("steer", "delivered", false)).toBe("Delivered");
