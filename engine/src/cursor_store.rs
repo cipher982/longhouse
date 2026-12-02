@@ -126,6 +126,26 @@ struct RawRootReferenceRecord<'a> {
     blob_storage_class: &'static str,
 }
 
+/// The exact `blob` record the blob walker emits for `row`. A capture that
+/// writes this record ahead of the walker makes the walker skip the blob, since
+/// records are deduplicated by their bytes.
+pub fn blob_record(
+    conversation_uuid: &str,
+    store_incarnation: &str,
+    row: &CursorStoreBlobRow,
+) -> Result<Vec<u8>> {
+    serde_json::to_vec(&RawBlobRecord {
+        v: 1,
+        kind: "blob",
+        conversation_uuid,
+        store_incarnation,
+        blob_id: &row.id,
+        blob_bytes_b64: BASE64_STANDARD.encode(&row.data_bytes),
+        blob_storage_class: row.data_storage_class.as_str(),
+    })
+    .context("encoding Cursor blob record")
+}
+
 pub fn root_reference_records(
     snapshot: &CursorStoreSnapshot,
     store_incarnation: &str,
@@ -208,6 +228,31 @@ pub fn read_cursor_store(path: &Path) -> Result<CursorStoreSnapshot> {
         blob_rows,
         root_message_blob_ids,
     })
+}
+
+/// Blobs whose bytes contain a `<timestamp>` tag: Cursor's user prompts (and
+/// the odd message that quotes one). SQLite filters in place, so a store with
+/// large tool outputs is scanned without copying them out.
+pub fn read_cursor_prompt_blobs(path: &Path) -> Result<Vec<CursorStoreBlobRow>> {
+    let mut conn = open_readonly(path)?;
+    let snapshot = conn.transaction()?;
+    let mut statement = snapshot.prepare(
+        "SELECT id, data FROM blobs WHERE instr(CAST(data AS BLOB), CAST('<timestamp>' AS BLOB)) > 0",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let (data_bytes, data_storage_class) = sqlite_bytes(row.get_ref(1)?)?;
+        out.push(CursorStoreBlobRow {
+            id: row.get(0)?,
+            data_bytes: data_bytes.to_vec(),
+            data_storage_class,
+        });
+    }
+    drop(rows);
+    drop(statement);
+    snapshot.commit()?;
+    Ok(out)
 }
 
 /// Read only metadata and the current root blob. Referenced messages are loaded
@@ -323,15 +368,13 @@ pub fn visit_cursor_blob_records(
     while let Some(row) = rows.next()? {
         let (data_bytes, data_storage_class) = sqlite_bytes(row.get_ref(1)?)?;
         let blob_id: String = row.get(0)?;
-        let record = serde_json::to_vec(&RawBlobRecord {
-            v: 1,
-            kind: "blob",
-            conversation_uuid,
-            store_incarnation,
-            blob_id: &blob_id,
-            blob_bytes_b64: BASE64_STANDARD.encode(data_bytes),
-            blob_storage_class: data_storage_class.as_str(),
-        })?;
+        let blob_row = CursorStoreBlobRow {
+            id: blob_id,
+            data_bytes: data_bytes.to_vec(),
+            data_storage_class,
+        };
+        let record = blob_record(conversation_uuid, store_incarnation, &blob_row)?;
+        let blob_id = blob_row.id;
         if !visitor(record)? {
             drop(rows);
             drop(statement);

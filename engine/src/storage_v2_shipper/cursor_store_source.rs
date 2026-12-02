@@ -451,6 +451,89 @@ pub(crate) struct CursorRenderInputs {
     /// The newest turn failed and nothing has superseded it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_failure: Option<CursorTurnFailureWitness>,
+    /// Each rendered message's clock in microseconds, keyed by its place in
+    /// the root order (`cursor_message_clocks`). Cursor's store keeps no
+    /// per-message time, so without this every row read as the moment the
+    /// conversation began.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub message_clocks: Vec<(usize, i64)>,
+}
+
+/// The time Cursor stamps on a prompt it sends the model:
+/// `<timestamp>Tuesday, Dec 1, 2026, 9:22 PM (UTC-5)</timestamp>` at the start
+/// of the user text. Minute precision, in the user's local offset.
+pub(super) fn cursor_prompt_clock(text: &str) -> Option<DateTime<Utc>> {
+    let rest = text.trim_start().strip_prefix("<timestamp>")?;
+    let (stamp, _) = rest.split_once("</timestamp>")?;
+    // Drop the weekday; it is implied by the date.
+    let (_, stamp) = stamp.split_once(", ")?;
+    let (local, offset) = stamp.split_once(" (UTC")?;
+    let offset = offset.strip_suffix(')')?;
+    let offset_seconds = if offset.is_empty() {
+        0
+    } else {
+        let (sign, digits) = match offset.as_bytes().first()? {
+            b'+' => (1, &offset[1..]),
+            b'-' => (-1, &offset[1..]),
+            _ => return None,
+        };
+        let (hours, minutes) = digits.split_once(':').unwrap_or((digits, "0"));
+        sign * (hours.parse::<i32>().ok()? * 3600 + minutes.parse::<i32>().ok()? * 60)
+    };
+    let naive = chrono::NaiveDateTime::parse_from_str(local.trim(), "%b %d, %Y, %I:%M %p").ok()?;
+    chrono::TimeZone::from_local_datetime(&chrono::FixedOffset::east_opt(offset_seconds)?, &naive)
+        .single()
+        .map(|time| time.with_timezone(&Utc))
+}
+
+/// A user prompt's clock: its `<timestamp>` stamp, sharpened to the second by
+/// the `beforeSubmitPrompt` receipt for the same words within that minute.
+fn cursor_prompt_message_clock(
+    bytes: &[u8],
+    prompt_times: &[(String, DateTime<Utc>)],
+) -> Option<DateTime<Utc>> {
+    let message = serde_json::from_slice::<Value>(bytes).ok()?;
+    if message.get("role").and_then(Value::as_str) != Some("user") {
+        return None;
+    }
+    let text = cursor_message_blocks(&message)
+        .iter()
+        .find_map(|block| block.get("text").and_then(Value::as_str).map(str::to_owned))?;
+    let stamp = cursor_prompt_clock(&text)?;
+    let (_, prompt) = classify_cursor_text("user", &text);
+    let prompt = prompt.trim();
+    let window_start = stamp - chrono::Duration::seconds(60);
+    let window_end = stamp + chrono::Duration::seconds(120);
+    let sharpened = prompt_times
+        .iter()
+        .filter(|(text, at)| text.trim() == prompt && *at >= window_start && *at < window_end)
+        .min_by_key(|(_, at)| (*at - stamp).num_milliseconds().abs())
+        .map(|(_, at)| *at);
+    Some(sharpened.unwrap_or(stamp))
+}
+
+/// One clock per message in root order. A stamped user prompt takes its own
+/// time; every other message follows the one before it by a millisecond. The
+/// running maximum keeps root order even when two prompts share a minute, and
+/// because it is computed over the whole root, every envelope agrees.
+pub(super) fn cursor_message_clocks(
+    root_ids: &[String],
+    prompt_blobs: &HashMap<String, Vec<u8>>,
+    started_at_us: i64,
+    prompt_times: &[(String, DateTime<Utc>)],
+) -> Vec<i64> {
+    let mut clocks = Vec::with_capacity(root_ids.len());
+    let mut previous = started_at_us - 1_000;
+    for blob_id in root_ids {
+        let next = previous + 1_000;
+        let clock = prompt_blobs
+            .get(blob_id)
+            .and_then(|bytes| cursor_prompt_message_clock(bytes, prompt_times))
+            .map_or(next, |stamp| stamp.timestamp_micros().max(next));
+        clocks.push(clock);
+        previous = clock;
+    }
+    clocks
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -646,6 +729,7 @@ pub(crate) fn render_cursor_records(
             .is_some_and(|typed| typed.contains(cursor_typed_prompt_hash(text).as_str()))
     };
     let typed_check: Option<&dyn Fn(&str) -> bool> = typed.is_some().then_some(&is_typed as _);
+    let clocks: HashMap<usize, i64> = inputs.message_clocks.iter().copied().collect();
     // The conversation's last message decides which page owns a turn-outcome
     // row, so a paged capture emits it once instead of once per page.
     let carries_conversation_tail = root_ids
@@ -752,7 +836,11 @@ pub(crate) fn render_cursor_records(
                 item,
                 event_id: Uuid::new_v5(&Uuid::NAMESPACE_URL, event_id_material.as_bytes())
                     .to_string(),
-                order_time_us: started_at_us + message_order as i64 * 1_000 + subordinal as i64,
+                order_time_us: clocks
+                    .get(&message_order)
+                    .copied()
+                    .unwrap_or(started_at_us + message_order as i64 * 1_000)
+                    + subordinal as i64,
                 source_position: *source_position,
                 event_subordinal: subordinal as u32,
                 role: event_role,
@@ -1295,11 +1383,43 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
             db_path,
             &newly_referenced_ids,
         )?);
+    // A newly listed message renders from the first record that carries it.
+    // One the walker already captured while it was unlisted needs a reference
+    // record (its blob record is spooled and will not be re-sent). One the
+    // walker has not reached yet gets its plain blob record now: the walker
+    // then finds those bytes spooled and skips it. Sending a reference for it
+    // instead let the walker capture it again later, in another envelope, and
+    // every new Cursor message rendered twice.
     let mut capture_records = snapshot.records.clone();
+    let mut orphan_ids = Vec::new();
+    for blob_id in &newly_referenced_ids {
+        let Some(row) = store_snapshot
+            .blob_rows
+            .iter()
+            .find(|row| &row.id == blob_id)
+        else {
+            continue;
+        };
+        let record = cursor_store::blob_record(
+            &snapshot.conversation_uuid,
+            &snapshot.store_incarnation,
+            row,
+        )?;
+        let spooled = cursor_store_records::cursor_record_exists(
+            conn,
+            resolution.source_epoch,
+            &cursor_store_records::cursor_record_hash(&record),
+        )?;
+        if spooled {
+            orphan_ids.push(blob_id.clone());
+        } else {
+            capture_records.push(record);
+        }
+    }
     capture_records.extend(cursor_store::root_reference_records(
         &store_snapshot,
         &snapshot.store_incarnation,
-        &newly_referenced_ids,
+        &orphan_ids,
     )?);
     cursor_store_records::append_unseen_cursor_records(
         conn,
@@ -1547,13 +1667,36 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
     // Answer every question the render asks of the whole store, the hook
     // receipts and the prompt history, ship those answers as the envelope's
     // capture witness, and render from them, exactly as a host will.
-    let render_inputs = cursor_render_inputs(
+    let mut render_inputs = cursor_render_inputs(
         &store_snapshot,
         &selected,
         visibility_evidence.as_ref(),
         prompt_witness.as_ref(),
         provider_error.as_deref(),
     );
+    if let cursor_store::RootMessageBlobIds::Parsed(ids) = &store_snapshot.root_message_blob_ids {
+        let selected_blobs = selected_cursor_blobs(&selected);
+        if ids.iter().any(|id| selected_blobs.contains_key(id)) {
+            let prompt_blobs = cursor_store::read_cursor_prompt_blobs(db_path)?
+                .into_iter()
+                .map(|row| (row.id, row.data_bytes))
+                .collect::<HashMap<_, _>>();
+            let clocks = cursor_message_clocks(
+                ids,
+                &prompt_blobs,
+                started_at.timestamp_micros(),
+                visibility_evidence
+                    .as_ref()
+                    .map_or(&[][..], |evidence| evidence.prompt_times.as_slice()),
+            );
+            render_inputs.message_clocks = ids
+                .iter()
+                .enumerate()
+                .filter(|(_, id)| selected_blobs.contains_key(*id))
+                .map(|(order, _)| (order, clocks[order]))
+                .collect();
+        }
+    }
     let root_ids = match &store_snapshot.root_message_blob_ids {
         cursor_store::RootMessageBlobIds::Parsed(ids) => Some(ids.clone()),
         cursor_store::RootMessageBlobIds::Unavailable { .. } => None,

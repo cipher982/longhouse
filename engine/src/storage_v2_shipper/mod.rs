@@ -71,7 +71,7 @@ pub(crate) const PARSER_REVISION: &str = "engine-parser-v5";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.
-const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v9-items";
+const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v10-clocks";
 /// What the host normalizer reports: every parser revision a rebuild can run.
 /// A bump of either makes the host render shadow compare stored envelopes again.
 pub(crate) fn normalizer_revision() -> String {
@@ -1667,6 +1667,211 @@ mod tests {
         assert!(lost
             .iter()
             .all(|relative| crate::state::payload_store::exists(&root, relative)));
+    }
+
+    #[test]
+    fn cursor_prompt_clock_reads_every_stamp_cursor_writes() {
+        use cursor_store_source::cursor_prompt_clock;
+        let at = |text: &str| cursor_prompt_clock(text).map(|t| t.to_rfc3339());
+        assert_eq!(
+            at("<timestamp>Tuesday, Dec 1, 2026, 9:22 PM (UTC-5)</timestamp>\n<user_query>\nhi\n</user_query>"),
+            Some("2026-12-02T02:22:00+00:00".to_string())
+        );
+        assert_eq!(
+            at("<timestamp>Friday, Jul 3, 2026, 12:05 AM (UTC-4)</timestamp>"),
+            Some("2026-07-03T04:05:00+00:00".to_string())
+        );
+        assert_eq!(
+            at("<timestamp>Monday, Aug 10, 2026, 11:59 AM (UTC+5:30)</timestamp>"),
+            Some("2026-08-10T06:29:00+00:00".to_string())
+        );
+        assert_eq!(
+            at("<timestamp>Monday, Aug 10, 2026, 11:59 AM (UTC)</timestamp>"),
+            Some("2026-08-10T11:59:00+00:00".to_string())
+        );
+        assert_eq!(at("no stamp here"), None);
+        assert_eq!(
+            at("quoting <timestamp>Monday, Aug 10, 2026, 11:59 AM (UTC)</timestamp>"),
+            None
+        );
+    }
+
+    #[test]
+    fn cursor_message_clocks_follow_prompts_and_keep_root_order() {
+        use cursor_store_source::cursor_message_clocks;
+        let user = |stamp: &str, text: &str| {
+            serde_json::to_vec(&serde_json::json!({"role":"user","content":[{"type":"text",
+                "text": format!("<timestamp>{stamp}</timestamp>\n<user_query>\n{text}\n</user_query>")}]}))
+            .unwrap()
+        };
+        let quoting_assistant = serde_json::to_vec(&serde_json::json!({"role":"assistant","content":[{"type":"text",
+            "text":"<timestamp>Monday, Jan 5, 2026, 1:00 AM (UTC)</timestamp> is how Cursor stamps prompts"}]})).unwrap();
+        let ids: Vec<String> = ["preamble", "p1", "a1", "a2", "p2", "a3", "quote", "p3"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let mut blobs = HashMap::new();
+        blobs.insert(
+            "p1".to_string(),
+            user("Tuesday, Dec 1, 2026, 9:02 PM (UTC-5)", "check meetings"),
+        );
+        // Same minute as p1, typed in the terminal: no hook receipt.
+        blobs.insert(
+            "p2".to_string(),
+            user("Tuesday, Dec 1, 2026, 9:02 PM (UTC-5)", "and tickets"),
+        );
+        blobs.insert("quote".to_string(), quoting_assistant);
+        blobs.insert(
+            "p3".to_string(),
+            user("Tuesday, Dec 1, 2026, 9:22 PM (UTC-5)", "the vpn is up"),
+        );
+        let hook = |text: &str, rfc: &str| {
+            (
+                text.to_string(),
+                DateTime::parse_from_rfc3339(rfc)
+                    .unwrap()
+                    .with_timezone(&Utc),
+            )
+        };
+        let prompt_times = vec![
+            hook("check meetings", "2026-12-02T02:02:22.622Z"),
+            hook("the vpn is up", "2026-12-02T02:22:07.000Z"),
+            // The same words much earlier must not sharpen p3.
+            hook("the vpn is up", "2026-11-30T10:00:00Z"),
+        ];
+        let start = DateTime::parse_from_rfc3339("2026-11-30T21:11:46Z")
+            .unwrap()
+            .timestamp_micros();
+        let clocks = cursor_message_clocks(&ids, &blobs, start, &prompt_times);
+        let us = |rfc: &str| {
+            DateTime::parse_from_rfc3339(rfc)
+                .unwrap()
+                .timestamp_micros()
+        };
+        assert_eq!(clocks[0], start);
+        // Sharpened to the second by the hook receipt.
+        assert_eq!(clocks[1], us("2026-12-02T02:02:22.622Z"));
+        assert_eq!(clocks[2], clocks[1] + 1_000);
+        assert_eq!(clocks[3], clocks[1] + 2_000);
+        // A same-minute prompt with only its minute stamp still sorts after
+        // the messages before it.
+        assert_eq!(clocks[4], clocks[3] + 1_000);
+        // An assistant quoting a stamp is not a prompt.
+        assert_eq!(clocks[6], clocks[5] + 1_000);
+        assert_eq!(clocks[7], us("2026-12-02T02:22:07Z"));
+        assert!(clocks.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn cursor_rows_carry_their_prompt_time_not_the_conversation_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let store = make_cursor_store(&path);
+        store
+            .execute(
+                "UPDATE blobs SET data = ?1 WHERE id = ?2",
+                params![
+                    serde_json::to_vec(&serde_json::json!({"role":"user","content":[{"type":"text",
+                        "text":"<timestamp>Tuesday, Dec 1, 2026, 9:02 PM (UTC-5)</timestamp>\n<user_query>\nhello\n</user_query>"}]})).unwrap(),
+                    CURSOR_MESSAGE_A
+                ],
+            )
+            .unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let prepared = prepare_next_cursor_envelope(&mut conn, &capabilities(), &path)
+            .unwrap()
+            .unwrap();
+        let render = prepared.envelope.render.unwrap();
+        let prompt = render
+            .records
+            .iter()
+            .find(|r| r.role == "user")
+            .expect("user row");
+        assert_eq!(
+            prompt.order_time_us,
+            DateTime::parse_from_rfc3339("2026-12-02T02:02:00Z")
+                .unwrap()
+                .timestamp_micros()
+        );
+    }
+
+    /// A message Cursor writes and lists in the same moment (the normal case)
+    /// renders exactly once across every envelope the shipper sends for it.
+    #[test]
+    fn cursor_new_message_renders_once_across_envelopes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let store = make_cursor_store(&path);
+        store
+            .execute(
+                "UPDATE blobs SET data = ?1 WHERE id = ?2",
+                params![
+                    br#"{"role":"user","content":[{"type":"text","text":"first"}]}"#.to_vec(),
+                    CURSOR_MESSAGE_A
+                ],
+            )
+            .unwrap();
+        // A real store holds hundreds of blobs, so the blob walker pages.
+        for index in 0..(CURSOR_BLOB_PAGE_ROWS + 44) {
+            store
+                .execute(
+                    "INSERT INTO blobs (id, data) VALUES (?1, X'00')",
+                    [format!("{:064x}", 0x8000_0000_u64 + index as u64)],
+                )
+                .unwrap();
+        }
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let mut drain = |conn: &mut Connection| {
+            let mut ids = Vec::new();
+            while let Some(prepared) =
+                prepare_next_cursor_envelope(conn, &capabilities(), &path).unwrap()
+            {
+                if let Some(render) = prepared.envelope.render.as_ref() {
+                    ids.extend(render.records.iter().map(|r| r.event_id.clone()));
+                }
+                acknowledge_prepared(conn, &prepared);
+            }
+            ids
+        };
+        // Ship only the walk's first page before Cursor writes again.
+        let mut all = Vec::new();
+        let page = prepare_next_cursor_envelope(&mut conn, &capabilities(), &path)
+            .unwrap()
+            .unwrap();
+        if let Some(render) = page.envelope.render.as_ref() {
+            all.extend(render.records.iter().map(|r| r.event_id.clone()));
+        }
+        acknowledge_prepared(&mut conn, &page);
+
+        // Partway through a walk, Cursor writes a message whose hash sorts
+        // before the walker's position and lists it in the root at once.
+        let low_id = "0".repeat(63) + "1";
+        store
+            .execute(
+                "INSERT INTO blobs (id, data) VALUES (?1, ?2)",
+                params![
+                    low_id,
+                    br#"{"role":"assistant","content":[{"type":"text","text":"second"}]}"#.to_vec()
+                ],
+            )
+            .unwrap();
+        let mut extended = vec![0xbb; 32];
+        let mut low = vec![0u8; 31];
+        low.push(1);
+        extended.extend_from_slice(&low);
+        set_cursor_root(&store, CURSOR_ROOT_B, &extended);
+        all.extend(drain(&mut conn));
+
+        let mut counts = std::collections::HashMap::new();
+        for id in &all {
+            *counts.entry(id.clone()).or_insert(0) += 1;
+        }
+        let repeated: Vec<_> = counts.iter().filter(|(_, n)| **n > 1).collect();
+        assert!(
+            repeated.is_empty(),
+            "event ids rendered more than once: {repeated:?}"
+        );
+        assert_eq!(counts.len(), 2);
     }
 
     #[test]
@@ -4856,7 +5061,9 @@ mod tests {
         assert!(lower_extension.envelope.records.iter().any(|record| {
             let bytes = record.bytes().unwrap();
             let raw: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            raw["kind"] == "root_reference" && raw["blob_id"] == lower_message_id
+            // Not yet captured by the walker, so it ships as its plain blob
+            // record (a reference would let the walker send it again later).
+            raw["kind"] == "blob" && raw["blob_id"] == lower_message_id
         }));
         assert!(lower_extension
             .envelope

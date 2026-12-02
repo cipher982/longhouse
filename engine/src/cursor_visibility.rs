@@ -121,6 +121,9 @@ pub(crate) struct CursorVisibilityEvidence {
     pub ambiguous: bool,
     pub first_activity_at: Option<DateTime<Utc>>,
     pub last_activity_at: Option<DateTime<Utc>>,
+    /// When each prompt reached Cursor (`beforeSubmitPrompt`), to the second.
+    /// The store's own `<timestamp>` tags are minute-precision.
+    pub prompt_times: Vec<(String, DateTime<Utc>)>,
 }
 
 impl CursorVisibilityEvidence {
@@ -488,6 +491,7 @@ pub(crate) fn parse_cursor_visibility_evidence(
     let current_launch_id = current_launch_id.map(str::trim).filter(|id| !id.is_empty());
     let mut turns = Vec::<CursorProviderTurn>::new();
     let mut failures = Vec::<CursorTurnFailure>::new();
+    let mut prompt_times = Vec::<(String, DateTime<Utc>)>::new();
     let mut latest_terminal: Option<(String, bool)> = None;
     let mut failure_indices = HashMap::<String, HashMap<String, usize>>::new();
     let mut indices = HashMap::<String, HashMap<String, usize>>::new();
@@ -551,6 +555,9 @@ pub(crate) fn parse_cursor_visibility_evidence(
                 "/exit" | "/clear" | "/new" | "/new-chat" | "/newchat"
             ) {
                 continue;
+            }
+            if let Some(observed_at) = observed_at {
+                prompt_times.push((prompt.to_string(), observed_at));
             }
             if let Some(index) = indices
                 .get(generation_id)
@@ -750,6 +757,7 @@ pub(crate) fn parse_cursor_visibility_evidence(
         ambiguous,
         first_activity_at,
         last_activity_at,
+        prompt_times,
     })
 }
 
