@@ -1674,7 +1674,9 @@ mod tests {
         use cursor_store_source::cursor_prompt_clock;
         let at = |text: &str| cursor_prompt_clock(text).map(|t| t.to_rfc3339());
         assert_eq!(
-            at("<timestamp>Tuesday, Dec 1, 2026, 9:22 PM (UTC-5)</timestamp>\n<user_query>\nhi\n</user_query>"),
+            at(
+                "<timestamp>Tuesday, Dec 1, 2026, 9:22 PM (UTC-5)</timestamp>\n<user_query>\nhi\n</user_query>"
+            ),
             Some("2026-12-02T02:22:00+00:00".to_string())
         );
         assert_eq!(
@@ -1694,6 +1696,40 @@ mod tests {
             at("quoting <timestamp>Monday, Aug 10, 2026, 11:59 AM (UTC)</timestamp>"),
             None
         );
+    }
+
+    #[test]
+    fn repeated_prompts_and_later_stamp_blocks_each_get_their_own_time() {
+        use cursor_store_source::cursor_message_clocks;
+        let stamp = "<timestamp>Tuesday, Dec 1, 2026, 9:02 PM (UTC-5)</timestamp>\n<user_query>\nyes\n</user_query>";
+        let plain = serde_json::to_vec(&serde_json::json!({"role":"user","content":[
+            {"type":"text","text": stamp}]}))
+        .unwrap();
+        // An attachment block ahead of the stamped one.
+        let attached = serde_json::to_vec(&serde_json::json!({"role":"user","content":[
+            {"type":"text","text":"<attached_files>notes.md</attached_files>"},
+            {"type":"text","text": stamp}]}))
+        .unwrap();
+        let ids: Vec<String> = ["first", "reply", "second"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let mut blobs = HashMap::new();
+        blobs.insert("first".to_string(), plain);
+        blobs.insert("second".to_string(), attached);
+        let at = |rfc: &str| {
+            DateTime::parse_from_rfc3339(rfc)
+                .unwrap()
+                .with_timezone(&Utc)
+        };
+        let prompt_times = vec![
+            ("yes".to_string(), at("2026-12-02T02:02:05Z")),
+            ("yes".to_string(), at("2026-12-02T02:02:45Z")),
+        ];
+        let start = at("2026-11-30T21:11:46Z").timestamp_micros();
+        let clocks = cursor_message_clocks(&ids, &blobs, start, &prompt_times);
+        assert_eq!(clocks[0], at("2026-12-02T02:02:05Z").timestamp_micros());
+        assert_eq!(clocks[2], at("2026-12-02T02:02:45Z").timestamp_micros());
     }
 
     #[test]

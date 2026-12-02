@@ -1220,13 +1220,15 @@ fn serve(
             }
             // Text typed now would join the user's unsent draft in the
             // terminal and go out as one prompt.
+            // Checked under the terminal lock, which the user's own keystrokes
+            // also take, so none can land between the check and the write.
+            let terminal = writer.lock();
             if writer.local_draft_pending() {
                 return response(
                     &mut stream,
                     json!({"ok":false,"error":{"code":"input_not_claimed","message":"Someone is typing in Cursor's terminal; the message waits"}}),
                 );
             }
-            let terminal = writer.lock();
             let text = request["text"].as_str().unwrap().as_bytes();
             if let Err(error) = terminal.write(text) {
                 return response(
@@ -1292,13 +1294,13 @@ fn serve(
                     json!({"ok":false,"error":{"code":"turn_ended","message":"Cursor active generation changed; steer was not injected"}}),
                 );
             }
+            let terminal = writer.lock();
             if writer.local_draft_pending() {
                 return response(
                     &mut stream,
-                    json!({"ok":false,"error":{"code":"input_not_claimed","message":"Someone is typing in Cursor's terminal; the steer waits"}}),
+                    json!({"ok":false,"error":{"code":"input_not_claimed","message":"Someone is typing in Cursor's terminal"}}),
                 );
             }
-            let terminal = writer.lock();
             let settle = |name: &str, default: u64| {
                 thread::sleep(std::time::Duration::from_millis(
                     std::env::var(name)

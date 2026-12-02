@@ -63,6 +63,7 @@ from zerg.services.live_session_inputs import load_live_input_receipt_by_client_
 from zerg.services.live_session_inputs import record_live_input_receipt_best_effort
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
 from zerg.services.machines_directory import provider_not_ready_detail
+from zerg.services.managed_local_control import ManagedLocalSendResult
 from zerg.services.managed_local_control import answer_pause_request_on_managed_local_session
 from zerg.services.managed_local_launcher import ManagedLocalLaunchError
 from zerg.services.managed_local_launcher import ManagedLocalLaunchParams
@@ -1874,6 +1875,14 @@ def _live_receipt_response(
     )
 
 
+def _steer_refusal_code(result: ManagedLocalSendResult) -> str:
+    """The code a refused steer answers with: the adapter's own when it gave
+    one (someone typing in the terminal, a turn running), never its sentence."""
+    if result.failure_reason in {"turn_active", "input_not_claimed"}:
+        return str(result.failure_reason)
+    return str(result.error or "steer_failed")
+
+
 async def _retry_runtime_draining_catalog_input(
     *,
     source_session,
@@ -2128,7 +2137,7 @@ async def _retry_runtime_draining_catalog_input(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=_augment_receipt_error(
-                    {"error_code": str(result.error or "steer_failed")},
+                    {"error_code": _steer_refusal_code(result)},
                     client_request_id=body.client_request_id,
                     live_input_id=existing.id,
                     disposition="accepted",
@@ -3208,7 +3217,7 @@ async def _create_catalog_session_input_response(
                     raise HTTPException(
                         status_code=409,
                         detail=_input_error_detail(
-                            str(result.error or "steer_failed"),
+                            _steer_refusal_code(result),
                             str(result.error or "steer failed"),
                             disposition="accepted",
                             delivery_status="failed",

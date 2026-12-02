@@ -164,8 +164,7 @@ fn exit_hint(code: i32, name: &str, target: &str) -> String {
 /// Undo terminal modes a remote TUI may have left on when the connection
 /// died under it (alternate screen, hidden cursor, mouse and paste modes), so
 /// the hint lands on the normal screen and stays visible.
-const TERMINAL_RESET: &str =
-    "\x1b[0m\x1b[?1049l\x1b[?25h\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[<u";
+const TERMINAL_RESET: &str = "\x1b[0m\x1b[?1049l\x1b[?25h\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[<u";
 
 pub fn validate_session_name(name: &str) -> anyhow::Result<()> {
     if name.is_empty() || name.len() > MAX_SESSION_NAME_LEN {
@@ -835,7 +834,9 @@ fn select_session(root: &Path, name: &str, attach: bool) -> anyhow::Result<Sessi
         anyhow::bail!("no active remote session named {name:?} ({hint})");
     }
     if alive {
-        anyhow::bail!("a remote session named {name:?} is already running; attach to it with --remote-attach {name}");
+        anyhow::bail!(
+            "a remote session named {name:?} is already running; attach to it with --remote-attach {name}"
+        );
     }
     let sock = socket_file_path(root, name);
     if sock.to_string_lossy().len() > MAX_SOCKET_PATH_BYTES {
@@ -919,8 +920,10 @@ fn run_dtach_command(
         cmd.args(child_args);
     }
     #[cfg(unix)]
+    let viewer = std::process::id();
+    #[cfg(unix)]
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             libc::signal(libc::SIGINT, libc::SIG_DFL);
             libc::signal(libc::SIGQUIT, libc::SIG_DFL);
             // When the ssh link drops, this viewer dies of SIGHUP. Kill its
@@ -928,7 +931,13 @@ fn run_dtach_command(
             // `reap_orphaned_dtach_clients`). A `-c` client's master is a
             // forked child, which does not inherit this.
             #[cfg(target_os = "linux")]
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
+            {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
+                // The viewer may have died before the line above took hold.
+                if libc::getppid() as u32 != viewer {
+                    libc::_exit(1);
+                }
+            }
             Ok(())
         });
     }

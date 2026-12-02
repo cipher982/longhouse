@@ -488,27 +488,37 @@ pub(super) fn cursor_prompt_clock(text: &str) -> Option<DateTime<Utc>> {
 
 /// A user prompt's clock: its `<timestamp>` stamp, sharpened to the second by
 /// the `beforeSubmitPrompt` receipt for the same words within that minute.
+/// The stamp may sit in any text block (an attachment block can come first).
+/// A receipt in `used` already timed an earlier prompt: the same words sent
+/// twice in one minute take one receipt each.
 fn cursor_prompt_message_clock(
     bytes: &[u8],
     prompt_times: &[(String, DateTime<Utc>)],
+    used: &mut std::collections::HashSet<DateTime<Utc>>,
 ) -> Option<DateTime<Utc>> {
     let message = serde_json::from_slice::<Value>(bytes).ok()?;
     if message.get("role").and_then(Value::as_str) != Some("user") {
         return None;
     }
-    let text = cursor_message_blocks(&message)
-        .iter()
-        .find_map(|block| block.get("text").and_then(Value::as_str).map(str::to_owned))?;
-    let stamp = cursor_prompt_clock(&text)?;
-    let (_, prompt) = classify_cursor_text("user", &text);
+    let blocks = cursor_message_blocks(&message);
+    let (text, stamp) = blocks.iter().find_map(|block| {
+        let text = block.get("text").and_then(Value::as_str)?;
+        Some((text, cursor_prompt_clock(text)?))
+    })?;
+    let (_, prompt) = classify_cursor_text("user", text);
     let prompt = prompt.trim();
     let window_start = stamp - chrono::Duration::seconds(60);
     let window_end = stamp + chrono::Duration::seconds(120);
     let sharpened = prompt_times
         .iter()
-        .filter(|(text, at)| text.trim() == prompt && *at >= window_start && *at < window_end)
+        .filter(|(text, at)| {
+            text.trim() == prompt && *at >= window_start && *at < window_end && !used.contains(at)
+        })
         .min_by_key(|(_, at)| (*at - stamp).num_milliseconds().abs())
         .map(|(_, at)| *at);
+    if let Some(at) = sharpened {
+        used.insert(at);
+    }
     Some(sharpened.unwrap_or(stamp))
 }
 
@@ -524,11 +534,12 @@ pub(super) fn cursor_message_clocks(
 ) -> Vec<i64> {
     let mut clocks = Vec::with_capacity(root_ids.len());
     let mut previous = started_at_us - 1_000;
+    let mut used = std::collections::HashSet::new();
     for blob_id in root_ids {
         let next = previous + 1_000;
         let clock = prompt_blobs
             .get(blob_id)
-            .and_then(|bytes| cursor_prompt_message_clock(bytes, prompt_times))
+            .and_then(|bytes| cursor_prompt_message_clock(bytes, prompt_times, &mut used))
             .map_or(next, |stamp| stamp.timestamp_micros().max(next));
         clocks.push(clock);
         previous = clock;

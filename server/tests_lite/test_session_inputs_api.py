@@ -624,6 +624,25 @@ class _TurnActiveMachineWebSocket:
         )
 
 
+class _TypingInTerminalMachineWebSocket:
+    """Fake Machine Agent whose Cursor launcher holds off a steer: someone is
+    typing in the terminal, so nothing was written."""
+
+    def __init__(self):
+        self.sent: list[dict[str, object]] = []
+
+    async def send_json(self, message):
+        self.sent.append(message)
+        await get_machine_control_channel_registry().complete_command(
+            {
+                "type": "command_result",
+                "command_id": message["command_id"],
+                "ok": False,
+                "error": {"code": "input_not_claimed", "message": "Someone is typing in Cursor's terminal"},
+            }
+        )
+
+
 async def _clear_machine_control_registry() -> None:
     await get_machine_control_channel_registry().clear_for_tests()
 
@@ -2876,6 +2895,42 @@ def test_intent_steer_turn_ended_returns_structured_409(live_catalog, live_catal
         assert replay_detail["delivery_status"] == INPUT_STATUS_FAILED
         assert replay_detail["client_request_id"] == "codex-turn-ended-1"
         assert replay_detail["live_input_id"] == receipt["id"]
+    finally:
+        asyncio.run(_clear_machine_control_registry())
+
+
+def test_intent_steer_held_off_by_terminal_typing_answers_with_its_code(live_catalog, live_catalog_client):  # noqa: F811
+    """An explicit steer the launcher refused because someone is typing in the
+    terminal fails with the adapter's code, not its sentence, as the code."""
+
+    email = "live-steer-typing@test.local"
+    owner_id = live_catalog.create_user(email)
+    cookies = {"longhouse_session": live_catalog.browser_cookie(owner_id=owner_id, email=email)}
+    session_id = _seed_live_catalog_session(
+        live_catalog,
+        owner_id=owner_id,
+        provider="codex",
+        device_id="codex-machine-control",
+        activity_kind="running",
+    )
+    asyncio.run(
+        get_machine_control_channel_registry().register(
+            owner_id=owner_id,
+            device_id="codex-machine-control",
+            machine_name="codex-machine-control",
+            engine_build="test-engine",
+            supports=["codex.steer"],
+            websocket=_TypingInTerminalMachineWebSocket(),
+        )
+    )
+    try:
+        resp = live_catalog_client.post(
+            f"/sessions/{session_id}/input",
+            json={"text": "while typing", "intent": "steer", "client_request_id": "steer-typing-1"},
+            cookies=cookies,
+        )
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["detail"]["error_code"] == "input_not_claimed"
     finally:
         asyncio.run(_clear_machine_control_registry())
 

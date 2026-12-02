@@ -83,21 +83,30 @@ struct CursorHelmPhaseFile {
     generation_id: Option<String>,
 }
 
+/// The generation a steer or interrupt is aimed at. With no turn running, a
+/// steer answers `turn_ended` so the server sends it on as the next message
+/// (or offers a follow-up); there is nothing to interrupt, so that fails.
 fn active_generation_id(
     session_id: &str,
+    kind: CommandKind,
     state_root: Option<&Path>,
 ) -> std::result::Result<String, CursorHelmControlError> {
+    let no_turn = || {
+        let message = "Cursor has no current active generation";
+        if matches!(kind, CommandKind::Steer) {
+            CursorHelmControlError::turn_ended(message)
+        } else {
+            CursorHelmControlError::failed(message)
+        }
+    };
     let dir = resolve_state_dir(state_root).map_err(CursorHelmControlError::failed)?;
     let path = dir.join(format!("{session_id}.phase.json"));
-    let bytes = fs::read(&path)
-        .map_err(|_| CursorHelmControlError::failed("Cursor has no current active generation"))?;
+    let bytes = fs::read(&path).map_err(|_| no_turn())?;
     let phase: CursorHelmPhaseFile = serde_json::from_slice(&bytes)
         .map_err(|error| CursorHelmControlError::failed(error.to_string()))?;
     let generation_id = phase.generation_id.unwrap_or_default().trim().to_string();
     if phase.session_id != session_id || phase.phase != "active" || generation_id.is_empty() {
-        return Err(CursorHelmControlError::failed(
-            "Cursor has no current active generation",
-        ));
+        return Err(no_turn());
     }
     Ok(generation_id)
 }
@@ -129,6 +138,12 @@ impl CursorHelmControlError {
     fn indeterminate(message: impl std::fmt::Display) -> Self {
         Self {
             code: "command_indeterminate".to_string(),
+            message: message.to_string(),
+        }
+    }
+    fn turn_ended(message: impl std::fmt::Display) -> Self {
+        Self {
+            code: "turn_ended".to_string(),
             message: message.to_string(),
         }
     }
@@ -231,7 +246,7 @@ async fn dispatch_command(
     }
     // A missing launcher is an attachment failure, not a generation mismatch.
     let generation = if matches!(kind, CommandKind::Interrupt | CommandKind::Steer) {
-        Some(active_generation_id(session_id, state_root)?)
+        Some(active_generation_id(session_id, kind, state_root)?)
     } else {
         None
     };
@@ -525,20 +540,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn steer_without_active_generation_is_refused() {
+    async fn a_steer_after_the_turn_ended_says_so() {
+        // The server sends a `turn_ended` steer on as the next message (or
+        // offers a follow-up); any other refusal fails it for good.
         let root = tmp_state_root();
         let session_id = "steer-idle-session";
         let socket = root.join("steer-idle.sock");
         write_state(&root, session_id, &socket, None);
         let _server = echo_server(&socket, json!({"ok": true})).await;
+        let phase = root.join(format!("{session_id}.phase.json"));
         fs::write(
-            root.join(format!("{session_id}.phase.json")),
+            &phase,
             json!({"session_id": session_id, "phase": "idle", "generation_id": "old"}).to_string(),
         )
         .unwrap();
-
         let error = steer(session_id, "x", Some(&root)).await.unwrap_err();
-        assert_eq!(error.code(), "command_failed");
+        assert_eq!(error.code(), "turn_ended");
+        let error = interrupt(session_id, Some(&root)).await.unwrap_err();
+        assert_eq!(error.code(), "command_failed", "nothing to interrupt");
+
+        fs::remove_file(&phase).unwrap();
+        let error = steer(session_id, "x", Some(&root)).await.unwrap_err();
+        assert_eq!(error.code(), "turn_ended", "no phase file yet");
     }
 
     #[tokio::test]

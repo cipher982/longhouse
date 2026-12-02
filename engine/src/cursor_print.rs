@@ -896,12 +896,21 @@ fn cursor_resume_prompt(
 /// as "what the user said" nested the full history again on every resume
 /// (one turn, then three, then seven) until the size cap cut real turns.
 fn prompt_as_typed(text: &str) -> String {
+    const PREFIX: &str = "Longhouse Console continuation context:";
     const OPEN: &str = "</conversation_history>\n<current_user_message>\n";
-    const CLOSE: &str = "\n</current_user_message>";
-    text.rfind(OPEN)
-        .map(|at| &text[at + OPEN.len()..])
-        .and_then(|rest| rest.strip_suffix(CLOSE))
-        .map_or_else(|| text.to_string(), str::to_owned)
+    const CLOSE: &str = "</current_user_message>";
+    if !text.trim_start().starts_with(PREFIX) {
+        return text.to_string();
+    }
+    // The prompt goes last, so the last opening tag is ours (copies nested
+    // by older resumes sit inside the history, before it).
+    let Some(at) = text.rfind(OPEN) else {
+        return text.to_string();
+    };
+    let rest = text[at + OPEN.len()..].trim_end();
+    rest.strip_suffix(CLOSE)
+        .map_or(rest, |prompt| prompt.strip_suffix('\n').unwrap_or(prompt))
+        .to_string()
 }
 
 fn cursor_message_text(event: &Value) -> Option<String> {
@@ -1738,6 +1747,14 @@ elif prompt == "restart-mismatch":
             "Longhouse Console continuation context: preamble\n<conversation_history>\n<turn>\n<user>{first}</user>\n<assistant>ok</assistant>\n</turn>\n</conversation_history>\n<current_user_message>\nWhat was the marker?\n</current_user_message>"
         );
         assert_eq!(prompt_as_typed(&wrapped), "What was the marker?");
+        // Trailing whitespace after the closing tag still unwraps it, and so
+        // does an echo cut before it: either way no history comes back.
+        assert_eq!(
+            prompt_as_typed(&format!("{wrapped}\n\n")),
+            "What was the marker?"
+        );
+        let cut = wrapped.trim_end_matches("</current_user_message>");
+        assert_eq!(prompt_as_typed(cut), "What was the marker?");
         assert_eq!(prompt_as_typed(first), first);
         // A prompt that merely mentions the tags is left alone.
         assert_eq!(
