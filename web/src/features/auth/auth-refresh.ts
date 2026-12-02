@@ -12,9 +12,12 @@ import { requestNativeAuth } from "./nativeAuthBridge";
 
 const AUTH_LOCK_NAME = "longhouse-auth-refresh";
 export const AUTH_REQUEST_TIMEOUT_MS = 15_000;
-const LOGOUT_LOCK_WAIT_MS = 5_000;
 
 let refreshPromise: Promise<boolean> | null = null;
+let refreshController: AbortController | null = null;
+// Web Locks need a secure context. Over plain http (self-host on a LAN) this
+// orders refresh and logout within the tab instead.
+let tabLogout: Promise<unknown> | null = null;
 
 export class RefreshUnavailableError extends Error {
   constructor() {
@@ -39,7 +42,7 @@ async function doRefresh(signal: AbortSignal): Promise<boolean> {
   } catch {
     throw new RefreshUnavailableError();
   }
-  if (isTransientRefreshStatus(res.status)) {
+  if (signal.aborted || isTransientRefreshStatus(res.status)) {
     throw new RefreshUnavailableError();
   }
   return res.ok;
@@ -47,11 +50,11 @@ async function doRefresh(signal: AbortSignal): Promise<boolean> {
 
 async function lockedRefresh(): Promise<boolean> {
   const controller = new AbortController();
+  refreshController = controller;
   const timeout = setTimeout(() => controller.abort(), AUTH_REQUEST_TIMEOUT_MS);
   try {
-    // Web Locks need a secure context. Over plain http (self-host on a LAN) the
-    // per-tab single flight and the server's replay handling stand alone.
     if (typeof navigator === "undefined" || !navigator.locks) {
+      await tabLogout;
       return await doRefresh(controller.signal);
     }
     return await navigator.locks.request(
@@ -60,10 +63,14 @@ async function lockedRefresh(): Promise<boolean> {
       () => doRefresh(controller.signal),
     );
   } catch (error) {
-    if (controller.signal.aborted) throw new RefreshUnavailableError();
+    // A logout in any tab takes the lock away; drop the response with it.
+    const superseded = error instanceof DOMException && error.name === "AbortError";
+    controller.abort();
+    if (superseded) throw new RefreshUnavailableError();
     throw error;
   } finally {
     clearTimeout(timeout);
+    refreshController = null;
   }
 }
 
@@ -78,32 +85,18 @@ export function refreshAccessToken(): Promise<boolean> {
 }
 
 /**
- * Run a logout request once no refresh is in flight in any tab. A refresh that
- * never finishes must not keep someone signed in, so the wait is bounded.
+ * Run a logout request with every refresh stopped. Logout takes the lock from a
+ * refresh in flight, which aborts it. If the server had already rotated, this
+ * browser still holds the previous token, and logout accepts that one.
  */
 export async function withRefreshesStopped<T>(operation: () => Promise<T>): Promise<T> {
-  if (typeof navigator === "undefined" || !navigator.locks) {
-    await refreshPromise?.catch(() => undefined);
-    return operation();
+  if (typeof navigator !== "undefined" && navigator.locks) {
+    return navigator.locks.request(AUTH_LOCK_NAME, { mode: "exclusive", steal: true }, operation);
   }
-  const wait = new AbortController();
-  const timeout = setTimeout(() => wait.abort(), LOGOUT_LOCK_WAIT_MS);
-  let started = false;
-  try {
-    return await navigator.locks.request(
-      AUTH_LOCK_NAME,
-      { mode: "exclusive", signal: wait.signal },
-      () => {
-        started = true;
-        return operation();
-      },
-    );
-  } catch (error) {
-    if (started) throw error;
-    return operation();
-  } finally {
-    clearTimeout(timeout);
-  }
+  refreshController?.abort();
+  const run = operation();
+  tabLogout = run.catch(() => undefined);
+  return run;
 }
 
 // ---------------------------------------------------------------------------

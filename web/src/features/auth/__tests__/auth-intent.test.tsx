@@ -28,6 +28,7 @@ const USER = {
   created_at: new Date(0).toISOString(),
 };
 
+const SIGNED_OUT = { "x-longhouse-signed-out": "1" };
 const status = (user: typeof USER | null) =>
   new Response(JSON.stringify({ authenticated: user !== null, user }), { status: 200 });
 
@@ -70,7 +71,7 @@ describe("logout intent", () => {
   it("signs out and remembers it was asked to", async () => {
     fetchMock
       .mockResolvedValueOnce(status(USER))
-      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      .mockResolvedValueOnce(new Response(null, { status: 204, headers: SIGNED_OUT }));
     const onLogout = vi.fn();
     window.addEventListener("longhouse-auth-logout", onLogout);
     renderHarness();
@@ -85,9 +86,7 @@ describe("logout intent", () => {
   it("signs out when the server cleared the cookies but could not revoke", async () => {
     fetchMock
       .mockResolvedValueOnce(status(USER))
-      .mockResolvedValueOnce(new Response(null, { status: 503 }))
-      .mockResolvedValueOnce(status(null))
-      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+      .mockResolvedValueOnce(new Response(null, { status: 503, headers: SIGNED_OUT }));
     renderHarness();
     await userEvent.click(await screen.findByRole("button", { name: "Log out" }));
 
@@ -95,10 +94,11 @@ describe("logout intent", () => {
     expect(hasLogoutIntent()).toBe(true);
   });
 
-  it("does not claim to be signed out when the request never arrived", async () => {
-    fetchMock
-      .mockResolvedValueOnce(status(USER))
-      .mockRejectedValueOnce(new TypeError("network unavailable"));
+  it.each([
+    ["the network is down", () => Promise.reject(new TypeError("network unavailable"))],
+    ["a proxy answers for the server", () => Promise.resolve(new Response(null, { status: 502 }))],
+  ])("does not claim to be signed out when %s", async (_name, answer) => {
+    fetchMock.mockResolvedValueOnce(status(USER)).mockImplementationOnce(answer);
     renderHarness();
     await screen.findByText("user@example.com");
     await userEvent.click(screen.getByRole("button", { name: "Log out" }));

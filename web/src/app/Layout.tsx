@@ -144,9 +144,9 @@ function WelcomeHeader({
     });
     if (!confirmed) return;
     closeUserMenu();
+    const returnTo = window.location.pathname + window.location.search + window.location.hash;
     const completed = await logout();
     if (!completed) return;
-    const returnTo = window.location.pathname + window.location.search + window.location.hash;
     if (!requestNativeAuth(returnTo)) {
       window.location.replace(buildLoginUrl(returnTo));
     }
@@ -162,9 +162,9 @@ function WelcomeHeader({
     });
     if (!confirmed) return;
     closeUserMenu();
+    const returnTo = window.location.href;
     const completed = await logout(true);
     if (!completed) return;
-    const returnTo = window.location.pathname + window.location.search + window.location.hash;
     const cpLogoutUrl = controlPlaneLogoutUrl(returnTo);
     if (cpLogoutUrl) window.location.assign(cpLogoutUrl);
   };
@@ -179,9 +179,9 @@ function WelcomeHeader({
     });
     if (!confirmed) return;
     closeUserMenu();
+    const returnTo = window.location.href;
     const completed = await logout(true);
     if (!completed) return;
-    const returnTo = window.location.pathname + window.location.search + window.location.hash;
     const cpLogoutUrl = controlPlaneLogoutUrl(returnTo);
     if (cpLogoutUrl) window.location.assign(cpLogoutUrl);
   };

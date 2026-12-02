@@ -52,6 +52,7 @@ export const AUTH_METHODS_QUERY_KEY = ['auth-methods'] as const;
 // new login by itself, and tells other tabs. Whether someone is signed in is
 // always the server's answer.
 const LOGGED_OUT_KEY = 'longhouse:logged-out';
+const SIGNED_OUT_HEADER = 'x-longhouse-signed-out';
 
 export function hasLogoutIntent(): boolean {
   try {
@@ -209,22 +210,26 @@ async function getCurrentUser(): Promise<User | null> {
 async function logoutFromServer(everywhere: boolean): Promise<boolean> {
   const suffix = everywhere ? '?everywhere=1' : '';
   try {
-    const response = await withRefreshesStopped(() =>
-      fetchAuth(`${config.apiBaseUrl}/auth/logout${suffix}`, {
+    const response = await withRefreshesStopped(async () => {
+      const result = await fetchAuth(`${config.apiBaseUrl}/auth/logout${suffix}`, {
         method: 'POST',
         credentials: 'include', // Required to clear the cookie
         headers: { 'X-Longhouse-Auth': '1' },
-      }),
-    );
-    if (response.ok) return true;
+      });
+      // Before another tab can refresh, fail and start a new sign-in by itself.
+      if (result.headers.has(SIGNED_OUT_HEADER)) setLogoutIntent();
+      return result;
+    });
     // The server clears this browser's cookies even when it could not revoke the
-    // session, but a proxy error means it never saw the request. Ask which.
-    if ((await getCurrentUser()) === null) {
-      toast.error(
-        everywhere
-          ? 'Signed out here. Other devices may still be signed in.'
-          : 'Signed out here, but the session could not be ended on the server.',
-      );
+    // session. A proxy error carries no such header: the server never saw it.
+    if (response.headers.has(SIGNED_OUT_HEADER)) {
+      if (!response.ok) {
+        toast.error(
+          everywhere
+            ? 'Signed out here. Other devices may still be signed in.'
+            : 'Signed out here, but the session could not be ended on the server.',
+        );
+      }
       return true;
     }
   } catch {
@@ -342,7 +347,6 @@ function AuthProviderInner({ children }: AuthProviderProps) {
   };
   const logout = async (everywhere = false): Promise<boolean> => {
     if (!(await logoutFromServer(everywhere))) return false;
-    setLogoutIntent();
     await clearLocalAuth();
     return true;
   };

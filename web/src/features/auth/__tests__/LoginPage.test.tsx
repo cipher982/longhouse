@@ -88,4 +88,27 @@ describe("LoginPage", () => {
 
     expect(authMocks.clearLogoutIntent).toHaveBeenCalledOnce();
   });
+
+  it("takes the browser straight to the account sign-in, with no tenant state to outlive", () => {
+    const replace = vi.fn();
+    vi.stubGlobal("location", { ...window.location, replace });
+    authMocks.hasLogoutIntent.mockReturnValue(false);
+    authMocks.useAuthMethods.mockReturnValue({
+      data: {
+        google: false,
+        password: false,
+        sso: true,
+        sso_login_url: "https://control.longhouse.ai/auth/start?tenant=david010",
+      },
+      isLoading: false,
+      isError: false,
+      refetch: authMocks.refetchAuthMethods,
+    });
+    renderLogin();
+
+    expect(replace).toHaveBeenCalledExactlyOnceWith(
+      "https://control.longhouse.ai/auth/start?tenant=david010&return_to=%2Ftimeline",
+    );
+    vi.unstubAllGlobals();
+  });
 });

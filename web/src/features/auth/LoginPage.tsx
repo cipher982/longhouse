@@ -8,6 +8,17 @@ import { useReadinessFlag } from '@/shared/lib/readiness-contract';
 import { SwarmLogo } from '@/shared/ui/SwarmLogo';
 import './login.css';
 
+/**
+ * The account service's sign-in page for this instance. It hands straight back
+ * when this browser is already signed in there; the tenant mints its handoff
+ * state only then, so it never waits on a person.
+ */
+function signInUrl(ssoLoginUrl: string, returnTo: string): string {
+  const url = new URL(ssoLoginUrl);
+  url.searchParams.set('return_to', returnTo);
+  return url.toString();
+}
+
 export default function LoginPage() {
   const [params] = useSearchParams();
   const returnTo = sanitizeReturnTo(params.get('return_to'));
@@ -98,19 +109,16 @@ export default function LoginPage() {
       authLoading ||
       authUnavailable ||
       authenticatedUser ||
-      !authMethods.sso ||
+      !authMethods.sso_login_url ||
       navigationStarted.current
     ) {
       return;
     }
 
-    // Hosted tenant: the tenant route owns the state cookie and redirects to
-    // the CP. Keep this effect single-owner so a React rerender cannot issue a
-    // second handoff while the browser is still following the first one.
+    // Keep this effect single-owner so a React rerender cannot issue a second
+    // navigation while the browser is still following the first one.
     navigationStarted.current = true;
-    window.location.replace(
-      `/api/auth/start-handoff?return_to=${encodeURIComponent(returnTo)}`,
-    );
+    window.location.replace(signInUrl(authMethods.sso_login_url, returnTo));
   }, [
     authError,
     authLoading,
@@ -145,14 +153,16 @@ export default function LoginPage() {
     return <Navigate to={returnTo || '/timeline'} replace />;
   }
 
-  const retryUrl =
-    `/api/auth/start-handoff?return_to=${encodeURIComponent(returnTo)}` +
-    (authError === 'cookie_loop' ? '&reset_attempt=1' : '');
   const beginLogin = () => {
     clearLogoutIntent();
+    if (!authMethods?.sso_login_url) {
+      // Self-host signs in on this page, and unknown methods load again with it.
+      window.location.assign(`/login?return_to=${encodeURIComponent(returnTo)}`);
+      return;
+    }
     navigationStarted.current = true;
     setLogoutSuppressed(false);
-    window.location.assign(retryUrl);
+    window.location.assign(signInUrl(authMethods.sso_login_url, returnTo));
   };
 
   return (

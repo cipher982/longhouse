@@ -95,8 +95,8 @@ def _set_no_store(response: Response) -> None:
     response.headers["vary"] = "Cookie"
 
 
-def _handoff_attempt_count(value: str | None, *, reset: bool = False) -> int:
-    if reset or not value:
+def _handoff_attempt_count(value: str | None) -> int:
+    if not value:
         return 0
     try:
         count_text, started_text = value.split(":", 1)
@@ -549,6 +549,9 @@ async def logout(request: Request, response: Response, everywhere: bool = False)
 
     _clear_session_cookie(response, secure=cookie_secure)
     _clear_refresh_cookie(response, secure=cookie_secure)
+    # Any status may carry this, so a client can tell "signed out here, not
+    # revoked" from a proxy error that never reached us.
+    response.headers["x-longhouse-signed-out"] = "1"
     for cookie_name in request.cookies:
         if is_tenant_login_cookie_name(cookie_name, secure=cookie_secure) or cookie_name == tenant_handoff_attempt_cookie_name(
             secure=cookie_secure
@@ -693,10 +696,9 @@ def get_auth_methods(response: Response):
         "password": bool(settings.longhouse_password or settings.longhouse_password_hash) and not bool(control_plane_url),
         "sso": bool(control_plane_url),
         "sso_url": sso_base,
-        # Hosted tenants send the browser to /auth/start, which renders a
-        # tenant-aware login page. Self-host tenants still have their own
-        # login surface and ignore this URL.
-        "sso_login_url": f"{sso_base}/auth/start" if sso_base else None,
+        # Hosted tenants send the browser to /auth/start, which signs the person
+        # in and then starts this tenant's handoff. Self-host has its own login.
+        "sso_login_url": f"{sso_base}/auth/start?tenant={urllib.parse.quote(hosted_instance_id(), safe='')}" if sso_base else None,
     }
 
 
@@ -841,14 +843,14 @@ def start_handoff(
     request: Request,
     tenant: str | None = None,
     return_to: str | None = None,
-    reset_attempt: int = 0,
 ) -> RedirectResponse:
-    """Browser entry point for hosted login.
+    """Machine half of hosted login, for a browser signed in to the control plane.
 
-    302s to the control plane `/auth/start?tenant=...&return_to=...`
-    after setting a tenant-side CSRF cookie. The CP renders a
-    tenant-aware login page; after auth the CP mints a one-use handoff
-    code and 302s to the tenant's `/api/auth/accept-handoff`.
+    Sets a tenant-side CSRF cookie and 302s to the control plane
+    `/auth/start?tenant=...&return_to=...&tenant_state=...`, which mints a
+    one-use code and 302s to the tenant's `/api/auth/accept-handoff`. A browser
+    that is not signed in gets the login page there, and the control plane sends
+    it back here afterwards for a fresh state.
 
     Self-host tenants (no CONTROL_PLANE_URL) get a redirect to the
     local `/login` React route instead, which renders the tenant's
@@ -873,10 +875,7 @@ def start_handoff(
         )
     cookie_secure = tenant_cookie_secure(settings)
     attempt_cookie_name = tenant_handoff_attempt_cookie_name(secure=cookie_secure)
-    attempt_count = _handoff_attempt_count(
-        request.cookies.get(attempt_cookie_name),
-        reset=reset_attempt > 0,
-    )
+    attempt_count = _handoff_attempt_count(request.cookies.get(attempt_cookie_name))
     if attempt_count >= _HANDOFF_ATTEMPT_MAX_COUNT:
         safe_return_to = normalize_local_return_to(return_to) or "/timeline"
         query = urllib.parse.urlencode(

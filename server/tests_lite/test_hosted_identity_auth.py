@@ -1332,8 +1332,24 @@ async def test_hosted_browser_logout_clears_pending_login_state(monkeypatch):
         response,
     )
 
+    assert response.headers["x-longhouse-signed-out"] == "1"
     cookies = response.headers.getlist("set-cookie")
     assert any("__Host-lh_login_1234567890123_abcdefabcdef=" in value and "Max-Age=0" in value for value in cookies)
+
+
+def test_hosted_auth_methods_send_the_browser_to_this_tenants_sign_in(monkeypatch):
+    monkeypatch.setenv("INSTANCE_ID", "david010")
+    settings = SimpleNamespace(
+        control_plane_url="https://control.longhouse.ai/",
+        google_client_id=None,
+        longhouse_password=None,
+        longhouse_password_hash=None,
+    )
+    monkeypatch.setattr("zerg.routers.auth_browser.get_settings", lambda: settings)
+
+    methods = auth_browser.get_auth_methods(Response())
+
+    assert methods["sso_login_url"] == "https://control.longhouse.ai/auth/start?tenant=david010"
 
 
 @pytest.mark.asyncio

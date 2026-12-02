@@ -252,12 +252,13 @@ export interface paths {
         };
         /**
          * Start Handoff
-         * @description Browser entry point for hosted login.
+         * @description Machine half of hosted login, for a browser signed in to the control plane.
          *
-         *     302s to the control plane `/auth/start?tenant=...&return_to=...`
-         *     after setting a tenant-side CSRF cookie. The CP renders a
-         *     tenant-aware login page; after auth the CP mints a one-use handoff
-         *     code and 302s to the tenant's `/api/auth/accept-handoff`.
+         *     Sets a tenant-side CSRF cookie and 302s to the control plane
+         *     `/auth/start?tenant=...&return_to=...&tenant_state=...`, which mints a
+         *     one-use code and 302s to the tenant's `/api/auth/accept-handoff`. A browser
+         *     that is not signed in gets the login page there, and the control plane sends
+         *     it back here afterwards for a fresh state.
          *
          *     Self-host tenants (no CONTROL_PLANE_URL) get a redirect to the
          *     local `/login` React route instead, which renders the tenant's
@@ -10961,7 +10962,6 @@ export interface operations {
             query?: {
                 tenant?: string | null;
                 return_to?: string | null;
-                reset_attempt?: number;
             };
             header?: never;
             path?: never;
