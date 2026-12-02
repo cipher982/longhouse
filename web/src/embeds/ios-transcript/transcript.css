@@ -992,8 +992,7 @@ summary:has(> .run-dot) {
   background: var(--secondary);
 }
 
-.task-notice-dot.status-completed,
-.task-notice-dot.status-fired {
+.task-notice-dot.status-completed {
   background: #67b87a;
 }
 
@@ -1003,8 +1002,7 @@ summary:has(> .run-dot) {
 }
 
 .task-notice-dot.status-failed,
-.task-notice-dot.status-killed,
-.task-notice-dot.status-cancelled {
+.task-notice-dot.status-killed {
   background: var(--attention);
 }
 

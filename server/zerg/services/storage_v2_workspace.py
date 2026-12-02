@@ -7,8 +7,6 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
-from dataclasses import field
 from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
@@ -264,115 +262,6 @@ def _task_notification_entries(payload: object) -> list[dict[str, Any]]:
     return entries
 
 
-# A background task's terminal status, as the state of the call that started it.
-_TASK_STATUS_CALL_STATE = {
-    "completed": "completed",
-    "fired": "completed",
-    "failed": "failed",
-    "timed_out": "failed",
-    "cancelled": "dropped",
-    "canceled": "dropped",
-    "killed": "dropped",
-    "stopped": "dropped",
-    "aborted": "dropped",
-}
-_TASK_NOTICE_FILL_KEYS = ("tool_use_id", "summary", "tool_name")
-
-
-@dataclass
-class _BackgroundTasks:
-    """The session's background tasks, joined by task id.
-
-    A provider that returns a handle for background work (Antigravity
-    ``task-N``) records a ``delegation.background`` fact naming the call that
-    started the task, and a ``delegation.task_notification`` fact when it
-    finishes, is cancelled or fires. The join is by task id, so it does not
-    depend on where either row falls in a page. Claude's
-    ``delegation.background`` (a pending-agent count, no task id) is not a task.
-    """
-
-    started: dict[str, dict[str, Any]] = field(default_factory=dict)
-    terminal: dict[str, str] = field(default_factory=dict)
-    # Where each task started and where the runtime dropped every task at once
-    # (Antigravity's server-restart notice, task id ``*``), as (at, position).
-    started_at: dict[str, tuple[str, int]] = field(default_factory=dict)
-    all_stopped_at: list[tuple[str, int]] = field(default_factory=list)
-    task_by_call: dict[str, str] = field(default_factory=dict)
-    # What each started task does, in the words of the call that started it.
-    summaries: dict[str, str] = field(default_factory=dict)
-
-    @classmethod
-    def from_facts(cls, facts: list[dict[str, object]]) -> _BackgroundTasks:
-        tasks = cls()
-        # Facts arrive newest first, so the first status seen for a task is its latest.
-        for fact in facts:
-            kind = fact.get("kind")
-            payload = fact.get("payload")
-            if kind == "delegation.background" and isinstance(payload, Mapping):
-                task_id = str(payload.get("task_id") or "").strip()
-                if not task_id:
-                    continue
-                tasks.started.setdefault(task_id, dict(payload))
-                tasks.started_at.setdefault(task_id, _fact_order(fact))
-                summary = payload.get("summary")
-                if isinstance(summary, str) and summary.strip():
-                    tasks.summaries.setdefault(task_id, summary)
-                call_id = str(payload.get("tool_use_id") or "").strip()
-                if call_id:
-                    tasks.task_by_call.setdefault(call_id, task_id)
-            elif kind == "delegation.task_notification":
-                for entry in _task_notification_entries(payload):
-                    task_id = str(entry.get("task_id") or "").strip()
-                    status = str(entry.get("status") or "").strip().lower()
-                    if task_id == "*" and status in _TASK_STATUS_CALL_STATE:
-                        tasks.all_stopped_at.append(_fact_order(fact))
-                    elif task_id and status in _TASK_STATUS_CALL_STATE:
-                        tasks.terminal.setdefault(task_id, status)
-        return tasks
-
-    def call_state(self, tool_call_id: str | None, *, closed: bool) -> str:
-        """The state of a call whose result was a background handle.
-
-        Running only while the task has a start and no end and the session is
-        open; a cancelled task's call is dropped. Anything else, including old
-        history recorded before these facts existed, reads as completed.
-        """
-        task_id = self.task_by_call.get(tool_call_id or "")
-        if task_id is None:
-            return "completed"
-        status = self.terminal.get(task_id)
-        if status is None:
-            started_at = self.started_at.get(task_id)
-            if started_at is not None and any(stop > started_at for stop in self.all_stopped_at):
-                return "dropped"
-            return "completed" if closed else "running"
-        return _TASK_STATUS_CALL_STATE.get(status, "completed")
-
-    def enrich(self, notification: dict[str, Any], content_text: object = None) -> dict[str, Any]:
-        """Fill a notice's missing call id, summary and tool name from the call that started its task.
-
-        An Antigravity notice's fact carries no output, which would put every
-        task's output into each session read; the notice row's own text holds
-        it, below its first line ("Task id ... finished with result:").
-        """
-        if notification.get("source") == "antigravity_task_notice" and not notification.get("result") and isinstance(content_text, str):
-            first, _, rest = content_text.partition("\n")
-            if first.startswith("Task id ") and rest.strip():
-                notification["result"] = rest.strip()
-        started = self.started.get(str(notification.get("task_id") or "").strip())
-        if started is None:
-            return notification
-        for key in _TASK_NOTICE_FILL_KEYS:
-            if not notification.get(key) and started.get(key):
-                notification[key] = started[key]
-        return notification
-
-
-def _fact_order(fact: Mapping[str, object]) -> tuple[str, int]:
-    position = fact.get("source_position")
-    return (str(fact.get("at") or ""), position if type(position) is int else 0)
-
-
 def _format_api_error_text(payload: Mapping[str, Any]) -> str:
     attempt = payload.get("retry_attempt")
     max_retries = payload.get("max_retries")
@@ -395,29 +284,20 @@ def _event_projection(
     media_refs: list[dict[str, object]] | None = None,
     facts_by_pos: Mapping[int, Mapping[str, Mapping[str, Any]]] | None = None,
     attached_api_error_positions: set[int] | None = None,
-    tool_outcomes: Mapping[str, str] | None = None,
-    background_tasks: _BackgroundTasks | None = None,
 ) -> dict[str, object]:
     event_id = str(event["event_id"])
     tool_call_id = str(event["tool_call_id"]) if event.get("tool_call_id") else None
-    item_facts = event.get("item") if isinstance(event.get("item"), Mapping) else {}
     tool_call_state = None
     if event.get("tool_name"):
-        # The result row's outcome decides a paired call; a result row without
-        # an id still knows its own.
-        outcome = (tool_outcomes or {}).get(tool_call_id or "") or (item_facts.get("outcome") if event.get("role") == "tool" else None)
-        if outcome == "failed":
-            tool_call_state = "failed"
-        elif outcome == "background":
-            tool_call_state = (background_tasks or _BackgroundTasks()).call_state(tool_call_id, closed=closed)
-        else:
-            tool_call_state = (
-                "completed" if tool_call_id in completed_tool_call_ids or cursor_run_ended else ("dropped" if closed else "running")
-            )
+        tool_call_state = (
+            "completed" if tool_call_id in completed_tool_call_ids or cursor_run_ended else ("dropped" if closed else "running")
+        )
     locator = event.get("raw_locator")
     pos = locator.get("source_position") if isinstance(locator, Mapping) and type(locator.get("source_position")) is int else None
     subordinal = locator.get("event_subordinal") if isinstance(locator, Mapping) else None
     pos_facts = facts_by_pos.get(pos, {}) if (pos is not None and facts_by_pos is not None) else {}
+
+    item_facts = event.get("item") if isinstance(event.get("item"), Mapping) else {}
 
     presentation = project_tool_presentation(
         event.get("tool_name"),
@@ -437,7 +317,6 @@ def _event_projection(
         call_text = resolve_call_text(
             presentation,
             provider_intents=(raw_item_intent if isinstance(raw_item_intent, str) else None, fact_intent),
-            task_summaries=background_tasks.summaries if background_tasks is not None else None,
         )
 
     message_phase: str | None = None
@@ -467,8 +346,6 @@ def _event_projection(
         tn_fact = pos_facts.get("delegation.task_notification")
         if isinstance(tn_fact, Mapping):
             task_notification = dict(tn_fact)
-            if background_tasks is not None:
-                task_notification = background_tasks.enrich(task_notification, event.get("content_text"))
         waiting_fact = pos_facts.get("delegation.waiting")
         if isinstance(waiting_fact, Mapping) and type(waiting_fact.get("count")) is int:
             waiting_background_agents = int(waiting_fact["count"])
@@ -689,15 +566,6 @@ def _page_items(
     if not isinstance(events, list) or any(not isinstance(event, dict) for event in events):
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The render projection is invalid.")
     completed_tool_call_ids = {str(event["tool_call_id"]) for event in events if event.get("role") == "tool" and event.get("tool_call_id")}
-    tool_outcomes = {
-        str(event["tool_call_id"]): str(event["item"]["outcome"])
-        for event in events
-        if event.get("role") == "tool"
-        and event.get("tool_call_id")
-        and isinstance(event.get("item"), Mapping)
-        and isinstance(event["item"].get("outcome"), str)
-    }
-    background_tasks = _BackgroundTasks.from_facts(facts)
     session_run = getattr(getattr(session, "session_state", None), "run", None)
     cursor_run_ended = getattr(session, "provider", None) == "cursor" and getattr(session_run, "lifecycle", None) == "ended"
     total = int(page.get("total") or 0) if page is not None else 0
@@ -727,8 +595,6 @@ def _page_items(
             media_refs=_media_refs_for_event(event, media_by_owner),
             facts_by_pos=facts_by_pos,
             attached_api_error_positions=attached_api_error_positions,
-            tool_outcomes=tool_outcomes,
-            background_tasks=background_tasks,
         )
         ev_ts = _parse_ts(event.get("timestamp")) or datetime.fromtimestamp(0, tz=UTC)
         projected_with_ts.append((ev_ts, index, projected_item))

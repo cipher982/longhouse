@@ -688,50 +688,6 @@ fn golden_antigravity_items() {
     }
 }
 
-/// Antigravity background tasks: a backgrounded call's handle, progress
-/// pings, a timer that fires, a kill, a kill that errors, cancel and finish
-/// notices, a record written twice (adjacent and out of order), a hook
-/// injection and a failed model call.
-#[test]
-fn golden_antigravity_background_tasks() {
-    let base = fixtures_dir().join("golden").join("antigravity");
-    run_golden_test(
-        &base.join("background.jsonl"),
-        &base.join("background.expected.json"),
-    );
-    run_golden_facts_test(
-        &base.join("background.jsonl"),
-        &base.join("background.facts.expected.json"),
-    );
-    let snapshot = parse_to_snapshot(&base.join("background.jsonl"));
-    let tool_names: Vec<_> = snapshot
-        .events
-        .iter()
-        .filter_map(|event| event.tool_name.as_deref())
-        .collect();
-    assert!(
-        !tool_names
-            .iter()
-            .any(|name| *name == "system-message" || *name == "generic"),
-        "hook injections and duplicate records must not become tool rows: {tool_names:?}"
-    );
-    let notices = snapshot
-        .events
-        .iter()
-        .filter(|event| event.raw_type == "antigravity_task_notification")
-        .count();
-    assert_eq!(
-        notices, 3,
-        "timer fire, cancel and finish are task notices; a progress ping is not"
-    );
-    for expected in [
-        serde_json::json!({"outcome": "background"}),
-        serde_json::json!({"outcome": "failed"}),
-    ] {
-        assert!(has_item(&snapshot, expected.clone()), "missing {expected}");
-    }
-}
-
 #[test]
 fn golden_claude_fidelity_signals() {
     let base = fixtures_dir().join("golden").join("claude");

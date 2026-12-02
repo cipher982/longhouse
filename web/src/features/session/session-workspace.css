@@ -4464,8 +4464,7 @@ button.timeline-pane__status-chip:hover {
   background: var(--color-intent-success);
 }
 .tl-task-notice.is-status-failed .tl-task-notice__dot,
-.tl-task-notice.is-status-killed .tl-task-notice__dot,
-.tl-task-notice.is-status-cancelled .tl-task-notice__dot {
+.tl-task-notice.is-status-killed .tl-task-notice__dot {
   background: var(--color-intent-danger);
 }
 .tl-task-notice.is-status-waiting .tl-task-notice__dot,

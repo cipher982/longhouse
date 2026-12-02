@@ -459,71 +459,12 @@ def _shell_command(tool_input: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _unquoted_text(value: object) -> str | None:
-    """A string argument, with the JSON quoting some transcripts store (``'"kill"'``) removed."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if len(text) >= 2 and text[0] == text[-1] == '"':
-        try:
-            decoded = json.loads(text)
-        except ValueError:
-            return text or None
-        text = decoded.strip() if isinstance(decoded, str) else text
-    return text or None
-
-
-def manage_task_call(tool_name: str | None, tool_input_json: Any) -> tuple[str, str | None] | None:
-    """``(action, task)`` for an Antigravity ``manage_task`` call, else None.
-
-    ``manage_task`` controls one background task (``kill``, ``status``,
-    ``send_input``) or lists them (``list``). Its ``TaskId`` is
-    ``<conversation>/task-N``; only ``task-N`` names the task to a reader.
-    """
-    if str(tool_name or "").strip().lower() != "manage_task":
-        return None
-    parsed = _input_mapping(tool_input_json)
-    if parsed is None:
-        return None
-    action = (_unquoted_text(parsed.get("Action")) or "").lower()
-    if not action:
-        return None
-    task_id = _unquoted_text(parsed.get("TaskId"))
-    task = task_id.rsplit("/", 1)[-1].strip() if task_id else ""
-    return action, task or None
-
-
-# What a manage_task call does to its task, as the served intent says it:
-# ``Stop task-N``, or ``Stop: <what the task is>`` when the call that started it is known.
-_MANAGE_TASK_VERBS = {"kill": ("Stop", "Stop"), "status": ("Check", "Check"), "send_input": ("Send input", "Send input to")}
-_MANAGE_TASK_STATUS = {"kill": "Stopping a background task", "send_input": "Sending input to a background task"}
-
-
-def _manage_task_intent(action: str, task: str | None, task_summaries: Mapping[str, str] | None) -> str | None:
-    if action == "list":
-        return "List background tasks"
-    verbs = _MANAGE_TASK_VERBS.get(action)
-    if verbs is None or not task:
-        return None
-    summary = _compact((task_summaries or {}).get(task))
-    return _compact(f"{verbs[0]}: {summary}") if summary else f"{verbs[1]} {task}"
-
-
-def is_shell_command_tool(tool_name: str | None, *, rules_path: Path = DEFAULT_RULES_PATH) -> bool:
-    """Whether a tool's input is a command line (``shell_classifier.shell_tools``).
-
-    Narrower than the Shell label, which also covers tools that act on a
-    running command (``KillShell``, ``BashOutput``, ``manage_task``).
-    """
-    rules = _load_rules(str(rules_path.resolve()))
-    configured = {str(name).lower() for name in rules.get("shell_classifier", {}).get("shell_tools", [])}
-    return str(tool_name or "").strip().lower() in configured
-
-
 def _attach_shell_summary(projection: dict[str, Any], *, rules_path: Path) -> dict[str, Any]:
     """Attach a disposable shell summary to the final presented tool only."""
 
-    if not is_shell_command_tool(projection.get("tool_name"), rules_path=rules_path):
+    rules = _load_rules(str(rules_path.resolve()))
+    configured = {str(name).lower() for name in rules.get("shell_classifier", {}).get("shell_tools", [])}
+    if str(projection.get("tool_name") or "").lower() not in configured:
         return projection
     tool_input = projection.get("tool_input_json")
     if not isinstance(tool_input, dict):
@@ -562,21 +503,6 @@ def project_tool_presentation(
                     "icon": "A",
                     "color": "tertiary",
                     "rule_id": "cursor:task:delegation",
-                }
-            )
-    if str(provider or "").lower() == "antigravity":
-        managed = manage_task_call(tool_name, tool_input_json)
-        # Polling a background task is noise; stopping one, or typing into
-        # it, is an action on a running command.
-        if managed is not None and managed[0] in {"kill", "send_input"}:
-            base.update(
-                {
-                    "label": "Shell",
-                    "icon": "$",
-                    "color": "warning",
-                    "tier": "action",
-                    "aggregate": None,
-                    "rule_id": f"antigravity:manage_task:{managed[0]}",
                 }
             )
     is_codex = str(provider or "").lower() == "codex"
@@ -970,7 +896,6 @@ def extract_derived_tool_intent(
     tool_input_json: Any,
     *,
     rules_path: Path = DEFAULT_RULES_PATH,
-    task_summaries: Mapping[str, str] | None = None,
 ) -> str | None:
     """A one-line label Longhouse derives from the call's arguments.
 
@@ -980,16 +905,10 @@ def extract_derived_tool_intent(
     files a patch touches, or the first line of a subagent prompt. A tool with
     no rule falls back to the first familiar argument. This is what the call
     does, not why. Clients render it as given and never re-derive it.
-
-    ``task_summaries`` maps a background task (``task-N``) to what the call
-    that started it does, so a ``manage_task`` call names its task in words.
     """
     name = str(tool_name or "").strip()
     if not name:
         return None
-    managed = manage_task_call(name, tool_input_json)
-    if managed is not None:
-        return _manage_task_intent(*managed, task_summaries)
     parsed = _input_mapping(tool_input_json)
     patch = _patch_source(tool_input_json, parsed)
     if patch is not None:
@@ -1058,9 +977,6 @@ def extract_tool_target(
     name = str(tool_name or "").strip()
     if not name:
         return None
-    managed = manage_task_call(name, tool_input_json)
-    if managed is not None:
-        return managed[1]
     parsed = _input_mapping(tool_input_json)
     patch = _patch_source(tool_input_json, parsed)
     if patch is not None:
@@ -1089,7 +1005,6 @@ def resolve_tool_intent(
     *,
     provider_intents: tuple[str | None, ...] = (),
     rules_path: Path = DEFAULT_RULES_PATH,
-    task_summaries: Mapping[str, str] | None = None,
 ) -> tuple[str | None, str | None]:
     """``(tool_intent, tool_intent_source)`` for one call.
 
@@ -1108,7 +1023,7 @@ def resolve_tool_intent(
     authored = extract_authored_tool_intent(tool_name, tool_input_json)
     if authored:
         return authored, "authored"
-    derived = extract_derived_tool_intent(tool_name, tool_input_json, rules_path=rules_path, task_summaries=task_summaries)
+    derived = extract_derived_tool_intent(tool_name, tool_input_json, rules_path=rules_path)
     if derived:
         return derived, "derived"
     return None, None
@@ -1119,7 +1034,6 @@ def resolve_call_text(
     *,
     provider_intents: tuple[str | None, ...] = (),
     rules_path: Path = DEFAULT_RULES_PATH,
-    task_summaries: Mapping[str, str] | None = None,
 ) -> dict[str, str | None]:
     """The served text of one call: ``tool_intent``, ``tool_intent_source``, ``tool_target``.
 
@@ -1151,9 +1065,7 @@ def resolve_call_text(
             "tool_intent_source": source or "derived",
             "tool_target": "\n".join(targets)[:_TARGET_CHARS] or None,
         }
-    intent, source = resolve_tool_intent(
-        name, tool_input, provider_intents=provider_intents, rules_path=rules_path, task_summaries=task_summaries
-    )
+    intent, source = resolve_tool_intent(name, tool_input, provider_intents=provider_intents, rules_path=rules_path)
     return {
         "tool_intent": intent,
         "tool_intent_source": source,
@@ -1162,18 +1074,8 @@ def resolve_call_text(
 
 
 def call_text_for(tool_name: str | None, tool_input_json: Any, *, provider: str | None = None) -> dict[str, str | None]:
-    """Served call text for a call that has no engine facts (a live preview).
-
-    A Console live tool that is not a command arrives as ``{"summary": ...}``,
-    the engine's one line for it; that line is the intent when the arguments
-    give none.
-    """
-    text = resolve_call_text(project_tool_presentation(tool_name, tool_input_json, provider=provider))
-    if text["tool_intent"] is None and isinstance(tool_input_json, Mapping) and set(tool_input_json) == {"summary"}:
-        summary = _compact(tool_input_json.get("summary"))
-        if summary:
-            text = {**text, "tool_intent": summary, "tool_intent_source": "derived"}
-    return text
+    """Served call text for a call that has no engine facts (a live preview)."""
+    return resolve_call_text(project_tool_presentation(tool_name, tool_input_json, provider=provider))
 
 
 _STATUS_NAME_CHARS = 32
@@ -1219,9 +1121,6 @@ def tool_status_phrase(tool: str | None, *, rules_path: Path = DEFAULT_RULES_PAT
     rules = _load_rules(str(rules_path.resolve()))
     if is_command_line:
         return str(rules.get("labels", {}).get("Shell") or "Running a command")
-    managed = manage_task_call(name, str(tool or "").strip()[len(name) :].strip())
-    if managed is not None and managed[0] in _MANAGE_TASK_STATUS:
-        return _MANAGE_TASK_STATUS[managed[0]]
     meta = _lookup_tool(rules, name)
     if meta is not None and meta.get("status"):
         return str(meta["status"])

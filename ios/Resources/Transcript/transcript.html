@@ -998,8 +998,7 @@ summary:has(> .run-dot) {
   background: var(--secondary);
 }
 
-.task-notice-dot.status-completed,
-.task-notice-dot.status-fired {
+.task-notice-dot.status-completed {
   background: #67b87a;
 }
 
@@ -1009,8 +1008,7 @@ summary:has(> .run-dot) {
 }
 
 .task-notice-dot.status-failed,
-.task-notice-dot.status-killed,
-.task-notice-dot.status-cancelled {
+.task-notice-dot.status-killed {
   background: var(--attention);
 }
 
@@ -1890,26 +1888,12 @@ summary:has(> .run-dot) {
 		if (minutes > 0) return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
 		return `${seconds}s`;
 	}
-	/** Antigravity's background-task notices, joined to `task-N` by the parser. */
-	var ANTIGRAVITY_TASK_NOTICE_SOURCE = "antigravity_task_notice";
-	/**
-	* Antigravity's summary is the job's own description, not a sentence about
-	* the job, so the title says which task and what happened: "task-22740
-	* cancelled: Launch the training run". A `schedule` timer has no task worth
-	* naming; it reads "Timer fired: <prompt>". The served content text is the
-	* raw system message (conversation-id sender and all), never a fallback.
-	*/
-	function antigravityTaskTitle(taskId, status, summary) {
-		if (status === "fired") return summary ? `Timer fired: ${summary}` : "Timer fired";
-		const head = [taskId ?? "Background task", status].filter(Boolean).join(" ");
-		return summary ? `${head}: ${summary}` : head;
-	}
 	function buildTaskNotificationEntrySummary(entry, fallbackText) {
 		const taskId = typeof entry.task_id === "string" && entry.task_id.trim() ? entry.task_id.trim() : null;
 		const status = typeof entry.status === "string" && entry.status.trim() ? entry.status.trim() : null;
 		const rawSummary = typeof entry.summary === "string" ? cleanText(entry.summary) : "";
 		const rawFallback = typeof fallbackText === "string" ? cleanText(fallbackText).split("\n")[0] ?? "" : "";
-		const summary = entry.source === ANTIGRAVITY_TASK_NOTICE_SOURCE ? antigravityTaskTitle(taskId, status, rawSummary) : rawSummary || rawFallback || (status ? `Background task ${status}` : "Background task update");
+		const summary = rawSummary || rawFallback || (status ? `Background task ${status}` : "Background task update");
 		const note = typeof entry.note === "string" && cleanText(entry.note) ? cleanText(entry.note) : null;
 		const result = typeof entry.result === "string" && entry.result.trim() ? entry.result.trim() : null;
 		const metaParts = [];
@@ -2106,7 +2090,6 @@ summary:has(> .run-dot) {
 		if (item.output) output = "<div class=\"section-label\">Output</div><pre><code>" + escapeHtml(item.output) + "</code></pre>";
 		else if (item.status === "running") output = "<div class=\"section-label\">Output</div><p>Running...</p>";
 		else if (item.status === "dropped") output = "<p>No result recorded, likely dropped during ingest.</p>";
-		else if (item.status === "failed" && !item.failurePreview) output = "<p>The tool failed without recording any output.</p>";
 		const preview = item.failurePreview ? "<div class=\"failure-preview\" role=\"note\"><span class=\"sr-only\">Error output: </span><pre>" + escapeHtml(item.failurePreview) + "</pre></div>" : "";
 		const liveTail = item.status === "running" ? runningTailPreview(item.output) : "";
 		const runningTail = liveTail ? "<div class=\"running-output-tail\"><pre><code>" + escapeHtml(liveTail) + "</code></pre></div>" : "";
@@ -3515,14 +3498,6 @@ summary:has(> .run-dot) {
 			color: "tertiary",
 			status: "Reading command output"
 		},
-		"manage_task": {
-			tier: "noise",
-			aggregate: "wait",
-			icon: "…",
-			label: "Shell",
-			color: "tertiary",
-			status: "Checking a background task"
-		},
 		"KillShell": {
 			tier: "action",
 			aggregate: null,
@@ -4123,6 +4098,14 @@ summary:has(> .run-dot) {
 			color: "accent",
 			status: "Updating the plan"
 		},
+		"manage_task": {
+			tier: "action",
+			aggregate: null,
+			icon: "+",
+			label: "Plan",
+			color: "accent",
+			status: "Updating tasks"
+		},
 		"TaskCreate": {
 			tier: "action",
 			aggregate: null,
@@ -4236,14 +4219,6 @@ summary:has(> .run-dot) {
 			status: "Asking a question"
 		},
 		"AskQuestion": {
-			tier: "action",
-			aggregate: null,
-			icon: "?",
-			label: "Ask",
-			color: "accent",
-			status: "Asking a question"
-		},
-		"ask_question": {
 			tier: "action",
 			aggregate: null,
 			icon: "?",
@@ -4839,7 +4814,7 @@ summary:has(> .run-dot) {
 	/**
 	* Content-aware demotion for shell tools (Change B). A completed, successful
 	* shell call whose command classifies as read-only demotes to noise and may
-	* join exploration runs. Pending/running/orphan/dropped/failed calls and nonzero
+	* join exploration runs. Pending/running/orphan/dropped calls and nonzero
 	* exits never demote — errors and in-flight work must stay full-size.
 	* Cached per interaction: this is consulted from render paths.
 	*/
@@ -4849,7 +4824,7 @@ summary:has(> .run-dot) {
 		const cached = shellSalienceCache.get(interaction);
 		if (cached !== void 0) return cached;
 		let result = null;
-		if (interaction.resultEvent && interaction.pairing !== "orphan" && interaction.pairing !== "pending" && !isToolInteractionDropped(interaction) && !isToolInteractionRunning(interaction) && interaction.callEvent?.tool_call_state !== "failed") {
+		if (interaction.resultEvent && interaction.pairing !== "orphan" && interaction.pairing !== "pending" && !isToolInteractionDropped(interaction) && !isToolInteractionRunning(interaction)) {
 			const exitCode = getToolExitCode(interaction);
 			if ((exitCode == null || exitCode === 0) && !interaction.callEvent?.tool_input_truncated) {
 				const projectedInput = interactionInput(interaction);
@@ -6054,7 +6029,7 @@ summary:has(> .run-dot) {
 			const entry = {
 				title: presentation?.label ?? resolveToolInfo(presentedToolName(call)).label,
 				subtitle: summaryLine,
-				status: state === "running" ? "running" : state === "dropped" ? "dropped" : state === "failed" ? "failed" : "done"
+				status: state === "running" ? "running" : state === "dropped" ? "dropped" : "done"
 			};
 			entry.input = prettyJsonValue(presentation?.wrapper_recedes ? presentation.tool_input_json : call.tool_input_json) ?? "";
 			if (presentation?.wrapper_recedes) setIf(entry, "rawInput", prettyJsonValue(call.tool_input_json));

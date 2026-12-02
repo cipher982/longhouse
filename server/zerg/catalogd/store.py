@@ -1870,10 +1870,6 @@ _SESSION_READ_TURN_FACT_KINDS = (
     "step.api_error",
     "context.compaction",
     "delegation.task_notification",
-    # A background task's start (Antigravity `task-N` handles). It shares the
-    # notices' newest-first window, so a start in the read always has its end
-    # beside it when that end exists.
-    "delegation.background",
 )
 _SESSION_READ_TURN_FACT_LIMIT = 2_000
 _SESSION_READ_SCHEDULED_FACT_LIMIT = 256

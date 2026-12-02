@@ -701,19 +701,12 @@ struct APIItemFactsResponse: Codable, Hashable, Sendable {
     let visibility: String?
     let intent: String?
     let endReason: String?
-    let outcome: String?
 }
 
 enum APIToolCallState: String, Codable, Hashable, Sendable, CaseIterable {
     case running = "running"
     case completed = "completed"
     case dropped = "dropped"
-    case failed = "failed"
-
-    init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        self = APIToolCallState(rawValue: raw) ?? .completed
-    }
 }
 
 struct APIShellSummaryOperationResponse: Codable, Hashable, Sendable {

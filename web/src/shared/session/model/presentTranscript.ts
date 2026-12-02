@@ -602,8 +602,7 @@ function activityRow(
     const entry: ToolCall = {
       title: presentation?.label ?? resolveToolInfo(presentedToolName(call)).label,
       subtitle: summaryLine,
-      status:
-        state === "running" ? "running" : state === "dropped" ? "dropped" : state === "failed" ? "failed" : "done",
+      status: state === "running" ? "running" : state === "dropped" ? "dropped" : "done",
     };
     entry.input =
       prettyJsonValue(presentation?.wrapper_recedes ? presentation.tool_input_json : call.tool_input_json) ??

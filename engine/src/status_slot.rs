@@ -88,11 +88,6 @@ pub fn tool_preview_kind(tool_name: &str) -> &'static str {
 /// What a tool call's arguments say in one line, for a preview's text: the
 /// command, a subagent's description, a path, pattern or query, else the JSON.
 pub fn tool_arguments_summary(name: &str, input: &Value) -> String {
-    if name.eq_ignore_ascii_case("manage_task") {
-        if let Some(line) = manage_task_summary(input) {
-            return line;
-        }
-    }
     let keys: &[&str] = if tool_preview_kind(name) == "subagent" {
         &[
             "description",
@@ -125,30 +120,6 @@ pub fn tool_arguments_summary(name: &str, input: &Value) -> String {
         .filter(|text| !text.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| input.to_string())
-}
-
-/// Antigravity's `manage_task` controls one background task: `kill`,
-/// `status` or `send_input` on `<conversation>/task-N`, or `list`. Its id is
-/// the conversation id plus the task, so the summary keeps only `task-N`.
-fn manage_task_summary(input: &Value) -> Option<String> {
-    let text = |key: &str| {
-        input.get(key).and_then(Value::as_str).map(|raw| {
-            serde_json::from_str::<String>(raw.trim()).unwrap_or_else(|_| raw.trim().to_string())
-        })
-    };
-    let action = text("Action")?.to_ascii_lowercase();
-    let task = text("TaskId").map(|id| id.rsplit('/').next().unwrap_or(&id).to_string());
-    let verb = match action.as_str() {
-        "kill" => "stop",
-        "status" => "check",
-        "send_input" => "send input to",
-        "list" => return Some("list background tasks".to_string()),
-        _ => return None,
-    };
-    Some(match task {
-        Some(task) if !task.is_empty() => format!("{verb} {task}"),
-        _ => format!("{verb} a background task"),
-    })
 }
 
 /// What a Helm launcher's thinking deltas and tool frames add up to: the
@@ -1028,26 +999,6 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tempfile::TempDir;
-
-    #[test]
-    fn manage_task_summary_names_the_task_not_the_json() {
-        let conv = "11111111-2222-4333-8444-555555555555";
-        let kill = json!({"Action": "kill", "TaskId": format!("{conv}/task-22740")});
-        assert_eq!(
-            tool_arguments_summary("manage_task", &kill),
-            "stop task-22740"
-        );
-        // Older transcripts store each argument JSON-quoted.
-        let quoted = json!({"Action": "\"status\"", "TaskId": format!("\"{conv}/task-7\"")});
-        assert_eq!(
-            tool_arguments_summary("manage_task", &quoted),
-            "check task-7"
-        );
-        assert_eq!(
-            tool_arguments_summary("manage_task", &json!({"Action": "list"})),
-            "list background tasks"
-        );
-    }
 
     fn slot(session: &str, phase: &str, seq: u64) -> StatusSlot {
         StatusSlot {

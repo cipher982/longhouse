@@ -405,37 +405,6 @@ describe("SessionRuntimeStrip connection presentation", () => {
         .detailKind,
     ).toBe("explanation");
   });
-
-  it("prefixes `$ ` only for a Shell-label tool; other tools show their summary plainly", () => {
-    const started = Date.parse("2026-09-09T19:00:00.000Z");
-    const current = session("literal-summary", {
-      activity: "executing",
-      terminalAttached: true,
-      observedAt: new Date(started).toISOString(),
-    });
-    const preview = (tool_name: string, tool_input_json: unknown) => ({
-      event_id: 1,
-      text: "",
-      tool_name,
-      tool_input_json,
-      event_origin: "tool",
-      is_provisional: true,
-      is_complete: false,
-      is_stale: false,
-    });
-    const detail = () => buildSessionLedgerState(current, interaction, started + 1000, true).detail;
-
-    current.transcript_preview = preview("run_command", { command: "pkill -f train.py" });
-    expect(detail()).toBe("$ pkill -f train.py");
-
-    current.transcript_preview = preview("manage_task", { summary: "Stop task-22740" });
-    expect(detail()).toBe("Stop task-22740");
-
-    // An older server wraps every console tool as `command`; a non-shell tool
-    // still never reads as a shell line.
-    current.transcript_preview = preview("update_steps", { command: '{"Action":"kill"}' });
-    expect(detail()).toBe('{"Action":"kill"}');
-  });
 });
 
 describe("SessionRuntimeStrip provider recovery notices", () => {

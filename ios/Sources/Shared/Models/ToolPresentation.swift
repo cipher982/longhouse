@@ -5,15 +5,6 @@ enum ToolCallState: String, Codable, Hashable, Sendable, CaseIterable {
     case running
     case completed
     case dropped
-    case failed
-
-    /// A state a newer server adds is a terminal outcome this build cannot
-    /// name. It decodes as `completed` so the event, and the page it rides
-    /// in, still decode, and no row is left spinning.
-    init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        self = ToolCallState(rawValue: raw) ?? .completed
-    }
 }
 
 struct ToolPresentationChild: Codable, Hashable, Sendable {

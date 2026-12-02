@@ -177,7 +177,7 @@ export interface SessionTranscriptPreview {
   tool_input_json?: unknown;
   tool_output_text?: string | null;
   tool_call_id?: string | null;
-  tool_call_state?: "running" | "completed" | "dropped" | "failed" | null;
+  tool_call_state?: "running" | "completed" | "dropped" | null;
   /** Served call text, the same fields a durable event carries. */
   tool_intent?: string | null;
   tool_intent_source?: "authored" | "derived" | null;
@@ -640,7 +640,7 @@ export interface AgentEvent {
   tool_output_text: string | null;
   tool_call_id: string | null;
   tool_presentation?: AgentToolPresentation | null;
-  tool_call_state?: "running" | "completed" | "dropped" | "failed" | null;
+  tool_call_state?: "running" | "completed" | "dropped" | null;
   tool_intent?: string | null;
   /** authored: the agent wrote tool_intent as the purpose; derived: Longhouse built it from the arguments. */
   tool_intent_source?: "authored" | "derived" | null;

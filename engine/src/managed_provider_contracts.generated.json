@@ -3554,11 +3554,11 @@
           "trigger": "spawn_subagent"
         },
         "delegation.background": {
-          "disposition": "implemented",
-          "raw_source": "GENERIC status=RUNNING handle (task id <conversation>/task-N, N = the handle's step_index) + SYSTEM_MESSAGE sender=<conversation>/task-N finished/canceled notices",
-          "fixture": "engine/tests/fixtures/golden/antigravity/background.jsonl",
+          "disposition": "not_implemented",
+          "raw_source": "GENERIC/task-<N> + .system_generated/tasks/<id>.log",
           "canary": "antigravity_orchestration_signals",
-          "trigger": "background_work"
+          "trigger": "background_work",
+          "owner_action": "promote task ids and task logs into structured async-task observations; the status message is currently tool text"
         },
         "delegation.workflow": {
           "disposition": "upstream_absent",
@@ -3568,11 +3568,11 @@
           "owner_action": "no workflow-run surface observed"
         },
         "delegation.scheduled": {
-          "disposition": "implemented",
-          "raw_source": "schedule call (DurationSeconds, Prompt) + its RUNNING handle; the timer fire is SYSTEM_MESSAGE sender=<conversation>/task-N content=<prompt>",
-          "fixture": "engine/tests/fixtures/golden/antigravity/background.jsonl",
+          "disposition": "upstream_absent",
+          "raw_source": "none",
           "canary": "antigravity_orchestration_signals",
-          "trigger": "background_work"
+          "trigger": "census",
+          "owner_action": "no scheduled-wakeup surface observed"
         },
         "delegation.peer_message": {
           "disposition": "upstream_absent",

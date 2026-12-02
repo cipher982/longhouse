@@ -18,7 +18,6 @@ from zerg.services.provisional_events import TranscriptPreview
 from zerg.services.provisional_events import build_provisional_cursor
 from zerg.services.provisional_events import build_provisional_key
 from zerg.services.tool_presentation import call_text_for
-from zerg.services.tool_presentation import is_shell_command_tool
 from zerg.utils.time import normalize_utc
 
 LIVE_PREVIEW_SOURCES = {
@@ -233,7 +232,6 @@ def live_preview_candidate_from_runtime_event(
     )
     seq = _coerce_seq(payload.get("seq"))
     observed_at = normalize_utc(event.occurred_at) or datetime.now(timezone.utc)
-    tool_name = (_optional_str(payload.get("tool_name")) or "exec") if is_tool else None
     return LivePreviewCandidate(
         session_id=event.session_id,
         thread_id=thread_id,
@@ -246,8 +244,8 @@ def live_preview_candidate_from_runtime_event(
         source=source,
         last_observation_id=observation_id,
         preview_role="assistant",
-        tool_name=tool_name,
-        tool_input_json=_console_live_tool_input(tool_name, command) if is_tool else None,
+        tool_name=(_optional_str(payload.get("tool_name")) or "exec") if is_tool else None,
+        tool_input_json={"command": command} if is_tool else None,
         tool_output_text=bounded_tail(output) if is_tool and output else None,
         tool_call_id=item_id if is_tool else None,
         tool_call_state=(
@@ -259,17 +257,6 @@ def live_preview_candidate_from_runtime_event(
             else None
         ),
     )
-
-
-def _console_live_tool_input(tool_name: str | None, text: str) -> dict[str, str]:
-    """The input a Console live tool preview carries.
-
-    The engine sends one line per tool: the command for a command runner, a
-    summary for anything else (a path, a query, ``stop task-7``). Only a
-    command is served as ``command``, which clients show after ``$ ``.
-    """
-
-    return {"command": text} if is_shell_command_tool(tool_name) else {"summary": text}
 
 
 _CLAUDE_LIVE_TEXT_KINDS = {

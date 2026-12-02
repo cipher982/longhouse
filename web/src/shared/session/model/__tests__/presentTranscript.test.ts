@@ -99,22 +99,6 @@ describe("presentTranscript Claude fidelity (port of the Swift payload test)", (
 });
 
 describe("presentTranscript policies", () => {
-  it("marks a call the server served as failed, with or without output", () => {
-    const rows = presentTranscript({
-      items: [
-        ev({ id: 1, role: "assistant", tool_name: "run_command", tool_call_id: "c1", tool_call_state: "failed",
-          tool_input_json: { CommandLine: "make deploy" } }),
-        ev({ id: 2, role: "tool", tool_call_id: "c1", tool_output_text: "boom" }),
-        ev({ id: 3, role: "assistant", content_text: "Retrying." }),
-        ev({ id: 4, role: "assistant", tool_name: "run_command", tool_call_id: "c2", tool_call_state: "failed",
-          tool_input_json: { CommandLine: "make deploy" } }),
-        ev({ id: 5, role: "tool", tool_call_id: "c2", tool_output_text: "" }),
-      ],
-    });
-    const tools = rows.filter((row) => row.kind === "tool");
-    expect(tools.map((row) => row.status)).toEqual(["failed", "failed"]);
-  });
-
   it("collapses consecutive wake notices into one counted row", () => {
     const wake = (id: number) => ev({ id, role: "user", content_text: `job ${id} done`, input_origin: { authored_via: "terminal", origin: "wake" } });
     const rows = presentTranscript({ items: [wake(1), wake(2), wake(3), ev({ id: 4, role: "assistant", content_text: "ok" }), wake(5)] });

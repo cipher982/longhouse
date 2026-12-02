@@ -897,11 +897,9 @@ function ToolDetailView({
           <div className="tl-detail__empty">
             {dropped
               ? "Tool call dropped — no result was ever recorded."
-              : interaction.callEvent?.tool_call_state === "failed"
-                ? "The tool failed without recording any output."
-                : awaitingResult
-                  ? <AwaitingResultNote interaction={interaction} />
-                  : "No output recorded."}
+              : awaitingResult
+                ? <AwaitingResultNote interaction={interaction} />
+                : "No output recorded."}
           </div>
         )}
         <MediaStrip mediaRefs={mediaRefs} variant="tool" />
@@ -1013,7 +1011,7 @@ function ActionCard({
           ) : editLabel ? (
             <span className="tl-action__edit-stat" data-testid="tool-edit-stat">{editLabel}</span>
           ) : (
-            summary || (dropped ? "dropped" : pending ? "running…" : failed ? "failed" : "")
+            summary || (dropped ? "dropped" : pending ? "running…" : "")
           )}
         </span>
         {purpose ? <TargetAside target={getToolTargetText(interaction)} text={intent} /> : null}
@@ -1120,17 +1118,12 @@ function ContextLine({
   const duration = getToolDuration(interaction.callEvent, interaction.resultEvent);
   const dropped = isToolInteractionDropped(interaction);
   const pending = isToolInteractionRunning(interaction);
-  // A failed read or search keeps its context-row size but carries the same
-  // error chip an action card does, so a failure never reads as a success.
-  const failed = !dropped && !pending && isToolInteractionFailed(interaction);
-  const statusTone = dropped || failed ? "error" : pending ? "pending" : "ok";
+  const statusTone = dropped ? "error" : pending ? "pending" : "ok";
   const statusClass = pending
     ? " tl-context--pending"
     : dropped
       ? " tl-context--dropped"
-      : failed
-        ? " tl-context--error"
-        : "";
+      : "";
 
   const detailId = `${rowId}-detail`;
   const bodyPrefetch = useToolBodyPrefetch(interaction);
@@ -1161,11 +1154,10 @@ function ContextLine({
           {info.displayName}
         </span>
         <span className="tl-context__summary" title={purpose ? undefined : (target ?? undefined)}>
-          {summary || (dropped ? "dropped" : pending ? "running…" : failed ? "failed" : "")}
+          {summary || (dropped ? "dropped" : pending ? "running…" : "")}
         </span>
         {purpose ? <TargetAside target={target} text={summary} /> : null}
         <span className="tl-context__meta">
-          {failed ? <span className="tl-chip tl-chip--error">failed</span> : null}
           {pending ? <span className="tl-chip tl-chip--pending">running</span> : null}
           {dropped ? <span className="tl-chip tl-chip--warning">dropped</span> : null}
           {duration ? <span className="tl-context__time">{duration}</span> : null}

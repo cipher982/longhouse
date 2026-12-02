@@ -88,7 +88,6 @@
     "cache_read_tokens",
     "content",
     "created_at",
-    "error",
     "input_tokens",
     "model",
     "output_tokens",
@@ -253,26 +252,6 @@
     "status",
     "step_index",
     "type"
-   ]
-  },
-  "SYSTEM_SDK/SYSTEM_MESSAGE": {
-   "classification": "provider_system:system_message",
-   "first_seen_version": null,
-   "last_seen_version": null,
-   "entrypoints": [],
-   "keys": [
-    "content",
-    "created_at",
-    "source",
-    "status",
-    "step_index",
-    "type"
-   ],
-   "evidence": "PreInvocation hook injections the harness adds to the model's context; extract_antigravity_record gives SYSTEM_SDK the same system role as SYSTEM",
-   "required_keys": [
-    "type",
-    "source",
-    "step_index"
    ]
   },
   "SYSTEM_SDK/USER_INPUT": {

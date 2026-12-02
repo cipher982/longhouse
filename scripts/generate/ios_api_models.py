@@ -28,12 +28,6 @@ ROOT_SCHEMAS = [
 
 LEGACY_ENUM_VALUES: dict[str, list[str]] = {}
 
-# Enums a newer server is expected to extend, and the case an unknown value
-# decodes as. Every other generated enum is strict. A tool call state the app
-# does not know is a terminal outcome: `completed` keeps the page decoding and
-# leaves no row spinning.
-ENUM_UNKNOWN_FALLBACK: dict[str, str] = {"ToolCallState": "completed"}
-
 SWIFT_RESERVED = {
     "associatedtype",
     "class",
@@ -204,22 +198,9 @@ def render_struct(name: str, schema: dict[str, Any]) -> str:
     if isinstance(enum_values, list) and enum_values:
         type_name = swift_type_name(name)
         lines = [f"enum {type_name}: String, Codable, Hashable, Sendable, CaseIterable {{"]
-        values = [str(value) for value in [*enum_values, *LEGACY_ENUM_VALUES.get(name, [])]]
-        for text in values:
+        for value in [*enum_values, *LEGACY_ENUM_VALUES.get(name, [])]:
+            text = str(value)
             lines.append(f"    case {_swift_enum_case(text)} = \"{text}\"")
-        fallback = ENUM_UNKNOWN_FALLBACK.get(name)
-        if fallback is not None:
-            if fallback not in values:
-                raise ValueError(f"{name}: unknown-value fallback {fallback!r} is not one of {values}")
-            lines.extend(
-                [
-                    "",
-                    "    init(from decoder: Decoder) throws {",
-                    "        let raw = try decoder.singleValueContainer().decode(String.self)",
-                    f"        self = {type_name}(rawValue: raw) ?? .{_swift_enum_case(fallback)}",
-                    "    }",
-                ]
-            )
         lines.append("}")
         return "\n".join(lines)
 

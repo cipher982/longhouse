@@ -125,8 +125,6 @@ export function toolDetails(item: TranscriptItem): string {
     output = '<div class="section-label">Output</div><p>Running...</p>';
   } else if (item.status === "dropped") {
     output = "<p>No result recorded, likely dropped during ingest.</p>";
-  } else if (item.status === "failed" && !item.failurePreview) {
-    output = "<p>The tool failed without recording any output.</p>";
   }
   // Failure preview sits outside <details> so it needs no tap (R4).
   const preview = item.failurePreview

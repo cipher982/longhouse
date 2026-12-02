@@ -148,44 +148,6 @@ describe("summarizeTaskNotification", () => {
     expect(summary.entries).toHaveLength(2);
     expect(summary.entries[1]?.summary).toBe("Second failed");
   });
-
-  it("names the Antigravity task and its outcome instead of echoing the raw system message", () => {
-    const raw = 'sender=11111111-2222/task-22740 Task id "11111111-2222/task-22740" was canceled with result:\nkilled';
-    const notice = (status: string, summary: string | null, result: string | null = null) =>
-      summarizeTaskNotification(
-        {
-          task_id: "task-22740",
-          status,
-          summary,
-          result,
-          tool_use_id: "call-1",
-          tool_name: "run_command",
-          source: "antigravity_task_notice",
-        },
-        raw,
-      );
-
-    const cancelled = notice("cancelled", "Launch the training run");
-    expect(cancelled.title).toBe("task-22740 cancelled: Launch the training run");
-    expect(cancelled.status).toBe("cancelled");
-
-    const completed = notice("completed", "make test", "ok\n12 passed");
-    expect(completed.title).toBe("task-22740 completed: make test");
-    expect(completed.result).toBe("ok\n12 passed");
-
-    expect(notice("running", "tail -f train.log").title).toBe("task-22740 running: tail -f train.log");
-    expect(notice("fired", "Check the training loss").title).toBe("Timer fired: Check the training loss");
-    expect(notice("fired", null).title).toBe("Timer fired");
-    // No summary: the task id and status, never the sender-prefixed raw text.
-    expect(notice("cancelled", null).title).toBe("task-22740 cancelled");
-  });
-
-  it("leaves Claude notices without a source on their own summary and content fallback", () => {
-    expect(summarizeTaskNotification({ task_id: "b1", status: "killed", summary: "Background command stopped" }).title)
-      .toBe("Background command stopped");
-    expect(summarizeTaskNotification({ task_id: "b1", status: "completed" }, "Agent finished").title)
-      .toBe("Agent finished");
-  });
 });
 
 describe("summarizeApiError", () => {

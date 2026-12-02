@@ -110,9 +110,7 @@ def test_every_label_is_canonical_and_every_entry_has_a_status():
         ("antigravity", "INVOKE_SUBAGENT", "Agent"),
         ("codex", "update_plan", "Plan"),
         ("opencode", "todowrite", "Plan"),
-        # Background-task control: polls are noise, kill is an action (test_antigravity_background_tasks).
-        ("antigravity", "manage_task", "Shell"),
-        ("antigravity", "ask_question", "Ask"),
+        ("antigravity", "manage_task", "Plan"),
         ("omp", "ask", "Ask"),
         ("cursor", "AskQuestion", "Ask"),
         ("codex", "wait", "Wait"),

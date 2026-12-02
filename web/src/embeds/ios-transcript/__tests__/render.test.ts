@@ -329,13 +329,6 @@ describe("rows", () => {
     expect(root().querySelector(".failure-preview pre")?.textContent).toBe("boom");
   });
 
-  it("marks a served failed call as failed even with no output or exit code", () => {
-    render({ items: [{ id: "t", kind: "tool", title: "Shell", subtitle: "make test", status: "failed", duration: "3s", calls: [] }] });
-    expect(root().querySelector(".tool-meta")?.className).toBe("tool-meta failed");
-    expect(root().querySelector(".tool-meta")?.textContent).toBe("failed");
-    expect(root().querySelector(".details-body")?.textContent).toContain("The tool failed without recording any output.");
-  });
-
   it("replaces the input block with a diff", () => {
     render({
       items: [
@@ -667,40 +660,6 @@ describe("Claude fidelity signals", () => {
     const apiErr = root().querySelector('[data-testid="session-api-error-notice"]');
     expect(apiErr?.textContent).toContain("retry 1/4 · HTTP 529 · in 4s");
     expect(apiErr?.textContent).toContain("Overloaded");
-  });
-
-  it("names Antigravity background tasks and timers on their notice rows", () => {
-    const agNotice = (id: string, status: string, summary: string, result: string | null = null) => ({
-      id,
-      kind: "providerNotification",
-      body: `sender=11111111/task-22740 Task id "11111111/task-22740" ${status}`,
-      taskNotification: {
-        task_id: "task-22740",
-        status,
-        summary,
-        result,
-        tool_use_id: "call-1",
-        tool_name: "run_command",
-        source: "antigravity_task_notice",
-      },
-    });
-    render({
-      items: [
-        agNotice("ag1", "cancelled", "Launch the training run"),
-        agNotice("ag2", "completed", "make test", "12 passed"),
-        agNotice("ag3", "fired", "Check the training loss"),
-      ],
-    });
-    const notices = Array.from(root().querySelectorAll('[data-testid="session-task-notification"]'));
-    expect(notices.map((node) => node.querySelector(".tool-title")?.textContent)).toEqual([
-      "task-22740 cancelled: Launch the training run",
-      "task-22740 completed: make test",
-      "Timer fired: Check the training loss",
-    ]);
-    expect(notices[0]?.querySelector(".task-notice-dot")?.className).toBe("task-notice-dot status-cancelled");
-    expect(notices[1]?.tagName).toBe("DETAILS");
-    expect(notices[1]?.querySelector(".details-body")?.textContent).toBe("12 passed");
-    expect(root().textContent).not.toContain("sender=");
   });
 
   it("leads a narration step with its intent, since the step drops its tool title", () => {
