@@ -450,6 +450,19 @@ MAX_DELIVERY_ATTEMPTS = 200
 DELIVERING_STALE_AFTER = timedelta(seconds=DELIVERING_STALE_AFTER_SECS)
 
 
+def _starting_console_turn_receipt_ids(db: Session):
+    """Receipts whose Console turn is still starting.
+
+    The turn settles these when its dispatch is replayed. Failing the receipt
+    first would show "Not delivered" for an input that can still be delivered.
+    """
+
+    return db.query(LiveConsoleTurn.receipt_id).filter(
+        LiveConsoleTurn.state == SESSION_TURN_STATE_STARTING,
+        LiveConsoleTurn.receipt_id.isnot(None),
+    )
+
+
 def count_stale_delivering_live_receipts(
     db: Session,
     *,
@@ -462,6 +475,7 @@ def count_stale_delivering_live_receipts(
         .filter(
             LiveSessionInputReceipt.status == INPUT_STATUS_DELIVERING,
             LiveSessionInputReceipt.updated_at < cutoff,
+            ~LiveSessionInputReceipt.id.in_(_starting_console_turn_receipt_ids(db)),
         )
         .count()
     )
@@ -512,6 +526,7 @@ def sweep_stale_delivering_live_receipts(
     query = db.query(LiveSessionInputReceipt).filter(
         LiveSessionInputReceipt.status == INPUT_STATUS_DELIVERING,
         LiveSessionInputReceipt.updated_at < cutoff,
+        ~LiveSessionInputReceipt.id.in_(_starting_console_turn_receipt_ids(db)),
     )
     if session_id is not None:
         query = query.filter(LiveSessionInputReceipt.session_id == _session_key(session_id))

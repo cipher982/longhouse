@@ -3950,6 +3950,21 @@ printf '{{"type":"result","subtype":"success","is_error":false}}\n'
     }
 
     #[test]
+    fn transient_attachment_stage_failure_is_not_cached_for_replay() {
+        let mut cache = CompletedCommandCache::new(8, Duration::from_secs(60));
+        cache.insert(
+            "stalled".to_string(),
+            command_error("stalled", "attachment_stage_outcome_unknown", "exceeded 8s"),
+        );
+        assert!(cache.get("stalled").is_none());
+        cache.insert(
+            "missing".to_string(),
+            command_error("missing", "attachment_stage_failed", "HTTP 404"),
+        );
+        assert!(cache.get("missing").is_some());
+    }
+
+    #[test]
     fn attachment_stage_errors_keep_transient_fetches_queued() {
         assert_eq!(
             attachment_stage_command_error("attachment staging exceeded 8s".to_string()).code,

@@ -209,28 +209,37 @@ pub async fn fetch_one_into(
         );
     }
 
-    create_dir_owner_only(dir)
-        .with_context(|| format!("creating attachment tmpdir {}", dir.display()))?;
     let path = dir.join(format!(
         "{}.{}",
         attachment.id,
         extension_for_mime(&attachment.mime_type)
     ));
-    write_owner_only(&path, &bytes)
-        .with_context(|| format!("writing attachment blob {}", path.display()))?;
+    // Off the executor: on a stalled disk a create or write can block for
+    // seconds, and here it would freeze the control channel with it.
+    let write_dir = dir.to_path_buf();
+    let write_path = path.clone();
+    let bytes_len = bytes.len();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        create_dir_owner_only(&write_dir)
+            .with_context(|| format!("creating attachment tmpdir {}", write_dir.display()))?;
+        write_owner_only(&write_path, &bytes)
+            .with_context(|| format!("writing attachment blob {}", write_path.display()))
+    })
+    .await
+    .context("attachment write task failed")??;
 
     let elapsed_ms = started.elapsed().as_millis();
     eprintln!(
         "[codex-attach] fetched id={} bytes={} elapsed_ms={} path={}",
         attachment.id,
-        bytes.len(),
+        bytes_len,
         elapsed_ms,
         path.display()
     );
 
     Ok(FetchedAttachment {
         path,
-        bytes: bytes.len(),
+        bytes: bytes_len,
     })
 }
 
@@ -264,8 +273,8 @@ fn write_owner_only(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
         .write(true)
         .mode(0o600)
         .open(path)?;
+    // No fsync: the host keeps the blob, so a lost temp file is refetched.
     file.write_all(bytes)?;
-    file.sync_all()?;
     Ok(())
 }
 

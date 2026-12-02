@@ -32,6 +32,8 @@ from zerg.models.live_store import LiveSessionThreadAlias
 from zerg.models.live_store import LiveUser
 from zerg.services.console_turns import CatalogConsoleTurn
 from zerg.services.live_catalog_timeline import project_catalog_session_facts
+from zerg.services.live_session_inputs import count_stale_delivering_live_receipts
+from zerg.services.live_session_inputs import sweep_stale_delivering_live_receipts
 from zerg.services.session_runtime import RuntimeEventIngest
 
 
@@ -532,6 +534,12 @@ def test_catalog_console_turns_claim_and_wake_fifo(tmp_path, monkeypatch):
             "code": "turn_start_outcome_unknown",
             "message": "Machine control channel disconnected",
         }
+    # A starting turn owns its receipt however old it is: replay can still
+    # deliver it, so the stale sweep must not report it undelivered.
+    with Session(engine) as db:
+        later = datetime.now(UTC) + timedelta(minutes=2)
+        assert sweep_stale_delivering_live_receipts(db, now=later) == 0
+        assert count_stale_delivering_live_receipts(db, now=later) == 0
     active = store.update_console_turn(
         data={
             **turn_identity,

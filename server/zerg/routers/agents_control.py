@@ -39,7 +39,7 @@ router = APIRouter(prefix="/agents/control", tags=["agents"])
 # briefly; they are not unified.
 CONTROL_HEARTBEAT_TIMEOUT_SECS = 35
 CONTROL_HELLO_TIMEOUT_SECS = 10
-CONSOLE_RECONCILE_MAX_ATTEMPTS = 3
+CONSOLE_RECONCILE_INTERVAL_SECS = 15
 
 
 def _command_result_outcome_is_indeterminate(message: Mapping[str, Any]) -> bool:
@@ -131,14 +131,16 @@ async def _close_control_ws(websocket: WebSocket, *, code: int = 1008, reason: s
         logger.debug("Ignoring machine control websocket close race: %s", reason)
 
 
-async def _reconcile_console_turns_after_register(*, owner_id: int, device_id: str, registry) -> None:
-    """Retry durable starting turns while this control link remains alive.
+async def _reconcile_console_turns_while_connected(*, owner_id: int, device_id: str, registry) -> None:
+    """Retry durable starting turns for as long as this control link is alive.
 
-    A command reply can be ambiguous without making the provider unreachable.
-    Re-running the same run id is safe: the engine's turn claim registry makes
-    the start idempotent, and a terminal claim is replayed rather than spawned.
+    A turn can become stuck in `starting` at any time while connected: its
+    reply can be ambiguous, or the request that dispatched it can be cancelled
+    before it records the reply. Re-running the same run id is safe: a command
+    still in flight is joined, the engine's turn claim registry makes the start
+    idempotent, and a terminal claim is replayed rather than spawned.
     """
-    for attempt in range(CONSOLE_RECONCILE_MAX_ATTEMPTS):
+    while True:
         try:
             outcomes = await reconcile_starting_console_turns_for_device(
                 None,
@@ -148,34 +150,21 @@ async def _reconcile_console_turns_after_register(*, owner_id: int, device_id: s
             )
             if outcomes:
                 logger.info(
-                    "Reconciled %d starting Console turn(s) owner=%s device=%s attempt=%d states=%s",
+                    "Reconciled %d starting Console turn(s) owner=%s device=%s states=%s",
                     len(outcomes),
                     owner_id,
                     device_id,
-                    attempt + 1,
                     ",".join(outcome.state for outcome in outcomes),
                 )
-                if not any(outcome.state == "starting" for outcome in outcomes):
-                    return
-            else:
-                return
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
             logger.exception(
-                "Failed to reconcile starting Console turns owner=%s device=%s attempt=%d",
+                "Failed to reconcile starting Console turns owner=%s device=%s",
                 owner_id,
                 device_id,
-                attempt + 1,
             )
-        if attempt + 1 < CONSOLE_RECONCILE_MAX_ATTEMPTS:
-            await asyncio.sleep(15)
-    logger.warning(
-        "Stopped reconciling Console turns after %d attempts owner=%s device=%s; starting turns remain durable for a later reconnect",
-        CONSOLE_RECONCILE_MAX_ATTEMPTS,
-        owner_id,
-        device_id,
-    )
+        await asyncio.sleep(CONSOLE_RECONCILE_INTERVAL_SECS)
 
 
 @router.websocket("/ws")
@@ -258,7 +247,7 @@ async def machine_control_websocket(websocket: WebSocket) -> None:
             await runtime.release()
             runtime_admission_held = False
         console_reconcile_task = asyncio.create_task(
-            _reconcile_console_turns_after_register(
+            _reconcile_console_turns_while_connected(
                 owner_id=owner_id,
                 device_id=device_id,
                 registry=registry,

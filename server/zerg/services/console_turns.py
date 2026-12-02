@@ -1211,14 +1211,47 @@ async def reconcile_starting_console_turns_for_device(
                 )
             )
             continue
-        reconciled.append(
-            await dispatch_catalog_claimed_turn(
-                owner_id=owner_id,
-                turn=turn,
-                client=catalog,
-                registry=control,
-            )
+        outcome = await dispatch_catalog_claimed_turn(
+            owner_id=owner_id,
+            turn=turn,
+            client=catalog,
+            registry=control,
         )
+        # The engine stages images before it claims the run, so a turn that
+        # still cannot stage them after the TTL never started. Fail it so the
+        # session is usable again; other ambiguous codes may be running.
+        if outcome.error_code == "attachment_stage_outcome_unknown" and _console_turn_is_expired(turn):
+            error = f"Images could not be copied to the machine for {CONSOLE_STARTING_TTL_SECONDS}s: {outcome.error}"
+            update_result = await _mark_catalog_start_failed(
+                catalog,
+                owner_id=owner_id,
+                turn_id=UUID(str(turn["turn_id"])),
+                run_id=UUID(str(turn["run_id"])),
+                session_id=UUID(str(turn["session_id"])),
+                thread_id=UUID(str(turn["thread_id"])),
+                provider=str(turn["provider"]),
+                device_id=device_id,
+                error=error,
+            )
+            persisted_turn = dict(update_result.get("turn") or {})
+            next_turn = update_result.get("next_turn")
+            if isinstance(next_turn, dict):
+                await dispatch_catalog_claimed_turn(
+                    owner_id=owner_id,
+                    turn=next_turn,
+                    client=catalog,
+                    registry=control,
+                )
+            outcome = CatalogConsoleTurn(
+                turn_id=outcome.turn_id,
+                run_id=outcome.run_id,
+                state=str(persisted_turn.get("state") or SESSION_TURN_STATE_FAILED),
+                created=False,
+                receipt_id=outcome.receipt_id,
+                error_code="turn_start_timeout",
+                error=error,
+            )
+        reconciled.append(outcome)
     return reconciled
 
 

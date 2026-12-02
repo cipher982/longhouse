@@ -358,7 +358,7 @@ async def test_control_hello_sends_lifecycle_then_k3_ack(monkeypatch) -> None:
     monkeypatch.setattr(agents_control, "get_machine_control_channel_registry", lambda: registry)
     monkeypatch.setattr(agents_control, "_resolve_agents_owner_id", lambda *_args: 7)
     monkeypatch.setattr(agents_control, "runtime_admission", lambda: runtime)
-    monkeypatch.setattr(agents_control, "_reconcile_console_turns_after_register", AsyncMock())
+    monkeypatch.setattr(agents_control, "_reconcile_console_turns_while_connected", AsyncMock())
     websocket = _Socket([{"type": "hello", "device_id": "machine-1"}])
 
     await agents_control.machine_control_websocket(websocket)

@@ -282,7 +282,12 @@ impl CompletedCommandCache {
     }
 
     pub(super) fn insert(&mut self, command_id: String, result: Value) {
-        if self.capacity == 0 {
+        // A start that could not stage its images launched nothing, and the
+        // host replays it under the same id; a cached copy would answer every
+        // replay with the first failure.
+        let retry_staging = result.pointer("/error/code").and_then(Value::as_str)
+            == Some("attachment_stage_outcome_unknown");
+        if self.capacity == 0 || retry_staging {
             return;
         }
         let now = Instant::now();

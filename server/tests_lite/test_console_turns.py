@@ -1,4 +1,5 @@
 from datetime import datetime
+from datetime import timedelta
 from datetime import timezone
 from types import SimpleNamespace
 from uuid import uuid4
@@ -718,6 +719,54 @@ async def test_reconcile_process_gone_completes_turn_as_failed(monkeypatch):
 
     assert [outcome.state for outcome in outcomes] == [SESSION_TURN_STATE_FAILED]
     assert outcomes[0].error_code == "turn_start_process_gone"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("age_seconds", "error_code", "expected_state"),
+    [
+        (30, "attachment_stage_outcome_unknown", SESSION_TURN_STATE_STARTING),
+        (600, "attachment_stage_outcome_unknown", SESSION_TURN_STATE_FAILED),
+        # A claimed run may be executing, so its age alone never fails it.
+        (600, "turn_start_ambiguous", SESSION_TURN_STATE_STARTING),
+    ],
+)
+async def test_reconcile_fails_only_expired_unstaged_turns(monkeypatch, age_seconds, error_code, expected_state):
+    started = datetime.now(timezone.utc) - timedelta(seconds=age_seconds)
+    turn = {
+        "turn_id": str(uuid4()),
+        "session_id": str(uuid4()),
+        "thread_id": str(uuid4()),
+        "run_id": str(uuid4()),
+        "state": SESSION_TURN_STATE_STARTING,
+        "provider": "claude",
+        "device_id": "cube",
+        "cwd": "/tmp/longhouse",
+        "message": "two images",
+        "provider_config": {},
+        "updated_at": started.isoformat(),
+    }
+
+    class Catalog:
+        async def call(self, method, params):
+            if method == "session.console.turn.starting_for_device.v2":
+                return {"turns": [turn]}
+            return {"applied": True, "turn": {**turn, "state": params["turn"]["state"]}, "next_turn": None}
+
+    class Registry:
+        def supports(self, **_kwargs):
+            return True
+
+        async def send_command(self, **_kwargs):
+            return SimpleNamespace(
+                transport_ok=True,
+                message={"ok": False, "error": {"code": error_code, "message": "staging exceeded 8s"}},
+                error=None,
+            )
+
+    monkeypatch.setattr("zerg.services.catalogd_supervisor.get_catalogd_client", lambda: Catalog())
+    outcomes = await reconcile_starting_console_turns_for_device(None, owner_id=1, device_id="cube", registry=Registry())
+    assert [outcome.state for outcome in outcomes] == [expected_state]
 
 
 @pytest.mark.asyncio
