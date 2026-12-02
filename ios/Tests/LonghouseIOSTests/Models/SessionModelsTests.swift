@@ -2057,23 +2057,17 @@ struct SessionModelsTests {
     }
 
     @Test
-    func followUpIntentDecodesFromTheWireAndFromTheLegacyQueueValue() throws {
+    func followUpIntentDecodesFromTheWire() throws {
         #expect(SessionInputIntent.followUp.rawValue == "follow_up")
-        #expect(SessionInputIntent(serverValue: "follow_up") == .followUp)
-        // Builds before the rename sent and stored `queue`.
-        #expect(SessionInputIntent(serverValue: "queue") == .followUp)
-        #expect(SessionInputIntent(serverValue: "auto") == .auto)
-        #expect(SessionInputIntent(serverValue: "steer") == .steer)
-        #expect(SessionInputIntent(serverValue: "later") == nil)
-        #expect(SessionInputIntent.currentWireValue("queue") == "follow_up")
-        #expect(SessionInputIntent.currentWireValue("auto") == "auto")
+        #expect(SessionInputIntent(rawValue: "follow_up") == .followUp)
+        #expect(SessionInputIntent(rawValue: "queue") == nil)
 
         let json = """
         {
           "outcome": "queued",
-          "intent": "queue",
+          "intent": "follow_up",
           "queued": [
-            {"id": 3, "text": "after this", "intent": "queue", "status": "queued"}
+            {"id": 3, "text": "after this", "intent": "follow_up", "status": "queued"}
           ]
         }
         """.data(using: .utf8)!

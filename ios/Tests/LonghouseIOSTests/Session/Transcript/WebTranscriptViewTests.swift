@@ -163,7 +163,6 @@ final class WebTranscriptViewTests: XCTestCase {
         // Waiting at the server: only an explicit follow-up waits for the turn.
         XCTAssertEqual(label(.queued, intent: "follow_up"), "Follows up after this turn")
         XCTAssertEqual(label(.queued, intent: "follow_up", status: "queued"), "Follows up after this turn")
-        XCTAssertEqual(label(.queued, intent: "queue"), "Follows up after this turn")
         XCTAssertEqual(label(.queued), "Waiting to send")
         XCTAssertEqual(label(.queued, intent: "steer"), "Waiting to send")
 

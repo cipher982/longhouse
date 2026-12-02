@@ -147,13 +147,3 @@ def test_a_refusal_says_whose_gap_it_is_and_how_upstream_catching_up_is_noticed(
     change(item)
     with pytest.raises(ValueError, match=message):
         _validate_slash_commands(item)
-
-
-def test_a_released_client_posting_queue_gets_a_follow_up():
-    """Phones and pages built before `follow_up` post `queue`; it means the same thing.
-
-    Delete with LEGACY_INPUT_INTENTS once every client runs a follow_up build.
-    """
-    from zerg.routers.session_chat import SessionInputRequest
-
-    assert SessionInputRequest(text="later", intent="queue", client_request_id="c-legacy").intent == "follow_up"

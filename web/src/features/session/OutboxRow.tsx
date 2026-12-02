@@ -74,9 +74,8 @@ export const OUTBOX_STATE_LABEL: Record<OutboxEntryState, string> = {
   failed: "Not delivered",
 };
 
-/** A follow-up, including one a pre-rename client stored as `queue`. */
 export function isFollowUpIntent(intent: string | null | undefined): boolean {
-  return intent === "follow_up" || intent === "queue";
+  return intent === "follow_up";
 }
 
 /**

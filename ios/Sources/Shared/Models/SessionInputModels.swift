@@ -30,39 +30,6 @@ enum SessionInputIntent: String, Codable, Sendable {
     case auto
     case followUp = "follow_up"
     case steer
-
-    /// Before the rename the follow-up intent was sent and stored as `queue`.
-    /// A pending send persisted by an older build still carries it, and the
-    /// server still accepts it from old clients, so it reads as `followUp`.
-    static let legacyFollowUpValue = "queue"
-
-    init?(serverValue: String) {
-        if serverValue == Self.legacyFollowUpValue {
-            self = .followUp
-            return
-        }
-        guard let intent = SessionInputIntent(rawValue: serverValue) else { return nil }
-        self = intent
-    }
-
-    init(from decoder: Decoder) throws {
-        let value = try decoder.singleValueContainer().decode(String.self)
-        guard let intent = SessionInputIntent(serverValue: value) else {
-            throw DecodingError.dataCorrupted(
-                DecodingError.Context(
-                    codingPath: decoder.codingPath,
-                    debugDescription: "Unknown session input intent: \(value)"
-                )
-            )
-        }
-        self = intent
-    }
-
-    /// The current wire value for a stored intent string: the legacy `queue`
-    /// becomes `follow_up`; anything else passes through unchanged.
-    static func currentWireValue(_ value: String) -> String {
-        SessionInputIntent(serverValue: value)?.rawValue ?? value
-    }
 }
 
 enum SessionInputStatus: String, Codable, Sendable {

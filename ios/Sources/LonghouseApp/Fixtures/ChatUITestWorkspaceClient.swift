@@ -267,7 +267,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             inputId: inputID,
             liveInputId: nil,
             clientRequestId: clientRequestId,
-            intent: SessionInputIntent(serverValue: intent) ?? .auto,
+            intent: SessionInputIntent(rawValue: intent) ?? .auto,
             queued: []
         )
     }

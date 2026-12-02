@@ -1485,51 +1485,6 @@ describe("SessionChat", () => {
     second.unmount();
   });
 
-  it("replays a send stored with the old queue intent as a follow-up", async () => {
-    const user = userEvent.setup();
-    const clientRequestId = "web-legacy-queue";
-    window.localStorage.setItem(
-      `longhouse:session-input:sess-1:${clientRequestId}`,
-      JSON.stringify({
-        sessionId: "sess-1",
-        text: "stored before the rename",
-        intent: "queue",
-        clientRequestId,
-        attachments: [],
-        createdAt: 1,
-      }),
-    );
-    const posted: { intent: string; client_request_id: string }[] = [];
-    requestMock.mockImplementation((path: string, init?: RequestInit) => {
-      if (String(path).endsWith("/lock")) {
-        return Promise.resolve({ locked: false, fork_available: false });
-      }
-      if (String(path).endsWith("/inputs") && !init) return Promise.resolve([]);
-      if (String(path).endsWith("/input") && init?.method === "POST") {
-        const payload = JSON.parse(String(init.body ?? "{}"));
-        posted.push(payload);
-        return Promise.resolve({
-          disposition: "accepted",
-          outcome: "queued",
-          input_id: 9,
-          intent: payload.intent,
-          client_request_id: payload.client_request_id,
-          queued: [],
-        });
-      }
-      return Promise.reject(new Error(`Unexpected request: ${path}`));
-    });
-
-    renderSessionChat({
-      chatMode: "managed_local",
-      session: makeSession({ id: "sess-1" }),
-    });
-    expect(await screen.findByText("stored before the rename")).toBeInTheDocument();
-    await user.click(await screen.findByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(posted).toHaveLength(1));
-    expect(posted[0]).toMatchObject({ intent: "follow_up", client_request_id: clientRequestId });
-  });
-
   it("keeps other stored sends when one attachment payload is missing", async () => {
     window.localStorage.setItem(
       "longhouse:session-input:sess-1:web-lost-images",

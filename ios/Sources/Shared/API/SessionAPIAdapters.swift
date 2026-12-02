@@ -695,7 +695,7 @@ extension APIQueuedInputSummary {
             liveInputId: liveInputId,
             clientRequestId: clientRequestId,
             text: text,
-            intent: SessionInputIntent(serverValue: intent) ?? .auto,
+            intent: SessionInputIntent(rawValue: intent) ?? .auto,
             status: SessionInputStatus(rawValue: status) ?? .queued,
             lastError: lastError,
             createdAt: createdAt
@@ -711,7 +711,7 @@ extension APISessionInputResponse {
             liveInputId: liveInputId,
             clientRequestId: clientRequestId,
             turn: turn,
-            intent: SessionInputIntent(serverValue: intent) ?? .auto,
+            intent: SessionInputIntent(rawValue: intent) ?? .auto,
             queued: (queued ?? []).map(\.queuedInputSummary)
         )
     }

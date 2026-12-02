@@ -63,7 +63,6 @@ from zerg.services.session_input_uploads import InputUploads
 from zerg.services.session_inputs import INPUT_INTENT_AUTO
 from zerg.services.session_inputs import INPUT_INTENT_FOLLOW_UP
 from zerg.services.session_inputs import INPUT_INTENT_STEER
-from zerg.services.session_inputs import canonical_intent
 from zerg.services.session_preferences import stamp_owner_input_soon
 from zerg.services.slash_input import is_slash_command
 
@@ -219,7 +218,6 @@ async def _create_session_input_with_attachments(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=_rejected_detail("multipart input requires at least one attachment", code="empty_attachments"),
         )
-    intent = canonical_intent(intent)
     if intent not in (INPUT_INTENT_AUTO, INPUT_INTENT_FOLLOW_UP, INPUT_INTENT_STEER):
         _record_outcome("rejected_intent")
         raise HTTPException(

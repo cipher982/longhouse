@@ -28,7 +28,6 @@ from fastapi import Response
 from fastapi import status
 from pydantic import BaseModel
 from pydantic import Field
-from pydantic import field_validator
 from pydantic import model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -99,7 +98,6 @@ from zerg.services.session_inputs import InputDisposition
 from zerg.services.session_inputs import InputIntent
 from zerg.services.session_inputs import InputOutcome
 from zerg.services.session_inputs import InputStatus
-from zerg.services.session_inputs import canonical_intent
 from zerg.services.session_inputs import create_session_input
 from zerg.services.session_inputs import retry_failed_input
 from zerg.services.session_kernel_projection import session_lock_scope_id
@@ -423,11 +421,6 @@ class SessionInputRequest(BaseModel):
         description="Optional immutable bug report to stage before a Console turn",
     )
     model: str | None = None
-
-    @field_validator("intent", mode="before")
-    @classmethod
-    def _legacy_intent(cls, value: object) -> object:
-        return canonical_intent(value)
 
     @model_validator(mode="after")
     def _commands_wait_for_idle(self) -> "SessionInputRequest":
@@ -1528,7 +1521,7 @@ def _live_queued_summary(receipt: LiveInputReceiptSnapshot) -> QueuedInputSummar
         client_request_id=receipt.client_request_id,
         durable_event_id=receipt.durable_event_id,
         text=receipt.text,
-        intent=intent if (intent := canonical_intent(receipt.intent)) in VALID_INTENTS else INPUT_INTENT_AUTO,
+        intent=receipt.intent if receipt.intent in VALID_INTENTS else INPUT_INTENT_AUTO,
         status=receipt.status,
         disposition="accepted",
         delivery_status=receipt.status,
@@ -1876,7 +1869,7 @@ def _live_receipt_response(
         live_input_id=receipt.id,
         client_request_id=receipt.client_request_id,
         turn=summary.turn,
-        intent=intent if (intent := canonical_intent(receipt.intent)) in VALID_INTENTS else INPUT_INTENT_AUTO,
+        intent=receipt.intent if receipt.intent in VALID_INTENTS else INPUT_INTENT_AUTO,
         queued=recent,
     )
 
@@ -3558,7 +3551,7 @@ def _existing_input_response(
         outcome=outcome,
         input_id=int(existing.id),
         client_request_id=existing.client_request_id,
-        intent=canonical_intent(existing.intent),
+        intent=existing.intent,
         queued=recent,
     )
 

@@ -9,7 +9,6 @@ describe("receiptOutboxState", () => {
 
   it("says a waiting follow-up follows up, and any other waiting input waits", () => {
     expect(label("follow_up", "queued")).toBe("Follows up after this turn");
-    expect(label("queue", "queued")).toBe("Follows up after this turn");
     expect(label("auto", "queued")).toBe("Waiting to send");
     expect(label("steer", "queued")).toBe("Waiting to send");
   });

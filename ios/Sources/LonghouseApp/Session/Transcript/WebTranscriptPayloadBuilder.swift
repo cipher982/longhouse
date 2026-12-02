@@ -233,7 +233,7 @@ extension WebTranscriptView {
     /// the message, not that the model has read it: a steer is read at the
     /// running turn's next steer point.
     nonisolated static func deliveryStatusLabel(intent: String, status: String, settled: Bool = false) -> String {
-        let applied = SessionInputIntent(serverValue: intent.lowercased())
+        let applied = SessionInputIntent(rawValue: intent.lowercased())
         switch status.lowercased() {
         case "queued":
             return applied == .followUp ? "Follows up after this turn" : "Waiting to send"

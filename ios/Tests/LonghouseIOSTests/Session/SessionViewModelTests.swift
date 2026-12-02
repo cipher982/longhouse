@@ -1432,46 +1432,6 @@ struct SessionViewModelTests {
         #expect(await api.sendRequests() == [])
     }
 
-    /// A build from before the follow-up rename persisted its intent as
-    /// `queue`. After the update the same operation replays as `follow_up`.
-    @Test
-    func pendingSendStoredAsQueueReplaysAsFollowUp() async throws {
-        let before = try makeWorkspace(eventId: 10, content: "Before send")
-        let api = FakeSessionWorkspaceClient(workspaces: [before])
-        let appState = AppState()
-        appState.serverURL = "https://example.longhouse.ai"
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lh-legacy-queue-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = PendingInputStore(directory: directory)
-        #expect(store.save(PendingInputIntent(
-            clientRequestId: "ios-legacy-queue",
-            serverURL: appState.serverURL,
-            authGeneration: SharedAuthStore.authGeneration(for: appState.serverURL),
-            sessionId: "session-1",
-            text: "after this",
-            intent: "queue",
-            attachments: [],
-            createdAt: Date(timeIntervalSince1970: 1_000)
-        )))
-
-        let model = SessionViewModel(
-            apiFactory: { _ in api },
-            enableRealtime: false,
-            pendingInputStore: store
-        )
-        await model.start(sessionId: "session-1", appState: appState)
-        #expect(model.submittedInputs.first?.intent == "follow_up")
-
-        let retried = await model.retryPendingInput(
-            clientRequestId: "ios-legacy-queue",
-            sessionId: "session-1",
-            appState: appState
-        )
-        #expect(retried)
-        #expect(await api.sendRequests() == ["after this:follow_up"])
-    }
-
     @Test
     func structuredSendRejectionIsTerminalFailure() async throws {
         let before = try makeWorkspace(eventId: 10, content: "Before send")

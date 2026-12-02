@@ -1531,20 +1531,3 @@ def test_tool_presentation_formats_checklist_tool_summaries():
     assert extract_derived_tool_intent("TaskCreate", {"subject": "Ship web dock"}) == "Add: Ship web dock"
     assert extract_derived_tool_intent("TaskUpdate", {"taskId": "2", "status": "in_progress"}) == "#2 → in_progress"
     assert extract_derived_tool_intent("todo", {"op": "done", "task": "Read code"}) == "✓ Read code"
-
-
-def test_pre_step_engines_turn_facts_are_catalogued_under_step_names():
-    """Released engines still name per-response facts `turn.*`; ingest maps them to `step.*`.
-
-    Delete with LEGACY_PROVIDER_FACT_KINDS once every machine runs a step-naming engine.
-    """
-    from zerg.catalogd.server import LEGACY_PROVIDER_FACT_KINDS
-    from zerg.catalogd.server import _validate_provider_fact
-
-    at = "2026-12-01T17:00:00+00:00"
-    payloads = {"turn.usage": {"output_tokens": 3}, "turn.thinking": {"block_count": 1}, "turn.api_error": {"error": "overloaded"}}
-    for legacy, payload in payloads.items():
-        fact = _validate_provider_fact(
-            {"kind": legacy, "at": at, "source_position": 1, "payload": payload}, range_start=None, range_end=None
-        )
-        assert fact["kind"] == LEGACY_PROVIDER_FACT_KINDS[legacy] == legacy.replace("turn.", "step.")

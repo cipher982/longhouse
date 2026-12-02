@@ -532,9 +532,6 @@ function readInputOutboxes(sessionId: string): StoredInputOutbox[] {
         parsed.clientRequestId &&
         key === inputOutboxKey(sessionId, parsed.clientRequestId)
       ) {
-        // A send stored before the rename carries the old wire value; replay
-        // it under the current one.
-        if ((parsed.intent as string) === "queue") parsed.intent = "follow_up";
         entries.push(parsed);
       }
     } catch {

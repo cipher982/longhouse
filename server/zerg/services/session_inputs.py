@@ -45,15 +45,6 @@ INPUT_STATUS_CANCELLED: InputStatus = "cancelled"
 INPUT_STATUS_FAILED: InputStatus = "failed"
 
 VALID_INTENTS: frozenset[InputIntent] = frozenset({INPUT_INTENT_AUTO, INPUT_INTENT_FOLLOW_UP, INPUT_INTENT_STEER})
-# Released phone and web builds (and sends they persisted offline) still post
-# `queue` for a follow-up. Delete with LEGACY_PROVIDER_FACT_KINDS once every
-# client runs a follow_up build.
-LEGACY_INPUT_INTENTS: dict[str, InputIntent] = {"queue": INPUT_INTENT_FOLLOW_UP}
-
-
-def canonical_intent(value: object) -> object:
-    """The current name for an intent a released client may still send."""
-    return LEGACY_INPUT_INTENTS.get(value, value) if isinstance(value, str) else value
 
 
 ACTIVE_DELIVERY_ATTEMPT_STATUSES = frozenset({"acquired", "submitted", "accepted"})
