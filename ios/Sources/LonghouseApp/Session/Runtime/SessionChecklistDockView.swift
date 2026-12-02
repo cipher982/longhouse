@@ -11,6 +11,7 @@ struct SessionChecklistDockView: View {
     var isWorking: Bool = false
 
     @State private var expanded = false
+    @State private var stepsHeight: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private static var expandedBySession: [String: Bool] = [:]
@@ -150,8 +151,21 @@ struct SessionChecklistDockView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // Room for the running step's halo inside the scroll clip.
+                .padding(.horizontal, 4)
+                .padding(.vertical, 3)
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear
+                            .onAppear { stepsHeight = geometry.size.height }
+                            .onChange(of: geometry.size.height) { _, height in stepsHeight = height }
+                    }
+                }
             }
-            .frame(maxHeight: 220)
+            // As tall as the steps, up to a cap past which the list scrolls.
+            .frame(height: stepsHeight > 0 ? min(stepsHeight, 220) : nil)
+            .padding(.horizontal, -4)
+            .scrollBounceBehavior(.basedOnSize)
             .onAppear {
                 if let focus { proxy.scrollTo(focus, anchor: .center) }
             }
@@ -288,11 +302,11 @@ private struct SessionPlanStepRow: View {
             }
         }
         .frame(width: 18, height: 18)
-        .background {
+        .overlay {
             if status == .inProgress {
                 Circle()
-                    .fill(Ember.gold.opacity(pulse ? 0.04 : 0.14))
-                    .padding(pulse ? -5 : -3)
+                    .strokeBorder(Ember.gold.opacity(pulse ? 0.05 : 0.16), lineWidth: 3)
+                    .padding(-3)
             }
         }
         .onAppear {
