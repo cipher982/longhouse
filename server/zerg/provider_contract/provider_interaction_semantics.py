@@ -296,6 +296,40 @@ def provider_display_message_content_candidate(provider: str | None, *, role: st
     )
 
 
+# Antigravity reports its background tasks to the model as a SYSTEM_MESSAGE
+# whose envelope names the task as the sender:
+# ``[Message] timestamp=... sender=<conversation>/task-N priority=... content=...``.
+# A finished or cancelled task and a fired timer are what a reader needs to see;
+# "still running after Ns" progress pings are polling noise and stay hidden.
+_ANTIGRAVITY_TASK_NOTICE_RE = re.compile(
+    r"<SYSTEM_MESSAGE>\s*\[Message\] timestamp=\S+ sender=[0-9A-Fa-f-]+/task-\d+ priority=\S+ content=(?P<body>.*)",
+    re.DOTALL,
+)
+_ANTIGRAVITY_TASK_PROGRESS_PREFIX = "Background command is still running after "
+
+
+def antigravity_task_notice_record(raw_json: Any, *, role: str | None = "system") -> bool:
+    """Recognize an Antigravity background-task notice from its raw envelope.
+
+    Structural evidence only: a ``SYSTEM``-sourced ``SYSTEM_MESSAGE`` whose
+    ``[Message]`` envelope has a ``<conversation>/task-N`` sender. Hook
+    injections (``SYSTEM_SDK``), efficiency reminders, board pings and
+    subagent messages have other sources or senders and stay provider system
+    text.
+    """
+
+    if str(role or "").strip().lower() != "system":
+        return False
+    raw = _raw_mapping(raw_json)
+    if raw is None or raw.get("source") != "SYSTEM" or raw.get("type") != "SYSTEM_MESSAGE":
+        return False
+    content = raw.get("content")
+    if not isinstance(content, str):
+        return False
+    match = _ANTIGRAVITY_TASK_NOTICE_RE.search(content)
+    return match is not None and not match.group("body").lstrip().startswith(_ANTIGRAVITY_TASK_PROGRESS_PREFIX)
+
+
 def provider_display_message_record(provider: str | None, *, role: str | None, raw_json: Any) -> bool:
     """Recognize a native custom message the provider itself displays.
 
@@ -1006,6 +1040,7 @@ def classify_provider_interaction(
         _claude_native_command_record(raw, value, sequence_context) for value in (text, raw_text, combined) if value
     )
     claude_task_notification = normalized_provider == "claude" and claude_task_notification_display(raw) is not None
+    antigravity_task_notice = normalized_provider == "antigravity" and antigravity_task_notice_record(raw, role=normalized_role)
     claude_native_image_placeholder = (
         normalized_provider == "claude"
         and normalized_role == "user"
@@ -1040,7 +1075,7 @@ def classify_provider_interaction(
         kind = INTERACTION_PROVIDER_NOTIFICATION
         changes_provider_state = False
         starts_turn = False
-    elif claude_task_notification:
+    elif claude_task_notification or antigravity_task_notice:
         kind = INTERACTION_PROVIDER_NOTIFICATION
         changes_provider_state = False
         starts_turn = False
@@ -1076,6 +1111,7 @@ def classify_provider_interaction(
         or compaction_boundary
         or provider_reasoning
         or provider_display_message
+        or antigravity_task_notice
         else interaction_kind
     )
     if explicit_kind in _INTERACTION_KINDS:
@@ -1136,7 +1172,12 @@ def semantic_projection_facts(
 
     normalized_provider = str(provider or "").strip().lower()
     codex_raw_is_authoritative = normalized_provider == "codex" and codex_provider_system_record(raw_json)
-    raw_is_authoritative = (normalized_provider == "claude" and _raw_mapping(raw_json) is not None) or codex_raw_is_authoritative
+    antigravity_raw_is_authoritative = normalized_provider == "antigravity" and antigravity_task_notice_record(raw_json, role=role)
+    raw_is_authoritative = (
+        (normalized_provider == "claude" and _raw_mapping(raw_json) is not None)
+        or codex_raw_is_authoritative
+        or antigravity_raw_is_authoritative
+    )
 
     classification = classify_provider_interaction(
         provider,
@@ -1177,7 +1218,12 @@ def title_eligible_provider_event(
 
     normalized_provider = str(provider or "").strip().lower()
     codex_raw_is_authoritative = normalized_provider == "codex" and codex_provider_system_record(raw_json)
-    raw_is_authoritative = (normalized_provider == "claude" and _raw_mapping(raw_json) is not None) or codex_raw_is_authoritative
+    antigravity_raw_is_authoritative = normalized_provider == "antigravity" and antigravity_task_notice_record(raw_json, role=role)
+    raw_is_authoritative = (
+        (normalized_provider == "claude" and _raw_mapping(raw_json) is not None)
+        or codex_raw_is_authoritative
+        or antigravity_raw_is_authoritative
+    )
     if not raw_is_authoritative and str(role or "").strip().lower() == "user" and title_eligible is not None:
         return bool(title_eligible)
 
@@ -1224,6 +1270,8 @@ def semantic_event_included(
         return False
     normalized_provider = str(provider or "").strip().lower()
     if normalized_provider == "claude" and claude_task_notification_display(raw_json) is not None:
+        return False
+    if normalized_provider == "antigravity" and antigravity_task_notice_record(raw_json, role=role):
         return False
     if normalized_provider == "claude" and claude_provider_system_record(raw_json):
         return False
@@ -1294,6 +1342,7 @@ __all__ = [
     "claude_system_notification_record",
     "claude_task_notification_display",
     "claude_task_notification_summary",
+    "antigravity_task_notice_record",
     "interaction_context_key_parts",
     "interaction_contract_snapshot",
     "provider_display_message_content_candidate",

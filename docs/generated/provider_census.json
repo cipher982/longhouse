@@ -2490,6 +2490,7 @@
     {
       "path": "server/zerg/provider_contract/provider_interaction_semantics.py",
       "providers": [
+        "antigravity",
         "claude",
         "codex",
         "omp",
