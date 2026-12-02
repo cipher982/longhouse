@@ -1,7 +1,7 @@
 //! Shared local outbox writer for provider lifecycle hooks.
 //!
-//! Provider callbacks are latency-sensitive and must not open SQLite or make a
-//! network request. They hand a complete presence observation to the daemon by
+//! Provider callbacks are latency-sensitive and must not open SQLite, make a
+//! network request or wait on an fsync. They hand a complete presence observation to the daemon by
 //! atomically renaming a small file into the shared outbox instead.
 
 use std::fs::OpenOptions;
@@ -79,17 +79,17 @@ fn enqueue_presence_in_outbox(outbox: &Path, payload: &Value) -> std::io::Result
     let mut bytes = serde_json::to_vec(payload).map_err(std::io::Error::other)?;
     bytes.push(b'\n');
     file.write_all(&bytes)?;
-    file.sync_all()?;
     drop(file);
+    // No fsync. The provider runs this hook synchronously under a 5 s timeout,
+    // and an fsync waits on the whole filesystem: while the disk is busy
+    // (a btrfs balance, a large write burst) it took seconds, every tool call
+    // stalled, and the timeout killed the hook before the rename, so the event
+    // was lost anyway. Page-cache data survives a process crash; only an OS
+    // crash or power loss can lose it, and that kills the provider too. A file
+    // left empty by one is malformed JSON, which the collector deletes.
     if let Err(error) = std::fs::rename(&temporary, &ready) {
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
-    }
-    // The file is visible only after the rename, and the directory entry is
-    // durable before the provider callback returns. A crash must not create a
-    // binding-intent filename whose contents never reached disk.
-    if let Ok(directory) = OpenOptions::new().read(true).open(outbox) {
-        directory.sync_all()?;
     }
     Ok(())
 }
