@@ -55,6 +55,14 @@ function withLastAssistantBody(items: Item[], body: string): Item[] {
   return copy;
 }
 
+/** Calls sit inside their work row; open every one, so the calls are on the page. */
+async function openWork(h: { page: { evaluate(fn: () => void): Promise<void> }; settle(frames: number): Promise<unknown> }) {
+  await h.page.evaluate(() => {
+    for (const d of document.querySelectorAll("details.steps")) (d as HTMLDetailsElement).open = true;
+  });
+  await h.settle(2);
+}
+
 export const scenarios: Scenario[] = [
   {
     name: "stream_scrolled_up",
@@ -176,6 +184,7 @@ export const scenarios: Scenario[] = [
         return out;
       };
       await h.render(build("running"), true);
+      await openWork(h);
       await h.page.evaluate(() => {
         for (const d of document.querySelectorAll("details.tool")) (d as HTMLDetailsElement).open = true;
       });
@@ -210,6 +219,7 @@ export const scenarios: Scenario[] = [
       };
       await h.render(build(0), false);
       await h.scrollAway(0);
+      await openWork(h);
       await h.page.evaluate(() => {
         const root = document.getElementById("root")!;
         const pre = root.querySelector("pre") as HTMLElement;
@@ -373,6 +383,7 @@ export const scenarios: Scenario[] = [
         return out;
       };
       await h.render(build(3), true);
+      await openWork(h);
       await h.page.evaluate(() => ((document.querySelector("details.tool") as HTMLDetailsElement).open = true));
       await h.settle(2);
       const bottom = await h.page.evaluate(() => document.querySelector("details.tool")!.getBoundingClientRect().bottom + scrollY);

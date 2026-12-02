@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 /** Read-only local design capture. Never commit its output: it contains private session history.
- * bun scripts/qa/capture-live-status.ts SESSION_ID [--output PATH] [--seconds 20]
+ * bun scripts/qa/capture-live-status.ts SESSION_ID [--output PATH] [--seconds 20] [--limit 100]
+ * The output also plays in the replay harness: make session-replay TAPE=<file>.
  * Uses the same linked Runtime Host/device identity as make dev; performs GETs only.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -36,7 +37,7 @@ if (!host || !token)
   throw new Error("Link this machine with longhouse auth before capturing.");
 const headers = { Authorization: `Bearer ${token}` };
 const path = `/api/timeline/sessions/${encodeURIComponent(sessionId)}/workspace`;
-const response = await fetch(`${host}${path}?limit=100&branch_mode=head`, {
+const response = await fetch(`${host}${path}?limit=${Number(option("--limit", "100"))}&branch_mode=head`, {
   headers,
   signal: AbortSignal.timeout(30_000),
 });
@@ -53,7 +54,7 @@ if (seconds > 0) {
   const decoder = new TextDecoder();
   let buffer = "";
   try {
-    const live = await fetch(`${host}${path}/stream`, {
+    const live = await fetch(`${host}${path}/stream?preview_kinds=thinking&projection_delta=true`, {
       headers,
       signal: abort.signal,
     });

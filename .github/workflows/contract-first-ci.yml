@@ -779,6 +779,14 @@ jobs:
         if: ${{ !cancelled() && (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.scripts == 'true' || needs.changes.outputs.ci_plumbing == 'true' || github.event_name == 'workflow_dispatch') }}
         timeout-minutes: 10
         run: make test-web-send-handoff
+
+      # Plays whole turns (one per UI state, tool label and served state key)
+      # through the web SessionDetailPage, plain and with rows the host never
+      # serves, and fails when a frame loses, moves, doubles or piles up rows.
+      - name: Replay whole turns against the web session page
+        if: ${{ !cancelled() && (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.scripts == 'true' || needs.changes.outputs.ci_plumbing == 'true' || github.event_name == 'workflow_dispatch') }}
+        timeout-minutes: 15
+        run: make test-session-replay
       # A failed run cannot release; if a newer main commit waits behind it,
       # let that one start now (scripts/ci/yield_failed_main_run.py).
       - name: Yield a failed main run to the newer commit waiting behind it

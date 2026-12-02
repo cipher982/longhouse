@@ -1,0 +1,247 @@
+/** Plays one tape against the real SessionDetailPage and samples every frame. */
+import type { Browser, BrowserContext, Page, Route } from "playwright";
+import { buildRailSessionsFixture, buildSessionProseIdleFixture } from "../../ui-fixtures/sessionDetailStress";
+import { withServedSignal } from "../../ui-fixtures/timelineCardStress";
+import { TAPE_EPOCH, type Item, type Step, type Tape } from "./tape";
+
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const PUSH_WINDOW = 40;
+const FETCH_MS = 120;
+
+/** Tones that are not "idle", as the server mints them. */
+const PRESENT_TONE: Record<string, string> = { executing: "running", thinking: "thinking", delegated_work: "active", needs_answer: "blocked", needs_approval: "blocked", provider_auth_required: "blocked", stalled: "stalled", activity_unknown: "unknown", closed: "closed" };
+
+export interface RowSample { node: number; kind: string; text: string; count: number; top: number; height: number }
+export interface Frame {
+  t: number;
+  rows: RowSample[];
+  dock: number;
+  live: string;
+  gap: number;
+  scrollTop: number;
+}
+export interface Played { frames: Frame[]; truth: Array<{ t: number; step: Step }> }
+
+const INIT = `
+(() => {
+  const Native = window.EventSource;
+  const all = [];
+  let down = false;
+  class Mock {
+    constructor(url) { this.url = String(url); this.readyState = down ? 0 : 1; this.listeners = new Map(); all.push(this);
+      setTimeout(() => { if (!down) this.emit("connected", { session_id: "x", server_now_ms: Date.now() }); }, 10); }
+    addEventListener(type, fn) { const s = this.listeners.get(type) || new Set(); s.add(fn); this.listeners.set(type, s); }
+    removeEventListener(type, fn) { this.listeners.get(type)?.delete(fn); }
+    close() { this.readyState = 2; }
+    emit(type, payload) { const ev = new MessageEvent(type, { data: JSON.stringify(payload) }); for (const fn of this.listeners.get(type) || []) fn(ev); if (type === "error") this.onerror?.(new Event("error")); }
+  }
+  window.EventSource = function (url, o) { return String(url).includes("/workspace/stream") ? new Mock(url) : new Native(url, o); };
+  window.EventSource.CLOSED = 2; window.EventSource.OPEN = 1; window.EventSource.CONNECTING = 0;
+  window.__stream = {
+    emit(type, payload) { if (down) return; for (const s of all) if (s.readyState === 1) s.emit(type, payload); },
+    drop() { down = true; for (const s of all) if (s.readyState === 1) { s.readyState = 0; s.emit("error", {}); } },
+    back() { down = false; for (const s of all) if (s.readyState === 0) { s.readyState = 1; s.emit("connected", { session_id: "x", server_now_ms: Date.now() }); } },
+  };
+  const ids = new WeakMap(); let next = 1; let frames = []; let on = false; let t0 = 0;
+  const flat = (el) => (el ? el.textContent.replace(/\\s+/g, " ").trim() : "");
+  function read() {
+    const list = document.querySelector(".timeline-pane__list");
+    const rows = Array.from(document.querySelectorAll(".timeline-pane__rows > *")).map((el) => {
+      if (!ids.has(el)) ids.set(el, next++);
+      const r = el.getBoundingClientRect();
+      const kind = el.getAttribute("data-row-kind") || el.querySelector("[data-row-kind]")?.getAttribute("data-row-kind") || el.getAttribute("data-testid") || el.className.split(" ")[0];
+      const count = Number(el.getAttribute("data-action-count") ?? (kind === "activity-group" ? (flat(el).match(/\\d+/) || [0])[0] : 0));
+      return { node: ids.get(el), kind, text: flat(el).slice(0, 4000), count, top: r.top, height: r.height };
+    });
+    const dock = document.querySelector(".timeline-pane__dock");
+    const live = document.querySelector("[data-testid=session-live-box]") || document.querySelector(".session-chat-composer__head-label");
+    return { t: performance.now() - t0, rows, dock: dock ? dock.getBoundingClientRect().height : 0, live: flat(live),
+      gap: list ? list.scrollHeight - list.clientHeight - list.scrollTop : 0, scrollTop: list ? list.scrollTop : 0 };
+  }
+  function tick() { if (!on) return; frames.push(read()); requestAnimationFrame(tick); }
+  window.__film = { start() { frames = []; t0 = performance.now(); on = true; requestAnimationFrame(tick); }, stop() { on = false; frames.push(read()); return frames; } };
+})();`;
+
+type Win = { __stream: { emit(t: string, p: unknown): void; drop(): void; back(): void }; __film: { start(): void; stop(): Frame[] } };
+
+export class Player {
+  context!: BrowserContext;
+  page!: Page;
+  fixture = buildSessionProseIdleFixture();
+  sessionId = this.fixture.session.id as string;
+  workspace = structuredClone(this.fixture.workspace) as Record<string, any>;
+  receipt: Record<string, unknown> | null = null;
+  requestId: string | null = null;
+  seq = 1;
+  t0 = 0;
+
+  constructor(readonly tape: Tape, readonly viewport = { width: 1440, height: 900 }) {
+    const p = this.workspace.projection;
+    p.items.push(...tape.before);
+    p.generation_id = "gen-replay";
+    p.head_session_id ??= this.sessionId;
+    p.has_more = false;
+    p.next_cursor = null;
+    this.workspace.session.provider = tape.provider;
+    for (const item of p.items) this.prepare(item);
+    p.total = p.items.length;
+    this.setActivity({ kind: "activity", state: "quiescent" });
+  }
+
+  prepare(item: Item) {
+    if (!item.event) return;
+    (item.event as any).cursor = `c-${item.event.id}`;
+    item.session_id = this.sessionId;
+  }
+
+  setActivity(step: Extract<Step, { kind: "activity" }>) {
+    const now = new Date().toISOString();
+    const until = new Date(Date.now() + 600_000).toISOString();
+    const working = step.state !== "quiescent";
+    const session = this.workspace.session;
+    const base = session.session_state;
+    const agents = step.agents ?? [];
+    const label = step.state === "executing" ? (step.agents?.length ? step.headline! : "Running a command") : working ? "Thinking" : "Idle";
+    session.session_state = withServedSignal({
+      ...base,
+      activity: { state: step.state, raw_kind: step.state === "executing" ? "running" : step.state === "thinking" ? "thinking" : "idle", tool: step.state === "executing" ? "Bash" : null, source: "claude_hook", observed_at: now, valid_until: working ? until : null },
+      turn: working
+        ? { started_at: base.turn?.started_at ?? now, active_call_count: step.state === "executing" && step.headline && !agents.length ? 1 : 0,
+            lead_call: step.state === "executing" && step.headline && !agents.length ? { tool_call_id: "lead", tool: "Bash", status: "Running a command", headline: step.headline, started_at: now } : null }
+        : null,
+      delegation: { ...base.delegation, state: agents.length ? "pending" : "none", count: agents.length, kinds: agents.length ? { subagent: agents.length } : {}, observed_at: now, valid_until: agents.length ? until : null,
+        items: agents.map((name, i) => ({ id: `agent-${name}`, kind: "subagent", status: "running", description: name, first_observed_at: now, started_at: now, last_activity_at: now, session_id: null, tool_calls: i + 1 })) },
+      pending_interaction: null,
+      presentation: { ...base.presentation, primary: { key: working ? step.state : "idle", label, tone: step.state === "executing" ? "running" : working ? "thinking" : "idle", observed_at: now } },
+    });
+    if (step.present) session.session_state = withServedSignal({ ...session.session_state, presentation: { ...base.presentation, primary: { key: step.present, label: step.present.replaceAll("_", " "), tone: PRESENT_TONE[step.present] ?? "idle", observed_at: now } } });
+    if (step.planTotal) {
+      session.checklist = { state: step.planDone === step.planTotal ? "complete" : "active", current_title: `Step ${step.planDone}`, counts: { done: step.planDone, total: step.planTotal },
+        items: Array.from({ length: step.planTotal }, (_, i) => ({ id: `${i}`, title: `Step ${i}`, status: i < step.planDone! ? "completed" : i === step.planDone ? "in_progress" : "pending" })) };
+    }
+  }
+
+  async open(browser: Browser, baseUrl: string) {
+    this.context = await browser.newContext({ viewport: this.viewport, reducedMotion: "reduce" });
+    await this.context.addInitScript(INIT);
+    const base = `/api/timeline/sessions/${this.sessionId}`;
+    const json = (route: Route, body: unknown) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    await this.context.route(`${baseUrl}/api/**`, async (route) => {
+      const url = new URL(route.request().url());
+      const p = url.pathname;
+      if (p === base) return json(route, this.workspace.session);
+      if (p === `${base}/thread`) return json(route, this.fixture.thread);
+      if (p === `${base}/workspace` || p === `${base}/projection`) {
+        const body = structuredClone(p.endsWith("/workspace") ? this.workspace : this.workspace.projection) as any;
+        const cursor = url.searchParams.get("cursor");
+        if (p.endsWith("/projection") && cursor) {
+          const at = body.items.findIndex((item: Item) => (item.event as any)?.cursor === cursor);
+          body.items = url.searchParams.get("anchor") === "tail" ? (at < 0 ? [] : body.items.slice(0, at)) : body.items.slice(at + 1);
+        }
+        await sleep(FETCH_MS);
+        return json(route, body);
+      }
+      if (p === `${base}/turns`) return json(route, this.fixture.turns);
+      if (p === `${base}/subagents`) return json(route, { subagents: [] });
+      if (p.endsWith("/lock")) return json(route, { locked: false });
+      if (p.endsWith("/input") && route.request().method() === "POST") {
+        const body = JSON.parse(route.request().postData() ?? "{}");
+        this.requestId = body.client_request_id;
+        this.receipt = { id: null, live_input_id: "live-1", client_request_id: body.client_request_id, durable_event_id: null, origin: "user", text: body.text, intent: "auto", status: "delivered", disposition: "accepted", delivery_status: "delivered", last_error: null, created_at: new Date().toISOString(), attachments: [], turn: null };
+        return json(route, { disposition: "accepted", outcome: "sent", input_id: null, live_input_id: "live-1", client_request_id: body.client_request_id, intent: "auto", turn: null, queued: [this.receipt] });
+      }
+      if (p.endsWith("/inputs")) return json(route, this.receipt ? [this.receipt] : []);
+      if (p === "/api/timeline/sessions") return json(route, buildRailSessionsFixture(this.fixture.session));
+      if (p === "/api/auth/status") return json(route, { authenticated: true, user: { id: 1, email: "qa@longhouse.ai", display_name: "QA", role: "admin" } });
+      if (p === "/api/auth/methods") return json(route, { google: false, password: false, sso: false, sso_url: null });
+      if (p === "/api/auth/me") return json(route, { id: 1, email: "qa@longhouse.ai", name: "QA", role: "admin" });
+      return json(route, {});
+    });
+    this.page = await this.context.newPage();
+    this.page.on("pageerror", (err) => console.error("[pageerror]", err.message));
+    await this.page.goto(`${baseUrl}/timeline/${this.sessionId}`, { waitUntil: "load", timeout: 90_000 });
+    await this.page.locator('[data-testid="session-timeline-row"]').first().waitFor({ state: "visible", timeout: 30_000 });
+    await this.page.locator(".session-chat-composer textarea").waitFor({ state: "visible", timeout: 15_000 });
+    await sleep(600);
+    if (this.tape.reader === "away") {
+      await this.page.locator(".timeline-pane__list").hover();
+      await this.page.mouse.wheel(0, -900);
+      await sleep(400);
+    }
+  }
+
+  emit(type: string, payload: Record<string, unknown>) {
+    return this.page.evaluate(([t, p]) => (window as unknown as Win).__stream.emit(t as string, p), [type, { session_id: this.sessionId, server_now_ms: Date.now(), ...payload }] as const);
+  }
+
+  async apply(step: Step) {
+    if (step.kind === "activity") {
+      this.setActivity(step);
+      await this.emit("workspace_changed", { change_kind: "runtime", latest_event_id: this.seq++ });
+    } else if (step.kind === "preview") {
+      const p = { role: "assistant", event_id: 900_000 + this.seq++, event_origin: "live_provisional", updated_at: new Date().toISOString(), ...step.preview };
+      if (p.kind !== "thinking") this.workspace.session.transcript_preview = p;
+      await this.emit("workspace_changed", { change_kind: "transcript_preview", latest_event_id: p.event_id, transcript_preview: p });
+    } else if (step.kind === "ingest") {
+      this.workspace.session.transcript_preview = null;
+      if (this.receipt && step.items.some((i) => i.event?.role === "user")) this.receipt = { ...this.receipt, durable_event_id: "evt-user" };
+      if (step.served !== false) this.serve(step.items);
+      const tail = this.workspace.projection.items.slice(-PUSH_WINDOW) as Item[];
+      await this.emit("workspace_changed", { change_kind: "ingest", latest_event_id: this.seq++, transcript_preview: null, projection_delta: "follows" });
+      const snapshot = structuredClone(this.workspace.projection);
+      setTimeout(() => {
+        void this.emit("projection_delta", { delta: { ...snapshot, anchor_cursor: (tail[0].event as any)?.cursor, items: structuredClone(tail.slice(1)), has_more: false, next_cursor: null } }).catch(() => {});
+      }, FETCH_MS / 2);
+    } else if (step.kind === "send") {
+      const box = this.page.locator(".session-chat-composer textarea");
+      await box.fill(step.text);
+      await box.press("Enter");
+    } else if (step.kind === "drop-stream") {
+      await this.page.evaluate(() => (window as unknown as Win).__stream.drop());
+    } else {
+      await this.page.evaluate(() => (window as unknown as Win).__stream.back());
+      await this.emit("workspace_changed", { change_kind: "ingest", latest_event_id: this.seq++, replayed: true });
+    }
+  }
+
+  /** The host's page: a resent row replaces itself, as the projection does. */
+  serve(items: Item[]) {
+    const list = this.workspace.projection.items as Item[];
+    for (const raw of items) {
+      const item = structuredClone(raw);
+      const origin = (item.event as any)?.input_origin;
+      if (origin?.client_request_id === "@send") origin.client_request_id = this.requestId;
+      this.prepare(item);
+      const at = list.findIndex((held) => held.event?.id === item.event?.id);
+      if (at >= 0) list[at] = item;
+      else list.push(item);
+    }
+    this.workspace.projection.total = list.length;
+  }
+
+  async play(onMoment?: (label: string) => Promise<void>): Promise<Played> {
+    const truth: Played["truth"] = [];
+    await this.page.evaluate(() => (window as unknown as Win).__film.start());
+    this.t0 = Date.now();
+    const shift = (_key: string, value: unknown) => {
+      if (typeof value !== "string" || !value.startsWith("2030-01-01T")) return value;
+      return new Date(Date.parse(value) - TAPE_EPOCH + this.t0).toISOString();
+    };
+    this.tape.steps = JSON.parse(JSON.stringify(this.tape.steps), shift);
+    const end = this.tape.steps[this.tape.steps.length - 1].at;
+    const marks = [0.15, 0.4, 0.65, 0.9].map((f) => f * end);
+    for (const { at, step } of this.tape.steps) {
+      const wait = this.t0 + at - Date.now();
+      if (wait > 0) await sleep(wait);
+      while (onMoment && marks.length && at >= marks[0]) { marks.shift(); await onMoment(`${Math.round((at / end) * 100)}`); }
+      truth.push({ t: Date.now() - this.t0, step });
+      await this.apply(step);
+    }
+    await sleep(1_800);
+    if (onMoment) await onMoment("end");
+    const frames = await this.page.evaluate(() => (window as unknown as Win).__film.stop());
+    return { frames, truth };
+  }
+
+  async close() { await this.context?.close(); }
+}

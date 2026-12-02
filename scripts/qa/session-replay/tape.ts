@@ -1,0 +1,162 @@
+/**
+ * A tape is a session turn as a sequence of server facts: what the stream said
+ * and which rows the transcript served, in order. Two sources make one:
+ *
+ * - `tapeFromItems`: any stored transcript, replayed at a compressed clock with
+ *   the live previews a running turn would have sent. Works for every provider
+ *   and every session on a host, with no live capture.
+ * - the generated tapes in `states.ts`: one per UI state.
+ *
+ * `faults.ts` turns one tape into the same turn on a bad day.
+ */
+import { hydrateLiteProjection } from "../../../web/src/shared/api/liteTranscript";
+import type { AgentEvent, AgentSessionProjectionItem } from "../../../web/src/shared/api/agents";
+
+export type Item = AgentSessionProjectionItem;
+
+export type Step =
+  /** The server's work claim: what the dock may say. `null` lead: thinking. */
+  | { kind: "activity"; state: "thinking" | "executing" | "quiescent"; headline?: string; waiting?: "question" | "approval"; agents?: string[]; planDone?: number; planTotal?: number; /** Present this state key as is. */ present?: string }
+  /** A provisional frame (tool, thinking or reply text) ahead of its saved row. */
+  | { kind: "preview"; preview: Preview }
+  /** Saved rows. `served: false` is a host that saved them and serves nothing. */
+  | { kind: "ingest"; items: Item[]; served?: boolean }
+  | { kind: "send"; text: string }
+  | { kind: "drop-stream" }
+  | { kind: "reconnect" };
+
+export interface Preview {
+  kind: "tool" | "subagent" | "thinking" | "reply";
+  text: string;
+  tool_name?: string;
+  tool_call_id?: string;
+  tool_call_state?: "running" | "completed";
+  tool_intent?: string | null;
+  tool_output_text?: string | null;
+  timestamp: string;
+}
+
+export interface Tape {
+  name: string;
+  about: string;
+  provider: string;
+  /** Rows on the page before the first step. */
+  before: Item[];
+  steps: Array<{ at: number; step: Step }>;
+  /** Where the reader is: following the bottom, or scrolled up into the history. */
+  reader?: "pinned" | "away";
+  /** A card (question, approval) is allowed to change the dock's height. */
+  dockMayGrow?: boolean;
+  /** The sent text, when the tape sends one. */
+  sends?: string;
+}
+
+/** Tape time zero. The player shifts every stamp at or after it to the moment it plays. */
+export const TAPE_EPOCH = Date.parse("2030-01-01T00:00:00Z");
+
+export const isCall = (event: AgentEvent | null | undefined): event is AgentEvent =>
+  Boolean(event && event.role === "assistant" && event.tool_name);
+
+const isThought = (event: AgentEvent) =>
+  event.interaction_kind === "provider_reasoning" || event.item?.kind === "reasoning";
+
+/**
+ * Replay a stored turn. Real gaps are squeezed into [minMs, maxMs], so a
+ * two-hour turn plays in seconds and a burst stays a burst.
+ */
+export function tapeFromItems(
+  name: string,
+  provider: string,
+  items: Item[],
+  { from, limit = 120, minMs = 60, maxMs = 350 }: { from: number; limit?: number; minMs?: number; maxMs?: number },
+): Tape {
+  const before = items.slice(0, from);
+  const turn = items.slice(from, from + limit);
+  const steps: Tape["steps"] = [];
+  let at = 300;
+  let last = Number.NaN;
+  // A result settles its call, as the server's page does.
+  const calls = new Map<AgentEvent["id"], Item>();
+  for (const stored of turn) {
+    const stamp = new Date(TAPE_EPOCH + at).toISOString();
+    const item: Item = { ...stored, timestamp: stamp, event: stored.event ? { ...stored.event, timestamp: stamp } : stored.event };
+    const event = item.event;
+    const ms = Date.parse(stored.timestamp);
+    const gap = Number.isFinite(ms) && Number.isFinite(last) ? ms - last : minMs;
+    if (Number.isFinite(ms)) last = ms;
+    at += Math.min(maxMs, Math.max(minMs, gap / 20));
+    if (isCall(event)) {
+      calls.set(event.id, item);
+      const headline = event.tool_intent ?? event.tool_name!;
+      steps.push({ at, step: { kind: "activity", state: "executing", headline } });
+      steps.push({ at: at + 5, step: { kind: "preview", preview: toolPreview(event, "running") } });
+      at += 40;
+      steps.push({ at, step: { kind: "ingest", items: [{ ...item, event: { ...event, tool_call_state: "running" } }] } });
+      continue;
+    }
+    if (event && isThought(event) && event.content_text) {
+      steps.push({ at, step: { kind: "activity", state: "thinking" } });
+      steps.push({ at: at + 5, step: { kind: "preview", preview: { kind: "thinking", text: event.content_text, timestamp: event.timestamp } } });
+      at += 60;
+    } else if (event?.role === "assistant" && event.content_text) {
+      const text = event.content_text;
+      for (const part of [0.3, 0.7, 1]) {
+        steps.push({ at, step: { kind: "preview", preview: { kind: "reply", text: text.slice(0, Math.ceil(text.length * part)), timestamp: event.timestamp } } });
+        at += 40;
+      }
+    }
+    const call = event?.role === "tool" && turn.find((other) => isCall(other.event) && other.event.tool_call_id === event.tool_call_id);
+    const settled = call && calls.get(call.event!.id);
+    steps.push({ at, step: { kind: "ingest", items: settled ? [settled, item] : [item] } });
+  }
+  steps.push({ at: at + 300, step: { kind: "activity", state: "quiescent" } });
+  return { name, about: `${provider}: ${turn.length} stored rows replayed`, provider, before, steps };
+}
+
+export function toolPreview(event: AgentEvent, state: "running" | "completed", output?: string): Preview {
+  return {
+    kind: "tool",
+    text: event.tool_intent ?? event.tool_name!,
+    tool_name: event.tool_name!,
+    tool_call_id: event.tool_call_id ?? undefined,
+    tool_call_state: state,
+    tool_intent: event.tool_intent ?? null,
+    tool_output_text: output ?? null,
+    timestamp: event.timestamp,
+  };
+}
+
+interface Capture {
+  sessionId?: string;
+  workspace: { session: { id: string; provider: string }; projection: { items: Item[] } };
+  stream?: Array<{ atMs: number; event: string; data: any }>;
+}
+
+/**
+ * A capture-live-status.ts file. What the host streamed while it ran plays as
+ * it came; a capture of a quiet session replays its newest turn instead.
+ */
+export function tapeFromCapture(name: string, capture: Capture, limit: number): Tape {
+  const { session, projection } = capture.workspace;
+  const steps: Tape["steps"] = [];
+  for (const { atMs, event, data } of capture.stream ?? []) {
+    const at = atMs + 300;
+    if (event === "workspace_changed" && data.transcript_preview) {
+      const preview = data.transcript_preview;
+      steps.push({ at, step: { kind: "activity", state: preview.kind === "thinking" ? "thinking" : "executing", headline: preview.tool_intent ?? undefined } });
+      steps.push({ at: at + 5, step: { kind: "preview", preview: { ...preview, kind: preview.kind ?? (preview.tool_name ? "tool" : "reply") } } });
+    } else if (event === "projection_delta") {
+      steps.push({ at, step: { kind: "ingest", items: hydrateLiteProjection(data.delta).items } });
+    }
+  }
+  if (steps.length > 0) {
+    steps.push({ at: steps[steps.length - 1].at + 500, step: { kind: "activity", state: "quiescent" } });
+    return { name, about: `${session.provider}: recorded stream`, provider: session.provider, before: projection.items, steps };
+  }
+  const items = projection.items;
+  // The longest turn in the capture is the hardest one to keep calm.
+  const asks = items.flatMap((item, index) => (item.event?.role === "user" ? [index] : []));
+  const length = (at: number) => (asks.find((next) => next > at) ?? items.length) - at;
+  const from = asks.reduce((best, at) => (length(at) > length(best) ? at : best), asks[0] ?? Math.max(0, items.length - limit));
+  return tapeFromItems(name, session.provider, items, { from, limit });
+}

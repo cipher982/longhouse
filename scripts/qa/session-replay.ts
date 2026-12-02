@@ -1,0 +1,88 @@
+#!/usr/bin/env bun
+/**
+ * Session replay: does a live session page stay calm and truthful through a
+ * whole turn? Plays tapes (session-replay/) against the real SessionDetailPage
+ * in headless Chromium, samples every animation frame, and judges the frames:
+ * nothing disappears before its replacement is drawn, seen text stays (once),
+ * the reader's place holds, the dock keeps its height, work in progress is
+ * always named, and work does not pile up between messages.
+ *
+ *   bun scripts/qa/session-replay.ts [--only=a,b] [--faults=none,late_rows|all]
+ *       [--tape=file.json] [--strips] [--report] [--out=dir]
+ *
+ * --tape plays a recording made by capture-live-status.ts. Recordings are
+ * private session history: they live outside the repository.
+ * --strips also saves PNGs through the turn. --report judges but exits 0.
+ * Output: results.json, frames-<run>.json, story-<run>.txt and PNGs under --out.
+ */
+import "../playwright-store-auto.mjs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { chromium, type Browser } from "playwright";
+import { ensureFrontend } from "../ui/frontend";
+import { FAULTS } from "./session-replay/faults";
+import { dump, judge, type Check } from "./session-replay/judge";
+import { Player } from "./session-replay/player";
+import { stateTapes } from "./session-replay/states";
+import { tapeFromCapture, type Tape } from "./session-replay/tape";
+
+const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const only = arg("only")?.split(",").filter(Boolean);
+const faultArg = arg("faults") ?? "none";
+const faults = faultArg === "all" ? Object.keys(FAULTS) : faultArg.split(",");
+const outDir = arg("out") ?? path.join("/tmp/agents/session-replay", new Date().toISOString().replace(/[-:]/g, "").slice(0, 15));
+mkdirSync(outDir, { recursive: true });
+const BASE_URL = process.env.FRONTEND_URL ?? `http://127.0.0.1:${process.env.WEB_STABILITY_PORT ?? 47298}`;
+
+const file = arg("tape");
+let tapes: Tape[];
+if (file) {
+  tapes = [tapeFromCapture(path.basename(file, ".json"), JSON.parse(readFileSync(file, "utf8")), Number(arg("limit") ?? 80))];
+} else tapes = stateTapes().filter((t) => !only || only.includes(t.name));
+
+const results: Array<{ run: string; checks: Check[]; error?: string }> = [];
+const stop = await ensureFrontend(BASE_URL, { handleSignals: false, bundled: true });
+let browser: Browser | null = null;
+try {
+  browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"], executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
+  const chrome = browser;
+  const runs = tapes.flatMap((tape) => faults.map((fault) => ({ run: `${tape.name}.${fault}`, tape: FAULTS[fault](structuredClone(tape)) })));
+  const next = async (): Promise<void> => {
+    const job = runs.shift();
+    if (!job) return;
+    const player = new Player(job.tape);
+    try {
+      await player.open(chrome, BASE_URL);
+      const played = await player.play(async (label) => {
+        // A screenshot stalls the driver, so mid-turn ones are opt-in.
+        if (label !== "end" && !process.argv.includes("--strips")) return;
+        await player.page.screenshot({ path: path.join(outDir, `${job.run}-${label}.png`) }); });
+      writeFileSync(path.join(outDir, `frames-${job.run}.json`), JSON.stringify(played));
+      writeFileSync(path.join(outDir, `story-${job.run}.txt`), dump(played.frames));
+      results.push({ run: job.run, checks: judge(job.tape, played) });
+    } catch (error) {
+      results.push({ run: job.run, checks: [], error: String((error as Error).stack ?? error) });
+    } finally {
+      await player.close();
+    }
+    return next();
+  };
+  await Promise.all(Array.from({ length: Number(arg("jobs") ?? 3) }, next));
+} finally {
+  await browser?.close();
+  await stop();
+}
+
+results.sort((a, b) => a.run.localeCompare(b.run));
+let failed = 0;
+for (const r of results) {
+  console.log(`\n== ${r.run}`);
+  if (r.error) { failed += 1; console.log(`   ERROR ${r.error.split("\n").slice(0, 3).join("\n   ")}`); continue; }
+  for (const c of r.checks) {
+    if (!c.pass) failed += 1;
+    console.log(`   ${c.pass ? "ok  " : "FAIL"} ${c.name.padEnd(28)} ${String(c.value).padStart(7)} ${c.unit} (<= ${c.budget})${c.evidence ? `  ${c.evidence}` : ""}`);
+  }
+}
+writeFileSync(path.join(outDir, "results.json"), JSON.stringify({ results, failed }, null, 2));
+console.log(`\n${failed} failed checks over ${results.length} runs. ${path.join(outDir, "results.json")}`);
+process.exit(failed > 0 && !process.argv.includes("--report") ? 1 : 0);
