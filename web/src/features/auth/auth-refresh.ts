@@ -1,8 +1,9 @@
 /**
  * Single-flight 401 interceptor with automatic token refresh.
  *
- * Refresh and logout take the same browser-wide lock, so a refresh response
- * cannot install cookies after a logout cleared them. The server owns the rest:
+ * Refresh and logout share one lock (browser-wide where Web Locks exist, per tab
+ * over plain http), so a refresh response does not install cookies after a logout
+ * cleared them. The server owns the rest:
  * it replays a rotation whose response was lost and rejects a revoked family.
  */
 
@@ -90,13 +91,26 @@ export function refreshAccessToken(): Promise<boolean> {
  * browser still holds the previous token, and logout accepts that one.
  */
 export async function withRefreshesStopped<T>(operation: () => Promise<T>): Promise<T> {
-  if (typeof navigator !== "undefined" && navigator.locks) {
-    return navigator.locks.request(AUTH_LOCK_NAME, { mode: "exclusive", steal: true }, operation);
-  }
   refreshController?.abort();
-  const run = operation();
-  tabLogout = run.catch(() => undefined);
-  return run;
+  const started: Promise<T>[] = [];
+  const run = () => {
+    const result = operation();
+    started.push(result);
+    return result;
+  };
+  if (typeof navigator === "undefined" || !navigator.locks) {
+    const result = run();
+    tabLogout = result.catch(() => undefined);
+    return result;
+  }
+  try {
+    return await navigator.locks.request(AUTH_LOCK_NAME, { mode: "exclusive", steal: true }, run);
+  } catch (error) {
+    // A logout in another tab took the lock too. This one is still running, and
+    // its own result is the answer.
+    if (started.length > 0) return started[0];
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------

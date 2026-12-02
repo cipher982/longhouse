@@ -178,4 +178,17 @@ describe("refresh and logout share one lock", () => {
     expect(await refresh).toBe(false);
     expect(fetchMock).toHaveBeenCalledOnce();
   });
+
+  it("reports its own result when another tab's logout takes the lock", async () => {
+    installLocks();
+    let finish = (_result: string) => {};
+    const first = withRefreshesStopped(
+      () => new Promise<string>((resolve) => (finish = resolve)),
+    );
+    await Promise.resolve();
+    await withRefreshesStopped(async () => "other tab");
+    finish("this tab");
+
+    expect(await first).toBe("this tab");
+  });
 });
