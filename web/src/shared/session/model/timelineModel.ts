@@ -123,7 +123,7 @@ function interactionAggregate(interaction: ToolInteraction): ToolAggregate | nul
 /**
  * Content-aware demotion for shell tools (Change B). A completed, successful
  * shell call whose command classifies as read-only demotes to noise and may
- * join exploration runs. Pending/running/orphan/dropped calls and nonzero
+ * join exploration runs. Pending/running/orphan/dropped/failed calls and nonzero
  * exits never demote — errors and in-flight work must stay full-size.
  * Cached per interaction: this is consulted from render paths.
  */
@@ -139,7 +139,8 @@ export function getShellSalience(interaction: ToolInteraction): ShellSalience | 
     interaction.pairing !== "orphan" &&
     interaction.pairing !== "pending" &&
     !isToolInteractionDropped(interaction) &&
-    !isToolInteractionRunning(interaction)
+    !isToolInteractionRunning(interaction) &&
+    interaction.callEvent?.tool_call_state !== "failed"
   ) {
     const exitCode = getToolExitCode(interaction);
     // A lite page cuts long commands; a mutating tail past the cut must not

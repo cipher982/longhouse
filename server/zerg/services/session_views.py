@@ -1366,12 +1366,15 @@ class ToolCallState(str, Enum):
       is still active and recent.
     - ``completed``: a paired tool result has been observed.
     - ``dropped``: the result will never arrive (session is closed, or the
-      call is older than the dropped-tool age threshold).
+      call is older than the dropped-tool age threshold), or the background
+      task it started was cancelled.
+    - ``failed``: the provider marked the call's result as an error.
     """
 
     RUNNING = "running"
     COMPLETED = "completed"
     DROPPED = "dropped"
+    FAILED = "failed"
 
 
 class EventMediaRefResponse(UTCBaseModel):
@@ -1468,6 +1471,13 @@ class ItemFactsResponse(UTCBaseModel):
     intent: Optional[str] = Field(None, description="The agent's stated purpose for a tool call")
     end_reason: Optional[Literal["completed", "interrupted", "aborted", "error", "length", "hook_continued", "unknown"]] = Field(
         None, description="Why the turn ended"
+    )
+    outcome: Optional[Literal["failed", "background"]] = Field(
+        None,
+        description=(
+            "How a tool call ended: failed (the provider marked its result an error) "
+            "or background (it returned a handle to work that keeps running)"
+        ),
     )
 
 
@@ -1577,7 +1587,7 @@ class EventResponse(UTCBaseModel):
     tool_call_state: Optional[ToolCallState] = Field(
         None,
         description=(
-            "Lifecycle of an assistant tool call: running|completed|dropped. "
+            "Lifecycle of an assistant tool call: running|completed|dropped|failed. "
             "Set only on assistant events that have tool_name. Server-authoritative."
         ),
     )

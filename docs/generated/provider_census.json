@@ -9,7 +9,7 @@
     "opencode",
     "pi"
   ],
-  "file_count": 357,
+  "file_count": 358,
   "files": [
     {
       "path": "desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/ActionSink.swift",
@@ -1199,6 +1199,14 @@
     {
       "path": "server/tests_lite/test_agents_storage_v2_session_reads.py",
       "providers": [
+        "claude",
+        "cursor"
+      ]
+    },
+    {
+      "path": "server/tests_lite/test_antigravity_background_tasks.py",
+      "providers": [
+        "antigravity",
         "claude",
         "cursor"
       ]
@@ -2490,6 +2498,7 @@
     {
       "path": "server/zerg/provider_contract/provider_interaction_semantics.py",
       "providers": [
+        "antigravity",
         "claude",
         "codex",
         "omp",
@@ -2992,6 +3001,7 @@
     {
       "path": "server/zerg/services/tool_presentation.py",
       "providers": [
+        "antigravity",
         "codex",
         "cursor"
       ]

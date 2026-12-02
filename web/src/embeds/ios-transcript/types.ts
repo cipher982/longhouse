@@ -68,6 +68,7 @@ export interface TranscriptItem {
   body?: string | null;
   fullBody?: string | null;
   collapsed?: boolean;
+  /** Tool rows: running, done, failed, `exit N`, dropped or orphan. */
   status?: string | null;
   duration?: string | null;
   input?: string | null;

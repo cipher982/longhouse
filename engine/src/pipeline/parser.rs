@@ -22,7 +22,8 @@ use anyhow::{Context, Result};
 
 pub use crate::pipeline::items::ItemFacts;
 use crate::pipeline::items::{
-    description_intent, phase_from_stop_reason, EndReason, Phase, PhaseSource, Visibility,
+    description_intent, phase_from_stop_reason, EndReason, Phase, PhaseSource, ToolOutcome,
+    Visibility,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -6407,6 +6408,242 @@ fn antigravity_strip_result_header(text: &str) -> &str {
     }
 }
 
+fn antigravity_status(obj: &RawLine) -> Option<&str> {
+    obj.status.as_ref().and_then(Value::as_str).map(str::trim)
+}
+
+/// `Tool is running as a background task with task id: <conversation>/task-N`:
+/// the handle a backgrounded `run_command` or `schedule` returns. `task-N` is
+/// the step index of this very record, and every later notice, poll and kill
+/// names the task by it.
+fn antigravity_background_task_id(text: &str) -> Option<String> {
+    let marker = "running as a background task with task id:";
+    let at = text.find(marker)? + marker.len();
+    let id = text[at..].split_whitespace().next()?;
+    antigravity_task_suffix(id)
+}
+
+/// `task-N` from `<conversation uuid>/task-N`.
+fn antigravity_task_suffix(id: &str) -> Option<String> {
+    let (conversation, task) = id.trim().trim_matches('"').rsplit_once('/')?;
+    let digits = task.strip_prefix("task-")?;
+    (Uuid::parse_str(conversation).is_ok()
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit()))
+    .then(|| task.to_string())
+}
+
+#[derive(Debug, PartialEq)]
+enum AntigravityTaskEvent {
+    Finished,
+    Cancelled,
+    /// A `schedule` timer came due; the body is its prompt.
+    TimerFired,
+}
+
+#[derive(Debug)]
+struct AntigravityTaskNotice<'a> {
+    task_id: String,
+    event: AntigravityTaskEvent,
+    /// The message the runtime addressed to the model, envelope removed.
+    body: &'a str,
+    /// What the task printed, for a finished or cancelled task.
+    result: Option<&'a str>,
+}
+
+/// A runtime message about one background task: `[Message] timestamp=...
+/// sender=<conversation>/task-N priority=... content=<body>`. Progress pings
+/// ("Background command is still running after 90s") are not notices; they
+/// stay ordinary system context.
+fn antigravity_task_notice(text: &str) -> Option<AntigravityTaskNotice<'_>> {
+    let message = &text[text.find("[Message] ")?..];
+    let sender_at = message.find(" sender=")? + " sender=".len();
+    let sender = message[sender_at..].split_whitespace().next()?;
+    let task_id = antigravity_task_suffix(sender)?;
+    let content_at = sender_at + message[sender_at..].find(" content=")? + " content=".len();
+    let mut body = &message[content_at..];
+    if let Some(end) = body.rfind("</SYSTEM_MESSAGE>") {
+        body = &body[..end];
+    }
+    let body = body.trim();
+    if body.starts_with("Background command is still running") {
+        return None;
+    }
+    let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
+    let (event, result) =
+        if first.starts_with("Task id ") && first.ends_with("finished with result:") {
+            (AntigravityTaskEvent::Finished, Some(rest.trim()))
+        } else if first.starts_with("Task id ") && first.ends_with("was canceled with result:") {
+            (AntigravityTaskEvent::Cancelled, Some(rest.trim()))
+        } else if first.starts_with("Task id ") {
+            return None;
+        } else {
+            (AntigravityTaskEvent::TimerFired, None)
+        };
+    Some(AntigravityTaskNotice {
+        task_id,
+        event,
+        body,
+        result: result.filter(|text| !text.is_empty()),
+    })
+}
+
+/// `[Notice] All your subagents and background tasks have been stopped due to
+/// server restart.`, sent by `system`, not by a task.
+fn antigravity_all_tasks_stopped(text: &str) -> bool {
+    text.contains("sender=system ")
+        && text.contains("[Notice] All your subagents and background tasks have been stopped")
+}
+
+/// What a `manage_task` result says about its task's state. A task can end
+/// without a notice of its own (a timer that ran out unseen); the poll or the
+/// refused kill is then the only record that it is over.
+fn antigravity_task_status_fact(
+    call: &PendingAntigravityCall,
+    text: &str,
+    at: DateTime<Utc>,
+    line_offset: u64,
+    facts: &mut Vec<ParsedProviderFact>,
+) {
+    let Some(task_id) = call.task.as_deref() else {
+        return;
+    };
+    let reported = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Status: "))
+        .or_else(|| {
+            let at =
+                text.find("task is not running (status: ")? + "task is not running (status: ".len();
+            text[at..].split(')').next()
+        })
+        .map(str::trim);
+    let status = match reported {
+        Some("DONE" | "CLEARED") => "completed",
+        Some("CANCELLED" | "CANCELED") => "cancelled",
+        _ if text.trim_end().ends_with("cancelled.") && text.contains(&format!("/{task_id}\"")) => {
+            "cancelled"
+        }
+        _ => return,
+    };
+    push_bounded_provider_fact(
+        facts,
+        "delegation.task_notification",
+        at,
+        line_offset,
+        json!({
+            "task_id": task_id,
+            "status": status,
+            "source": "antigravity_task_status",
+        }),
+    );
+}
+
+fn antigravity_task_notice_facts(
+    notice: &AntigravityTaskNotice<'_>,
+    at: DateTime<Utc>,
+    line_offset: u64,
+    facts: &mut Vec<ParsedProviderFact>,
+) {
+    let mut payload = serde_json::Map::new();
+    payload.insert("task_id".to_string(), json!(notice.task_id));
+    let status = match notice.event {
+        AntigravityTaskEvent::Finished => "completed",
+        AntigravityTaskEvent::Cancelled => "cancelled",
+        AntigravityTaskEvent::TimerFired => "fired",
+    };
+    payload.insert("status".to_string(), json!(status));
+    if notice.event == AntigravityTaskEvent::TimerFired {
+        payload.insert(
+            "summary".to_string(),
+            json!(bounded_text(notice.body, 1_000)),
+        );
+    }
+    payload.insert("source".to_string(), json!("antigravity_task_notice"));
+    push_bounded_provider_fact(
+        facts,
+        "delegation.task_notification",
+        at,
+        line_offset,
+        Value::Object(payload),
+    );
+    // A timer that fired or a task that was cancelled is no longer pending.
+    if notice.event != AntigravityTaskEvent::Finished {
+        push_bounded_provider_fact(
+            facts,
+            "delegation.scheduled",
+            at,
+            line_offset,
+            json!({ "task_id": notice.task_id, "action": "delete" }),
+        );
+    }
+}
+
+fn antigravity_task_started_facts(
+    call: &PendingAntigravityCall,
+    task_id: &str,
+    text: &str,
+    at: DateTime<Utc>,
+    line_offset: u64,
+    facts: &mut Vec<ParsedProviderFact>,
+) {
+    let description = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Task Description:"))
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let summary = call
+        .intent
+        .as_deref()
+        .filter(|intent| !intent.is_empty())
+        .or(description);
+    let mut payload = serde_json::Map::new();
+    payload.insert("task_id".to_string(), json!(task_id));
+    payload.insert("tool_use_id".to_string(), json!(call.id));
+    payload.insert("tool_name".to_string(), json!(call.name));
+    payload.insert("status".to_string(), json!("running"));
+    if let Some(summary) = summary {
+        payload.insert("summary".to_string(), json!(bounded_text(summary, 500)));
+    }
+    payload.insert("source".to_string(), json!("antigravity_task_started"));
+    push_bounded_provider_fact(
+        facts,
+        "delegation.background",
+        at,
+        line_offset,
+        Value::Object(payload),
+    );
+    if let Some((seconds, prompt)) = &call.schedule {
+        let mut payload = serde_json::Map::new();
+        payload.insert("task_id".to_string(), json!(task_id));
+        payload.insert("action".to_string(), json!("create"));
+        payload.insert("recurring".to_string(), json!(false));
+        if let Some(seconds) = seconds {
+            payload.insert(
+                "schedule".to_string(),
+                json!(antigravity_delay_text(*seconds)),
+            );
+        }
+        if let Some(prompt) = prompt {
+            payload.insert("prompt".to_string(), json!(bounded_text(prompt, 500)));
+        }
+        push_bounded_provider_fact(
+            facts,
+            "delegation.scheduled",
+            at,
+            line_offset,
+            Value::Object(payload),
+        );
+    }
+}
+
+fn antigravity_delay_text(seconds: u64) -> String {
+    match seconds {
+        s if s % 3_600 == 0 && s > 0 => format!("in {}h", s / 3_600),
+        s if s % 60 == 0 && s > 0 => format!("in {}m", s / 60),
+        s => format!("in {s}s"),
+    }
+}
+
 fn antigravity_tool_name_from_type(event_type: &str) -> String {
     event_type.trim().to_ascii_lowercase().replace('_', "-")
 }
@@ -6425,6 +6662,12 @@ struct PendingAntigravityCall {
     id: String,
     name: String,
     action: Option<String>,
+    /// The call's own `toolSummary`, carried to a background task it starts.
+    intent: Option<String>,
+    /// A `schedule` call's `DurationSeconds` and `Prompt`.
+    schedule: Option<(Option<u64>, Option<String>)>,
+    /// The `task-N` a `manage_task` call names.
+    task: Option<String>,
 }
 
 #[derive(Default)]
@@ -6434,6 +6677,12 @@ struct AntigravityPending {
 
     /// The step_index the next result is expected at.
     next_result_step: Option<u64>,
+
+    /// The highest step_index handled. Antigravity sometimes writes a
+    /// background-task handle again, right after itself or thousands of steps
+    /// later; the copy is not a new result. Steps otherwise only increase (200
+    /// transcripts surveyed 2026-12-02).
+    max_step: Option<u64>,
 }
 
 fn antigravity_unwrap_quoted_str(raw: &str) -> String {
@@ -6633,6 +6882,33 @@ fn extract_antigravity_events(
     facts: &mut Vec<ParsedProviderFact>,
     pending: &mut AntigravityPending,
 ) {
+    let max_step = pending.max_step;
+    if let (Some(step), Some(max)) = (obj.step_index, max_step) {
+        if step <= max {
+            return;
+        }
+    }
+    extract_antigravity_record(
+        obj,
+        session_id,
+        line_offset,
+        raw_line,
+        events,
+        facts,
+        pending,
+    );
+    pending.max_step = obj.step_index.max(max_step);
+}
+
+fn extract_antigravity_record(
+    obj: &RawLine,
+    session_id: &str,
+    line_offset: u64,
+    raw_line: &str,
+    events: &mut Vec<ParsedEvent>,
+    facts: &mut Vec<ParsedProviderFact>,
+    pending: &mut AntigravityPending,
+) {
     let event_type = obj.r#type.as_deref().unwrap_or("");
     let source = obj.source.as_deref().unwrap_or("");
     let timestamp = antigravity_timestamp(obj);
@@ -6725,6 +7001,25 @@ fn extract_antigravity_events(
     }
 
     if event_type == "PLANNER_RESPONSE" && source == "MODEL" {
+        // A model call that failed outright (an HTTP 503 after retries)
+        // keeps its partial thinking and names the failure in `error`.
+        if antigravity_status(obj) == Some("ERROR") {
+            if let Some(message) = obj
+                .error
+                .as_ref()
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|message| !message.is_empty())
+            {
+                push_bounded_provider_fact(
+                    facts,
+                    "step.api_error",
+                    timestamp,
+                    line_offset,
+                    json!({ "error": bounded_text(message, 500) }),
+                );
+            }
+        }
         if let Some(thinking) = obj
             .thinking
             .as_ref()
@@ -6813,15 +7108,44 @@ fn extract_antigravity_events(
                 .and_then(|args| args.get("action").and_then(Value::as_str))
                 .map(antigravity_unwrap_quoted_str)
                 .filter(|value| !value.is_empty());
-            fresh.push_back(PendingAntigravityCall {
-                id: call_id.clone(),
-                name: tool_name.to_string(),
-                action,
-            });
             let intent = parsed_args.as_ref().and_then(|args| {
                 args.get("toolSummary")
                     .and_then(Value::as_str)
                     .map(str::to_string)
+            });
+            let schedule = tool_name.eq_ignore_ascii_case("schedule").then(|| {
+                let arg = |key: &str| {
+                    parsed_args
+                        .as_ref()
+                        .and_then(|args| args.get(key))
+                        .and_then(Value::as_str)
+                        .map(antigravity_unwrap_quoted_str)
+                        .filter(|value| !value.is_empty())
+                };
+                let seconds = parsed_args
+                    .as_ref()
+                    .and_then(|args| args.get("DurationSeconds"))
+                    .and_then(|value| value.as_u64())
+                    .or_else(|| arg("DurationSeconds").and_then(|text| text.parse().ok()));
+                (seconds, arg("Prompt"))
+            });
+            fresh.push_back(PendingAntigravityCall {
+                id: call_id.clone(),
+                name: tool_name.to_string(),
+                action,
+                intent: intent.as_deref().map(antigravity_unwrap_quoted_str),
+                schedule,
+                task: tool_name
+                    .eq_ignore_ascii_case("manage_task")
+                    .then(|| {
+                        parsed_args
+                            .as_ref()
+                            .and_then(|args| args.get("TaskId"))
+                            .and_then(Value::as_str)
+                            .map(antigravity_unwrap_quoted_str)
+                            .and_then(|id| antigravity_task_suffix(&id))
+                    })
+                    .flatten(),
             });
             events.push(ParsedEvent {
                 item: ItemFacts::intent(intent.as_deref()),
@@ -6852,6 +7176,7 @@ fn extract_antigravity_events(
         *pending = AntigravityPending {
             calls: fresh,
             next_result_step: obj.step_index.map(|step| step + 1),
+            ..AntigravityPending::default()
         };
     }
 
@@ -6934,9 +7259,11 @@ fn extract_antigravity_events(
             }
         }
         let is_assistant = source == "MODEL" && event_type.ends_with("_RESPONSE");
+        // SYSTEM_SDK is the harness's own injected context (PreInvocation
+        // hooks); like SYSTEM it is a message to the model, never a tool result.
         let role = if is_assistant {
             Role::Assistant
-        } else if source == "SYSTEM" {
+        } else if source == "SYSTEM" || source == "SYSTEM_SDK" {
             Role::System
         } else {
             Role::Tool
@@ -6944,6 +7271,9 @@ fn extract_antigravity_events(
         let is_tool_role = matches!(role, Role::Tool);
         let tool_call_id = result_tool_call_id;
 
+        let notice = matches!(role, Role::System)
+            .then(|| antigravity_task_notice(text))
+            .flatten();
         let (content_text, tool_name, tool_output_text, raw_type) = match &role {
             Role::Tool => (
                 None,
@@ -6958,9 +7288,37 @@ fn extract_antigravity_events(
                 Some(antigravity_strip_result_header(text).to_string()),
                 "antigravity_tool_result",
             ),
-            Role::System => (Some(text.to_string()), None, None, "antigravity_system"),
+            Role::System => match &notice {
+                Some(notice) => (
+                    Some(notice.body.to_string()),
+                    None,
+                    None,
+                    "antigravity_task_notification",
+                ),
+                None => (Some(text.to_string()), None, None, "antigravity_system"),
+            },
             _ => (Some(text.to_string()), None, None, "antigravity_assistant"),
         };
+        if let Some(notice) = &notice {
+            antigravity_task_notice_facts(notice, timestamp, line_offset, facts);
+        } else if matches!(role, Role::System) && antigravity_all_tasks_stopped(text) {
+            // The runtime restarted and dropped every background task without a
+            // notice for each; `*` ends every task started before this point.
+            push_bounded_provider_fact(
+                facts,
+                "delegation.task_notification",
+                timestamp,
+                line_offset,
+                json!({
+                    "task_id": "*",
+                    "status": "cancelled",
+                    "source": "antigravity_all_tasks_stopped",
+                }),
+            );
+        }
+        if let (true, Some(call)) = (is_tool_role, result_call.as_ref()) {
+            antigravity_task_status_fact(call, text, timestamp, line_offset, facts);
+        }
         // Antigravity names no phase: a planner step that calls tools narrates
         // the work, and one that calls none is the answer.
         let item = if raw_type == "antigravity_assistant" && event_type == "PLANNER_RESPONSE" {
@@ -6976,6 +7334,27 @@ fn extract_antigravity_events(
                 },
                 PhaseSource::Derived,
             )
+        } else if is_tool_role {
+            match antigravity_status(obj) {
+                Some("ERROR") => ItemFacts::tool_outcome(ToolOutcome::Failed),
+                Some("RUNNING") => {
+                    match (result_call.as_ref(), antigravity_background_task_id(text)) {
+                        (Some(call), Some(task_id)) => {
+                            antigravity_task_started_facts(
+                                call,
+                                &task_id,
+                                text,
+                                timestamp,
+                                line_offset,
+                                facts,
+                            );
+                            ItemFacts::tool_outcome(ToolOutcome::Background)
+                        }
+                        _ => ItemFacts::default(),
+                    }
+                }
+                _ => ItemFacts::default(),
+            }
         } else {
             ItemFacts::default()
         };

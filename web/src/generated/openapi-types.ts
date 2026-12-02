@@ -4361,7 +4361,7 @@ export interface components {
              * @description Durable event id that replaced this provisional event
              */
             reconciled_event_id?: number | null;
-            /** @description Lifecycle of an assistant tool call: running|completed|dropped. Set only on assistant events that have tool_name. Server-authoritative. */
+            /** @description Lifecycle of an assistant tool call: running|completed|dropped|failed. Set only on assistant events that have tool_name. Server-authoritative. */
             tool_call_state?: components["schemas"]["ToolCallState"] | null;
             /**
              * Media Refs
@@ -4597,6 +4597,11 @@ export interface components {
              * @description Why the turn ended
              */
             end_reason?: ("completed" | "interrupted" | "aborted" | "error" | "length" | "hook_continued" | "unknown") | null;
+            /**
+             * Outcome
+             * @description How a tool call ended: failed (the provider marked its result an error) or background (it returned a handle to work that keeps running)
+             */
+            outcome?: ("failed" | "background") | null;
         };
         /**
          * LastTurnResponse
@@ -9941,10 +9946,12 @@ export interface components {
          *       is still active and recent.
          *     - ``completed``: a paired tool result has been observed.
          *     - ``dropped``: the result will never arrive (session is closed, or the
-         *       call is older than the dropped-tool age threshold).
+         *       call is older than the dropped-tool age threshold), or the background
+         *       task it started was cancelled.
+         *     - ``failed``: the provider marked the call's result as an error.
          * @enum {string}
          */
-        ToolCallState: "running" | "completed" | "dropped";
+        ToolCallState: "running" | "completed" | "dropped" | "failed";
         /**
          * ToolPresentationChildResponse
          * @description One structurally recovered operation inside a provider wrapper.

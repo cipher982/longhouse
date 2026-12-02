@@ -77,7 +77,7 @@ class RenderRecord:
     # user-visible provider control markup.
     interaction_kind: str | None = None
     # Canonical item facts (engine/src/pipeline/items.rs): phase and its
-    # source, reasoning visibility, tool intent, turn end. None when the parser
+    # source, reasoning visibility, tool intent, turn end, tool outcome. None when the parser
     # asserts nothing, which keeps such records byte-identical.
     item: dict[str, str] | None = None
 
@@ -90,6 +90,10 @@ ITEM_FACT_VALUES: dict[str, frozenset[str] | None] = {
     "visibility": frozenset({"full", "summary", "withheld"}),
     "end_reason": frozenset({"completed", "interrupted", "aborted", "error", "length", "hook_continued", "unknown"}),
     "intent": None,
+    # How a tool call ended when its result row says more than "here is the
+    # output": the provider marked it an error, or it returned a handle to
+    # work that keeps running in the background.
+    "outcome": frozenset({"failed", "background"}),
 }
 MAX_INTENT_BYTES = 2048
 

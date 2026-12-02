@@ -1081,6 +1081,55 @@ describe("TimelinePane", () => {
     expect(row).toHaveClass("tl-action--dropped");
   });
 
+  it("marks a server-failed call as an error even when its output carries no exit code", () => {
+    const failedCall = (toolName: string, input: Record<string, unknown>, key: string): TimelineItem => ({
+      kind: "tool",
+      interaction: {
+        key,
+        toolName,
+        callEvent: {
+          id: `${key}:call`,
+          role: "assistant",
+          content_text: null,
+          tool_name: toolName,
+          tool_input_json: input,
+          tool_output_text: null,
+          tool_call_id: key,
+          tool_call_state: "failed",
+          timestamp: "2026-03-19T16:47:00Z",
+          in_active_context: true,
+        },
+        resultEvent: {
+          id: `${key}:result`,
+          role: "tool",
+          content_text: null,
+          tool_name: toolName,
+          tool_input_json: null,
+          tool_output_text: "permission denied",
+          tool_call_id: key,
+          timestamp: "2026-03-19T16:47:02Z",
+          in_active_context: true,
+        },
+        pairing: "id",
+        anchorId: 2,
+        timestamp: "2026-03-19T16:47:00Z",
+      },
+    });
+    renderPane([
+      failedCall("Bash", { command: "make deploy" }, "failed-shell"),
+      failedCall("Read", { file_path: "/etc/shadow" }, "failed-read"),
+    ]);
+
+    const [shell, read] = screen.getAllByTestId("session-timeline-row");
+    expect(shell).toHaveAttribute("data-status", "error");
+    expect(shell).toHaveClass("tl-action--error");
+    expect(shell.querySelector(".tl-chip--error")?.textContent).toBe("failed");
+    expect(read).toHaveAttribute("data-tool-tier", "context");
+    expect(read).toHaveAttribute("data-status", "error");
+    expect(read).toHaveClass("tl-context--error");
+    expect(read.querySelector(".tl-chip--error")?.textContent).toBe("failed");
+  });
+
   it("renders provider-native free-form tool input without crashing the timeline", () => {
     const item = makePendingToolItem("running");
     if (item.kind !== "tool") throw new Error("expected tool fixture");

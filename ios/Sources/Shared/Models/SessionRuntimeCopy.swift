@@ -59,16 +59,27 @@ extension SessionDetail {
         return nil
     }
 
-    /// The newest thing the agent is doing: the running tool's command or its
-    /// latest output line. Only while executing — an idle session has nothing
-    /// live to say. The agent's own reply is not activity: it is already in
-    /// the transcript, and repeating it under "Thinking" read as a second copy.
+    /// The newest thing the agent is doing: the running tool's command, its
+    /// summary, or its latest output line. Only while executing — an idle
+    /// session has nothing live to say. The agent's own reply is not activity:
+    /// it is already in the transcript, and repeating it under "Thinking" read
+    /// as a second copy.
+    ///
+    /// The live preview names its input by what it is: `command` only for a
+    /// shell tool (tool-tiers `shell_classifier.shell_tools`), `summary` for
+    /// every other tool.
+    /// So only a `command` reads as a shell line with `$ `; a summary such as
+    /// "Stop task-22740" is shown plainly.
     var runtimeTailLine: String? {
         guard isSessionExecuting, let preview = transcriptPreview, preview.isStale != true else { return nil }
         if let toolName = preview.toolName, !toolName.isEmpty {
-            if let command = preview.toolInputJSON?["command"], case .string(let value) = command {
+            if case .string(let value)? = preview.toolInputJSON?["command"] {
                 let line = Self.firstMeaningfulLine(value)
                 if !line.isEmpty { return "$ " + line }
+            }
+            if case .string(let value)? = preview.toolInputJSON?["summary"] {
+                let line = Self.firstMeaningfulLine(value)
+                if !line.isEmpty { return line }
             }
             if let output = preview.toolOutputText, let line = Self.lastMeaningfulLine(output) {
                 return line
