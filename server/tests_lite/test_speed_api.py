@@ -218,3 +218,28 @@ def test_web_vitals_beacon_observes_histograms_with_a_bounded_page_label():
     assert _sample("web_vitals_seconds", lcp) == before[0] + 1
     assert _sample("web_vitals_cls", cls) == before[1] + 1
     assert _sample("web_vitals_seconds", {"name": "TTFB", "page": "other"}) == before[2] + 1
+
+
+@pytest.mark.parametrize(
+    ("health", "expected"),
+    [
+        ({"session_count": 0, "oldest_age_seconds": None}, {"ok": True, "available": True}),
+        ({"session_count": 1, "oldest_age_seconds": 300}, {"ok": False, "available": True}),
+        (None, {"ok": None, "available": False}),
+    ],
+)
+def test_selfcheck_reports_unserved_rows_without_failing_the_realtime_canary(monkeypatch, health, expected):
+    from zerg.routers import telemetry
+    from zerg.services import catalog_read_gateway
+
+    def read():
+        if health is None:
+            raise catalog_read_gateway.CatalogReadError("catalog_unavailable", "down")
+        return health
+
+    monkeypatch.setattr(catalog_read_gateway, "unserved_render_health", read)
+    monkeypatch.setattr(telemetry, "canary_selfcheck", lambda window_s=900: {"ok": True})
+    monkeypatch.setattr("zerg.speed.report.speed_selfcheck", lambda: {"ok": True})
+    result = asyncio.run(telemetry.telemetry_selfcheck())
+    assert result["ok"] is True
+    assert expected.items() <= result["unserved_rows"].items()

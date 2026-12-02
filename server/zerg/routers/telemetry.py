@@ -727,7 +727,9 @@ async def telemetry_selfcheck(window_s: int = 900) -> dict:
 
     Sauron polls this canary-token-protected endpoint. ``speed`` fails when a
     non-diagnostic SLO in config/speed-slos.toml is over target over the last
-    hour with at least 20 samples (zerg/speed/query.py).
+    hour with at least 20 samples (zerg/speed/query.py). ``unserved_rows`` is
+    its own verdict, not part of ``ok``: it is not a realtime fault, and Sauron
+    pages it under its own key.
     """
     from zerg.speed.report import speed_selfcheck
 
@@ -735,7 +737,20 @@ async def telemetry_selfcheck(window_s: int = 900) -> dict:
     speed = await asyncio.to_thread(speed_selfcheck)
     result["speed"] = speed
     result["ok"] = bool(result["ok"] and speed["ok"])
+    result["unserved_rows"] = await asyncio.to_thread(unserved_rows_selfcheck)
     return result
+
+
+def unserved_rows_selfcheck() -> dict:
+    """Saved transcript rows that no reader is served. An unreadable catalog is unknown, never ok."""
+    from zerg.services.catalog_read_gateway import CatalogReadError
+    from zerg.services.catalog_read_gateway import unserved_render_health
+
+    try:
+        health = unserved_render_health()
+    except CatalogReadError:
+        return {"ok": None, "available": False}
+    return {"ok": health.get("session_count") == 0, "available": True, **health}
 
 
 def canary_selfcheck(window_s: int = 900) -> dict:

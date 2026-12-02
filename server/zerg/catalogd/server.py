@@ -1219,6 +1219,9 @@ class CatalogDaemon:
         "storage.session.title.dependency.health.v2": _Route(
             "_read_storage_title_dependency_health", frozenset(), "title dependency health takes no parameters"
         ),
+        "storage.render.unserved.health.v2": _Route(
+            "_read_unserved_render_health", frozenset(), "unserved render health takes no parameters"
+        ),
         "storage.session.delete.v2": _Route(
             "_delete_storage_session",
             frozenset({"deleted_at", "deletion_id", "reason", "session_id"}),
@@ -3793,6 +3796,11 @@ class CatalogDaemon:
         # keep those repeated health scans off the two queue-free user slots.
         result = await self._run_projector_read_store(self._store.read_storage_title_dependency_health)
         self._title_health_cache = (now, result)
+        return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _read_unserved_render_health(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        assert self._store is not None
+        result = await self._run_projector_read_store(self._store.read_unserved_render_health)
         return CatalogRpcResponse(id=request.id, result=result)
 
     async def _delete_storage_session(self, request: CatalogRpcRequest) -> CatalogRpcResponse:

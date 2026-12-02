@@ -82,6 +82,9 @@ from zerg.provider_contract.session_visibility_policy import effective_system_hi
 from zerg.provider_contract.session_visibility_policy import primary_worker_only_clause
 from zerg.provider_contract.session_visibility_policy import title_origin_eligible_clause
 
+# A host rebuild takes seconds; a saved row unserved for longer than this is stuck.
+UNSERVED_RENDER_AFTER = timedelta(minutes=2)
+
 
 class StorageMixin:
     def delete_storage_session(
@@ -1267,6 +1270,62 @@ class StorageMixin:
                 "incident_id": incident_key,
                 "commit_seq": str(commit_seq),
             }
+
+    def read_unserved_render_health(self) -> dict[str, Any]:
+        """Saved rows no reader is served, oldest first.
+
+        A generation started by a parser revision bump is held (`pending`) until
+        it covers the served one; its objects reach no reader until then. A
+        rebuild takes seconds, so an object still held after
+        UNSERVED_RENDER_AFTER is stuck. An envelope the current generation also
+        renders is served and does not count.
+        """
+        generations = RenderGeneration.__table__
+        objects = RenderObject.__table__
+        sessions = StorageSession.__table__
+        served = objects.alias("served")
+        observed_at = datetime.now(UTC)
+        with _read_snapshot(self.engine) as connection:
+            rows = (
+                connection.execute(
+                    select(
+                        objects.c.session_id,
+                        func.count().label("objects"),
+                        func.sum(objects.c.event_count).label("events"),
+                        func.min(objects.c.created_at).label("oldest"),
+                    )
+                    .select_from(
+                        generations.join(objects, objects.c.generation_id == generations.c.generation_id).join(
+                            sessions, sessions.c.session_id == generations.c.session_id
+                        )
+                    )
+                    .where(
+                        generations.c.state == "pending",
+                        objects.c.retired_at.is_(None),
+                        objects.c.event_count > 0,
+                        objects.c.created_at < observed_at - UNSERVED_RENDER_AFTER,
+                        ~select(served.c.object_id)
+                        .where(
+                            served.c.generation_id == sessions.c.current_render_generation,
+                            served.c.source_envelope_id == objects.c.source_envelope_id,
+                            served.c.retired_at.is_(None),
+                        )
+                        .exists(),
+                    )
+                    .group_by(objects.c.session_id)
+                    .order_by(func.min(objects.c.created_at))
+                )
+                .mappings()
+                .all()
+            )
+        return {
+            "after_seconds": int(UNSERVED_RENDER_AFTER.total_seconds()),
+            "session_count": len(rows),
+            "object_count": sum(int(row["objects"]) for row in rows),
+            "event_count": sum(int(row["events"] or 0) for row in rows),
+            "oldest_age_seconds": (int((observed_at - _as_aware_utc(rows[0]["oldest"])).total_seconds()) if rows else None),
+            "session_ids": [str(row["session_id"]) for row in rows[:20]],
+        }
 
     def read_storage_title_dependency_health(self) -> dict[str, Any]:
         dependency = RuntimeDependencyState.__table__

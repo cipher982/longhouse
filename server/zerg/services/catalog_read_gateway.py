@@ -66,6 +66,7 @@ _READ_BUDGETS = {
     "session.shadow_state.read.v2": (_SHADOW_STATE_DEADLINE_SECONDS, _SHADOW_STATE_ATTEMPT_SECONDS),
     "session.shadow_state.read.batch.v2": (_TIMELINE_DEADLINE_SECONDS, _TIMELINE_ATTEMPT_SECONDS),
     "storage.session.title.dependency.health.v2": (_TITLE_HEALTH_DEADLINE_SECONDS, _TITLE_HEALTH_ATTEMPT_SECONDS),
+    "storage.render.unserved.health.v2": (_TITLE_HEALTH_DEADLINE_SECONDS, _TITLE_HEALTH_ATTEMPT_SECONDS),
 }
 
 
@@ -241,6 +242,10 @@ def title_dependency_health() -> dict[str, Any]:
     return _call("storage.session.title.dependency.health.v2", {})
 
 
+def unserved_render_health() -> dict[str, Any]:
+    return _call("storage.render.unserved.health.v2", {})
+
+
 def _call(method: str, params: dict[str, Any], *, single_attempt: bool = False) -> dict[str, Any]:
     """Call catalogd within the method's budget, retrying inside it.
 
@@ -319,4 +324,5 @@ __all__ = [
     "session_batch_snapshot",
     "canonical_timeline_snapshot",
     "title_dependency_health",
+    "unserved_render_health",
 ]

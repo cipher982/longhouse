@@ -16,6 +16,7 @@ import json
 import os
 import stat
 import sys
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
 from uuid import uuid4
@@ -532,6 +533,7 @@ async def test_ingest_seals_the_host_render_of_a_witnessed_envelope(monkeypatch,
 async def test_ingest_after_a_revision_bump_serves_a_session_the_host_cannot_rebuild(monkeypatch, tmp_path, too_large):
     """A new-revision generation waits for a rebuild that never comes on a too-large session, so ingest keeps the current one."""
     from zerg.catalogd.store_mixins import render_shadow as shadow_store
+    from zerg.catalogd.store_mixins import storage as storage_store
     from zerg.services.host_render import close_ingest_normalizer
 
     monkeypatch.setenv("LONGHOUSE_HOST_RENDER", "1")
@@ -582,6 +584,13 @@ async def test_ingest_after_a_revision_bump_serves_a_session_the_host_cannot_reb
         served = [event["content_text"] for event in page.json()["events"]]
         # Too large: the appended render joins the served generation. Rebuildable: it waits for the sweep.
         assert served == (["hello", "WORLD", "later hello", "WORLD"] if too_large else ["hello", "WORLD"])
+        # The held rows are counted as unserved once they are past the rebuild's normal time, and not before.
+        fresh = await stack.catalog.call("storage.render.unserved.health.v2", {})
+        assert (fresh["session_count"], fresh["oldest_age_seconds"]) == (0, None)
+        monkeypatch.setattr(storage_store, "UNSERVED_RENDER_AFTER", timedelta(0))
+        late = await stack.catalog.call("storage.render.unserved.health.v2", {})
+        assert late["session_ids"] == ([] if too_large else [session_id])
+        assert (late["object_count"], late["event_count"]) == ((0, 0) if too_large else (1, 2))
 
 
 @pytest.mark.asyncio
