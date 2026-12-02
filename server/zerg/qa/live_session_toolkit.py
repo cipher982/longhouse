@@ -3263,7 +3263,9 @@ def _control_send(
         if completed.returncode == 0:
             break
         detail = f"{completed.stdout}\n{completed.stderr}"
-        cursor_not_idle = "provider_not_idle" in detail or "provider is not idle" in detail.lower()
+        cursor_not_idle = (
+            any(marker in detail for marker in ("turn_active", "provider_not_idle")) or "provider is not idle" in detail.lower()
+        )
         if spec.provider != "cursor" or not cursor_not_idle or time.monotonic() >= deadline:
             raise RuntimeError(f"{spec.provider} managed control send failed: {completed.stderr[-1000:]}")
         # Cursor's native TUI can publish its Helm lease before it reaches its

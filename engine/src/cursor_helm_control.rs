@@ -333,6 +333,16 @@ fn parse_reply(
         CursorHelmControlError::not_attached(message)
     } else if code == "command_indeterminate" {
         CursorHelmControlError::indeterminate(message)
+    } else if matches!(
+        code,
+        "turn_active" | "input_not_claimed" | "turn_ended" | "delivery_unknown"
+    ) {
+        // Codes the server acts on (requeue, reroute, indeterminate). Folding
+        // them into `command_failed` marked a busy-session send failed for good.
+        CursorHelmControlError {
+            code: code.to_string(),
+            message: message.to_string(),
+        }
     } else {
         CursorHelmControlError::failed(message)
     };
@@ -546,6 +556,26 @@ mod tests {
         let error = interrupt(session_id, Some(&root)).await.unwrap_err();
         assert_eq!(error.code(), "session_not_attached");
         assert!(!socket.exists());
+    }
+
+    #[test]
+    fn launcher_codes_the_server_acts_on_pass_through() {
+        for code in [
+            "turn_active",
+            "input_not_claimed",
+            "turn_ended",
+            "delivery_unknown",
+        ] {
+            let reply = json!({"ok": false, "error": {"code": code, "message": "m"}}).to_string();
+            let error = parse_reply(reply.as_bytes()).unwrap_err();
+            assert_eq!(error.code(), code);
+        }
+        let reply =
+            json!({"ok": false, "error": {"code": "something_else", "message": "m"}}).to_string();
+        assert_eq!(
+            parse_reply(reply.as_bytes()).unwrap_err().code(),
+            "command_failed"
+        );
     }
 
     #[tokio::test]

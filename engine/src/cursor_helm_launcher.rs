@@ -1211,9 +1211,19 @@ fn serve(
                 .as_deref()
                 != Some("idle")
             {
+                // The server holds a `turn_active` send for the turn boundary;
+                // any other refusal became a permanently failed message.
                 return response(
                     &mut stream,
-                    json!({"ok":false,"error":{"code":"provider_not_idle","message":"Cursor provider is not idle; send was not injected"}}),
+                    json!({"ok":false,"error":{"code":"turn_active","message":"Cursor is working on a turn; the message waits for it to finish"}}),
+                );
+            }
+            // Text typed now would join the user's unsent draft in the
+            // terminal and go out as one prompt.
+            if writer.local_draft_pending() {
+                return response(
+                    &mut stream,
+                    json!({"ok":false,"error":{"code":"input_not_claimed","message":"Someone is typing in Cursor's terminal; the message waits"}}),
                 );
             }
             let terminal = writer.lock();
@@ -1275,9 +1285,17 @@ fn serve(
                         .map(str::to_owned)
                 });
             if expected.is_none() || generation.as_deref() != expected {
+                // The turn this steer was aimed at is over; the server sends
+                // it on as the next message instead.
                 return response(
                     &mut stream,
-                    json!({"ok":false,"error":{"code":"provider_generation_mismatch","message":"Cursor active generation changed; steer was not injected"}}),
+                    json!({"ok":false,"error":{"code":"turn_ended","message":"Cursor active generation changed; steer was not injected"}}),
+                );
+            }
+            if writer.local_draft_pending() {
+                return response(
+                    &mut stream,
+                    json!({"ok":false,"error":{"code":"input_not_claimed","message":"Someone is typing in Cursor's terminal; the steer waits"}}),
                 );
             }
             let terminal = writer.lock();
@@ -2533,7 +2551,8 @@ mod tests {
             -1,
             json!({"kind":"send","text":"hello"}),
         );
-        assert_eq!(stale["error"]["code"], "provider_not_idle");
+        // A busy Cursor holds the send for the turn boundary, never fails it.
+        assert_eq!(stale["error"]["code"], "turn_active");
         write_json(
             &root.path().join("session-id.phase.json"),
             &json!({"session_id":"session-id","conversation_id":"conversation-id","launch_id":"launch-id","phase":"idle"}),
@@ -2628,10 +2647,7 @@ mod tests {
             -1,
             json!({"kind":"steer","text":"change course","generation_id":"other"}),
         );
-        assert_eq!(
-            steer_mismatch["error"]["code"],
-            "provider_generation_mismatch"
-        );
+        assert_eq!(steer_mismatch["error"]["code"], "turn_ended");
         let (steered, _, _) = serve_request(
             root.path(),
             steer_pipe[1],
