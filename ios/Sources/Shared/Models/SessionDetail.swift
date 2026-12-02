@@ -425,6 +425,14 @@ struct SessionChecklistItem: Codable, Hashable, Sendable {
     let activeTitle: String?
     let group: String?
 
+    var displayTitle: String {
+        if normalizedStatus == .inProgress,
+           let active = activeTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !active.isEmpty {
+            return active
+        }
+        return title
+    }
+
     var normalizedStatus: NormalizedStatus {
         switch status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "completed", "done", "complete": return .completed
@@ -451,15 +459,28 @@ struct SessionChecklist: Codable, Hashable, Sendable {
     var isStale: Bool { state == "stale" }
     var isVisibleInDock: Bool { !isStale && !items.isEmpty }
 
-    var countLabel: String {
+    /// "2 of 5 done", or "All 5 done" once the plan is complete. In-progress
+    /// steps never count as done.
+    var progressLabel: String {
         let total = counts.total > 0 ? counts.total : items.count
-        return "\(counts.done)/\(total) \(total == 1 ? "step" : "steps")"
+        return isComplete ? "All \(total) done" : "\(counts.done) of \(total) done"
     }
 
-    var summaryDetail: String? {
-        if isComplete { return "done" }
+    var runningItems: [SessionChecklistItem] {
+        items.filter { $0.normalizedStatus == .inProgress }
+    }
+
+    /// The step being worked on: the first in-progress one, else the provider's current title.
+    var currentLabel: String? {
+        if isComplete { return nil }
+        if let first = runningItems.first { return first.displayTitle }
         let trimmed = currentTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// In-progress steps beyond the one `currentLabel` names.
+    var additionalRunningCount: Int {
+        isComplete ? 0 : max(0, runningItems.count - 1)
     }
 }
 

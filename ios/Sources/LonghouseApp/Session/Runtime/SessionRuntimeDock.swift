@@ -566,7 +566,7 @@ struct SessionRuntimeDock: View {
                 .accessibilityIdentifier("session-runtime-background-summary")
             }
             if detail.checklist?.isVisibleInDock == true {
-                SessionChecklistDockView(checklist: detail.checklist, sessionId: detail.id)
+                SessionChecklistDockView(checklist: detail.checklist, sessionId: detail.id, isWorking: state == .working)
             }
             if shouldExpand || evidenceDisclosure || noticeIsVisible {
                 evidenceContext(state: state)

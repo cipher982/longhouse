@@ -2770,4 +2770,39 @@ struct SessionDelegationFactsTests {
         #expect(isUnexpectedResumeStop("process_gone"))
         #expect(isUnexpectedResumeStop("owner_gone"))
     }
+
+    @Test
+    func planProgressNeverCountsInProgressStepsAsDone() {
+        let plan = SessionChecklist(
+            items: [
+                SessionChecklistItem(id: nil, title: "Audit commit", status: "in_progress", activeTitle: "Auditing commit", group: nil),
+                SessionChecklistItem(id: nil, title: "Profile the build cache", status: "in_progress", activeTitle: nil, group: nil),
+                SessionChecklistItem(id: nil, title: "Check the alert dashboard", status: "pending", activeTitle: nil, group: nil),
+            ],
+            counts: SessionChecklistCounts(total: 3, done: 0, inProgress: 2),
+            currentTitle: "Audit commit",
+            updatedAt: "2026-12-02T21:40:00Z",
+            providerTool: "update_steps",
+            explanation: nil,
+            truncated: false,
+            state: "active"
+        )
+        #expect(plan.progressLabel == "0 of 3 done")
+        #expect(plan.currentLabel == "Auditing commit")
+        #expect(plan.additionalRunningCount == 1)
+
+        let done = SessionChecklist(
+            items: [SessionChecklistItem(id: nil, title: "Only step", status: "done", activeTitle: nil, group: nil)],
+            counts: SessionChecklistCounts(total: 1, done: 1, inProgress: 0),
+            currentTitle: "Only step",
+            updatedAt: "2026-12-02T21:40:00Z",
+            providerTool: "update_steps",
+            explanation: nil,
+            truncated: false,
+            state: "complete"
+        )
+        #expect(done.progressLabel == "All 1 done")
+        #expect(done.currentLabel == nil)
+        #expect(done.additionalRunningCount == 0)
+    }
 }

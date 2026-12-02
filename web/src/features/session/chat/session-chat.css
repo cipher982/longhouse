@@ -706,180 +706,342 @@
   background: rgba(255, 255, 255, 0.028);
 }
 
-.session-checklist-strip {
+/* The agent's plan for the turn (SessionChecklistStrip). Collapsed: one line
+   plus a segmented track, one segment per step. Expanded: a stepper with a
+   rail. In-progress steps animate only inside a running composer. */
+.session-plan {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 6px 10px;
+  padding: 8px 12px 9px;
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.06);
-  background: rgba(255, 255, 255, 0.028);
+  background:
+    linear-gradient(180deg, rgba(233, 185, 73, 0.045), rgba(233, 185, 73, 0) 70%),
+    rgba(255, 255, 255, 0.022);
 }
 
-.session-checklist-strip__summary {
+.session-plan.is-complete {
+  background:
+    linear-gradient(180deg, rgba(185, 196, 138, 0.05), rgba(185, 196, 138, 0) 70%),
+    rgba(255, 255, 255, 0.022);
+}
+
+.session-plan__summary {
   display: flex;
-  align-items: center;
-  gap: 7px;
+  flex-direction: column;
+  gap: 8px;
   width: 100%;
   padding: 0;
   border: 0;
   background: transparent;
   color: var(--color-text-secondary);
-  font-size: 12px;
   font-family: var(--font-family-base);
   text-align: left;
   cursor: pointer;
 }
 
-.session-checklist-strip__summary:hover .session-checklist-strip__count,
-.session-checklist-strip__summary:hover .session-checklist-strip__current {
-  color: var(--color-text-primary);
-}
-
-.session-checklist-strip__summary:focus {
+.session-plan__summary:focus {
   outline: none;
 }
 
-.session-checklist-strip__summary:focus-visible {
-  outline: 1px solid rgba(240, 168, 84, 0.45);
-  outline-offset: 2px;
+.session-plan__summary:focus-visible {
+  outline: 1px solid rgba(233, 185, 73, 0.45);
+  outline-offset: 4px;
   border-radius: 6px;
 }
 
-.session-checklist-strip__chev {
-  display: inline-flex;
-  font-family: var(--font-family-mono);
-  font-size: 13px;
-  color: var(--color-text-muted);
-  transition: transform var(--motion-duration-fast) var(--motion-easing-standard);
-}
-
-.session-checklist-strip__chev.is-open {
-  transform: rotate(90deg);
-}
-
-.session-checklist-strip__dot {
-  font-size: 10px;
-  line-height: 1;
-  flex-shrink: 0;
-}
-
-.session-checklist-strip__dot--active {
-  color: var(--color-brand-accent, #f0a854);
-}
-
-.session-checklist-strip__dot--complete {
-  color: var(--color-intent-success, #52c48c);
-}
-
-.session-checklist-strip__count {
-  font-family: var(--font-family-mono);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--color-text-primary);
-  flex-shrink: 0;
-}
-
-.session-checklist-strip__current {
+.session-plan__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--color-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.3;
 }
 
-.session-checklist-strip__list {
-  list-style: none;
-  margin: 0;
-  padding: 6px 0 2px;
-  border-top: 1px solid var(--color-border-primary);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: min(32dvh, 210px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.session-checklist-strip__entry {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.session-checklist-strip__group {
-  padding: 4px 2px 1px;
+.session-plan__label {
+  flex-shrink: 0;
   font-family: var(--font-family-mono);
   font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.09em;
   text-transform: uppercase;
   color: var(--color-text-muted);
 }
 
-.session-checklist-strip__row {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  padding: 1px 2px;
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--color-text-secondary);
-}
-
-.session-checklist-strip__row--in_progress {
+.session-plan__progress {
+  flex-shrink: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: var(--color-text-primary);
 }
 
-.session-checklist-strip__row--completed,
-.session-checklist-strip__row--skipped {
-  color: var(--color-text-muted);
+.session-plan.is-complete .session-plan__progress {
+  color: var(--color-intent-success);
 }
 
-.session-checklist-strip__row--completed .session-checklist-strip__title,
-.session-checklist-strip__row--skipped .session-checklist-strip__title {
-  text-decoration: line-through;
-  text-decoration-color: rgba(255, 255, 255, 0.22);
-}
-
-.session-checklist-strip__row--failed {
-  color: var(--color-intent-danger, #e56b6f);
-}
-
-.session-checklist-strip__glyph {
-  width: 12px;
-  text-align: center;
-  font-family: var(--font-family-mono);
-  font-size: 11px;
-  flex-shrink: 0;
-}
-
-.session-checklist-strip__glyph--completed {
-  color: var(--color-intent-success, #52c48c);
-}
-
-.session-checklist-strip__glyph--in_progress {
-  color: var(--color-brand-accent, #f0a854);
-}
-
-.session-checklist-strip__glyph--failed {
-  color: var(--color-intent-danger, #e56b6f);
-}
-
-.session-checklist-strip__glyph--pending,
-.session-checklist-strip__glyph--skipped {
-  color: var(--color-text-muted);
-}
-
-.session-checklist-strip__title {
+.session-plan__current {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   min-width: 0;
+  color: var(--color-text-secondary);
+}
+
+.session-plan__current-mark {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-brand-accent);
+  box-shadow: 0 0 0 3px rgba(233, 185, 73, 0.14);
+}
+
+.session-plan__current-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-plan__summary:hover .session-plan__current-text {
+  color: var(--color-text-primary);
+}
+
+.session-plan__more {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(233, 185, 73, 0.28);
+  font-size: 11px;
+  color: var(--color-brand-accent);
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .session-plan__more-word {
+    display: none;
+  }
+}
+
+.session-plan__chev {
+  display: inline-flex;
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  transition: transform var(--motion-duration-fast) var(--motion-easing-standard);
+}
+
+.session-plan__chev.is-open {
+  transform: rotate(180deg);
+}
+
+.session-plan__summary:hover .session-plan__chev {
+  color: var(--color-text-secondary);
+}
+
+.session-plan__track {
+  display: flex;
+  gap: 3px;
+  width: 100%;
+  height: 4px;
+}
+
+.session-plan__seg {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.session-plan__seg--completed {
+  background: var(--color-intent-success);
+}
+
+.session-plan__seg--in_progress {
+  background: rgba(233, 185, 73, 0.38);
+}
+
+.session-plan__seg--in_progress::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(233, 185, 73, 0), var(--color-brand-accent) 50%, rgba(233, 185, 73, 0));
+  transform: translateX(-100%);
+}
+
+.session-plan__seg--failed {
+  background: var(--color-intent-error);
+}
+
+.session-plan__seg--skipped {
+  background: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.14) 0 3px, transparent 3px 6px);
+}
+
+.session-chat-composer--running .session-plan__seg--in_progress::after {
+  animation: session-plan-sweep 1.8s var(--motion-easing-standard, ease-in-out) infinite;
+}
+
+@keyframes session-plan-sweep {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+.session-plan__steps {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 10px 0 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  flex-direction: column;
+  max-height: min(36dvh, 260px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  mask-image: linear-gradient(180deg, transparent 0, #000 10px, #000 calc(100% - 6px), transparent 100%);
+}
+
+.session-plan__step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The rail: from under this node to the next one. */
+.session-plan__step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 8.5px;
+  top: 20px;
+  bottom: -2px;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.session-plan__step--completed:not(:last-child)::before {
+  background: rgba(185, 196, 138, 0.45);
+}
+
+.session-plan__group {
+  padding: 6px 0 4px 28px;
+  font-family: var(--font-family-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+
+.session-plan__step-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 0 0 10px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--color-text-secondary);
+}
+
+.session-plan__step:last-child .session-plan__step-row {
+  padding-bottom: 2px;
+}
+
+.session-plan__node {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: var(--color-surface-primary, #171210);
+  color: var(--color-text-muted);
+}
+
+.session-plan__node-index {
+  font-family: var(--font-family-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.session-plan__node--completed {
+  border-color: transparent;
+  background: var(--color-intent-success);
+  color: var(--color-surface-card);
+}
+
+.session-plan__node--in_progress {
+  border-color: var(--color-brand-accent);
+  box-shadow: 0 0 0 3px rgba(233, 185, 73, 0.12);
+}
+
+.session-plan__node-core {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-brand-accent);
+}
+
+.session-chat-composer--running .session-plan__node--in_progress {
+  animation: session-plan-pulse 2s ease-in-out infinite;
+}
+
+@keyframes session-plan-pulse {
+  50% {
+    box-shadow: 0 0 0 5px rgba(233, 185, 73, 0.04);
+  }
+}
+
+.session-plan__node--failed {
+  border-color: transparent;
+  background: rgba(228, 87, 46, 0.18);
+  color: var(--color-intent-error);
+}
+
+.session-plan__node--skipped {
+  border-style: dashed;
+}
+
+.session-plan__title {
+  min-width: 0;
+  padding-top: 0;
   word-break: break-word;
 }
 
-.session-checklist-strip__note {
-  padding: 2px 2px 4px;
-  font-size: 11px;
+.session-plan__step--completed .session-plan__title,
+.session-plan__step--skipped .session-plan__title {
   color: var(--color-text-muted);
+}
+
+.session-plan__step--in_progress .session-plan__title {
+  color: var(--color-text-primary);
+  font-weight: 500;
+}
+
+.session-plan__step--failed .session-plan__title {
+  color: var(--color-intent-error);
+}
+
+.session-plan__note {
+  padding: 0 0 8px;
+  font-size: 11.5px;
+  color: var(--color-text-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-chat-composer--running .session-plan__seg--in_progress::after,
+  .session-chat-composer--running .session-plan__node--in_progress {
+    animation: none;
+  }
+  .session-plan__seg--in_progress {
+    background: rgba(233, 185, 73, 0.6);
+  }
 }
 
 .session-background-roster__summary {
