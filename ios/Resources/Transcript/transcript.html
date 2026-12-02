@@ -11,6 +11,12 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+/* WebKit 27 anchors scrolling by itself. The page already does (scroll.ts), and
+   both correcting the same change moved the reader by the whole change again. */
+html, body, #root {
+  overflow-anchor: none;
+}
+
 html {
   min-height: 100%;
   background: var(--page);
@@ -901,6 +907,38 @@ details.trail .tool-meta {
 .message.assistant.commentary .message-content {
   color: var(--secondary);
   font-size: 13.5px;
+}
+
+/* A run of thoughts and calls between messages, stacked into one row. */
+details.steps {
+  margin-left: 2px;
+  border-left: 1.5px solid var(--trace);
+}
+
+details.steps .steps-count {
+  flex: none;
+  font: 600 12px ui-monospace, "SF Mono", Menlo, monospace;
+  color: var(--secondary);
+}
+
+details.steps .steps-failed {
+  flex: none;
+  color: var(--attention);
+  font-size: 11px;
+}
+
+details.steps .steps-hint {
+  min-width: 0;
+  flex: 1;
+  color: var(--tertiary);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+details.steps > .steps-body {
+  padding: 4px 0 2px 8px;
 }
 
 .reasoning-withheld {
@@ -1970,6 +2008,37 @@ summary:has(> .run-dot) {
 		};
 	}
 	//#endregion
+	//#region src/embeds/ios-transcript/steps.ts
+	var rowsOf = /* @__PURE__ */ new WeakMap();
+	function stepsRow(item) {
+		const failed = item.status ? `<span class="steps-failed">${escapeHtml(item.status)}</span>` : "";
+		return `
+        <details class="steps row" data-testid="session-steps" data-open-key="${escapeHtml(item.id)}">
+          <summary>
+            <span class="steps-count">${escapeHtml(item.title || "")}</span>
+            <span class="steps-hint">${escapeHtml(item.subtitle || "")}</span>
+            ${failed}
+          </summary>
+          <div class="steps-body"></div>
+        </details>
+      `;
+	}
+	function rememberSteps(nodes, item, attach) {
+		const details = nodes.find((node) => node.matches("details.steps"));
+		if (!details) return;
+		rowsOf.set(details, item.steps || []);
+		details.addEventListener("toggle", () => {
+			if (details.open) fillSteps(details, attach);
+		});
+	}
+	function fillSteps(details, attach) {
+		const rows = rowsOf.get(details);
+		const body = details.querySelector(":scope > .steps-body");
+		if (!rows || !body || body.childElementCount > 0) return;
+		body.innerHTML = rows.map((row) => renderItem(row, -1)).join("");
+		attach(body);
+	}
+	//#endregion
 	//#region src/embeds/ios-transcript/diffs.ts
 	function renderDiff(lines) {
 		if (!lines || !lines.length) return "";
@@ -2362,6 +2431,7 @@ summary:has(> .run-dot) {
 		if (item.kind === "question") return question(item);
 		if (item.kind === "tool") return toolDetails(item);
 		if (item.kind === "activityGroup") return activityGroup(item);
+		if (item.kind === "steps") return stepsRow(item);
 		return "";
 	}
 	function renderItem(item, index, recovered = false) {
@@ -2384,6 +2454,14 @@ summary:has(> .run-dot) {
 	var STATE_KEY = "\0state";
 	var ERROR_KEY = "\0error";
 	var entries = /* @__PURE__ */ new Map();
+	/** The key of the item `node` was rendered for. */
+	function keyForNode(node) {
+		for (const [key, entry] of entries) if (entry.nodes.includes(node)) return key;
+		return null;
+	}
+	function nodeForKey(key) {
+		return entries.get(key)?.nodes[0] ?? null;
+	}
 	var SCROLLERS = "pre, .table-wrap";
 	function captureUi(nodes) {
 		const open = /* @__PURE__ */ new Set();
@@ -2400,8 +2478,9 @@ summary:has(> .run-dot) {
 		};
 	}
 	/** Needs the nodes attached: scroll offsets mean nothing without layout. */
-	function applyUi(nodes, state) {
+	function applyUi(nodes, state, attach) {
 		let index = 0;
+		for (const node of nodes) if (state.open.has(node.getAttribute("data-open-key") ?? "")) fillSteps(node, attach);
 		for (const node of nodes) {
 			const details = [...node.matches("details[data-open-key]") ? [node] : [], ...node.querySelectorAll("details[data-open-key]")];
 			for (const d of details) if (state.open.has(d.getAttribute("data-open-key") ?? "")) d.open = true;
@@ -2428,7 +2507,7 @@ summary:has(> .run-dot) {
 		if (!items[index]?.apiError) return false;
 		for (let j = items.length - 1; j > index; j--) {
 			const later = items[j];
-			if (later.kind === "tool" || later.kind === "activityGroup" || later.kind === "compaction") return true;
+			if (later.kind === "tool" || later.kind === "activityGroup" || later.kind === "steps" || later.kind === "compaction") return true;
 			if (later.kind === "message" && (!later.apiError || Boolean(later.body?.trim()))) return true;
 		}
 		return false;
@@ -2443,7 +2522,7 @@ summary:has(> .run-dot) {
 		const replaced = /* @__PURE__ */ new Map();
 		const desired = [];
 		const next = /* @__PURE__ */ new Map();
-		const place = (key, signature, render, index) => {
+		const place = (key, signature, render, index, item) => {
 			const cached = entries.get(key);
 			if (cached && cached.signature === signature) {
 				desired.push({
@@ -2460,6 +2539,7 @@ summary:has(> .run-dot) {
 				signature,
 				nodes: build(render(), attach)
 			};
+			if (item?.kind === "steps") rememberSteps(entry.nodes, item, attach);
 			htmlMs += performance.now() - startedAt;
 			if (cached) for (let i = 0; i < Math.min(cached.nodes.length, entry.nodes.length); i++) replaced.set(cached.nodes[i], entry.nodes[i]);
 			desired.push({
@@ -2480,7 +2560,7 @@ summary:has(> .run-dot) {
 				seen.set(item.id, count + 1);
 				const recovered = isRecoveredApiError(items, index);
 				const sig = recovered ? `${JSON.stringify(item)}|rec` : JSON.stringify(item);
-				place(count ? `${item.id}#${count}` : item.id, sig, () => renderItem(item, index, recovered), index);
+				place(count ? `${item.id}#${count}` : item.id, sig, () => renderItem(item, index, recovered), index, item);
 			});
 		}
 		const carried = /* @__PURE__ */ new Map();
@@ -2513,7 +2593,7 @@ summary:has(> .run-dot) {
 		for (const { key, entry, reused, index } of desired) if (reused) updateIndices(entry.nodes, index);
 		else {
 			const state = carried.get(key);
-			if (state) applyUi(entry.nodes, state);
+			if (state) applyUi(entry.nodes, state, attach);
 			updateIndices(entry.nodes, index);
 		}
 		domMs = performance.now() - domStartedAt;
@@ -2527,6 +2607,8 @@ summary:has(> .run-dot) {
 	//#endregion
 	//#region src/embeds/ios-transcript/scroll.ts
 	var stickToBottom = true;
+	/** Rows remembered on each side of the anchor. */
+	var FALLBACK_ROWS = 12;
 	var anchor = null;
 	/**
 	* Points the page has scrolled itself to cancel layout shifts above the reader
@@ -2586,14 +2668,25 @@ summary:has(> .run-dot) {
 		let found = null;
 		const rows = [];
 		const scrollY = window.scrollY;
-		for (const child of el.children) {
-			const rect = child.getBoundingClientRect();
-			if (rect.bottom <= .5) continue;
-			rows.push({
-				node: child,
-				docY: rect.top + scrollY
-			});
-			if (rows.length >= 4) break;
+		const at = (node) => ({
+			node,
+			docY: node.getBoundingClientRect().top + scrollY
+		});
+		const first = Array.from(el.children).find((child) => child.getBoundingClientRect().bottom > .5);
+		if (first) {
+			rows.push(at(first));
+			let below = first.nextElementSibling;
+			let above = first.previousElementSibling;
+			for (let i = 0; i < FALLBACK_ROWS && (below || above); i++) {
+				if (below) {
+					rows.push(at(below));
+					below = below.nextElementSibling;
+				}
+				if (above) {
+					rows.push(at(above));
+					above = above.previousElementSibling;
+				}
+			}
 		}
 		if (rows.length) found = {
 			node: rows[0].node,
@@ -2635,6 +2728,19 @@ summary:has(> .run-dot) {
 		}
 		captureAnchor();
 	}
+	/** The row at the top of the viewport and where its top edge is on screen. */
+	function readingRow() {
+		captureAnchor();
+		return anchor ? {
+			node: anchor.node,
+			top: anchor.docY - window.scrollY
+		} : null;
+	}
+	/** Put `node` back where `readingRow` saw it, in a document that was reloaded. */
+	function showRowAt(node, top) {
+		window.scrollTo(0, node.getBoundingClientRect().top + window.scrollY - top);
+		captureAnchor();
+	}
 	/** Bring the page to where the reader expects it after anything changed. */
 	function settle(source = "layout") {
 		if (stickToBottom) pinToBottom();
@@ -2652,6 +2758,112 @@ summary:has(> .run-dot) {
 			settle("layout");
 			observedHeight = rootElement.getBoundingClientRect().height;
 		}).observe(rootElement);
+	}
+	//#endregion
+	//#region src/embeds/ios-transcript/stackSteps.ts
+	/** Fewer rows than this are not worth a stack. */
+	var MIN_STACK = 2;
+	/** Steps of the run still in progress that stay visible under its stack. */
+	var LIVE_STEPS = 2;
+	/** `passed`: a message follows, so a call still marked running is background work. */
+	function isStep(row, passed) {
+		if (row.kind === "reasoning" || row.kind === "activityGroup" || row.kind === "tool") return !row.subagents?.length && (row.status !== "running" || passed);
+		return false;
+	}
+	function callCount(row) {
+		if (row.kind === "activityGroup") return row.calls?.length ?? 0;
+		return row.kind === "tool" ? 1 : 0;
+	}
+	function hint(rows) {
+		for (let i = rows.length - 1; i >= 0; i--) {
+			if (rows[i].kind !== "reasoning") continue;
+			const line = thoughtProse(rows[i].body || "").trim().split("\n")[0];
+			if (line) return line;
+		}
+		const last = rows[rows.length - 1];
+		return last.toolIntent || last.subtitle || last.title || "";
+	}
+	function stack(id, rows) {
+		const calls = rows.reduce((sum, row) => sum + callCount(row), 0);
+		const count = calls || rows.length;
+		const noun = calls ? "step" : "thought";
+		const failed = rows.filter((row) => row.failurePreview || row.status === "failed" || row.status?.startsWith("exit ")).length;
+		const item = {
+			id,
+			kind: "steps",
+			title: `${count} ${noun}${count === 1 ? "" : "s"}`,
+			subtitle: hint(rows),
+			steps: rows.map((row) => row.turnEnd ? {
+				...row,
+				turnEnd: null
+			} : row)
+		};
+		const running = rows.filter((row) => row.status === "running").length;
+		if (failed) item.status = `${failed} failed`;
+		else if (running) item.status = `${running} running`;
+		const turnEnd = rows[rows.length - 1].turnEnd;
+		if (turnEnd) item.turnEnd = turnEnd;
+		return item;
+	}
+	/**
+	* `previous` is the layout on screen, passed while the reader is away from the
+	* bottom: rows it holds keep their place, rows newer than it stand alone, and
+	* only history above it is stacked afresh.
+	*/
+	function stackSteps(rows, previous) {
+		const layout = /* @__PURE__ */ new Map();
+		let lastMessage = rows.length - 1;
+		while (lastMessage >= 0 && !(rows[lastMessage].kind === "message" && rows[lastMessage].role === "assistant")) lastMessage -= 1;
+		const items = [];
+		const firstHeld = previous ? rows.findIndex((row) => previous.has(row.id)) : -1;
+		const emit = (run, stackId) => {
+			if (stackId === null) {
+				for (const row of run) {
+					layout.set(row.id, null);
+					items.push(row);
+				}
+				return;
+			}
+			for (const row of run) layout.set(row.id, stackId);
+			items.push(stack(stackId, run));
+		};
+		const emitFresh = (run) => emit(run, run.length >= MIN_STACK ? `steps:${run[0].id}` : null);
+		let start = 0;
+		while (start < rows.length) {
+			if (!isStep(rows[start], start < lastMessage)) {
+				emit([rows[start]], null);
+				start += 1;
+				continue;
+			}
+			let end = start;
+			while (end < rows.length && isStep(rows[end], end < lastMessage)) end += 1;
+			const run = rows.slice(start, end);
+			if (previous && firstHeld >= 0) {
+				let from = 0;
+				while (from < run.length) {
+					const fresh = start + from < firstHeld;
+					const key = fresh ? void 0 : previous.get(run[from].id) ?? null;
+					let to = from;
+					while (to < run.length && start + to < firstHeld === fresh && (fresh || (previous.get(run[to].id) ?? null) === key)) to += 1;
+					const piece = run.slice(from, to);
+					if (key === void 0) emitFresh(piece);
+					else emit(piece, key);
+					from = to;
+				}
+			} else {
+				const keep = end === rows.length ? LIVE_STEPS : 0;
+				const folded = run.slice(0, Math.max(0, run.length - keep));
+				if (folded.length >= MIN_STACK) {
+					emitFresh(folded);
+					emit(run.slice(folded.length), null);
+				} else emit(run, null);
+			}
+			start = end;
+		}
+		return {
+			items,
+			layout
+		};
 	}
 	//#endregion
 	//#region src/shared/session/model/diff.ts
@@ -6261,6 +6473,7 @@ summary:has(> .run-dot) {
 	//#endregion
 	//#region src/embeds/ios-transcript/render.ts
 	var currentItems = [];
+	var stepLayout = null;
 	var transcriptFrames = /* @__PURE__ */ new Map();
 	var runningTimerHandle = null;
 	function syncRunningTimerInterval(root) {
@@ -6325,14 +6538,24 @@ summary:has(> .run-dot) {
 			button.remove();
 		});
 	}
-	function renderTranscript(base64, shouldStickToBottom, sequence, _renderMode) {
+	function readingPlace() {
+		const row = readingRow();
+		const key = row ? keyForNode(row.node) : null;
+		return row && key !== null ? {
+			key,
+			top: row.top
+		} : null;
+	}
+	function renderTranscript(base64, shouldStickToBottom, sequence, _renderMode, place) {
 		const startedAt = performance.now();
 		setStickToBottom(shouldStickToBottom);
 		const decodeStartedAt = performance.now();
 		const payload = decodePayload(base64);
 		const decodeMs = performance.now() - decodeStartedAt;
 		const presentStartedAt = performance.now();
-		currentItems = payload.projection ? presentProjection(payload.projection) : payload.items || [];
+		const stacked = stackSteps(payload.projection ? presentProjection(payload.projection) : payload.items || [], isStickingToBottom() ? null : stepLayout);
+		currentItems = stacked.items;
+		stepLayout = stacked.layout;
 		const presentMs = payload.projection ? performance.now() - presentStartedAt : 0;
 		const root = document.getElementById("root");
 		if (!isStickingToBottom()) captureAnchor();
@@ -6340,6 +6563,8 @@ summary:has(> .run-dot) {
 		syncRunningTimerInterval(root);
 		retargetAnchor(result.replaced);
 		settle("render");
+		const placed = place ? nodeForKey(place.key) : null;
+		if (placed && place && !isStickingToBottom()) showRowAt(placed, place.top);
 		const rafStartedAt = performance.now();
 		const frame = new Promise((resolve) => {
 			requestAnimationFrame(() => {
@@ -6364,6 +6589,7 @@ summary:has(> .run-dot) {
 	window.waitForTranscriptFrame = waitForTranscriptFrame;
 	window.setStickToBottom = setStickToBottom;
 	window.renderTranscript = renderTranscript;
+	window.readingPlace = readingPlace;
 	window.__lhScrollStats = scrollStats;
 	installScrollOwner(document.getElementById("root"));
 	//#endregion

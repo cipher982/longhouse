@@ -107,6 +107,8 @@ export interface TranscriptItem {
   startedAtMs?: number | null;
   /** A tool or activity row that trails under a commentary or reasoning leader. */
   narrationTrail?: boolean;
+  /** Rows stacked in a `steps` row (`stackSteps.ts`). */
+  steps?: TranscriptItem[];
 }
 
 /** A row native owns (an optimistic submitted input or a Longhouse notice) and where it stands. */

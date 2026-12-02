@@ -1,7 +1,17 @@
-import { reconcile, resetReconciler } from "./reconcile";
+import { keyForNode, nodeForKey, reconcile, resetReconciler } from "./reconcile";
 import { markdownToHtml } from "./markdown";
 import { attachSubmittedInputHandlers } from "./rows";
-import { captureAnchor, isStickingToBottom, resetScrollForTesting, retargetAnchor, setStickToBottom, settle } from "./scroll";
+import {
+  captureAnchor,
+  isStickingToBottom,
+  readingRow,
+  resetScrollForTesting,
+  retargetAnchor,
+  setStickToBottom,
+  settle,
+  showRowAt,
+} from "./scroll";
+import { stackSteps, type StepLayout } from "./stackSteps";
 import { presentTranscript } from "../../shared/session/model/presentTranscript";
 import { attachSubagentHandlers } from "./subagents";
 import { attachToolBodyHandlers } from "./liteBodies";
@@ -9,6 +19,7 @@ import { updateRunningTimers } from "./toolCards";
 import type { FrameMetrics, RenderMetrics, TranscriptItem, TranscriptPayload, TranscriptProjection } from "./types";
 
 let currentItems: TranscriptItem[] = [];
+let stepLayout: StepLayout | null = null;
 const transcriptFrames = new Map<number, Promise<FrameMetrics>>();
 let runningTimerHandle: ReturnType<typeof setInterval> | null = null;
 
@@ -33,6 +44,7 @@ function syncRunningTimerInterval(root: ParentNode): void {
 /// Test seam: a fresh document state, as after a document load.
 export function resetTranscriptStateForTesting(): void {
   currentItems = [];
+  stepLayout = null;
   transcriptFrames.clear();
   if (runningTimerHandle !== null) {
     clearInterval(runningTimerHandle);
@@ -100,6 +112,19 @@ function attachExpandHandlers(scope: ParentNode = document): void {
   }
 }
 
+export interface ReadingPlace {
+  key: string;
+  top: number;
+}
+
+/// `window.readingPlace`: native keeps this so a document WebKit discards
+/// (a killed content process) can be reloaded where the reader was.
+export function readingPlace(): ReadingPlace | null {
+  const row = readingRow();
+  const key = row ? keyForNode(row.node) : null;
+  return row && key !== null ? { key, top: row.top } : null;
+}
+
 /// `window.renderTranscript(base64, stick, sequence, mode)`: the only way
 /// native puts content on the page. `mode` is accepted for the benchmark
 /// harness and ignored: there is one renderer.
@@ -108,6 +133,7 @@ export function renderTranscript(
   shouldStickToBottom: unknown,
   sequence: number,
   _renderMode?: string,
+  place?: ReadingPlace | null,
 ): RenderMetrics {
   const startedAt = performance.now();
   // Native owns this decision. Re-reading geometry here is what let a stale
@@ -117,7 +143,10 @@ export function renderTranscript(
   const payload = decodePayload(base64);
   const decodeMs = performance.now() - decodeStartedAt;
   const presentStartedAt = performance.now();
-  currentItems = payload.projection ? presentProjection(payload.projection) : payload.items || [];
+  const rows = payload.projection ? presentProjection(payload.projection) : payload.items || [];
+  const stacked = stackSteps(rows, isStickingToBottom() ? null : stepLayout);
+  currentItems = stacked.items;
+  stepLayout = stacked.layout;
   const presentMs = payload.projection ? performance.now() - presentStartedAt : 0;
   const root = document.getElementById("root")!;
   // The reader's place, taken before anything changes.
@@ -126,6 +155,9 @@ export function renderTranscript(
   syncRunningTimerInterval(root);
   retargetAnchor(result.replaced);
   settle("render");
+  // A reloaded document starts at the top; `place` is where the reader was.
+  const placed = place ? nodeForKey(place.key) : null;
+  if (placed && place && !isStickingToBottom()) showRowAt(placed, place.top);
   const rafStartedAt = performance.now();
   const frame = new Promise<FrameMetrics>((resolve) => {
     requestAnimationFrame(() => {

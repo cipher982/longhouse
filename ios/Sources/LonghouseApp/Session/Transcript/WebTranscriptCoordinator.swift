@@ -88,6 +88,17 @@ extension WebTranscriptView {
         private var viewportReconcileGeneration = 0
         private var contentSizeObservation: NSKeyValueObservation?
         private var dragStartOffsetY: CGFloat?
+        /// Set between a status-bar tap and the scroll it starts coming to rest.
+        private var scrollingToTopSince: Date?
+        /// Retries a payload held back while the reader was moving the page.
+        private var heldFlushTask: Task<Void, Never>?
+        /// Where the reader is (`window.readingPlace()`), as JSON, for a
+        /// document that has to be loaded again. Nil while pinned.
+        private var readingPlaceJSON: String?
+        /// The next render is the first in a reloaded document.
+        private var restoresReadingPlace = false
+        /// The last `followRevision` acted on: the reader sent a message.
+        private var followRevision = 0
         private static let historyFillSlack: CGFloat = 240
         weak var refreshControl: UIRefreshControl?
         private var refreshTask: Task<Void, Never>?
@@ -266,6 +277,7 @@ extension WebTranscriptView {
         func loadDocument(serverURL: String?, on webView: WKWebView) {
             documentServerURL = serverURL
             isLoaded = false
+            restoresReadingPlace = readingPlaceJSON != nil
             awaitingDocumentNavigation = true
             documentGeneration &+= 1
             activeNavigation = webView.loadHTMLString(
@@ -395,7 +407,7 @@ extension WebTranscriptView {
                         "webkit transcript viewport \(Int(viewportChange.previous), privacy: .public)->\(Int(viewportChange.height), privacy: .public) content=\(Int(scrollView.contentSize.height), privacy: .public) offset=\(Int(scrollView.contentOffset.y), privacy: .public) min=\(Int(minOffset), privacy: .public) max=\(Int(maxOffset), privacy: .public) inset=\(Int(insets.top), privacy: .public)/\(Int(insets.bottom), privacy: .public) stick=\(self.shouldStickToBottom, privacy: .public)"
                     )
                 }
-                let target = self.shouldStickToBottom && !self.userScrollInProgress
+                let target = self.shouldStickToBottom
                     ? maxOffset
                     : min(max(scrollView.contentOffset.y, minOffset), maxOffset)
                 // A compact tail can be slightly taller than the viewport
@@ -405,6 +417,9 @@ extension WebTranscriptView {
                    scrollView.contentSize.height <= scrollView.bounds.height + Self.historyFillSlack {
                     self.onNeedsMoreHistory?()
                 }
+                // Writing the offset under a finger, momentum or a bounce moves
+                // the page out from under the reader.
+                guard !self.readerIsMoving(scrollView) else { return }
                 guard abs(scrollView.contentOffset.y - target) > 0.5 else { return }
                 scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: target), animated: false)
             }
@@ -437,6 +452,74 @@ extension WebTranscriptView {
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             emitNearTopIfNeeded(scrollView)
             trackHistoryWall(scrollView)
+            releaseHeldHistoryAtTop(scrollView)
+        }
+
+        /// A finger, momentum, a bounce or a scroll-to-top is moving the page.
+        /// Nothing is rendered and no offset is written meanwhile: the
+        /// document's `scrollY` trails the real offset, so a correction made
+        /// then would move the reader by the difference.
+        private func readerIsMoving(_ scrollView: UIScrollView) -> Bool {
+            if scrollView.isDragging || scrollView.isDecelerating { return true }
+            guard let since = scrollingToTopSince else { return false }
+            return Date().timeIntervalSince(since) < 2
+        }
+
+        /// Momentum that ran out of loaded history only has its bounce left.
+        /// End it there, so rows waiting for the page to rest arrive at once.
+        private func releaseHeldHistoryAtTop(_ scrollView: UIScrollView) {
+            guard scrollView.isDecelerating, !scrollView.isTracking,
+                  scrollView.contentOffset.y <= 0,
+                  pendingPayload != nil,
+                  refreshControl?.isRefreshing != true
+            else { return }
+            userScrollInProgress = false
+            dragStartOffsetY = nil
+            scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: 0), animated: false)
+            rememberReadingPlace()
+            scheduleHeldFlush()
+        }
+
+        private func scheduleHeldFlush() {
+            guard heldFlushTask == nil else { return }
+            heldFlushTask = Task { @MainActor [weak self] in
+                // Also the two frames the document needs to see the final offset.
+                try? await Task.sleep(nanoseconds: 60_000_000)
+                guard !Task.isCancelled, let self else { return }
+                self.heldFlushTask = nil
+                guard let webView = self.webView, self.isLoaded else { return }
+                self.flushPendingPayload(
+                    to: webView,
+                    diagnosticsEnabled: self.diagnosticsEnabled,
+                    onDiagnostics: self.onDiagnostics
+                )
+            }
+        }
+
+        private func rememberReadingPlace() {
+            guard !shouldStickToBottom, isLoaded, let webView else {
+                readingPlaceJSON = nil
+                return
+            }
+            let generation = documentGeneration
+            webView.evaluateJavaScript("JSON.stringify(window.readingPlace ? window.readingPlace() : null)") { [weak self] value, _ in
+                guard let self, self.documentGeneration == generation, !self.shouldStickToBottom,
+                      let json = value as? String, json != "null"
+                else { return }
+                self.readingPlaceJSON = json
+            }
+        }
+
+        /// The reader sent a message, the one event that takes them to the bottom.
+        func followBottom(revision: Int) {
+            guard revision != followRevision else { return }
+            followRevision = revision
+            guard !shouldStickToBottom else { return }
+            userScrollInProgress = false
+            readingPlaceJSON = nil
+            shouldStickToBottom = true
+            guard let webView else { return }
+            viewportHeightDidChange(from: webView.bounds.height, to: webView.bounds.height, on: webView)
         }
 
         private func trackHistoryWall(_ scrollView: UIScrollView) {
@@ -471,6 +554,18 @@ extension WebTranscriptView {
             shouldStickToBottom = false
         }
 
+        func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+            shouldStickToBottom = false
+            scrollingToTopSince = Date()
+            return true
+        }
+
+        func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+            scrollingToTopSince = nil
+            rememberReadingPlace()
+            scheduleHeldFlush()
+        }
+
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
             guard !decelerate else { return }
             finishUserScroll(scrollView)
@@ -482,8 +577,14 @@ extension WebTranscriptView {
 
         private func finishUserScroll(_ scrollView: UIScrollView) {
             userScrollInProgress = false
+            defer {
+                rememberReadingPlace()
+                scheduleHeldFlush()
+            }
+            // Already finished at the top of the loaded history.
+            guard let dragStart = dragStartOffsetY else { return }
             // 8pt absorbs tap jitter while preserving an intentional move into older messages.
-            let movedTowardOlderMessages = dragStartOffsetY.map { scrollView.contentOffset.y < $0 - 8 } ?? false
+            let movedTowardOlderMessages = scrollView.contentOffset.y < dragStart - 8
             dragStartOffsetY = nil
             guard !movedTowardOlderMessages else {
                 shouldStickToBottom = false
@@ -502,10 +603,10 @@ extension WebTranscriptView {
             guard userScrollInProgress || !shouldStickToBottom else { return }
             guard Date() >= suppressNearTopUntil else { return }
             guard scrollView.contentSize.height > scrollView.bounds.height + Self.historyFillSlack else { return }
-            // Ask while the reader still has a screen and a half of loaded
-            // history above them, so the page lands before they reach the top
-            // instead of after (180 pt left a fast flick waiting at the wall).
-            guard scrollView.contentOffset.y < max(180, scrollView.bounds.height * 1.5) else { return }
+            // Ask while the reader still has several screens of loaded history
+            // above them: a page that lands waits for the scroll to rest before
+            // it is shown, and a tool-heavy page stacks to a few rows.
+            guard scrollView.contentOffset.y < max(180, scrollView.bounds.height * 4) else { return }
             let now = Date()
             guard now.timeIntervalSince(lastNearTopRequestAt) > 0.75 else { return }
             lastNearTopRequestAt = now
@@ -522,6 +623,11 @@ extension WebTranscriptView {
             // Strands any deferred viewport write before the WebView is recycled.
             viewportReconcileGeneration &+= 1
             documentGeneration &+= 1
+            heldFlushTask?.cancel()
+            heldFlushTask = nil
+            scrollingToTopSince = nil
+            readingPlaceJSON = nil
+            restoresReadingPlace = false
             activeNavigation = nil
             contentSizeObservation?.invalidate()
             webView = nil
@@ -743,6 +849,10 @@ extension WebTranscriptView {
         ) {
             guard inFlightPayload == nil else { return }
             guard let payload = pendingPayload else { return }
+            if lastRenderedPayload != nil, readerIsMoving(webView.scrollView) {
+                scheduleHeldFlush()
+                return
+            }
             pendingPayload = nil
             guard !payloadMatchesRendered(payload) else {
                 emitDuplicateDiagnosticsOnce(
@@ -765,8 +875,10 @@ extension WebTranscriptView {
             if shouldStickToBottom && !userScrollInProgress {
                 suppressNearTopUntil = renderStartedAt.addingTimeInterval(0.75)
             }
+            let place = restoresReadingPlace && !stick ? readingPlaceJSON ?? "null" : "null"
+            restoresReadingPlace = false
             webView.evaluateJavaScript(
-                "window.renderTranscript('\(payload.base64)', \(stick ? "true" : "false"), \(sequence), '\(renderMode)');"
+                "window.renderTranscript('\(payload.base64)', \(stick ? "true" : "false"), \(sequence), '\(renderMode)', \(place));"
             ) { [weak self] value, error in
                 guard let self,
                       self.webView === webView,
@@ -872,6 +984,9 @@ extension WebTranscriptView {
                     // never rests on a blank band after content shrinks.
                     let height = webView.bounds.height
                     self.viewportHeightDidChange(from: height, to: height, on: webView)
+                    // A stacked page can add so little height that the reader is
+                    // still near the top; keep loading while they rest there.
+                    self.emitNearTopIfNeeded(webView.scrollView)
                 }
             }
         }

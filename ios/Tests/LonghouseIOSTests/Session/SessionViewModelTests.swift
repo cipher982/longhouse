@@ -568,26 +568,51 @@ struct SessionViewModelTests {
     }
 
 
+    /// The phone slept through more events than one window holds: the read
+    /// pages back to the rows on screen, so a reader keeps their history.
     @Test
-    func nonOverlappingFullTailReplacesStaleRowsAndRestartsOlderPaging() async throws {
+    func fullTailReadBridgesBackToHeldHistory() async throws {
         let base = try makeWorkspace(eventId: 100, content: "seed")
-        let firstTailItems = conversationItems(51...100)
-        let firstOlderItems = conversationItems(1...50)
-        let freshTailItems = conversationItems(151...200)
-        let nextOlderItems = conversationItems(101...150)
         let api = FakeSessionWorkspaceClient(workspaces: [
-            workspacePage(from: base, items: firstTailItems, total: 100, pageOffset: 50, nextCursor: "old-cursor"),
-            workspacePage(from: base, items: firstOlderItems, total: 100, pageOffset: 0, nextCursor: nil),
-            workspacePage(from: base, items: freshTailItems, total: 200, pageOffset: 150, nextCursor: "fresh-cursor"),
-            workspacePage(from: base, items: nextOlderItems, total: 200, pageOffset: 100, nextCursor: nil)
+            workspacePage(from: base, items: conversationItems(51...100), total: 100, pageOffset: 50, nextCursor: "c50"),
+            workspacePage(from: base, items: conversationItems(11...50), total: 100, pageOffset: 10, nextCursor: "c10"),
+            workspacePage(from: base, items: conversationItems(151...200), total: 200, pageOffset: 150, nextCursor: "c150"),
+            workspacePage(from: base, items: conversationItems(91...150), total: 200, pageOffset: 90, nextCursor: "c90"),
+            workspacePage(from: base, items: conversationItems(1...10), total: 200, pageOffset: 0, nextCursor: nil)
         ])
         let appState = AppState()
         appState.serverURL = "https://example.longhouse.ai"
-        let model = SessionViewModel(
-            apiFactory: { _ in api },
-            enableRealtime: false,
-            pendingInputStore: Self.isolatedPendingInputStore()
-        )
+        let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, pendingInputStore: Self.isolatedPendingInputStore())
+
+        await model.start(sessionId: "session-1", appState: appState)
+        await model.loadOlder(sessionId: "session-1", appState: appState)
+        await model.reload(sessionId: "session-1", appState: appState)
+
+        let bridged = conversationItems(11...200).map(\.id)
+        await waitForCondition("the gap is read") { model.items.map(\.id) == bridged }
+        #expect(await api.tailRequest(at: 3)?.cursor == "c150")
+
+        // Older paging goes on from the top of what is held.
+        await model.loadOlder(sessionId: "session-1", appState: appState)
+        #expect(await api.tailRequest(at: 4)?.cursor == "c10")
+        #expect(model.items.map(\.id) == conversationItems(1...200).map(\.id))
+    }
+
+    /// History that does not reach the held rows replaces them.
+    @Test
+    func nonOverlappingFullTailReplacesStaleRowsAndRestartsOlderPaging() async throws {
+        let base = try makeWorkspace(eventId: 100, content: "seed")
+        let freshTailItems = conversationItems(151...200)
+        let api = FakeSessionWorkspaceClient(workspaces: [
+            workspacePage(from: base, items: conversationItems(51...100), total: 100, pageOffset: 50, nextCursor: "old-cursor"),
+            workspacePage(from: base, items: conversationItems(1...50), total: 100, pageOffset: 0, nextCursor: nil),
+            workspacePage(from: base, items: freshTailItems, total: 200, pageOffset: 150, nextCursor: "fresh-cursor"),
+            workspacePage(from: base, items: conversationItems(101...150), total: 200, pageOffset: 100, nextCursor: nil),
+            workspacePage(from: base, items: conversationItems(101...150), total: 200, pageOffset: 100, nextCursor: nil)
+        ])
+        let appState = AppState()
+        appState.serverURL = "https://example.longhouse.ai"
+        let model = SessionViewModel(apiFactory: { _ in api }, enableRealtime: false, pendingInputStore: Self.isolatedPendingInputStore())
 
         await model.start(sessionId: "session-1", appState: appState)
         await model.loadOlder(sessionId: "session-1", appState: appState)
@@ -597,16 +622,10 @@ struct SessionViewModelTests {
         await waitForCondition("full tail replaces non-overlapping held history") {
             model.items.map(\.id) == freshTailItemIds
         }
-        #expect(model.items.map(\.id) == freshTailItemIds)
 
         await model.loadOlder(sessionId: "session-1", appState: appState)
-        let refreshedOlderRequest = await api.tailRequest(at: 3)
-        #expect(refreshedOlderRequest?.offset == 50)
-        #expect(refreshedOlderRequest?.cursor == "fresh-cursor")
-        #expect(
-            model.items.map(\.id)
-                == (nextOlderItems + freshTailItems).map(\.id)
-        )
+        #expect(await api.tailRequest(at: 4)?.cursor == "fresh-cursor")
+        #expect(model.items.map(\.id) == conversationItems(101...200).map(\.id))
     }
 
     @Test
@@ -734,19 +753,16 @@ struct SessionViewModelTests {
         #expect(refreshRequest?.snapshotEventId == nil)
     }
 
-    /// A full tail refresh (a live session's tail moves every second and often
-    /// cannot be a delta) resets the older cursor to just before the tail while
-    /// older pages stay merged. The next older page is then rows already held;
-    /// paging must step over it instead of stalling there (the phone sat at 181
-    /// of 526 events and could not scroll higher).
+    /// A full tail refresh joins the rows already held, so older paging goes on
+    /// from the top of them. Resetting the cursor to just before the tail made
+    /// paging re-read everything loaded (the phone sat at 181 of 526 events).
     @Test
-    func olderPagingStepsOverPagesAlreadyLoadedAfterFullTailRefresh() async throws {
+    func olderPagingContinuesFromHeldHistoryAfterFullTailRefresh() async throws {
         let base = try makeWorkspace(eventId: 150, content: "Recent tail", total: 150, pageOffset: 100)
         let api = FakeSessionWorkspaceClient(workspaces: [
             workspacePage(from: base, items: conversationItems(101...150), total: 150, pageOffset: 100, nextCursor: "c100"),
             workspacePage(from: base, items: conversationItems(51...100), total: 150, pageOffset: 50, nextCursor: "c50"),
             workspacePage(from: base, items: conversationItems(102...151), total: 151, pageOffset: 101, nextCursor: "c101"),
-            workspacePage(from: base, items: conversationItems(51...100), total: 151, pageOffset: 50, nextCursor: "c50"),
             workspacePage(from: base, items: conversationItems(1...50), total: 151, pageOffset: 0, nextCursor: nil)
         ])
         let appState = AppState()
@@ -758,6 +774,7 @@ struct SessionViewModelTests {
         await model.reload(sessionId: "session-1", appState: appState)
         await model.loadOlder(sessionId: "session-1", appState: appState)
 
+        #expect(await api.tailRequest(at: 3)?.cursor == "c50")
         let expectedIds = conversationItems(1...151).map(\.id)
         #expect(model.items.map(\.id) == expectedIds)
     }

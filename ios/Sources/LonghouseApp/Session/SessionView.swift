@@ -19,6 +19,8 @@ struct SessionView: View {
     @StateObject private var viewModel = SessionViewModel()
     @StateObject private var liveActivityManager = SessionLiveActivityManager()
     @State private var composerText: String = ""
+    /// Counts sends, so the transcript follows the reader's own message.
+    @State private var followRevision = 0
     @State private var composerModel: String?
     @State private var composerModelSessionId: String?
     @State private var composerModelWasChosen = false
@@ -608,6 +610,7 @@ struct SessionView: View {
                     contentRevision: viewModel.transcriptRevision,
                     transcriptReadThrough: viewModel.transcriptReadThrough,
                     retryRevision: viewModel.transcriptRenderRetryRevision,
+                    followRevision: followRevision,
                     sourceRevision: viewModel.benchmarkSourceRevision,
                     sourceOperation: viewModel.benchmarkSourceOperation,
                     liteBodies: viewModel.liteBodies,
@@ -1003,6 +1006,7 @@ struct SessionView: View {
         let requestedIntent = intent ?? SessionComposerControlState.primaryIntent
         composerText = ""
         composerFocused = false
+        followRevision += 1
         // Snapshot+clear before send so a slow request doesn't keep the
         // thumbnails next to a fresh empty draft.
         attachmentStore.clear()

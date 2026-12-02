@@ -6,6 +6,7 @@
 // each entry tracks all of them.
 import { escapeHtml } from "./escape";
 import { renderItem } from "./rows";
+import { fillSteps, rememberSteps } from "./steps";
 import type { TranscriptItem } from "./types";
 
 interface Entry {
@@ -20,6 +21,16 @@ let entries = new Map<string, Entry>();
 
 export function resetReconciler(): void {
   entries = new Map();
+}
+
+/** The key of the item `node` was rendered for. */
+export function keyForNode(node: Element): string | null {
+  for (const [key, entry] of entries) if (entry.nodes.includes(node)) return key;
+  return null;
+}
+
+export function nodeForKey(key: string): Element | null {
+  return entries.get(key)?.nodes[0] ?? null;
 }
 
 export interface ReconcileResult {
@@ -52,8 +63,11 @@ function captureUi(nodes: Element[]): UiState {
 }
 
 /** Needs the nodes attached: scroll offsets mean nothing without layout. */
-function applyUi(nodes: Element[], state: UiState): void {
+function applyUi(nodes: Element[], state: UiState, attach: Handlers): void {
   let index = 0;
+  // A stacked run builds its rows when opened; an open one needs them now,
+  // before its own disclosures and scrollers can be put back.
+  for (const node of nodes) if (state.open.has(node.getAttribute("data-open-key") ?? "")) fillSteps(node, attach);
   for (const node of nodes) {
     const details = [...(node.matches("details[data-open-key]") ? [node] : []), ...node.querySelectorAll("details[data-open-key]")];
     for (const d of details) if (state.open.has(d.getAttribute("data-open-key") ?? "")) (d as HTMLDetailsElement).open = true;
@@ -84,7 +98,7 @@ function isRecoveredApiError(items: TranscriptItem[], index: number): boolean {
   if (!item?.apiError) return false;
   for (let j = items.length - 1; j > index; j--) {
     const later = items[j];
-    if (later.kind === "tool" || later.kind === "activityGroup" || later.kind === "compaction") return true;
+    if (later.kind === "tool" || later.kind === "activityGroup" || later.kind === "steps" || later.kind === "compaction") return true;
     if (later.kind === "message" && (!later.apiError || Boolean(later.body?.trim()))) return true;
   }
   return false;
@@ -106,7 +120,7 @@ export function reconcile(
   const desired: { key: string; entry: Entry; reused: boolean; index: number }[] = [];
   const next = new Map<string, Entry>();
 
-  const place = (key: string, signature: string, render: () => string, index: number) => {
+  const place = (key: string, signature: string, render: () => string, index: number, item?: TranscriptItem) => {
     const cached = entries.get(key);
     if (cached && cached.signature === signature) {
       desired.push({ key, entry: cached, reused: true, index });
@@ -115,6 +129,7 @@ export function reconcile(
     }
     const startedAt = performance.now();
     const entry: Entry = { signature, nodes: build(render(), attach) };
+    if (item?.kind === "steps") rememberSteps(entry.nodes, item, attach);
     htmlMs += performance.now() - startedAt;
     // An item can render several sibling roots (tool row, failure preview,
     // sub-agents); any of them can be the reader's anchor.
@@ -137,7 +152,7 @@ export function reconcile(
       seen.set(item.id, count + 1);
       const recovered = isRecoveredApiError(items, index);
       const sig = recovered ? `${JSON.stringify(item)}|rec` : JSON.stringify(item);
-      place(count ? `${item.id}#${count}` : item.id, sig, () => renderItem(item, index, recovered), index);
+      place(count ? `${item.id}#${count}` : item.id, sig, () => renderItem(item, index, recovered), index, item);
     });
   }
 
@@ -179,7 +194,7 @@ export function reconcile(
     if (reused) updateIndices(entry.nodes, index);
     else {
       const state = carried.get(key);
-      if (state) applyUi(entry.nodes, state);
+      if (state) applyUi(entry.nodes, state, attach);
       updateIndices(entry.nodes, index);
     }
   }

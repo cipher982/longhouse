@@ -5,6 +5,12 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+/* WebKit 27 anchors scrolling by itself. The page already does (scroll.ts), and
+   both correcting the same change moved the reader by the whole change again. */
+html, body, #root {
+  overflow-anchor: none;
+}
+
 html {
   min-height: 100%;
   background: var(--page);
@@ -895,6 +901,38 @@ details.trail .tool-meta {
 .message.assistant.commentary .message-content {
   color: var(--secondary);
   font-size: 13.5px;
+}
+
+/* A run of thoughts and calls between messages, stacked into one row. */
+details.steps {
+  margin-left: 2px;
+  border-left: 1.5px solid var(--trace);
+}
+
+details.steps .steps-count {
+  flex: none;
+  font: 600 12px ui-monospace, "SF Mono", Menlo, monospace;
+  color: var(--secondary);
+}
+
+details.steps .steps-failed {
+  flex: none;
+  color: var(--attention);
+  font-size: 11px;
+}
+
+details.steps .steps-hint {
+  min-width: 0;
+  flex: 1;
+  color: var(--tertiary);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+details.steps > .steps-body {
+  padding: 4px 0 2px 8px;
 }
 
 .reasoning-withheld {

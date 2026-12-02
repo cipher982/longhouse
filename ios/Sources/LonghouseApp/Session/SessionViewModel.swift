@@ -256,10 +256,10 @@ final class SessionViewModel: ObservableObject {
     private var lastPubsubSeq: Int?
     private var lastWorkspaceRevisionFingerprint: String?
     private let initialTailLimit = 50
-    /// Lite pages carry tool bodies as previews, so a 100-event older page
-    /// costs about what 40 full events did; fewer, larger pages mean fewer
-    /// walls on the way back through history.
-    private let olderPageLimit = 100
+    /// The server's largest page. Lite pages carry tool bodies as previews, and
+    /// a tool-heavy session stacks hundreds of events into a few rows, so
+    /// larger pages mean fewer walls on the way back through history.
+    private let olderPageLimit = 200
     init(
         apiFactory: @escaping (String) -> SessionWorkspaceClient? = { LonghouseAPI(host: $0) },
         streamFactory: @escaping (URL, String, Int?, String?) -> SessionWorkspaceStreamSource = { baseURL, sessionId, sinceSeq, fingerprint in
@@ -2970,6 +2970,7 @@ final class SessionViewModel: ObservableObject {
             guard isCurrentRoute(sessionId: sessionId, generation: generation) else {
                 throw CancellationError()
             }
+            let sameGeneration = heldTailGenerationId == tail.projection.generationId
             if !read.isDelta {
                 heldTailGenerationId = tail.projection.generationId
                 heldTailHeadSessionId = tail.projection.headSessionId
@@ -3038,8 +3039,15 @@ final class SessionViewModel: ObservableObject {
             }
             // A delta leaves the older window alone: its cursor, snapshot
             // marker and any prefetched older page all still apply.
-            let refreshedNextCursor = read.isDelta ? tailNextCursor : tail.projection.nextCursor
-            let refreshedSnapshotEventId = read.isDelta ? tailSnapshotEventId : tail.snapshotEventId
+            // So does a full read whose rows join the held history: resetting
+            // the cursor to just before the tail made every later older page
+            // step back over everything already loaded.
+            let keepsHeldHistory = read.isDelta
+                || (sameGeneration
+                    && mergedProjectionItems.first?.id == lastWorkspaceProjectionItems.first?.id
+                    && mergedProjectionItems.first?.id != tail.projection.items.first?.id)
+            let refreshedNextCursor = keepsHeldHistory ? tailNextCursor : tail.projection.nextCursor
+            let refreshedSnapshotEventId = keepsHeldHistory ? tailSnapshotEventId : tail.snapshotEventId
             let keepPrefetchedOlderTail = prefetchedOlderCursor == refreshedNextCursor
                 && prefetchedOlderSnapshotEventId == refreshedSnapshotEventId
             let shouldPublishTranscript =
@@ -3159,6 +3167,8 @@ final class SessionViewModel: ObservableObject {
     /// Rows a delta re-reads behind the newest one: tool calls near the tail
     /// still change state (running -> completed) after newer rows land.
     nonisolated static let deltaAnchorDepth = 20
+    /// How far back a running call may pull that anchor.
+    nonisolated static let deltaRunningWindow = 50
     /// A full tail read at least this often, as a correction for anything a
     /// run of deltas could miss.
     nonisolated static let fullTailReadInterval: TimeInterval = 60
@@ -3175,7 +3185,48 @@ final class SessionViewModel: ObservableObject {
             snapshotEventId: nil,
             cursor: nil
         )
-        return TailRead(tail: tail, freshItems: tail.projection.items, isDelta: false)
+        return await bridgeToHeldHistory(api: api, sessionId: sessionId, tail: tail)
+    }
+
+    /// Older pages a full tail read may fetch to reach the rows held on screen.
+    nonisolated static let maxBridgePages = 5
+
+    /// More events than one window can arrive between reads (the phone slept
+    /// while an agent worked). Read back to the rows this screen holds so the
+    /// reader's history stays; without overlap the merge has to drop it.
+    private func bridgeToHeldHistory(
+        api: SessionWorkspaceClient,
+        sessionId: String,
+        tail: SessionMobileTailResponse
+    ) async -> TailRead {
+        let unbridged = TailRead(tail: tail, freshItems: tail.projection.items, isDelta: false)
+        let generation = routeLoadGeneration
+        guard hasLoadedTranscript, transcriptRowsReconciled,
+              loadedProjectionItemCount > min(initialTailLimit, totalProjectionItemCount),
+              !tail.projection.items.isEmpty
+        else { return unbridged }
+        var items = tail.projection.items
+        var cursor = tail.projection.nextCursor
+        for _ in 0..<Self.maxBridgePages {
+            let held = Set(lastWorkspaceProjectionItems.map(\.id))
+            if items.contains(where: { held.contains($0.id) }) {
+                return TailRead(tail: tail, freshItems: items, isDelta: false)
+            }
+            guard let pageCursor = cursor,
+                  let page = try? await fetchOlderTail(
+                      api: api,
+                      sessionId: sessionId,
+                      offset: items.count,
+                      snapshotEventId: tail.snapshotEventId,
+                      cursor: pageCursor
+                  ),
+                  isCurrentRoute(sessionId: sessionId, generation: generation),
+                  !page.projection.items.isEmpty
+            else { return unbridged }
+            items = page.projection.items + items
+            cursor = page.projection.nextCursor
+        }
+        return unbridged
     }
 
     /// Events after a settled row this screen holds, with the header, in one
@@ -3226,7 +3277,11 @@ final class SessionViewModel: ObservableObject {
     nonisolated static func deltaAnchorIndex(in items: [SessionProjectionItem]) -> Int? {
         guard !items.isEmpty else { return nil }
         var index = max(0, items.count - 1 - deltaAnchorDepth)
-        if let running = items.firstIndex(where: { $0.event?.toolCallState == .running }) {
+        // Only within the tail window: a full read would not refresh a call
+        // above it either, and a call left running long ago (Antigravity
+        // background tasks) would make every refresh a full read.
+        let windowStart = max(0, items.count - deltaRunningWindow)
+        if let running = items[windowStart...].firstIndex(where: { $0.event?.toolCallState == .running }) {
             index = min(index, running - 1)
         }
         while index >= 0 {

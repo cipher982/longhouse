@@ -10,10 +10,14 @@
 //             whatever changes above it (history arriving, an image loading,
 //             a tool opening its output, a keyboard resizing the viewport).
 //
-// iOS WebKit has no scroll anchoring, so the second is done by hand. Both
-// corrections run in the same frame as the change that needs them (resize and
+// WebKit's own scroll anchoring (on since iOS 27) is off here (`overflow-anchor`
+// in transcript.css): it loses its place when the row it holds is rebuilt, and
+// beside these corrections it applies every one of them twice. Both corrections
+// run in the same frame as the change that needs them (resize and
 // ResizeObserver callbacks run after layout and before paint), never a frame
-// later, so a correction is never visible as a jump.
+// later, so a correction is never visible as a jump. Native renders nothing
+// while the reader's finger or momentum is moving the page, because `scrollY`
+// is stale here then.
 let stickToBottom = true;
 
 interface Anchor {
@@ -25,9 +29,12 @@ interface Anchor {
    * would undo a scroll that has not yet fired its event.
    */
   docY: number;
-  /** The next few rows, kept so a vanished anchor has a successor. */
+  /** Rows around it, nearest first, so a vanished anchor has a successor. */
   fallbacks: { node: Element; docY: number }[];
 }
+
+/** Rows remembered on each side of the anchor. */
+const FALLBACK_ROWS = 12;
 
 let anchor: Anchor | null = null;
 /**
@@ -91,11 +98,22 @@ export function captureAnchor(): void {
   let found: Anchor | null = null;
   const rows: { node: Element; docY: number }[] = [];
   const scrollY = window.scrollY;
-  for (const child of el.children) {
-    const rect = child.getBoundingClientRect();
-    if (rect.bottom <= 0.5) continue;
-    rows.push({ node: child, docY: rect.top + scrollY });
-    if (rows.length >= 4) break;
+  const at = (node: Element) => ({ node, docY: node.getBoundingClientRect().top + scrollY });
+  const first = Array.from(el.children).find((child) => child.getBoundingClientRect().bottom > 0.5);
+  if (first) {
+    rows.push(at(first));
+    let below = first.nextElementSibling;
+    let above = first.previousElementSibling;
+    for (let i = 0; i < FALLBACK_ROWS && (below || above); i++) {
+      if (below) {
+        rows.push(at(below));
+        below = below.nextElementSibling;
+      }
+      if (above) {
+        rows.push(at(above));
+        above = above.previousElementSibling;
+      }
+    }
   }
   if (rows.length) found = { node: rows[0].node, docY: rows[0].docY, fallbacks: rows.slice(1) };
   anchor = found;
@@ -128,6 +146,18 @@ function restoreAnchor(source: ShiftSource): void {
     bucket.total += Math.abs(delta);
     bucket.max = Math.max(bucket.max, Math.abs(delta));
   }
+  captureAnchor();
+}
+
+/** The row at the top of the viewport and where its top edge is on screen. */
+export function readingRow(): { node: Element; top: number } | null {
+  captureAnchor();
+  return anchor ? { node: anchor.node, top: anchor.docY - window.scrollY } : null;
+}
+
+/** Put `node` back where `readingRow` saw it, in a document that was reloaded. */
+export function showRowAt(node: Element, top: number): void {
+  window.scrollTo(0, node.getBoundingClientRect().top + window.scrollY - top);
   captureAnchor();
 }
 

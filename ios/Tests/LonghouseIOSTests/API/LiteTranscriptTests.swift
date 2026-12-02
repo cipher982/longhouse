@@ -247,6 +247,10 @@ struct LiteTranscriptPayloadTests {
         var running = rows
         running[12] = item(12, state: .running)
         #expect(SessionViewModel.deltaAnchorIndex(in: running) == 11)
+        // A call left running above the tail window does not hold it back.
+        var stale = (0..<120).map { item($0) }
+        stale[12] = item(12, state: .running)
+        #expect(SessionViewModel.deltaAnchorIndex(in: stale) == 99)
         // Never a provisional row or one without a cursor.
         var provisional = rows
         provisional[19] = item(19, origin: "live_provisional")

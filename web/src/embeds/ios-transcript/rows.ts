@@ -9,6 +9,7 @@ import {
   summarizeProviderNotice,
   summarizeTaskNotification,
 } from "../../shared/session/model/providerNotice";
+import { stepsRow } from "./steps";
 import { activityGroup, question, toolDetails } from "./toolCards";
 import type { TranscriptItem } from "./types";
 
@@ -264,6 +265,7 @@ export function renderItemBody(item: TranscriptItem, index: number, recovered = 
   if (item.kind === "question") return question(item);
   if (item.kind === "tool") return toolDetails(item);
   if (item.kind === "activityGroup") return activityGroup(item);
+  if (item.kind === "steps") return stepsRow(item);
   return "";
 }
 

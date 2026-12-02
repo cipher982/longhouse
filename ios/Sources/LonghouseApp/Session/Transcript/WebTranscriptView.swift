@@ -24,6 +24,9 @@ struct WebTranscriptView: UIViewRepresentable {
     /// Nonzero only when the native surface is retrying a failed frame
     /// acknowledgement for an otherwise unchanged transcript payload.
     let retryRevision: UInt64
+    /// Changes when the reader sends a message: the one event that may take
+    /// them to the bottom.
+    let followRevision: Int
     let sourceRevision: Int?
     let sourceOperation: String?
     /// Full bodies loaded for rows a lite page cut. Changes bump the view
@@ -60,6 +63,7 @@ struct WebTranscriptView: UIViewRepresentable {
         contentRevision: UInt64,
         transcriptReadThrough: String? = nil,
         retryRevision: UInt64 = 0,
+        followRevision: Int = 0,
         sourceRevision: Int? = nil,
         sourceOperation: String? = nil,
         liteBodies: LiteBodyState = LiteBodyState(),
@@ -91,6 +95,7 @@ struct WebTranscriptView: UIViewRepresentable {
         self.contentRevision = contentRevision
         self.transcriptReadThrough = transcriptReadThrough
         self.retryRevision = retryRevision
+        self.followRevision = followRevision
         self.sourceRevision = sourceRevision
         self.sourceOperation = sourceOperation
         self.onNearTop = onNearTop
@@ -198,6 +203,7 @@ struct WebTranscriptView: UIViewRepresentable {
         context.coordinator.onRetrySubmittedInput = onRetrySubmittedInput
         context.coordinator.onLoadToolBodies = onLoadToolBodies
         context.coordinator.ensureDocumentServerURL(serverURL, on: webView)
+        context.coordinator.followBottom(revision: followRevision)
         let preparationInput = WebTranscriptPayloadInput(
             serverURL: serverURL,
             projectionItems: items,
