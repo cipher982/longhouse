@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { SessionTranscriptPreview } from "@/shared/api/agents";
+import { useDismiss } from "@/shared/hooks/useDismiss";
 import { getToolDisplayInfo } from "@/shared/session/model";
 
 /** Long enough to read; a burst of short calls shows some of them, whole. */
@@ -91,8 +92,10 @@ export function LiveLine({
   const body = (call ? call.tool_output_text : thought?.text)?.trim() ?? "";
   const [open, setOpen] = useState(false);
   const id = useId();
+  const rootRef = useRef<HTMLSpanElement | null>(null);
+  useDismiss(open, rootRef, () => setOpen(false));
   return (
-    <>
+    <span ref={rootRef} className="session-chat-live-root">
       <button
         type="button"
         className="session-chat-composer__head-label session-chat-live"
@@ -110,6 +113,6 @@ export function LiveLine({
           <pre>{body || "No output yet."}</pre>
         </div>
       ) : null}
-    </>
+    </span>
   );
 }

@@ -1441,6 +1441,10 @@
   position: relative;
   height: 28px;
 }
+/* Only a handle for the outside click; its children stay in the head's row. */
+.session-chat-live-root {
+  display: contents;
+}
 .session-chat-live {
   flex: 0 1 auto;
   padding: 0;

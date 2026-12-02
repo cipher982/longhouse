@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useInRouterContext } from "react-router";
 import type { SessionStateFacts } from "@/shared/api/agents";
+import { useDismiss } from "@/shared/hooks/useDismiss";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
 import { formatCompactTokens, formatTurnDuration } from "@/shared/session/model";
 import { parseUTC } from "@/shared/lib/dateUtils";
@@ -344,6 +345,8 @@ export function BackgroundTaskRoster({
   const pendingCount = pendingBackgroundAgentCount ?? 0;
 
   const useSheetMode = isMobileSheet && supportsDialog;
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  useDismiss(inlineExpanded && !useSheetMode, rootRef, () => setInlineExpanded(false));
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -375,6 +378,7 @@ export function BackgroundTaskRoster({
 
   return (
     <div
+      ref={rootRef}
       className={`session-background-roster${expanded ? " is-expanded" : ""}`}
       data-testid="session-background-roster"
     >
