@@ -1381,7 +1381,8 @@ session-replay: ## Replay whole turns on the web session page and judge every fr
 
 test-session-replay: ## @internal session-replay in CI: every generated tape, plain and with rows the host never serves; evidence lands in artifacts/session-replay
 	@$(MAKE) --no-print-directory ensure-js-deps
-	@bun scripts/qa/session-replay.ts --faults=none,never_served --out=artifacts/session-replay
+	@# One browser at a time: three on a 4-CPU CI container starved frames.
+	@bun scripts/qa/session-replay.ts --faults=none,never_served --jobs=1 --out=artifacts/session-replay
 
 landing-screenshots: ## @internal Regenerate the landing showcase images (Timeline/Search/Session Detail) from the current UI with curated fixtures
 	@./scripts/ui/landing-screenshots.sh

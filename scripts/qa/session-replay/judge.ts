@@ -106,7 +106,7 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
     if (claim.step.state === "quiescent" || offline) return;
     const until = claims[i + 1]?.t ?? Infinity;
     const since = drawnSince(claim.t);
-    frames.forEach((f, n) => { if (since(n) > 1_500 && f.t < until && !f.live) quiet.push({ t: f.t, what: "no live line while working" }); });
+    frames.forEach((f, n) => { if (since(n) > 1_500 && f.t < until && !f.live) quiet.push({ t: f.t, what: `no live line while working (frame ${Math.round(n > 0 ? f.t - frames[n - 1].t : 0)} ms after one showing "${frames[n - 1]?.live ?? ""}")` }); });
   });
   add("frames working unseen", quiet.length, 0, "frames", first(quiet));
 
