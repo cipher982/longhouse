@@ -903,6 +903,53 @@ struct SessionModelsTests {
     }
 
     @Test
+    func sessionEventDecodesFailedToolStateAndToleratesUnknownOnes() throws {
+        func state(_ raw: String) throws -> ToolCallState? {
+            let json = Data(#"{"id":"call-1","role":"assistant","tool_name":"run_command","tool_call_id":"c1","tool_call_state":"\#(raw)","timestamp":"2026-12-02T12:00:00Z"}"#.utf8)
+            return try JSONDecoder.snakeCase.decodeSessionFixture(SessionEvent.self, from: json).toolCallState
+        }
+
+        #expect(try state("failed") == .failed)
+        #expect(try state("dropped") == .dropped)
+        // A state this build does not know is terminal, never a decode error.
+        #expect(try state("cancelled_by_newer_server") == .completed)
+    }
+
+    @Test
+    func runtimeTailLinePrefixesOnlyAServedShellCommand() throws {
+        let json = apiSessionJSON()
+            .replacingOccurrences(of: #""activity": {"state": "quiescent"}"#, with: #""activity": {"state": "executing"}"#)
+        let detail = try JSONDecoder.snakeCase
+            .decodeSessionFixture(APISessionResponse.self, from: Data(json.utf8))
+            .sessionDetail
+        func tail(_ toolName: String, _ input: [String: JSONValue]) -> String? {
+            detail.replacingTranscriptPreview(
+                SessionTranscriptPreview(
+                    eventId: 1,
+                    text: "",
+                    role: "assistant",
+                    toolName: toolName,
+                    toolInputJSON: input,
+                    toolOutputText: nil,
+                    toolCallId: "c1",
+                    toolCallState: .running,
+                    eventOrigin: "live_provisional",
+                    timestamp: "2026-12-02T12:00:00Z",
+                    isProvisional: true,
+                    isComplete: false,
+                    contentCursor: nil,
+                    isStale: false,
+                    staleReason: nil
+                )
+            ).runtimeTailLine
+        }
+
+        #expect(detail.isSessionExecuting)
+        #expect(tail("run_command", ["command": .string("pkill -f train.py\nmore")]) == "$ pkill -f train.py")
+        #expect(tail("manage_task", ["summary": .string("Stop task-22740")]) == "Stop task-22740")
+    }
+
+    @Test
     func sessionEventIdentitySupportsStorageV2AndLegacyJSON() throws {
         let legacy = Data(#"{"id":42,"role":"user","timestamp":"2026-07-12T00:00:00Z","in_active_context":true,"is_head_branch":true}"#.utf8)
         let storage = Data(#"{"event_id":"evt_sha256_abc","cursor":"opaque-generation-cursor","timestamp":"2026-07-12T00:00:01Z","role":"assistant","content_text":"done","tool_name":null,"tool_input_json":null,"tool_output_text":null,"tool_call_id":null,"thread_id":"thread-1","branch_kind":"head"}"#.utf8)
@@ -1033,6 +1080,18 @@ struct SessionModelsTests {
 
         #expect(event.toolInputJson == .string("fixture wrapper"))
         #expect(event.sessionEvent.toolInputValue == .string("fixture wrapper"))
+    }
+
+    @Test
+    func generatedAPIEventCarriesFailedStateAndToleratesUnknownOnes() throws {
+        func state(_ raw: String) throws -> ToolCallState? {
+            let json = Data(#"{"id":7,"role":"assistant","tool_name":"run_command","tool_call_id":"c1","tool_call_state":"\#(raw)","timestamp":"2026-12-02T12:00:00Z"}"#.utf8)
+            return try JSONDecoder.snakeCase.decodeSessionFixture(APIEventResponse.self, from: json).sessionEvent.toolCallState
+        }
+
+        #expect(try state("failed") == .failed)
+        #expect(try state("running") == .running)
+        #expect(try state("cancelled_by_newer_server") == .completed)
     }
 
     @Test

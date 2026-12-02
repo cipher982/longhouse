@@ -60,6 +60,18 @@ pub enum EndReason {
     Unknown,
 }
 
+/// How a tool call ended, when the provider records something other than a
+/// plain result on the result row itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolOutcome {
+    /// The provider marked the call's result as an error.
+    Failed,
+    /// The call returned a handle to work that keeps running in the
+    /// background; its result arrives later as a task notice.
+    Background,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemFacts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,6 +86,8 @@ pub struct ItemFacts {
     pub intent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_reason: Option<EndReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<ToolOutcome>,
 }
 
 impl ItemFacts {
@@ -101,6 +115,13 @@ impl ItemFacts {
         Self {
             kind: Some(ItemKind::TurnEnd),
             end_reason: Some(reason),
+            ..Self::default()
+        }
+    }
+
+    pub fn tool_outcome(outcome: ToolOutcome) -> Self {
+        Self {
+            outcome: Some(outcome),
             ..Self::default()
         }
     }

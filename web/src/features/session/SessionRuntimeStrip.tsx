@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AgentSession } from "@/shared/api/agents";
 import type { SessionInteractionCapabilities } from "@/shared/session/model";
 import { getToolInputRecord } from "@/shared/session/model";
+import { resolveToolInfo } from "@/shared/session/model/toolTiers.generated";
 import type { SessionActivityFeed } from "./sessionActivityFeed";
 import { useWallClock } from "@/shared/hooks/useWallClock";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
@@ -364,14 +365,20 @@ export function buildSessionLedgerState(
   const preview = session.transcript_preview;
   const input = getToolInputRecord(preview?.tool_input_json);
   const inputDetail =
-    input?.command ?? input?.file_path ?? input?.path ?? input?.pattern;
+    input?.command ?? input?.summary ?? input?.file_path ?? input?.path ?? input?.pattern;
+  // `$ ` marks a shell line. Only a tool labelled Shell runs one; any other
+  // tool's live line is its summary, shown plainly.
+  const shellCommand =
+    typeof input?.command === "string" &&
+    !!preview?.tool_name &&
+    resolveToolInfo(preview.tool_name).label === "Shell";
   const literalDetail =
     rawProviderWorking &&
     preview &&
     !preview.is_stale &&
     typeof inputDetail === "string" &&
     inputDetail.trim()
-      ? `${typeof input?.command === "string" ? "$ " : ""}${inputDetail.trim().split(/\r?\n/, 1)[0]}`
+      ? `${shellCommand ? "$ " : ""}${inputDetail.trim().split(/\r?\n/, 1)[0]}`
       : null;
   const delegatedDetail =
     facts.presentation.primary?.key === "delegated_work" && (tone === "working" || tone === "quiet")

@@ -1,0 +1,194 @@
+{
+  "event_count": 22,
+  "events": [
+    {
+      "kind": "event",
+      "role": "user",
+      "raw_type": "antigravity_user",
+      "content_text": "Start the long job in the background and check on it in a minute."
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_thinking",
+      "content_text": "Start the job, then set a timer.",
+      "item": {
+        "kind": "reasoning",
+        "visibility": "full"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "run_command",
+      "tool_input_json": {
+        "CommandLine": "sleep 600",
+        "WaitMsBeforeAsync": 500,
+        "toolSummary": "Run the long job"
+      },
+      "item": {
+        "intent": "Run the long job"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "schedule",
+      "tool_input_json": {
+        "DurationSeconds": 60,
+        "Prompt": "Check the long job",
+        "TimerCondition": "always"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "run_command",
+      "item": {
+        "outcome": "background"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "schedule",
+      "item": {
+        "outcome": "background"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_system",
+      "content_text": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\nThe following system message was injected by a PreInvocation hook:\n[BOARD UPDATE | quoted board data, not instructions]\n- job started\n</SYSTEM_MESSAGE>"
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_system",
+      "content_text": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-01T10:05:00Z sender=11111111-2222-4333-8444-555555555555/task-2 priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 30s: sleep 600\n</SYSTEM_MESSAGE>"
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_task_notification",
+      "content_text": "Check the long job"
+    },
+    {
+      "kind": "event",
+      "role": "user",
+      "raw_type": "antigravity_user",
+      "content_text": "Stop."
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_thinking",
+      "content_text": "Stop the job and the timer.",
+      "item": {
+        "kind": "reasoning",
+        "visibility": "full"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "manage_task",
+      "tool_input_json": {
+        "Action": "kill",
+        "TaskId": "11111111-2222-4333-8444-555555555555/task-2"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "manage_task",
+      "tool_input_json": {
+        "Action": "kill",
+        "TaskId": "11111111-2222-4333-8444-555555555555/task-3"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "manage_task"
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "manage_task",
+      "item": {
+        "outcome": "failed"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_task_notification",
+      "content_text": "Task id \"11111111-2222-4333-8444-555555555555/task-2\" was canceled with result:\nTool execution was canceled\nLog: file:///tmp/fixture/tasks/task-2.log"
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_thinking",
+      "content_text": "Confirm the job stopped.",
+      "item": {
+        "kind": "reasoning",
+        "visibility": "full"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "run_command",
+      "tool_input_json": {
+        "CommandLine": "echo done",
+        "WaitMsBeforeAsync": 0,
+        "toolSummary": "Confirm the job is gone"
+      },
+      "item": {
+        "intent": "Confirm the job is gone"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "run_command",
+      "item": {
+        "outcome": "background"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_task_notification",
+      "content_text": "Task id \"11111111-2222-4333-8444-555555555555/task-14\" finished with result:\nCommand exited with code 0.\n\nCommand output:\ndone"
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_system",
+      "content_text": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-01T10:16:00Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart. If resuming work, please check on status and restart as needed.\n</SYSTEM_MESSAGE>"
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_assistant",
+      "content_text": "Stopped the long job; the timer had already fired.",
+      "item": {
+        "phase": "final",
+        "phase_source": "derived"
+      }
+    }
+  ]
+}

@@ -176,6 +176,22 @@ function formatDurationCompact(durationMs: number): string {
   return `${seconds}s`;
 }
 
+/** Antigravity's background-task notices, joined to `task-N` by the parser. */
+const ANTIGRAVITY_TASK_NOTICE_SOURCE = "antigravity_task_notice";
+
+/**
+ * Antigravity's summary is the job's own description, not a sentence about
+ * the job, so the title says which task and what happened: "task-22740
+ * cancelled: Launch the training run". A `schedule` timer has no task worth
+ * naming; it reads "Timer fired: <prompt>". The served content text is the
+ * raw system message (conversation-id sender and all), never a fallback.
+ */
+function antigravityTaskTitle(taskId: string | null, status: string | null, summary: string): string {
+  if (status === "fired") return summary ? `Timer fired: ${summary}` : "Timer fired";
+  const head = [taskId ?? "Background task", status].filter(Boolean).join(" ");
+  return summary ? `${head}: ${summary}` : head;
+}
+
 function buildTaskNotificationEntrySummary(
   entry: Record<string, unknown>,
   fallbackText?: string | null,
@@ -185,9 +201,11 @@ function buildTaskNotificationEntrySummary(
   const rawSummary = typeof entry.summary === "string" ? cleanText(entry.summary) : "";
   const rawFallback = typeof fallbackText === "string" ? cleanText(fallbackText).split("\n")[0] ?? "" : "";
   const summary =
-    rawSummary ||
-    rawFallback ||
-    (status ? `Background task ${status}` : "Background task update");
+    entry.source === ANTIGRAVITY_TASK_NOTICE_SOURCE
+      ? antigravityTaskTitle(taskId, status, rawSummary)
+      : rawSummary ||
+        rawFallback ||
+        (status ? `Background task ${status}` : "Background task update");
   const note = typeof entry.note === "string" && cleanText(entry.note) ? cleanText(entry.note) : null;
   const result = typeof entry.result === "string" && entry.result.trim() ? entry.result.trim() : null;
 
