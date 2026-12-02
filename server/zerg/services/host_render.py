@@ -398,6 +398,29 @@ async def close_ingest_normalizer() -> None:
         await worker.close()
 
 
+async def _generation_the_host_can_fill(catalog: CatalogClient, session_id: str, generation: dict[str, Any]) -> dict[str, Any]:
+    """The generation an ingest render joins.
+
+    The normalizer names the generation for its own revision. After a
+    revision bump that generation is held until the rebuild sweep has covered
+    the session's history, which it never does for a session too large to
+    rebuild; its new envelopes would then reach no reader. Such a session keeps
+    rendering into the generation it serves, its rows a mix of revisions,
+    until it can be rebuilt.
+    """
+    target = await catalog.call("storage.session.render_target.v2", {"session_id": session_id})
+    current = target.get("current") if isinstance(target, dict) else None
+    if (
+        isinstance(current, dict)
+        and target.get("rebuildable") is False
+        and current.get("generation_id") != generation.get("generation_id")
+        and str(current.get("parser_revision") or "").startswith(("engine-parser-", "cursor-store-"))
+    ):
+        logger.info("host render at ingest: session %s is too large to rebuild; rendering into its current generation", session_id)
+        return {**generation, **current}
+    return generation
+
+
 async def render_at_ingest(
     *,
     catalog: CatalogClient,
@@ -471,6 +494,9 @@ async def render_at_ingest(
     generation = answer.get("generation")
     if not isinstance(generation, dict):
         raise HostRenderUnavailable(f"normalizer named no generation: {answer.get('error')}")
+    # What made the rows, whichever generation they join.
+    object_revision = generation["parser_revision"]
+    generation = await _generation_the_host_can_fill(catalog, str(raw_spec.session_id), generation)
     rendered = (answer.get("envelopes") or [None])[0] if host_renders and "error" not in answer else None
     if rendered is not None and rendered.get("render") is not None and not rendered.get("error"):
         if rendered["render"].get("withheld"):
@@ -478,7 +504,7 @@ async def render_at_ingest(
                 "generation": generation,
                 "spec": None,
                 "render_source": "host",
-                "object_parser_revision": generation["parser_revision"],
+                "object_parser_revision": object_revision,
             }
         spec = await host_render_spec(
             catalog=catalog,
@@ -497,7 +523,7 @@ async def render_at_ingest(
             "generation": generation,
             "spec": spec,
             "render_source": "host",
-            "object_parser_revision": generation["parser_revision"],
+            "object_parser_revision": object_revision,
             "witnessed": True,
         }
     laptop = parsed.get("render_spec")

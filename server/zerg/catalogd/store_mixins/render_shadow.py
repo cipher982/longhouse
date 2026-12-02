@@ -74,6 +74,54 @@ REVISION_BOUND_OUTCOMES = ("match", "mismatch", "revision_skew", "host_rendered"
 
 
 class RenderShadowMixin:
+    def read_render_ingest_target(self, *, session_id: str) -> dict[str, Any]:
+        """The session's served generation, and whether a host rebuild can ever replace it.
+
+        A host generation at a new normalizer revision waits until the rebuild
+        sweep covers the current generation's envelopes. The sweep cannot read
+        a session past MAX_SHADOW_RAW_OBJECTS, nor one it has already recorded
+        as too large, so such a generation would wait forever while the session
+        keeps receiving envelopes nobody serves. Ingest renders those sessions
+        into the current generation instead.
+        """
+        sessions = StorageSession.__table__
+        generations = RenderGeneration.__table__
+        raw = RawObject.__table__
+        shadow = RenderShadowEnvelope.__table__
+        with _read_snapshot(self.engine) as connection:
+            current_id = connection.execute(
+                select(sessions.c.current_render_generation).where(sessions.c.session_id == session_id)
+            ).scalar()
+            if current_id is None:
+                return {"current": None, "rebuildable": True}
+            current = (
+                connection.execute(
+                    select(generations.c.generation_id, generations.c.parser_revision, generations.c.ordering_revision).where(
+                        generations.c.generation_id == str(current_id)
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            raw_count = connection.execute(
+                select(func.count()).where(raw.c.session_id == session_id, raw.c.retired_at.is_(None))
+            ).scalar_one()
+            seen_too_large = connection.execute(
+                select(shadow.c.envelope_id).where(shadow.c.session_id == session_id, shadow.c.outcome == "too_large").limit(1)
+            ).first()
+        return {
+            "current": (
+                {
+                    "generation_id": str(current["generation_id"]),
+                    "parser_revision": str(current["parser_revision"]),
+                    "ordering_revision": str(current["ordering_revision"]),
+                }
+                if current is not None
+                else None
+            ),
+            "rebuildable": raw_count <= MAX_SHADOW_RAW_OBJECTS and seen_too_large is None,
+        }
+
     def read_render_rebuild_inputs(self, *, session_id: str) -> dict[str, Any]:
         """Everything a host rebuild of one session reads, in one snapshot."""
         raw = RawObject.__table__

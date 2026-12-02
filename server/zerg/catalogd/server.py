@@ -1041,6 +1041,9 @@ class CatalogDaemon:
         "storage.session.rebuild_inputs.v2": _Route(
             "_read_render_rebuild_inputs", frozenset({"session_id"}), "storage.session.rebuild_inputs.v2 requires session_id"
         ),
+        "storage.session.render_target.v2": _Route(
+            "_read_render_ingest_target", frozenset({"session_id"}), "storage.session.render_target.v2 requires session_id"
+        ),
         "render.shadow.candidates.v2": _Route(
             "_list_render_shadow_candidates", frozenset({"limit", "revision"}), "render.shadow.candidates.v2 requires limit and revision"
         ),
@@ -2783,6 +2786,13 @@ class CatalogDaemon:
             return self._error(request, "invalid_request", "session_id must be a canonical UUID")
         assert self._store is not None
         result = await self._run_projector_read_store(self._store.read_render_rebuild_inputs, session_id=request.params["session_id"])
+        return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _read_render_ingest_target(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        if not _is_canonical_uuid(request.params["session_id"]):
+            return self._error(request, "invalid_request", "session_id must be a canonical UUID")
+        assert self._store is not None
+        result = await self._run_read_store(self._store.read_render_ingest_target, session_id=request.params["session_id"])
         return CatalogRpcResponse(id=request.id, result=result)
 
     async def _list_render_shadow_candidates(self, request: CatalogRpcRequest) -> CatalogRpcResponse:

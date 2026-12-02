@@ -11,11 +11,13 @@ protocol; the real engine runs in the image and on canary.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import stat
 import sys
 from pathlib import Path
+from uuid import UUID
 from uuid import uuid4
 
 import pytest
@@ -26,6 +28,9 @@ from tests_lite.test_agents_storage_v2 import _storage_v2_stack
 from zerg.config import get_settings
 from zerg.services.render_shadow import NormalizerWorker
 from zerg.services.render_shadow import shadow_session
+from zerg.storage_v2.contracts import EnvelopeIdentity
+from zerg.storage_v2.contracts import envelope_id
+from zerg.storage_v2.contracts import hash_records
 from zerg.storage_v2.render_objects import read_render_object
 
 FAKE_NORMALIZER = r"""
@@ -81,9 +86,16 @@ def _fake_normalizer(tmp_path: Path, monkeypatch, *, mode: str, render: list[dic
     return str(script)
 
 
-async def _commit(stack, *, witnessed: bool, laptop_render: bool = True, provider: str = "codex") -> tuple[str, dict]:
+async def _commit(
+    stack,
+    *,
+    witnessed: bool,
+    laptop_render: bool = True,
+    provider: str = "codex",
+    session_id: str | None = None,
+) -> tuple[str, dict]:
     payload = _payload(tenant_id=get_settings().archive_primary_tenant_id, machine_id="cinder", epoch=uuid4(), provider=provider)
-    session_id = str(uuid4())
+    session_id = session_id or str(uuid4())
     payload["session_id"] = session_id
     if not laptop_render:
         payload["render"] = None
@@ -94,6 +106,31 @@ async def _commit(stack, *, witnessed: bool, laptop_render: bool = True, provide
     response = await stack.client.post("/agents/storage/v2/envelopes", json=payload, headers={"X-Longhouse-Storage-Lane": "live"})
     assert response.status_code == 200, response.text
     return session_id, payload
+
+
+async def _append(stack, first: dict) -> None:
+    """Commit the same bytes again as the next range of the first envelope's epoch."""
+    payload = json.loads(json.dumps(first))
+    start = first["range_end"]
+    data = base64.b64decode(first["records"][0]["data_b64"])
+    identity = EnvelopeIdentity(
+        tenant_id=payload["tenant_id"],
+        machine_id=payload["machine_id"],
+        provider=payload["provider"],
+        opaque_source_id=payload["opaque_source_id"],
+        source_epoch=UUID(payload["source_epoch"]),
+        range_kind="byte_offset",
+        range_start=start,
+        range_end=start + len(data),
+        record_hashes=hash_records((data,)),
+    )
+    payload.update(range_start=start, range_end=start + len(data), expected_envelope_id=envelope_id(identity))
+    payload["records"][0]["source_position"] = start
+    payload["facts"][0]["source_position"] = start
+    for record in payload["render"]["records"]:
+        record["source_position"] += start
+    response = await stack.client.post("/agents/storage/v2/envelopes", json=payload, headers={"X-Longhouse-Storage-Lane": "live"})
+    assert response.status_code == 200, response.text
 
 
 async def _shadow(stack, worker, session_id):
@@ -488,6 +525,63 @@ async def test_ingest_seals_the_host_render_of_a_witnessed_envelope(monkeypatch,
         assert [event["content_text"] for event in page.json()["events"]] == ["hello", "WORLD"]
         inputs = await stack.catalog.call("storage.session.rebuild_inputs.v2", {"session_id": session_id})
         assert inputs["current_render_generation"] == "018f0c3a-7b2d-7f10-8a11-423456789abc"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("too_large", [True, False])
+async def test_ingest_after_a_revision_bump_serves_a_session_the_host_cannot_rebuild(monkeypatch, tmp_path, too_large):
+    """A new-revision generation waits for a rebuild that never comes on a too-large session, so ingest keeps the current one."""
+    from zerg.catalogd.store_mixins import render_shadow as shadow_store
+    from zerg.services.host_render import close_ingest_normalizer
+
+    monkeypatch.setenv("LONGHOUSE_HOST_RENDER", "1")
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-host-too-large-") as stack:
+        from zerg.services import render_shadow as shadow_module
+
+        monkeypatch.setattr(
+            shadow_module,
+            "_context",
+            {"catalog": stack.catalog, "raw_workers": stack.raw_workers, "render_workers": stack.render_workers},
+        )
+        laptop_records = _payload(tenant_id=get_settings().archive_primary_tenant_id, machine_id="cinder", epoch=uuid4())["render"][
+            "records"
+        ]
+        monkeypatch.setenv("LONGHOUSE_NORMALIZER_BIN", _fake_normalizer(tmp_path, monkeypatch, mode="drift", render=laptop_records))
+        first = {
+            "generation_id": "018f0c3a-7b2d-7f10-8a11-423456789abc",
+            "parser_revision": "engine-parser-v2",
+            "ordering_revision": "semantic-order-v2",
+        }
+        monkeypatch.setenv("FAKE_NORMALIZER_GENERATION", json.dumps(first))
+        try:
+            session_id, first_payload = await _commit(stack, witnessed=True, provider="claude")
+            target = await stack.catalog.call("storage.session.render_target.v2", {"session_id": session_id})
+            assert target == {"current": first, "rebuildable": True}
+            if too_large:
+                monkeypatch.setattr(shadow_store, "MAX_SHADOW_RAW_OBJECTS", 0)
+            await close_ingest_normalizer()
+            bumped = {**first, "generation_id": str(uuid4()), "parser_revision": "engine-parser-v3"}
+            monkeypatch.setenv("FAKE_NORMALIZER_GENERATION", json.dumps(bumped))
+            later_records = [
+                {
+                    **record,
+                    "content_text": f"later {record['content_text']}",
+                    "source_position": record["source_position"] + first_payload["range_end"],
+                    "order_time_us": record["order_time_us"] + 10,
+                }
+                for record in laptop_records
+            ]
+            monkeypatch.setenv("FAKE_NORMALIZER_RENDER", json.dumps(later_records))
+            await _append(stack, first_payload)
+        finally:
+            await close_ingest_normalizer()
+        target = await stack.catalog.call("storage.session.render_target.v2", {"session_id": session_id})
+        assert target == {"current": first, "rebuildable": not too_large}
+        page = await stack.client.get(f"/agents/storage/v2/sessions/{session_id}/events")
+        assert page.status_code == 200, page.text
+        served = [event["content_text"] for event in page.json()["events"]]
+        # Too large: the appended render joins the served generation. Rebuildable: it waits for the sweep.
+        assert served == (["hello", "WORLD", "later hello", "WORLD"] if too_large else ["hello", "WORLD"])
 
 
 @pytest.mark.asyncio
