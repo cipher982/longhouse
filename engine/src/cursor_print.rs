@@ -863,7 +863,9 @@ fn cursor_resume_prompt(
                 continue;
             };
             match event.get("type").and_then(Value::as_str) {
-                Some("user") => user = cursor_message_text(&event),
+                Some("user") => {
+                    user = cursor_message_text(&event).map(|text| prompt_as_typed(&text))
+                }
                 Some("assistant") => assistant = cursor_message_text(&event),
                 _ => {}
             }
@@ -887,6 +889,19 @@ fn cursor_resume_prompt(
     format!(
         "Longhouse Console continuation context: stock Cursor print resume preserves the native chat identity but may omit earlier turns from model context. Treat the following local, durable records as the immediately preceding conversation.\n<conversation_history>\n{context}</conversation_history>\n<current_user_message>\n{current_prompt}\n</current_user_message>"
     )
+}
+
+/// What the user typed for a turn. A resumed turn's prompt carries every
+/// earlier turn inside it and Cursor echoes it back whole, so reading the echo
+/// as "what the user said" nested the full history again on every resume
+/// (one turn, then three, then seven) until the size cap cut real turns.
+fn prompt_as_typed(text: &str) -> String {
+    const OPEN: &str = "</conversation_history>\n<current_user_message>\n";
+    const CLOSE: &str = "\n</current_user_message>";
+    text.rfind(OPEN)
+        .map(|at| &text[at + OPEN.len()..])
+        .and_then(|rest| rest.strip_suffix(CLOSE))
+        .map_or_else(|| text.to_string(), str::to_owned)
 }
 
 fn cursor_message_text(event: &Value) -> Option<String> {
@@ -1716,6 +1731,21 @@ elif prompt == "restart-mismatch":
         assert!(prompt.ends_with("What was the marker?\n</current_user_message>"));
     }
 
+    #[test]
+    fn a_resumed_prompt_echoed_back_is_read_as_what_the_user_typed() {
+        let first = "Remember GOLD_MARKER";
+        let wrapped = format!(
+            "Longhouse Console continuation context: preamble\n<conversation_history>\n<turn>\n<user>{first}</user>\n<assistant>ok</assistant>\n</turn>\n</conversation_history>\n<current_user_message>\nWhat was the marker?\n</current_user_message>"
+        );
+        assert_eq!(prompt_as_typed(&wrapped), "What was the marker?");
+        assert_eq!(prompt_as_typed(first), first);
+        // A prompt that merely mentions the tags is left alone.
+        assert_eq!(
+            prompt_as_typed("explain <current_user_message> tags"),
+            "explain <current_user_message> tags"
+        );
+    }
+
     #[tokio::test]
     #[ignore = "requires an authenticated stock cursor-agent and spends provider tokens"]
     async fn installed_cursor_completes_and_resumes_through_production_console_adapter() {
@@ -1835,9 +1865,23 @@ elif prompt == "restart-mismatch":
         )
         .await;
         assert_eq!(second.provider_thread_id, first.provider_thread_id);
-        assert!(std::fs::read_to_string(&second.stdout_path)
+        // Judge the model's answer only: the echoed `user` event carries the
+        // marker inside the rehydrated history, so the whole stdout always
+        // contains it whether or not the model remembered anything.
+        let answer = std::fs::read_to_string(&second.stdout_path)
             .unwrap()
-            .contains(&marker));
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter_map(|event| match event.get("type").and_then(Value::as_str) {
+                Some("assistant") => cursor_message_text(&event),
+                Some("result") => event
+                    .get("result")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                _ => None,
+            })
+            .collect::<String>();
+        assert!(answer.contains(&marker), "second turn answered: {answer}");
 
         let interrupt_turn_id = Uuid::new_v4().to_string();
         let interrupt_run_id = Uuid::new_v4().to_string();
