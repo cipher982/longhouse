@@ -55,8 +55,11 @@ const INIT = `
       return { node: ids.get(el), kind, text: flat(el).slice(0, 4000), count, top: r.top, height: r.height };
     });
     const dock = document.querySelector(".timeline-pane__dock");
+    // The plan is its own row in the dock: it comes with the agent's first plan and stays.
+    const plan = dock?.querySelector(".session-plan");
+    const planHeight = plan ? plan.getBoundingClientRect().height + (parseFloat(getComputedStyle(plan.parentElement).rowGap) || 0) : 0;
     const live = document.querySelector("[data-testid=session-live-box]") || document.querySelector(".session-chat-composer__head-label");
-    return { t: performance.now() - t0, rows, dock: dock ? dock.getBoundingClientRect().height : 0, live: flat(live),
+    return { t: performance.now() - t0, rows, dock: dock ? dock.getBoundingClientRect().height - planHeight : 0, live: flat(live),
       gap: list ? list.scrollHeight - list.clientHeight - list.scrollTop : 0, scrollTop: list ? list.scrollTop : 0 };
   }
   function tick() { if (!on) return; frames.push(read()); requestAnimationFrame(tick); }
