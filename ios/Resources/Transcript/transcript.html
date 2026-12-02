@@ -2783,6 +2783,7 @@ summary:has(> .run-dot) {
 			if (line) return line;
 		}
 		const last = rows[rows.length - 1];
+		if (last.kind === "activityGroup") return last.title || "";
 		return last.toolIntent || last.subtitle || last.title || "";
 	}
 	function stack(id, rows) {

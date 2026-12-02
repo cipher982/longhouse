@@ -28,6 +28,8 @@ function hint(rows: TranscriptItem[]): string {
     if (line) return line;
   }
   const last = rows[rows.length - 1];
+  // A group's subtitle is only its count; its title says what was done.
+  if (last.kind === "activityGroup") return last.title || "";
   return last.toolIntent || last.subtitle || last.title || "";
 }
 
