@@ -477,7 +477,7 @@ describe("useSessionWorkspace", () => {
   });
 
 
-  it("holds a thinking preview beside the reply preview and never writes it into the session head", () => {
+  it("gives a thinking preview to the dock, not the transcript or the session head", () => {
     let handlers: { onWorkspaceChanged?: (data: Record<string, unknown>) => void } | undefined;
     streamMocks.connectSessionWorkspaceStream.mockImplementation((_sessionId, nextHandlers) => {
       handlers = nextHandlers;
@@ -504,10 +504,11 @@ describe("useSessionWorkspace", () => {
       });
     });
     expect(result.current.session?.transcript_preview ?? null).toBeNull();
-    expect(result.current.items.filter((item) => item.kind === "reasoning")).toHaveLength(1);
+    expect(result.current.liveActivity.thinking?.text).toBe("weighing options");
+    expect(result.current.items.filter((item) => item.kind === "reasoning")).toHaveLength(0);
   });
 
-  it("keeps the live thinking row through an ingest of the user's prompt", async () => {
+  it("keeps the live thought through an ingest of the user's prompt", async () => {
     let handlers: { onWorkspaceChanged?: (data: Record<string, unknown>) => void } | undefined;
     streamMocks.connectSessionWorkspaceStream.mockImplementation((_sessionId, nextHandlers) => {
       handlers = nextHandlers;
@@ -533,7 +534,7 @@ describe("useSessionWorkspace", () => {
         },
       });
     });
-    expect(result.current.items.filter((item) => item.kind === "reasoning")).toHaveLength(1);
+    expect(result.current.liveActivity.thinking?.text).toBe("weighing options");
     // The durable prompt is ingested after thinking has started (Claude writes it late).
     act(() => {
       handlers?.onWorkspaceChanged?.({
@@ -548,7 +549,7 @@ describe("useSessionWorkspace", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    expect(result.current.items.filter((item) => item.kind === "reasoning")).toHaveLength(1);
+    expect(result.current.liveActivity.thinking?.text).toBe("weighing options");
   });
 
   it("keeps runtime wakes off transcript query families", () => {
@@ -1207,9 +1208,9 @@ describe("useSessionWorkspace", () => {
     });
   });
 
-  it("keeps the live reply until the ingest's transcript refetch lands", async () => {
-    // F6: the ingest wake carries no preview. Clearing on arrival blanked the
-    // reply for the whole projection fetch; retire it after that round.
+  it("keeps the live reply until its saved row is drawn, whatever was committed or read", async () => {
+    // A host can commit a row it does not serve (seen 2026-12-02): neither
+    // the commit nor a completed read retires the reply, only the row itself.
     seedHookMocks(1);
     let handlers:
       | {
@@ -1261,7 +1262,10 @@ describe("useSessionWorkspace", () => {
       finishRefresh?.();
       await pendingRefresh;
     });
-    await waitFor(() => expect(texts()).not.toContain("STRANGER_STEERED"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(texts()).toContain("STRANGER_STEERED");
   });
 
   it("waits to emit render telemetry until the latest SSE event is in the rendered projection", async () => {

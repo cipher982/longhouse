@@ -1,4 +1,5 @@
-import { render, screen, within } from "@testing-library/react";
+import { render as renderClosed, screen, within } from "@testing-library/react";
+import { openWork } from "./openWork";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TimelinePane } from "../TimelinePane";
 import { declaredTimeoutSeconds, type TimelineLiveness } from "../RunningCallRow";
@@ -6,6 +7,13 @@ import { getToolIntentLabel, type TimelineItem, type ToolInteraction } from "@/s
 import type { AgentEvent } from "@/shared/api/agents";
 import { makeSessionStateFacts } from "@/shared/test/sessionState";
 import { servedShellText } from "@/shared/test/servedCallText";
+
+// Rows of work sit inside their stretch; these tests are about the rows.
+const render: typeof renderClosed = ((...args: Parameters<typeof renderClosed>) => {
+  const view = renderClosed(...args);
+  openWork(view.container);
+  return view;
+}) as typeof renderClosed;
 
 function event(id: number, overrides: Partial<AgentEvent>): AgentEvent {
   return {

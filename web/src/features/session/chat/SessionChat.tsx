@@ -41,6 +41,14 @@ import type {
   TimelineItem,
 } from "@/shared/session/model";
 import { useComposerDraft } from "./composerDraft";
+import {
+  getInteractionDisplayInfo,
+  getToolIntentLabel,
+  isToolIntentAuthored,
+  getToolSummary,
+  isLivePreviewTimelineItem,
+  isToolInteractionRunning,
+} from "@/shared/session/model";
 import { useComposerAttachments } from "./useComposerAttachments";
 import { Button } from "@/shared/ui";
 import { AttachmentTray } from "./AttachmentTray";
@@ -68,6 +76,7 @@ import {
 import type { SessionActivityFeed } from "../sessionActivityFeed";
 import { BackgroundTaskRoster } from "../BackgroundTaskRoster";
 import { SessionChecklistStrip } from "../SessionChecklistStrip";
+import { LiveLine, type LiveActivity } from "./LiveLine";
 import { delegatedWorkDetailFromFacts } from "../SessionRuntimeStrip";
 import ModelPicker from "@/features/launch/ModelPicker";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
@@ -234,6 +243,8 @@ interface SessionChatProps {
    * user row with matching input identity arrives.
    */
   timelineItems?: TimelineItem[];
+  /** The call and thought in progress, from the live stream. */
+  liveActivity?: LiveActivity | null;
   /** Live per-frame stream feed; drives the composer top-edge pulse on real packets. */
   activityFeed?: SessionActivityFeed | null;
   /**
@@ -744,6 +755,7 @@ export function SessionChat({
   canFollowUp = false,
   canSteerActiveTurn = false,
   timelineItems,
+  liveActivity,
   activityFeed = null,
   composerHeaderAccessory,
   onOutboxChange,
@@ -2523,13 +2535,33 @@ export function SessionChat({
 
     const dismissedReceipts = readDismissedInputIds(session.id);
     const shownByTranscript = receiptsShownInTranscript(rows);
+    const newestLoadedMs = Math.max(
+      Number.NEGATIVE_INFINITY,
+      ...(timelineItems ?? []).flatMap((item) =>
+        item.kind === "message" && !isLivePreviewTimelineItem(item)
+          ? [parseUTC(item.event.timestamp).getTime()]
+          : item.kind === "tool"
+            ? [parseUTC(item.interaction.timestamp).getTime()]
+            : item.kind === "activity_group"
+              ? [parseUTC(item.group.timestamp).getTime()]
+              : [],
+      ),
+    );
     for (const row of rows) {
       const clientRequestId = row.client_request_id;
       // A linked receipt the loaded rows do not show yet stays, so the
-      // user's row never blanks between the link and the transcript read.
+      // user's row never blanks between the link and the transcript read. A
+      // transcript that has not reached the send yet cannot be showing it, so
+      // the row waits for as long as that takes.
+      const transcriptBehind =
+        Boolean(row.created_at) &&
+        Number.isFinite(newestLoadedMs) &&
+        newestLoadedMs < parseUTC(row.created_at!).getTime() &&
+        (row.origin ?? "user") === "user" &&
+        row.turn?.origin !== "wake";
       const bridgeEndsAt = linkedReceiptBridgeEndsAt(row, firstSeenLinkedAtRef.current, now);
       if (
-        (inTranscript(row) && !(bridgeEndsAt != null && now < bridgeEndsAt)) ||
+        (inTranscript(row) && !transcriptBehind && !(bridgeEndsAt != null && now < bridgeEndsAt)) ||
         shownByTranscript.has(row) ||
         (clientRequestId &&
           (pendingIds.has(clientRequestId) || dismissedReceipts.has(clientRequestId)))
@@ -2921,6 +2953,33 @@ export function SessionChat({
   const isDelegatedWork =
     composerState.tone === "live" &&
     delegatedWorkLabel(session.session_state, activityNowMs) !== null;
+  // The newest saved call still running, unless the model spoke after it.
+  const runningRow = useMemo(() => {
+    for (let index = (timelineItems?.length ?? 0) - 1; index >= 0; index -= 1) {
+      const item = timelineItems![index];
+      if (item.kind === "message" || item.kind === "reasoning") return null;
+      if (item.kind === "tool" && isToolInteractionRunning(item.interaction)) {
+        const said = getToolIntentLabel(item.interaction) ?? getToolSummary(item.interaction);
+        return {
+          text: isToolIntentAuthored(item.interaction)
+            ? said
+            : `${getInteractionDisplayInfo(item.interaction).displayName} ${said}`,
+          at: item.interaction.timestamp,
+        };
+      }
+    }
+    return null;
+  }, [timelineItems]);
+  // The stream shows a call or a thought before the state read says so.
+  const streamAheadAt = Math.max(
+    Date.parse(liveActivity?.thinking?.timestamp ?? "") || 0,
+    Date.parse(runningRow?.at ?? "") || 0,
+    liveActivity?.call?.tool_call_state === "running" ? Date.parse(liveActivity.call.timestamp ?? "") || 0 : 0,
+  );
+  const streamAhead =
+    composerState.tone === "cool" &&
+    !isSessionClosed(session) &&
+    streamAheadAt > (Date.parse(activity.observed_at ?? "") || 0);
   const composerElapsedSeconds =
     composerState.tone === "live" && !isDelegatedWork && turnStartMs != null
       ? Math.max(0, Math.floor((activityNowMs - turnStartMs) / 1_000))
@@ -3002,20 +3061,13 @@ export function SessionChat({
     };
   }, [activityFeed, leafLive]);
   const composerObservedClock = formatClockTime(Date.parse(activity.observed_at ?? ""));
-  // Dock: the status line shows only while something runs or needs a
-  // decision; at rest on an open session the placeholder carries it ("Idle
-  // since 2:21 AM — message to continue"). When BackgroundTaskRoster already
-  // summarizes background work just above the input, avoid repeating
-  // "Background · N commands" inside the placeholder.
-  const composerHeadVisible =
-    showComposerUnavailableState || composerState.tone !== "cool";
+  // The dock's status line is always there, so nothing the agent does moves it.
+  const composerHeadVisible = true;
   // Only an open, resting session continues from here; an ended one that
   // still accepts input keeps the caller's own placeholder.
   const dockPlaceholder =
     composerState.tone === "cool" && !isSessionClosed(session)
-      ? hasBackgroundRoster && composerState.text.startsWith("Background")
-        ? "Message to continue"
-        : `${composerState.text} — message to continue`
+      ? "Message to continue"
       : composerPlaceholder || "Message";
 
   // Renders inside the composer frame itself, between the head row and the
@@ -3340,20 +3392,15 @@ export function SessionChat({
             {/* A status line only while something is happening; idle lives in
                 the input's placeholder. While the composer is unavailable the
                 runtime-evidence strip still needs a home, so it rides here. */}
-            {showComposerUnavailableState ? null : composerState.tone === "live" ? (
+            {showComposerUnavailableState ? null : composerState.tone === "live" || streamAhead ? (
               <>
                 <StatusBulb state="working" />
-                <span
-                  className="session-chat-composer__head-label"
-                  title={composerLeadLabel}
-                  data-testid={
-                    composerForegroundDetail && composerLeadLabel === composerForegroundDetail
-                      ? "session-chat-composer-foreground-detail"
-                      : undefined
-                  }
-                >
-                  {composerLeadLabel}
-                </span>
+                <LiveLine
+                  label={composerLeadLabel || composerState.text}
+                  labelAt={executing ? session.session_state?.turn?.lead_call?.started_at ?? null : null}
+                  running={runningCallCount > 1 ? null : runningRow}
+                  activity={runningCallCount > 1 ? null : liveActivity}
+                />
                 {composerElapsedSeconds != null ? (
                   <span
                     className="session-chat-composer__turn-clock"
@@ -3392,7 +3439,18 @@ export function SessionChat({
                   </span>
                 ) : null}
               </>
-            ) : null}
+            ) : (
+              <span className="session-chat-composer__head-detail">{composerState.text}</span>
+            )}
+            <span className="session-chat-composer__chips">
+              <BackgroundTaskRoster
+                delegation={session.session_state?.delegation}
+                pendingBackgroundAgentCount={session.pending_background_agent_count}
+                nowMs={activityNowMs}
+                editedFilesLabel={editedFilesLabel}
+                editedFilesTitle={editedFilesTitle}
+              />
+            </span>
             {isMobileComposer && stopInterruptButton ? (
               <span className="session-chat-composer__head-stop">
                 {stopInterruptButton}
@@ -3408,13 +3466,6 @@ export function SessionChat({
         <SessionChecklistStrip
           checklist={session.checklist}
           sessionId={session.id}
-        />
-        <BackgroundTaskRoster
-          delegation={session.session_state?.delegation}
-          pendingBackgroundAgentCount={session.pending_background_agent_count}
-          nowMs={activityNowMs}
-          editedFilesLabel={editedFilesLabel}
-          editedFilesTitle={editedFilesTitle}
         />
         {queuedBanner}
         {ownsManagedInputs && !outboxInTranscript

@@ -1,8 +1,16 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render as renderClosed, screen, waitFor } from "@testing-library/react";
+import { openWork } from "./openWork";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TimelinePane } from "../TimelinePane";
 import type { TimelineItem } from "@/shared/session/model";
+
+// Rows of work sit inside their stretch; these tests are about the rows.
+const render: typeof renderClosed = ((...args: Parameters<typeof renderClosed>) => {
+  const view = renderClosed(...args);
+  openWork(view.container);
+  return view;
+}) as typeof renderClosed;
 
 const apiMocks = vi.hoisted(() => ({ fetchSessionEventBodies: vi.fn() }));
 vi.mock("@/shared/api/agents", async (importOriginal) => ({

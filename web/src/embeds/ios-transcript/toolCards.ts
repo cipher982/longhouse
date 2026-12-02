@@ -64,6 +64,15 @@ export function updateRunningTimers(scope: ParentNode = document, nowMs: number 
   return updated;
 }
 
+/** Sits outside <details> so it needs no tap (R4). */
+export function failurePreviewNote(item: TranscriptItem): string {
+  return item.failurePreview
+    ? '<div class="failure-preview" role="note"><span class="sr-only">Error output: </span><pre>' +
+        escapeHtml(item.failurePreview) +
+        "</pre></div>"
+    : "";
+}
+
 export function toolDetails(item: TranscriptItem): string {
   // A failure is never hidden behind a duration: the exit chip wins (R4).
   const isFailure =
@@ -128,12 +137,7 @@ export function toolDetails(item: TranscriptItem): string {
   } else if (item.status === "failed" && !item.failurePreview) {
     output = "<p>The tool failed without recording any output.</p>";
   }
-  // Failure preview sits outside <details> so it needs no tap (R4).
-  const preview = item.failurePreview
-    ? '<div class="failure-preview" role="note"><span class="sr-only">Error output: </span><pre>' +
-      escapeHtml(item.failurePreview) +
-      "</pre></div>"
-    : "";
+  const preview = failurePreviewNote(item);
   const liveTail = item.status === "running" ? runningTailPreview(item.output) : "";
   const runningTail = liveTail
     ? '<div class="running-output-tail"><pre><code>' + escapeHtml(liveTail) + "</code></pre></div>"

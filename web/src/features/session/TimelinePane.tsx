@@ -60,6 +60,9 @@ import {
   messagePhase,
   isBareWithheldReasoning,
   narrationTrail,
+  foldWork,
+  type FoldedItem,
+  type WorkStretch,
   timelineItemIdentity,
   parseLonghouseOutput,
   splitExplorationOverflow,
@@ -80,6 +83,7 @@ import { matchSendsToTranscript, type SendForMatch } from "./chat/unrecordedInpu
 import { hasLiteBodies, useFullToolInteraction, useToolBodyPrefetch } from "./liteBodies";
 import type { AgentEvent, AgentEventMediaRef, AgentEventTurnEnd } from "@/shared/api/agents";
 import { errorDetails } from "@/shared/ui/errorDetails";
+import { WorkRow } from "./WorkRow";
 import { RowHead, TargetAside } from "./RowHead";
 import { parseUTC } from "@/shared/lib/dateUtils";
 import { RelativeTime } from "@/shared/ui/RelativeTime";
@@ -225,6 +229,10 @@ function timelineItemTimeMs(item: TimelineItem): number {
 function livePreviewSignature(item: TimelineItem): string {
   return `${timelineItemIdentity(item)}@${timelineItemTimestamp(item)}`;
 }
+
+/** Newest rows a live reply's saved row can be among. */
+const REPLY_HANDOFF_WINDOW = 60;
+const squashText = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, " ").trim();
 
 /** Clock skew allowance when comparing a live preview's server timestamp to a send's timestamp. */
 const PREVIEW_CLOCK_SKEW_MS = 5_000;
@@ -2126,15 +2134,6 @@ export const TimelinePane = memo(function TimelinePane({
     }
   }
 
-  let earliestPreviewMs = Number.POSITIVE_INFINITY;
-  for (const item of livePreviewItems) {
-    const ms = timelineItemTimeMs(item);
-    if (Number.isFinite(ms) && ms < earliestPreviewMs) {
-      earliestPreviewMs = ms;
-    }
-  }
-  const hasFinitePreviewMs = Number.isFinite(earliestPreviewMs);
-
   // The live preview is the provider answering now, so a send it answers came
   // before it: sending, steering, delivered and unconfirmed sends render above the preview
   // rows, where the transcript echo will land, unless the preview was already
@@ -2142,31 +2141,42 @@ export const TimelinePane = memo(function TimelinePane({
   // reply or question). Follow-ups and waiting sends wait at the server and failed ones
   // sit by the composer, so those stay at the tail.
   const tailOutbox = visibleOutbox.filter((entry) => !entry.at && isShownSend(entry));
-  const previewPrecedesSend = (entry: OutboxEntry): boolean => {
-    if (!hasLivePreview) return false;
-    const preExisting = preExistingPreviewsBySendRef.current.get(outboxEntryIdentity(entry));
-    if (
-      preExisting &&
-      livePreviewItems.some((item) => preExisting.has(livePreviewSignature(item)))
-    ) {
-      return true;
-    }
+  const previewPrecedesSend = (item: TimelineItem, entry: OutboxEntry): boolean => {
+    if (preExistingPreviewsBySendRef.current.get(outboxEntryIdentity(entry))?.has(livePreviewSignature(item))) return true;
     const sendMs = entry.sentAt ? parseUTC(entry.sentAt).getTime() : Number.NaN;
-    if (!Number.isFinite(sendMs) || !hasFinitePreviewMs) return false;
-    return earliestPreviewMs < sendMs - PREVIEW_CLOCK_SKEW_MS;
+    return timelineItemTimeMs(item) < sendMs - PREVIEW_CLOCK_SKEW_MS;
   };
-  const answersThisTurn = (entry: OutboxEntry) =>
-    (entry.state === "sending" ||
-      entry.state === "steering" ||
-      entry.state === "delivered" ||
-      entry.state === "unconfirmed") &&
-    !previewPrecedesSend(entry);
-  const outboxBeforePreview = hasLivePreview
-    ? tailOutbox.filter(answersThisTurn)
-    : EMPTY_OUTBOX;
-  const outboxAfterPreview = hasLivePreview
-    ? tailOutbox.filter((entry) => !answersThisTurn(entry))
-    : tailOutbox;
+  // A saved reply takes over the row its live text was drawn in.
+  const replyKeyByEventRef = useRef(new Map<string, string | number>());
+  const shownRepliesRef = useRef(new Map<string | number, string>());
+  useMemo(() => {
+    const live = new Set(livePreviewItems.flatMap((item) => (item.kind === "message" ? [item.event.id] : [])));
+    for (const item of filteredItems.slice(-REPLY_HANDOFF_WINDOW)) {
+      if (item.kind !== "message" || item.event.role !== "assistant" || isLivePreviewTimelineItem(item)) continue;
+      const id = String(item.event.id);
+      if (replyKeyByEventRef.current.has(id)) continue;
+      const saved = squashText(item.event.content_text);
+      for (const [key, text] of shownRepliesRef.current) {
+        if (live.has(key) || !text || !saved.startsWith(text)) continue;
+        replyKeyByEventRef.current.set(id, key);
+        shownRepliesRef.current.delete(key);
+        break;
+      }
+    }
+    for (const item of livePreviewItems) {
+      if (item.kind === "message") shownRepliesRef.current.set(item.event.id, squashText(item.event.content_text));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- livePreviewItems is filteredItems' tail
+  }, [filteredItems]);
+  // How many live rows stand above a tail send: the replies it follows, or all
+  // of them while it waits.
+  const tailPosition = (entry: OutboxEntry): number => {
+    const answered =
+      entry.state === "sending" || entry.state === "steering" || entry.state === "delivered" || entry.state === "unconfirmed";
+    if (!answered) return livePreviewItems.length;
+    const at = livePreviewItems.findIndex((item) => !previewPrecedesSend(item, entry));
+    return at < 0 ? livePreviewItems.length : at;
+  };
   // A settled input the transcript does not show stands at the time it was
   // sent. One older than the loaded page waits for that page: placing it at
   // the top would claim it came before everything loaded.
@@ -2188,6 +2198,9 @@ export const TimelinePane = memo(function TimelinePane({
       return !hasPreviousPage || !Number.isFinite(firstDurableMs) || at >= firstDurableMs;
     })
     .sort((a, b) => outboxTimeMs(a) - outboxTimeMs(b));
+
+  // A filter or a search reads individual rows.
+  const foldsWork = eventFilter === "all" && !debouncedSearch.trim();
 
   function renderDurableRows(): ReactNode[] {
     const rows: ReactNode[] = [];
@@ -2224,8 +2237,14 @@ export const TimelinePane = memo(function TimelinePane({
       tier3Run = [];
     };
 
-    for (let idx = 0; idx < durableItems.length; idx += 1) {
-      const item = durableItems[idx];
+    const folded: FoldedItem[] = foldsWork
+      ? foldWork(durableItems, {
+          isMechanical: (item, index) => isTier3MechanicalItem(item, index, lastProgressIndex),
+        })
+      : durableItems.map((item, index) => ({ kind: "item", item, index }));
+    for (const entry of folded) {
+      const item = entry.kind === "work" ? entry.stretch.items[0] : entry.item;
+      const idx = entry.index;
       const itemMs = timelineItemTimeMs(item);
       if (next < placedOutbox.length && outboxTimeMs(placedOutbox[next]) < itemMs) {
         flushTier3Run();
@@ -2233,7 +2252,10 @@ export const TimelinePane = memo(function TimelinePane({
           rows.push(renderOutboxEntry(placedOutbox[next++]));
         }
       }
-      if (isTier3MechanicalItem(item, idx, lastProgressIndex)) {
+      if (entry.kind === "work") {
+        flushTier3Run();
+        rows.push(renderWork(entry.stretch, entry.index));
+      } else if (isTier3MechanicalItem(item, idx, lastProgressIndex)) {
         tier3Run.push({ item, index: idx });
       } else {
         flushTier3Run();
@@ -2247,14 +2269,53 @@ export const TimelinePane = memo(function TimelinePane({
     return rows;
   }
 
+  function renderWork(stretch: WorkStretch, start: number): ReactNode {
+    const selected = stretch.items.some((item) => timelineItemContainsSelection(item, selectedKey));
+    const last = stretch.calls[stretch.calls.length - 1];
+    // A failure's output is shown when the work stopped on it: nothing was
+    // said after, and the session came to rest since.
+    const restedAt = liveness?.facts?.activity?.state === "quiescent" ? liveness.facts.activity.observed_at : null;
+    const stoppedOnFailure =
+      last &&
+      isToolInteractionFailed(last) &&
+      start + stretch.items.length >= filteredItems.length &&
+      restedAt != null &&
+      parseUTC(restedAt).getTime() >= parseUTC(last.resultEvent?.timestamp ?? last.timestamp).getTime();
+    const bodies = new Map(stretch.items.map((item, offset) => [item, start + offset]));
+    const failedFirst = [...stretch.items].sort(
+      (a, b) => Number(b.kind === "tool" && isToolInteractionFailed(b.interaction)) - Number(a.kind === "tool" && isToolInteractionFailed(a.interaction)),
+    );
+    return (
+      <Fragment key={stretch.key}>
+        <WorkRow
+          stretch={stretch}
+          rowId={`work-${timelineItemIdentity(stretch.items[0])}`}
+          expanded={selected || expandedGroups.has(stretch.key)}
+          onToggle={() => toggleGroup(stretch.key)}
+          failurePreview={stoppedOnFailure ? getFailurePreview(last) : null}
+        >
+          {failedFirst.map((item) => renderTimelineItem(item, bodies.get(item)!, last))}
+        </WorkRow>
+        {stretch.calls.length > 0 ? <TurnEndRow turnEnd={turnEndForInteraction(last)} /> : null}
+      </Fragment>
+    );
+  }
+
   // Every row in one array: a send moving from the tail into the durable
   // rows keeps its key, so React moves its DOM node instead of remounting it.
   function renderRows(): ReactNode[] {
     return [
       ...renderDurableRows(),
-      ...outboxBeforePreview.map(renderOutboxEntry),
-      ...filteredItems.slice(livePreviewStart).map((item, offset) => renderTimelineItem(item, livePreviewStart + offset)),
-      ...outboxAfterPreview.map(renderOutboxEntry),
+      ...renderTail(),
+    ];
+  }
+
+  function renderTail(): ReactNode[] {
+    const placed = tailOutbox.map((entry) => ({ entry, at: tailPosition(entry) }));
+    const sendsAt = (at: number) => placed.filter((send) => send.at === at).map((send) => renderOutboxEntry(send.entry));
+    return [
+      ...livePreviewItems.flatMap((item, index) => [...sendsAt(index), renderTimelineItem(item, livePreviewStart + index)]),
+      ...sendsAt(livePreviewItems.length),
     ];
   }
 
@@ -2288,6 +2349,7 @@ export const TimelinePane = memo(function TimelinePane({
   }
 
   function messageRowKey(event: AgentEvent): string | number {
+    if (event.role === "assistant") return replyKeyByEventRef.current.get(String(event.id)) ?? event.id;
     if (event.role !== "user" || event.is_head_branch === false) return event.id;
     const requestId = event.input_origin?.client_request_id;
     if (requestId) return sendKey(requestId);
@@ -2295,7 +2357,12 @@ export const TimelinePane = memo(function TimelinePane({
     return bound && !stampedSendKeys.has(bound) ? bound : event.id;
   }
 
-  const renderTimelineItem = (item: TimelineItem, itemIndex: number) => {
+  const renderTimelineItem = (
+    item: TimelineItem,
+    itemIndex: number,
+    /** The call whose turn footer its work row already draws. */
+    footed: ToolInteraction | null = null,
+  ) => {
     const apiErrorRecovered = itemIndex < lastProgressIndex;
     if (item.kind === "seam") {
       return <SeamRow key={item.seam.key} seam={item.seam} />;
@@ -2375,7 +2442,7 @@ export const TimelinePane = memo(function TimelinePane({
   renderMedia={renderMedia}
   trail={narration.trail.has(timelineItemIdentity(item))}
           />
-          <TurnEndRow turnEnd={turnEndForInteraction(item.interaction)} />
+          {item.interaction === footed ? null : <TurnEndRow turnEnd={turnEndForInteraction(item.interaction)} />}
         </Fragment>
       );
     }
@@ -2395,7 +2462,7 @@ export const TimelinePane = memo(function TimelinePane({
           renderMedia={renderMedia}
           trail={narration.trail.has(timelineItemIdentity(item))}
         />
-        <TurnEndRow turnEnd={turnEndForGroup(item.group)} />
+        {footed && item.group.interactions.includes(footed) ? null : <TurnEndRow turnEnd={turnEndForGroup(item.group)} />}
       </Fragment>
     );
   };

@@ -2,6 +2,7 @@
 // the rows inside only when it is opened (a long turn holds hundreds).
 import { escapeHtml } from "./escape";
 import { renderItem } from "./rows";
+import { failurePreviewNote } from "./toolCards";
 import type { TranscriptItem } from "./types";
 
 type Attach = (scope: ParentNode) => void;
@@ -18,7 +19,7 @@ export function stepsRow(item: TranscriptItem): string {
             ${failed}
           </summary>
           <div class="steps-body"></div>
-        </details>
+        </details>${failurePreviewNote(item)}
       `;
 }
 

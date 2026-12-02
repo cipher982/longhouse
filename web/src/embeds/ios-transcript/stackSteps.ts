@@ -1,23 +1,19 @@
-// Stacks the thoughts and calls between messages into one row each, so a phone
-// shows the messages. Which rows are stacked only changes while the page
-// follows the bottom: a reader never has a row fold or unfold around them.
+// Everything the agent did between two messages is one row, as on the web
+// (shared/session/model/workStretch.ts): it stands from the first thought or
+// call and counts up in place, so nothing folds or unfolds around the reader.
 import { thoughtProse } from "../../shared/session/model/thoughtProse";
 import type { TranscriptItem } from "./types";
-
-/** Fewer rows than this are not worth a stack. */
-const MIN_STACK = 2;
-/** Steps of the run still in progress that stay visible under its stack. */
-const LIVE_STEPS = 2;
 
 /** Row id to the stack it was drawn in, or null when it stood on its own. */
 export type StepLayout = Map<string, string | null>;
 
-/** `passed`: a message follows, so a call still marked running is background work. */
-function isStep(row: TranscriptItem, passed: boolean): boolean {
-  if (row.kind === "reasoning" || row.kind === "activityGroup" || row.kind === "tool") {
-    return !row.subagents?.length && (row.status !== "running" || passed);
-  }
-  return false;
+function isStep(row: TranscriptItem): boolean {
+  return row.kind === "reasoning" || row.kind === "activityGroup" || row.kind === "tool";
+}
+
+/** A background task reporting in joins work already under way; a wake starts a turn and stands alone. */
+function joinsWork(row: TranscriptItem): boolean {
+  return row.kind === "providerNotification" && Boolean(row.taskNotification) && row.wake !== true;
 }
 
 function callCount(row: TranscriptItem): number {
@@ -38,7 +34,7 @@ function hint(rows: TranscriptItem[]): string {
 function stack(id: string, rows: TranscriptItem[]): TranscriptItem {
   const calls = rows.reduce((sum, row) => sum + callCount(row), 0);
   const count = calls || rows.length;
-  const noun = calls ? "step" : "thought";
+  const noun = calls ? "action" : "thought";
   const failed = rows.filter((row) => row.failurePreview || row.status === "failed" || row.status?.startsWith("exit ")).length;
   const item: TranscriptItem = {
     id,
@@ -50,76 +46,44 @@ function stack(id: string, rows: TranscriptItem[]): TranscriptItem {
   const running = rows.filter((row) => row.status === "running").length;
   if (failed) item.status = `${failed} failed`;
   else if (running) item.status = `${running} running`;
-  const turnEnd = rows[rows.length - 1].turnEnd;
-  if (turnEnd) item.turnEnd = turnEnd;
+  const last = rows[rows.length - 1];
+  if (last.turnEnd) item.turnEnd = last.turnEnd;
+  // The work stopped on this failure: nothing was said after it.
+  if (last.turnEnd && last.failurePreview) item.failurePreview = last.failurePreview;
   return item;
 }
 
 /**
  * `previous` is the layout on screen, passed while the reader is away from the
- * bottom: rows it holds keep their place, rows newer than it stand alone, and
- * only history above it is stacked afresh.
+ * bottom: a stack it holds keeps its id and its front, and history arriving
+ * above it stacks on its own.
  */
 export function stackSteps(rows: TranscriptItem[], previous: StepLayout | null): { items: TranscriptItem[]; layout: StepLayout } {
   const layout: StepLayout = new Map();
-  let lastMessage = rows.length - 1;
-  while (lastMessage >= 0 && !(rows[lastMessage].kind === "message" && rows[lastMessage].role === "assistant")) lastMessage -= 1;
   const items: TranscriptItem[] = [];
   const firstHeld = previous ? rows.findIndex((row) => previous.has(row.id)) : -1;
 
-  const emit = (run: TranscriptItem[], stackId: string | null) => {
-    if (stackId === null) {
-      for (const row of run) {
-        layout.set(row.id, null);
-        items.push(row);
-      }
-      return;
-    }
-    for (const row of run) layout.set(row.id, stackId);
-    items.push(stack(stackId, run));
+  const emit = (run: TranscriptItem[]) => {
+    if (run.length === 0) return;
+    const held = run.find((row) => previous?.get(row.id));
+    const id = (held && previous!.get(held.id)) || `steps:${run[0].id}`;
+    for (const row of run) layout.set(row.id, id);
+    items.push(stack(id, run));
   };
-  const emitFresh = (run: TranscriptItem[]) => emit(run, run.length >= MIN_STACK ? `steps:${run[0].id}` : null);
 
   let start = 0;
   while (start < rows.length) {
-    if (!isStep(rows[start], start < lastMessage)) {
-      emit([rows[start]], null);
+    if (!isStep(rows[start])) {
+      layout.set(rows[start].id, null);
+      items.push(rows[start]);
       start += 1;
       continue;
     }
     let end = start;
-    while (end < rows.length && isStep(rows[end], end < lastMessage)) end += 1;
-    const run = rows.slice(start, end);
-    if (previous && firstHeld >= 0) {
-      // Split where the layout on screen splits.
-      let from = 0;
-      while (from < run.length) {
-        const fresh = start + from < firstHeld;
-        const key = fresh ? undefined : previous.get(run[from].id) ?? null;
-        let to = from;
-        while (
-          to < run.length &&
-          start + to < firstHeld === fresh &&
-          (fresh || (previous.get(run[to].id) ?? null) === key)
-        ) {
-          to += 1;
-        }
-        const piece = run.slice(from, to);
-        if (key === undefined) emitFresh(piece);
-        else emit(piece, key);
-        from = to;
-      }
-    } else {
-      // The run in progress keeps its newest steps in view.
-      const keep = end === rows.length ? LIVE_STEPS : 0;
-      const folded = run.slice(0, Math.max(0, run.length - keep));
-      if (folded.length >= MIN_STACK) {
-        emitFresh(folded);
-        emit(run.slice(folded.length), null);
-      } else {
-        emit(run, null);
-      }
-    }
+    while (end < rows.length && (isStep(rows[end]) || joinsWork(rows[end]))) end += 1;
+    const front = Math.min(Math.max(start, firstHeld), end);
+    emit(rows.slice(start, front));
+    emit(rows.slice(front, end));
     start = end;
   }
   return { items, layout };

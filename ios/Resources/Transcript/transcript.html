@@ -2008,37 +2008,6 @@ summary:has(> .run-dot) {
 		};
 	}
 	//#endregion
-	//#region src/embeds/ios-transcript/steps.ts
-	var rowsOf = /* @__PURE__ */ new WeakMap();
-	function stepsRow(item) {
-		const failed = item.status ? `<span class="steps-failed">${escapeHtml(item.status)}</span>` : "";
-		return `
-        <details class="steps row" data-testid="session-steps" data-open-key="${escapeHtml(item.id)}">
-          <summary>
-            <span class="steps-count">${escapeHtml(item.title || "")}</span>
-            <span class="steps-hint">${escapeHtml(item.subtitle || "")}</span>
-            ${failed}
-          </summary>
-          <div class="steps-body"></div>
-        </details>
-      `;
-	}
-	function rememberSteps(nodes, item, attach) {
-		const details = nodes.find((node) => node.matches("details.steps"));
-		if (!details) return;
-		rowsOf.set(details, item.steps || []);
-		details.addEventListener("toggle", () => {
-			if (details.open) fillSteps(details, attach);
-		});
-	}
-	function fillSteps(details, attach) {
-		const rows = rowsOf.get(details);
-		const body = details.querySelector(":scope > .steps-body");
-		if (!rows || !body || body.childElementCount > 0) return;
-		body.innerHTML = rows.map((row) => renderItem(row, -1)).join("");
-		attach(body);
-	}
-	//#endregion
 	//#region src/embeds/ios-transcript/diffs.ts
 	function renderDiff(lines) {
 		if (!lines || !lines.length) return "";
@@ -2154,6 +2123,10 @@ summary:has(> .run-dot) {
 		}
 		return updated;
 	}
+	/** Sits outside <details> so it needs no tap (R4). */
+	function failurePreviewNote(item) {
+		return item.failurePreview ? "<div class=\"failure-preview\" role=\"note\"><span class=\"sr-only\">Error output: </span><pre>" + escapeHtml(item.failurePreview) + "</pre></div>" : "";
+	}
 	function toolDetails(item) {
 		const isFailure = !!item.failurePreview || typeof item.status === "string" && (item.status.indexOf("exit ") === 0 || item.status === "failed");
 		const meta = item.status === "running" ? "running" : item.status === "dropped" ? "dropped" : item.status === "orphan" ? "orphan" : isFailure ? "failed" : "";
@@ -2176,7 +2149,7 @@ summary:has(> .run-dot) {
 		else if (item.status === "running") output = "<div class=\"section-label\">Output</div><p>Running...</p>";
 		else if (item.status === "dropped") output = "<p>No result recorded, likely dropped during ingest.</p>";
 		else if (item.status === "failed" && !item.failurePreview) output = "<p>The tool failed without recording any output.</p>";
-		const preview = item.failurePreview ? "<div class=\"failure-preview\" role=\"note\"><span class=\"sr-only\">Error output: </span><pre>" + escapeHtml(item.failurePreview) + "</pre></div>" : "";
+		const preview = failurePreviewNote(item);
 		const liveTail = item.status === "running" ? runningTailPreview(item.output) : "";
 		const runningTail = liveTail ? "<div class=\"running-output-tail\"><pre><code>" + escapeHtml(liveTail) + "</code></pre></div>" : "";
 		return `
@@ -2242,6 +2215,37 @@ summary:has(> .run-dot) {
           ${options ? `<div class="question-options" aria-label="Answer options">${options}</div>` : ""}
         </article>
       `;
+	}
+	//#endregion
+	//#region src/embeds/ios-transcript/steps.ts
+	var rowsOf = /* @__PURE__ */ new WeakMap();
+	function stepsRow(item) {
+		const failed = item.status ? `<span class="steps-failed">${escapeHtml(item.status)}</span>` : "";
+		return `
+        <details class="steps row" data-testid="session-steps" data-open-key="${escapeHtml(item.id)}">
+          <summary>
+            <span class="steps-count">${escapeHtml(item.title || "")}</span>
+            <span class="steps-hint">${escapeHtml(item.subtitle || "")}</span>
+            ${failed}
+          </summary>
+          <div class="steps-body"></div>
+        </details>${failurePreviewNote(item)}
+      `;
+	}
+	function rememberSteps(nodes, item, attach) {
+		const details = nodes.find((node) => node.matches("details.steps"));
+		if (!details) return;
+		rowsOf.set(details, item.steps || []);
+		details.addEventListener("toggle", () => {
+			if (details.open) fillSteps(details, attach);
+		});
+	}
+	function fillSteps(details, attach) {
+		const rows = rowsOf.get(details);
+		const body = details.querySelector(":scope > .steps-body");
+		if (!rows || !body || body.childElementCount > 0) return;
+		body.innerHTML = rows.map((row) => renderItem(row, -1)).join("");
+		attach(body);
 	}
 	//#endregion
 	//#region src/embeds/ios-transcript/rows.ts
@@ -2761,14 +2765,12 @@ summary:has(> .run-dot) {
 	}
 	//#endregion
 	//#region src/embeds/ios-transcript/stackSteps.ts
-	/** Fewer rows than this are not worth a stack. */
-	var MIN_STACK = 2;
-	/** Steps of the run still in progress that stay visible under its stack. */
-	var LIVE_STEPS = 2;
-	/** `passed`: a message follows, so a call still marked running is background work. */
-	function isStep(row, passed) {
-		if (row.kind === "reasoning" || row.kind === "activityGroup" || row.kind === "tool") return !row.subagents?.length && (row.status !== "running" || passed);
-		return false;
+	function isStep(row) {
+		return row.kind === "reasoning" || row.kind === "activityGroup" || row.kind === "tool";
+	}
+	/** A background task reporting in joins work already under way; a wake starts a turn and stands alone. */
+	function joinsWork(row) {
+		return row.kind === "providerNotification" && Boolean(row.taskNotification) && row.wake !== true;
 	}
 	function callCount(row) {
 		if (row.kind === "activityGroup") return row.calls?.length ?? 0;
@@ -2786,7 +2788,7 @@ summary:has(> .run-dot) {
 	function stack(id, rows) {
 		const calls = rows.reduce((sum, row) => sum + callCount(row), 0);
 		const count = calls || rows.length;
-		const noun = calls ? "step" : "thought";
+		const noun = calls ? "action" : "thought";
 		const failed = rows.filter((row) => row.failurePreview || row.status === "failed" || row.status?.startsWith("exit ")).length;
 		const item = {
 			id,
@@ -2801,314 +2803,46 @@ summary:has(> .run-dot) {
 		const running = rows.filter((row) => row.status === "running").length;
 		if (failed) item.status = `${failed} failed`;
 		else if (running) item.status = `${running} running`;
-		const turnEnd = rows[rows.length - 1].turnEnd;
-		if (turnEnd) item.turnEnd = turnEnd;
+		const last = rows[rows.length - 1];
+		if (last.turnEnd) item.turnEnd = last.turnEnd;
+		if (last.turnEnd && last.failurePreview) item.failurePreview = last.failurePreview;
 		return item;
 	}
 	/**
 	* `previous` is the layout on screen, passed while the reader is away from the
-	* bottom: rows it holds keep their place, rows newer than it stand alone, and
-	* only history above it is stacked afresh.
+	* bottom: a stack it holds keeps its id and its front, and history arriving
+	* above it stacks on its own.
 	*/
 	function stackSteps(rows, previous) {
 		const layout = /* @__PURE__ */ new Map();
-		let lastMessage = rows.length - 1;
-		while (lastMessage >= 0 && !(rows[lastMessage].kind === "message" && rows[lastMessage].role === "assistant")) lastMessage -= 1;
 		const items = [];
 		const firstHeld = previous ? rows.findIndex((row) => previous.has(row.id)) : -1;
-		const emit = (run, stackId) => {
-			if (stackId === null) {
-				for (const row of run) {
-					layout.set(row.id, null);
-					items.push(row);
-				}
-				return;
-			}
-			for (const row of run) layout.set(row.id, stackId);
-			items.push(stack(stackId, run));
+		const emit = (run) => {
+			if (run.length === 0) return;
+			const held = run.find((row) => previous?.get(row.id));
+			const id = held && previous.get(held.id) || `steps:${run[0].id}`;
+			for (const row of run) layout.set(row.id, id);
+			items.push(stack(id, run));
 		};
-		const emitFresh = (run) => emit(run, run.length >= MIN_STACK ? `steps:${run[0].id}` : null);
 		let start = 0;
 		while (start < rows.length) {
-			if (!isStep(rows[start], start < lastMessage)) {
-				emit([rows[start]], null);
+			if (!isStep(rows[start])) {
+				layout.set(rows[start].id, null);
+				items.push(rows[start]);
 				start += 1;
 				continue;
 			}
 			let end = start;
-			while (end < rows.length && isStep(rows[end], end < lastMessage)) end += 1;
-			const run = rows.slice(start, end);
-			if (previous && firstHeld >= 0) {
-				let from = 0;
-				while (from < run.length) {
-					const fresh = start + from < firstHeld;
-					const key = fresh ? void 0 : previous.get(run[from].id) ?? null;
-					let to = from;
-					while (to < run.length && start + to < firstHeld === fresh && (fresh || (previous.get(run[to].id) ?? null) === key)) to += 1;
-					const piece = run.slice(from, to);
-					if (key === void 0) emitFresh(piece);
-					else emit(piece, key);
-					from = to;
-				}
-			} else {
-				const keep = end === rows.length ? LIVE_STEPS : 0;
-				const folded = run.slice(0, Math.max(0, run.length - keep));
-				if (folded.length >= MIN_STACK) {
-					emitFresh(folded);
-					emit(run.slice(folded.length), null);
-				} else emit(run, null);
-			}
+			while (end < rows.length && (isStep(rows[end]) || joinsWork(rows[end]))) end += 1;
+			const front = Math.min(Math.max(start, firstHeld), end);
+			emit(rows.slice(start, front));
+			emit(rows.slice(front, end));
 			start = end;
 		}
 		return {
 			items,
 			layout
 		};
-	}
-	//#endregion
-	//#region src/shared/session/model/diff.ts
-	function lineDiff(oldStr, newStr) {
-		const a = oldStr === "" ? [] : oldStr.split("\n");
-		const b = newStr === "" ? [] : newStr.split("\n");
-		const m = a.length;
-		const n = b.length;
-		const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-		for (let i = m - 1; i >= 0; i--) for (let j = n - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-		const out = [];
-		let i = 0;
-		let j = 0;
-		let oldNo = 1;
-		let newNo = 1;
-		while (i < m && j < n) if (a[i] === b[j]) {
-			out.push({
-				kind: "equal",
-				text: a[i],
-				oldLine: oldNo++,
-				newLine: newNo++
-			});
-			i++;
-			j++;
-		} else if (dp[i + 1][j] >= dp[i][j + 1]) {
-			out.push({
-				kind: "remove",
-				text: a[i],
-				oldLine: oldNo++,
-				newLine: null
-			});
-			i++;
-		} else {
-			out.push({
-				kind: "add",
-				text: b[j],
-				oldLine: null,
-				newLine: newNo++
-			});
-			j++;
-		}
-		while (i < m) out.push({
-			kind: "remove",
-			text: a[i++],
-			oldLine: oldNo++,
-			newLine: null
-		});
-		while (j < n) out.push({
-			kind: "add",
-			text: b[j++],
-			oldLine: null,
-			newLine: newNo++
-		});
-		return out;
-	}
-	/**
-	* Collapse long unchanged runs into a single "… N unchanged lines …" marker.
-	* Keeps `context` lines on either side of each change so the diff reads
-	* naturally. A `context` of 2 means: show 2 unchanged lines immediately
-	* before and after any change block.
-	*/
-	function collapseUnchanged(lines, context = 2) {
-		if (lines.length <= context * 2 + 1) return lines;
-		const keep = new Array(lines.length).fill(false);
-		for (let i = 0; i < lines.length; i++) if (lines[i].kind !== "equal") for (let k = Math.max(0, i - context); k <= Math.min(lines.length - 1, i + context); k++) keep[k] = true;
-		const out = [];
-		let skipped = 0;
-		for (let i = 0; i < lines.length; i++) if (keep[i]) {
-			if (skipped > 0) {
-				out.push({
-					kind: "equal",
-					text: `… ${skipped} unchanged line${skipped === 1 ? "" : "s"} …`,
-					oldLine: null,
-					newLine: null
-				});
-				skipped = 0;
-			}
-			out.push(lines[i]);
-		} else skipped += 1;
-		if (skipped > 0) out.push({
-			kind: "equal",
-			text: `… ${skipped} unchanged line${skipped === 1 ? "" : "s"} …`,
-			oldLine: null,
-			newLine: null
-		});
-		return out;
-	}
-	var NO_STAT = {
-		filePath: null,
-		fileName: null,
-		added: 0,
-		removed: 0,
-		hasStat: false,
-		patch: null
-	};
-	function str(value) {
-		return typeof value === "string" ? value : null;
-	}
-	function basename(path) {
-		if (!path) return null;
-		const parts = path.split("/").filter(Boolean);
-		return parts.length > 0 ? parts[parts.length - 1] : path;
-	}
-	function countLines(text) {
-		return text === "" ? 0 : text.split("\n").length;
-	}
-	/** Path field names vary across providers (Claude, Codex, OpenCode, Cursor). */
-	function editFilePath(input) {
-		return str(input.file_path) ?? str(input.path) ?? str(input.filePath) ?? str(input.filename) ?? null;
-	}
-	/**
-	* Classify an edit-tool input into one of the shapes we can render. Returns
-	* null for shapes we do not understand — never fabricate a stat.
-	*/
-	function editPatchFromInput(input) {
-		if (!input) return null;
-		const oldStr = str(input.old_string) ?? str(input.oldString) ?? str(input.old_str);
-		const newStr = str(input.new_string) ?? str(input.newString) ?? str(input.new_str);
-		if (oldStr !== null && newStr !== null) return {
-			kind: "replace",
-			oldStr,
-			newStr
-		};
-		if (oldStr !== null) return {
-			kind: "delete",
-			content: oldStr
-		};
-		if (newStr !== null) return {
-			kind: "create",
-			content: newStr
-		};
-		const patchText = str(input.patch) ?? str(input.diff);
-		if (patchText !== null) return {
-			kind: "patch",
-			text: patchText
-		};
-		const content = str(input.content) ?? str(input.contents) ?? str(input.text);
-		if (content !== null) return {
-			kind: "create",
-			content
-		};
-		return null;
-	}
-	/**
-	* Count `+`/`-` lines in unified-patch text. `+++`/`---` are file headers, not
-	* content, and `\ No newline at end of file` is a marker.
-	*/
-	function patchStats(text) {
-		let added = 0;
-		let removed = 0;
-		for (const line of text.split("\n")) {
-			if (line.startsWith("+++") || line.startsWith("---")) continue;
-			if (line.startsWith("+")) added += 1;
-			else if (line.startsWith("-")) removed += 1;
-		}
-		return {
-			added,
-			removed
-		};
-	}
-	function computeEditStat(interaction) {
-		const presentation = interaction.presentation;
-		const raw = interaction.callEvent?.tool_input_json;
-		const presented = presentation?.wrapper_recedes ? presentation.tool_input_json : raw;
-		const input = presented && typeof presented === "object" && !Array.isArray(presented) ? presented : null;
-		if (!input) return NO_STAT;
-		const filePath = editFilePath(input);
-		if (interaction.callEvent?.tool_input_truncated) return filePath ? {
-			...NO_STAT,
-			filePath,
-			fileName: basename(filePath)
-		} : NO_STAT;
-		const patch = editPatchFromInput(input);
-		if (!patch) {
-			if (!filePath) return NO_STAT;
-			return {
-				...NO_STAT,
-				filePath,
-				fileName: basename(filePath)
-			};
-		}
-		const base = {
-			filePath,
-			fileName: basename(filePath),
-			patch
-		};
-		if (patch.kind === "create") {
-			const added = countLines(patch.content);
-			return {
-				...base,
-				added,
-				removed: 0,
-				hasStat: true
-			};
-		}
-		if (patch.kind === "delete") {
-			const removed = countLines(patch.content);
-			return {
-				...base,
-				added: 0,
-				removed,
-				hasStat: true
-			};
-		}
-		if (patch.kind === "patch") {
-			const { added, removed } = patchStats(patch.text);
-			return {
-				...base,
-				added,
-				removed,
-				hasStat: true
-			};
-		}
-		if (countLines(patch.oldStr) * countLines(patch.newStr) > 25e4) return {
-			...base,
-			added: 0,
-			removed: 0,
-			hasStat: false
-		};
-		let added = 0;
-		let removed = 0;
-		for (const line of lineDiff(patch.oldStr, patch.newStr)) if (line.kind === "add") added += 1;
-		else if (line.kind === "remove") removed += 1;
-		return {
-			...base,
-			added,
-			removed,
-			hasStat: true
-		};
-	}
-	var editStatCache = /* @__PURE__ */ new WeakMap();
-	/** Memoized per interaction — consulted from render paths. */
-	function getEditStat(interaction) {
-		const cached = editStatCache.get(interaction);
-		if (cached) return cached;
-		const stat = computeEditStat(interaction);
-		editStatCache.set(interaction, stat);
-		return stat;
-	}
-	/** `timelineModel.ts +4 −1`, `timelineModel.ts` when no stat is available. */
-	function formatEditStat(stat) {
-		const name = stat.fileName;
-		if (!name) return null;
-		if (!stat.hasStat) return name;
-		return `${name} +${stat.added} −${stat.removed}`;
 	}
 	//#endregion
 	//#region src/generated/provider-capabilities.ts
@@ -3461,162 +3195,249 @@ summary:has(> .run-dot) {
 		return `${seconds}s`;
 	}
 	//#endregion
-	//#region src/shared/session/model/subagents.ts
-	/** `Transcript dir: …/subagents/workflows/<run>` — the literal line, nothing looser. */
-	var TRANSCRIPT_DIR_RUN = /Transcript dir:\s*\S*?[/\\]subagents[/\\]workflows[/\\]([A-Za-z0-9_-]+)/g;
-	/** Run ids named by one tool result, in the order they appear. */
-	function runIdsInToolOutput(output) {
-		const text = output || "";
-		if (!text.includes("subagents")) return [];
-		const found = [];
-		const pattern = new RegExp(TRANSCRIPT_DIR_RUN.source, "g");
-		let match = pattern.exec(text);
-		while (match !== null) {
-			if (match[1] && !found.includes(match[1])) found.push(match[1]);
-			match = pattern.exec(text);
+	//#region src/shared/session/model/diff.ts
+	function lineDiff(oldStr, newStr) {
+		const a = oldStr === "" ? [] : oldStr.split("\n");
+		const b = newStr === "" ? [] : newStr.split("\n");
+		const m = a.length;
+		const n = b.length;
+		const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+		for (let i = m - 1; i >= 0; i--) for (let j = n - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+		const out = [];
+		let i = 0;
+		let j = 0;
+		let oldNo = 1;
+		let newNo = 1;
+		while (i < m && j < n) if (a[i] === b[j]) {
+			out.push({
+				kind: "equal",
+				text: a[i],
+				oldLine: oldNo++,
+				newLine: newNo++
+			});
+			i++;
+			j++;
+		} else if (dp[i + 1][j] >= dp[i][j + 1]) {
+			out.push({
+				kind: "remove",
+				text: a[i],
+				oldLine: oldNo++,
+				newLine: null
+			});
+			i++;
+		} else {
+			out.push({
+				kind: "add",
+				text: b[j],
+				oldLine: null,
+				newLine: newNo++
+			});
+			j++;
 		}
-		return found;
-	}
-	/**
-	* Children spawned by one tool call: those naming it directly, plus every
-	* member of a run that call launched, and any nested grandchildren.
-	*/
-	function normalizeAgentKey(id) {
-		if (!id) return null;
-		const trimmed = id.trim();
-		if (!trimmed) return null;
-		return trimmed.startsWith("agent-") ? trimmed.slice(6) : trimmed;
-	}
-	/** Every id a child may be named by: the provider's agent id, its run, its session (matches iOS). */
-	function agentKeys(child) {
-		const keys = /* @__PURE__ */ new Set();
-		for (const id of [
-			child.provider_session_id,
-			child.run_id,
-			child.session_id
-		]) {
-			const key = normalizeAgentKey(id);
-			if (key) keys.add(key);
-		}
-		return keys;
-	}
-	function childrenForToolCall(children, { toolCallId, toolOutputText }) {
-		if (children.length === 0) return [];
-		const runIds = runIdsInToolOutput(toolOutputText);
-		const direct = children.filter((child) => {
-			if (toolCallId && child.parent_tool_call_id === toolCallId) return true;
-			return Boolean(child.run_id) && runIds.includes(child.run_id);
+		while (i < m) out.push({
+			kind: "remove",
+			text: a[i++],
+			oldLine: oldNo++,
+			newLine: null
 		});
-		if (direct.length === 0) return [];
-		const seen = new Set(direct.map((child) => child.session_id));
-		const collected = [...direct];
-		const queue = [...direct];
-		while (queue.length > 0) {
-			const parent = queue.shift();
-			const parentAgentKeys = agentKeys(parent);
-			for (const candidate of children) {
-				if (seen.has(candidate.session_id)) continue;
-				const matchesParentSession = Boolean(candidate.parent_session_id) && candidate.parent_session_id === parent.session_id;
-				const candidateAgentKey = normalizeAgentKey(candidate.parent_agent_id);
-				const matchesParentAgent = candidateAgentKey !== null && parentAgentKeys.has(candidateAgentKey);
-				if (matchesParentSession || matchesParentAgent) {
-					seen.add(candidate.session_id);
-					collected.push(candidate);
-					queue.push(candidate);
-				}
-			}
-		}
-		return collected.sort((left, right) => (left.started_at || "").localeCompare(right.started_at || ""));
-	}
-	function buildSubagentTree(children) {
-		if (children.length === 0) return [];
-		const bySessionId = /* @__PURE__ */ new Map();
-		const byAgentKey = /* @__PURE__ */ new Map();
-		for (const child of children) {
-			bySessionId.set(child.session_id, child);
-			for (const agentKey of agentKeys(child)) if (!byAgentKey.has(agentKey)) byAgentKey.set(agentKey, child);
-		}
-		const childrenMap = /* @__PURE__ */ new Map();
-		const roots = [];
-		for (const child of children) {
-			let parent;
-			if (child.parent_session_id && child.parent_session_id !== child.session_id) parent = bySessionId.get(child.parent_session_id);
-			if (!parent) {
-				const parentKey = normalizeAgentKey(child.parent_agent_id);
-				if (parentKey) {
-					const matched = byAgentKey.get(parentKey);
-					if (matched && matched.session_id !== child.session_id) parent = matched;
-				}
-			}
-			if (parent) {
-				const list = childrenMap.get(parent.session_id) ?? [];
-				list.push(child);
-				childrenMap.set(parent.session_id, list);
-			} else roots.push(child);
-		}
-		const visited = /* @__PURE__ */ new Set();
-		const buildNode = (child, depth) => {
-			visited.add(child.session_id);
-			return {
-				child,
-				depth,
-				children: (childrenMap.get(child.session_id) ?? []).filter((entry) => !visited.has(entry.session_id)).map((entry) => buildNode(entry, depth + 1))
-			};
-		};
-		return roots.map((root) => buildNode(root, 0));
-	}
-	function flattenSubagentTree(children) {
-		const flat = [];
-		const walk = (nodes) => {
-			for (const node of nodes) {
-				flat.push({
-					child: node.child,
-					depth: node.depth
-				});
-				walk(node.children);
-			}
-		};
-		walk(buildSubagentTree(children));
-		return flat;
+		while (j < n) out.push({
+			kind: "add",
+			text: b[j++],
+			oldLine: null,
+			newLine: newNo++
+		});
+		return out;
 	}
 	/**
-	* One worker's state, the one reading both the summary count and the row dot
-	* use, so the two can never disagree.
+	* Collapse long unchanged runs into a single "… N unchanged lines …" marker.
+	* Keeps `context` lines on either side of each change so the diff reads
+	* naturally. A `context` of 2 means: show 2 unchanged lines immediately
+	* before and after any change block.
 	*/
-	function subagentLiveTone(child) {
-		if (child.live_status === "waiting") return "waiting";
-		if (child.live_status === "running" || child.finished === false && !child.ended_at) return "running";
-		return "done";
-	}
-	/** "22 agents · 4m12s" — the shape of the work, before anyone expands it. */
-	function summarizeSubagents(children) {
-		if (children.length === 0) return "";
-		const label = children.length === 1 ? "1 agent" : `${children.length} agents`;
-		const runningCount = children.filter((child) => subagentLiveTone(child) === "running").length;
-		const waitingCount = children.filter((child) => subagentLiveTone(child) === "waiting").length;
-		const liveParts = [];
-		if (runningCount > 0) liveParts.push(`${runningCount} running`);
-		if (waitingCount > 0) liveParts.push(`${waitingCount} waiting`);
-		const starts = children.map((child) => child.started_at).filter(Boolean);
-		const ends = children.map((child) => child.ended_at).filter(Boolean);
-		let durationPart = null;
-		if (starts.length > 0 && ends.length === children.length && runningCount === 0 && waitingCount === 0) {
-			const spanMs = Math.max(...ends.map((value) => Date.parse(value))) - Math.min(...starts.map((value) => Date.parse(value)));
-			if (Number.isFinite(spanMs) && spanMs > 0) {
-				const seconds = Math.round(spanMs / 1e3);
-				durationPart = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s`;
+	function collapseUnchanged(lines, context = 2) {
+		if (lines.length <= context * 2 + 1) return lines;
+		const keep = new Array(lines.length).fill(false);
+		for (let i = 0; i < lines.length; i++) if (lines[i].kind !== "equal") for (let k = Math.max(0, i - context); k <= Math.min(lines.length - 1, i + context); k++) keep[k] = true;
+		const out = [];
+		let skipped = 0;
+		for (let i = 0; i < lines.length; i++) if (keep[i]) {
+			if (skipped > 0) {
+				out.push({
+					kind: "equal",
+					text: `… ${skipped} unchanged line${skipped === 1 ? "" : "s"} …`,
+					oldLine: null,
+					newLine: null
+				});
+				skipped = 0;
 			}
-		}
-		const parts = [label];
-		if (liveParts.length > 0) parts.push(liveParts.join(", "));
-		if (durationPart) parts.push(durationPart);
-		return parts.join(" · ");
+			out.push(lines[i]);
+		} else skipped += 1;
+		if (skipped > 0) out.push({
+			kind: "equal",
+			text: `… ${skipped} unchanged line${skipped === 1 ? "" : "s"} …`,
+			oldLine: null,
+			newLine: null
+		});
+		return out;
 	}
-	/** One child's line: its description, own title, or the prompt it was handed. */
-	function subagentLabel(child) {
-		const candidate = (child.description || child.title || child.first_user_message_preview || child.agent_type || "").trim().replace(/\s+/g, " ");
-		if (!candidate) return child.session_id.slice(0, 8);
-		return candidate.length > 80 ? `${candidate.slice(0, 79)}…` : candidate;
+	var NO_STAT = {
+		filePath: null,
+		fileName: null,
+		added: 0,
+		removed: 0,
+		hasStat: false,
+		patch: null
+	};
+	function str(value) {
+		return typeof value === "string" ? value : null;
+	}
+	function basename(path) {
+		if (!path) return null;
+		const parts = path.split("/").filter(Boolean);
+		return parts.length > 0 ? parts[parts.length - 1] : path;
+	}
+	function countLines(text) {
+		return text === "" ? 0 : text.split("\n").length;
+	}
+	/** Path field names vary across providers (Claude, Codex, OpenCode, Cursor). */
+	function editFilePath(input) {
+		return str(input.file_path) ?? str(input.path) ?? str(input.filePath) ?? str(input.filename) ?? null;
+	}
+	/**
+	* Classify an edit-tool input into one of the shapes we can render. Returns
+	* null for shapes we do not understand — never fabricate a stat.
+	*/
+	function editPatchFromInput(input) {
+		if (!input) return null;
+		const oldStr = str(input.old_string) ?? str(input.oldString) ?? str(input.old_str);
+		const newStr = str(input.new_string) ?? str(input.newString) ?? str(input.new_str);
+		if (oldStr !== null && newStr !== null) return {
+			kind: "replace",
+			oldStr,
+			newStr
+		};
+		if (oldStr !== null) return {
+			kind: "delete",
+			content: oldStr
+		};
+		if (newStr !== null) return {
+			kind: "create",
+			content: newStr
+		};
+		const patchText = str(input.patch) ?? str(input.diff);
+		if (patchText !== null) return {
+			kind: "patch",
+			text: patchText
+		};
+		const content = str(input.content) ?? str(input.contents) ?? str(input.text);
+		if (content !== null) return {
+			kind: "create",
+			content
+		};
+		return null;
+	}
+	/**
+	* Count `+`/`-` lines in unified-patch text. `+++`/`---` are file headers, not
+	* content, and `\ No newline at end of file` is a marker.
+	*/
+	function patchStats(text) {
+		let added = 0;
+		let removed = 0;
+		for (const line of text.split("\n")) {
+			if (line.startsWith("+++") || line.startsWith("---")) continue;
+			if (line.startsWith("+")) added += 1;
+			else if (line.startsWith("-")) removed += 1;
+		}
+		return {
+			added,
+			removed
+		};
+	}
+	function computeEditStat(interaction) {
+		const presentation = interaction.presentation;
+		const raw = interaction.callEvent?.tool_input_json;
+		const presented = presentation?.wrapper_recedes ? presentation.tool_input_json : raw;
+		const input = presented && typeof presented === "object" && !Array.isArray(presented) ? presented : null;
+		if (!input) return NO_STAT;
+		const filePath = editFilePath(input);
+		if (interaction.callEvent?.tool_input_truncated) return filePath ? {
+			...NO_STAT,
+			filePath,
+			fileName: basename(filePath)
+		} : NO_STAT;
+		const patch = editPatchFromInput(input);
+		if (!patch) {
+			if (!filePath) return NO_STAT;
+			return {
+				...NO_STAT,
+				filePath,
+				fileName: basename(filePath)
+			};
+		}
+		const base = {
+			filePath,
+			fileName: basename(filePath),
+			patch
+		};
+		if (patch.kind === "create") {
+			const added = countLines(patch.content);
+			return {
+				...base,
+				added,
+				removed: 0,
+				hasStat: true
+			};
+		}
+		if (patch.kind === "delete") {
+			const removed = countLines(patch.content);
+			return {
+				...base,
+				added: 0,
+				removed,
+				hasStat: true
+			};
+		}
+		if (patch.kind === "patch") {
+			const { added, removed } = patchStats(patch.text);
+			return {
+				...base,
+				added,
+				removed,
+				hasStat: true
+			};
+		}
+		if (countLines(patch.oldStr) * countLines(patch.newStr) > 25e4) return {
+			...base,
+			added: 0,
+			removed: 0,
+			hasStat: false
+		};
+		let added = 0;
+		let removed = 0;
+		for (const line of lineDiff(patch.oldStr, patch.newStr)) if (line.kind === "add") added += 1;
+		else if (line.kind === "remove") removed += 1;
+		return {
+			...base,
+			added,
+			removed,
+			hasStat: true
+		};
+	}
+	var editStatCache = /* @__PURE__ */ new WeakMap();
+	/** Memoized per interaction — consulted from render paths. */
+	function getEditStat(interaction) {
+		const cached = editStatCache.get(interaction);
+		if (cached) return cached;
+		const stat = computeEditStat(interaction);
+		editStatCache.set(interaction, stat);
+		return stat;
+	}
+	/** `timelineModel.ts +4 −1`, `timelineModel.ts` when no stat is available. */
+	function formatEditStat(stat) {
+		const name = stat.fileName;
+		if (!name) return null;
+		if (!stat.hasStat) return name;
+		return `${name} +${stat.added} −${stat.removed}`;
 	}
 	//#endregion
 	//#region src/shared/session/model/toolTiers.generated.ts
@@ -4971,6 +4792,164 @@ summary:has(> .run-dot) {
 		return blocks.length > 0 ? blocks.join("\n\n") : null;
 	}
 	//#endregion
+	//#region src/shared/session/model/subagents.ts
+	/** `Transcript dir: …/subagents/workflows/<run>` — the literal line, nothing looser. */
+	var TRANSCRIPT_DIR_RUN = /Transcript dir:\s*\S*?[/\\]subagents[/\\]workflows[/\\]([A-Za-z0-9_-]+)/g;
+	/** Run ids named by one tool result, in the order they appear. */
+	function runIdsInToolOutput(output) {
+		const text = output || "";
+		if (!text.includes("subagents")) return [];
+		const found = [];
+		const pattern = new RegExp(TRANSCRIPT_DIR_RUN.source, "g");
+		let match = pattern.exec(text);
+		while (match !== null) {
+			if (match[1] && !found.includes(match[1])) found.push(match[1]);
+			match = pattern.exec(text);
+		}
+		return found;
+	}
+	/**
+	* Children spawned by one tool call: those naming it directly, plus every
+	* member of a run that call launched, and any nested grandchildren.
+	*/
+	function normalizeAgentKey(id) {
+		if (!id) return null;
+		const trimmed = id.trim();
+		if (!trimmed) return null;
+		return trimmed.startsWith("agent-") ? trimmed.slice(6) : trimmed;
+	}
+	/** Every id a child may be named by: the provider's agent id, its run, its session (matches iOS). */
+	function agentKeys(child) {
+		const keys = /* @__PURE__ */ new Set();
+		for (const id of [
+			child.provider_session_id,
+			child.run_id,
+			child.session_id
+		]) {
+			const key = normalizeAgentKey(id);
+			if (key) keys.add(key);
+		}
+		return keys;
+	}
+	function childrenForToolCall(children, { toolCallId, toolOutputText }) {
+		if (children.length === 0) return [];
+		const runIds = runIdsInToolOutput(toolOutputText);
+		const direct = children.filter((child) => {
+			if (toolCallId && child.parent_tool_call_id === toolCallId) return true;
+			return Boolean(child.run_id) && runIds.includes(child.run_id);
+		});
+		if (direct.length === 0) return [];
+		const seen = new Set(direct.map((child) => child.session_id));
+		const collected = [...direct];
+		const queue = [...direct];
+		while (queue.length > 0) {
+			const parent = queue.shift();
+			const parentAgentKeys = agentKeys(parent);
+			for (const candidate of children) {
+				if (seen.has(candidate.session_id)) continue;
+				const matchesParentSession = Boolean(candidate.parent_session_id) && candidate.parent_session_id === parent.session_id;
+				const candidateAgentKey = normalizeAgentKey(candidate.parent_agent_id);
+				const matchesParentAgent = candidateAgentKey !== null && parentAgentKeys.has(candidateAgentKey);
+				if (matchesParentSession || matchesParentAgent) {
+					seen.add(candidate.session_id);
+					collected.push(candidate);
+					queue.push(candidate);
+				}
+			}
+		}
+		return collected.sort((left, right) => (left.started_at || "").localeCompare(right.started_at || ""));
+	}
+	function buildSubagentTree(children) {
+		if (children.length === 0) return [];
+		const bySessionId = /* @__PURE__ */ new Map();
+		const byAgentKey = /* @__PURE__ */ new Map();
+		for (const child of children) {
+			bySessionId.set(child.session_id, child);
+			for (const agentKey of agentKeys(child)) if (!byAgentKey.has(agentKey)) byAgentKey.set(agentKey, child);
+		}
+		const childrenMap = /* @__PURE__ */ new Map();
+		const roots = [];
+		for (const child of children) {
+			let parent;
+			if (child.parent_session_id && child.parent_session_id !== child.session_id) parent = bySessionId.get(child.parent_session_id);
+			if (!parent) {
+				const parentKey = normalizeAgentKey(child.parent_agent_id);
+				if (parentKey) {
+					const matched = byAgentKey.get(parentKey);
+					if (matched && matched.session_id !== child.session_id) parent = matched;
+				}
+			}
+			if (parent) {
+				const list = childrenMap.get(parent.session_id) ?? [];
+				list.push(child);
+				childrenMap.set(parent.session_id, list);
+			} else roots.push(child);
+		}
+		const visited = /* @__PURE__ */ new Set();
+		const buildNode = (child, depth) => {
+			visited.add(child.session_id);
+			return {
+				child,
+				depth,
+				children: (childrenMap.get(child.session_id) ?? []).filter((entry) => !visited.has(entry.session_id)).map((entry) => buildNode(entry, depth + 1))
+			};
+		};
+		return roots.map((root) => buildNode(root, 0));
+	}
+	function flattenSubagentTree(children) {
+		const flat = [];
+		const walk = (nodes) => {
+			for (const node of nodes) {
+				flat.push({
+					child: node.child,
+					depth: node.depth
+				});
+				walk(node.children);
+			}
+		};
+		walk(buildSubagentTree(children));
+		return flat;
+	}
+	/**
+	* One worker's state, the one reading both the summary count and the row dot
+	* use, so the two can never disagree.
+	*/
+	function subagentLiveTone(child) {
+		if (child.live_status === "waiting") return "waiting";
+		if (child.live_status === "running" || child.finished === false && !child.ended_at) return "running";
+		return "done";
+	}
+	/** "22 agents · 4m12s" — the shape of the work, before anyone expands it. */
+	function summarizeSubagents(children) {
+		if (children.length === 0) return "";
+		const label = children.length === 1 ? "1 agent" : `${children.length} agents`;
+		const runningCount = children.filter((child) => subagentLiveTone(child) === "running").length;
+		const waitingCount = children.filter((child) => subagentLiveTone(child) === "waiting").length;
+		const liveParts = [];
+		if (runningCount > 0) liveParts.push(`${runningCount} running`);
+		if (waitingCount > 0) liveParts.push(`${waitingCount} waiting`);
+		const starts = children.map((child) => child.started_at).filter(Boolean);
+		const ends = children.map((child) => child.ended_at).filter(Boolean);
+		let durationPart = null;
+		if (starts.length > 0 && ends.length === children.length && runningCount === 0 && waitingCount === 0) {
+			const spanMs = Math.max(...ends.map((value) => Date.parse(value))) - Math.min(...starts.map((value) => Date.parse(value)));
+			if (Number.isFinite(spanMs) && spanMs > 0) {
+				const seconds = Math.round(spanMs / 1e3);
+				durationPart = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s`;
+			}
+		}
+		const parts = [label];
+		if (liveParts.length > 0) parts.push(liveParts.join(", "));
+		if (durationPart) parts.push(durationPart);
+		return parts.join(" · ");
+	}
+	/** One child's line: its description, own title, or the prompt it was handed. */
+	function subagentLabel(child) {
+		const candidate = (child.description || child.title || child.first_user_message_preview || child.agent_type || "").trim().replace(/\s+/g, " ");
+		if (!candidate) return child.session_id.slice(0, 8);
+		return candidate.length > 80 ? `${candidate.slice(0, 79)}…` : candidate;
+	}
+	//#endregion
 	//#region src/shared/session/model/timelineModel.ts
 	/**
 	* Pi/OMP store one user message as several content blocks, and the engine used
@@ -5162,6 +5141,10 @@ summary:has(> .run-dot) {
 		const cleaned = (raw.startsWith("Thinking:\n") ? raw.slice(10) : raw).trim();
 		return (Boolean(event.reasoning_withheld) || event.item?.visibility === "withheld") && (!cleaned || cleaned === "[Reasoning withheld]");
 	}
+	/** A question or approval put to the user: their turn, not the agent's work. */
+	function isHumanInteraction(interaction) {
+		return [interaction.toolName, interaction.presentation?.tool_name].some((name) => name && HUMAN_INTERACTION_TOOLS.has(String(name).toLowerCase())) || /\b(question|approval|permission)\b/.test(normalizedInteractionIdentity(interaction));
+	}
 	/** Completed, attributable calls may join a prose-bounded activity run. */
 	function isActivityEligible(interaction) {
 		if (!(interaction.presentation?.tool_name ?? interaction.toolName)) return false;
@@ -5172,11 +5155,9 @@ summary:has(> .run-dot) {
 		if (isToolInteractionDropped(interaction) || isToolInteractionRunning(interaction)) return false;
 		if (isToolInteractionFailed(interaction)) return false;
 		if (interaction.callEvent?.turn_end || interaction.resultEvent?.turn_end) return false;
-		const identity = normalizedInteractionIdentity(interaction);
 		const exactNames = [interaction.toolName, interaction.presentation?.tool_name].filter(Boolean).map((name) => String(name).toLowerCase());
-		if (exactNames.some((name) => HUMAN_INTERACTION_TOOLS.has(name))) return false;
+		if (isHumanInteraction(interaction)) return false;
 		if (!(Boolean(interaction.presentation?.mcp_namespace) || interaction.toolName.startsWith("mcp__")) && exactNames.some((name) => CHECKLIST_WRITE_TOOLS.has(name))) return false;
-		if (/\b(question|approval|permission)\b/.test(identity)) return false;
 		return true;
 	}
 	function activityCategory(interaction) {
@@ -5343,6 +5324,10 @@ summary:has(> .run-dot) {
 			exitCode,
 			output: lines.slice(index + 1).join("\n")
 		};
+	}
+	/** The kind a preview is, for servers that do not send `kind`. */
+	function transcriptPreviewKind(preview) {
+		return preview.kind ?? (preview.tool_name ? "tool" : "reply");
 	}
 	/** A row built from the live transcript preview rather than a durable event.
 	*  Durable ids are catalog strings or positive integers; the preview's
@@ -5794,6 +5779,69 @@ summary:has(> .run-dot) {
 			led = false;
 		}
 		return trail;
+	}
+	//#endregion
+	//#region src/shared/session/model/heldReplies.ts
+	/**
+	* A reply the reader has seen stays until its saved row is drawn. The server
+	* keeps one live preview and drops it when it commits, which is not when this
+	* page has the row: a read takes time, and a host can commit a row it does not
+	* serve. The page keeps every reply it drew and retires each by what is drawn.
+	*/
+	var squash = (text) => text.replace(/\s+/g, " ").trim();
+	function sameReply(a, b) {
+		if (a.timestamp && a.timestamp === b.timestamp) return true;
+		const [x, y] = [squash(a.text), squash(b.text)];
+		return x.startsWith(y) || y.startsWith(x);
+	}
+	/** `held` with this preview in it. Same array back when nothing changed. */
+	function holdReply(held, preview) {
+		if (!preview || preview.is_stale || transcriptPreviewKind(preview) !== "reply") return held;
+		if (!preview.timestamp || !squash(preview.text)) return held;
+		const at = held.findIndex((reply) => sameReply(reply, preview));
+		if (at < 0) return [...held, preview];
+		if (held[at].text === preview.text) return held;
+		return held.map((reply, index) => index === at ? {
+			...preview,
+			event_id: reply.event_id,
+			timestamp: reply.timestamp
+		} : reply);
+	}
+	function drawn(reply, items) {
+		const text = squash(reply.text);
+		const at = Date.parse(reply.timestamp ?? "");
+		return items.some(({ event }) => {
+			if (!event) return false;
+			const saved = squash(event.content_text ?? "");
+			if (!saved || event.role !== "assistant" && event.role !== "user") return false;
+			if (event.item?.kind === "reasoning" || event.interaction_kind === "provider_reasoning") return false;
+			if (event.role === "assistant" && (saved.startsWith(text) || text.startsWith(saved)) && saved.length > 1) return true;
+			return Date.parse(event.timestamp) > at;
+		});
+	}
+	function unsavedReplies(held, items) {
+		return held.some((reply) => drawn(reply, items)) ? held.filter((reply) => !drawn(reply, items)) : held;
+	}
+	function withHeldReplies(items, replies, sessionId) {
+		if (replies.length === 0) return items;
+		return [...items, ...replies.map((reply) => ({
+			kind: "event",
+			session_id: sessionId,
+			timestamp: reply.timestamp,
+			event: {
+				id: -Math.abs(reply.event_id),
+				role: reply.role || "assistant",
+				content_text: reply.text,
+				tool_name: null,
+				tool_input_json: null,
+				tool_output_text: null,
+				tool_call_id: null,
+				tool_call_state: null,
+				timestamp: reply.timestamp,
+				in_active_context: true,
+				is_head_branch: true
+			}
+		}))];
 	}
 	//#endregion
 	//#region src/shared/session/model/presentTranscript.ts
@@ -6473,6 +6521,7 @@ summary:has(> .run-dot) {
 	//#endregion
 	//#region src/embeds/ios-transcript/render.ts
 	var currentItems = [];
+	var heldReplies = null;
 	var stepLayout = null;
 	var transcriptFrames = /* @__PURE__ */ new Map();
 	var runningTimerHandle = null;
@@ -6504,10 +6553,33 @@ summary:has(> .run-dot) {
 		const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
 		return JSON.parse(new TextDecoder().decode(bytes));
 	}
+	function withoutLiveWork(items) {
+		const saved = items.filter((item) => !isLivePreviewEvent(item.event));
+		const live = items.find((item) => isLivePreviewEvent(item.event) && !item.event?.tool_name && item.event?.role === "assistant");
+		const sessionId = items[items.length - 1]?.session_id ?? "";
+		const before = heldReplies?.sessionId === sessionId ? heldReplies.held : [];
+		const event = live?.event;
+		const held = unsavedReplies(holdReply(before, event ? {
+			event_id: Number(/\d+/.exec(String(event.id))?.[0] ?? 0),
+			text: event.content_text ?? "",
+			role: event.role,
+			event_origin: "live_provisional",
+			timestamp: event.timestamp,
+			is_provisional: true,
+			is_complete: false,
+			is_stale: false,
+			tool_name: null
+		} : null), saved);
+		heldReplies = {
+			sessionId,
+			held
+		};
+		return withHeldReplies(saved, held, sessionId);
+	}
 	function presentProjection(projection) {
 		const lite = projection.liteBodies;
 		return presentTranscript({
-			items: projection.items,
+			items: withoutLiveWork(projection.items),
 			subagents: projection.subagents,
 			serverUrl: projection.serverUrl,
 			overlay: projection.overlay,

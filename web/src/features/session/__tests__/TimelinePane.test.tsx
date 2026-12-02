@@ -1,10 +1,18 @@
 import { useCallback, useState } from "react";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render as renderClosed, screen, within } from "@testing-library/react";
+import { openWork } from "./openWork";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { TimelinePane } from "../TimelinePane";
 import { buildTimelineModel, type TimelineItem } from "@/shared/session/model";
 import { servedShellText } from "@/shared/test/servedCallText";
+
+// Rows of work sit inside their stretch; these tests are about the rows.
+const render: typeof renderClosed = ((...args: Parameters<typeof renderClosed>) => {
+  const view = renderClosed(...args);
+  openWork(view.container);
+  return view;
+}) as typeof renderClosed;
 
 const seamItem: TimelineItem = {
   kind: "seam",

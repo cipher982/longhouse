@@ -4392,8 +4392,8 @@ button.timeline-pane__status-chip:hover {
   opacity: 0.7;
 }
 
+/* Colour only: a live reply has no phase yet, and its row must not resize when it gets one. */
 .tl-msg--commentary .tl-msg__body {
-  font-size: calc(var(--tl-prose-size, 15.5px) - 1px);
   color: var(--color-text-secondary);
 }
 .tl-turn-end--stopped .tl-turn-end__icon,
@@ -5004,4 +5004,33 @@ button.timeline-pane__status-chip:hover {
 .tl-row__target + .tl-action__meta,
 .tl-row__target + .tl-context__meta {
   margin-left: 0;
+}
+
+/* A stretch of work: one line between messages, whatever happens inside it. */
+.tl-work .tl-work__count {
+  flex-shrink: 0;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.tl-work .tl-work__failed {
+  flex-shrink: 0;
+  color: var(--color-intent-error, #e5645a);
+}
+.tl-work .tl-work__running {
+  flex-shrink: 0;
+  color: var(--color-brand-accent, #f0a854);
+}
+.tl-work .tl-work__summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tl-work__failure {
+  margin: 4px 8px 0;
+  max-height: 180px;
+  overflow: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

@@ -334,6 +334,15 @@ export function isBareWithheldReasoning(event: AgentEvent): boolean {
   return isWithheld && (!cleaned || cleaned === "[Reasoning withheld]");
 }
 
+/** A question or approval put to the user: their turn, not the agent's work. */
+export function isHumanInteraction(interaction: ToolInteraction): boolean {
+  return (
+    [interaction.toolName, interaction.presentation?.tool_name].some(
+      (name) => name && HUMAN_INTERACTION_TOOLS.has(String(name).toLowerCase()),
+    ) || /\b(question|approval|permission)\b/.test(normalizedInteractionIdentity(interaction))
+  );
+}
+
 /** Completed, attributable calls may join a prose-bounded activity run. */
 export function isActivityEligible(interaction: ToolInteraction): boolean {
   if (!(interaction.presentation?.tool_name ?? interaction.toolName)) return false;
@@ -348,14 +357,12 @@ export function isActivityEligible(interaction: ToolInteraction): boolean {
   // A turn-end footer rides on the call or its result; folding that row into a
   // group would hide the footer (matches iOS).
   if (interaction.callEvent?.turn_end || interaction.resultEvent?.turn_end) return false;
-  const identity = normalizedInteractionIdentity(interaction);
   const exactNames = [interaction.toolName, interaction.presentation?.tool_name]
     .filter(Boolean)
     .map((name) => String(name).toLowerCase());
-  if (exactNames.some((name) => HUMAN_INTERACTION_TOOLS.has(name))) return false;
+  if (isHumanInteraction(interaction)) return false;
   const hasMcpNamespace = Boolean(interaction.presentation?.mcp_namespace) || interaction.toolName.startsWith("mcp__");
   if (!hasMcpNamespace && exactNames.some((name) => CHECKLIST_WRITE_TOOLS.has(name))) return false;
-  if (/\b(question|approval|permission)\b/.test(identity)) return false;
   return true;
 }
 
@@ -638,216 +645,6 @@ export function transcriptPreviewKind(
   preview: NonNullable<AgentSession["transcript_preview"]>,
 ): "reply" | "thinking" | "tool" | "subagent" {
   return preview.kind ?? (preview.tool_name ? "tool" : "reply");
-}
-
-function thinkingPreviewItem(
-  session: AgentSession,
-  thinking: NonNullable<AgentSession["transcript_preview"]>,
-): AgentSessionProjectionItem | null {
-  if (!shouldRenderTranscriptPreview(thinking) || !thinking.timestamp) return null;
-  return {
-    kind: "event",
-    session_id: session.id,
-    timestamp: thinking.timestamp,
-    event: {
-      id: -(Math.abs(thinking.event_id) + 1_000_000_000),
-      role: "assistant",
-      content_text: thinking.text,
-      interaction_kind: "provider_reasoning",
-      item: { kind: "reasoning", visibility: "full" },
-      tool_name: null,
-      tool_input_json: null,
-      tool_output_text: null,
-      tool_call_id: null,
-      tool_call_state: null,
-      timestamp: thinking.timestamp,
-      in_active_context: true,
-      is_head_branch: true,
-    },
-  };
-}
-
-/**
- * Append the live preview to the durable rows. `thinking` is the separately
- * held thinking preview (never in `session.transcript_preview`): it is added
- * as a live reasoning row after the durable rows and is not compared with the
- * reply text. A preview without `kind` behaves as before (tool when it has a
- * tool name, else reply).
- */
-export function projectionItemsWithTranscriptPreview(
-  projectionItems: AgentSessionProjectionItem[],
-  session: AgentSession | null | undefined,
-  thinking?: AgentSession["transcript_preview"] | null,
-): AgentSessionProjectionItem[] {
-  const withReply = replyProjectionItems(projectionItems, session);
-  if (!session || !thinking || transcriptPreviewKind(thinking) !== "thinking") return withReply;
-  // Retired by the durable record: an assistant message or tool event at least
-  // as new as the thinking means the turn has moved on.
-  const thinkingAt = Date.parse(thinking.timestamp ?? "");
-  // Neither the user's prompt nor a durable reasoning record retires it,
-  // whatever their stamps: a provider may stamp the prompt, or write its own
-  // thinking record, after the first live frame was shown, and the live row is
-  // the only place that thinking is drawn until the reply starts.
-  const latestDurable = [...projectionItems]
-    .reverse()
-    .find(
-      (item) =>
-        item.kind === "event" &&
-        item.event &&
-        item.event.role !== "user" &&
-        !isReasoningEvent(item.event),
-    );
-  const latestDurableAt = latestDurable?.event ? Date.parse(latestDurable.event.timestamp) : Number.NaN;
-  if (!Number.isNaN(thinkingAt) && !Number.isNaN(latestDurableAt) && latestDurableAt >= thinkingAt) return withReply;
-  const row = thinkingPreviewItem(session, thinking);
-  return row ? [...withReply, row] : withReply;
-}
-
-function replyProjectionItems(
-  projectionItems: AgentSessionProjectionItem[],
-  session: AgentSession | null | undefined,
-): AgentSessionProjectionItem[] {
-  const preview = session?.transcript_preview;
-  const previewText = nonEmptyText(preview?.text);
-  if (!session || !preview || !shouldRenderTranscriptPreview(preview)) {
-    return projectionItems;
-  }
-  // A thinking preview is not a reply: never draw it as one, whichever path put it here.
-  if (transcriptPreviewKind(preview) === "thinking") return projectionItems;
-  const previewTimestamp = preview.timestamp;
-  if (!previewTimestamp) {
-    return projectionItems;
-  }
-
-  const durableEvents = projectionItems
-    .map((item) => (item.kind === "event" ? item.event : null))
-    .filter((event): event is AgentEvent => Boolean(event));
-
-  const lastDurableAssistant = [...durableEvents]
-    .reverse()
-    .find((event) => event.role === "assistant" && nonEmptyText(event.content_text));
-  if (lastDurableAssistant && nonEmptyText(lastDurableAssistant.content_text) === previewText) {
-    return projectionItems;
-  }
-
-  const latestDurable = durableEvents[durableEvents.length - 1];
-  const previewAt = Date.parse(previewTimestamp);
-  const latestDurableAt = latestDurable ? Date.parse(latestDurable.timestamp) : Number.NaN;
-  if (!Number.isNaN(previewAt) && !Number.isNaN(latestDurableAt) && latestDurableAt >= previewAt) {
-    return projectionItems;
-  }
-
-  const syntheticId = preview.tool_name
-    ? -Math.max(2, Math.abs(preview.event_id) * 2)
-    : -Math.abs(preview.event_id);
-  const running = preview.tool_call_state === "running";
-  // A running tool or subagent carries the output (or latest child text) so far
-  // on the call itself, where the running row draws it; a finished one keeps
-  // the separate result row as before.
-  const kind = transcriptPreviewKind(preview);
-  const liveOutput =
-    preview.tool_name && running && preview.tool_output_text ? preview.tool_output_text : null;
-  const callItem: AgentSessionProjectionItem = {
-      kind: "event",
-      session_id: session.id,
-      timestamp: previewTimestamp,
-      event: {
-        id: syntheticId,
-        role: preview.role || "assistant",
-        content_text: preview.tool_name ? null : previewText,
-        tool_name: preview.tool_name || null,
-        tool_input_json:
-          preview.tool_input_json ||
-          (kind === "subagent" && previewText ? { description: previewText } : null),
-        tool_output_text: liveOutput,
-        tool_call_id: preview.tool_call_id || null,
-        tool_call_state: preview.tool_call_state || null,
-        // Served like a durable event's; a subagent preview with no served
-        // text is described by its own preview line.
-        tool_intent: preview.tool_intent ?? (kind === "subagent" && previewText ? previewText : null),
-        tool_intent_source: preview.tool_intent
-          ? (preview.tool_intent_source ?? null)
-          : kind === "subagent" && previewText
-            ? "authored"
-            : null,
-        tool_target: preview.tool_target ?? null,
-        timestamp: previewTimestamp,
-        in_active_context: true,
-        is_head_branch: true,
-      },
-    };
-  // The durable transcript already has this call: the live preview must not
-  // draw a second row for it. Matched by tool_call_id; Antigravity's live id
-  // (the model's call id) differs from its durable one (`antigravity-<step>-<n>`),
-  // so a preview with no id match pairs with the newest unanswered durable call
-  // of the same tool name. A running call takes the output so far on its durable
-  // row; a finished one adds only its result, which pairs with the durable call.
-  const isCall = (item: AgentSessionProjectionItem) =>
-    item.kind === "event" && item.event?.role === "assistant" && Boolean(item.event.tool_name);
-  const hasResult = (callId: string | null | undefined) =>
-    Boolean(callId) && durableEvents.some((event) => event.role === "tool" && event.tool_call_id === callId);
-  let durableCallIndex = preview.tool_call_id
-    ? projectionItems.findIndex((item) => isCall(item) && item.event?.tool_call_id === preview.tool_call_id)
-    : -1;
-  if (durableCallIndex < 0 && preview.tool_name) {
-    for (let index = projectionItems.length - 1; index >= 0; index -= 1) {
-      const item = projectionItems[index]!;
-      if (
-        isCall(item) &&
-        item.event?.tool_name === preview.tool_name &&
-        item.event.tool_call_state === "running" &&
-        !hasResult(item.event.tool_call_id)
-      ) {
-        durableCallIndex = index;
-        break;
-      }
-    }
-  }
-  if (durableCallIndex >= 0) {
-    const durableCall = projectionItems[durableCallIndex]!.event!;
-    if (hasResult(durableCall.tool_call_id)) return projectionItems;
-    if (running) {
-      if (!liveOutput) return projectionItems;
-      return projectionItems.map((item, index) =>
-        index === durableCallIndex && item.event
-          ? { ...item, event: { ...item.event, tool_output_text: liveOutput } }
-          : item,
-      );
-    }
-    if (!preview.tool_output_text) return projectionItems;
-    return [
-      ...projectionItems,
-      {
-        ...callItem,
-        event: {
-          ...callItem.event!,
-          id: syntheticId - 1,
-          role: "tool",
-          content_text: null,
-          tool_input_json: null,
-          tool_output_text: preview.tool_output_text,
-          tool_call_id: durableCall.tool_call_id ?? callItem.event!.tool_call_id,
-        },
-      },
-    ];
-  }
-  if (!preview.tool_name || !preview.tool_output_text || preview.tool_call_state === "running") {
-    return [...projectionItems, callItem];
-  }
-  const resultItem: AgentSessionProjectionItem = {
-    kind: "event",
-    session_id: session.id,
-    timestamp: previewTimestamp,
-    event: {
-      ...callItem.event!,
-      id: syntheticId - 1,
-      role: "tool",
-      content_text: null,
-      tool_input_json: null,
-      tool_output_text: preview.tool_output_text,
-    },
-  };
-  return [...projectionItems, callItem, resultItem];
 }
 
 /** A row built from the live transcript preview rather than a durable event.

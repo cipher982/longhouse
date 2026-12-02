@@ -25,7 +25,9 @@ import {
 import {
   buildTimelineModel,
   getPreferredSelectionKey,
-  projectionItemsWithTranscriptPreview,
+  holdReply,
+  unsavedReplies,
+  withHeldReplies,
   shouldRenderTranscriptPreview,
   timelineItemContainsSelection,
 } from "@/shared/session/model";
@@ -904,14 +906,41 @@ export function useSessionWorkspace(
   const sessionRef = useRef(session);
   sessionRef.current = session;
 
+  // Replies this page drew and the transcript does not show yet. Calls and
+  // thoughts in progress are the dock's (liveActivity); they never add a row.
+  const heldRepliesRef = useRef<{ sessionId: string | null; held: readonly SessionTranscriptPreview[] }>({
+    sessionId: null,
+    held: [],
+  });
+  const heldReplies = useMemo(() => {
+    const store = heldRepliesRef.current;
+    if (store.sessionId !== previewSessionId) {
+      store.sessionId = previewSessionId;
+      store.held = [];
+    }
+    store.held = unsavedReplies(
+      holdReply(store.held, previewKey !== null ? sessionRef.current?.transcript_preview : null),
+      settledProjectionItems,
+    );
+    return store.held;
+  }, [settledProjectionItems, previewKey, previewSessionId]);
   const visibleProjectionItems = useMemo(
     () =>
-      projectionItemsWithTranscriptPreview(
-        settledProjectionItems,
-        previewKey !== null || streamThinking !== null ? sessionRef.current : null,
-        streamThinking,
-      ),
-    [settledProjectionItems, previewKey, streamThinking],
+      previewSessionId
+        ? withHeldReplies(settledProjectionItems, heldReplies, previewSessionId)
+        : settledProjectionItems,
+    [settledProjectionItems, heldReplies, previewSessionId],
+  );
+  const liveActivity = useMemo(
+    () => ({
+      thinking: streamThinking,
+      call:
+        previewKey !== null && previewPayload?.tool_name && shouldRenderTranscriptPreview(previewPayload)
+          ? previewPayload
+          : null,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- previewKey is the payload's identity
+    [streamThinking, previewKey],
   );
   // Workers this session spawned. Hidden from the timeline by design, so the
   // transcript is the only place they surface — attached to the tool call that
@@ -1209,6 +1238,7 @@ export function useSessionWorkspace(
   );
 
   return {
+    liveActivity,
     session,
     sessionLoading,
     sessionError,

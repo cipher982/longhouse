@@ -1239,6 +1239,7 @@ function SessionDetailWorkspaceRoute({
                   <SessionChat
                     key={sessionChatTarget.id}
                     session={sessionChatTarget}
+                    liveActivity={workspace.liveActivity}
                     chatMode={
                       interaction.mode === "managed_local"
                         ? "managed_local"

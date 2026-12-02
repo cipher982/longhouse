@@ -391,7 +391,7 @@ struct SessionRuntimeDock: View {
         // not spend.
         let parts: [String] = [
             "\(shouldExpand)", "\(evidenceDisclosure)", "\(noticeIsVisible)",
-            headline(for: state), operationLine(for: state) ?? "",
+            headline(for: state), state == .working ? "working" : operationLine(for: state) ?? "",
             subline(for: state, asOf: providerEvidenceNow) ?? "",
             delegationSummaryLabel ?? "",
             delegationRosterPreview ?? "",
@@ -486,14 +486,18 @@ struct SessionRuntimeDock: View {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     primaryHeadline(for: state)
-                    if let operationLine = operationLine(for: state) {
-                        Text(operationLine)
+                    // While the session works this line is always there and one
+                    // line tall: calls start and end without resizing the dock.
+                    if state == .working || operationLine(for: state) != nil {
+                        let operation = operationLine(for: state)
+                        Text(operation ?? " ")
                             .font(.caption.monospaced())
                             .foregroundStyle(state == .uncertain ? Ember.textSecondary : Ember.text.opacity(0.82))
-                            .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+                            .lineLimit(state == .working ? 1 : (typeSize.isAccessibilitySize ? 3 : 2))
                             .truncationMode(.tail)
                             .fixedSize(horizontal: false, vertical: true)
                             .transaction { $0.animation = nil }
+                            .accessibilityHidden(operation == nil)
                             .accessibilityIdentifier("session-runtime-operation")
                     }
                     if (state == .working || (state == .quiet && detail.stateFacts.lastResultAt != nil)) && typeSize.isAccessibilitySize {

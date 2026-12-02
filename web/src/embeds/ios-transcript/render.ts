@@ -12,6 +12,9 @@ import {
   showRowAt,
 } from "./scroll";
 import { stackSteps, type StepLayout } from "./stackSteps";
+import { holdReply, unsavedReplies, withHeldReplies } from "../../shared/session/model/heldReplies";
+import { isLivePreviewEvent } from "../../shared/session/model/timelineModel";
+import type { AgentSessionProjectionItem } from "../../shared/api/agents";
 import { presentTranscript } from "../../shared/session/model/presentTranscript";
 import { attachSubagentHandlers } from "./subagents";
 import { attachToolBodyHandlers } from "./liteBodies";
@@ -19,6 +22,7 @@ import { updateRunningTimers } from "./toolCards";
 import type { FrameMetrics, RenderMetrics, TranscriptItem, TranscriptPayload, TranscriptProjection } from "./types";
 
 let currentItems: TranscriptItem[] = [];
+let heldReplies: { sessionId: string; held: ReturnType<typeof holdReply> } | null = null;
 let stepLayout: StepLayout | null = null;
 const transcriptFrames = new Map<number, Promise<FrameMetrics>>();
 let runningTimerHandle: ReturnType<typeof setInterval> | null = null;
@@ -44,6 +48,7 @@ function syncRunningTimerInterval(root: ParentNode): void {
 /// Test seam: a fresh document state, as after a document load.
 export function resetTranscriptStateForTesting(): void {
   currentItems = [];
+  heldReplies = null;
   stepLayout = null;
   transcriptFrames.clear();
   if (runningTimerHandle !== null) {
@@ -70,12 +75,44 @@ export function decodePayload(base64: string): TranscriptPayload {
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
+/// The live preview native sends along with the saved rows. A reply is held
+/// until its saved row is drawn; a call or thought in progress is the dock's
+/// and never adds a row.
+function withoutLiveWork(items: AgentSessionProjectionItem[]): AgentSessionProjectionItem[] {
+  const saved = items.filter((item) => !isLivePreviewEvent(item.event));
+  const live = items.find((item) => isLivePreviewEvent(item.event) && !item.event?.tool_name && item.event?.role === "assistant");
+  const sessionId = items[items.length - 1]?.session_id ?? "";
+  const before = heldReplies?.sessionId === sessionId ? heldReplies.held : [];
+  const event = live?.event;
+  const held = unsavedReplies(
+    holdReply(
+      before,
+      event
+        ? {
+            event_id: Number(/\d+/.exec(String(event.id))?.[0] ?? 0),
+            text: event.content_text ?? "",
+            role: event.role,
+            event_origin: "live_provisional",
+            timestamp: event.timestamp,
+            is_provisional: true,
+            is_complete: false,
+            is_stale: false,
+            tool_name: null,
+          }
+        : null,
+    ),
+    saved,
+  );
+  heldReplies = { sessionId, held };
+  return withHeldReplies(saved, held, sessionId);
+}
+
 /// Native sends served events and its own state; the shared model builds the
 /// rows, so this document and the web timeline cannot disagree.
 function presentProjection(projection: TranscriptProjection): TranscriptItem[] {
   const lite = projection.liteBodies;
   return presentTranscript({
-    items: projection.items,
+    items: withoutLiveWork(projection.items),
     subagents: projection.subagents,
     serverUrl: projection.serverUrl,
     overlay: projection.overlay,

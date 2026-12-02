@@ -21,10 +21,20 @@ function encode(payload: TranscriptPayload): string {
   return btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
 }
 
+/** Rows of work are built when their stack opens; these tests are about the rows. */
+function openStacks() {
+  for (const stack of document.querySelectorAll<HTMLDetailsElement>("details.steps:not([open])")) {
+    stack.open = true;
+    stack.dispatchEvent(new Event("toggle"));
+  }
+}
+
 let sequence = 0;
 function render(payload: TranscriptPayload, options: { stick?: boolean; mode?: string } = {}) {
   sequence += 1;
-  return renderTranscript(encode(payload), options.stick ?? true, sequence, options.mode ?? "html");
+  const metrics = renderTranscript(encode(payload), options.stick ?? true, sequence, options.mode ?? "html");
+  openStacks();
+  return metrics;
 }
 
 const root = () => document.getElementById("root")!;
@@ -162,18 +172,19 @@ describe("rows that render to several nodes", () => {
     ...extra,
   });
 
-  it("keeps every node of an item (the tool and its failure preview) and replaces them together", () => {
-    render({ items: [tool("t")] });
-    expect(rows().map((n) => n.className)).toEqual(["tool row", "failure-preview"]);
+  it("keeps every node of an item (a stack and the failure it stopped on) and replaces them together", () => {
+    const stopped = tool("t", { turnEnd: { durationMs: 1 } as never });
+    render({ items: [stopped] });
+    expect(rows().map((n) => n.className.split(" ").slice(0, 2).join(" ")).filter((name) => !name.startsWith("turn-end"))).toEqual(["steps row", "failure-preview"]);
     const [details, preview] = rows();
 
-    render({ items: [tool("t"), { id: "m", kind: "message", role: "assistant", body: "after" }] });
+    render({ items: [stopped, { id: "m", kind: "message", role: "assistant", body: "after" }] });
     expect(rows()[0]).toBe(details);
     expect(rows()[1]).toBe(preview);
 
-    render({ items: [tool("t", { failurePreview: "boom, differently" }), { id: "m", kind: "message", role: "assistant", body: "after" }] });
+    render({ items: [{ ...stopped, failurePreview: "boom, differently" }, { id: "m", kind: "message", role: "assistant", body: "after" }] });
     expect(rows()[0]).not.toBe(details);
-    expect(rows().map((n) => n.className)).toEqual(["tool row", "failure-preview", "row message assistant"]);
+    expect(rows().map((n) => n.className.split(" ").slice(0, 2).join(" ")).filter((name) => !name.startsWith("turn-end"))).toEqual(["steps row", "failure-preview", "row message"]);
     expect(rows()[1].textContent).toContain("differently");
   });
 

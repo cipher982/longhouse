@@ -1,6 +1,7 @@
 import * as React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { openWork } from "./openWork";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -524,6 +525,7 @@ describe("SessionDetailPage", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
+    openWork();
     const toolLabel = screen.getByText("Shell");
     const toolRow = toolLabel.closest('[role="button"]');
     if (!(toolRow instanceof HTMLElement)) {
@@ -833,6 +835,7 @@ describe("SessionDetailPage", () => {
       // A running call is the one-line row with the command as its label (no
       // description was given) and a clock; expanded, it says why there is
       // no output yet.
+      openWork();
       const row = transcriptList.querySelector<HTMLElement>('[data-row-kind="tool"]');
       if (!row) throw new Error("Expected the running call row");
       expect(row).toHaveAttribute("data-status", "pending");
@@ -1006,6 +1009,7 @@ describe("SessionDetailPage", () => {
     renderSessionDetailPage();
 
     {
+      openWork();
       const label = screen.getByText("Shell");
       const row = label.closest('[data-row-kind="tool"]');
       expect(row).toHaveTextContent("dropped");

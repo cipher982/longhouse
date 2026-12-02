@@ -4654,7 +4654,7 @@ describe("SessionChat composer status", () => {
     expect(composerHead()).not.toHaveTextContent("Working");
   });
 
-  it("leads with the served running call and counts the turn from the served start", () => {
+  it("leads with the served running call and counts the turn from the served start", async () => {
     const now = Date.now();
     const facts = makeSessionStateFacts({
       access: "live_control",
@@ -4704,11 +4704,12 @@ describe("SessionChat composer status", () => {
         />
       </QueryClientProvider>,
     );
-    expect(composerHead()).toHaveTextContent("3 calls running");
+    // Each line stays up long enough to read before the next replaces it.
+    await waitFor(() => expect(composerHead()).toHaveTextContent("3 calls running"), { timeout: 2_000 });
     expect(composerHead()).not.toHaveTextContent("Run the driving unit tests");
   });
 
-  it("folds idle into the placeholder and keeps the composer to one row", () => {
+  it("keeps the status line at rest, so nothing the agent does moves the dock", () => {
     const lastResultAt = "2026-10-06T02:21:00Z";
     renderSessionChat({
       session: makeSession({
@@ -4722,14 +4723,10 @@ describe("SessionChat composer status", () => {
       composerHeaderAccessory: <span data-testid="evidence-accessory" />,
     });
 
-    expect(screen.queryByTestId("session-chat-composer-head")).not.toBeInTheDocument();
+    expect(screen.getByTestId("session-chat-composer-head")).toHaveTextContent(/Idle since/);
     const input = screen.getByLabelText("Next instruction");
-    expect(input).toHaveAttribute("placeholder", expect.stringMatching(/^Idle since .+ — message to continue$/));
-    // Idle composers stay one line tall while keeping the accessory outside the textarea line.
-    expect(input.closest(".session-chat-composer-row")).toContainElement(
-      screen.getByTestId("evidence-accessory"),
-    );
-    expect(input.parentElement).not.toContainElement(screen.getByTestId("evidence-accessory"));
+    expect(input).toHaveAttribute("placeholder", "Message to continue");
+    expect(screen.getByTestId("session-chat-composer-head")).toContainElement(screen.getByTestId("evidence-accessory"));
     expect(screen.queryByTestId("session-chat-composer-toolbar")).not.toBeInTheDocument();
   });
 
@@ -4772,7 +4769,7 @@ describe("SessionChat composer status", () => {
     expect(composerHead()).not.toHaveTextContent("Using Shell");
   });
 
-  it("omits the composer clock without a turn anchor and suppresses it during delegated work", () => {
+  it("omits the composer clock without a turn anchor and suppresses it during delegated work", async () => {
     const now = Date.now();
     const { rerender } = renderSessionChat(
       {
@@ -4835,7 +4832,7 @@ describe("SessionChat composer status", () => {
       </QueryClientProvider>,
     );
 
-    expect(composerHead()).toHaveTextContent("Background · 1 command");
+    await waitFor(() => expect(composerHead()).toHaveTextContent("Background · 1 command"), { timeout: 2_000 });
     expect(composerHead()).not.toHaveTextContent("0:30");
   });
 

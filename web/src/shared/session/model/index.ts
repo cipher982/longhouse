@@ -52,6 +52,7 @@ export {
   getToolTier,
   isAgentToolInteraction,
   isActivityEligible,
+  isHumanInteraction,
   isEditInteraction,
   isLivePreviewTimelineItem,
   isOutsideActiveContext,
@@ -64,7 +65,6 @@ export {
   narrationTrail,
   timelineItemIdentity,
   parseLonghouseOutput,
-  projectionItemsWithTranscriptPreview,
   shouldRenderTranscriptPreview,
   transcriptPreviewKind,
   splitExplorationOverflow,
@@ -117,3 +117,7 @@ export {
   type TaskNotificationEntrySummary,
   type TaskNotificationSummary,
 } from "./providerNotice";
+
+export { foldWork, stretchCalls } from "./workStretch";
+export type { FoldedItem, FoldOptions, WorkStretch } from "./workStretch";
+export { holdReply, unsavedReplies, withHeldReplies } from "./heldReplies";

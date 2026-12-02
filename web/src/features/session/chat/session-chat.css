@@ -1435,3 +1435,69 @@
   font-size: 11px;
   color: var(--color-text-secondary);
 }
+
+/* The dock's status line: one height, whatever the agent does. */
+.session-chat-composer--dock > .session-chat-composer__head {
+  position: relative;
+  height: 28px;
+}
+.session-chat-live {
+  flex: 0 1 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: var(--font-family-base);
+  text-align: left;
+  cursor: pointer;
+}
+.session-chat-live:disabled {
+  cursor: default;
+}
+.session-chat-live:focus-visible {
+  outline: 1px solid rgba(240, 168, 84, 0.45);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.session-chat-composer__chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.session-chat-composer__chips + .session-chat-composer__head-accessory,
+.session-chat-composer__chips ~ .session-chat-composer__head-stop {
+  margin-left: 0;
+}
+.session-chat-composer__chips .session-background-roster {
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+/* Opened detail floats over the transcript. */
+.session-chat-live__panel,
+.session-chat-composer__chips .session-background-roster__list {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  left: 0;
+  z-index: 5;
+  max-height: min(40dvh, 320px);
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--color-border-primary);
+  border-radius: 12px;
+  background: var(--color-surface-elevated, #1a120c);
+  box-shadow: 0 18px 50px -20px rgba(0, 0, 0, 0.8);
+}
+.session-chat-live__panel pre {
+  margin: 0;
+  font-family: var(--font-family-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .session-chat-composer__head-detail {
+    flex: 0 1 auto;
+  }
+}
