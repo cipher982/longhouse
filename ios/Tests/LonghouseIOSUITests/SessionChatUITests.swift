@@ -556,13 +556,24 @@ final class SessionChatUITests: SessionChatUITestCase {
     func testLiteToolRowLoadsItsFullBodyWhenExpanded() {
         let app = launchChatFixture(name: "lite-bodies", eventCount: 0)
         XCTAssertTrue(transcriptElement(app).waitToExist(timeout: Self.patient(5)))
+        // The call sits inside its work row; opening that shows the call's own row.
+        let work = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "1 action")).firstMatch
+        XCTAssertTrue(work.waitToExist(timeout: Self.webTranscriptTimeout))
         // WebKit may expose the summary as text, a button or a group; match the element itself.
-        let command = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label CONTAINS %@", "pytest -q tests/")).firstMatch
-        XCTAssertTrue(command.waitToExist(timeout: Self.webTranscriptTimeout))
+        let commands = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "pytest -q tests/"))
+        let closedCount = commands.count
+        work.tap()
+        let opened = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in commands.count > closedCount },
+            object: nil
+        )
+        XCTAssertEqual(XCTWaiter().wait(for: [opened], timeout: Self.webTranscriptTimeout), .completed)
         attachScreenshot(app, named: "lite-row-collapsed")
 
-        command.tap()
+        // The call's row comes after the work row that names it.
+        commands.element(boundBy: commands.count - 1).tap()
         // The loading note is transient (the fixture answers in ~0.6 s), so the
         // test asserts the end state: the whole body, and no note left behind.
         let tail = app.descendants(matching: .any)
