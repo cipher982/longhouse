@@ -2572,6 +2572,51 @@ mod tests {
         assert_eq!(relayed, b"hello\x1b\r");
     }
 
+    /// Text the app sends while someone is typing in Cursor's terminal would
+    /// join their unsent draft and go out as one prompt; it waits instead.
+    #[test]
+    fn a_send_waits_while_someone_is_typing_in_the_terminal() {
+        let root = tempfile::tempdir().unwrap();
+        write_json(
+            &root.path().join("session-id.phase.json"),
+            &json!({"session_id":"session-id","conversation_id":"conversation-id","launch_id":"launch-id","phase":"idle"}),
+        )
+        .unwrap();
+        let mut pipe = [0; 2];
+        assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+        let writer = PtyWriter::new(pipe[1]);
+        writer.note_local_input_at(b"half a thou", std::time::Instant::now());
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client
+            .write_all(format!("{}\n", json!({"kind":"send","text":"hello"})).as_bytes())
+            .unwrap();
+        serve(
+            server,
+            &writer,
+            -1,
+            &Arc::new(AtomicBool::new(false)),
+            &Arc::new(AtomicBool::new(false)),
+            root.path(),
+            "session-id",
+            "conversation-id",
+            "launch-id",
+            None,
+        );
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        let reply: Value = serde_json::from_str(response.trim()).unwrap();
+        assert_eq!(reply["error"]["code"], "input_not_claimed");
+        unsafe { libc::close(pipe[1]) };
+        let mut relayed = Vec::new();
+        unsafe { fs::File::from_raw_fd(pipe[0]) }
+            .read_to_end(&mut relayed)
+            .unwrap();
+        assert!(
+            relayed.is_empty(),
+            "nothing may reach the terminal: {relayed:?}"
+        );
+    }
+
     #[test]
     fn partial_prompt_write_is_indeterminate_not_retryable() {
         let root = tempfile::tempdir().unwrap();
