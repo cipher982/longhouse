@@ -33,10 +33,9 @@ from zerg.auth.hosted import hosted_cookie_origin_is_secure
 from zerg.auth.hosted import hosted_instance_id
 from zerg.auth.hosted import tenant_cookie_secure
 from zerg.auth.hosted import tenant_handoff_attempt_cookie_name
-from zerg.auth.hosted import tenant_login_attempt_cookie_name
 from zerg.auth.hosted import tenant_login_cookie_name
 from zerg.auth.hosted import tenant_login_cookie_secret
-from zerg.auth.hosted import tenant_login_ready_cookie_name
+from zerg.auth.hosted import tenant_login_state_has_expired
 from zerg.auth.redirects import normalize_local_return_to
 from zerg.auth.session_tokens import _set_refresh_cookie
 from zerg.auth.session_tokens import _set_session_cookie
@@ -688,6 +687,19 @@ async def accept_handoff_request(
             error="login_state_malformed",
         )
     actual_secret = request.cookies.get(login_cookie_name)
+    if not actual_secret and tenant_login_state_has_expired(tenant_state):
+        # A restored tab or an old link finishing an attempt whose cookie is
+        # gone by age. Start over; a fresh attempt is never old, so this cannot
+        # loop in a browser that refuses cookies.
+        logger.info("tenant_login_attempt_expired_restarting")
+        safe_return_to = normalize_local_return_to(return_to) or "/timeline"
+        restart = RedirectResponse(
+            f"/api/auth/start-handoff?return_to={urllib.parse.quote(safe_return_to, safe='')}",
+            status_code=303,
+        )
+        restart.headers["cache-control"] = "no-store"
+        restart.headers["referrer-policy"] = "no-referrer"
+        return restart
     if not actual_secret:
         logger.warning("tenant_login_cookie_missing", extra={"state_length": len(tenant_state)})
         return _handoff_failure_redirect(
@@ -844,16 +856,6 @@ async def accept_handoff_request(
     redirect = RedirectResponse(normalize_local_return_to(return_to) or "/timeline", status_code=303)
     _set_session_cookie(redirect, runtime_token, expires_in, secure=cookie_secure)
     _set_refresh_cookie(redirect, refresh_token, refresh_cookie_max_age, secure=cookie_secure)
-    login_attempt_marker = request.cookies.get(tenant_login_attempt_cookie_name(secure=cookie_secure)) or "1"
-    redirect.set_cookie(
-        tenant_login_ready_cookie_name(secure=cookie_secure),
-        login_attempt_marker,
-        max_age=30,
-        path="/",
-        httponly=False,
-        secure=cookie_secure,
-        samesite="lax",
-    )
     redirect.delete_cookie(
         login_cookie_name,
         path="/",

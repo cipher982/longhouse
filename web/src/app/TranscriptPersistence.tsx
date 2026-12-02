@@ -5,6 +5,7 @@ import {
   startTranscriptPersistence,
   type TranscriptPersistence as Persistence,
 } from "@/features/session/transcriptPersistence";
+import { clearComposerDrafts } from "@/features/session/chat/composerDraft";
 import { setTranscriptCacheUser, wipeTranscriptCache } from "@/shared/api/transcriptCache";
 
 /**
@@ -19,7 +20,10 @@ export function TranscriptPersistence() {
   useEffect(() => {
     const persistence = startTranscriptPersistence(queryClient);
     persistenceRef.current = persistence;
-    const onLogout = () => void wipeTranscriptCache();
+    const onLogout = () => {
+      clearComposerDrafts();
+      void wipeTranscriptCache();
+    };
     window.addEventListener("longhouse-auth-logout", onLogout);
     return () => {
       window.removeEventListener("longhouse-auth-logout", onLogout);

@@ -17,12 +17,10 @@ from zerg.config import normalize_instance_id
 
 logger = logging.getLogger(__name__)
 
-# The per-attempt secret is a CSRF binding and must expire with the OAuth
-# transaction. The generation marker is non-sensitive and survives longer so
-# a dashboard-originated handoff can still be associated with the latest
-# explicit login/logout action.
+# The per-attempt secret is a CSRF binding for the machine half of sign-in. The
+# human half ends on the control plane before it is minted, so it only has to
+# outlive a few redirects.
 TENANT_LOGIN_STATE_MAX_AGE = 10 * 60
-TENANT_LOGIN_ATTEMPT_MAX_AGE = 30 * 24 * 60 * 60
 TENANT_LOGIN_COOKIE_PREFIX = "__Host-lh_login_"
 TENANT_HANDOFF_ATTEMPT_COOKIE = "__Host-lh_handoff_attempt"
 MAX_TENANT_LOGIN_ATTEMPTS = 4
@@ -116,26 +114,12 @@ def hosted_cookie_origin_is_secure(settings=None) -> bool:
     return parsed.scheme.lower() == "https" or _is_loopback_cookie_host(parsed.hostname)
 
 
-def tenant_login_ready_cookie_name(*, secure: bool) -> str:
-    """Name the short-lived client-visible successful-handoff signal."""
-    return "__Host-lh_login_ready" if secure else "lh_login_ready"
-
-
-def tenant_login_attempt_cookie_name(*, secure: bool) -> str:
-    """Name the short-lived client-visible marker for a started login."""
-    return "__Host-lh_login_attempt" if secure else "lh_login_attempt"
-
-
 def tenant_login_cookie_prefix(*, secure: bool) -> str:
     return "__Host-lh_login_" if secure else "lh_login_"
 
 
 def is_tenant_login_cookie_name(name: str, *, secure: bool) -> bool:
-    """Return whether ``name`` is an actual per-attempt state cookie.
-
-    The login-ready and login-attempt markers share the historical prefix but
-    are not outstanding OAuth attempts and must not consume attempt slots.
-    """
+    """Return whether ``name`` is a per-attempt state cookie."""
 
     prefix = tenant_login_cookie_prefix(secure=secure)
     return bool(_ATTEMPT_ID_RE.fullmatch(name.removeprefix(prefix))) if name.startswith(prefix) else False
@@ -183,6 +167,20 @@ def tenant_login_cookie_name(state: str | None, *, secure: bool) -> str | None:
         return None
     attempt_id, _secret = parsed
     return f"{tenant_login_cookie_prefix(secure=secure)}{attempt_id}"
+
+
+def tenant_login_state_has_expired(state: str | None) -> bool:
+    """Whether this attempt is older than the life of its state cookie.
+
+    The start time is in the state itself. It is not authenticated, so use it
+    only to tell an attempt that outlived its cookie from a browser that keeps
+    no cookies, never to accept one.
+    """
+    parsed = _split_tenant_login_state(state)
+    if parsed is None:
+        return False
+    started_ms = int(parsed[0].split("_", 1)[0])
+    return time.time() - started_ms / 1000 > TENANT_LOGIN_STATE_MAX_AGE
 
 
 def tenant_login_cookie_secret(state: str | None) -> str | None:

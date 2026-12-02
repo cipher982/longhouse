@@ -1,18 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as loginRedirect from "../loginRedirect";
-import { beginLogoutBarrier, clearLogoutBarrier, fetchWithRefresh } from "../auth-refresh";
+import { fetchWithRefresh, refreshAccessToken, withRefreshesStopped } from "../auth-refresh";
 
 describe("fetchWithRefresh", () => {
   beforeEach(() => {
     window.localStorage.clear();
     window.sessionStorage.clear();
-    clearLogoutBarrier();
     vi.stubGlobal("fetch", vi.fn());
     window.history.replaceState({}, "", "/timeline/abc?view=compact#notes");
   });
 
   afterEach(() => {
-    clearLogoutBarrier();
     window.localStorage.clear();
     window.sessionStorage.clear();
     delete window.LonghouseNativeAuth;
@@ -98,15 +96,84 @@ describe("fetchWithRefresh", () => {
     expect(replaceSpy).not.toHaveBeenCalled();
     expect(requestAuth).not.toHaveBeenCalled();
   });
-  it("does not start a refresh after logout fencing begins", async () => {
-    const fetchMock = vi.mocked(fetch);
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+});
 
-    beginLogoutBarrier();
-    const response = await fetchWithRefresh("/api/users/me");
+describe("refresh and logout share one lock", () => {
+  // jsdom has no Web Locks; this is the exclusive queue the spec describes.
+  function installLocks() {
+    let tail: Promise<unknown> = Promise.resolve();
+    vi.stubGlobal("navigator", {
+      locks: {
+        request: (
+          _name: string,
+          options: { signal?: AbortSignal },
+          callback: () => Promise<unknown>,
+        ) => {
+          const abortError = () => new DOMException("aborted", "AbortError");
+          let granted = false;
+          const turn = tail.then(() => {
+            if (options.signal?.aborted) throw abortError();
+            granted = true;
+            return callback();
+          });
+          tail = turn.catch(() => undefined);
+          const aborted = new Promise((_, reject) => {
+            options.signal?.addEventListener("abort", () => {
+              if (!granted) reject(abortError());
+            });
+          });
+          return Promise.race([turn, aborted]);
+        },
+      },
+    });
+  }
 
-    expect(response.status).toBe(401);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
+  it("logs out only after an in-flight refresh has installed its cookies", async () => {
+    installLocks();
+    const order: string[] = [];
+    let finishRefresh = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            finishRefresh = () => {
+              order.push("refresh");
+              resolve(new Response(null, { status: 200 }));
+            };
+          }),
+      ),
+    );
+
+    const refresh = refreshAccessToken();
+    const logout = withRefreshesStopped(async () => {
+      order.push("logout");
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(order).toEqual([]);
+    finishRefresh();
+    await Promise.all([refresh, logout]);
+
+    expect(order).toEqual(["refresh", "logout"]);
+  });
+
+  it("does not let a stuck refresh keep someone signed in", async () => {
+    vi.useFakeTimers();
+    installLocks();
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    void refreshAccessToken().catch(() => undefined);
+    const operation = vi.fn(async () => "done");
+
+    const logout = withRefreshesStopped(operation);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(await logout).toBe("done");
+    expect(operation).toHaveBeenCalledOnce();
+  });
 });

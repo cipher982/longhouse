@@ -4,7 +4,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useAuth, useAuthMethods } from "@/features/auth/auth";
 import { buildLoginUrl } from "@/features/auth/loginRedirect";
-import { clearLogoutBarrier } from "@/features/auth/auth-refresh";
 import { requestNativeAuth } from "@/features/auth/nativeAuthBridge";
 import { useApiHealth } from "./apiHealth";
 import { request } from "@/shared/api/base";
@@ -167,13 +166,7 @@ function WelcomeHeader({
     if (!completed) return;
     const returnTo = window.location.pathname + window.location.search + window.location.hash;
     const cpLogoutUrl = controlPlaneLogoutUrl(returnTo);
-    if (cpLogoutUrl) {
-      // Keep the refresh barrier and signed-out intent active through CP
-      // logout. The next explicit login clears both after handoff.
-      window.location.assign(cpLogoutUrl);
-    } else {
-      clearLogoutBarrier();
-    }
+    if (cpLogoutUrl) window.location.assign(cpLogoutUrl);
   };
 
   const handleSwitchAccount = async () => {
@@ -190,13 +183,7 @@ function WelcomeHeader({
     if (!completed) return;
     const returnTo = window.location.pathname + window.location.search + window.location.hash;
     const cpLogoutUrl = controlPlaneLogoutUrl(returnTo);
-    if (cpLogoutUrl) {
-      // Keep the refresh barrier and signed-out intent active through CP
-      // logout. The next explicit login clears both after handoff.
-      window.location.assign(cpLogoutUrl);
-    } else {
-      clearLogoutBarrier();
-    }
+    if (cpLogoutUrl) window.location.assign(cpLogoutUrl);
   };
 
   const navItems = getNavItems();

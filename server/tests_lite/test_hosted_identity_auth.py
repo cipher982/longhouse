@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
@@ -32,7 +33,6 @@ from zerg.auth import cp_jwks
 # instant.
 pytestmark = pytest.mark.timeout(60)
 from zerg.auth.cp_jwks import CPTokenClaims
-from zerg.auth.hosted import TENANT_LOGIN_ATTEMPT_MAX_AGE
 from zerg.auth.hosted import TENANT_LOGIN_STATE_MAX_AGE
 from zerg.auth.hosted import cookie_secure_for_scheme
 from zerg.auth.hosted import hosted_cookie_origin_is_secure
@@ -743,6 +743,37 @@ async def test_accept_handoff_requires_cookie_for_tenant_state(monkeypatch, db_s
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("age_seconds", "location"),
+    [
+        # Older than its cookie can be: the attempt aged out, so start over.
+        (4 * 3600, "/api/auth/start-handoff?return_to=%2Ftimeline%2Fabc"),
+        # Fresh and still no cookie: the browser keeps none. Restarting would loop.
+        (5, "/login?return_to=%2Ftimeline%2Fabc&auth_error=login_cookie_absent"),
+    ],
+)
+async def test_accept_handoff_restarts_an_aged_attempt_but_not_a_cookieless_browser(monkeypatch, age_seconds, location):
+    settings = SimpleNamespace(
+        control_plane_url="https://control.longhouse.ai",
+        public_site_url="https://david010.longhouse.ai",
+        internal_api_secret="secret",
+        auth_disabled=False,
+        testing=False,
+    )
+    monkeypatch.setattr("zerg.routers.auth_sso.get_settings", lambda: settings)
+    monkeypatch.setattr("zerg.auth.hosted.get_settings", lambda: settings)
+    started_ms = int((time.time() - age_seconds) * 1000)
+    state = f"{started_ms:013d}_abcdefabcdef-nonce"
+    request = Request({"type": "http", "method": "GET", "path": "/api/auth/accept-handoff", "headers": [], "query_string": b""})
+
+    redirect = await accept_handoff_request(request, "one-use-code", return_to="/timeline/abc", tenant_state=state)
+
+    assert redirect.status_code == 303
+    assert redirect.headers["location"] == location
+    assert redirect.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
 async def test_accept_handoff_missing_tenant_state_returns_recoverable_redirect(monkeypatch, db_session):
     monkeypatch.setattr(
         "zerg.routers.auth_sso.get_settings",
@@ -997,12 +1028,8 @@ def test_start_handoff_sets_state_and_attempt_cookies(monkeypatch):
     assert redirect.status_code == 302
     assert "tenant_state=" in redirect.headers["location"]
     cookies = redirect.headers.getlist("set-cookie")
-    assert any(
-        "__Host-lh_login_" in value and "__Host-lh_login_attempt=" not in value and f"Max-Age={TENANT_LOGIN_STATE_MAX_AGE}" in value
-        for value in cookies
-    )
+    assert any("__Host-lh_login_" in value and f"Max-Age={TENANT_LOGIN_STATE_MAX_AGE}" in value for value in cookies)
     assert any("__Host-lh_handoff_attempt=" in value and "Max-Age=60" in value for value in cookies)
-    assert any("__Host-lh_login_attempt=" in value and f"Max-Age={TENANT_LOGIN_ATTEMPT_MAX_AGE}" in value for value in cookies)
     assert redirect.headers["cache-control"] == "no-store"
     assert redirect.headers["referrer-policy"] == "no-referrer"
 
@@ -1290,7 +1317,7 @@ async def test_hosted_browser_logout_revokes_cp_session(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_hosted_browser_logout_preserves_login_generation_marker(monkeypatch):
+async def test_hosted_browser_logout_clears_pending_login_state(monkeypatch):
     settings = SimpleNamespace(
         control_plane_url="https://control.longhouse.ai",
         internal_api_secret="secret",
@@ -1301,18 +1328,11 @@ async def test_hosted_browser_logout_preserves_login_generation_marker(monkeypat
     response = Response()
 
     await logout(
-        _cookie_request(
-            "__Host-lh_refresh=lhr_old; "
-            "__Host-lh_login_attempt=42; "
-            "__Host-lh_login_ready=42; "
-            "__Host-lh_login_1234567890123_abcdefabcdef=secret"
-        ),
+        _cookie_request("__Host-lh_refresh=lhr_old; __Host-lh_login_1234567890123_abcdefabcdef=secret"),
         response,
     )
 
     cookies = response.headers.getlist("set-cookie")
-    assert not any("__Host-lh_login_attempt=" in value and "Max-Age=0" in value for value in cookies)
-    assert any("__Host-lh_login_ready=" in value and "Max-Age=0" in value for value in cookies)
     assert any("__Host-lh_login_1234567890123_abcdefabcdef=" in value and "Max-Age=0" in value for value in cookies)
 
 

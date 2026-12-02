@@ -40,6 +40,7 @@ import type {
   ManagedLaunchSuggestion,
   TimelineItem,
 } from "@/shared/session/model";
+import { useComposerDraft } from "./composerDraft";
 import { useComposerAttachments } from "./useComposerAttachments";
 import { Button } from "@/shared/ui";
 import { AttachmentTray } from "./AttachmentTray";
@@ -776,7 +777,8 @@ export function SessionChat({
     isComposerDisabled && !retainDockComposer;
   const queryClient = useQueryClient();
   const isMobileComposer = useMediaQuery("(max-width: 767px)");
-  const [draft, setDraft] = useState("");
+  const [editingPendingId, setEditingPendingId] = useState<string | null>(null);
+  const [draft, setDraft] = useComposerDraft(session.id, editingPendingId === null);
   const [selectedModel, setSelectedModel] = useState(
     () => session.selected_model?.trim() ?? "",
   );
@@ -1447,7 +1449,6 @@ export function SessionChat({
   // the user's original steer intent.
   const [turnEndedDraft, setTurnEndedDraft] =
     useState<TurnEndedDraft | null>(null);
-  const [editingPendingId, setEditingPendingId] = useState<string | null>(null);
   const queueSendUntilHostServes = useCallback(
     (
       message: string,

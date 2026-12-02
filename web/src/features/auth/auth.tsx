@@ -4,18 +4,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, useLocation } from 'react-router';
 import { toast } from 'react-hot-toast';
 import {
-  beginLogoutBarrier,
-  cancelRefresh,
-  clearLoginAttempt,
-  clearLogoutBarrier,
-  consumeLoginAttempt,
-  consumeLoginReadySignal,
-  currentLoginAttemptGeneration,
-  isLogoutBarrierActive,
-  loginReadyGeneration,
-  markLoginAttempt,
+  AUTH_REQUEST_TIMEOUT_MS,
   refreshAccessToken,
   RefreshUnavailableError,
+  withRefreshesStopped,
 } from './auth-refresh';
 import { buildLoginUrl } from './loginRedirect';
 import { requestNativeAuth, supportsNativeAuthBridge } from './nativeAuthBridge';
@@ -56,35 +48,35 @@ const AuthContext = createContext<AuthContextType | null>(null);
 export const CURRENT_USER_QUERY_KEY = ['current-user'] as const;
 export const AUTH_METHODS_QUERY_KEY = ['auth-methods'] as const;
 
-const LOGGED_OUT_SESSION_KEY = 'longhouse:logged-out';
-const AUTH_CHANNEL_NAME = 'longhouse-auth-events';
+// Set by an explicit sign-out. It only keeps the sign-in page from starting a
+// new login by itself, and tells other tabs. Whether someone is signed in is
+// always the server's answer.
+const LOGGED_OUT_KEY = 'longhouse:logged-out';
+
 export function hasLogoutIntent(): boolean {
-  if (typeof window === 'undefined') return false;
   try {
-    if (window.localStorage.getItem(LOGGED_OUT_SESSION_KEY) === '1') return true;
-  } catch {
-    // Fall through to the per-tab fallback.
-  }
-  try {
-    return window.sessionStorage.getItem(LOGGED_OUT_SESSION_KEY) === '1';
+    return window.localStorage.getItem(LOGGED_OUT_KEY) === '1';
   } catch {
     return false;
   }
 }
 
-export function clearLogoutIntent(): void {
-  if (typeof window === 'undefined') return;
+function setLogoutIntent(): void {
   try {
-    window.localStorage.removeItem(LOGGED_OUT_SESSION_KEY);
+    window.localStorage.setItem(LOGGED_OUT_KEY, '1');
   } catch {
-    // Storage can be disabled; the session fallback is still cleared.
-  }
-  try {
-    window.sessionStorage.removeItem(LOGGED_OUT_SESSION_KEY);
-  } catch {
-    // Storage can be disabled; authenticated server state still wins.
+    // Without storage the sign-in page opens the account login, which asks anyway.
   }
 }
+
+export function clearLogoutIntent(): void {
+  try {
+    window.localStorage.removeItem(LOGGED_OUT_KEY);
+  } catch {
+    // Storage is disabled, so nothing was set.
+  }
+}
+
 // Custom error class that includes HTTP status for retry logic
 class HttpError extends Error {
   status: number;
@@ -94,7 +86,6 @@ class HttpError extends Error {
     this.status = status;
   }
 }
-const AUTH_REQUEST_TIMEOUT_MS = 15_000;
 
 async function fetchAuth(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const controller = new AbortController();
@@ -185,51 +176,20 @@ type AuthStatusResponse = {
   user: User | null;
 };
 
-async function getCurrentUser(): Promise<User | null> {
-  const readyGeneration = loginReadyGeneration();
-  const attemptGeneration = readyGeneration ? currentLoginAttemptGeneration() : null;
-  const loginReady =
-    readyGeneration !== null &&
-    attemptGeneration !== null &&
-    readyGeneration === attemptGeneration &&
-    consumeLoginAttempt(readyGeneration) &&
-    consumeLoginReadySignal(readyGeneration);
-  if (loginReady) {
-    // A server-issued handoff marker clears a deliberate local sign-out
-    // barrier only when this tab has the same current-generation attempt.
-    clearLogoutBarrier();
-    clearLogoutIntent();
-  }
-  // A logout barrier is established before the network request starts. Do not
-  // let an in-flight status response repopulate the authenticated projection
-  // while local logout is still fencing refresh and cookie installation.
-  if (isLogoutBarrierActive()) {
-    return null;
-  }
-  if (typeof window !== 'undefined' && hasLogoutIntent()) {
-    return null;
-  }
-
+async function fetchSignedInUser(): Promise<User | null> {
   const response = await fetchAuth(`${config.apiBaseUrl}/auth/status`, {
     credentials: 'include',
   });
-
-  // Logout may have started while /status was in flight. The response is no
-  // longer authoritative for this tab; the barrier wins over stale server data.
-  if (isLogoutBarrierActive() || (typeof window !== 'undefined' && hasLogoutIntent())) {
-    return null;
-  }
   if (!response.ok) {
     throw new HttpError(`Failed to get auth status (${response.status})`, response.status);
   }
-
   const data = await readAuthJson<AuthStatusResponse>(response);
-  if (isLogoutBarrierActive() || (typeof window !== 'undefined' && hasLogoutIntent())) {
-    return null;
-  }
-  if (data.authenticated) {
-    return data.user;
-  }
+  return data.authenticated ? data.user : null;
+}
+
+async function getCurrentUser(): Promise<User | null> {
+  const user = await fetchSignedInUser();
+  if (user) return user;
 
   // A browser access cookie is intentionally short-lived. Share the same
   // single-flight refresh as API calls before treating the user as signed out.
@@ -242,42 +202,36 @@ async function getCurrentUser(): Promise<User | null> {
     }
     throw error;
   }
-  if (!refreshed || isLogoutBarrierActive() || (typeof window !== 'undefined' && hasLogoutIntent())) {
-    return null;
-  }
-
-  const retryResponse = await fetchAuth(`${config.apiBaseUrl}/auth/status`, {
-    credentials: 'include',
-  });
-  if (isLogoutBarrierActive() || (typeof window !== 'undefined' && hasLogoutIntent())) {
-    return null;
-  }
-  if (!retryResponse.ok) {
-    throw new HttpError(`Failed to get auth status (${retryResponse.status})`, retryResponse.status);
-  }
-  const retryData = await readAuthJson<AuthStatusResponse>(retryResponse);
-  if (isLogoutBarrierActive() || (typeof window !== 'undefined' && hasLogoutIntent())) {
-    return null;
-  }
-  return retryData.authenticated ? retryData.user : null;
+  return refreshed ? fetchSignedInUser() : null;
 }
-async function logoutFromServer(everywhere = false): Promise<boolean> {
+
+/** Returns whether this browser is signed out afterwards. */
+async function logoutFromServer(everywhere: boolean): Promise<boolean> {
+  const suffix = everywhere ? '?everywhere=1' : '';
   try {
-    const suffix = everywhere ? '?everywhere=1' : '';
-    const response = await fetchAuth(`${config.apiBaseUrl}/auth/logout${suffix}`, {
-      method: 'POST',
-      credentials: 'include', // Required to clear the cookie
-      headers: { 'X-Longhouse-Auth': '1' },
-    });
-    if (!response.ok) {
-      toast.error(`Could not complete logout (${response.status})`);
-      return false;
+    const response = await withRefreshesStopped(() =>
+      fetchAuth(`${config.apiBaseUrl}/auth/logout${suffix}`, {
+        method: 'POST',
+        credentials: 'include', // Required to clear the cookie
+        headers: { 'X-Longhouse-Auth': '1' },
+      }),
+    );
+    if (response.ok) return true;
+    // The server clears this browser's cookies even when it could not revoke the
+    // session, but a proxy error means it never saw the request. Ask which.
+    if ((await getCurrentUser()) === null) {
+      toast.error(
+        everywhere
+          ? 'Signed out here. Other devices may still be signed in.'
+          : 'Signed out here, but the session could not be ended on the server.',
+      );
+      return true;
     }
-    return true;
   } catch {
-    toast.error('Could not reach Longhouse to complete logout');
-    return false;
+    // Unreachable: the cookies are still in this browser.
   }
+  toast.error('Could not reach Longhouse. You are still signed in.');
+  return false;
 }
 
 interface AuthProviderProps {
@@ -334,66 +288,22 @@ export function AuthProvider({ children }: AuthProviderProps) {
 function AuthProviderInner({ children }: AuthProviderProps) {
   const queryClient = useQueryClient();
   const clearLocalAuth = useCallback(async () => {
-    cancelRefresh();
     await queryClient.cancelQueries({ queryKey: CURRENT_USER_QUERY_KEY });
     queryClient.removeQueries({
       predicate: (query) => query.queryKey[0] !== CURRENT_USER_QUERY_KEY[0],
     });
     queryClient.setQueryData(CURRENT_USER_QUERY_KEY, null);
+    window.dispatchEvent(new Event('longhouse-auth-logout'));
   }, [queryClient]);
 
-  const notifyLogout = useCallback(() => {
-    if (typeof window === 'undefined') return;
-    window.dispatchEvent(new Event('longhouse-auth-logout'));
-    try {
-      // Every tab reads this durable intent before trusting a stale cookie.
-      window.localStorage.setItem(LOGGED_OUT_SESSION_KEY, '1');
-    } catch {
-      // BroadcastChannel and the current tab still provide local protection.
-    }
-    if (typeof window.BroadcastChannel === 'function') {
-      const channel = new BroadcastChannel(AUTH_CHANNEL_NAME);
-      channel.postMessage({ type: 'logout' });
-      channel.close();
-    }
-  }, []);
-
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const clearFromAnotherTab = (event?: StorageEvent) => {
-      if (event && event.key !== LOGGED_OUT_SESSION_KEY) return;
-      if (event?.newValue === null) {
-        // Another tab explicitly started a new login. Do not turn that
-        // user-initiated clear into another logout in this tab.
-        try {
-          window.sessionStorage.removeItem(LOGGED_OUT_SESSION_KEY);
-        } catch {
-          // Storage can be disabled; the next auth query will decide.
-        }
-        return;
-      }
-      try {
-        window.sessionStorage.setItem(LOGGED_OUT_SESSION_KEY, '1');
-      } catch {
-        // The in-memory query state still clears.
-      }
-      void clearLocalAuth().then(() => {
-        window.dispatchEvent(new Event('longhouse-auth-logout'));
-      });
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === LOGGED_OUT_KEY && event.newValue === '1') void clearLocalAuth();
     };
-    let channel: BroadcastChannel | null = null;
-    if (typeof window.BroadcastChannel === 'function') {
-      channel = new BroadcastChannel(AUTH_CHANNEL_NAME);
-      channel.onmessage = (event) => {
-        if (event.data?.type === 'logout') clearFromAnotherTab();
-      };
-    }
-    window.addEventListener('storage', clearFromAnotherTab);
-    return () => {
-      channel?.close();
-      window.removeEventListener('storage', clearFromAnotherTab);
-    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, [clearLocalAuth]);
+
   const {
     data: userData,
     isLoading,
@@ -402,13 +312,13 @@ function AuthProviderInner({ children }: AuthProviderProps) {
     refetch,
   } = useCurrentUserQuery();
 
-
+  useEffect(() => {
+    if (userData) clearLogoutIntent();
+  }, [userData]);
 
   const loginMutation = useMutation({
     mutationFn: loginWithGoogle,
     onSuccess: async () => {
-      clearLogoutBarrier();
-      clearLogoutIntent();
       await refetch();
     },
     onError: (error: Error) => {
@@ -418,8 +328,6 @@ function AuthProviderInner({ children }: AuthProviderProps) {
   const passwordLoginMutation = useMutation({
     mutationFn: loginWithPassword,
     onSuccess: async () => {
-      clearLogoutBarrier();
-      clearLogoutIntent();
       await refetch();
     },
     onError: (error: Error) => {
@@ -433,25 +341,9 @@ function AuthProviderInner({ children }: AuthProviderProps) {
     return passwordLoginMutation.mutateAsync(password);
   };
   const logout = async (everywhere = false): Promise<boolean> => {
-    // Fence every tab before contacting the authority. Otherwise a refresh
-    // response can install a fresh cookie after the logout response clears it.
-    beginLogoutBarrier();
-    const completed = await logoutFromServer(everywhere);
-    if (!completed) {
-      // The server clears local cookies even when CP revocation is degraded.
-      // Drop this tab's authenticated projection too; the next explicit login
-      // can establish a fresh session after the authority recovers.
-      await clearLocalAuth();
-      notifyLogout();
-      return false;
-    }
-    try {
-      window.sessionStorage.setItem(LOGGED_OUT_SESSION_KEY, '1');
-    } catch {
-      // Storage can be disabled; the current tab still receives the event.
-    }
+    if (!(await logoutFromServer(everywhere))) return false;
+    setLogoutIntent();
     await clearLocalAuth();
-    notifyLogout();
     return true;
   };
 
@@ -503,7 +395,6 @@ export function useCurrentUserQuery() {
 function NativeAuthHandoff({ returnTo }: { returnTo: string }) {
   useEffect(() => {
     clearLogoutIntent();
-    markLoginAttempt();
     requestNativeAuth(returnTo);
   }, [returnTo]);
 

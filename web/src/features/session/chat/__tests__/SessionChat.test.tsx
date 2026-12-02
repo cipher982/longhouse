@@ -215,6 +215,7 @@ describe("SessionChat", () => {
       runtime_epoch: "session-chat-test",
     });
     fetchWithRefreshMock.mockReset();
+    window.sessionStorage.clear();
     requestMock.mockReset();
     writeTextMock.mockReset();
     writeTextMock.mockResolvedValue(undefined);

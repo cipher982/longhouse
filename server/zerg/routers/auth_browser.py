@@ -35,7 +35,6 @@ from zerg.auth.catalog_gateway import revoke_refresh_family
 from zerg.auth.catalog_gateway import rotate_refresh
 from zerg.auth.client_ip import get_client_ip
 from zerg.auth.hosted import MAX_TENANT_LOGIN_ATTEMPTS
-from zerg.auth.hosted import TENANT_LOGIN_ATTEMPT_MAX_AGE
 from zerg.auth.hosted import TENANT_LOGIN_STATE_MAX_AGE
 from zerg.auth.hosted import hosted_cookie_origin_is_secure
 from zerg.auth.hosted import hosted_instance_id
@@ -45,8 +44,6 @@ from zerg.auth.hosted import refresh_cookie_name
 from zerg.auth.hosted import request_cookie_secure
 from zerg.auth.hosted import tenant_cookie_secure
 from zerg.auth.hosted import tenant_handoff_attempt_cookie_name
-from zerg.auth.hosted import tenant_login_attempt_cookie_name
-from zerg.auth.hosted import tenant_login_ready_cookie_name
 from zerg.auth.redirects import normalize_local_return_to
 from zerg.auth.session_tokens import ACCESS_TOKEN_LIFETIME
 from zerg.auth.session_tokens import _clear_refresh_cookie
@@ -552,9 +549,6 @@ async def logout(request: Request, response: Response, everywhere: bool = False)
 
     _clear_session_cookie(response, secure=cookie_secure)
     _clear_refresh_cookie(response, secure=cookie_secure)
-    # Keep the non-sensitive generation marker so a dashboard-originated
-    # handoff can prove it belongs after this logout. Login-state and
-    # handoff-attempt cookies are disposable and are cleared here.
     for cookie_name in request.cookies:
         if is_tenant_login_cookie_name(cookie_name, secure=cookie_secure) or cookie_name == tenant_handoff_attempt_cookie_name(
             secure=cookie_secure
@@ -565,12 +559,6 @@ async def logout(request: Request, response: Response, everywhere: bool = False)
                 secure=cookie_secure,
                 samesite="lax",
             )
-    response.delete_cookie(
-        tenant_login_ready_cookie_name(secure=cookie_secure),
-        path="/",
-        secure=cookie_secure,
-        samesite="lax",
-    )
     _set_no_store(response)
 
 
@@ -583,6 +571,7 @@ async def refresh_session(request: Request, response: Response) -> RefreshOut | 
     if _control_plane_url(settings):
         raw_rt = request.cookies.get(refresh_cookie_name(secure))
         if not raw_rt:
+            logger.info("browser_refresh_rejected reason=no_refresh_cookie")
             return _refresh_failure_response(
                 secure=secure,
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -610,6 +599,7 @@ async def refresh_session(request: Request, response: Response) -> RefreshOut | 
                     detail={"code": "cp_unavailable"},
                 ) from exc
             if exc.status_code in {400, 401, 403, 410, 422}:
+                logger.warning("browser_refresh_rejected reason=%s", detail.get("code") or exc.detail)
                 return _refresh_failure_response(
                     secure=secure,
                     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -980,16 +970,6 @@ def start_handoff(
         max_age=_HANDOFF_ATTEMPT_MAX_AGE,
         path="/",
         httponly=True,
-        secure=cookie_secure,
-        samesite="lax",
-    )
-    login_attempt_marker = request.cookies.get(tenant_login_attempt_cookie_name(secure=cookie_secure)) or "1"
-    redirect.set_cookie(
-        tenant_login_attempt_cookie_name(secure=cookie_secure),
-        login_attempt_marker,
-        max_age=TENANT_LOGIN_ATTEMPT_MAX_AGE,
-        path="/",
-        httponly=False,
         secure=cookie_secure,
         samesite="lax",
     )

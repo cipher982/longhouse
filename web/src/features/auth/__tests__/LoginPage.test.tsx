@@ -16,19 +16,12 @@ const authMocks = vi.hoisted(() => ({
   useAuthMethods: vi.fn(),
 }));
 
-const refreshMocks = vi.hoisted(() => ({
-  clearLogoutBarrier: vi.fn(),
-  markLoginAttempt: vi.fn(),
-}));
-
 vi.mock("../auth", () => ({
   clearLogoutIntent: authMocks.clearLogoutIntent,
   hasLogoutIntent: authMocks.hasLogoutIntent,
   useAuth: authMocks.useAuth,
   useAuthMethods: authMocks.useAuthMethods,
 }));
-
-vi.mock("../auth-refresh", () => refreshMocks);
 
 function renderLogin() {
   return render(
@@ -64,8 +57,6 @@ describe("LoginPage", () => {
       isError: false,
       refetch: authMocks.refetchAuthMethods,
     });
-    refreshMocks.clearLogoutBarrier.mockReset();
-    refreshMocks.markLoginAttempt.mockReset();
   });
 
   it("brands the self-host password form and submits the password", () => {
@@ -91,12 +82,10 @@ describe("LoginPage", () => {
     expect(authMocks.loginPassword).toHaveBeenCalledWith("hunter2");
   });
 
-  it("clears the logout barrier before starting sign-in again", () => {
+  it("stays put after an explicit sign-out until asked to sign in again", () => {
     renderLogin();
     fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
 
     expect(authMocks.clearLogoutIntent).toHaveBeenCalledOnce();
-    expect(refreshMocks.clearLogoutBarrier).toHaveBeenCalledOnce();
-    expect(refreshMocks.markLoginAttempt).toHaveBeenCalledOnce();
   });
 });

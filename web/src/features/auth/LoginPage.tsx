@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Navigate, useSearchParams } from 'react-router';
-import { clearLogoutBarrier, markLoginAttempt } from './auth-refresh';
 import { sanitizeReturnTo } from './loginRedirect';
 import config from '@/shared/lib/config';
 import { clearLogoutIntent, hasLogoutIntent, useAuth, useAuthMethods } from './auth';
@@ -38,9 +37,8 @@ export default function LoginPage() {
   const errorMessages: Record<string, string> = {
     login_state_not_returned: 'Your sign-in response was missing its browser binding. Start again.',
     login_state_malformed: 'Your sign-in response was invalid. Start again.',
-    login_cookie_absent: 'Your sign-in browser cookie was unavailable. Check cookies and start again.',
-    login_cookie_mismatch: 'Your sign-in browser cookie did not match. Start again.',
-    login_state_missing: 'Your sign-in attempt expired or was opened in a different browser tab.',
+    login_cookie_absent: 'This browser did not keep the sign-in cookie. Allow cookies for this site, then try again.',
+    login_cookie_mismatch: 'This sign-in was started in a different browser. Start again here.',
     login_state_mismatch: 'Your sign-in attempt could not be verified. Start again.',
     handoff_expired: 'That sign-in link expired. Start again.',
     rate_limited: 'There were too many sign-in attempts. Wait a moment and try again.',
@@ -109,7 +107,6 @@ export default function LoginPage() {
     // Hosted tenant: the tenant route owns the state cookie and redirects to
     // the CP. Keep this effect single-owner so a React rerender cannot issue a
     // second handoff while the browser is still following the first one.
-    markLoginAttempt();
     navigationStarted.current = true;
     window.location.replace(
       `/api/auth/start-handoff?return_to=${encodeURIComponent(returnTo)}`,
@@ -153,8 +150,6 @@ export default function LoginPage() {
     (authError === 'cookie_loop' ? '&reset_attempt=1' : '');
   const beginLogin = () => {
     clearLogoutIntent();
-    clearLogoutBarrier();
-    markLoginAttempt();
     navigationStarted.current = true;
     setLogoutSuppressed(false);
     window.location.assign(retryUrl);
