@@ -754,6 +754,11 @@ test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
       await expect(page.getByTestId("session-crons-pill")).toContainText("1 cron");
       await expect(page.getByTestId("session-away-recap")).toContainText("Landed Step 2 projections.");
 
+      // Calls, thoughts and their notices sit inside the work row between messages.
+      await expect(page.getByTestId("session-work-row").first()).toBeVisible();
+      for (const row of await page.getByTestId("session-work-row").all()) {
+        await row.locator("[aria-expanded='false']").first().click();
+      }
       await expect(page.getByTestId("session-reasoning-withheld")).toContainText("Reasoning withheld");
       await expect(page.locator('[data-message-phase="commentary"]').first()).toBeVisible();
 

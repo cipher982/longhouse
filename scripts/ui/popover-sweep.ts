@@ -379,7 +379,12 @@ export async function sweepPopovers(page: Page, shotPrefix?: string): Promise<Po
       const childSelector = `[data-sweep-child="${index}.${child}"]`;
       const childName = `${triggers[index]} > ${result.children[child]}`;
       if (!(await page.locator(childSelector).isVisible().catch(() => false))) {
-        await page.locator(selector).click({ timeout: 5_000 }).catch(() => undefined);
+        // A child that only expands inline leaves its menu open, and reopening the menu lost the
+        // later children's marks: clicking the trigger again would close it.
+        const stillOpen = await page.evaluate(
+          `${REMARK_CHILD}(${JSON.stringify(`${index}.${child}`)}, ${JSON.stringify(result.children[child])})`,
+        );
+        if (!stillOpen) await page.locator(selector).click({ timeout: 5_000 }).catch(() => undefined);
         // A reopened modal may render its contents a beat later (a loaded CI
         // guest took over 200 ms): look for the child for up to 5 s.
         for (let attempt = 0; attempt < 33; attempt += 1) {
