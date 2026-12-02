@@ -1,4 +1,5 @@
 /** Plays one tape against the real SessionDetailPage and samples every frame. */
+import "../../playwright-store-auto.mjs";
 import type { Browser, BrowserContext, Page, Route } from "playwright";
 import { buildRailSessionsFixture, buildSessionProseIdleFixture } from "../../ui-fixtures/sessionDetailStress";
 import { withServedSignal } from "../../ui-fixtures/timelineCardStress";

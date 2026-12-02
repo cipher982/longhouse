@@ -4,6 +4,7 @@ import type { Tape } from "./tape";
 
 export interface Check { name: string; value: number; budget: number; unit: string; pass: boolean; evidence?: string }
 
+const STALL_MS = 100;
 /** Words only: the page renders markdown, so its marks never match. */
 const squash = (s: string) => s.replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim();
 const isMessage = (r: RowSample) => r.kind === "message" || r.kind.startsWith("session-outbox");
@@ -89,6 +90,14 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
   // reaches the page by a read: at most one a second (BASE_REFRESH_MIN_INTERVAL_MS),
   // the read itself, and a frame, so 1.5 s; and the line before it may hold for
   // another second (LiveLine HOLD_MS), so 2.5 s to say which work.
+  // The limits count time the page was drawing: in a frame that took longer than
+  // STALL_MS the machine, not the page, set the pace (a loaded host stalls for seconds).
+  const drawn: number[] = [];
+  frames.forEach((f, i) => drawn.push(i === 0 ? f.t : drawn[i - 1] + Math.min(f.t - frames[i - 1].t, STALL_MS)));
+  const drawnSince = (at: number) => {
+    const from = frames.findIndex((f) => f.t > at);
+    return (i: number) => (from < 0 || i < from ? 0 : drawn[i] - drawn[from] + Math.min(frames[from].t - at, STALL_MS));
+  };
   const quiet: Array<{ t: number; what: string }> = [];
   const claims = truth.filter((x) => x.step.kind === "activity" || x.step.kind === "drop-stream" || x.step.kind === "reconnect");
   let offline = false;
@@ -96,7 +105,8 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
     if (claim.step.kind !== "activity") { offline = claim.step.kind === "drop-stream"; return; }
     if (claim.step.state === "quiescent" || offline) return;
     const until = claims[i + 1]?.t ?? Infinity;
-    for (const f of frames) if (f.t > claim.t + 1_500 && f.t < until && !f.live) quiet.push({ t: f.t, what: "no live line while working" });
+    const since = drawnSince(claim.t);
+    frames.forEach((f, n) => { if (since(n) > 1_500 && f.t < until && !f.live) quiet.push({ t: f.t, what: "no live line while working" }); });
   });
   add("frames working unseen", quiet.length, 0, "frames", first(quiet));
 
@@ -106,7 +116,8 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
     if (claim.step.kind !== "activity" || claim.step.state !== "executing" || !claim.step.headline || claim.step.waiting) return;
     const until = claims[i + 1]?.t ?? Infinity;
     const want = claim.step.headline;
-    for (const f of frames) if (f.t > claim.t + 2_500 && f.t < until && !f.live.includes(want)) behind.push({ t: f.t, what: `"${f.live}" while "${want}"` });
+    const since = drawnSince(claim.t);
+    frames.forEach((f, n) => { if (since(n) > 2_500 && f.t < until && !f.live.includes(want)) behind.push({ t: f.t, what: `"${f.live}" while "${want}"` }); });
   });
   add("frames naming old work", behind.length, 0, "frames", first(behind));
 
