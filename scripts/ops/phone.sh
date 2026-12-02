@@ -22,7 +22,7 @@
 #   PHONE_DERIVED_DATA     xcodebuild derived data path
 #   PHONE_OPTIMIZED        1 (default): Debug compiled -O, whole-module, no debug
 #                          dylib, the way it ships; 0 for a plain -Onone build
-#   PHONE_LOG_SSH_TARGET   ssh alias of the host running the tenant (default: zerg)
+#   PHONE_LOG_SSH_TARGET   ssh alias of the host running the tenant (default: cube)
 #   PHONE_LOG_CONTAINER    tenant container name (default: longhouse-david010)
 #   PHONE_MAC_HOST         off a Mac: ssh alias of the Mac the phone is paired with (default: cinder)
 #   PHONE_SHA              off a Mac: the commit deploy builds (default: origin/main)
@@ -37,7 +37,7 @@ OUT_DIR="${PHONE_OUT_DIR:-$ROOT_DIR/artifacts/phone}"
 BUNDLE_ID="ai.longhouse.ios"
 PROJECT="$ROOT_DIR/ios/XcodeHarness/LonghouseIOS.xcodeproj"
 DERIVED="${PHONE_DERIVED_DATA:-$HOME/Library/Developer/Xcode/DerivedData/LonghouseIOS-Phone}"
-SSH_TARGET="${PHONE_LOG_SSH_TARGET:-zerg}"
+SSH_TARGET="${PHONE_LOG_SSH_TARGET:-cube}"
 CONTAINER="${PHONE_LOG_CONTAINER:-longhouse-david010}"
 
 usage() {
