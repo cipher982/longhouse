@@ -923,11 +923,103 @@ fn run_dtach_command(
         cmd.pre_exec(|| {
             libc::signal(libc::SIGINT, libc::SIG_DFL);
             libc::signal(libc::SIGQUIT, libc::SIG_DFL);
+            // When the ssh link drops, this viewer dies of SIGHUP. Kill its
+            // dtach client too instead of trusting it to exit (see
+            // `reap_orphaned_dtach_clients`). A `-c` client's master is a
+            // forked child, which does not inherit this.
+            #[cfg(target_os = "linux")]
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
             Ok(())
         });
     }
     let status = cmd.status().context("run dtach")?;
     Ok(status.code().unwrap_or(1))
+}
+
+/// dtach 0.9's attach client calls `printf` and `exit` from its SIGHUP
+/// handler, so a hangup that lands mid-write can deadlock it for good. A
+/// frozen client never reads again, and its master waits for it: no output
+/// reaches any viewer, keys from a new viewer sit unread, and the agent's own
+/// terminal stops draining. Seen on 2026-12-01 after a laptop slept through
+/// several ssh drops. Kill every dtach client of a session under `root` that
+/// lost its terminal; the master and live viewers are never touched.
+#[cfg(target_os = "linux")]
+fn reap_orphaned_dtach_clients(root: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return 0;
+    };
+    let mut reaped = 0;
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let proc_dir = entry.path();
+        let Ok(cmdline) = std::fs::read(proc_dir.join("cmdline")) else {
+            continue;
+        };
+        let argv: Vec<String> = cmdline
+            .split(|b| *b == 0)
+            .filter(|part| !part.is_empty())
+            .map(|part| String::from_utf8_lossy(part).into_owned())
+            .collect();
+        let Some(stat) = std::fs::read_to_string(proc_dir.join("stat")).ok() else {
+            continue;
+        };
+        let Some((sid, tty_nr)) = parse_stat_session_and_tty(&stat) else {
+            continue;
+        };
+        let stdin = std::fs::read_link(proc_dir.join("fd/0"))
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if is_orphaned_dtach_client(&argv, pid, sid, tty_nr, &stdin, root) {
+            // SAFETY: plain kill(2) on a pid we just matched.
+            if unsafe { libc::kill(pid, libc::SIGKILL) } == 0 {
+                reaped += 1;
+            }
+        }
+    }
+    reaped
+}
+
+/// Session id and tty number (fields 6 and 7) from `/proc/<pid>/stat`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_stat_session_and_tty(stat: &str) -> Option<(i32, i32)> {
+    // The command name may hold spaces or parens; fields resume after the last ')'.
+    let rest = &stat[stat.rfind(')')? + 1..];
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    // rest starts at field 3 (state): session is field 6, tty_nr field 7.
+    let sid = fields.get(3)?.parse().ok()?;
+    let tty_nr = fields.get(4)?.parse().ok()?;
+    Some((sid, tty_nr))
+}
+
+/// A dtach client (`dtach -a|-c <sock>` with a socket under `root`) whose
+/// controlling terminal is gone but whose stdin is still a pty. The master
+/// runs the same `-c` command line, but it calls setsid (so it leads its own
+/// session) and moves stdin to /dev/null; a live viewer still has its tty.
+#[cfg(any(target_os = "linux", test))]
+fn is_orphaned_dtach_client(
+    argv: &[String],
+    pid: i32,
+    sid: i32,
+    tty_nr: i32,
+    stdin: &str,
+    root: &Path,
+) -> bool {
+    let is_dtach = argv
+        .first()
+        .map(|a| Path::new(a).file_name().and_then(|n| n.to_str()) == Some("dtach"))
+        .unwrap_or(false);
+    let under_root = matches!(argv.get(1).map(String::as_str), Some("-a" | "-c"))
+        && argv
+            .get(2)
+            .map(|sock| Path::new(sock).starts_with(root))
+            .unwrap_or(false);
+    is_dtach && under_root && sid != pid && tty_nr == 0 && stdin.starts_with("/dev/pts/")
 }
 
 /// Make the agent repaint after an attach. dtach only passes on a window size
@@ -960,6 +1052,13 @@ fn schedule_repaint_nudge() {
 pub fn run_remote_session(args: RemoteSessionArgs) -> anyhow::Result<i32> {
     ensure_dtach_on_path()?;
     let root = remote_sessions_root()?;
+    #[cfg(target_os = "linux")]
+    {
+        let reaped = reap_orphaned_dtach_clients(&root);
+        if reaped > 0 {
+            eprintln!("longhouse: cleared {reaped} frozen viewer(s) left by dropped connections");
+        }
+    }
     let remote_home = local_home_dir().unwrap_or_else(|| PathBuf::from("."));
     let target_cwd = if args.attach.is_some() && args.cwd == "." {
         None
@@ -1159,6 +1258,89 @@ pub fn run_remote_list_local(args: RemoteListArgs) -> anyhow::Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_dtach_clients_that_lost_their_terminal_are_orphans() {
+        let root = Path::new("/home/u/.longhouse/remote-sessions");
+        let argv = |mode: &str, sock: &str| -> Vec<String> {
+            ["dtach", mode, sock, "-r", "winch", "-z"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        };
+        let sock = "/home/u/.longhouse/remote-sessions/5zt996.sock";
+        // Frozen attach client and frozen creating client (as on 2026-12-01).
+        assert!(is_orphaned_dtach_client(
+            &argv("-a", sock),
+            3539217,
+            3539100,
+            0,
+            "/dev/pts/7",
+            root
+        ));
+        assert!(is_orphaned_dtach_client(
+            &argv("-c", sock),
+            1486329,
+            1486300,
+            0,
+            "/dev/pts/4",
+            root
+        ));
+        // The master: same `-c` command line, own session, stdin on /dev/null.
+        assert!(!is_orphaned_dtach_client(
+            &argv("-c", sock),
+            1486330,
+            1486330,
+            0,
+            "/dev/null",
+            root
+        ));
+        // A master caught between setsid and moving stdin still leads its session.
+        assert!(!is_orphaned_dtach_client(
+            &argv("-c", sock),
+            1486330,
+            1486330,
+            0,
+            "/dev/pts/4",
+            root
+        ));
+        // A live viewer still has its terminal.
+        assert!(!is_orphaned_dtach_client(
+            &argv("-a", sock),
+            2537227,
+            2537216,
+            34828,
+            "/dev/pts/12",
+            root
+        ));
+        // Someone else's dtach session, or not dtach at all.
+        assert!(!is_orphaned_dtach_client(
+            &argv("-a", "/tmp/other.sock"),
+            9,
+            8,
+            0,
+            "/dev/pts/3",
+            root
+        ));
+        let mut not_dtach = argv("-a", sock);
+        not_dtach[0] = "/usr/bin/abduco".into();
+        assert!(!is_orphaned_dtach_client(
+            &not_dtach,
+            9,
+            8,
+            0,
+            "/dev/pts/3",
+            root
+        ));
+    }
+
+    #[test]
+    fn stat_session_and_tty_survive_odd_command_names() {
+        let stat = "3539217 (dtach) S 1 3539217 3539100 0 -1 4194560 120 0";
+        assert_eq!(parse_stat_session_and_tty(stat), Some((3539100, 0)));
+        let odd = "42 (a) b (c)) S 1 42 40 34828 42 0";
+        assert_eq!(parse_stat_session_and_tty(odd), Some((40, 34828)));
+    }
 
     #[test]
     fn cwd_mapping_and_expansion_handle_home_and_outside_paths() {
