@@ -12,7 +12,7 @@ const mapIngest = (tape: Tape, change: (step: Extract<Step, { kind: "ingest" }>,
 
 export const FAULTS: Record<string, (tape: Tape) => Tape> = {
   none: (tape) => tape,
-  /** david010 2026-12-02, session 2399655d: saved rows went to a render generation nobody was served. */
+  /** 2026-12-02: saved rows went to a render generation nobody was served. */
   never_served: (tape) => ({ ...tape, steps: mapIngest(tape, (step, _i, at) => [{ at, step: { ...step, served: false } }]) }),
   /** Commit lag seen on the same session: 8 to 58 s behind the provider. */
   late_rows: (tape) => ({ ...tape, steps: mapIngest(tape, (step, _i, at) => [{ at: at + 900, step }]) }),
