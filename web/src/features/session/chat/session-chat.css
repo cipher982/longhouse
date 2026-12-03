@@ -1398,9 +1398,22 @@
   flex: 1 1 auto;
   height: 32px;
   padding-left: 4px;
+  /* Nothing in the status line runs over the model. Its popovers are not
+     clipped: their anchor is the dock, outside this box (below). */
+  overflow: hidden;
 }
 .session-chat-composer__head--inline .session-chat-composer__head-label {
   font-size: 13px;
+}
+/* With the status inline the toolbar is not the popovers' anchor: the live
+   line's panel, the roster's list and the model menu float above the whole
+   dock, as they did when the status had its own row, not over the input. */
+.session-chat-composer-toolbar:has(> .session-chat-composer__head--inline) {
+  position: static;
+}
+.session-chat-composer__head--inline ~ .model-chip .model-chip__panel {
+  right: 0;
+  left: auto;
 }
 /* Below 1100px the live line (and, on a phone, Stop) needs the room more than
    the edited-file count does, so the count shows only from 1100px up. */
@@ -1410,8 +1423,9 @@
   }
 }
 /* The model changes rarely: quiet text with a caret, a chip only on hover or
-   while its menu is open. The live line beside it truncates first. */
-.session-chat-composer-toolbar .model-chip {
+   while its menu is open. Beside an inline status line it keeps its width and
+   the status truncates first; at phone width it may shrink as before. */
+.session-chat-composer__head--inline ~ .model-chip {
   flex-shrink: 0;
 }
 .session-chat-composer-toolbar .model-chip > summary {

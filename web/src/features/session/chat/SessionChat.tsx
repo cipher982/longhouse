@@ -3296,24 +3296,29 @@ export function SessionChat({
       ) : composerState.tone === "attention" ? (
         <>
           <StatusBulb state="waiting" />
-          <span className="session-chat-composer__head-label">
+          <span className="session-chat-composer__head-label" title={composerState.text}>
             {composerState.text}
           </span>
         </>
       ) : composerState.tone === "unknown" ? (
         <>
           <StatusBulb state="unknown" />
-          <span className="session-chat-composer__head-label">
+          <span className="session-chat-composer__head-label" title={composerState.text}>
             {composerState.text}
           </span>
           {composerObservedClock ? (
-            <span className="session-chat-composer__head-detail">
+            <span
+              className="session-chat-composer__head-detail"
+              title={`last observed at ${composerObservedClock}`}
+            >
               last observed at {composerObservedClock}
             </span>
           ) : null}
         </>
       ) : (
-        <span className="session-chat-composer__head-detail">{composerState.text}</span>
+        <span className="session-chat-composer__head-detail" title={composerState.text}>
+          {composerState.text}
+        </span>
       )}
       <span className="session-chat-composer__chips">
         <BackgroundTaskRoster
@@ -3657,11 +3662,7 @@ export function SessionChat({
                     data-testid="session-chat-composer-toolbar"
                   >
                     {composerAttachButton}
-                    {statusInToolbar ? (
-                      composerStatusLine
-                    ) : (
-                      <span className="session-chat-composer-toolbar__spacer" />
-                    )}
+                    {statusInToolbar ? composerStatusLine : null}
                     <ModelPicker
                       deviceId={session.device_id}
                       provider={session.provider}
@@ -3670,6 +3671,9 @@ export function SessionChat({
                       compact
                       testId="session-model-select"
                     />
+                    {statusInToolbar ? null : (
+                      <span className="session-chat-composer-toolbar__spacer" />
+                    )}
                     {statusInToolbar && composerHeaderAccessory ? (
                       <span className="session-chat-composer-row__accessory">
                         {composerHeaderAccessory}
