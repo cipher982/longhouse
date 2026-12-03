@@ -72,6 +72,8 @@ export interface TranscriptItem {
   status?: string | null;
   duration?: string | null;
   input?: string | null;
+  /** A call that writes the agent's plan; its input renders as the plan. */
+  plan?: boolean;
   output?: string | null;
   calls?: ToolCall[];
   origin?: string | null;

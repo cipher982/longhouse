@@ -13,8 +13,9 @@
 //! path is unchanged: the engine writes `msg-<id>.json` and waits for the claim
 //! receipt `claimed/claimed-msg-<id>.json`. While agy is mid-turn its hook claims
 //! the message at the next invocation boundary, as before. While the hook state
-//! says agy is idle (a `Stop` with `fullyIdle`, settled for `IDLE_SETTLE`), the
-//! launcher claims the message itself, in the receipt format the hook writes
+//! says agy is idle (any `Stop`, even with background tasks still running,
+//! settled for `IDLE_SETTLE`), the launcher claims the message itself, in the
+//! receipt format the hook writes
 //! (`claimed_by: longhouse-antigravity-launcher`, `hook_event: IdleWake`), and
 //! types it. Both claimers move the file with an atomic rename, so exactly one
 //! wins and a message is never delivered twice.

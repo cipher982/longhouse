@@ -1246,6 +1246,16 @@ def _project_delegation(
     )
 
 
+# What each Antigravity tool runs when it backgrounds work. Anything else is a
+# plain task, which never makes an idle session read as working.
+_ANTIGRAVITY_TASK_KINDS = {
+    "run_command": "shell",
+    "invoke_subagent": "subagent",
+    "invoke-subagent": "subagent",
+    "swarm": "subagent",
+}
+
+
 def _with_transcript_background_tasks(
     delegation: SessionDelegationFacts,
     *,
@@ -1273,14 +1283,17 @@ def _with_transcript_background_tasks(
     items = [
         SessionDelegationTaskResponse(
             id=task_id,
-            # A background command is a shell; anything else agy backgrounds is its own agent.
-            kind="shell" if start.get("tool_name") == "run_command" else "subagent",
+            kind=_ANTIGRAVITY_TASK_KINDS.get(str(start.get("tool_name") or "").lower(), "other"),
             status="running",
             description=_text(start.get("summary")) or _text(start.get("tool_name")),
-            started_at=_optional_wire_datetime(started_at, "started_at"),
+            started_at=started_at,
         )
         for task_id, start, started_at in open_tasks
+        # A timer is waiting, not working; the session's schedules already list it.
+        if str(start.get("tool_name") or "").lower() != "schedule"
     ]
+    if not items:
+        return delegation
     kinds: dict[str, int] = {}
     for item in items:
         kinds[item.kind] = kinds.get(item.kind, 0) + 1

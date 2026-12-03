@@ -44,6 +44,7 @@ import {
   getToolExitCode,
   getToolIntentLabel,
   getToolSummary,
+  isChecklistWriteInteraction,
   isEditInteraction,
   isLivePreviewEvent,
   isToolInteractionFailed,
@@ -575,6 +576,7 @@ function toolRow(
   setIf(row, "subagents", flattenedSubagents(spawned));
   if (spawned.length > 0) row.subagentSummary = summarizeSubagents(spawned);
   setIf(row, "toolIntent", intent);
+  if (isChecklistWriteInteraction(interaction)) row.plan = true;
   if (state === "running") setIf(row, "startedAtMs", parseMs(call.timestamp));
   return row;
 }

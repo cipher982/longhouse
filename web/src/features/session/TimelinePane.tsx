@@ -865,6 +865,15 @@ function ToolDetailView({
   const awaitingResult = !interaction.resultEvent && interaction.pairing !== "orphan";
   const dropped = isToolInteractionDropped(interaction);
   const mediaRefs = renderMedia ? mediaRefsForEvents(interaction.callEvent, interaction.resultEvent) : [];
+  // A plan call that landed says everything in its steps; one that failed,
+  // dropped or is still waiting keeps the note that says so.
+  const planSaysItAll =
+    plan != null &&
+    !outputText &&
+    !dropped &&
+    !awaitingResult &&
+    interaction.callEvent?.tool_call_state !== "failed" &&
+    mediaRefs.length === 0;
 
   return (
     <div className="tl-detail">
@@ -900,7 +909,7 @@ function ToolDetailView({
           />
         </section>
       ) : null}
-      {plan && !outputText ? null : (
+      {planSaysItAll ? null : (
         <section className="tl-detail__block">
           <div className="tl-detail__label">output</div>
           {outputText ? (

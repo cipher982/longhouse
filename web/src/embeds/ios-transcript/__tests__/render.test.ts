@@ -348,6 +348,7 @@ describe("rows", () => {
   });
 
   it("shows a plan call as its steps, and any other input as JSON", () => {
+    const stepsShaped = JSON.stringify({ steps: [{ title: "Build", status: "done" }] });
     render({
       items: [
         {
@@ -356,6 +357,7 @@ describe("rows", () => {
           title: "Plan",
           subtitle: "1/3 · Inspect",
           status: "done",
+          plan: true,
           input: JSON.stringify({
             steps: [
               { title: "Audit", status: "done" },
@@ -366,6 +368,8 @@ describe("rows", () => {
           calls: [],
         },
         { id: "kill", kind: "tool", title: "Stop task", status: "done", input: '{"Action":"kill","TaskId":"c/task-1"}', calls: [] },
+        // Input shaped like a plan from a tool that does not write one stays JSON.
+        { id: "workflow", kind: "tool", title: "Run workflow", status: "done", input: stepsShaped, calls: [] },
       ],
     });
     const steps = Array.from(root().querySelectorAll("[data-testid='tool-plan-steps'] .plan-step"));
@@ -376,6 +380,7 @@ describe("rows", () => {
     ]);
     expect(root().querySelectorAll("[data-testid='tool-plan-steps']")).toHaveLength(1);
     expect(root().textContent).toContain('"Action":"kill"');
+    expect(root().textContent).toContain("Build");
   });
 
   it("replaces the input block with a diff", () => {

@@ -1675,3 +1675,111 @@ def test_served_projector_lists_antigravity_background_tasks_the_transcript_show
         },
     )
     assert served(catalog_facts, [*heads, registry]).delegation.items == []
+
+
+def test_served_projector_names_antigravity_background_tasks_by_what_they_run():
+    """A background command is a shell and a spawned agent a subagent. A timer
+    is waiting, not working, and the session's schedules already list it, so it
+    is not background work; anything else is a plain task."""
+
+    def served(provider_facts: list[dict]):
+        return project_served_session_state_facts(
+            session_id="session-1",
+            commit_seq=84,
+            catalog_facts={**BOUND_CONTROL_CATALOG_FACTS, "provider_facts": provider_facts},
+            heads=[
+                _activity(observed_at=NOW, valid_until=NOW + timedelta(seconds=15), kind="idle"),
+                _control(observed_at=NOW - timedelta(seconds=10), grants=["interrupt", "send_input"]),
+            ],
+            supported_operations={"send_input", "interrupt"},
+            pending_interaction=None,
+            transcript=SessionTranscriptFacts(convergence="current", last_append_at=NOW),
+            host=SessionHostFacts(state="online", observed_at=NOW),
+            now=NOW,
+        )
+
+    def start(task_id: str, tool_name: str, at: datetime, position: int) -> dict:
+        payload = {"task_id": task_id, "tool_name": tool_name, "summary": f"{tool_name} task", "status": "running"}
+        return _background_fact("delegation.background", at, position, payload)
+
+    timer = start("c/task-1", "schedule", NOW - timedelta(minutes=9), 10)
+    state = served([timer])
+    assert state.delegation.items is None
+    assert state.presentation.primary is None or state.presentation.primary.key != "delegated_work"
+
+    state = served(
+        [
+            timer,
+            start("c/task-2", "invoke_subagent", NOW - timedelta(minutes=8), 20),
+            start("c/task-3", "open_browser", NOW - timedelta(minutes=7), 30),
+        ]
+    )
+    assert [(item.id, item.kind) for item in state.delegation.items or []] == [
+        ("c/task-2", "subagent"),
+        ("c/task-3", "other"),
+    ]
+    assert state.delegation.kinds == {"subagent": 1, "other": 1}
+
+    # A plain task alone leaves an idle session quiet.
+    state = served([start("c/task-3", "open_browser", NOW - timedelta(minutes=7), 30)])
+    assert state.presentation.primary is not None
+    assert state.presentation.primary.label == "1 task still running"
+    assert state.presentation.signal.state != "working"
+
+
+def test_served_projector_does_not_trust_a_task_start_older_than_a_full_notice_window():
+    """A session read carries only the newest task notices. When that window is
+    full, a task that started before its oldest notice may have ended in a
+    notice the read left out, so it is not listed as running."""
+
+    from zerg.services.background_tasks import TASK_NOTICE_READ_LIMIT
+
+    old_start = _background_fact(
+        "delegation.background",
+        NOW - timedelta(hours=2),
+        1,
+        {"task_id": "c/task-1", "tool_name": "run_command", "summary": "Run the long job", "status": "running"},
+    )
+
+    def notices(count: int) -> list[dict]:
+        return [
+            _background_fact(
+                "delegation.task_notification",
+                NOW - timedelta(minutes=90) + timedelta(seconds=index),
+                100 + index,
+                {"task_id": f"c/task-{100 + index}", "status": "completed", "source": "antigravity_task_status"},
+            )
+            for index in range(count)
+        ]
+
+    def served(provider_facts: list[dict]):
+        return project_served_session_state_facts(
+            session_id="session-1",
+            commit_seq=84,
+            catalog_facts={**BOUND_CONTROL_CATALOG_FACTS, "provider_facts": provider_facts},
+            heads=[
+                _activity(observed_at=NOW, valid_until=NOW + timedelta(seconds=15), kind="idle"),
+                _control(observed_at=NOW - timedelta(seconds=10), grants=["interrupt", "send_input"]),
+            ],
+            supported_operations={"send_input", "interrupt"},
+            pending_interaction=None,
+            transcript=SessionTranscriptFacts(convergence="current", last_append_at=NOW),
+            host=SessionHostFacts(state="online", observed_at=NOW),
+            now=NOW,
+        )
+
+    assert [item.id for item in served([old_start, *notices(TASK_NOTICE_READ_LIMIT - 1)]).delegation.items or []] == ["c/task-1"]
+    assert served([old_start, *notices(TASK_NOTICE_READ_LIMIT)]).delegation.items is None
+
+
+def test_background_task_order_compares_times_not_strings():
+    """``Z`` and ``+00:00`` times, with and without fractions, order by time."""
+
+    from zerg.services.background_tasks import BackgroundTasks
+
+    facts = [
+        # Newest first: the restart notice comes a fraction of a second after the start.
+        {"kind": "delegation.task_notification", "at": "2026-12-01T19:00:00.123456Z", "payload": {"task_id": "*", "status": "cancelled"}},
+        {"kind": "delegation.background", "at": "2026-12-01T19:00:00Z", "payload": {"task_id": "c/task-1", "status": "running"}},
+    ]
+    assert BackgroundTasks.from_facts(facts).open_tasks() == []

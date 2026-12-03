@@ -66,11 +66,13 @@ struct SessionChecklistDockView: View {
             )
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("session-checklist-strip")
+            // A finished plan opens folded, even if the reader left it open
+            // while it ran.
             .onAppear {
-                expanded = Self.expandedBySession[sessionId] ?? false
+                expanded = !checklist.isComplete && (Self.expandedBySession[sessionId] ?? false)
             }
             .onChange(of: sessionId) { _, nextId in
-                expanded = Self.expandedBySession[nextId] ?? false
+                expanded = !checklist.isComplete && (Self.expandedBySession[nextId] ?? false)
             }
             // A plan that just finished folds to its one line; it stays open
             // only if the reader opens it again.

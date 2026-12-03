@@ -2298,7 +2298,7 @@ summary:has(> .run-dot) {
 		const subtitleText = item.narrationTrail && item.toolIntent ? item.toolIntent : item.subtitle || item.toolIntent || "";
 		const intentNote = item.toolIntent && item.toolIntent !== subtitleText ? `<span class="tool-intent">${escapeHtml(item.toolIntent)}</span>` : "";
 		const diffHtml = renderDiff(item.diff);
-		const planHtml = diffHtml ? "" : renderPlan(item.input);
+		const planHtml = diffHtml || !item.plan ? "" : renderPlan(item.input);
 		const input = diffHtml ? diffHtml : planHtml ? planHtml : item.input ? "<div class=\"section-label\">Input</div><pre><code>" + escapeHtml(item.input) + "</code></pre>" : "";
 		const media = mediaStrip(item.media || []);
 		const provenance = (item.calls || []).map((call) => {
@@ -6459,6 +6459,7 @@ summary:has(> .run-dot) {
 		setIf(row, "subagents", flattenedSubagents(spawned));
 		if (spawned.length > 0) row.subagentSummary = summarizeSubagents(spawned);
 		setIf(row, "toolIntent", intent);
+		if (isChecklistWriteInteraction(interaction)) row.plan = true;
 		if (state === "running") setIf(row, "startedAtMs", parseMs(call.timestamp));
 		return row;
 	}

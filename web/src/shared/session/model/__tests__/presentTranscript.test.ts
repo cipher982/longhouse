@@ -115,6 +115,21 @@ describe("presentTranscript policies", () => {
     expect(tools.map((row) => row.status)).toEqual(["failed", "failed"]);
   });
 
+  it("marks only plan-writing calls as plans", () => {
+    const steps = { steps: [{ title: "Build", status: "completed" }] };
+    const rows = presentTranscript({
+      items: [
+        ev({ id: 1, role: "assistant", tool_name: "update_steps", tool_call_id: "p", tool_call_state: "completed", tool_input_json: steps }),
+        ev({ id: 2, role: "tool", tool_call_id: "p", tool_output_text: "" }),
+        ev({ id: 3, role: "assistant", content_text: "Next." }),
+        ev({ id: 4, role: "assistant", tool_name: "run_workflow", tool_call_id: "w", tool_call_state: "completed", tool_input_json: steps }),
+        ev({ id: 5, role: "tool", tool_call_id: "w", tool_output_text: "ok" }),
+      ],
+    });
+    const tools = rows.flatMap((row) => (row.kind === "tool" ? [row] : (row.steps ?? []).filter((step) => step.kind === "tool")));
+    expect(tools.map((row) => Boolean(row.plan))).toEqual([true, false]);
+  });
+
   it("collapses consecutive wake notices into one counted row", () => {
     const wake = (id: number) => ev({ id, role: "user", content_text: `job ${id} done`, input_origin: { authored_via: "terminal", origin: "wake" } });
     const rows = presentTranscript({ items: [wake(1), wake(2), wake(3), ev({ id: 4, role: "assistant", content_text: "ok" }), wake(5)] });

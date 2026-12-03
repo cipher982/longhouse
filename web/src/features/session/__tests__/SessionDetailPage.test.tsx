@@ -1031,6 +1031,53 @@ describe("SessionDetailPage", () => {
     expect(row).not.toHaveTextContent("Result not recorded yet.");
   });
 
+  it("keeps the failure note under a failed plan call's steps", () => {
+    const session = makeSession({
+      ended_at: "2026-03-22T22:05:00Z",
+      status: "completed",
+      presence_state: "idle",
+      active_tool: null,
+      runtime_source: "managed_local_transport",
+      confidence: "stale",
+      display_phase: "Completed",
+      last_live_at: "2026-03-22T22:05:00Z",
+    });
+    const model = buildTimelineModel([
+      {
+        kind: "event",
+        session_id: session.id,
+        timestamp: "2026-03-22T22:04:00Z",
+        event: {
+          id: 1,
+          role: "assistant",
+          content_text: null,
+          tool_name: "update_steps",
+          tool_input_json: { steps: [{ title: "Build the index", status: "in_progress" }] },
+          tool_output_text: null,
+          tool_call_id: "tc-plan",
+          tool_call_state: "failed",
+          timestamp: "2026-03-22T22:04:00Z",
+          in_active_context: true,
+        },
+      },
+    ]);
+
+    mockWorkspaceState({ session, model });
+    renderSessionDetailPage();
+    openWork();
+
+    const toolRow = screen.getAllByText(/plan/i)
+      .map((label) => label.closest('[data-row-kind="tool"] [role="button"], [data-row-kind="tool"][role="button"]'))
+      .find((row): row is HTMLElement => row instanceof HTMLElement);
+    if (!toolRow) throw new Error("Expected a clickable plan row");
+    fireEvent.click(toolRow);
+
+    const row = toolRow.closest('[data-row-kind="tool"]');
+    expect(row).not.toBeNull();
+    expect(within(row as HTMLElement).getByTestId("tool-plan-steps")).toHaveTextContent("Build the index");
+    expect(row).toHaveTextContent("The tool failed without recording any output.");
+  });
+
   it("keeps managed waiting states explicit in the dock", () => {
     const session = makeSession({
       ended_at: null,

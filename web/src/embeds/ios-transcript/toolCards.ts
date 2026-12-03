@@ -142,7 +142,7 @@ export function toolDetails(item: TranscriptItem): string {
   // A diff replaces the raw input block when the edit shape is known (R3);
   // a plan-writing call reads as the plan it wrote.
   const diffHtml = renderDiff(item.diff);
-  const planHtml = diffHtml ? "" : renderPlan(item.input);
+  const planHtml = diffHtml || !item.plan ? "" : renderPlan(item.input);
   const input = diffHtml
     ? diffHtml
     : planHtml

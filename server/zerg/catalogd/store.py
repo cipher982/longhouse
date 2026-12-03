@@ -109,6 +109,8 @@ from zerg.provider_contract.session_title import sanitize_title
 from zerg.provider_contract.session_visibility_policy import SessionVisibilityFacts
 from zerg.provider_contract.session_visibility_policy import evaluate_origin_visibility
 from zerg.provider_contract.session_visibility_policy import title_origin_eligible_clause
+from zerg.services.background_tasks import TASK_NOTICE_READ_LIMIT
+from zerg.services.background_tasks import TASK_START_READ_LIMIT
 from zerg.storage_v2.contracts import DurableReceipt
 from zerg.storage_v2.turn_state import decode_turn_json
 from zerg.storage_v2.turn_state import encode_turn_json
@@ -1889,8 +1891,8 @@ _LATEST_PROVIDER_FACT_LIMITS = (
     ("session.checklist", 64),
     # Background task starts and ends, so the session state can list the
     # tasks still running when no live registry reports them (Antigravity).
-    ("delegation.background", 32),
-    ("delegation.task_notification", 64),
+    ("delegation.background", TASK_START_READ_LIMIT),
+    ("delegation.task_notification", TASK_NOTICE_READ_LIMIT),
 )
 # The busiest real session carries a few hundred screenshots; past that the
 # session read stops being a bounded payload. The workspace joins what is here

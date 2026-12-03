@@ -13,7 +13,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
+from datetime import UTC
+from datetime import datetime
 from typing import Any
+
+# How many of the newest task starts and task notices a session read carries.
+# A task outside the notice window may have ended without the read seeing it.
+TASK_START_READ_LIMIT = 32
+TASK_NOTICE_READ_LIMIT = 64
 
 
 def task_notification_entries(payload: object) -> list[dict[str, Any]]:
@@ -63,8 +70,12 @@ class BackgroundTasks:
     terminal: dict[str, str] = field(default_factory=dict)
     # Where each task started and where the runtime dropped every task at once
     # (Antigravity's server-restart notice, task id ``*``), as (at, position).
-    started_at: dict[str, tuple[str, int]] = field(default_factory=dict)
-    all_stopped_at: list[tuple[str, int]] = field(default_factory=list)
+    started_at: dict[str, tuple[datetime, int]] = field(default_factory=dict)
+    all_stopped_at: list[tuple[datetime, int]] = field(default_factory=list)
+    # The oldest notice seen, and how many: a full window may have dropped the
+    # end of a task that started before it.
+    oldest_notice_at: tuple[datetime, int] | None = None
+    notice_count: int = 0
     task_by_call: dict[str, str] = field(default_factory=dict)
     # What each started task does, in the words of the call that started it.
     summaries: dict[str, str] = field(default_factory=dict)
@@ -89,6 +100,8 @@ class BackgroundTasks:
                 if call_id:
                     tasks.task_by_call.setdefault(call_id, task_id)
             elif kind == "delegation.task_notification":
+                tasks.notice_count += 1
+                tasks.oldest_notice_at = fact_order(fact)
                 for entry in task_notification_entries(payload):
                     task_id = str(entry.get("task_id") or "").strip()
                     status = str(entry.get("status") or "").strip().lower()
@@ -116,15 +129,20 @@ class BackgroundTasks:
             return "completed" if closed else "running"
         return TASK_STATUS_CALL_STATE.get(status, "completed")
 
-    def open_tasks(self) -> list[tuple[str, dict[str, Any], str]]:
+    def open_tasks(self) -> list[tuple[str, dict[str, Any], datetime]]:
         """Tasks with a start and no end, oldest first: (task id, start payload, started at).
 
         A task the runtime dropped with every other one (a later ``*`` notice)
-        is not open, though no notice of its own ever arrives.
+        is not open, though no notice of its own ever arrives. Nor is one that
+        started before the oldest notice of a full window: its end may be in
+        the notices the read left out.
         """
+        horizon = self.oldest_notice_at if self.notice_count >= TASK_NOTICE_READ_LIMIT else None
         open_ids = []
         for task_id, started_at in self.started_at.items():
             if task_id in self.terminal or any(stop > started_at for stop in self.all_stopped_at):
+                continue
+            if horizon is not None and started_at < horizon:
                 continue
             open_ids.append((started_at, task_id))
         return [(task_id, self.started[task_id], started_at[0]) for started_at, task_id in sorted(open_ids)]
@@ -149,6 +167,18 @@ class BackgroundTasks:
         return notification
 
 
-def fact_order(fact: Mapping[str, object]) -> tuple[str, int]:
+def fact_order(fact: Mapping[str, object]) -> tuple[datetime, int]:
     position = fact.get("source_position")
-    return (str(fact.get("at") or ""), position if type(position) is int else 0)
+    return (_fact_at(fact.get("at")), position if type(position) is int else 0)
+
+
+def _fact_at(value: object) -> datetime:
+    """A fact's time as an aware datetime, so ``Z`` and ``+00:00`` strings compare correctly."""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            value = None
+    if not isinstance(value, datetime):
+        return datetime.min.replace(tzinfo=UTC)
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
