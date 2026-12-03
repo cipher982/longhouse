@@ -54,6 +54,8 @@ def test_the_plan_runs_every_declared_reply_and_input_cell_and_every_cell_with_a
     want |= {f"steer:{cell}" for cell in measured}
     want |= {f"slash_command:{cell}" for cell in declared if cell.endswith("/helm") or cell == "codex/console"}
     want |= {"question:claude/helm", "question_steer:claude/helm"}
+    # repeat_message runs only where a send links to its row by identity.
+    want |= {"repeat_message:claude/helm", "repeat_message:claude/console"}
     want |= {f"{scenario}:{cell}" for (cell, scenario) in KIND_EXPECTATIONS}
     assert set(plan.units) == want
     assert not plan.selected and not plan.mutated and not plan.extras
