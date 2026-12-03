@@ -17,6 +17,7 @@ interface RosterTreeNode {
 
 const MAX_LIVE_TASK_ELAPSED_MS = 86_400_000;
 const STALE_WAIT_THRESHOLD_MS = 15 * 60_000;
+const MAX_VISIBLE_FRONTIER_ROWS = 6;
 
 function classifyTaskCategory(kind: string | null | undefined): TaskCategory {
   const normalized = (kind ?? "").trim().toLowerCase();
@@ -335,6 +336,7 @@ export function BackgroundTaskFrontier({
 }) {
   const inRouter = useInRouterContext();
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [showAllRows, setShowAllRows] = useState(false);
   const activeItems = useMemo(() => delegation?.items ?? [], [delegation?.items]);
   const rows = useMemo(() => buildRosterTree(activeItems), [activeItems]);
 
@@ -342,6 +344,8 @@ export function BackgroundTaskFrontier({
     return null;
   }
 
+  const hiddenCount = showAllRows ? 0 : Math.max(0, rows.length - MAX_VISIBLE_FRONTIER_ROWS);
+  const visibleRows = hiddenCount > 0 ? rows.slice(0, MAX_VISIBLE_FRONTIER_ROWS) : rows;
   const summary = summarizeBackgroundRoster(activeItems, pendingBackgroundAgentCount);
 
   const toggleExpanded = (taskId: string) => {
@@ -368,7 +372,7 @@ export function BackgroundTaskFrontier({
         className="session-background-frontier__tree"
         data-testid="session-background-frontier-list"
       >
-        {rows.map(({ task, depth }) => {
+        {visibleRows.map(({ task, depth }) => {
           const category = classifyTaskCategory(task.kind);
           const tone = taskStatusTone(task);
           const progress = task.native_progress;
@@ -501,6 +505,19 @@ export function BackgroundTaskFrontier({
             </li>
           );
         })}
+        {rows.length > MAX_VISIBLE_FRONTIER_ROWS ? (
+          <li className="session-background-frontier__overflow">
+            <button
+              type="button"
+              className="session-background-frontier__overflow-btn"
+              data-testid="session-background-frontier-overflow"
+              aria-expanded={showAllRows}
+              onClick={() => setShowAllRows((prev) => !prev)}
+            >
+              {showAllRows ? "Show fewer" : `+ ${hiddenCount} more`}
+            </button>
+          </li>
+        ) : null}
       </ul>
     </section>
   );

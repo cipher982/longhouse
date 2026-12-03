@@ -221,4 +221,40 @@ describe("BackgroundTaskFrontier", () => {
     expect(shellButton).toHaveAttribute("aria-expanded", "true");
     expect(rows[2]).toHaveClass("is-detail-open");
   });
+
+  it("caps inline rows at 6 and expands remaining background shells on demand", () => {
+    const nowMs = Date.parse("2026-12-03T18:20:00Z");
+    const items = Array.from({ length: 8 }, (_, idx) => ({
+      id: `shell-${idx + 1}`,
+      kind: "shell",
+      status: "running",
+      description: `Background shell ${idx + 1}`,
+      started_at: "2026-12-03T18:15:00Z",
+    }));
+    const delegation = {
+      state: "pending",
+      count: 8,
+      kinds: { shell: 8 },
+      blocks_parent: false,
+      source: "native",
+      observed_at: "2026-12-03T18:19:55Z",
+      valid_until: "2026-12-03T18:21:00Z",
+      items,
+    } as NonNullable<Parameters<typeof BackgroundTaskFrontier>[0]["delegation"]>;
+
+    render(
+      <MemoryRouter>
+        <BackgroundTaskFrontier delegation={delegation} pendingBackgroundAgentCount={0} nowMs={nowMs} />
+      </MemoryRouter>,
+    );
+
+    const frontier = screen.getByTestId("session-background-frontier");
+    expect(within(frontier).getAllByTestId("session-background-frontier-item")).toHaveLength(6);
+    const overflowBtn = screen.getByTestId("session-background-frontier-overflow");
+    expect(overflowBtn).toHaveTextContent("+ 2 more");
+
+    fireEvent.click(overflowBtn);
+    expect(within(frontier).getAllByTestId("session-background-frontier-item")).toHaveLength(8);
+    expect(overflowBtn).toHaveTextContent("Show fewer");
+  });
 });

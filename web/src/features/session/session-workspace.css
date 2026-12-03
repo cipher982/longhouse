@@ -5288,3 +5288,30 @@ button.timeline-pane__status-chip:hover {
   text-overflow: clip;
   overflow-wrap: anywhere;
 }
+
+.session-background-frontier__overflow {
+  position: relative;
+  padding: 2px 6px;
+  margin-left: -4px;
+}
+
+.session-background-frontier__overflow-btn {
+  all: unset;
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 3px;
+  transition: color 110ms ease, background-color 110ms ease;
+}
+
+.session-background-frontier__overflow-btn:hover {
+  color: var(--color-brand-primary, #e9b949);
+  background: rgba(246, 235, 214, 0.035);
+}
+
+.session-background-frontier__overflow-btn:focus-visible {
+  outline: 1px solid var(--color-brand-primary);
+  outline-offset: 2px;
+}
