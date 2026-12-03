@@ -121,6 +121,30 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
   });
   add("frames naming old work", behind.length, 0, "frames", first(behind));
 
+  // ...and keeps saying what the live stream said: a thought or a running call stays on the line until the next live
+  // item or the turn's end, whatever else lands meanwhile (a provider that saves nothing until the turn ends, such as
+  // OMP over Cursor, has only these to show).
+  const dropped: Array<{ t: number; what: string }> = [];
+  const live = truth.filter((x) => x.step.kind === "preview" || (x.step.kind === "activity" && x.step.state === "quiescent"));
+  // A frame sent while the stream was down never reached the page, so it is not the page's to show.
+  const sentOffline = new Set<Played["truth"][number]>();
+  let down = false;
+  for (const x of truth) {
+    if (x.step.kind === "drop-stream" || x.step.kind === "reconnect") down = x.step.kind === "drop-stream";
+    else if (down && x.step.kind === "preview") sentOffline.add(x);
+  }
+  live.forEach((item, i) => {
+    if (item.step.kind !== "preview" || sentOffline.has(item)) return;
+    const p = item.step.preview;
+    const name = p.kind === "thinking" ? p.text.trim().split("\n").at(-1) : p.kind === "tool" && p.tool_call_state === "running" ? p.tool_intent || p.text : "";
+    const want = squash(name ?? "").slice(0, 30);
+    if (!want) return;
+    const until = live[i + 1]?.t ?? Infinity;
+    const since = drawnSince(item.t);
+    frames.forEach((f, n) => { if (since(n) > 2_500 && f.t < until && !squash(f.live).includes(want)) dropped.push({ t: f.t, what: `"${f.live}" while the stream said "${want}"` }); });
+  });
+  add("frames dropping live work", dropped.length, 0, "frames", first(dropped));
+
   // 6. The page does not pile up: at most one row of work between two messages.
   let pile = 0;
   let pileAt: string | undefined;

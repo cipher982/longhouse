@@ -24,6 +24,7 @@ adds a served field, add it to the fixtures so the captured frame shows it.
 | One web page or scene | `make ui-capture PAGE=<page> SCENE=<scene>` (PNG plus accessibility snapshot) | here |
 | Every web page and state | `make ui-gallery` (contact sheet at desktop, wide and phone) | here |
 | Anything that changes while a web session runs (rows, live line, dock) | `make session-replay` (`FAULTS=all`; `TAPE=<capture>` plays a real session). Then look at the PNGs it writes | here |
+| The web page through a real provider's live turn, filmed | `make prove CELLS="web/omp/helm:tool"` (also `:thinking`, `:subagent`, other providers). Look at the `*-film.png` contact sheet, then single frames and `film.json` | cube-proof |
 | A sent message on the web (optimistic row to transcript row) | `make web-send-handoff`. Add each new send glitch as a scenario in `scripts/qa/web-send-handoff.ts` with the host and session it came from | here |
 | Every menu, popover and dialog | `make ui-sweep` (fails when an overlay lands off-screen, covered or clipped). A control that exists in only one session mode needs a fixture scene | here |
 

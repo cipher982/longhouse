@@ -50,6 +50,9 @@ Cell syntax, scenarios and how a run works: the header of `scripts/ops/prove.py`
 
 - Never run provider CLIs on this Mac or in David's workspace `cube-ws`; cube-proof
   exists for this.
+- A web cell, `web/<provider>/<mode>[:thinking|tool|subagent]`, runs the same turn
+  in headless Chromium on the commit's own web bundle and films it; its evidence is
+  a contact sheet to look at (`zerg-ui`).
 - A factory producer cell runs only if its producer is allow-listed in
   `PROOF_PRODUCERS` (`scripts/ops/prove.py`), which happens after a real run.
 - A summary that says `DIRTY` instead of `cleanup clean` counts as a failure.

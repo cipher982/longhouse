@@ -159,6 +159,27 @@ export function stateTapes(): Tape[] {
       b.push({ kind: "ingest", items: [row("user", b.clock, { content_text: "REPLAY_SEND please clean up everything you found", input_origin: { authored_via: "longhouse", origin: "user", client_request_id: "@send", session_input_id: null } })] }, 150);
       b.think("Starting with the dead code.").call(read(1)).call(edit(2)).call(bash(3)).say(FINAL).end();
     }, { sends: "REPLAY_SEND" }),
+    tape("one_message_turn", "OMP over Cursor: the turn is one assistant message saved when it ends. Thoughts and calls reach the page only as live frames, and each call start saves a hidden bookkeeping row the page never draws (an ingest that serves nothing).", (b) => {
+      const saved: Item[] = [];
+      b.push({ kind: "activity", state: "thinking" }, 10);
+      for (let i = 0; i < 3; i++) {
+        const thought = `Weighing step ${i}: the config decides which repos the scan reads first.`;
+        b.push({ kind: "preview", preview: { kind: "thinking", text: thought, timestamp: ts(b.clock) } }, 3_500);
+        saved.push(row("system", b.clock, { interaction_kind: "provider_reasoning", item: { kind: "reasoning", visibility: "full" }, content_text: thought }));
+        const callId = `replay-${nextId}`;
+        const call = row("assistant", b.clock, { tool_name: "Bash", tool_input_json: { command: `cat config_${i}.yml` }, tool_call_id: callId, tool_call_state: "running", tool_intent: `Read scan config ${i}`, tool_intent_source: "authored" });
+        b.push({ kind: "activity", state: "executing" }, 10);
+        b.push({ kind: "preview", preview: toolPreview(call.event!, "running") }, 300);
+        b.push({ kind: "ingest", items: [row("system", b.clock, { content_text: null })], served: false }, 3_500);
+        b.push({ kind: "preview", preview: toolPreview(call.event!, "completed", `repos: ${i}`) }, 200);
+        b.push({ kind: "activity", state: "thinking" }, 10);
+        saved.push(
+          { ...call, event: { ...call.event!, tool_call_state: "completed" } } as Item,
+          row("tool", b.clock, { tool_name: "Bash", tool_call_id: callId, tool_output_text: `repos: ${i}`, tool_call_state: "completed" }),
+        );
+      }
+      b.push({ kind: "ingest", items: [...saved, row("assistant", b.clock, { content_text: FINAL })] }).end();
+    }),
     tape("reader_away", "The reader is up in the history while the agent works.", (b) => {
       for (let i = 0; i < 8; i++) b.think(`Thought ${i} about the layout.`).call(i % 2 ? edit(i) : bash(i));
       b.say(FINAL).end();
