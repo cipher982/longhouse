@@ -153,8 +153,23 @@ const CHECK_OVERLAYS = `((mode, parent) => {
       continue;
     }
     let clipped = null;
+    // An absolutely positioned overlay escapes the overflow of every static
+    // ancestor between it and its containing block; only that block and what
+    // is above it can clip it. (A transform, filter or contain makes an
+    // ancestor the containing block, so such an ancestor is still judged.)
+    const containingBlock = getComputedStyle(el).position === "absolute" ? el.offsetParent : null;
     for (let a = el.parentElement; a && a !== document.body && !scrollable; a = a.parentElement) {
       const c = getComputedStyle(a);
+      if (
+        containingBlock &&
+        a !== containingBlock &&
+        containingBlock.contains(a) &&
+        c.transform === "none" &&
+        c.filter === "none" &&
+        c.contain === "none"
+      ) {
+        continue;
+      }
       if (c.overflowX === "visible" && c.overflowY === "visible") {
         if (c.position === "fixed") break;
         continue;
