@@ -338,11 +338,17 @@ function SessionRail({
     [switcherOpen, data?.sessions, nowMs, activeSession],
   );
   // The machine lives in the tooltip. A row shows it only when another row
-  // has the same title, where it is the one thing telling them apart.
+  // has the same title on a different machine, where it is the one thing
+  // telling them apart. Twins on one machine get nothing: the label would
+  // only cut the title shorter.
   const sharedTitles = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const row of rows) counts.set(row.title, (counts.get(row.title) ?? 0) + 1);
-    return new Set([...counts].filter(([, count]) => count > 1).map(([title]) => title));
+    const hosts = new Map<string, Set<string | null>>();
+    for (const row of rows) {
+      const seen = hosts.get(row.title) ?? new Set<string | null>();
+      seen.add(row.host);
+      hosts.set(row.title, seen);
+    }
+    return new Set([...hosts].filter(([, seen]) => seen.size > 1).map(([title]) => title));
   }, [rows]);
 
   useRailPrefetch(

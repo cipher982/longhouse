@@ -206,6 +206,27 @@ export default defineConfig(({ mode }) => {
     test: {
       environment: "jsdom",
       setupFiles: "./src/shared/test/setup.ts",
+      // Never fake setImmediate. React's test act() looks it up once and
+      // keeps it: when that first lookup ran inside a fake-timer test, every
+      // later `await act(...)` in the file waited on a fake setImmediate that
+      // never fires (SessionsPage's debounce test hung behind the relative
+      // time test, 2026-12-03). This is Vitest's default list minus the
+      // immediates; nextTick and queueMicrotask are never faked by default.
+      fakeTimers: {
+        toFake: [
+          "setTimeout",
+          "clearTimeout",
+          "setInterval",
+          "clearInterval",
+          "Date",
+          "requestAnimationFrame",
+          "cancelAnimationFrame",
+          "requestIdleCallback",
+          "cancelIdleCallback",
+          "performance",
+          "hrtime",
+        ],
+      },
     },
   };
 });

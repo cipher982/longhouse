@@ -202,6 +202,16 @@ describe("SessionRailFrame", () => {
     expect(byId("c").querySelector(".session-rail__host")).toHaveTextContent("cube");
   });
 
+  it("does not label twins that share a machine, since the machine tells them nothing", async () => {
+    const twins = list(["a", "b", "c"]);
+    twins.sessions[1].head = { ...session("b", "Hatch execution contract"), device_id: "cube-ws" } as AgentSession;
+    twins.sessions[2].head = { ...session("c", "Hatch execution contract"), device_id: "cube-ws" } as AgentSession;
+    fetchAgentSessionsMock.mockResolvedValue(twins);
+    renderRail("a");
+    const rows = await screen.findAllByTestId("session-rail-row");
+    for (const row of rows) expect(row.querySelector(".session-rail__host")).toBeNull();
+  });
+
   it("lists recent sessions, marks the open one, and switches on Control-number", async () => {
     renderRail("a");
     const rows = await screen.findAllByTestId("session-rail-row");
