@@ -4469,7 +4469,7 @@ def test_request_cancellation_mid_dispatch_still_settles_receipt_and_releases_lo
 
 
 def test_stale_delivering_sweeper_settles_abandoned_receipts_with_delivery_unknown(live_catalog, live_catalog_client):  # noqa: F811
-    """Crashed or abandoned delivering rows older than 60s are swept to failed with code=delivery_unknown while fresh rows stay untouched."""
+    """Crashed or abandoned delivering rows older than 90s are swept to failed with code=delivery_unknown while fresh rows stay untouched."""
 
     import json
     import sqlite3

@@ -17,7 +17,7 @@ from typing import Callable
 logger = logging.getLogger(__name__)
 
 # About two minutes in total: longer than any observed writer stall, and the
-# receipt sweeper's 60 s verdict is overwritten by a late "delivered".
+# receipt sweeper's 90 s verdict is overwritten by a late "delivered".
 RETRY_DELAYS_SECS: tuple[float, ...] = (0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 30.0, 60.0)
 
 _pending: set[asyncio.Task[None]] = set()

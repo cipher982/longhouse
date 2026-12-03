@@ -57,9 +57,29 @@ ATTEMPT_STATUS_RELEASED = "released"
 ATTEMPT_STATUS_FAILED = "failed"
 ATTEMPT_STATUS_EXPIRED = "expired"
 
-# Startup reconciliation: any `delivering` row older than this at boot is
-# considered wedged (the process died mid-dispatch) and rewound to queued.
-DELIVERING_STALE_AFTER_SECS = 60.0
+# A `delivering` receipt older than this has had no answer from the Machine
+# Agent, and the live sweeper fails it `delivery_unknown` (the archive lane's
+# startup reconciliation rewinds such a row to queued).
+#
+# It must outlast the slowest bounded engine reply to a send or steer, so a
+# reply that is merely slow settles the receipt before the sweeper does.
+# Engine budgets (engine/src, 2026-12-03), worst case as the server sends them:
+# - Claude Helm send with images and an open question: image staging 25 s
+#   (attachment_http_client) + ready wait 10 s (DEFAULT_READY_WAIT) + question
+#   answer 18 s (MOD_ATTACH_WAIT 3 + 10 + CLAIMED_GRACE 5) + owner route
+#   3 + 15 + channel inject 5 s (DEFAULT_HTTP_TIMEOUT) = 76 s, plus the 5 s
+#   reply write (CONTROL_WRITE_TIMEOUT_SECS) = 81 s.
+# - OpenCode Console steer: staging 8 + ps 1 + three 15 s requests + 5 s
+#   visibility wait = about 74 s, plus 5 s write = about 79 s.
+# - Antigravity steer: 25 + 30 s claim wait (ANTIGRAVITY_STEER_CLAIM_WAIT_SECS)
+#   + 0.5 s = 55.5 s; Codex 30 s; Pi, OMP and Cursor 35 s.
+# 90 s clears 81 s by 9 s, and the recovery loop sweeps every 5 s, so
+# the verdict lands 90-95 s after dispatch. The old 60 s fell inside those
+# budgets. Some engine paths have no bound at all
+# (a socket write to a Pi, OMP or Cursor launcher, Codex steer's direct
+# WebSocket fallback); for those a late delivered reply still overrides the
+# verdict (settle_input_receipt_from_reply).
+DELIVERING_STALE_AFTER_SECS = 90.0
 
 
 MAX_QUEUED_PER_SESSION = 5

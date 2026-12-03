@@ -544,7 +544,7 @@ def _is_transient_delivery_failure(result: "ManagedControlDispatchResult") -> bo
 # Engine claim budgets for durable Antigravity input dispatches.
 # A turn start (`6.0s`) sits inside the engine RPC budget (`10s`), the HTTP route wait
 # budget (`10.0s`), and `RequestTimeoutMiddleware` (`15.0s`).
-# A steer (`30.0s`) runs inside a shielded background task (`35s` RPC < `60s`
+# A steer (`30.0s`) runs inside a shielded background task (`35s` RPC < `90s`
 # `delivering` sweeper), allowing mid-turn steers across 15-30s tool calls.
 ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS = 6.0
 ANTIGRAVITY_DURABLE_SEND_RPC_TIMEOUT_SECS = 10

@@ -445,9 +445,9 @@ MAX_DELIVERY_AGE = timedelta(minutes=30)
 MAX_DELIVERY_ATTEMPTS = 200
 
 
-# Any delivering receipt older than this has outlived every server dispatch
-# budget (10s durable send RPC and 35s mid-turn steer RPC) and is settled by the
-# background sweeper so it cannot sit in delivering forever.
+# Any delivering receipt older than this has outlived every bounded Machine
+# Agent reply (the arithmetic is at DELIVERING_STALE_AFTER_SECS) and is settled
+# by the background sweeper so it cannot sit in delivering forever.
 DELIVERING_STALE_AFTER = timedelta(seconds=DELIVERING_STALE_AFTER_SECS)
 
 
