@@ -504,13 +504,22 @@ function SessionDetailWorkspaceRoute({
     messages: 0,
     toolCalls: 0,
   });
-  const usageSegments = usageLabel
-    ? usageLabel
-        .split(" · ")
-        .map((segment) => segment.trim())
-        .filter(Boolean)
-    : [];
+  // The reasoning effort the last reply ran at, as the provider recorded it.
+  // It reads beside the model ("opus 5.5 · high"), not in the token details.
+  const effortLabel = displaySession.usage_latest?.effort?.trim() || null;
+  const usageSegments = (
+    usageLabel
+      ? usageLabel
+          .split(" · ")
+          .map((segment) => segment.trim())
+          .filter(Boolean)
+      : []
+  ).filter((segment, index) => !(effortLabel && index <= 1 && segment === effortLabel));
   const primaryModelLabel = usageSegments[0] ?? null;
+  const modelWithEffortLabel =
+    primaryModelLabel && effortLabel && !/\bctx\b/i.test(primaryModelLabel)
+      ? `${primaryModelLabel} · ${effortLabel}`
+      : primaryModelLabel;
   const secondaryUsageLabel =
     usageSegments.length > 1 ? usageSegments.slice(1).join(" · ") : null;
   const identityLabel = [...metaItems, ...(usageLabel ? [usageLabel] : [])].join(" · ") || null;
@@ -749,9 +758,9 @@ function SessionDetailWorkspaceRoute({
                 />
               ) : null}
               {showHeaderModel ? (
-                <span className="session-workspace-header__model">
+                <span className="session-workspace-header__model" data-testid="session-header-model">
                   {coreMetaItems.length > 0 ? " · " : ""}
-                  {primaryModelLabel}
+                  {modelWithEffortLabel}
                 </span>
               ) : null}
               {gitContextLabel ? (
@@ -1084,7 +1093,7 @@ function SessionDetailWorkspaceRoute({
                   <div className="session-mobile-hud" data-testid="session-mobile-hud">
                     <div className="session-mobile-hud__track">
                       {primaryModelLabel ? (
-                        <span className="session-mobile-hud__item">{primaryModelLabel}</span>
+                        <span className="session-mobile-hud__item">{modelWithEffortLabel}</span>
                       ) : null}
                       {worktreeName || gitBranch ? (
                         <span className="session-mobile-hud__item">

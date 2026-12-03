@@ -2044,6 +2044,26 @@ describe("SessionDetailPage — header affordances", () => {
     expect(screen.getByTestId("session-crons")).toHaveTextContent("*/15 * * * *");
   });
 
+  it("shows the reasoning effort beside the model, not in the token details", () => {
+    const session = makeSession({
+      provider: "claude",
+      usage_latest: {
+        model: "claude-opus-5-5",
+        effort: "high",
+        context_tokens: 60_000,
+        context_window: 1_000_000,
+        output_tokens: 10,
+        label: "opus 5.5 · high · 60k/1.0M ctx",
+      },
+    });
+
+    renderSessionDetailPageAt("/timeline/session-codex", { session });
+
+    expect(screen.getByTestId("session-header-model")).toHaveTextContent("opus 5.5 · high");
+    expect(screen.getByTestId("session-hud-usage-panel")).toHaveTextContent("60k/1.0M ctx");
+    expect(screen.getByTestId("session-hud-usage-panel")).not.toHaveTextContent("high");
+  });
+
   it("expands background shells inline on desktop and suppresses redundant header, cwd, and model duplicates", () => {
     const originalMatchMedia = window.matchMedia;
     vi.stubGlobal(
