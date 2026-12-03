@@ -21,7 +21,6 @@ from sqlalchemy import select
 from sqlalchemy import update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection
-from sqlalchemy.exc import OperationalError
 
 from zerg.catalogd.fact_reducer import _advance_commit_seq
 from zerg.catalogd.fact_reducer import _current_commit_seq
@@ -29,8 +28,6 @@ from zerg.catalogd.models import ProjectorState
 from zerg.catalogd.models import ProjectorStoreBinding
 from zerg.catalogd.models import SessionTombstone as LiveSessionTombstone
 from zerg.catalogd.models import StorageSession
-from zerg.catalogd.read_deadline import YieldToQueuedWrites
-from zerg.catalogd.read_deadline import bound_read_deadline
 
 # store.py imports this module after defining these, at its end.
 from zerg.catalogd.store import _PROJECTOR_REPAIR_BATCH
@@ -128,34 +125,36 @@ class ProjectorsMixin:
                 ).scalars()
             }
 
-    def warm_table_statistics_pages(self, table: str) -> int:
-        """Read what a sampled ANALYZE reads, on a read snapshot, before it takes the writer.
+    def warm_statistics_target(self, table: str, target: str) -> int:
+        """Read every entry ANALYZE of ``target`` will read, on a read snapshot; the entries read.
 
-        A sampled ANALYZE reads about the first 1,000 entries of each index:
-        about 1 ms with the pages cached. Run cold, right after startup repair
-        had scanned 40k sessions, raw_objects held the single writer 7 s and
-        render_objects 2.9 s on david010 (2026-11-17). Reading the same pages
-        here moves that disk wait outside the writer; the ANALYZE then finds
-        them in the OS cache.
+        The runtime's SQLite is built with STAT4 (pysqlite3's defaults), and
+        there ANALYZE of an index starts by counting every entry of it in one
+        VDBE instruction, analysis_limit or not; only the walk after the count
+        is sampled. Cold, that count held the single writer 37 s for one
+        render_objects index on david010 after a deploy (2026-12-03), and no
+        progress handler runs inside one instruction, so nothing could yield.
+        From the OS cache the count costs about 2 us a page: 130 ms for a
+        61,304-page index on a STAT4 build, so about 200 ms for david010's
+        largest (91,552 pages). Walking the whole index here, off the writer,
+        moves the disk wait out of the write lock. An index-less table is counted whole by ANALYZE on
+        every build, so it is read whole too.
         """
 
-        if not table.replace("_", "").isalnum():
-            raise ValueError(f"not a catalog table name: {table!r}")
-        warmed = 0
+        if not table.replace("_", "").isalnum() or not target.replace("_", "").isalnum():
+            raise ValueError(f"not a catalog table or index name: {table!r}, {target!r}")
         with _read_snapshot(self.engine) as connection:
-            # A partial index (index_list's `partial` column) cannot be forced
-            # with INDEXED BY for an unconditioned scan: SQLite answers "no query
-            # solution", which aborted the statistics refresh for every table
-            # after live_console_turns on each catalogd start.
-            indexes = [str(row[1]) for row in connection.exec_driver_sql(f'PRAGMA index_list("{table}")') if not row[4]]
-            for index in indexes:
-                columns = [str(row[2]) for row in connection.exec_driver_sql(f'PRAGMA index_info("{index}")') if row[2] is not None]
-                if not columns or not index.replace("_", "").isalnum():
-                    continue
-                quoted = ", ".join(f'"{column}"' for column in columns)
-                connection.exec_driver_sql(f'SELECT {quoted} FROM "{table}" INDEXED BY "{index}" LIMIT 1100').fetchall()
-                warmed += 1
-        return warmed
+            if target == table:
+                return int(connection.exec_driver_sql(f'SELECT count(*) FROM "{table}"').scalar_one())
+            # count(*) would count the smallest index whatever INDEXED BY
+            # says; counting a column walks the named one.
+            column = next(str(row[2]) for row in connection.exec_driver_sql(f'PRAGMA index_info("{target}")'))
+            sql = connection.exec_driver_sql("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = ?", (target,)).scalar()
+            # INDEXED BY a partial index needs its predicate, or SQLite has
+            # no query solution. Autoindexes have no SQL and no predicate.
+            _create, _where, predicate = (sql or "").partition(" WHERE ")
+            where = f" WHERE {predicate}" if predicate else ""
+            return int(connection.exec_driver_sql(f'SELECT count("{column}") FROM "{table}" INDEXED BY "{target}"{where}').scalar_one())
 
     def refresh_table_statistics(self, table: str, now: datetime | None = None) -> dict[str, int]:
         """ANALYZE one table, sampled, in its own short write transaction.
@@ -195,32 +194,19 @@ class ProjectorsMixin:
             indexes = [str(row[1]) for row in connection.exec_driver_sql(f'PRAGMA index_list("{table}")')]
         return [index for index in indexes if index.replace("_", "").isalnum()] or [table]
 
-    def analyze_statistics_target(self, target: str, *, yield_to: YieldToQueuedWrites | None = None) -> dict[str, int]:
-        """ANALYZE one index (or index-less table), sampled; give the writer back if a live write queues.
+    def analyze_statistics_target(self, target: str) -> None:
+        """ANALYZE one index (or index-less table), sampled, in its own write transaction.
 
         A table-at-a-time ANALYZE held the single writer 3.4, 12.6 and 21.4 s
-        on david010 after a deploy (2026-11-29, speed ledger), and 0.7-1.1 s
-        per large table on a 5.4 GB copy with the pages already read: every
-        heartbeat, runtime event and envelope commit queued behind it. With
-        ``yield_to`` bound, SQLite's progress handler interrupts the ANALYZE as
-        soon as live work is queued; nothing was written, and the caller runs
-        it again when the queue is clear. Returns ``{"yielded": 1}`` then.
+        on david010 after a deploy (2026-11-29): one transaction per index
+        lets live writes run between them. Call warm_statistics_target first;
+        cold, the STAT4 count inside this ANALYZE is the whole cost.
         """
 
         if not target.replace("_", "").isalnum():
             raise ValueError(f"not a catalog index or table name: {target!r}")
-        try:
-            with _write_transaction(self.engine) as connection:
-                if yield_to is None:
-                    _sampled_analyze(connection, target)
-                else:
-                    with bound_read_deadline(yield_to):
-                        _sampled_analyze(connection, target)
-        except OperationalError as exc:
-            if yield_to is not None and yield_to.tripped and "interrupted" in str(exc.orig):
-                return {"analyzed": 0, "yielded": 1}
-            raise
-        return {"analyzed": 1, "yielded": 0}
+        with _write_transaction(self.engine) as connection:
+            _sampled_analyze(connection, target)
 
     def stamp_table_statistics(self, table: str, now: datetime | None = None) -> None:
         """Record that every statistics target of ``table`` was analyzed (planner_statistics_refreshed)."""

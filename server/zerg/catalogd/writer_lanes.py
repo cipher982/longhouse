@@ -57,16 +57,6 @@ class WriterLanes:
             self._cond.notify()
         return future
 
-    def live_work_waiting(self) -> bool:
-        """Whether interactive or primary work is queued.
-
-        Read without the lock: it runs inside SQLite's progress handler on the
-        writer thread, every few thousand instructions, and a stale answer only
-        moves a yield by one check.
-        """
-
-        return bool(self._lanes[INTERACTIVE]) or bool(self._lanes[PRIMARY])
-
     def _next(self) -> tuple[Future, Callable[[], Any]] | None:
         with self._cond:
             while True:

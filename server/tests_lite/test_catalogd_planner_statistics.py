@@ -127,21 +127,21 @@ def test_projector_state_is_sampled_like_every_other_table(tmp_path) -> None:
     engine.dispose()
 
 
-def test_statistics_pages_are_warmed_on_a_read_snapshot(tmp_path) -> None:
+def test_statistics_warm_refuses_a_name_that_is_not_a_plain_identifier(tmp_path) -> None:
     engine = create_catalog_engine(tmp_path / "catalog.db")
     initialize_catalog_schema(engine)
     store = CatalogStore(engine)
-    assert store.warm_table_statistics_pages("raw_objects") >= 7
-    try:
-        store.warm_table_statistics_pages('raw_objects"; DROP TABLE sessions; --')
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("an unsafe table name was read")
+    for table, target in (('raw_objects"; DROP TABLE sessions; --', "raw_objects"), ("raw_objects", 'x"; DROP TABLE sessions; --')):
+        try:
+            store.warm_statistics_target(table, target)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("an unsafe name was read")
     engine.dispose()
 
 
-def test_every_statistics_table_warms_including_ones_with_partial_indexes(tmp_path) -> None:
+def test_every_statistics_target_warms_including_partial_indexes(tmp_path) -> None:
     """INDEXED BY a partial index has no query solution; it aborted the refresh on every catalogd start."""
 
     engine = create_catalog_engine(tmp_path / "catalog.db")
@@ -155,5 +155,6 @@ def test_every_statistics_table_warms_including_ones_with_partial_indexes(tmp_pa
         ]
     assert partial, "the catalog has no partial index, so this test proves nothing"
     for table in {*store.planner_statistics_tables(), *partial}:
-        store.warm_table_statistics_pages(table)
+        for target in store.statistics_targets(table):
+            store.warm_statistics_target(table, target)
     engine.dispose()
