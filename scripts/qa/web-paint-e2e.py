@@ -11,12 +11,16 @@ samples the DOM while the turn streams, and asserts what a person would see:
 - subagent: a row carrying the subagent label, visible without expanding anything;
 - after the turn: no live row left, no duplicated row id and no marker drawn twice.
 
-Screenshots (mid turn, expanded, after turn) and a JSON result per cell go to --out-dir.
+Screenshots (mid turn, expanded, after turn) and a JSON result per cell go to --out-dir. With --film the sampler also saves
+a frame each time what a person sees changes (film/<cell>/NNNN-<ms>.png, film.json saying what each frame showed and which
+stream frames had arrived) and a contact sheet, <cell>-film.png: look at the sheet first, then at single frames.
 
     make web-paint ARGS="--cell claude/helm --cell antigravity/helm --out-dir /tmp/agents/web-paint/out"
+    make prove CELLS="web/omp/helm:tool"      (the same check on the Linux proof host, with --film)
 
-Needs: web/dist built (`cd web && bunx vite build`), `agent-browser`, the provider CLIs and `longhouse-engine`/`longhouse` that the
-terminal-truth harness needs. Not part of CI: it needs the real provider CLIs.
+Needs: web/dist built (`cd web && bunx vite build`), a browser runner, the provider CLIs and `longhouse-engine`/`longhouse`
+that the terminal-truth harness needs. The runner is `agent-browser` where it is installed, else Playwright
+(web_paint_browser.py, run by uv; the browser from PLAYWRIGHT_BROWSERS_PATH). Not part of CI: it needs the real provider CLIs.
 """
 
 from __future__ import annotations
@@ -40,6 +44,8 @@ from zerg.qa.terminal_truth_kinds import run_kinds_suite  # noqa: E402
 from zerg.qa.terminal_truth_verdicts import CellSpec  # noqa: E402
 
 SAMPLER = Path(__file__).with_name("web_paint_sampler.py")
+PLAYWRIGHT_RUNNER = Path(__file__).with_name("web_paint_browser.py")
+PLAYWRIGHT_VERSION = "1.65.3"  # the Python package; prove.py caches the browser build it downloads
 # Cells where the scenario has a live kind. (provider, mode) -> scenarios.
 DEFAULT_CELLS = {
     ("claude", "helm"): ("thinking", "tool", "subagent"),
@@ -60,10 +66,12 @@ def _ab(*args: str, timeout: float = 60) -> dict[str, Any]:
 class BrowserObserver:
     """One browser session per cell. before_submit opens the page and starts the sampler; finish returns its JSON."""
 
-    def __init__(self, spec: CellSpec, out_dir: Path, viewport: tuple[int, int]) -> None:
+    def __init__(self, spec: CellSpec, out_dir: Path, viewport: tuple[int, int], *, runner: str, film: bool) -> None:
         self.spec = spec
         self.out_dir = out_dir
         self.viewport = viewport
+        self.runner = runner
+        self.film = film
         self.session = ""
         self.thread: threading.Thread | None = None
         self.stop_file = Path(tempfile.mkdtemp(prefix="web-paint-", dir=out_dir)) / "stop"
@@ -77,8 +85,6 @@ class BrowserObserver:
     def before_submit(self, host_url: str, session_ids: list[str], plan: Any) -> None:
         if not session_ids:
             raise RuntimeError("no session known to the host before the prompt: run Helm cells with warm_session")
-        opened = _ab("open", "--identity", "disposable", "--url", "about:blank")
-        self.session = opened["result"]["session"]["session_id"]
         config = {
             "url": f"{host_url}/timeline/{session_ids[0]}",
             "scenario": self.spec.scenario,
@@ -94,17 +100,28 @@ class BrowserObserver:
             "height": self.viewport[1],
             "markers": {g: [s.marker for s in plan.group(g)] for g in ("thinking", "tool_started", "tool_output", "subagent_started", "subagent_text", "reply")},
         }
+        if self.film:
+            film_dir = self.out_dir / "film" / self.label
+            film_dir.mkdir(parents=True, exist_ok=True)
+            config["film_dir"] = str(film_dir)
         script = self.stop_file.with_name("step.py")
         ready = self.stop_file.with_name("ready")
         config["ready_file"] = str(ready)
         script.write_text(f"CONFIG = {config!r}\n" + SAMPLER.read_text())
 
+        if self.runner == "agent-browser":
+            opened = _ab("open", "--identity", "disposable", "--url", "about:blank")
+            self.session = opened["result"]["session"]["session_id"]
+            argv = ["agent-browser", "run", self.session, "--file", str(script), "--timeout-seconds", "150"]
+        else:
+            argv = ["uv", "run", "--quiet", "--no-project", "--with", f"playwright=={PLAYWRIGHT_VERSION}", "python", str(PLAYWRIGHT_RUNNER), str(script)]
+
         def work() -> None:
-            proc = subprocess.run(
-                ["agent-browser", "run", self.session, "--file", str(script), "--timeout-seconds", "150"],
-                capture_output=True, text=True, check=False,
-            )  # fmt: skip
-            self.run_output = (proc.stdout + proc.stderr)[-4000:]
+            try:
+                proc = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=180)
+                self.run_output = (proc.stdout + proc.stderr)[-4000:]
+            except subprocess.TimeoutExpired as exc:
+                self.run_output = f"browser runner timed out: {str(exc.stderr or '')[-2000:]}"
 
         self.thread = threading.Thread(target=work, daemon=True)
         self.thread.start()
@@ -139,6 +156,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--viewport", default="1280x900", help="WIDTHxHEIGHT; 390x844 for a phone")
     parser.add_argument("--text-before-tool", action="store_true", help="the tool scenario streams a sentence before the tool call")
     parser.add_argument("--engine-delay-ms", type=int, default=0, help="delay each way between engine and host")
+    parser.add_argument("--browser", choices=["agent-browser", "playwright"], default="agent-browser" if shutil.which("agent-browser") else "playwright")
+    parser.add_argument("--film", action="store_true", help="save a frame each time the page changes, film.json and a contact sheet per cell")
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args(argv)
     if not (ROOT / "web" / "dist" / "index.html").exists():
@@ -159,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
                 warm_session=True,
                 text_before_tool=args.text_before_tool,
                 engine_delay_ms=args.engine_delay_ms,
-                observer_factory=lambda s: BrowserObserver(s, args.out_dir, (width, height)),
+                observer_factory=lambda s: BrowserObserver(s, args.out_dir, (width, height), runner=args.browser, film=args.film),
                 log=lambda m: print(m, file=sys.stderr, flush=True),
             )
             for r in kind_results:
@@ -169,6 +188,8 @@ def main(argv: list[str] | None = None) -> int:
     (args.out_dir / "web-paint-results.json").write_text(json.dumps(results, indent=2) + "\n")
     for r in results:
         print(f"{'PASS' if r.get('ok') else 'FAIL'} {r['cell']} {r['scenario']} {r['viewport']}: {'; '.join(r.get('failures') or []) or 'ok'}")
+        if r.get("film_sheet"):
+            print(f"  film: {r['film_sheet']} ({r.get('film_frames')} frames)")
     return 0 if results and all(r.get("ok") for r in results) else 1
 
 

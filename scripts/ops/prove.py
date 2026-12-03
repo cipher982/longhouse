@@ -10,6 +10,10 @@ A cell is one of:
     tool, subagent, question, question_steer (Claude Helm only: AskUserQuestion answered from Longhouse), slash_command,
     steer (a steer from Longhouse enters the running turn), repeat_message (the same words sent twice from Longhouse each
     link to their own transcript event). Judged by ``zerg.qa.terminal_truth`` exactly as the Terminal Truth gate judges it.
+  * a web cell, ``web/provider/mode`` with an optional ``:scenario`` (thinking, tool or subagent; tool when omitted), for example
+    ``web/omp/helm:tool``: the same live turn watched by headless Chromium on the scratch host's own web bundle
+    (scripts/qa/web-paint-e2e.py --film). Its evidence is a contact sheet of the frames a person would have seen, with the
+    single frames and film.json beside it, for an agent to look at.
   * a factory producer cell, an assertion id such as ``pi_helm_steer_active``, run by its producer
     (``server/zerg/qa``) against a scratch Runtime Host with the credential-free scripted model. A producer runs
     its whole lifecycle once and every named cell of it is read from that one result.
@@ -90,6 +94,9 @@ TT_FAKE_PROVIDERS = {"cursor": ("slash_command",)}
 # and logged in once by hand: HOME=<it> cursor-agent login). It bills that Cursor account, so it is never the default.
 REAL_CURSOR_HOME = "real-cursor-home"  # under PROOF_BASE
 TT_CELL = re.compile(r"^(?P<provider>[a-z]+)/(?P<mode>helm|console|shadow)(?::(?P<scenario>[a-z_]+))?$")
+# A web cell: the same live turn watched by a real browser on the scratch host's own web bundle (scripts/qa/web-paint-e2e.py),
+# filmed: its contact sheet and frames come back with the evidence for an agent to look at.
+WEB_CELL = re.compile(r"^web/(?P<provider>[a-z]+)/(?P<mode>helm|console)(?::(?P<scenario>thinking|tool|subagent))?$")
 ASSERTION_CELL = re.compile(r"^[a-z][a-z0-9_]+$")
 
 # Producers whose proof-host envelope has been run end to end against the scripted model. The factory builds each
@@ -125,8 +132,14 @@ def parse_cells(text: str) -> list[str]:
 
 
 def classify(cell: str) -> tuple[str, dict]:
-    """("tt", {...}) for a Terminal Truth cell, ("producer", {...}) for an assertion id, or ("bad", {reason})."""
+    """("tt", {...}) for a Terminal Truth cell, ("web", {...}) for a web cell, ("producer", {...}) for an assertion id, or ("bad", {reason})."""
 
+    web = WEB_CELL.match(cell)
+    if web:
+        provider, mode, scenario = web["provider"], web["mode"], web["scenario"] or "tool"
+        if provider not in TT_PROVIDERS or provider in TT_FAKE_PROVIDERS:
+            return "bad", {"reason": f"no scripted web cell for provider {provider!r}"}
+        return "web", {"provider": provider, "mode": mode, "scenario": scenario, "key": f"{provider}/{mode}"}
     match = TT_CELL.match(cell)
     if match:
         provider, mode, scenario = match["provider"], match["mode"], match["scenario"] or "long_reply"
@@ -140,7 +153,7 @@ def classify(cell: str) -> tuple[str, dict]:
         return "tt", {"provider": provider, "mode": mode, "scenario": scenario, "key": f"{provider}/{mode}"}
     if ASSERTION_CELL.match(cell):
         return "producer", {"assertion": cell}
-    return "bad", {"reason": "not a cell name: use provider/mode[:scenario] (claude/helm:tool) or a producer assertion id (pi_helm_steer_active)"}
+    return "bad", {"reason": "not a cell name: use provider/mode[:scenario] (claude/helm:tool), web/provider/mode[:scenario] (web/omp/helm:tool) or a producer assertion id (pi_helm_steer_active)"}
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -589,6 +602,91 @@ class ProofRun:
         if any_fail:
             self.keep_scratch_evidence(f"tt-{label}")
 
+    def bun(self) -> Path:
+        """The repo's pinned Bun (package.json packageManager), downloaded once per version."""
+
+        version = json.loads((self.tree / "package.json").read_text())["packageManager"].removeprefix("bun@")
+        home = self.base / "tools" / f"bun-{version}"
+        binary = home / "bun-linux-x64" / "bun"
+        with file_lock(self.base / "tools.lock"):
+            if not binary.is_file():
+                home.mkdir(parents=True, exist_ok=True)
+                archive = home / "bun.zip"
+                url = f"https://github.com/oven-sh/bun/releases/download/bun-v{version}/bun-linux-x64.zip"
+                sh("curl", "-fsSL", "--retry", "3", "-o", str(archive), url)
+                sh("unzip", "-q", "-o", str(archive), "-d", str(home))
+                archive.unlink()
+        return binary
+
+    def web_dist(self) -> None:
+        """Put this commit's built web bundle at <tree>/web/dist: a cache hit by input digest, else one `vite build`."""
+
+        bun = self.bun()
+        listing = sh("git", "-C", str(self.tree), "ls-tree", "-r", self.sha, "--", "web", "package.json", "bun.lock")
+        digest = hashlib.sha256(f"{listing}\n{bun.parent.parent.name}".encode()).hexdigest()[:24]
+        cache = self.base / "web-cache" / digest
+        if not (cache / "index.html").is_file():
+            env = {**self.env_base, "HOME": str(Path.home()), "BUN_INSTALL_CACHE_DIR": str(self.base / "bun-cache")}
+            log_path = self.out / "web-build.log"
+            for argv, cwd in (([str(bun), "install", "--frozen-lockfile"], self.tree), ([str(bun), "x", "vite", "build"], self.tree / "web")):
+                if self.run(argv, cwd=cwd, env=env, log_path=log_path, timeout=600, label="web build") != 0:
+                    raise StepFailed(f"web build failed; log {log_path}")
+            staging = cache.with_name(f".{digest}.{os.getpid()}")
+            shutil.rmtree(staging, ignore_errors=True)
+            shutil.copytree(self.tree / "web" / "dist", staging)
+            shutil.rmtree(cache, ignore_errors=True)
+            staging.rename(cache)
+            for old in sorted((p for p in cache.parent.iterdir() if p.is_dir() and not p.name.startswith(".")), key=lambda p: p.stat().st_mtime)[:-4]:
+                shutil.rmtree(old, ignore_errors=True)
+        os.utime(cache)
+        dist = self.tree / "web" / "dist"
+        if dist.is_symlink() or not dist.exists():
+            dist.unlink(missing_ok=True)
+            dist.symlink_to(cache)
+        log(f"web bundle {digest[:8]}")
+
+    def browsers(self) -> Path:
+        """Headless Chromium for the Playwright version web-paint pins, downloaded once per version (the container's
+        system libraries come from domains/mytech/proof/provision.sh)."""
+
+        pin = re.search(r'PLAYWRIGHT_VERSION = "([^"]+)"', (self.tree / "scripts/qa/web-paint-e2e.py").read_text())
+        if pin is None:
+            raise StepFailed("scripts/qa/web-paint-e2e.py pins no PLAYWRIGHT_VERSION")
+        path = self.base / "ms-playwright"
+        with file_lock(self.base / "tools.lock"):
+            done = subprocess.run(
+                ["uv", "run", "--quiet", "--no-project", "--with", f"playwright=={pin[1]}", "python", "-m", "playwright", "install", "chromium-headless-shell"],
+                env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(path)}, capture_output=True, text=True, check=False,
+            )  # fmt: skip
+        if done.returncode != 0:
+            raise StepFailed(f"browser install failed: {(done.stderr or done.stdout).strip()[-400:]}")
+        return path
+
+    def run_web_cell(self, cell: dict, engine: Path, cli: Path, browsers: Path, verdicts: dict[str, dict]) -> None:
+        label = f"web-{cell['provider']}-{cell['mode']}-{cell['scenario']}"
+        out_dir = self.out / label
+        argv = [self.venv_python(), str(self.tree / "scripts/qa/web-paint-e2e.py"), "--browser", "playwright", "--film",
+                "--cell", cell["key"], "--scenario", cell["scenario"], "--engine", str(engine), "--longhouse-cli", str(cli),
+                "--out-dir", str(out_dir)]  # fmt: skip
+        env = self.py_env(PLAYWRIGHT_BROWSERS_PATH=str(browsers), UV_CACHE_DIR=str(self.base / "uv-cache"))
+        t0 = time.monotonic()
+        code = self.run(argv, cwd=self.tree, env=env, log_path=self.out / f"{label}.log", timeout=self.cell_timeout or CELL_TIMEOUT_S, label=label)
+        seconds = time.monotonic() - t0
+        results = out_dir / "web-paint-results.json"
+        rows = json.loads(results.read_text()) if results.is_file() else []
+        if not rows:
+            reason = "timed out" if code == 124 else f"cell produced no result (web-paint exit {code})"
+            verdicts[cell["name"]] = {"verdict": "FAIL", "reason": reason, "seconds": seconds, "evidence": f"{label}.log"}
+            self.keep_scratch_evidence(label)
+            return
+        ok = all(row.get("ok") for row in rows)
+        failures = "; ".join(f for row in rows for f in row.get("failures") or [])
+        sheets = [Path(row["film_sheet"]).relative_to(self.out).as_posix() for row in rows if row.get("film_sheet")]
+        evidence = sheets[0] if sheets else results.relative_to(self.out).as_posix()
+        verdicts[cell["name"]] = {"verdict": "PASS" if ok else "FAIL", "reason": failures or "ok", "seconds": seconds, "evidence": evidence}
+        if not ok:
+            self.keep_scratch_evidence(label)
+
     def keep_scratch_evidence(self, label: str) -> None:
         """A failing run's PTY recordings, host and engine logs live in scratch; copy the small files before teardown."""
 
@@ -855,11 +953,13 @@ def on_host(args: argparse.Namespace) -> int:
                 run.prepare_tree()
             with run.phase("venv"):
                 run.sync_venv()
-            tt, producer_cells = [], []
+            tt, web, producer_cells = [], [], []
             for name in order:
                 kind, info = classify(name)
                 if kind == "tt":
                     tt.append({**info, "name": name})
+                elif kind == "web":
+                    web.append({**info, "name": name})
                 else:
                     producer_cells.append({"name": name, "assertion": info["assertion"]})
             resolved = {}
@@ -878,14 +978,19 @@ def on_host(args: argparse.Namespace) -> int:
                     }  # fmt: skip
                 else:
                     runnable_producers.setdefault(info["producer_id"], []).append({**cell, **info})
-            if tt or runnable_producers:
-                providers = {c["provider"] for c in tt if c["provider"] not in TT_FAKE_PROVIDERS} | {
+            if tt or web or runnable_producers:
+                providers = {c["provider"] for c in [*tt, *web] if c["provider"] not in TT_FAKE_PROVIDERS} | {
                     PROOF_PRODUCERS[p][0] for p in runnable_producers
                 }
                 with run.phase("providers"):
                     pins = run.provider_bins(providers)
                 with run.phase("engine"):
                     engine, cli = run.engine()
+                browsers = None
+                if web:
+                    with run.phase("web bundle and browser"):
+                        run.web_dist()
+                        browsers = run.browsers()
                 with run.phase("cells"):
                     groups: dict[tuple[str, bool], list[dict]] = {}
                     for cell in tt:
@@ -897,6 +1002,11 @@ def on_host(args: argparse.Namespace) -> int:
                                 verdicts[cell["name"]] = {"verdict": "FAIL", "reason": "run deadline reached before this cell started", "seconds": 0, "evidence": ""}
                             continue
                         run.run_tt_group(scenario, warm, cells, engine, cli, verdicts)
+                    for cell in web:
+                        if run.remaining() < 30:
+                            verdicts[cell["name"]] = {"verdict": "FAIL", "reason": "run deadline reached before this cell started", "seconds": 0, "evidence": ""}
+                            continue
+                        run.run_web_cell(cell, engine, cli, browsers, verdicts)
                     for producer_id, cells in runnable_producers.items():
                         if run.remaining() < 30:
                             for cell in cells:

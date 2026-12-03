@@ -27,6 +27,7 @@ SNAP = r"""(() => {
       command: e.querySelector(".tl-action__head")?.title || "", tool: txt(e.querySelector(".tl-action__name")), tail: (e.querySelector(".tl-run__tail")?.innerText || ""), full: txt(e)})),
     rows: q("[data-row-kind]").map((e) => ({id: e.id, kind: e.dataset.rowKind, live: e.dataset.live || "", text: txt(e).slice(0, 200)})),
     // The state strip: header pill and composer ledger on desktop; at phone width the header only shows a dot, so the composer's own text counts.
+    live: txt(document.querySelector('[data-testid="session-live-box"]')),
     ribbon: [...["session-header-state", "session-control-strip", "live-work-ribbon", "session-activity-strip"]
       .map((id) => txt(document.querySelector(`[data-testid="${id}"]`))), txt(document.querySelector('[class*="composer"]')).slice(0, 160)].filter(Boolean).join(" || "),
     body: document.body.innerText,
@@ -36,6 +37,58 @@ SNAP = r"""(() => {
 
 def snap():
     return json.loads(js(SNAP))
+
+
+# The film: a frame each time what a person sees changes (the live line, the state strip, the last rows), and at least every
+# FILM_FLOOR_S, so an agent can look at the turn as it was drawn. film.json says what each frame showed and which stream
+# frames had arrived by then.
+FILM_DIR = C.get("film_dir")
+FILM_FLOOR_S = 2.0
+film = []
+film_last = {"sig": None, "t": -FILM_FLOOR_S}
+
+
+def contact_sheet():
+    """Up to 12 evenly spaced frames in one viewport-sized grid, each captioned with its time and live line: the one image
+    an agent looks at first. Drawn by this browser on a blank page, so it needs nothing installed."""
+    import base64
+    import html
+
+    count = min(12, len(film))
+    picks = [film[round(i * (len(film) - 1) / max(1, count - 1))] for i in range(count)]
+    cols = 4 if C["width"] >= 1000 else 2
+    cell_w, cell_h = C["width"] // cols, C["height"] // 3
+    cells = []
+    for f in picks:
+        data = base64.b64encode(open(f"{FILM_DIR}/{f['frame']}", "rb").read()).decode()
+        caption = html.escape(f"{f['t']:.1f}s  {f['live'] or f['ribbon'][:60] or '-'}"[:90])
+        cells.append(
+            f'<figure style="margin:0;width:{cell_w}px;height:{cell_h}px;overflow:hidden;background:#111">'
+            f'<img src="data:image/png;base64,{data}" style="width:{cell_w}px;height:{cell_h - 22}px;object-fit:contain;display:block">'
+            f'<figcaption style="font:12px monospace;color:#eee;padding:3px 5px;white-space:nowrap">{caption}</figcaption></figure>'
+        )
+    page = f'<div style="display:grid;grid-template-columns:repeat({cols},{cell_w}px);background:#000">{"".join(cells)}</div>'
+    goto_url("about:blank")
+    js(f"document.body.style.margin = '0'; document.body.innerHTML = {json.dumps(page)}; 0")
+    wait_for_js("[...document.images].every((i) => i.complete)", timeout=10)
+    path = f"{OUT}/{label}-film.png"
+    capture_screenshot(path)
+    return path
+
+
+def film_frame(s, t):
+    sig = (s["live"], s["ribbon"], len(s["thinking"]), len(s["run"]), tuple(r["text"] for r in s["rows"][-6:]))
+    if sig == film_last["sig"] and t - film_last["t"] < FILM_FLOOR_S:
+        return
+    path = f"{FILM_DIR}/{len(film):04d}-{int(t * 1000):06d}ms.png"
+    capture_screenshot(path)
+    film_last.update(sig=sig, t=t)
+    film.append({
+        "t": t, "frame": os.path.basename(path), "live": s["live"], "ribbon": s["ribbon"],
+        "thinking_rows": len(s["thinking"]), "run_rows": len(s["run"]),
+        "last_rows": [(r["kind"], r["live"], r["text"][:120]) for r in s["rows"][-4:]],
+        "stream_frames": js("(window.__sse || []).length"),
+    })
 
 
 def shot(name):
@@ -100,7 +153,9 @@ def seen(key):
 
 while not os.path.exists(C["stop_file"]) and time.monotonic() - ready_t < 120:
     s = snap()
-    samples.append({"t": round(time.monotonic() - ready_t, 2), "thinking": len(s["thinking"]), "run": len(s["run"]), "ribbon": s["ribbon"]})
+    samples.append({"t": round(time.monotonic() - ready_t, 2), "thinking": len(s["thinking"]), "run": len(s["run"]), "ribbon": s["ribbon"], "live": s["live"]})
+    if FILM_DIR:
+        film_frame(s, samples[-1]["t"])
     if s["ribbon"] and (not ribbons or ribbons[-1] != s["ribbon"]):
         ribbons.append(s["ribbon"])
     if s["thinking"]:
@@ -165,6 +220,11 @@ while not os.path.exists(C["stop_file"]) and time.monotonic() - ready_t < 120:
 time.sleep(2.5)
 final = snap()
 shot("after")
+if FILM_DIR:
+    film_frame(final, round(time.monotonic() - ready_t, 2))
+    with open(f"{FILM_DIR}/film.json", "w") as handle:
+        json.dump({"label": label, "frames": film, "sse": json.loads(js("JSON.stringify(window.__sse || [])"))}, handle, indent=1)
+
 body = final["body"]
 dups = sorted({r["id"] for r in final["rows"] if r["id"] and [x["id"] for x in final["rows"]].count(r["id"]) > 1})
 marker_counts = {w: body.count(w) for w in reply_words if w}
@@ -238,11 +298,14 @@ result = {
     "final_rows": [(r["kind"], r["live"], r["text"][:80]) for r in final["rows"]][-12:],
     "stored_thinking_after": final["storedThinking"],
     "overflow": [final["docW"], final["winW"]],
-    "timeline": [samples[i] for i in range(len(samples)) if i == 0 or (samples[i]["thinking"], samples[i]["run"], samples[i]["ribbon"]) != (samples[i - 1]["thinking"], samples[i - 1]["run"], samples[i - 1]["ribbon"])],
+    "timeline": [samples[i] for i in range(len(samples)) if i == 0 or (samples[i]["thinking"], samples[i]["run"], samples[i]["ribbon"], samples[i]["live"]) != (samples[i - 1]["thinking"], samples[i - 1]["run"], samples[i - 1]["ribbon"], samples[i - 1]["live"])],
+    "film_frames": len(film),
     "durable_events_after": json.loads(cdp("Runtime.evaluate", expression="fetch('/api/agents/sessions/' + location.pathname.split('/').pop() + '/events?limit=100').then(r => r.json()).then(j => JSON.stringify((j.events || []).map(e => [e.role, e.interaction_kind || '', e.timestamp])))", awaitPromise=True, returnByValue=True).get("result", {}).get("value") or "[]"),
     "sse_seen": json.loads(js("JSON.stringify((window.__sse || []).slice(0, 60))")),
     "page_now": js("Math.round(performance.now())"),
     "samples": len(samples),
 }
+if FILM_DIR and film:
+    result["film_sheet"] = contact_sheet()
 open(C["result_file"], "w").write(json.dumps(result))
 print(json.dumps(result, indent=1))
