@@ -35,6 +35,12 @@ from zerg.models.live_store import LiveDirectedInput
 from zerg.models.live_store import LiveSessionInputAttachment
 from zerg.models.live_store import LiveSessionInputReceipt
 
+# How far back a late command reply looks for its send. A reply arrives on the
+# control socket within the engine's own command budgets (seconds to minutes);
+# this only bounds the scan of a long session's receipts. It matches the
+# attachment blob lifetime (BLOB_RETENTION_SECS).
+_LATE_REPLY_RECEIPT_WINDOW = timedelta(hours=24)
+
 
 class InputsMixin:
     def list_queued_input_sessions(self, *, limit: int) -> dict[str, Any]:
@@ -329,6 +335,103 @@ class InputsMixin:
                 "receipt": _input_receipt_dto(snapshot),
                 "commit_seq": str(commit_seq),
             }
+
+    def settle_input_receipt_from_reply(
+        self,
+        *,
+        owner_id: int,
+        device_id: str,
+        message: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Settle the send a late Machine Agent reply answers, if it answers one.
+
+        Returns None when the command id names no send receipt. A reply that
+        proves nothing (indeterminate) still matches and changes nothing.
+        ``finish_queued_input`` applies the outcome under its own rules: a
+        failure lands only on a ``delivering`` receipt, and a delivery also
+        overrides a ``delivery_unknown`` verdict; nothing downgrades a
+        delivered receipt.
+        """
+
+        from zerg.services.send_command_identity import RECEIPT_RECORDED_COMMANDS
+        from zerg.services.send_command_identity import managed_control_command_id
+        from zerg.services.send_command_identity import parse_console_steer_command_id
+        from zerg.services.send_command_identity import parse_managed_control_command_id
+        from zerg.services.send_command_identity import receipt_command_seeds
+        from zerg.services.send_command_identity import send_reply_outcome
+
+        command_id = str(message["command_id"])
+        table = LiveSessionInputReceipt.__table__
+        observed_at = datetime.now(UTC)
+        eligible = (
+            table.c.owner_id == owner_id,
+            or_(table.c.device_id.is_(None), table.c.device_id == device_id),
+            table.c.delivery_request_id.isnot(None),
+            table.c.status.in_(("delivering", "failed", "delivered")),
+            table.c.created_at >= observed_at - _LATE_REPLY_RECEIPT_WINDOW,
+        )
+        managed = parse_managed_control_command_id(command_id)
+        receipt = None
+        if managed is not None:
+            session_id, command_type = managed
+            if command_type not in RECEIPT_RECORDED_COMMANDS:
+                return None
+            with _read_snapshot(self.engine) as connection:
+                rows = connection.execute(select(table).where(table.c.session_id == session_id, *eligible)).mappings().all()
+            matches = [
+                row
+                for row in rows
+                if any(
+                    managed_control_command_id(session_id, command_type, seed) == command_id
+                    for seed in receipt_command_seeds(
+                        receipt_id=str(row["id"]),
+                        delivery_request_id=row["delivery_request_id"],
+                        error_json=row["error_json"],
+                        delivery_attempts=row["delivery_attempts"],
+                    )
+                )
+            ]
+            receipt = matches[0] if len(matches) == 1 else None
+        else:
+            client_request_id = parse_console_steer_command_id(command_id)
+            if client_request_id is None:
+                return None
+            session_filter = (table.c.session_id == message["session_id"],) if message.get("session_id") else ()
+            with _read_snapshot(self.engine) as connection:
+                rows = (
+                    connection.execute(
+                        select(table).where(
+                            table.c.client_request_id == client_request_id,
+                            table.c.intent == "steer",
+                            *session_filter,
+                            *eligible,
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+            # A client_request_id is unique per session, not per owner: two
+            # sessions holding the same one leave the reply unmatched.
+            receipt = rows[0] if len(rows) == 1 else None
+        if receipt is None:
+            return None
+        outcome = send_reply_outcome(message, managed_control=managed is not None)
+        if outcome is None:
+            with _read_snapshot(self.engine) as connection:
+                commit_seq = _current_commit_seq(connection)
+            return {"changed": False, "receipt_id": str(receipt["id"]), "commit_seq": str(commit_seq)}
+        finished = self.finish_queued_input(
+            receipt_id=str(receipt["id"]),
+            delivery_request_id=str(receipt["delivery_request_id"]),
+            status="delivered" if outcome.delivered else "failed",
+            error=None if outcome.delivered else (outcome.error or "session input delivery failed")[:500],
+            durable_event_id=outcome.transcript_event_id,
+        )
+        return {
+            "changed": bool(finished.get("changed")),
+            "receipt_id": str(receipt["id"]),
+            "commit_seq": str(finished["commit_seq"]),
+        }
 
     def upsert_input_receipt(self, *, receipt: dict[str, Any]) -> dict[str, Any]:
         """Persist one idempotent live input receipt and optional archive projection."""

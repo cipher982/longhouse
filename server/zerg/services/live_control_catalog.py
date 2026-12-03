@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
@@ -570,17 +569,9 @@ RETRYABLE_SEND_PRECONDITIONS = frozenset(
 def _drain_attempt_request_id(receipt: Mapping[str, Any]) -> str:
     """The receipt id on its first drain attempt, then one id per requeue."""
 
-    receipt_id = str(receipt["id"])
-    error = receipt.get("error_json")
-    if isinstance(error, str) and error:
-        try:
-            error = json.loads(error)
-        except ValueError:
-            error = None
-    attempts = error.get("attempts") if isinstance(error, dict) and error.get("reason") == "transient" else None
-    if isinstance(attempts, int) and attempts > 0:
-        return f"{receipt_id}:retry-{attempts}"
-    return receipt_id
+    from zerg.services.send_command_identity import drain_attempt_request_id
+
+    return drain_attempt_request_id(str(receipt["id"]), receipt.get("error_json"))
 
 
 async def wake_next_live_catalog_input(session_id: UUID | str) -> bool:

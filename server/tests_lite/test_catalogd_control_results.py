@@ -105,3 +105,77 @@ async def test_control_result_rejects_unbounded_message(daemon_paths):
     finally:
         await client.close()
         await daemon.close()
+
+
+@pytest.mark.asyncio
+async def test_late_console_steer_reply_settles_its_receipt(daemon_paths):
+    """A Console steer goes out as `<run_id>:steer:<client_request_id>` and keeps
+    no operation row: a reply that arrives after the server stopped waiting
+    settles the steer's receipt."""
+
+    from zerg.models.live_store import LiveSessionInputReceipt
+
+    database_path, socket_path = daemon_paths
+    engine = create_catalog_engine(database_path)
+    initialize_catalog_schema(engine)
+    now = datetime.now(UTC)
+    session_id = str(uuid4())
+    receipt_id = str(uuid4())
+    with Session(engine) as db:
+        db.add(
+            LiveSessionInputReceipt(
+                id=receipt_id,
+                owner_id=7,
+                session_id=session_id,
+                provider="codex",
+                device_id="cinder",
+                client_request_id="console-steer-1",
+                intent="steer",
+                status="delivering",
+                text="also check the tests",
+                delivery_request_id=uuid4().hex,
+                error_json=json.dumps({"code": "delivery_unknown", "message": "Console steer outcome is unknown"}),
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.commit()
+    engine.dispose()
+
+    # The id console_turns.steer_console_turn sends.
+    command_id = f"{uuid4()}:steer:console-steer-1"
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = CatalogClient(socket_path)
+    try:
+
+        async def reply(**fields):
+            message = {"type": "command_result", "command_id": command_id, **fields}
+            return await client.call("control.command_result.apply.v2", {"owner_id": 7, "device_id": "cinder", "message": message})
+
+        unknown = await reply(ok=False, error={"code": "steer_outcome_unknown", "message": "no answer from the provider"})
+        assert unknown["matched"] is True
+        assert unknown["match_kind"] == "input_receipt"
+        other_machine = await client.call(
+            "control.command_result.apply.v2",
+            {"owner_id": 7, "device_id": "other-machine", "message": {"command_id": command_id, "ok": True}},
+        )
+        assert other_machine["matched"] is False
+
+        engine = create_catalog_engine(database_path)
+        with Session(engine) as db:
+            assert db.get(LiveSessionInputReceipt, receipt_id).status == "delivering"
+        engine.dispose()
+
+        delivered = await reply(ok=True, result={"outcome": "steered"})
+        assert delivered["match_kind"] == "input_receipt"
+    finally:
+        await client.close()
+        await daemon.close()
+
+    engine = create_catalog_engine(database_path)
+    with Session(engine) as db:
+        row = db.get(LiveSessionInputReceipt, receipt_id)
+        assert row.status == "delivered"
+        assert row.error_json is None
+    engine.dispose()

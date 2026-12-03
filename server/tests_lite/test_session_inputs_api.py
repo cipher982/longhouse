@@ -1778,6 +1778,232 @@ def test_queue_drain_preserves_client_request_id(tmp_path):
         assert claimed.delivery_request_id == "drain-delivery-1"
 
 
+class _UnansweredMachineWebSocket:
+    """Fake Machine Agent that takes the command and answers only after the dispatcher stopped waiting.
+
+    The frame is recorded and the pending command fails the way the
+    dispatcher's own wait running out fails it, with the connection still up.
+    The test then delivers the engine's reply through the control socket's
+    own path (``_deliver_late_reply``).
+    """
+
+    def __init__(self):
+        self.sent: list[dict[str, object]] = []
+
+    async def send_json(self, message):
+        self.sent.append(message)
+        registry = get_machine_control_channel_registry()
+        async with registry._lock:
+            pending = registry._pending.pop(str(message["command_id"]), None)
+        if pending is not None and not pending.future.done():
+            pending.future.set_exception(RuntimeError("Machine Agent control command timed out after 15 seconds"))
+
+
+def _register_unanswered_machine_control(*, owner_id: int, supports: list[str]) -> _UnansweredMachineWebSocket:
+    websocket = _UnansweredMachineWebSocket()
+    asyncio.run(
+        get_machine_control_channel_registry().register(
+            owner_id=owner_id,
+            device_id=LIVE_CATALOG_DEVICE_ID,
+            machine_name=LIVE_CATALOG_DEVICE_ID,
+            engine_build="test-engine",
+            supports=supports,
+            websocket=websocket,
+        )
+    )
+    return websocket
+
+
+def _deliver_late_reply(*, owner_id: int, command_id: str, ok: bool, result: dict | None = None, error: dict | None = None) -> bool:
+    """What the control socket does with a command_result nobody is waiting for."""
+
+    from zerg.routers.agents_control import _reconcile_machine_control_operation_result
+
+    message: dict[str, object] = {"type": "command_result", "command_id": command_id, "ok": ok}
+    if result is not None:
+        message["result"] = result
+    if error is not None:
+        message["error"] = error
+
+    async def deliver() -> bool:
+        registry = get_machine_control_channel_registry()
+        assert await registry.complete_command(message, owner_id=owner_id, device_id=LIVE_CATALOG_DEVICE_ID) is False
+        return await _reconcile_machine_control_operation_result(message, owner_id=owner_id, device_id=LIVE_CATALOG_DEVICE_ID)
+
+    return asyncio.run(deliver())
+
+
+def _send_unanswered_helm_input(live: LiveCatalog, client, *, email: str, client_request_id: str) -> tuple[int, str, str]:
+    """An auto send the Machine Agent does not answer in time: (owner_id, session_id, command_id)."""
+
+    owner_id = live.create_user(email)
+    cookies = {"longhouse_session": live.browser_cookie(owner_id=owner_id, email=email)}
+    session_id = _seed_live_catalog_session(live, owner_id=owner_id)
+    websocket = _register_unanswered_machine_control(owner_id=owner_id, supports=["claude.send"])
+    resp = client.post(
+        f"/sessions/{session_id}/input",
+        json={"text": "is the rebase done?", "intent": "auto", "client_request_id": client_request_id},
+        cookies=cookies,
+    )
+    assert resp.status_code == 502, resp.text
+    assert resp.json()["detail"]["error_code"] == "delivery_unknown"
+    assert len(websocket.sent) == 1
+    assert websocket.sent[0]["command_type"] == "session.send_text"
+    receipt = _live_catalog_receipt(live, owner_id=owner_id, session_id=session_id, client_request_id=client_request_id)
+    assert receipt["status"] == INPUT_STATUS_DELIVERING
+    assert asyncio.run(session_lock_manager.is_locked(str(session_id))) is False
+    return owner_id, session_id, str(websocket.sent[0]["command_id"])
+
+
+def test_late_delivered_reply_settles_an_unanswered_send(live_catalog, live_catalog_client):  # noqa: F811
+    """The engine answered after the dispatcher stopped waiting. Its reply is the
+    outcome: the receipt is delivered and linked to the row the engine named,
+    without waiting for the sweeper or a transcript echo."""
+
+    try:
+        owner_id, session_id, command_id = _send_unanswered_helm_input(
+            live_catalog, live_catalog_client, email="late-ok@test.local", client_request_id="late-ok-1"
+        )
+
+        # A reply that proves nothing leaves the receipt as it was.
+        assert _deliver_late_reply(
+            owner_id=owner_id,
+            command_id=command_id,
+            ok=False,
+            error={"code": "delivery_unknown", "message": "claimed but not finalized"},
+        )
+        receipt = _live_catalog_receipt(live_catalog, owner_id=owner_id, session_id=session_id, client_request_id="late-ok-1")
+        assert receipt["status"] == INPUT_STATUS_DELIVERING
+
+        # Another owner's machine cannot settle it.
+        assert (
+            _deliver_late_reply(owner_id=owner_id + 1, command_id=command_id, ok=True, result={"exit_code": 0, "stdout": "", "stderr": ""})
+            is False
+        )
+
+        assert _deliver_late_reply(
+            owner_id=owner_id,
+            command_id=command_id,
+            ok=True,
+            result={"exit_code": 0, "stdout": "", "stderr": "", "transcript_event_id": "late-ok-event-1"},
+        )
+        receipt = _live_catalog_receipt(live_catalog, owner_id=owner_id, session_id=session_id, client_request_id="late-ok-1")
+        assert receipt["status"] == INPUT_STATUS_DELIVERED
+        assert receipt["durable_event_id"] == "late-ok-event-1"
+        assert receipt["error_json"] is None
+
+        # A failure that arrives after delivery never downgrades it.
+        assert _deliver_late_reply(
+            owner_id=owner_id,
+            command_id=command_id,
+            ok=False,
+            error={"code": "provider_rejected", "message": "too late"},
+        )
+        receipt = _live_catalog_receipt(live_catalog, owner_id=owner_id, session_id=session_id, client_request_id="late-ok-1")
+        assert receipt["status"] == INPUT_STATUS_DELIVERED
+        assert receipt["durable_event_id"] == "late-ok-event-1"
+    finally:
+        asyncio.run(_clear_machine_control_registry())
+
+
+def test_late_failure_fails_a_send_still_delivering(live_catalog, live_catalog_client):  # noqa: F811
+    try:
+        owner_id, session_id, command_id = _send_unanswered_helm_input(
+            live_catalog, live_catalog_client, email="late-fail@test.local", client_request_id="late-fail-1"
+        )
+
+        assert _deliver_late_reply(
+            owner_id=owner_id,
+            command_id=command_id,
+            ok=False,
+            error={"code": "provider_rejected", "message": "Claude refused the message"},
+        )
+        receipt = _live_catalog_receipt(live_catalog, owner_id=owner_id, session_id=session_id, client_request_id="late-fail-1")
+        assert receipt["status"] == INPUT_STATUS_FAILED
+        error = json.loads(receipt["error_json"])
+        assert error["message"] == "provider_rejected: Claude refused the message"
+    finally:
+        asyncio.run(_clear_machine_control_registry())
+
+
+def test_late_reply_after_the_sweeper_verdict(live_catalog, live_catalog_client):  # noqa: F811
+    """The sweeper already said "no answer". A late failure leaves that verdict
+    alone; a late delivery overrides it."""
+
+    import sqlite3
+
+    from zerg.services.catalogd_supervisor import catalogd_paths
+
+    try:
+        owner_id, session_id, command_id = _send_unanswered_helm_input(
+            live_catalog, live_catalog_client, email="late-swept@test.local", client_request_id="late-swept-1"
+        )
+        receipt = _live_catalog_receipt(live_catalog, owner_id=owner_id, session_id=session_id, client_request_id="late-swept-1")
+        stale_iso = (datetime.now(timezone.utc) - timedelta(seconds=300)).strftime("%Y-%m-%d %H:%M:%S.%f")
+        live_database_path, _ = catalogd_paths()
+        with sqlite3.connect(live_database_path) as conn:
+            conn.execute("UPDATE live_session_input_receipts SET updated_at = ? WHERE id = ?", (stale_iso, receipt["id"]))
+            conn.commit()
+        assert live_catalog.rpc("session.input.sweep_stale.v2", {"limit": 100})["swept"] == 1
+        receipt = _live_catalog_receipt(live_catalog, owner_id=owner_id, session_id=session_id, client_request_id="late-swept-1")
+        assert receipt["status"] == INPUT_STATUS_FAILED
+        assert json.loads(receipt["error_json"])["code"] == "delivery_unknown"
+
+        assert _deliver_late_reply(
+            owner_id=owner_id,
+            command_id=command_id,
+            ok=False,
+            error={"code": "provider_rejected", "message": "refused"},
+        )
+        receipt = _live_catalog_receipt(live_catalog, owner_id=owner_id, session_id=session_id, client_request_id="late-swept-1")
+        assert receipt["status"] == INPUT_STATUS_FAILED
+        assert json.loads(receipt["error_json"])["code"] == "delivery_unknown"
+
+        assert _deliver_late_reply(owner_id=owner_id, command_id=command_id, ok=True, result={"exit_code": 0, "stdout": "", "stderr": ""})
+        receipt = _live_catalog_receipt(live_catalog, owner_id=owner_id, session_id=session_id, client_request_id="late-swept-1")
+        assert receipt["status"] == INPUT_STATUS_DELIVERED
+        assert receipt["error_json"] is None
+    finally:
+        asyncio.run(_clear_machine_control_registry())
+
+
+def test_late_delivered_reply_settles_a_drained_send(live_catalog, live_catalog_client):  # noqa: F811
+    """The queue drain seeds its command id from the receipt, not the claim token."""
+
+    from zerg.services.live_control_catalog import wake_next_live_catalog_input
+
+    email = "late-drain@test.local"
+    owner_id = live_catalog.create_user(email)
+    cookies = {"longhouse_session": live_catalog.browser_cookie(owner_id=owner_id, email=email)}
+    session_id = _seed_live_catalog_session(live_catalog, owner_id=owner_id)
+    websocket = _register_unanswered_machine_control(owner_id=owner_id, supports=["claude.send"])
+
+    try:
+        queued = live_catalog_client.post(
+            f"/sessions/{session_id}/input",
+            json={"text": "drain me late", "intent": "follow_up", "client_request_id": "late-drain-1"},
+            cookies=cookies,
+        )
+        assert queued.status_code == 200, queued.text
+
+        assert asyncio.run(wake_next_live_catalog_input(session_id)) is False
+        assert len(websocket.sent) == 1
+        receipt = _live_catalog_receipt(live_catalog, owner_id=owner_id, session_id=session_id, client_request_id="late-drain-1")
+        assert receipt["status"] == INPUT_STATUS_DELIVERING
+
+        assert _deliver_late_reply(
+            owner_id=owner_id,
+            command_id=str(websocket.sent[0]["command_id"]),
+            ok=True,
+            result={"exit_code": 0, "stdout": "", "stderr": ""},
+        )
+        receipt = _live_catalog_receipt(live_catalog, owner_id=owner_id, session_id=session_id, client_request_id="late-drain-1")
+        assert receipt["status"] == INPUT_STATUS_DELIVERED
+    finally:
+        asyncio.run(session_lock_manager.release(str(session_id)))
+        asyncio.run(_clear_machine_control_registry())
+
+
 def test_live_queue_drain_dispatches_catalog_receipt_without_archive_projection(live_catalog, live_catalog_client):  # noqa: F811
     """A queued catalog receipt drains through the catalog drainer, not the archive one.
 

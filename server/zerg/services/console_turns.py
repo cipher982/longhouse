@@ -432,6 +432,7 @@ async def steer_console_turn(
     """
 
     from zerg.services.machine_control_channel import get_machine_control_channel_registry
+    from zerg.services.send_command_identity import console_steer_command_id
 
     control = registry or get_machine_control_channel_registry()
     response = await control.send_command(
@@ -446,7 +447,7 @@ async def steer_console_turn(
             "text": text,
             **({"attachments": attachments} if attachments else {}),
         },
-        command_id=f"{target.run_id}:steer:{client_request_id}",
+        command_id=console_steer_command_id(target.run_id, client_request_id),
         timeout_secs=CONSOLE_CONTROL_REPLY_TIMEOUT_SECONDS + 10,
     )
     if not response.transport_ok:

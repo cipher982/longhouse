@@ -116,7 +116,7 @@ async def _reconcile_machine_control_operation_result(
     )
     if (
         type(result.get("matched")) is not bool
-        or result.get("match_kind") not in {None, "operation"}
+        or result.get("match_kind") not in {None, "operation", "input_receipt"}
         or not isinstance(result.get("commit_seq"), str)
         or not result["commit_seq"].isdecimal()
     ):

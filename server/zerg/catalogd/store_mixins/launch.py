@@ -316,11 +316,21 @@ class LaunchMixin:
             finally:
                 orm.close()
             commit_seq = _advance_commit_seq(connection, observed_at) if changed else _current_commit_seq(connection)
-            return {
-                "matched": matched,
-                "match_kind": match_kind,
-                "commit_seq": str(commit_seq),
-            }
+        if not matched:
+            # Send and steer keep no operation row: their record is the input
+            # receipt, found from the command id.
+            settled = self.settle_input_receipt_from_reply(owner_id=owner_id, device_id=device_id, message=message)
+            if settled is not None:
+                return {
+                    "matched": True,
+                    "match_kind": "input_receipt",
+                    "commit_seq": settled["commit_seq"],
+                }
+        return {
+            "matched": matched,
+            "match_kind": match_kind,
+            "commit_seq": str(commit_seq),
+        }
 
     def read_control_grant(
         self,

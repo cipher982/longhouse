@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -19,6 +18,8 @@ from zerg.provider_contract.managed_provider_contracts import contract_for_provi
 from zerg.provider_contract.managed_provider_contracts import machine_control_capability_for_command
 from zerg.services.catalog_write_retry import retry_catalog_write
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
+from zerg.services.send_command_identity import RECEIPT_RECORDED_COMMANDS
+from zerg.services.send_command_identity import managed_control_command_id
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,9 @@ MANAGED_CONTROL_UNAVAILABLE_ERROR = "Managed control channel is not connected or
 # and carry its grant but write no control operation; the engine's durable
 # command receipt fences a reused command id. Every other controlled command
 # reserves and finishes an operation row in catalogd.
-_RECEIPT_RECORDED_COMMANDS = frozenset({MANAGED_CONTROL_COMMAND_SEND_TEXT, MANAGED_CONTROL_COMMAND_STEER_TEXT})
+# A reply that arrives after the dispatcher stopped waiting still settles the
+# receipt: catalogd finds it from the command id (send_command_identity).
+_RECEIPT_RECORDED_COMMANDS = RECEIPT_RECORDED_COMMANDS
 
 
 # Why a dispatch failed, as structure rather than prose.
@@ -152,11 +155,7 @@ def _engine_command_id(
         seed = uuid4().hex
     if not command:
         return None
-    command_id = f"managed-control:{getattr(session, 'id')}:{command}:{seed}"
-    if len(command_id) <= 96:
-        return command_id
-    digest = hashlib.sha256(seed.encode()).hexdigest()[:20]
-    return f"managed-control:{getattr(session, 'id')}:{command}:{digest}"
+    return managed_control_command_id(str(getattr(session, "id")), command, seed)
 
 
 async def _read_catalog_managed_control_grant(
