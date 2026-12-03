@@ -253,7 +253,9 @@ class InputsMixin:
                         "receipt": _input_receipt_dto(snapshot),
                         "commit_seq": str(_current_commit_seq(connection)),
                     }
-                if str(row.status) != "delivering":
+                if str(row.status) != "delivering" and not (status == "delivered" and _delivery_was_unknown(row.status, row.error_json)):
+                    # A late proof of delivery still overrides an "unknown"
+                    # verdict; nothing else reopens a settled receipt.
                     orm.rollback()
                     return {
                         "found": True,
@@ -876,6 +878,23 @@ class InputsMixin:
             }
 
 
+def _delivery_was_unknown(status: object, error_json: object) -> bool:
+    """A failed receipt whose send may have reached the provider."""
+
+    if status != "failed" or not isinstance(error_json, str):
+        return False
+    try:
+        error = json.loads(error_json)
+    except ValueError:
+        return False
+    if not isinstance(error, dict):
+        return False
+    code = str(error.get("code") or error.get("error_code") or "")
+    if not code:
+        code = str(error.get("message") or "").split(":", 1)[0].strip()
+    return code in {"delivery_unknown", "provider_unknown", "provider_delivery_unknown"}
+
+
 def link_input_receipts_in_transaction(
     connection,
     *,
@@ -900,13 +919,17 @@ def link_input_receipts_in_transaction(
             .where(
                 table.c.session_id == session_id,
                 table.c.durable_event_id.is_(None),
-                table.c.status.in_(("delivered", "delivering")),
+                table.c.status.in_(("delivered", "delivering", "failed")),
             )
             .order_by(table.c.created_at.asc(), table.c.id.asc())
         )
         .mappings()
         .all()
     )
+    # A failed receipt is eligible only when its delivery was unknown: the
+    # transcript is the proof it arrived. A send refused before delivery stays
+    # failed even if the same text was typed again.
+    receipts = [row for row in receipts if row["status"] != "failed" or _delivery_was_unknown(row["status"], row["error_json"])]
     if not receipts:
         return {"linked": linked, "commit_seq": str(_current_commit_seq(connection))}
     # Matching only on text and time is inherently lossy. Link only
@@ -959,7 +982,13 @@ def link_input_receipts_in_transaction(
         if not unambiguous:
             break
         for receipt_id, candidate in unambiguous:
-            connection.execute(update(table).where(table.c.id == receipt_id).values(durable_event_id=candidate["event_id"]))
+            # The transcript holds it, so it was delivered, whatever the
+            # receipt said while that was unknown.
+            connection.execute(
+                update(table)
+                .where(table.c.id == receipt_id)
+                .values(durable_event_id=candidate["event_id"], status="delivered", error_json=None, updated_at=observed_at)
+            )
             receipt = next(row for row in receipts if str(row["id"]) == receipt_id)
             linked.append(
                 {

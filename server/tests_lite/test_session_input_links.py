@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -442,3 +443,104 @@ def test_input_origins_sign_each_attachment_url_for_the_owner(monkeypatch):
         token = url.split("?mt=")[1]
         assert parse_media_url_token(token, sha256=input_attachment_token_subject(session_id, "req-a", index)) == 7
         assert parse_media_url_token(token, sha256=input_attachment_token_subject(session_id, "req-a", index + 1)) is None
+
+
+def _seed_unknown_receipt(engine, *, session_id: UUID, text: str, client_request_id: str, created_at: datetime, error: dict) -> str:
+    _seed_delivered_receipt(
+        engine, session_id=session_id, text=text, client_request_id=client_request_id, created_at=created_at, status="delivering"
+    )
+    with Session(engine) as db:
+        receipt = db.query(LiveSessionInputReceipt).filter_by(client_request_id=client_request_id).one()
+        receipt.status = "failed"
+        receipt.delivery_request_id = "delivery-1"
+        receipt.error_json = json.dumps(error)
+        db.commit()
+        return str(receipt.id)
+
+
+def test_transcript_echo_settles_a_receipt_whose_delivery_was_unknown(tmp_path):
+    """david010, 2026-12-03: the message reached Claude, the sweeper said
+    delivery_unknown, and the receipt kept saying failed after its echo linked."""
+    engine = create_catalog_engine(tmp_path / "unknown-links.db")
+    initialize_catalog_schema(engine)
+    session_id = uuid4()
+    sent_at = datetime(2026, 12, 3, 16, 0, 2, tzinfo=UTC)
+    _seed_unknown_receipt(
+        engine,
+        session_id=session_id,
+        text="rebase is still running?",
+        client_request_id="swept",
+        created_at=sent_at,
+        error={"code": "delivery_unknown", "reason": "delivering_expired", "message": "no answer"},
+    )
+    _seed_unknown_receipt(
+        engine,
+        session_id=session_id,
+        text="route said unknown",
+        client_request_id="route-unknown",
+        created_at=sent_at,
+        error={"message": "delivery_unknown: the control response was lost"},
+    )
+    _seed_unknown_receipt(
+        engine,
+        session_id=session_id,
+        text="refused",
+        client_request_id="refused",
+        created_at=sent_at,
+        error={"message": "session_not_attached"},
+    )
+    _seed_delivered_receipt(
+        engine, session_id=session_id, text="in flight", client_request_id="delivering", created_at=sent_at, status="delivering"
+    )
+    store = CatalogStore(engine)
+
+    result = store.link_input_receipts_to_events(
+        session_id=str(session_id),
+        candidates=[
+            _candidate("echo-swept", "rebase is still running?", sent_at + timedelta(seconds=2)),
+            _candidate("echo-route", "route said unknown", sent_at + timedelta(seconds=2)),
+            _candidate("echo-refused", "refused", sent_at + timedelta(seconds=2)),
+            _candidate("echo-delivering", "in flight", sent_at + timedelta(seconds=2)),
+        ],
+        observed_at=sent_at + timedelta(minutes=2),
+    )
+
+    linked = {entry["client_request_id"] for entry in result["linked"]}
+    assert linked == {"swept", "route-unknown", "delivering"}
+    receipts = {row["client_request_id"]: row for row in store.list_session_input_receipts(session_id=str(session_id))["receipts"]}
+    for request_id in ("swept", "route-unknown", "delivering"):
+        assert receipts[request_id]["status"] == "delivered"
+        assert not receipts[request_id].get("last_error")
+    assert receipts["refused"]["status"] == "failed"
+    assert receipts["refused"]["durable_event_id"] is None
+
+
+def test_late_delivered_finish_overrides_an_unknown_verdict_only(tmp_path):
+    engine = create_catalog_engine(tmp_path / "late-finish.db")
+    initialize_catalog_schema(engine)
+    session_id = uuid4()
+    sent_at = datetime(2026, 12, 3, 16, 0, 2, tzinfo=UTC)
+    unknown_id = _seed_unknown_receipt(
+        engine,
+        session_id=session_id,
+        text="late",
+        client_request_id="late",
+        created_at=sent_at,
+        error={"code": "delivery_unknown", "reason": "delivering_expired", "message": "no answer"},
+    )
+    refused_id = _seed_unknown_receipt(
+        engine,
+        session_id=session_id,
+        text="refused",
+        client_request_id="refused",
+        created_at=sent_at,
+        error={"message": "session_not_attached"},
+    )
+    store = CatalogStore(engine)
+
+    late = store.finish_queued_input(receipt_id=unknown_id, delivery_request_id="delivery-1", status="delivered", error=None)
+    refused = store.finish_queued_input(receipt_id=refused_id, delivery_request_id="delivery-1", status="delivered", error=None)
+
+    assert late["changed"] is True
+    assert late["receipt"]["status"] == "delivered"
+    assert refused["changed"] is False

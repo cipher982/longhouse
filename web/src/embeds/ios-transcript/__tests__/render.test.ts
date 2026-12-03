@@ -509,20 +509,29 @@ describe("subagents and the native bridge", () => {
           subtitle: "Not delivered",
           attachments: [{ filename: "shot.jpg", mimeType: "image/jpeg", byteSize: 4 }],
         },
-        { id: "ios-unknown", kind: "submitted", body: "again", status: "couldNotConfirm", subtitle: "Not confirmed" },
+        {
+          id: "ios-no-answer",
+          kind: "submitted",
+          body: "again",
+          status: "noAnswer",
+          subtitle: "No answer from your machine: it may still reach the agent",
+        },
+        { id: "ios-not-sent", kind: "submitted", body: "offline", status: "notSent", subtitle: "Not sent: couldn't reach Longhouse" },
+        { id: "ios-sending", kind: "submitted", body: "on its way", status: "sending", subtitle: "Sending…" },
         { id: "ios-sent", kind: "submitted", body: "done", status: "sent", subtitle: "Sent" },
       ],
     });
     expect(root().querySelector('[data-testid="session-submitted-attachments"]')?.textContent).toBe("1 image attached");
     const actions = Array.from(root().querySelectorAll<HTMLButtonElement>("[data-submitted-action]"));
-    // Same actions and names as the web row: Not confirmed offers Retry and Discard.
-    expect(actions.map((b) => b.textContent)).toEqual(["Edit", "Discard", "Retry", "Discard"]);
+    // Same actions and names as the web row. One that may have reached the
+    // agent is hidden, never retried; only a send Longhouse never got retries.
+    expect(actions.map((b) => b.textContent)).toEqual(["Edit", "Discard", "Edit", "Hide", "Retry", "Edit", "Discard"]);
     actions[0].click();
-    actions[2].click();
     actions[3].click();
+    actions[4].click();
     expect(postMessage).toHaveBeenCalledWith({ type: "editSubmitted", clientRequestId: "ios-failed" });
-    expect(postMessage).toHaveBeenCalledWith({ type: "retrySubmitted", clientRequestId: "ios-unknown" });
-    expect(postMessage).toHaveBeenCalledWith({ type: "discardSubmitted", clientRequestId: "ios-unknown" });
+    expect(postMessage).toHaveBeenCalledWith({ type: "discardSubmitted", clientRequestId: "ios-no-answer" });
+    expect(postMessage).toHaveBeenCalledWith({ type: "retrySubmitted", clientRequestId: "ios-not-sent" });
   });
 
   it("asks the app for a cut row's full bodies when it opens, and keeps it open when they arrive", () => {

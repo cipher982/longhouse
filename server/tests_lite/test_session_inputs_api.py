@@ -1048,6 +1048,55 @@ def test_intent_auto_sends_now_and_acks_from_the_live_receipt(live_catalog, live
         asyncio.run(_clear_machine_control_registry())
 
 
+def test_delivered_send_answers_sent_when_catalog_writes_are_late(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
+    """david010, 2026-12-03: Claude took the message, then both bookkeeping
+    writes missed their 1 s deadline behind a post-deploy ANALYZE and the send
+    answered 502 delivery_unknown. The engine's ok is the answer; the writes land late."""
+    from zerg.catalogd.client import CatalogClient
+    from zerg.services import catalog_write_retry
+
+    email = "live-late-write@test.local"
+    owner_id = live_catalog.create_user(email)
+    cookies = {"longhouse_session": live_catalog.browser_cookie(owner_id=owner_id, email=email)}
+    session_id = _seed_live_catalog_session(live_catalog, owner_id=owner_id)
+    websocket = asyncio.run(_register_fake_machine_control(owner_id=owner_id, supports=["claude.send"], device_id=LIVE_CATALOG_DEVICE_ID))
+    monkeypatch.setattr(catalog_write_retry, "RETRY_DELAYS_SECS", (0.05, 0.1, 0.2))
+    missed: list[str] = []
+    real_call = CatalogClient.call
+
+    async def _late_call(self, method, params, *args, **kwargs):
+        if method in {"control.operation.finish.v2", "session.input.finish.v2"} and method not in missed:
+            missed.append(method)
+            raise TimeoutError(f"catalogd deadline exceeded for {method}")
+        return await real_call(self, method, params, *args, **kwargs)
+
+    monkeypatch.setattr(CatalogClient, "call", _late_call)
+
+    try:
+        resp = live_catalog_client.post(
+            f"/sessions/{session_id}/input",
+            json={"text": "rebase is still running?", "intent": "auto", "client_request_id": "live-late-1"},
+            cookies=cookies,
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["outcome"] == "sent"
+        assert len(websocket.sent) == 1
+        assert sorted(missed) == ["control.operation.finish.v2", "session.input.finish.v2"]
+
+        deadline = datetime.now(timezone.utc) + timedelta(seconds=5)
+        receipt = None
+        while datetime.now(timezone.utc) < deadline:
+            # The retry runs on the app's loop; a request gives it turns.
+            live_catalog_client.get(f"/sessions/{session_id}/inputs", cookies=cookies)
+            receipt = _live_catalog_receipt(live_catalog, owner_id=owner_id, session_id=session_id, client_request_id="live-late-1")
+            if receipt["status"] == INPUT_STATUS_DELIVERED:
+                break
+        assert receipt is not None and receipt["status"] == INPUT_STATUS_DELIVERED
+    finally:
+        asyncio.run(session_lock_manager.release(str(session_id)))
+        asyncio.run(_clear_machine_control_registry())
+
+
 def test_auto_input_dedupes_on_the_live_receipt(live_catalog, live_catalog_client):  # noqa: F811
     """A repeated client_request_id acks the first receipt without sending twice."""
 

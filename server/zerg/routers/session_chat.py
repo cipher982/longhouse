@@ -44,6 +44,7 @@ from zerg.dependencies.request_db import no_request_db
 from zerg.models.agents import SessionInput
 from zerg.models.device_token import DeviceToken
 from zerg.routers import agents_sessions as _sessions_router
+from zerg.services.catalog_write_retry import finish_input_receipt
 from zerg.services.console_sessions import create_empty_console_session
 from zerg.services.console_turns import ConsoleTurnConflict
 from zerg.services.console_turns import ConsoleTurnUnavailable
@@ -2245,24 +2246,12 @@ async def _finish_catalog_input_receipt(
     error: str | None = None,
     status_value: str | None = None,
 ) -> None:
-    from zerg.services.catalogd_supervisor import get_catalogd_client
-
-    catalogd = get_catalogd_client()
-    if catalogd is None:
-        raise HTTPException(status_code=503, detail="Live input catalog is unavailable")
-    try:
-        await catalogd.call(
-            "session.input.finish.v2",
-            {
-                "receipt_id": receipt_id,
-                "delivery_request_id": delivery_request_id,
-                "status": status_value or ("delivered" if error is None else "failed"),
-                "error": str(error)[:500] if error else None,
-            },
-            timeout_seconds=1.0,
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail="Live input catalog could not finish the receipt") from exc
+    await finish_input_receipt(
+        receipt_id=receipt_id,
+        delivery_request_id=delivery_request_id,
+        status=status_value or ("delivered" if error is None else "failed"),
+        error=error,
+    )
 
 
 async def _dispatch_provider_native_send(

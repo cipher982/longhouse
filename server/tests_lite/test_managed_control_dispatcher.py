@@ -1135,10 +1135,17 @@ def test_dispatch_managed_control_command_rejects_malformed_engine_success(live_
     assert operation["status"] == "running"
 
 
-def test_engine_result_with_catalog_finish_failure_is_indeterminate_without_resend(live_catalog, monkeypatch):  # noqa: F811
+def test_engine_result_stands_when_the_catalog_finish_is_late(live_catalog, monkeypatch):  # noqa: F811
+    """The engine's ok is the outcome; a missed finish write lands later.
+
+    On david010 (2026-12-03) a post-deploy ANALYZE made this write miss its
+    1 s deadline and a delivered send was reported as unknown.
+    """
+    from zerg.services import catalog_write_retry
+
     session_id, _lease = _seed_lease_for_new_session()
-    database_path, _socket_path = catalogd_supervisor.catalogd_paths()
     calls = []
+    finishes = []
 
     class _SuccessfulRegistry:
         def supports(self, **_kwargs):
@@ -1156,34 +1163,33 @@ def test_engine_result_with_catalog_finish_failure_is_indeterminate_without_rese
                 },
             )
 
-    async def _finish_without_receipt(**_kwargs):
-        return dispatcher_module.ManagedControlFinishResult(
-            durable=False,
-            error="catalogd unavailable",
-        )
+    async def _finish_late(**kwargs):
+        finishes.append(kwargs["status"])
+        return dispatcher_module.ManagedControlFinishResult(durable=len(finishes) > 1)
 
     monkeypatch.setattr(dispatcher_module, "get_machine_control_channel_registry", lambda: _SuccessfulRegistry())
-    monkeypatch.setattr(dispatcher_module, "_finish_live_managed_control_operation", _finish_without_receipt)
+    monkeypatch.setattr(dispatcher_module, "_finish_live_managed_control_operation", _finish_late)
+    monkeypatch.setattr(catalog_write_retry, "RETRY_DELAYS_SECS", (0.0,))
 
-    result = asyncio.run(
-        dispatch_managed_control_command(
+    async def _run():
+        result = await dispatch_managed_control_command(
             db=object(),
             owner_id=42,
             session=_session(id=session_id),
             timeout_secs=1,
             command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
             payload={"text": "continue"},
-            request_id="req-finish-failure",
+            request_id="req-finish-late",
         )
-    )
+        await asyncio.gather(*catalog_write_retry._pending)
+        return result
 
-    command_id = f"managed-control:{session_id}:session.send_text:req-finish-failure"
-    operation = _read_control_operation(database_path, command_id=command_id)
-    assert result.ok is False
-    assert result.failure_reason == "indeterminate"
-    assert "was not replayed" in (result.error or "")
+    result = asyncio.run(_run())
+
+    command_id = f"managed-control:{session_id}:session.send_text:req-finish-late"
+    assert result.ok is True
     assert [call["command_id"] for call in calls] == [command_id]
-    assert operation["status"] == "running"
+    assert finishes == ["succeeded", "succeeded"]
 
 
 def test_command_indeterminate_retries_with_the_same_open_operation(live_catalog, monkeypatch):  # noqa: F811

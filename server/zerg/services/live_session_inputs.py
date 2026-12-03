@@ -408,6 +408,7 @@ def mark_live_receipt_delivered_with_projection(
         return None
     row.status = INPUT_STATUS_DELIVERED
     row.delivery_request_id = str(delivery_request_id)
+    row.error_json = None
     row.updated_at = datetime.now(timezone.utc)
     db.commit()
     return _snapshot(row)

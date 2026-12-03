@@ -100,21 +100,20 @@ export function submitted(item: TranscriptItem): string {
     ? `<div class="attached-thumbs" data-testid="session-submitted-thumbs">${thumbs}</div>${chip}`
     : chip;
   const id = escapeHtml(item.id);
-  // The same actions, under the same names, as the web transcript row:
-  // Not confirmed offers Retry (same request id) and Discard; Not delivered
-  // offers Edit and Discard.
-  const actions =
-    item.status === "couldNotConfirm"
-      ? `<div class="submitted-actions">
-             <button type="button" data-submitted-action="retry" data-client-request-id="${id}">Retry</button>
-             <button type="button" data-submitted-action="discard" data-client-request-id="${id}">Discard</button>
-           </div>`
-      : item.status === "failed" || item.status === "needsUserDecision"
-        ? `<div class="submitted-actions">
-               <button type="button" data-submitted-action="edit" data-client-request-id="${id}">Edit</button>
-               <button type="button" data-submitted-action="discard" data-client-request-id="${id}">Discard</button>
-             </div>`
-        : "";
+  // The same actions, under the same names, as the web transcript row. A send
+  // that may have reached the agent is hidden, never discarded or retried; one
+  // that never reached Longhouse can be retried under its own request id.
+  const button = (action: "edit" | "discard" | "retry", label: string) =>
+    `<button type="button" data-submitted-action="${action}" data-client-request-id="${id}">${label}</button>`;
+  const buttons =
+    item.status === "noAnswer"
+      ? [button("edit", "Edit"), button("discard", "Hide")]
+      : item.status === "notSent"
+        ? [button("retry", "Retry"), button("edit", "Edit"), button("discard", "Discard")]
+        : item.status === "failed" || item.status === "needsUserDecision"
+          ? [button("edit", "Edit"), button("discard", "Discard")]
+          : [];
+  const actions = buttons.length > 0 ? `<div class="submitted-actions">${buttons.join("")}</div>` : "";
   return `
         <div class="row message user submitted ${escapeHtml(item.status || "")}">
           <div>

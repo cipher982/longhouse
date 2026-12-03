@@ -125,6 +125,8 @@ interface PendingManagedLocalInput {
     | "delivered";
   deliveryStatus?: string | null;
   detail?: string | null;
+  /** When this page's last request for it ended (client clock, ms). */
+  attemptEndedAt?: number;
 }
 
 type ManagedSendResult =
@@ -145,10 +147,12 @@ interface ManagedSendOptions {
 
 // A send that never reached the server (network drop, a deploy restart's
 // 502/503/504, a draining runtime) is re-sent under the same request ID, so
-// the server's idempotency makes it land at most once. The row keeps saying
-// "Sending…" while this runs; only an exhausted budget becomes "Not confirmed".
+// the server's idempotency makes it land at most once. The ladder only gets
+// the request to Longhouse; once the server has it, the server owns delivery.
+// The row says "Sending…" throughout; when the budget is spent the row waits
+// for the receipt, and a read that finds none makes it "Not sent" with Retry.
 // The iOS app uses the same delays (SessionViewModel.automaticResendDelays).
-const AUTO_RETRY_DELAYS_MS = [1_000, 2_000, 3_000, 5_000, 8_000, 10_000, 10_000, 15_000, 15_000, 20_000];
+const AUTO_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000];
 const RECONNECTING_DETAIL = "reconnecting to Longhouse";
 // "Sending…" lasts only while a request is out, so a request must end. fetch
 // has no timeout of its own: a stalled upload would hang the row forever.
@@ -166,13 +170,13 @@ function isTransientSendFailure(error: unknown, structured: { error_code?: strin
   if (code === "runtime_draining" || code === "runtime_restarting") return true;
   // Any other structured answer came from Longhouse itself and says what it
   // knows about the operation (for example input_receipt_unknown): the row
-  // shows it as Not confirmed with Retry, as the iOS app does, instead of
-  // re-sending into the same trouble for a minute and a half.
+  // follows the receipt from here, as the iOS app does, instead of re-sending
+  // into the same trouble.
   if (code) return false;
   // fetch rejects with a TypeError only for a network failure; its message
   // differs by engine. Anything else is a bug and must surface, not retry.
   // A request this page timed out (SEND_REQUEST_TIMEOUT_MS) may have landed,
-  // so it is Not confirmed, not re-sent.
+  // so its receipt decides, not a re-send.
   if (error instanceof TypeError && /fetch|network|load failed/i.test(error.message)) return true;
   const status = error && typeof error === "object" && "status" in error ? (error as { status: unknown }).status : null;
   return status === 502 || status === 503 || status === 504;
@@ -183,9 +187,8 @@ const IDEMPOTENCY_CONFLICT_ERROR =
   "Not sent: this request ID already belongs to a different message.";
 const ATTACHMENTS_LOST_DETAIL =
   "this browser lost its images; send it again with the images";
-const ATTACHMENTS_LOST_ERROR = `Not confirmed, and ${ATTACHMENTS_LOST_DETAIL}.`;
-const UNCONFIRMED_DELIVERY_ERROR =
-  "Delivery is not confirmed; retry with the same request.";
+// What a send's caller hears while its row waits for the receipt to settle.
+const UNCONFIRMED_DELIVERY_ERROR = "Delivery is not settled yet.";
 // The server keeps a Console turn fresh while its machine reports the run (a
 // long tool call included), so a stale turn means no signal, not a failure.
 // When the receipt says the agent took the message, the row still says "Delivered".
@@ -714,6 +717,21 @@ function hasUnknownDeliveryError(error?: string | null): boolean {
   );
 }
 
+// The server's verdict on a send whose machine never answered: the receipt is
+// failed with a delivery-unknown code and no transcript echo links it. A late
+// echo still settles it as delivered, so it is not shown as a failure.
+function gaveUpWithoutAnswer(
+  row: { status?: string | null; last_error?: string | null } | null | undefined,
+): boolean {
+  return row?.status === "failed" && hasProviderDeliveryUnknownError(row.last_error);
+}
+
+const NO_ANSWER_DETAIL = "it may still reach the agent";
+// A send no Longhouse server has a record of after this page stopped trying:
+// a same-ID Retry is safe.
+const NOT_SENT_STATUS = "not_sent";
+const NOT_SENT_DETAIL = "couldn't reach Longhouse";
+
 interface StructuredInputErrorDetail {
   error_code?: string;
   disposition?: "accepted" | "rejected" | "unknown";
@@ -871,8 +889,11 @@ export function SessionChat({
                   ? "submitting"
                   : "unknown",
               attachmentsLost,
+              // Nothing of this page's is in flight after a reload, so a read
+              // that finds no record means Longhouse never got it.
+              attemptEndedAt: Date.now(),
               detail: attachmentsLost
-                ? ATTACHMENTS_LOST_ERROR
+                ? ATTACHMENTS_LOST_DETAIL
                 : waitingForHostUpdate
                   ? HOST_LINK_COPY.sendQueued
                   : undefined,
@@ -1166,10 +1187,12 @@ export function SessionChat({
         const pollMs = windowActivity === "ambient" ? 10_000 : 2_000;
         const row = query.state.data as QueuedInputSummary | null | undefined;
         const turnState = row?.turn?.state;
-        if (turnState && NONTERMINAL_CONSOLE_TURN_STATES.has(turnState)) {
-          return row?.turn?.is_fresh === true ? pollMs : false;
-        }
-        return pollMs;
+        // A stale turn or an unanswered send can still settle (a late echo
+        // links it as delivered), so it is read slowly, never abandoned.
+        const unsettled =
+          (turnState && NONTERMINAL_CONSOLE_TURN_STATES.has(turnState) && row?.turn?.is_fresh !== true) ||
+          gaveUpWithoutAnswer(row);
+        return unsettled ? Math.max(pollMs, 10_000) : pollMs;
       },
     })),
   });
@@ -1206,6 +1229,15 @@ export function SessionChat({
     if (clientRequestId && query.data) exactReadAt.set(clientRequestId, query.dataUpdatedAt);
   });
   const exactReadAtKey = JSON.stringify([...exactReadAt]);
+  // Sends the server has no record of, and when that was read.
+  const exactMissingAt = new Map<string, number>();
+  exactInputQueries.forEach((query, index) => {
+    const clientRequestId = pendingManagedLocalInputs[index]?.clientRequestId;
+    if (clientRequestId && query.isSuccess && query.data == null) {
+      exactMissingAt.set(clientRequestId, query.dataUpdatedAt);
+    }
+  });
+  const exactMissingAtKey = JSON.stringify([...exactMissingAt]);
   const exactInputRows = useMemo(() => {
     const rows = new Map<string, QueuedInputSummary>();
     const readAt = new Map<string, number>(JSON.parse(exactReadAtKey) as [string, number][]);
@@ -1297,7 +1329,31 @@ export function SessionChat({
           queuedInputsQuery.data?.find(
             (row) => row.client_request_id === pending.clientRequestId,
           );
-        if (!receipt) return pending;
+        if (!receipt) {
+          // This page stopped trying and a read made after that finds no
+          // record: Longhouse never got it, so a same-ID Retry is safe.
+          const missingAt = new Map<string, number>(
+            JSON.parse(exactMissingAtKey) as [string, number][],
+          ).get(pending.clientRequestId);
+          const unanswered =
+            pending.phase === "unknown" &&
+            pending.attemptEndedAt != null &&
+            missingAt != null &&
+            missingAt > pending.attemptEndedAt &&
+            !postsInFlightRef.current.has(pending.clientRequestId) &&
+            !autoRetryTimersRef.current.has(pending.clientRequestId) &&
+            !hostResumeRetryWaitersRef.current.has(pending.clientRequestId);
+          return unanswered
+            ? {
+                ...pending,
+                phase: "failed",
+                deliveryStatus: NOT_SENT_STATUS,
+                detail: pending.attachmentsLost
+                  ? `${NOT_SENT_DETAIL}, and ${ATTACHMENTS_LOST_DETAIL}`
+                  : NOT_SENT_DETAIL,
+              }
+            : pending;
+        }
 
         const turnState = receipt.turn?.state;
         const completed =
@@ -1427,6 +1483,7 @@ export function SessionChat({
     }
   }, [
     exactInputRows,
+    exactMissingAtKey,
     pendingManagedLocalInputs,
     queuedInputsQuery.data,
     session.id,
@@ -1682,7 +1739,6 @@ export function SessionChat({
                 : pending,
             ),
           );
-          setError(UNCONFIRMED_DELIVERY_ERROR);
           return {
             kind: "unknown",
             clientRequestId,
@@ -1843,7 +1899,6 @@ export function SessionChat({
                 : pending,
             ),
           );
-          setError(UNCONFIRMED_DELIVERY_ERROR);
           return { kind: "unknown", clientRequestId, error: UNCONFIRMED_DELIVERY_ERROR };
         }
         const disposition =
@@ -1862,7 +1917,6 @@ export function SessionChat({
                 : pending,
             ),
           );
-          setError(UNCONFIRMED_DELIVERY_ERROR);
           return { kind: "unknown", clientRequestId, error: UNCONFIRMED_DELIVERY_ERROR };
         }
 
@@ -1963,7 +2017,6 @@ export function SessionChat({
           });
           return { kind: "accepted", clientRequestId };
         }
-        setError(UNCONFIRMED_DELIVERY_ERROR);
         setPendingManagedLocalInputs((current) =>
           current.map((pending) =>
             pending.clientRequestId === clientRequestId
@@ -1996,7 +2049,6 @@ export function SessionChat({
           structured?.client_request_id &&
           structured.client_request_id !== clientRequestId
         ) {
-          setError(UNCONFIRMED_DELIVERY_ERROR);
           setPendingManagedLocalInputs((current) =>
             current.map((pending) =>
               pending.clientRequestId === clientRequestId
@@ -2136,10 +2188,17 @@ export function SessionChat({
               : pending,
           ),
         );
-        setError(UNCONFIRMED_DELIVERY_ERROR);
         return { kind: "unknown", clientRequestId, error: UNCONFIRMED_DELIVERY_ERROR };
       } finally {
         postsInFlightRef.current.delete(clientRequestId);
+        const endedAt = Date.now();
+        setPendingManagedLocalInputs((current) =>
+          current.map((pending) =>
+            pending.clientRequestId === clientRequestId
+              ? { ...pending, attemptEndedAt: endedAt }
+              : pending,
+          ),
+        );
         setIsSubmitting(false);
       }
     },
@@ -2512,9 +2571,14 @@ export function SessionChat({
       label: "Cancel",
       onClick: () => void outboxActionsRef.current.cancel(row),
     });
-    // One verb on every platform for "take this send off my screen".
+    // "Discard" only for a send that never reached the agent; one that may
+    // have is hidden, never discarded (same local dismissal, honest verb).
     const discardAction = (clientRequestId: string) => ({
       label: "Discard",
+      onClick: () => outboxActionsRef.current.discard(clientRequestId),
+    });
+    const hideAction = (clientRequestId: string) => ({
+      label: "Hide",
       onClick: () => outboxActionsRef.current.discard(clientRequestId),
     });
     // Labels match iOS (WebTranscriptPayloadBuilder.submittedStatus): they
@@ -2593,13 +2657,8 @@ export function SessionChat({
         });
         continue;
       }
-      if (hasUnknownDeliveryError(row.last_error)) {
-        // Another client's send (this browser's own are pending rows): no
-        // bytes to retry here, but it can always be discarded from view.
-        const unconfirmedActions = [
-          ...(row.text.trim().length > 0 ? [copyAction(row.text)] : []),
-          ...(clientRequestId ? [discardAction(clientRequestId)] : []),
-        ];
+      if (gaveUpWithoutAnswer(row)) {
+        // Another client's send (this browser's own are pending rows).
         inFlight.push({
           key,
           clientRequestId,
@@ -2607,30 +2666,28 @@ export function SessionChat({
           text: row.text,
           attachments,
           state: "unconfirmed",
-          detail: hasRuntimeDrainingError(row.last_error)
-            ? "runtime restarting"
-            : null,
-          actions:
-            unconfirmedActions.length > 0 ? unconfirmedActions : undefined,
+          detail: NO_ANSWER_DETAIL,
+          actions: [
+            ...(row.text.trim().length > 0 ? [copyAction(row.text)] : []),
+            ...(clientRequestId ? [hideAction(clientRequestId)] : []),
+          ],
         });
       } else if (
-        turnState &&
-        NONTERMINAL_CONSOLE_TURN_STATES.has(turnState) &&
-        row.turn?.is_fresh !== true
+        hasUnknownDeliveryError(row.last_error) ||
+        (turnState &&
+          NONTERMINAL_CONSOLE_TURN_STATES.has(turnState) &&
+          row.turn?.is_fresh !== true)
       ) {
-        const unconfirmed = row.status !== "delivered";
+        // Not settled yet: it waits, with nothing to press.
+        const stale = !hasUnknownDeliveryError(row.last_error);
         inFlight.push({
           key,
           clientRequestId,
           sentAt: row.created_at ?? null,
           text: row.text,
           attachments,
-          state: unconfirmed ? "unconfirmed" : "delivered",
-          detail: STALE_CONSOLE_TURN_DETAIL,
-          actions:
-            unconfirmed && clientRequestId
-              ? [discardAction(clientRequestId)]
-              : undefined,
+          state: row.status === "delivered" ? "delivered" : "sending",
+          detail: stale ? STALE_CONSOLE_TURN_DETAIL : null,
         });
       } else if (turnState === "queued") {
         queued.push({
@@ -2748,43 +2805,32 @@ export function SessionChat({
         pending.detail === STALE_CONSOLE_TURN_DETAIL
       ) {
         inFlight.push({ ...base, state: "delivered", detail: pending.detail });
-      } else if (pending.phase === "unknown") {
-        const unknownActions = [
-          ...(pending.attachmentsLost
-            ? []
-            : [
-                {
-                  label: "Retry",
-                  disabled: isSubmitting,
-                  onClick: () =>
-                    void outboxActionsRef.current.retry(
-                      pending.text,
-                      pending.intent,
-                      pending.attachments,
-                      {
-                        existingClientRequestId: pending.clientRequestId,
-                        model: pending.model,
-                        legacyModelMissing: pending.legacyModelMissing,
-                      },
-                    ),
-                },
-              ]),
-          ...(!canEditInComposer && pending.text.trim().length > 0
-            ? [copyAction(pending.text)]
-            : []),
-          discardAction(pending.clientRequestId),
-        ];
+      } else if (pending.phase === "unknown" && gaveUpWithoutAnswer(receipt)) {
+        // The server waited for the machine past every budget and the
+        // transcript never showed the message. It may still arrive (a late
+        // echo settles it as delivered), so nothing here claims it failed,
+        // and Retry is absent: the server will not re-send an input whose
+        // first delivery may have happened.
         inFlight.push({
           ...base,
           state: "unconfirmed",
-          // "Not confirmed" says it, and Retry is the remedy; the row adds a
-          // reason only where it changes what the user should do.
-          detail: pending.attachmentsLost
-            ? ATTACHMENTS_LOST_DETAIL
-            : pending.detail === STALE_CONSOLE_TURN_DETAIL
-              ? STALE_CONSOLE_TURN_DETAIL
-              : null,
-          actions: unknownActions,
+          detail: NO_ANSWER_DETAIL,
+          actions: [
+            ...(canEditInComposer
+              ? [{ label: "Edit", onClick: () => outboxActionsRef.current.edit(pending) }]
+              : pending.text.trim().length > 0
+                ? [copyAction(pending.text)]
+                : []),
+            hideAction(pending.clientRequestId),
+          ],
+        });
+      } else if (pending.phase === "unknown") {
+        // Longhouse has it or may have it: the row waits, with nothing to
+        // press, until the receipt says delivered or failed.
+        inFlight.push({
+          ...base,
+          state: "sending",
+          detail: pending.detail === STALE_CONSOLE_TURN_DETAIL ? STALE_CONSOLE_TURN_DETAIL : null,
         });
       } else if (pending.phase === "failed") {
         if (turnEndedDraft?.clientRequestId === pending.clientRequestId) {
@@ -2795,6 +2841,25 @@ export function SessionChat({
           state: "failed",
           detail: pending.detail || "Input delivery failed.",
           actions: [
+            ...(pending.deliveryStatus === NOT_SENT_STATUS && !pending.attachmentsLost
+              ? [
+                  {
+                    label: "Retry",
+                    disabled: isSubmitting,
+                    onClick: () =>
+                      void outboxActionsRef.current.retry(
+                        pending.text,
+                        pending.intent,
+                        pending.attachments,
+                        {
+                          existingClientRequestId: pending.clientRequestId,
+                          model: pending.model,
+                          legacyModelMissing: pending.legacyModelMissing,
+                        },
+                      ),
+                  },
+                ]
+              : []),
             ...(canEditInComposer
               ? [
                   {
@@ -2871,14 +2936,10 @@ export function SessionChat({
     if (!onOutboxChange) return;
     return () => onOutboxChange([]);
   }, [onOutboxChange]);
-  // The transcript row already says "Not confirmed" / "Not delivered" with
-  // its own Retry or Follow-up-instead action; repeating it above the composer
-  // is noise.
+  // The transcript row already says "Not delivered" with its own
+  // Follow-up-instead action; repeating it above the composer is noise.
   const errorShownInTranscript =
-    outboxInTranscript &&
-    Boolean(error) &&
-    (Boolean(turnEndedDraft) ||
-      (error?.endsWith(UNCONFIRMED_DELIVERY_ERROR) ?? false));
+    outboxInTranscript && Boolean(error) && Boolean(turnEndedDraft);
 
   const hostUpdateQueued = pendingManagedLocalInputs.some(
     (pending) =>
@@ -3101,11 +3162,12 @@ export function SessionChat({
               <span
                 className={`session-chat-queued__status session-chat-queued__status--${row.status}`}
               >
-                {row.status === "delivering" ||
-                hasUnknownDeliveryError(row.last_error)
-                  ? row.last_error ||
-                    "Not confirmed — retry with the same request"
-                  : OUTBOX_STATE_LABEL[
+                {gaveUpWithoutAnswer(row)
+                  ? OUTBOX_STATE_LABEL.unconfirmed
+                  : row.status === "delivering" ||
+                      hasUnknownDeliveryError(row.last_error)
+                    ? OUTBOX_STATE_LABEL.sending
+                    : OUTBOX_STATE_LABEL[
                       isFollowUpIntent(row.intent) ? "follow-up" : "waiting"
                     ]}
               </span>
@@ -3492,9 +3554,7 @@ export function SessionChat({
                   </span>
                   <span className="session-chat-pending-message__status">
                     {pendingInput.phase === "unknown"
-                      ? pendingInput.attachmentsLost
-                        ? ATTACHMENTS_LOST_ERROR
-                        : "Not confirmed"
+                      ? OUTBOX_STATE_LABEL.sending
                       : pendingInput.phase === "failed"
                         ? pendingInput.detail || "Not delivered"
                         : pendingInput.phase === "queued"
@@ -3519,7 +3579,7 @@ export function SessionChat({
                         .join(", ")}
                     </span>
                   ) : null}
-                  {pendingInput.phase === "unknown" &&
+                  {pendingInput.deliveryStatus === NOT_SENT_STATUS &&
                   !pendingInput.attachmentsLost ? (
                     <Button
                       type="button"

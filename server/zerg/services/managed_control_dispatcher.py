@@ -17,6 +17,7 @@ import zerg.database as database_module
 from zerg.models.agents import AgentSession
 from zerg.provider_contract.managed_provider_contracts import contract_for_provider
 from zerg.provider_contract.managed_provider_contracts import machine_control_capability_for_command
+from zerg.services.catalog_write_retry import retry_catalog_write
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
 
 logger = logging.getLogger(__name__)
@@ -283,18 +284,39 @@ async def _finish_live_managed_control_operation(
     return ManagedControlFinishResult(durable=True)
 
 
-def _indeterminate_after_engine_reply(error: str | None) -> ManagedControlDispatchResult:
-    detail = error or "catalogd did not durably record the terminal result"
-    return ManagedControlDispatchResult(
-        ok=False,
-        transport=MANAGED_CONTROL_TRANSPORT_ENGINE_CHANNEL,
-        error=(
-            "Machine Agent control command executed, but catalog completion failed; "
-            f"outcome is indeterminate and it was not replayed: {detail}"
-        ),
-        failure_kind=DISPATCH_FAILURE_TRANSPORT,
-        failure_reason="indeterminate",
+async def _record_engine_reply(
+    *,
+    operation_id: str | None,
+    status: str,
+    result: Mapping[str, Any] | None = None,
+    error: Mapping[str, Any] | None = None,
+) -> None:
+    """Record the engine's answer; a slow catalog writes it late, never loses it.
+
+    The engine reply is the outcome. Turning a missed 1 s write into
+    "indeterminate" reported a delivered send as unknown (david010,
+    2026-12-03), so the finish is retried in the background instead.
+    """
+
+    finish = await _finish_live_managed_control_operation(
+        operation_id=operation_id,
+        status=status,
+        result=result,
+        error=error,
     )
+    if finish.durable:
+        return
+
+    async def write() -> bool:
+        retried = await _finish_live_managed_control_operation(
+            operation_id=operation_id,
+            status=status,
+            result=result,
+            error=error,
+        )
+        return retried.durable
+
+    retry_catalog_write(f"control.operation.finish:{operation_id}", write)
 
 
 async def dispatch_managed_control_command(
@@ -506,13 +528,11 @@ async def _dispatch_engine_channel(
                 failure_kind=DISPATCH_FAILURE_TRANSPORT,
                 failure_reason="indeterminate",
             )
-        finish = await _finish_live_managed_control_operation(
+        await _record_engine_reply(
             operation_id=live_operation_id,
             status="succeeded",
             result=data,
         )
-        if not finish.durable:
-            return _indeterminate_after_engine_reply(finish.error)
         return ManagedControlDispatchResult(
             ok=True,
             transport=MANAGED_CONTROL_TRANSPORT_ENGINE_CHANNEL,
@@ -532,7 +552,7 @@ async def _dispatch_engine_channel(
             failure_kind=DISPATCH_FAILURE_TRANSPORT,
             failure_reason="indeterminate",
         )
-    finish = await _finish_live_managed_control_operation(
+    await _record_engine_reply(
         operation_id=live_operation_id,
         status="failed",
         error={
@@ -540,8 +560,6 @@ async def _dispatch_engine_channel(
             "message": error,
         },
     )
-    if not finish.durable:
-        return _indeterminate_after_engine_reply(finish.error)
     if code == "session_not_attached":
         # The engine reached the launcher's authenticated socket, but the OMP
         # extension channel was disconnected before the provider saw the

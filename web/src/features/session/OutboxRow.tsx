@@ -15,6 +15,9 @@
  *   or re-queued after a transport failure).
  * - `steering`: a steer the provider takes at the running turn's next step.
  * - `delivered`: the provider has it (not that the model read it).
+ * - `unconfirmed`: the server gave up waiting for the machine's answer and
+ *   the transcript does not show it; a late echo still settles it.
+ * - `failed`: it never reached the agent.
  */
 export type OutboxEntryState =
   | "sending"
@@ -70,7 +73,7 @@ export const OUTBOX_STATE_LABEL: Record<OutboxEntryState, string> = {
   waiting: "Waiting to send",
   steering: "Steering at next step",
   delivered: "Delivered",
-  unconfirmed: "Not confirmed",
+  unconfirmed: "No answer from your machine",
   failed: "Not delivered",
 };
 
