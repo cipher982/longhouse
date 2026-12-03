@@ -550,6 +550,32 @@ describe("NewSessionComposer", () => {
     );
   });
 
+  it("closes the chip on Enter in a chip field instead of starting the session", async () => {
+    apiMocks.listMachines.mockResolvedValue({ machines: [machine()] });
+    apiMocks.createConsoleSession.mockResolvedValue({ session_id: "s-3", thread_id: "t-3", created: true });
+    const onLaunched = vi.fn();
+    const user = userEvent.setup();
+    renderModal({ onLaunched });
+
+    const cwdInput = await screen.findByTestId("launch-cwd-input");
+    await user.type(screen.getByTestId("launch-prompt"), "Half-written prompt");
+    const workspaceChip = cwdInput.closest("details")!;
+    workspaceChip.open = true;
+    await user.type(cwdInput, "/Users/me/repo{Enter}");
+
+    expect(cwdInput).toHaveValue("/Users/me/repo");
+    expect(workspaceChip).not.toHaveAttribute("open");
+    expect(screen.getByTestId("launch-prompt")).toHaveFocus();
+    expect(apiMocks.createConsoleSession).not.toHaveBeenCalled();
+
+    const nameChip = screen.getByTestId("launch-advanced-runtime") as HTMLDetailsElement;
+    nameChip.open = true;
+    await user.type(screen.getByTestId("launch-display-name"), "refactor{Enter}");
+    expect(nameChip).not.toHaveAttribute("open");
+    expect(apiMocks.createConsoleSession).not.toHaveBeenCalled();
+    expect(onLaunched).not.toHaveBeenCalled();
+  });
+
   it("starts an idle session without sending anything when the prompt is empty", async () => {
     apiMocks.listMachines.mockResolvedValue({ machines: [machine()] });
     apiMocks.createConsoleSession.mockResolvedValue({ session_id: "s-2", thread_id: "t-2", created: true });

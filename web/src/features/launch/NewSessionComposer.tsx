@@ -137,6 +137,18 @@ export default function NewSessionComposer({
               event.preventDefault();
               void form.submit();
             }}
+            onKeyDown={(event) => {
+              // Enter in a chip's text field (path, filter, model id, name)
+              // keeps what was typed and closes the chip. Left alone, the
+              // browser submits the form, which starts the session with a
+              // half-written prompt. Only Enter in the prompt starts it.
+              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+              if (!(event.target instanceof HTMLInputElement)) return;
+              event.preventDefault();
+              const chip = event.target.closest("details");
+              if (chip) chip.open = false;
+              promptRef.current?.focus();
+            }}
           >
             <textarea
               ref={promptRef}
