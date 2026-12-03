@@ -157,6 +157,8 @@ export interface AgentSession {
   launch_surface?: string | null;
   /** Model selected for Console turns; distinct from observed usage_latest.model. */
   selected_model?: string | null;
+  /** Reasoning effort Longhouse launched this Console session with; distinct from observed usage_latest.effort. */
+  selected_effort?: string | null;
   is_sidechain?: boolean;
 }
 

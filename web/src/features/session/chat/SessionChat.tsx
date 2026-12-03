@@ -275,6 +275,7 @@ export type SessionChatTarget = Pick<
   | "provider"
   | "device_id"
   | "selected_model"
+  | "selected_effort"
   | "capabilities"
   | "session_state"
   | "origin_kind"
@@ -3731,6 +3732,15 @@ export function SessionChat({
                       compact
                       testId="session-model-select"
                     />
+                    {session.selected_effort ? (
+                      <span
+                        className="session-chat-effort"
+                        title="Reasoning effort Longhouse started this session with"
+                        data-testid="session-effort"
+                      >
+                        {session.selected_effort} effort
+                      </span>
+                    ) : null}
                     {statusInToolbar ? null : (
                       <span className="session-chat-composer-toolbar__spacer" />
                     )}

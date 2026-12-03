@@ -634,6 +634,7 @@ struct APISessionResponse: Codable, Hashable, Sendable {
     let syncWarning: APISessionSyncWarningResponse?
     let checklist: APISessionChecklistResponse?
     let selectedModel: String?
+    let selectedEffort: String?
     let usageLatest: APIUsageLatestResponse?
     let permissionMode: String?
     let providerTitle: String?

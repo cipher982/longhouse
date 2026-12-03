@@ -312,6 +312,25 @@ describe("SessionChat", () => {
     });
   });
 
+  it("shows the effort the Console session was launched with beside the model", async () => {
+    requestMock.mockImplementation((path: string) => {
+      if (String(path).endsWith("/lock")) return Promise.resolve({ locked: false, fork_available: false });
+      if (String(path).endsWith("/models")) return Promise.resolve({ device_id: "cinder", provider: "claude", models: [] });
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+    renderSessionChat({
+      chatMode: "managed_local",
+      session: makeSession({
+        device_id: "cinder",
+        provider: "claude",
+        selected_model: "claude-opus-5-5",
+        selected_effort: "xhigh",
+        session_state: makeSessionStateFacts({ access: "live_control", mode: "console" }),
+      }),
+    });
+    expect(await screen.findByTestId("session-effort")).toHaveTextContent("xhigh effort");
+  });
+
   it("lets the model id box extend a listed id instead of clearing mid-word", async () => {
     requestMock.mockImplementation((path: string) => {
       if (String(path).endsWith("/lock")) {

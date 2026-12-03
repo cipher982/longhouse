@@ -697,7 +697,10 @@ class LaunchMixin:
                     "cwd": parent_thread.cwd,
                     "project": parent.project,
                     "display_name": data.get("display_name"),
-                    "provider_config": {},
+                    # The branch runs at the effort its parent was launched with.
+                    "provider_config": (
+                        {"effort": parent_provider_config["effort"]} if isinstance(parent_provider_config.get("effort"), str) else {}
+                    ),
                     "launch_actor": "user",
                     "launch_surface": str(data.get("launch_surface") or "console"),
                     "started_at": now,

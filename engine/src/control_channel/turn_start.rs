@@ -347,6 +347,7 @@ pub(super) async fn execute_turn_start(
             image_paths: image_paths.clone(),
             resume_provider_thread_id,
             model: payload_optional_string(payload, "model"),
+            effort: payload_optional_string(payload, "effort"),
             origin: payload_optional_string(payload, "origin")
                 .unwrap_or_else(|| "user".to_string()),
             wake_id: payload_optional_string(payload, "wake_id"),

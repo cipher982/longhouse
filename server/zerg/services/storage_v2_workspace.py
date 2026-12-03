@@ -492,6 +492,7 @@ def _workspace_envelope(
         activity_state=getattr(activity_obj, "state", None),
     )
     session_json["selected_model"] = getattr(session, "selected_model", None)
+    session_json["selected_effort"] = getattr(session, "selected_effort", None)
     hud = project_session_hud(
         facts,
         None,

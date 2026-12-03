@@ -975,6 +975,13 @@ class SessionResponse(UTCBaseModel):
             "Distinct from usage_latest.model, which is the model the provider observed on the last completed turn."
         ),
     )
+    selected_effort: Optional[str] = Field(
+        None,
+        description=(
+            "Reasoning effort Longhouse launches this Console session's provider with. "
+            "Distinct from usage_latest.effort, which the provider recorded on its last reply."
+        ),
+    )
     usage_latest: Optional[UsageLatestResponse] = Field(
         None,
         description="Model, effort and context size from the provider's last model response.",

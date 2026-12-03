@@ -73,8 +73,8 @@ def _primary_thread_facts(catalog_facts: Mapping[str, Any]) -> Mapping[str, Any]
     return thread if isinstance(thread, Mapping) else {}
 
 
-def _selected_model_from_thread(thread: Any) -> str | None:
-    """Return the configured model selected for future Console turns."""
+def _thread_config_str(thread: Any, key: str) -> str | None:
+    """One string from the thread's provider configuration, or None."""
 
     if thread is None:
         return None
@@ -85,8 +85,14 @@ def _selected_model_from_thread(thread: Any) -> str | None:
         config = json.loads(str(provider_config_json or "{}"))
     except (TypeError, ValueError):
         return None
-    model = config.get("model") if isinstance(config, dict) else None
-    return model.strip() or None if isinstance(model, str) else None
+    value = config.get(key) if isinstance(config, dict) else None
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def _selected_model_from_thread(thread: Any) -> str | None:
+    """Return the configured model selected for future Console turns."""
+
+    return _thread_config_str(thread, "model")
 
 
 def _continued_from_session_id(catalog_facts: Mapping[str, Any]) -> str | None:
@@ -503,6 +509,7 @@ def _pending_response_from_catalog(
             "confidence": canonical_aliases["confidence"],
             "summary": session.summary,
             "selected_model": selected_model,
+            "selected_effort": _thread_config_str(_primary_thread_facts(catalog_facts), "effort"),
             "last_turn": project_last_turn(norm_provider_facts, {}) if norm_provider_facts else None,
             "recap": project_recap(norm_provider_facts) if norm_provider_facts else None,
             "checklist": (
@@ -665,6 +672,7 @@ def _response_from_catalog(
         thread_root_session_id=str(session.session_id),
         thread_head_session_id=str(session.session_id),
         selected_model=selected_model,
+        selected_effort=_thread_config_str(_primary_thread_facts(catalog_facts), "effort"),
         last_turn=project_last_turn(norm_provider_facts, {}) if norm_provider_facts else None,
         recap=project_recap(norm_provider_facts) if norm_provider_facts else None,
         checklist=(

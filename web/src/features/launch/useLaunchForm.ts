@@ -26,6 +26,7 @@ import { getStarterModels } from "@/shared/lib/providers";
 import { lastSeenLabel } from "@/features/machines/machineStatus";
 import { useMachineDirectory } from "@/features/machines/useMachines";
 import { useComposerAttachments } from "@/features/session/chat/useComposerAttachments";
+import { initialConsoleEffort, rememberConsoleEffort } from "@/shared/lib/consoleEffort";
 
 const WORKSPACE_LIMIT = 12;
 const LAST_LAUNCH_KEY = "longhouse:launch:last";
@@ -130,6 +131,16 @@ export function useLaunchForm({
   // Models picked in this pane, per agent, so switching agents back and forth
   // keeps each one's choice. An agent not in here starts on its newest model.
   const [modelByProvider, setModelByProvider] = useState<Record<string, string>>({});
+  // The effort per agent, shown before Start and sent with the launch, so the
+  // session runs at exactly this level. An agent without one has no entry.
+  const [effortByProvider, setEffortByProvider] = useState<Record<string, string>>({});
+  const effort = provider ? (effortByProvider[provider] ?? initialConsoleEffort(provider)) : null;
+  const setEffort = useCallback(
+    (next: string) => {
+      if (provider) setEffortByProvider((prev) => ({ ...prev, [provider]: next }));
+    },
+    [provider],
+  );
   const [cwd, setCwd] = useState<string>("");
   const [prompt, setPrompt] = useState<string>("");
   const [workspaceSearch, setWorkspaceSearch] = useState<string>("");
@@ -255,7 +266,7 @@ export function useLaunchForm({
   // new launch: the started session stays reachable from the error's link.
   useEffect(() => {
     setFirstInputFailure(null);
-  }, [prompt, deviceId, provider, model, cwd, displayName, attachments.attachments]);
+  }, [prompt, deviceId, provider, model, effort, cwd, displayName, attachments.attachments]);
 
   const chooseMachine = useCallback(
     (machine: MachineDirectoryEntry) => {
@@ -306,9 +317,11 @@ export function useLaunchForm({
         cwd: cwd.trim(),
         display_name: displayName.trim() || null,
         ...(model.trim() ? { model: model.trim() } : {}),
+        ...(effort ? { effort } : {}),
         launch_surface: "web",
       });
       sessionId = result.session_id;
+      if (effort) rememberConsoleEffort(provider, effort);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Launch failed");
       setSubmitting(false);
@@ -342,7 +355,7 @@ export function useLaunchForm({
     attachments.clear();
     setSubmitting(false);
     onLaunched(sessionId);
-  }, [canSubmit, deviceId, provider, model, cwd, displayName, prompt, attachments, onLaunched]);
+  }, [canSubmit, deviceId, provider, model, effort, cwd, displayName, prompt, attachments, onLaunched]);
 
   return {
     machinesQuery,
@@ -354,6 +367,8 @@ export function useLaunchForm({
     provider,
     model,
     setModel,
+    effort,
+    setEffort,
     cwd,
     setCwd,
     prompt,

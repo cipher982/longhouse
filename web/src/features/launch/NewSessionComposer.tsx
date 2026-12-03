@@ -1,9 +1,10 @@
 /**
  * The new-session pane: what to work on first, then where. It is the main
  * pane of the app shell (`/timeline/new`), beside the session rail, the way a
- * new chat is in a chat app. Machine, workspace, agent and model are chips
- * under the prompt; the machine and folder start where the last launch ran,
- * the agent and model on what was used most recently. Images pasted or
+ * new chat is in a chat app. Machine, workspace, agent, model and reasoning
+ * effort are chips under the prompt; the machine and folder start where the
+ * last launch ran, the agent and model on what was used most recently, and the
+ * effort on the level last launched from this browser. Images pasted or
  * dropped on the prompt go with the first message. Only the Start button
  * starts a session; Enter in the prompt is a newline.
  */
@@ -14,6 +15,7 @@ import type { MachineDirectoryEntry } from "@/shared/api/index";
 import { Spinner } from "@/shared/ui";
 import { useReadinessFlag } from "@/shared/lib/readiness-contract";
 import { getProviderLabel } from "@/shared/lib/providers";
+import { CONSOLE_EFFORT_LEVELS } from "@/shared/lib/consoleEffort";
 import ConnectMachine from "@/features/machines/ConnectMachine";
 import { AttachmentTray } from "@/features/session/chat/AttachmentTray";
 import { onlineForLabel } from "@/features/machines/machineStatus";
@@ -74,8 +76,9 @@ export default function NewSessionComposer({
   const providerPickerRef = useRef<HTMLDetailsElement | null>(null);
   const modelPickerRef = useRef<HTMLDetailsElement | null>(null);
   const workspacePickerRef = useRef<HTMLDetailsElement | null>(null);
+  const effortPickerRef = useRef<HTMLDetailsElement | null>(null);
   const advancedPickerRef = useRef<HTMLDetailsElement | null>(null);
-  const chipRefs = useRef([machinePickerRef, providerPickerRef, workspacePickerRef, advancedPickerRef]).current;
+  const chipRefs = useRef([machinePickerRef, providerPickerRef, workspacePickerRef, effortPickerRef, advancedPickerRef]).current;
   useDismissChips(chipRefs);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -332,6 +335,32 @@ export default function NewSessionComposer({
                 compact
                 allowDefault={false}
               />
+
+              {form.effort ? (
+                <details ref={effortPickerRef} className="launch-chip" data-testid="launch-effort-select">
+                  <summary aria-label={`Reasoning effort: ${form.effort}`} title="Reasoning effort the agent runs at">
+                    <span className="launch-chip__value">{form.effort}</span>
+                    <span className="launch-chip__key">effort</span>
+                    <Caret />
+                  </summary>
+                  <div className="launch-chip__panel" data-popover-panel>
+                    <span className="launch-machine-group-label">Reasoning effort</span>
+                    {(CONSOLE_EFFORT_LEVELS[form.provider] ?? []).map((level) => (
+                      <button
+                        key={level}
+                        type="button"
+                        className="launch-option-row"
+                        onClick={() => {
+                          form.setEffort(level);
+                          close(effortPickerRef);
+                        }}
+                      >
+                        <span>{level}</span><span>{level === form.effort ? "✓" : ""}</span>
+                      </button>
+                    ))}
+                  </div>
+                </details>
+              ) : null}
 
               <details ref={advancedPickerRef} className="launch-chip launch-chip--quiet" data-testid="launch-advanced-runtime">
                 <summary aria-label="Session name">

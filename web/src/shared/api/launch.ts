@@ -119,6 +119,8 @@ export type ConsoleSessionCreateRequest = {
   project?: string | null;
   display_name?: string | null;
   model?: string | null;
+  /** Reasoning effort; omitted, the server uses the agent's default. */
+  effort?: string | null;
   launch_surface?: "web" | "ios" | "api";
 };
 

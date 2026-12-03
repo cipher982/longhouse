@@ -9,7 +9,7 @@
     "opencode",
     "pi"
   ],
-  "file_count": 358,
+  "file_count": 359,
   "files": [
     {
       "path": "desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/ActionSink.swift",
@@ -1381,6 +1381,13 @@
     },
     {
       "path": "server/tests_lite/test_codex_launch_visibility_repair.py",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
+      "path": "server/tests_lite/test_console_effort.py",
       "providers": [
         "claude",
         "codex"

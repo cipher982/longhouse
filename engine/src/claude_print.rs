@@ -30,6 +30,9 @@ use crate::managed_identity_contract::ManagedProvider;
 use uuid::Uuid;
 
 pub const CLAUDE_PRINT_ADAPTER: &str = "claude_print";
+/// The levels `claude --effort` accepts. Claude lowers a level a model does
+/// not support on its own; the transcript records what each reply ran at.
+pub const CLAUDE_EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const CLAUDE_RUNTIME_SOURCE: &str = "claude_console";
 #[cfg(test)]
 pub const DEFAULT_CLAUDE_BIN: &str = "claude";
@@ -47,6 +50,8 @@ pub struct ClaudePrintRunConfig {
     pub image_paths: Vec<PathBuf>,
     pub resume_provider_thread_id: Option<String>,
     pub model: Option<String>,
+    /// Reasoning effort Longhouse chose for this session, passed as `--effort`.
+    pub effort: Option<String>,
     pub origin: String,
     pub wake_id: Option<String>,
     pub invocation_id: Option<String>,
@@ -360,8 +365,12 @@ pub async fn start_claude_print_turn(
     let stdout_file = private_output_file(&stdout_path)?;
     let stderr_file = private_output_file(&stderr_path)?;
     crate::console_rpc::create_fifo(&stdin_path)?;
-    let (args, recorded_args) =
-        build_claude_args(&provider_thread_id, is_resume, config.model.as_deref());
+    let (args, recorded_args) = build_claude_args(
+        &provider_thread_id,
+        is_resume,
+        config.model.as_deref(),
+        config.effort.as_deref(),
+    );
     let argv = std::iter::once(config.claude_bin.clone())
         .chain(recorded_args)
         .collect::<Vec<_>>();
@@ -2263,6 +2272,7 @@ fn build_claude_args(
     provider_thread_id: &str,
     is_resume: bool,
     model: Option<&str>,
+    effort: Option<&str>,
 ) -> (Vec<String>, Vec<String>) {
     let mut args = vec![
         "--print".to_string(),
@@ -2287,6 +2297,14 @@ fn build_claude_args(
     ]);
     if let Some(model) = model.map(str::trim).filter(|value| !value.is_empty()) {
         args.extend(["--model".to_string(), model.to_string()]);
+    }
+    // Longhouse sets the effort it launched with, so what the session shows
+    // is what Claude was told, not whatever its settings on this machine say.
+    if let Some(effort) = effort
+        .map(str::trim)
+        .filter(|value| CLAUDE_EFFORT_LEVELS.contains(value))
+    {
+        args.extend(["--effort".to_string(), effort.to_string()]);
     }
     let recorded = args.clone();
     (args, recorded)
@@ -2413,7 +2431,12 @@ mod tests {
     #[test]
     fn fresh_and_resume_argv_use_stream_json_stdin_without_embedding_prompts() {
         let provider_id = Uuid::new_v4().to_string();
-        let (fresh, recorded) = build_claude_args(&provider_id, false, Some("claude-sonnet-4-5"));
+        let (fresh, recorded) = build_claude_args(
+            &provider_id,
+            false,
+            Some("claude-sonnet-4-5"),
+            Some("xhigh"),
+        );
         assert_eq!(
             fresh,
             vec![
@@ -2430,15 +2453,20 @@ mod tests {
                 &provider_id,
                 "--model",
                 "claude-sonnet-4-5",
+                "--effort",
+                "xhigh",
             ]
         );
         assert_eq!(recorded, fresh);
         assert!(!fresh.contains(&"secret prompt".to_string()));
 
-        let (resume, _) = build_claude_args(&provider_id, true, None);
+        let (resume, _) = build_claude_args(&provider_id, true, None, Some("--bogus"));
         assert_eq!(resume[9], "--resume");
         assert_eq!(resume[10], provider_id);
         assert!(!resume.iter().any(|arg| arg == "--"));
+        assert!(!resume
+            .iter()
+            .any(|arg| arg == "--effort" || arg == "--bogus"));
     }
 
     fn stream_event(inner: Value) -> Value {
@@ -2649,6 +2677,7 @@ mod tests {
                 image_paths: Vec::new(),
                 resume_provider_thread_id: resume,
                 model: None,
+                effort: None,
                 origin: "user".to_string(),
                 wake_id: None,
                 invocation_id: None,
@@ -3008,6 +3037,7 @@ for _ in sys.stdin:
             image_paths: Vec::new(),
             resume_provider_thread_id,
             model: None,
+            effort: None,
             origin: origin.to_string(),
             wake_id,
             invocation_id,
@@ -3927,6 +3957,7 @@ for _ in sys.stdin:
             image_paths: Vec::new(),
             resume_provider_thread_id: None,
             model: None,
+            effort: None,
             origin: "user".to_string(),
             wake_id: None,
             invocation_id: None,

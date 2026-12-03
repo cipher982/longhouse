@@ -596,6 +596,50 @@ describe("NewSessionComposer", () => {
     expect(onLaunched).not.toHaveBeenCalled();
   });
 
+  it("shows Claude's reasoning effort before Start, sends the chosen level and remembers it", async () => {
+    const claudeMachine = machine({
+      control_operations_by_provider: { claude: ["turn_start"] },
+      supports: ["claude.turn_start"],
+    });
+    apiMocks.listMachines.mockResolvedValue({ machines: [claudeMachine] });
+    apiMocks.createConsoleSession.mockResolvedValue({ session_id: "s-e", thread_id: "t-e", created: true });
+    const onLaunched = vi.fn();
+    const user = userEvent.setup();
+    const first = renderModal({ onLaunched });
+
+    await user.type(await screen.findByTestId("launch-cwd-input"), "/Users/me/repo");
+    const chip = screen.getByTestId("launch-effort-select") as HTMLDetailsElement;
+    expect(chip).toHaveTextContent("high");
+    chip.open = true;
+    await user.click(screen.getByRole("button", { name: /^xhigh/ }));
+    expect(chip).not.toHaveAttribute("open");
+    expect(chip).toHaveTextContent("xhigh");
+    await user.click(screen.getByTestId("launch-submit"));
+
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("s-e"));
+    expect(apiMocks.createConsoleSession).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "claude", effort: "xhigh" }),
+    );
+
+    first.unmount();
+    renderModal();
+    expect(await screen.findByTestId("launch-effort-select")).toHaveTextContent("xhigh");
+  });
+
+  it("offers no effort for an agent Longhouse cannot set one on", async () => {
+    apiMocks.listMachines.mockResolvedValue({ machines: [machine()] });
+    apiMocks.createConsoleSession.mockResolvedValue({ session_id: "s-c", thread_id: "t-c", created: true });
+    const onLaunched = vi.fn();
+    const user = userEvent.setup();
+    renderModal({ onLaunched });
+
+    await user.type(await screen.findByTestId("launch-cwd-input"), "/Users/me/repo");
+    expect(screen.queryByTestId("launch-effort-select")).toBeNull();
+    await user.click(screen.getByTestId("launch-submit"));
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("s-c"));
+    expect(apiMocks.createConsoleSession.mock.calls[0][0]).not.toHaveProperty("effort");
+  });
+
   it("starts an idle session without sending anything when the prompt is empty", async () => {
     apiMocks.listMachines.mockResolvedValue({ machines: [machine()] });
     apiMocks.createConsoleSession.mockResolvedValue({ session_id: "s-2", thread_id: "t-2", created: true });

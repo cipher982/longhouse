@@ -53,6 +53,7 @@ from zerg.services.console_turns import enqueue_catalog_console_turn
 from zerg.services.console_turns import interrupt_console_turn
 from zerg.services.input_attachments_support import attachments_supported
 from zerg.services.live_archive_outbox import project_session_input_receipt_to_archive
+from zerg.services.live_catalog_launch import resolve_console_effort
 from zerg.services.live_control_catalog import ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS
 from zerg.services.live_control_catalog import ANTIGRAVITY_DURABLE_SEND_RPC_TIMEOUT_SECS
 from zerg.services.live_control_catalog import RETRYABLE_SEND_PRECONDITIONS
@@ -163,6 +164,10 @@ class ConsoleSessionCreateRequest(BaseModel):
     project: str | None = None
     display_name: str | None = None
     model: str | None = None
+    effort: str | None = Field(
+        default=None,
+        description="Reasoning effort for the session (Claude: low, medium, high, xhigh, max). Omitted: the provider default.",
+    )
     launch_surface: str = "web"
     session_id: UUID | None = None
     thread_id: UUID | None = None
@@ -1389,6 +1394,7 @@ async def create_console_session_endpoint(
     if not_ready is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=not_ready)
     try:
+        effort = resolve_console_effort(provider, body.effort)
         created = await create_empty_console_session(
             db,
             owner_id=int(current_user.id),
@@ -1399,6 +1405,7 @@ async def create_console_session_endpoint(
             display_name=body.display_name,
             provider_config={
                 **({"model": body.model.strip()} if body.model and body.model.strip() else {}),
+                **({"effort": effort} if effort else {}),
             },
             launch_surface=body.launch_surface,
             session_id=body.session_id,

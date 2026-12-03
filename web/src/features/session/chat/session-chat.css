@@ -414,6 +414,15 @@
   min-width: 0;
 }
 
+/* The level the session was launched at, beside the model chip. Read-only
+   until effort can change mid-session. */
+.session-chat-effort {
+  flex: 0 0 auto;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .session-chat-composer-toolbar__spacer {
   flex: 1 1 auto;
 }

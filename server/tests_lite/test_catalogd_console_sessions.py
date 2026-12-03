@@ -960,6 +960,22 @@ def test_branch_create_persists_child_lineage_and_first_turn_together(tmp_path):
         assert db.query(LiveSessionRun).count() == 1
 
 
+def test_branch_runs_at_the_effort_its_parent_was_launched_with(tmp_path):
+    engine = create_catalog_engine(tmp_path / "catalog.db")
+    initialize_catalog_schema(engine)
+    parent_id, parent_thread_id, now = _seed_branch_parent(engine)
+    with Session(engine) as db:
+        db.get(LiveSessionThread, parent_thread_id).provider_config_json = '{"effort": "low", "model": "m"}'
+        db.commit()
+
+    request = _branch_request(parent_id, now=now)
+    result = CatalogStore(engine).create_branch_session(data=request)
+
+    assert result["turn"]["provider_config"]["effort"] == "low"
+    with Session(engine) as db:
+        assert '"effort": "low"' in db.get(LiveSessionThread, request["thread_id"]).provider_config_json
+
+
 def test_branch_create_replay_is_keyed_on_the_parent(tmp_path):
     """A retry must not create a second branch.
 

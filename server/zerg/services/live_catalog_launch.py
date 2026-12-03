@@ -39,6 +39,29 @@ logger = logging.getLogger(__name__)
 CONSOLE_PERMISSION_MODE = "bypass"
 
 
+# Reasoning effort Longhouse sets on a Console launch, per provider. Longhouse
+# owns the level so the app can show it before the session starts; a provider
+# missing here gets no effort and its own config decides. Claude: `--effort`.
+CONSOLE_EFFORT_LEVELS: dict[str, tuple[str, ...]] = {"claude": ("low", "medium", "high", "xhigh", "max")}
+CONSOLE_EFFORT_DEFAULT: dict[str, str] = {"claude": "high"}
+
+
+def resolve_console_effort(provider: str, requested: str | None) -> str | None:
+    """The effort a new Console session runs at: the request, else the provider default."""
+
+    levels = CONSOLE_EFFORT_LEVELS.get(provider)
+    effort = (requested or "").strip().lower() or None
+    if levels is None:
+        if effort is not None:
+            raise ValueError(f"{provider} Console sessions do not take a reasoning effort")
+        return None
+    if effort is None:
+        return CONSOLE_EFFORT_DEFAULT[provider]
+    if effort not in levels:
+        raise ValueError(f"effort must be one of: {', '.join(levels)}")
+    return effort
+
+
 def normalize_console_provider_config(provider_config: dict[str, object] | None) -> dict[str, object]:
     """Drop a ``permission_mode`` an older client still sends; Console ignores it."""
 

@@ -3875,6 +3875,11 @@ export interface components {
             /** Model */
             model?: string | null;
             /**
+             * Effort
+             * @description Reasoning effort for the session (Claude: low, medium, high, xhigh, max). Omitted: the provider default.
+             */
+            effort?: string | null;
+            /**
              * Launch Surface
              * @default web
              */
@@ -8085,6 +8090,11 @@ export interface components {
              * @description Model selected for future Console turns from the session's provider configuration. Distinct from usage_latest.model, which is the model the provider observed on the last completed turn.
              */
             selected_model?: string | null;
+            /**
+             * Selected Effort
+             * @description Reasoning effort Longhouse launches this Console session's provider with. Distinct from usage_latest.effort, which the provider recorded on its last reply.
+             */
+            selected_effort?: string | null;
             /** @description Model, effort and context size from the provider's last model response. */
             usage_latest?: components["schemas"]["UsageLatestResponse"] | null;
             /**
