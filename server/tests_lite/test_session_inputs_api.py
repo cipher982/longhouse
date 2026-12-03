@@ -1926,6 +1926,26 @@ def test_late_failure_fails_a_send_still_delivering(live_catalog, live_catalog_c
         asyncio.run(_clear_machine_control_registry())
 
 
+@pytest.mark.parametrize("code", ["turn_active", "input_not_claimed", "session_not_attached"])
+def test_late_refusal_before_delivery_returns_the_send_to_the_queue(code, live_catalog, live_catalog_client):  # noqa: F811
+    """The model never saw it, so a late refusal queues it as an on-time one does."""
+    try:
+        owner_id, session_id, command_id = _send_unanswered_helm_input(
+            live_catalog, live_catalog_client, email=f"late-{code}@test.local", client_request_id=f"late-{code}-1"
+        )
+
+        assert _deliver_late_reply(
+            owner_id=owner_id,
+            command_id=command_id,
+            ok=False,
+            error={"code": code, "message": "not now"},
+        )
+        receipt = _live_catalog_receipt(live_catalog, owner_id=owner_id, session_id=session_id, client_request_id=f"late-{code}-1")
+        assert receipt["status"] == INPUT_STATUS_QUEUED
+    finally:
+        asyncio.run(_clear_machine_control_registry())
+
+
 def test_late_reply_after_the_sweeper_verdict(live_catalog, live_catalog_client):  # noqa: F811
     """The sweeper already said "no answer". A late failure leaves that verdict
     alone; a late delivery overrides it."""

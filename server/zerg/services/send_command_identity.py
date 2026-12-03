@@ -36,6 +36,9 @@ _CONSOLE_STEER_SEPARATOR = ":steer:"
 # Error codes meaning the Machine Agent does not know whether the provider took
 # the input. They never settle a receipt.
 INDETERMINATE_REPLY_CODES = frozenset({"command_indeterminate", "delivery_unknown", "steer_outcome_unknown"})
+# Refusals before the model saw the text: the on-time path returns the input to
+# the queue for them (managed_control_dispatcher), so a late one does too.
+REFUSED_BEFORE_DELIVERY_CODES = frozenset({"session_not_attached", "turn_active", "input_not_claimed"})
 
 
 def managed_control_command_id(session_id: str, command_type: str, seed: str) -> str:
@@ -118,6 +121,8 @@ class SendReplyOutcome:
     delivered: bool
     error: str | None = None
     transcript_event_id: str | None = None
+    # Nothing reached the model: the input goes back to the queue, not to failed.
+    requeue: bool = False
 
 
 def send_reply_outcome(message: Mapping[str, Any], *, managed_control: bool) -> SendReplyOutcome | None:
@@ -153,4 +158,8 @@ def send_reply_outcome(message: Mapping[str, Any], *, managed_control: bool) -> 
     if code in INDETERMINATE_REPLY_CODES:
         return None
     text = str(error.get("message") or "").strip() or "Machine Agent control command failed"
-    return SendReplyOutcome(delivered=False, error=f"{code}: {text}" if code else text)
+    return SendReplyOutcome(
+        delivered=False,
+        error=f"{code}: {text}" if code else text,
+        requeue=code in REFUSED_BEFORE_DELIVERY_CODES,
+    )

@@ -423,7 +423,7 @@ class InputsMixin:
         finished = self.finish_queued_input(
             receipt_id=str(receipt["id"]),
             delivery_request_id=str(receipt["delivery_request_id"]),
-            status="delivered" if outcome.delivered else "failed",
+            status="delivered" if outcome.delivered else ("queued" if outcome.requeue else "failed"),
             error=None if outcome.delivered else (outcome.error or "session input delivery failed")[:500],
             durable_event_id=outcome.transcript_event_id,
         )
