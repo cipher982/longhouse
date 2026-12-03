@@ -736,6 +736,11 @@ pub(super) async fn execute_command(
                 "turn_id": summary.turn_id,
                 "turn_status": summary.turn_status,
             });
+            if let Some(event_id) = &summary.transcript_event_id {
+                // The rollout row this message became: the Runtime Host
+                // links the receipt to it by identity.
+                result[TRANSCRIPT_EVENT_ID_FIELD] = json!(event_id);
+            }
             if let (Some(name), Some(command)) = (summary.command.as_ref(), command.as_ref()) {
                 debug_assert_eq!(name, &command.name);
                 match summary.command_turn_started {

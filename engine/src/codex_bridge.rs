@@ -419,6 +419,14 @@ pub struct BridgeSendSummary {
     /// For a command: whether a model turn follows (None: it may).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command_turn_started: Option<bool>,
+    /// The id the bridge gave the message (`clientUserMessageId`); Codex
+    /// records it on the message's `user_message` event in the rollout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_user_message_id: Option<String>,
+    /// The rollout row the message became, read back once Codex wrote it
+    /// ([`rollout_user_row`]); the Runtime Host links the send by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_event_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -2507,6 +2515,8 @@ async fn handle_ipc_turn_start(
                 turn_status: "command".to_string(),
                 command: Some(command.name),
                 command_turn_started: turn,
+                client_user_message_id: None,
+                transcript_event_id: None,
             });
         }
     }
@@ -2523,11 +2533,15 @@ async fn handle_ipc_turn_start(
     // one slash.
     let text = crate::slash_input::message_text(text);
     let input = crate::codex_attachments::build_user_input_items(&text, &fetched);
+    // Codex records this id on the message's `user_message` event, right after
+    // the row it writes for the message: the sender finds its row by it.
+    let client_user_message_id = Uuid::new_v4().to_string();
     let response = match send_request_with_runtime(
         client,
         "turn/start",
         json!({
             "threadId": thread_id,
+            "clientUserMessageId": client_user_message_id,
             "input": input,
         }),
         config,
@@ -2569,6 +2583,8 @@ async fn handle_ipc_turn_start(
         turn_status,
         command: None,
         command_turn_started: None,
+        client_user_message_id: Some(client_user_message_id),
+        transcript_event_id: None,
     })
 }
 
@@ -2595,6 +2611,8 @@ pub async fn cmd_codex_bridge_send(config: BridgeSendConfig) -> Result<BridgeSen
             turn_status: "inProgress".to_string(),
             command: None,
             command_turn_started: None,
+            client_user_message_id: None,
+            transcript_event_id: None,
         });
     }
 
@@ -2605,7 +2623,18 @@ pub async fn cmd_codex_bridge_send(config: BridgeSendConfig) -> Result<BridgeSen
     #[cfg(unix)]
     if sock_path.exists() {
         match send_via_ipc(&sock_path, &config.text, &thread_id, &config.attachments).await {
-            Ok(summary) => return Ok(summary),
+            Ok(mut summary) => {
+                // Name the row the message became, once Codex writes it.
+                if let (Some(rollout), Some(client_id)) = (
+                    state.thread_path.as_deref(),
+                    summary.client_user_message_id.as_deref(),
+                ) {
+                    summary.transcript_event_id =
+                        await_rollout_user_row(Path::new(rollout), client_id, ROLLOUT_ROW_WAIT)
+                            .await;
+                }
+                return Ok(summary);
+            }
             Err(e) => {
                 // Only fall back on connection failures. If the daemon accepted the
                 // request but the reply was lost, retrying via direct WebSocket would
@@ -2687,6 +2716,8 @@ pub async fn cmd_codex_bridge_send(config: BridgeSendConfig) -> Result<BridgeSen
         turn_status,
         command: None,
         command_turn_started: None,
+        client_user_message_id: None,
+        transcript_event_id: None,
     })
 }
 
@@ -2776,7 +2807,104 @@ async fn send_via_ipc_inner(
         command_turn_started: response
             .get("command_turn_started")
             .and_then(Value::as_bool),
+        client_user_message_id: response
+            .get("client_user_message_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        transcript_event_id: None,
     })
+}
+
+/// How long a send waits for Codex to write its message to the rollout. Codex
+/// records the message as the turn starts, before it calls the model.
+const ROLLOUT_ROW_WAIT: Duration = Duration::from_secs(2);
+/// The most of a rollout one look reads, from its end.
+const ROLLOUT_SCAN_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Wait up to `wait` for [`rollout_user_row`].
+async fn await_rollout_user_row(rollout: &Path, client_id: &str, wait: Duration) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        let (path, id) = (rollout.to_path_buf(), client_id.to_string());
+        if let Some(row) = tokio::task::spawn_blocking(move || rollout_user_row(&path, &id))
+            .await
+            .ok()
+            .flatten()
+        {
+            return Some(row);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The event id of the rollout row a message became: `line-<offset>` of the
+/// user `message` response item Codex wrote just before the `user_message`
+/// event that carries the message's `client_id`. Longhouse's Codex parser
+/// gives a rollout line with no id of its own exactly that event id (its byte
+/// offset), so the row is named before it is shipped. Only whole lines count:
+/// Codex may be writing the next one.
+pub(crate) fn rollout_user_row(rollout: &Path, client_id: &str) -> Option<String> {
+    use std::io::{BufRead, Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(rollout).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut at = len.saturating_sub(ROLLOUT_SCAN_BYTES);
+    file.seek(SeekFrom::Start(at)).ok()?;
+    let mut reader = std::io::BufReader::new(file.take(len - at));
+    let mut line = Vec::new();
+    if at > 0 {
+        // Started inside a line: skip to the next whole one.
+        at += reader.read_until(b'\n', &mut line).ok()? as u64;
+    }
+    let marker = format!("\"{client_id}\"");
+    let mut user_row: Option<u64> = None;
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line).ok()?;
+        if read == 0 || line.last() != Some(&b'\n') {
+            return None;
+        }
+        let start = at;
+        at += read as u64;
+        let is_user_message_item = line
+            .windows(br#""role":"user""#.len())
+            .any(|window| window == br#""role":"user""#);
+        let names_client = line
+            .windows(marker.len())
+            .any(|window| window == marker.as_bytes());
+        if !is_user_message_item && !names_client {
+            continue;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        let payload = value.get("payload");
+        let kind = payload
+            .and_then(|payload| payload.get("type"))
+            .and_then(Value::as_str);
+        match (value.get("type").and_then(Value::as_str), kind) {
+            (Some("response_item"), Some("message"))
+                if payload
+                    .and_then(|payload| payload.get("role"))
+                    .and_then(Value::as_str)
+                    == Some("user") =>
+            {
+                user_row = Some(start);
+            }
+            (Some("event_msg"), Some("user_message"))
+                if payload
+                    .and_then(|payload| payload.get("client_id"))
+                    .and_then(Value::as_str)
+                    == Some(client_id) =>
+            {
+                return user_row.map(|offset| format!("line-{offset}"));
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -7583,6 +7711,56 @@ fn extract_in_progress_turn(thread: &Value) -> Option<&Value> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_message_is_the_user_row_codex_wrote_before_the_event_naming_its_client_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let rollout = temp.path().join("rollout.jsonl");
+        let user = |text: &str| {
+            json!({"type": "response_item", "payload": {"type": "message", "role": "user",
+                   "content": [{"type": "input_text", "text": text}]}})
+            .to_string()
+        };
+        let event = |text: &str, client_id: Option<&str>| {
+            let mut payload = json!({"type": "user_message", "message": text});
+            if let Some(client_id) = client_id {
+                payload["client_id"] = json!(client_id);
+            }
+            json!({"type": "event_msg", "payload": payload}).to_string()
+        };
+        let lines = [
+            json!({"type": "session_meta", "payload": {"id": "t"}}).to_string(),
+            // The person typed the same words in the terminal: no client id.
+            user("same words"),
+            event("same words", None),
+            json!({"type": "response_item", "payload": {"type": "message", "role": "assistant",
+                   "content": [{"type": "output_text", "text": "ok"}]}})
+            .to_string(),
+            user("same words"),
+            event("same words", Some("mine")),
+        ];
+        let mut written = String::new();
+        let mut offsets = Vec::new();
+        for line in &lines {
+            offsets.push(written.len());
+            written.push_str(line);
+            written.push('\n');
+        }
+        // Its event not written yet: no row to name.
+        let before_event = offsets[5];
+        std::fs::write(&rollout, &written[..before_event]).unwrap();
+        assert_eq!(rollout_user_row(&rollout, "mine"), None);
+        std::fs::write(&rollout, &written).unwrap();
+        assert_eq!(
+            rollout_user_row(&rollout, "mine"),
+            Some(format!("line-{}", offsets[4]))
+        );
+        assert_eq!(rollout_user_row(&rollout, "other"), None);
+        // A half-written event line is not read.
+        std::fs::write(&rollout, &written[..written.len() - 3]).unwrap();
+        assert_eq!(rollout_user_row(&rollout, "mine"), None);
+    }
+
     use super::*;
     use chrono::DateTime;
     use futures_util::{SinkExt, StreamExt};
