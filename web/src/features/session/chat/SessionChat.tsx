@@ -3061,8 +3061,6 @@ export function SessionChat({
     };
   }, [activityFeed, leafLive]);
   const composerObservedClock = formatClockTime(Date.parse(activity.observed_at ?? ""));
-  // The dock's status line is always there, so nothing the agent does moves it.
-  const composerHeadVisible = true;
   // Only an open, resting session continues from here; an ended one that
   // still accepts input keeps the caller's own placeholder.
   const dockPlaceholder =
@@ -3132,6 +3130,12 @@ export function SessionChat({
   // actions. Helm keeps the one-row composer; a second row appears only for a
   // control the user can change.
   const hasComposerToolbar = session.session_state.mode === "console";
+  // The dock's status line is always there, so nothing the agent does moves
+  // it. With a toolbar and room beside it, it rides in the toolbar row instead
+  // of a row of its own; at phone width, and when there is no toolbar, it
+  // keeps its own row above the input.
+  const statusInToolbar =
+    hasComposerToolbar && !showComposerUnavailableState && !isMobileComposer;
   const composerAttachButton = attachImagesEnabled ? (
     <AttachmentTray
       showThumbs={false}
@@ -3181,7 +3185,7 @@ export function SessionChat({
       {isManagedLocal && sentConfirmation && !outboxInTranscript ? (
         <span className="session-chat-sent-notice">Delivered</span>
       ) : null}
-      {!(isMobileComposer && composerHeadVisible) ? stopInterruptButton : null}
+      {isMobileComposer ? null : stopInterruptButton}
       {canSteerNow && canFollowUpNow ? (
         <Button
           type="button"
@@ -3251,6 +3255,86 @@ export function SessionChat({
         </svg>
       </Button>
     </>
+  );
+
+  const composerStatusLine = (
+    <div
+      className={`session-chat-composer__head${statusInToolbar ? " session-chat-composer__head--inline" : ""}`}
+      data-testid="session-chat-composer-head"
+    >
+      {/* A status line only while something is happening; idle lives in
+          the input's placeholder. While the composer is unavailable the
+          runtime-evidence strip still needs a home, so it rides here. */}
+      {showComposerUnavailableState ? null : composerState.tone === "live" || streamAhead ? (
+        <>
+          <StatusBulb state="working" />
+          <LiveLine
+            label={composerLeadLabel || composerState.text}
+            labelAt={executing ? session.session_state?.turn?.lead_call?.started_at ?? null : null}
+            running={runningCallCount > 1 ? null : runningRow}
+            activity={runningCallCount > 1 ? null : liveActivity}
+          />
+          {composerElapsedSeconds != null ? (
+            <span
+              className="session-chat-composer__turn-clock"
+              title="Time since your last message"
+              data-testid="session-chat-composer-turn-clock"
+            >
+              {formatElapsedClock(composerElapsedSeconds)}
+            </span>
+          ) : null}
+          {composerHeadDetail ? (
+            <span
+              className="session-chat-composer__head-detail"
+              title={composerHeadDetail}
+              data-testid="session-chat-composer-delegated-detail"
+            >
+              {composerHeadDetail}
+            </span>
+          ) : null}
+        </>
+      ) : composerState.tone === "attention" ? (
+        <>
+          <StatusBulb state="waiting" />
+          <span className="session-chat-composer__head-label">
+            {composerState.text}
+          </span>
+        </>
+      ) : composerState.tone === "unknown" ? (
+        <>
+          <StatusBulb state="unknown" />
+          <span className="session-chat-composer__head-label">
+            {composerState.text}
+          </span>
+          {composerObservedClock ? (
+            <span className="session-chat-composer__head-detail">
+              last observed at {composerObservedClock}
+            </span>
+          ) : null}
+        </>
+      ) : (
+        <span className="session-chat-composer__head-detail">{composerState.text}</span>
+      )}
+      <span className="session-chat-composer__chips">
+        <BackgroundTaskRoster
+          delegation={session.session_state?.delegation}
+          pendingBackgroundAgentCount={session.pending_background_agent_count}
+          nowMs={activityNowMs}
+          editedFilesLabel={editedFilesLabel}
+          editedFilesTitle={editedFilesTitle}
+        />
+      </span>
+      {isMobileComposer && stopInterruptButton ? (
+        <span className="session-chat-composer__head-stop">
+          {stopInterruptButton}
+        </span>
+      ) : null}
+      {composerHeaderAccessory && !statusInToolbar ? (
+        <span className="session-chat-composer__head-accessory">
+          {composerHeaderAccessory}
+        </span>
+      ) : null}
+    </div>
   );
 
   return (
@@ -3384,85 +3468,7 @@ export function SessionChat({
         onDragOver={attachmentInputEnabled ? handleComposerDragOver : undefined}
       >
         <span ref={leafRef} className="session-chat-composer__leaf" aria-hidden="true" />
-        {composerHeadVisible ? (
-          <div
-            className="session-chat-composer__head"
-            data-testid="session-chat-composer-head"
-          >
-            {/* A status line only while something is happening; idle lives in
-                the input's placeholder. While the composer is unavailable the
-                runtime-evidence strip still needs a home, so it rides here. */}
-            {showComposerUnavailableState ? null : composerState.tone === "live" || streamAhead ? (
-              <>
-                <StatusBulb state="working" />
-                <LiveLine
-                  label={composerLeadLabel || composerState.text}
-                  labelAt={executing ? session.session_state?.turn?.lead_call?.started_at ?? null : null}
-                  running={runningCallCount > 1 ? null : runningRow}
-                  activity={runningCallCount > 1 ? null : liveActivity}
-                />
-                {composerElapsedSeconds != null ? (
-                  <span
-                    className="session-chat-composer__turn-clock"
-                    title="Time since your last message"
-                    data-testid="session-chat-composer-turn-clock"
-                  >
-                    {formatElapsedClock(composerElapsedSeconds)}
-                  </span>
-                ) : null}
-                {composerHeadDetail ? (
-                  <span
-                    className="session-chat-composer__head-detail"
-                    title={composerHeadDetail}
-                    data-testid="session-chat-composer-delegated-detail"
-                  >
-                    {composerHeadDetail}
-                  </span>
-                ) : null}
-              </>
-            ) : composerState.tone === "attention" ? (
-              <>
-                <StatusBulb state="waiting" />
-                <span className="session-chat-composer__head-label">
-                  {composerState.text}
-                </span>
-              </>
-            ) : composerState.tone === "unknown" ? (
-              <>
-                <StatusBulb state="unknown" />
-                <span className="session-chat-composer__head-label">
-                  {composerState.text}
-                </span>
-                {composerObservedClock ? (
-                  <span className="session-chat-composer__head-detail">
-                    last observed at {composerObservedClock}
-                  </span>
-                ) : null}
-              </>
-            ) : (
-              <span className="session-chat-composer__head-detail">{composerState.text}</span>
-            )}
-            <span className="session-chat-composer__chips">
-              <BackgroundTaskRoster
-                delegation={session.session_state?.delegation}
-                pendingBackgroundAgentCount={session.pending_background_agent_count}
-                nowMs={activityNowMs}
-                editedFilesLabel={editedFilesLabel}
-                editedFilesTitle={editedFilesTitle}
-              />
-            </span>
-            {isMobileComposer && stopInterruptButton ? (
-              <span className="session-chat-composer__head-stop">
-                {stopInterruptButton}
-              </span>
-            ) : null}
-            {composerHeaderAccessory ? (
-              <span className="session-chat-composer__head-accessory">
-                {composerHeaderAccessory}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
+        {statusInToolbar ? null : composerStatusLine}
         <SessionChecklistStrip
           checklist={session.checklist}
           sessionId={session.id}
@@ -3651,6 +3657,11 @@ export function SessionChat({
                     data-testid="session-chat-composer-toolbar"
                   >
                     {composerAttachButton}
+                    {statusInToolbar ? (
+                      composerStatusLine
+                    ) : (
+                      <span className="session-chat-composer-toolbar__spacer" />
+                    )}
                     <ModelPicker
                       deviceId={session.device_id}
                       provider={session.provider}
@@ -3659,8 +3670,7 @@ export function SessionChat({
                       compact
                       testId="session-model-select"
                     />
-                    <span className="session-chat-composer-toolbar__spacer" />
-                    {!composerHeadVisible && composerHeaderAccessory ? (
+                    {statusInToolbar && composerHeaderAccessory ? (
                       <span className="session-chat-composer-row__accessory">
                         {composerHeaderAccessory}
                       </span>
@@ -3668,14 +3678,7 @@ export function SessionChat({
                     {composerActions}
                   </div>
                 ) : (
-                  <>
-                    {!composerHeadVisible && composerHeaderAccessory ? (
-                      <span className="session-chat-composer-row__accessory">
-                        {composerHeaderAccessory}
-                      </span>
-                    ) : null}
-                    {composerActions}
-                  </>
+                  composerActions
                 )}
               </div>
           </>

@@ -1392,6 +1392,42 @@
   position: relative;
   height: 28px;
 }
+/* Console dock at desktop width: the status line is the toolbar's middle,
+   between attach and the model, so the dock is two rows, not three. */
+.session-chat-composer__head--inline {
+  flex: 1 1 auto;
+  height: 32px;
+  padding-left: 4px;
+}
+.session-chat-composer__head--inline .session-chat-composer__head-label {
+  font-size: 13px;
+}
+/* Below 1100px the live line (and, on a phone, Stop) needs the room more than
+   the edited-file count does, so the count shows only from 1100px up. */
+@media (max-width: 1099px) {
+  .session-chat-composer__head .session-background-roster__files {
+    display: none;
+  }
+}
+/* The model changes rarely: quiet text with a caret, a chip only on hover or
+   while its menu is open. The live line beside it truncates first. */
+.session-chat-composer-toolbar .model-chip {
+  flex-shrink: 0;
+}
+.session-chat-composer-toolbar .model-chip > summary {
+  height: 28px;
+  padding: 0 8px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+.session-chat-composer-toolbar .model-chip > summary:hover,
+.session-chat-composer-toolbar .model-chip[open] > summary {
+  border-color: transparent;
+  background: var(--color-surface-elevated);
+  color: var(--color-text-primary);
+}
 /* Only a handle for the outside click; its children stay in the head's row. */
 .session-chat-live-root {
   display: contents;

@@ -2133,6 +2133,49 @@ export function buildSessionConsoleFixture(): SessionDetailFixture {
 }
 
 /**
+ * The console fixture mid-turn: a running call, background agents and Stop,
+ * so the console toolbar (attach, live line, model, actions) has a frame with
+ * everything in it at once.
+ */
+export function buildSessionConsoleRunningFixture(): SessionDetailFixture {
+  const fixture = buildSessionConsoleFixture();
+  const running = buildSessionRunningCallFixture(false);
+  const available = { state: "available" };
+  const notApplicable = { state: "unavailable", reason: "not_applicable" };
+  fixture.session.capabilities = {
+    ...(fixture.session.capabilities as JsonObject),
+    can_steer_active_turn: true,
+  };
+  fixture.session.last_activity_at = running.session.last_activity_at;
+  fixture.session.timeline_anchor_at = running.session.timeline_anchor_at;
+  fixture.session.session_state = makeSessionState({
+    mode: "console",
+    control: {
+      ownership: "owned",
+      connection: "connected",
+      actions: {
+        start_turn: available,
+        send_input: available,
+        interrupt: available,
+        terminate: { state: "unavailable", reason: "unsupported" },
+        reattach: { state: "unavailable", reason: "not_helm" },
+        resume: { state: "unavailable", reason: "not_helm" },
+        branch: notApplicable,
+      },
+    },
+  });
+  fixture.projection = running.projection;
+  fixture.thread.sessions = [fixture.session];
+  fixture.workspace = {
+    ...fixture.workspace,
+    session: fixture.session,
+    projection: fixture.projection,
+    thread: fixture.thread,
+  };
+  return fixture;
+}
+
+/**
  * Sends the transcript never recorded (Bug C, 2026-10-07): the Console session
  * where a steer and two phone sends were delivered but Claude never wrote them
  * down, so web showed none of them. Each receipt below is what the server

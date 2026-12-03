@@ -4730,6 +4730,60 @@ describe("SessionChat composer status", () => {
     expect(screen.queryByTestId("session-chat-composer-toolbar")).not.toBeInTheDocument();
   });
 
+  function consoleAtRest() {
+    const lastResultAt = "2026-10-06T02:21:00Z";
+    return makeSession({
+      session_state: makeSessionStateFacts({
+        access: "live_control",
+        mode: "console",
+        activity: "quiescent",
+        lastResultAt,
+        observedAt: lastResultAt,
+      }),
+    });
+  }
+
+  it("puts a console dock's status line in the toolbar row, beside the model", () => {
+    renderSessionChat({
+      session: consoleAtRest(),
+      composerHeaderAccessory: <span data-testid="evidence-accessory" />,
+    });
+
+    const toolbar = screen.getByTestId("session-chat-composer-toolbar");
+    const head = screen.getByTestId("session-chat-composer-head");
+    expect(head).toHaveTextContent(/Idle since/);
+    expect(toolbar).toContainElement(head);
+    expect(toolbar).toContainElement(screen.getByTestId("session-model-select"));
+    // The evidence icon follows the model, not the status text.
+    expect(head).not.toContainElement(screen.getByTestId("evidence-accessory"));
+    expect(toolbar).toContainElement(screen.getByTestId("evidence-accessory"));
+  });
+
+  it("keeps a console dock's status line on its own row at phone width", () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("max-width: 767px"),
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    try {
+      renderSessionChat({
+        session: consoleAtRest(),
+        composerHeaderAccessory: <span data-testid="evidence-accessory" />,
+      });
+      const head = screen.getByTestId("session-chat-composer-head");
+      expect(screen.getByTestId("session-chat-composer-toolbar")).not.toContainElement(head);
+      expect(head).toContainElement(screen.getByTestId("evidence-accessory"));
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
   it("keeps the caller's placeholder on a closed session that still takes input", () => {
     renderSessionChat({
       session: makeSession({
