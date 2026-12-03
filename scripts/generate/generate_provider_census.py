@@ -91,7 +91,8 @@ def build_census() -> dict:
             "distinct provider names from schemas/managed_providers.yml"
         ),
         "provider_names": providers,
-        "file_count": len(entries),
+        # No total: two commits that each add a file merge their entries cleanly
+        # but a count line keeps one side's number and goes stale with no conflict.
         "files": entries,
     }
 

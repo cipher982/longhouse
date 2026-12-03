@@ -12,9 +12,9 @@ Usage: ship.sh [--sha <commit>] [--branch <branch>] [--require-clean] [--wait]
 
 Pushes one exact commit SHA to the target branch and returns. A watcher on
 clifford (Sauron job longhouse-ship-watch) follows the SHA through CI, canary
-deploy and Terminal Truth and messages this Longhouse session
-($LONGHOUSE_MANAGED_SESSION_ID) only if one fails or the deadline passes with
-runs unfinished. The push registers that watch as the ref
+deploy and Terminal Truth, reruns a failed run once and hands a second failure
+or a missed deadline to a background CI fixer session. The pushing session is
+done once the push stands. The push registers that watch as the ref
 refs/ship/<sha>/<session>/<pushed-epoch>/<deadline-epoch>.
 
 --wait (make ship WAIT=1) keeps the old behavior: stay in the foreground and
@@ -221,9 +221,9 @@ cleanup_lock
 trap - EXIT
 
 # Register the watch. The pusher does not wait: the Sauron job
-# longhouse-ship-watch reads these refs, follows the exact SHA, and sends a
-# message to the session named in the ref only on failure or a missed deadline,
-# then writes refs/ship-done/<sha>. Refs outside refs/heads and refs/tags start
+# longhouse-ship-watch reads these refs, follows the exact SHA, reruns or hands a
+# failure to its CI fixer (naming the session in the ref for context), then
+# writes refs/ship-done/<sha>. Refs outside refs/heads and refs/tags start
 # no workflow. A failure to register is loud, never fatal: the push itself stands.
 register_watch() {
   local session="${LONGHOUSE_MANAGED_SESSION_ID:-none}" now deadline ref
@@ -233,15 +233,15 @@ register_watch() {
   deadline=$((now + DEADLINE_MIN * 60))
   ref="refs/ship/${SHA}/${session}/${now}/${deadline}"
   if git -C "$ROOT" push --quiet origin "${SHA}:${ref}" 2>/dev/null; then
-    echo "Watch registered for ${SHA:0:10} (session ${session}, deadline ${DEADLINE_MIN} min). You are messaged only on failure or a missed deadline." >&2
+    echo "Watch registered for ${SHA:0:10} (session ${session}, deadline ${DEADLINE_MIN} min). A failure goes to the CI fixer, not to you." >&2
   else
-    echo "WARNING: could not register the watch ref ${ref}; nothing will message you about ${SHA:0:10}. Follow it with: make ship-watch SHA=${SHA}" >&2
+    echo "WARNING: could not register the watch ref ${ref}; no fixer will follow ${SHA:0:10}. Follow it with: make ship-watch SHA=${SHA}" >&2
   fi
 }
 
 if [[ "$BRANCH" == "main" && "$WAIT" != "1" ]]; then
   register_watch || true
-  echo "Pushed ${SHA:0:10} to ${BRANCH}; not waiting. Move on. (make ship WAIT=1 blocks; make ship-watch SHA=${SHA} follows by hand.)" >&2
+  echo "Pushed ${SHA:0:10} to ${BRANCH}. Your task is done: report the SHA and stop. Do not wait for CI." >&2
   exit 0
 fi
 

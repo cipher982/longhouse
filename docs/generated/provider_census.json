@@ -9,7 +9,6 @@
     "opencode",
     "pi"
   ],
-  "file_count": 360,
   "files": [
     {
       "path": "desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/ActionSink.swift",

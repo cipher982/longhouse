@@ -54,14 +54,12 @@ A commit that spans lanes needs each lane run and verified on its own.
    `make prepush-gate`, `make ship ARGS=--gate` or
    `LONGHOUSE_PREPUSH_GATE=run git push`. Real-provider cells: `make prove`
    (`zerg-testing`).
-4. `make ship SHA=<full-sha>` pushes that exact SHA to main and returns. Move on.
-   The Sauron job `longhouse-ship-watch` on clifford messages this session
-   (`$LONGHOUSE_MANAGED_SESSION_ID`) only when a CI, canary or Terminal Truth run
-   fails or the deadline (`DEADLINE_MIN`, default 60) passes. Silence means green,
-   or a failure already fixed forward by a newer green run.
-5. `make ship WAIT=1 SHA=<full-sha>` blocks until a verdict; use it for a release
-   candidate or when the next step needs the deployed result. Already pushed:
-   `make ship-watch SHA=<full-sha>`.
+4. `make ship SHA=<full-sha>` pushes that exact SHA to main and returns. Your task
+   is done: report the SHA and stop. Do not wait for CI or the deploy. The Sauron
+   job `longhouse-ship-watch` reruns a failed run once and hands a second failure
+   to a background CI fixer session, which fixes main forward.
+5. `make ship WAIT=1 SHA=<full-sha>` blocks until a verdict; use it only when your
+   next step needs the deployed result (a release candidate, a live proof).
 6. From a topic worktree, rebase onto `origin/main` first and pass
    `ARGS="--branch main"`; otherwise `ship` pushes the topic branch and nothing
    deploys.
@@ -91,12 +89,10 @@ before `&&` (the pipe hides its exit status).
   WAN, not Longhouse (`control-plane/docs/runbooks/hosted-operations.md`).
 - A newer push supersedes a queued CI run and a waiting Release run; its release
   ships your change too.
-- When main goes red, nothing reverts it: the ship watcher messages the session
-  that shipped each covered commit. Fix forward with a new commit. One agent
-  claims the fix, lands it and posts the SHA; nobody else reruns. Diagnose a
-  failing check before owning it. If the notice says the failure is
-  infrastructure (full runner disk, lost runner, network timeout, rate limit),
-  rerun instead: `gh run rerun --failed <run-id>`.
+- A red main belongs to the CI fixer session the ship watch starts. If you are
+  that fixer: fix forward with a new commit, or rerun
+  (`gh run rerun --failed <run-id>`) when the failure is infrastructure (full
+  runner disk, lost runner, network timeout, rate limit).
 - Anchor every CI and deploy claim to an exact SHA, run id and live surface;
   "latest" may belong to another agent.
 - Call out schema changes and new required environment variables. For catalog,
@@ -110,8 +106,8 @@ All personal GitHub tokens of the cipher982 account share one 5000/h budget; on
 2026-11-15 agent watchers exhausted it and blocked every `gh` call for 15
 minutes. Never run `gh run watch` (it polls every 3 s, and several watchers add up
 even with `--interval 60`), and never poll GitHub more often than every 45 s.
-Wait with `make ship-watch SHA=<sha>` (ETag-cached, 45 s floor) or for the ship
-watcher's message; no `pgrep`/`curl` loops. `gh api rate_limit` is free.
+When you must wait, use `make ship-watch SHA=<sha>` (ETag-cached, 45 s floor);
+no `pgrep`/`curl` loops. `gh api rate_limit` is free.
 
 ## Reading the result
 

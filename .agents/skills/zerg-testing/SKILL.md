@@ -134,8 +134,8 @@ revision; a dirty worktree is refused and there is no local fallback.
 ## Waiting on GitHub
 
 All agents share one GitHub rate budget. Follow the rules in `zerg-ship` ("Waiting
-on GitHub"): no `gh run watch`, nothing faster than every 45 s, wait with
-`make ship-watch SHA=<sha>`.
+on GitHub"): no `gh run watch`, nothing faster than every 45 s. After `make ship`,
+do not wait for CI at all.
 
 ## Proof-run cleanup
 

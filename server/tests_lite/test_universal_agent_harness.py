@@ -4553,6 +4553,11 @@ def test_sixth_provider_is_discoverable_without_editing_this_module(tmp_path: Pa
         encoding="utf-8",
     )
 
+    # The real providers register when their modules are imported; under xdist
+    # this test can run before anything in its worker imported them.
+    from zerg.qa import provider_adapters
+
+    provider_adapters.load_all()
     assert "toy_sixth_provider" not in uah.ADAPTER_CLASS_BY_PROVIDER
     try:
         uah.discover_adapters([toy_module_path])

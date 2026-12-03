@@ -6905,22 +6905,34 @@ for line in sys.stdin:
         let temp = tempfile::tempdir().unwrap();
         let registry = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("claims"));
         let outbox = temp.path().join("outbox");
-        let (mut child, _actual_start) = spawn_fake_codex_process(temp.path());
+        let (child, _actual_start) = spawn_fake_codex_process(temp.path());
+        // Killed on every exit, a failed assert included, so a failure is not also a leak.
+        struct KillOnDrop(std::process::Child);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let child = KillOnDrop(child);
+        let pid = child.0.id();
         seed_codex_claim(
             &registry,
             "22222222-2222-4222-8222-222222222222",
-            Some(child.id()),
+            Some(pid),
             Some("Mon Jan  1 00:00:00 2024".to_string()),
+        );
+        // Only this test's own process: the whole table also holds every other
+        // test's short-lived children, which come and go while it is read.
+        let facts = crate::process_identity::try_collect_process_facts_for_pids(&[pid])
+            .expect("the fake Codex process is readable");
+        assert!(
+            facts.contains_key(&pid),
+            "fake Codex process missing from {facts:?}"
         );
 
         assert_eq!(
-            reconcile_codex_exec_claims(
-                &registry,
-                &outbox,
-                "cinder",
-                crate::process_identity::try_collect_process_facts_by_pid(),
-            )
-            .unwrap(),
+            reconcile_codex_exec_claims(&registry, &outbox, "cinder", Some(facts)).unwrap(),
             1
         );
         assert_eq!(
@@ -6931,8 +6943,6 @@ for line in sys.stdin:
                 .unwrap()["terminal_state"],
             "run_cancelled"
         );
-        child.kill().unwrap();
-        child.wait().unwrap();
     }
 
     /// A terminal is an actuator: settling a console turn dispatches the next

@@ -668,6 +668,30 @@ CONTAINER_CPUS = os.environ.get("LONGHOUSE_TEST_CPUS", "2")
 # memory limit is 2 GiB per CPU, never below the historical 4 GiB. It is a
 # ceiling, not a reservation.
 CONTAINER_MEMORY = os.environ.get("LONGHOUSE_TEST_MEMORY") or f"{max(4, 2 * math.ceil(float(CONTAINER_CPUS)))}g"
+
+
+def size_for_local_daemon() -> None:
+    """Size the guest from the Docker daemon when nobody sized it.
+
+    CI and remote.sh set LONGHOUSE_TEST_CPUS. Off CI it was unset, so a local run
+    on a 48-CPU workstation got the 2 CPU / 4 GiB shared-pod guest: the backend
+    suite ran two xdist workers and the engine compile was OOM-killed at 4 GiB.
+    A quarter of the daemon's CPUs (2 to 8) leaves room for several agents
+    testing at once; memory is 2 GiB per CPU, never more than a quarter of the
+    daemon's memory.
+    """
+    global CONTAINER_CPUS, CONTAINER_MEMORY
+    if os.environ.get("LONGHOUSE_TEST_CPUS") or os.environ.get("CI"):
+        return
+    info = docker("info", "--format", "{{.NCPU}} {{.MemTotal}}", check=False, capture_output=True, text=True)
+    try:
+        ncpu, mem_bytes = (int(value) for value in info.stdout.split())
+    except ValueError:
+        return
+    cpus = max(2, min(8, ncpu // 4))
+    CONTAINER_CPUS = str(cpus)
+    if not os.environ.get("LONGHOUSE_TEST_MEMORY"):
+        CONTAINER_MEMORY = f"{max(4, min(2 * cpus, mem_bytes // 4 // 2**30))}g"
 # The engine lanes are the same shape: ~1700 Rust tests plus the shipper E2E
 # open SQLite databases in tempdirs under /tmp, and on a disk-backed /tmp the
 # unit suite ran ~6x slower than the same guest locally. Their tempdirs are
@@ -975,6 +999,8 @@ def run_container(args: argparse.Namespace, options: dict[str, str]) -> int:
             receipt["source_archive_sha256"] = hashlib.file_digest(
                 source, "sha256"
             ).hexdigest()
+        size_for_local_daemon()
+        receipt["cpus"], receipt["memory"] = CONTAINER_CPUS, CONTAINER_MEMORY
         (receipt_dir / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
         env = test_environment(run_id, options)
         env.update(credentials)
@@ -1189,6 +1215,33 @@ def run_native(args: argparse.Namespace, options: dict[str, str]) -> int:
         )
 
 
+def remote_requested(args: argparse.Namespace) -> bool:
+    """LONGHOUSE_TEST_REMOTE=1 sends fixture lanes to the remote build host.
+
+    A workstation where several agents test at once sets it, so their test
+    containers run on the build host and not beside the agents. Live proofs,
+    ad-hoc commands and pinned images stay local; CI never forwards.
+    """
+    return (
+        os.environ.get("LONGHOUSE_TEST_REMOTE") == "1"
+        and not os.environ.get("CI")
+        and not (args.live or args.command or args.image or args.credentials or args.engine_binary or args.set)
+    )
+
+
+def run_remote(args: argparse.Namespace, options: dict[str, str]) -> int:
+    forwarded = dict(options)
+    for key in ("LONGHOUSE_TEST_CPUS", "LONGHOUSE_TEST_MEMORY", "PYTEST_XDIST_WORKERS"):
+        if os.environ.get(key):
+            forwarded[key] = os.environ[key]
+    command = [str(ROOT / "scripts/ops/remote.sh"), "run", "--timeout", str(args.timeout + 600)]
+    for key, value in sorted(forwarded.items()):
+        command += ["--env", f"{key}={value}"]
+    command.append(f"make {args.target}")
+    print(f"[test-isolation] {args.target}: remote build host (LONGHOUSE_TEST_REMOTE=1)", file=sys.stderr, flush=True)
+    return subprocess.call(command, cwd=ROOT)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", default="help")
@@ -1297,6 +1350,8 @@ def main() -> int:
             args.target == "test-e2e-onboarding" and sys.platform == "darwin"
         ):
             return run_native(args, options)
+        if remote_requested(args):
+            return run_remote(args, options)
         return run_container(args, options)
     except (
         ValueError,
