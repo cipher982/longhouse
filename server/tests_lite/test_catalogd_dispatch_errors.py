@@ -87,12 +87,15 @@ async def test_every_method_answers_malformed_and_null_params_exactly_as_recorde
     for method, outcome in zip(declared, nulls, strict=True):
         observed.setdefault(method, {})["declared_nulls"] = outcome
 
-    methods = sorted(set(golden) - set(_LAST)) + list(_LAST)
+    # Every recorded and every routed method, so one rewrite records a new
+    # method's malformed cases too (the recorded set alone took two passes).
+    routed = set(CatalogDaemon._METHODS) | set(CatalogDaemon._INLINE_METHODS)
+    methods = sorted((set(golden) | routed) - set(_LAST)) + list(_LAST)
     requests = [(method, dict(params)) for method in methods for params in _CASES.values()]
     malformed = iter(await _run(daemon_paths, "malformed", requests))
     for method in methods:
         for case in _CASES:
-            observed[method][case] = next(malformed)
+            observed.setdefault(method, {})[case] = next(malformed)
 
     if os.getenv("LONGHOUSE_WRITE_DISPATCH_GOLDEN") == "1":
         GOLDEN.write_text(json.dumps(observed, indent=1, sort_keys=True) + "\n")

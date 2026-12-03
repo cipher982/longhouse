@@ -146,7 +146,8 @@ observability-down: ## Stop the god-view observability stack
 # ---------------------------------------------------------------------------
 # Testing — run the tier that matches your change
 #
-#  make test              backend (server/)          ~2min in the default 2-CPU guest, ~45s with LONGHOUSE_TEST_CPUS=8 (memory follows, 2 GiB per CPU; ARGS=--shuffle=7 for a seeded order)
+#  make test              backend (server/)          7,000+ tests: 14 min in the default 2-CPU guest on a loaded cube-ws (2026-12-03), less with LONGHOUSE_TEST_CPUS=8 (memory follows, 2 GiB per CPU; ARGS=--shuffle=7 for a seeded order)
+#                         CI runs it on every push to main; before pushing, run the files you touched: make test-backend-single TEST=tests_lite/<file>.py
 #  make test-ios          iOS (ios/)                 ~1m
 #  make test-ios-session-open iOS tap-to-paint benchmark
 #  make test-mobile-chat  mobile chat focused path

@@ -123,6 +123,48 @@ build_scheme() {
   fi
 }
 
+# A plain-text list of every test the scheme ran and its result, beside the
+# bundle. The bundle needs Xcode to read, so off a Mac (where dispatched runs
+# are read) it could not say whether a given test ran; agents dispatched a
+# second run to find out. Best effort: a summary that cannot be written never
+# fails the run.
+write_test_list() {
+  local scheme="$1" bundle="$2"
+  local json="${RESULTS_DIR}/${scheme}.tests.json" list="${RESULTS_DIR}/${scheme}.tests.txt"
+  [[ -d "${bundle}" ]] || return 0
+  xcrun xcresulttool get test-results tests --path "${bundle}" --format json >"${json}" 2>/dev/null || return 0
+  python3 - "${json}" "${list}" <<'PY' || true
+import json
+import sys
+
+rows = []
+
+
+def walk(node, suite):
+    if isinstance(node, list):
+        for item in node:
+            walk(item, suite)
+        return
+    if not isinstance(node, dict):
+        return
+    kind = node.get("nodeType")
+    name = node.get("name", "?")
+    if kind == "Test Case":
+        rows.append(f"{node.get('result', '?'):<8} {suite}/{name}")
+        return
+    walk(node.get("children", []), name if kind == "Test Suite" else suite)
+
+
+walk(json.load(open(sys.argv[1], encoding="utf-8")).get("testNodes", []), "")
+counts = {}
+for row in rows:
+    counts[row.split()[0]] = counts.get(row.split()[0], 0) + 1
+with open(sys.argv[2], "w", encoding="utf-8") as out:
+    out.write("".join(line + "\n" for line in sorted(rows)))
+print("tests: " + ", ".join(f"{count} {result}" for result, count in sorted(counts.items())) + f" ({sys.argv[2]})")
+PY
+}
+
 test_scheme() {
   local scheme="$1"
   local result_bundle=""
@@ -148,6 +190,7 @@ test_scheme() {
 
   stage "${scheme}: test-without-building ${filters[*]-}"
   if [[ -n "${result_bundle}" ]]; then
+    local status=0
     xcodebuild \
       -project "${PROJECT_PATH}" \
       -scheme "${scheme}" \
@@ -156,7 +199,9 @@ test_scheme() {
       -enableCodeCoverage NO \
       -resultBundlePath "${result_bundle}" \
       ${filters[@]+"${filters[@]}"} \
-      test-without-building
+      test-without-building || status=$?
+    write_test_list "${scheme}" "${result_bundle}"
+    return "${status}"
   else
     xcodebuild \
       -project "${PROJECT_PATH}" \
