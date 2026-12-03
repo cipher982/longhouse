@@ -330,6 +330,9 @@ struct ModelSelectionView: View {
     let selectedModel: String?
     var currentDeviceId: String? = nil
     var machineNamesByDeviceId: [String: String] = [:]
+    // A live session's picker keeps "Default" (no model: the session goes on
+    // with the one it has). The launch sheet does not offer it.
+    var allowsDefault: Bool = true
     @Binding var loading: Bool
     @Binding var errorMessage: String?
     let onSelect: (String?) -> Void
@@ -378,24 +381,26 @@ struct ModelSelectionView: View {
 
     var body: some View {
         List {
-            Button {
-                onSelect(nil)
-                dismiss()
-            } label: {
-                HStack {
-                    Text("Default").foregroundStyle(Ember.text)
-                    Spacer()
-                    if selectedModel == nil {
-                        Image(systemName: "checkmark")
+            if allowsDefault {
+                Button {
+                    onSelect(nil)
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text("Default").foregroundStyle(Ember.text)
+                        Spacer()
+                        if selectedModel == nil {
+                            Image(systemName: "checkmark")
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("launch-model-row-default")
+                .accessibilityAddTraits(selectedModel == nil ? .isSelected : [])
+                .listRowBackground(Ember.card)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("launch-model-row-default")
-            .accessibilityAddTraits(selectedModel == nil ? .isSelected : [])
-            .listRowBackground(Ember.card)
 
             if loading {
                 ProgressView("Loading recent models…")

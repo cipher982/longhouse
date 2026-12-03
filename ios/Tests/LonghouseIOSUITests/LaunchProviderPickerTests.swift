@@ -55,7 +55,7 @@ final class LaunchProviderPickerTests: FixtureUITestCase {
     }
 
     /// The model row says what it is, and its chooser lists recent models with when each
-    /// was last used. The provider row directly above already reads "Coding agent", so a
+    /// was last used, the newest one chosen and no blind "Default". The provider row directly above already reads "Coding agent", so a
     /// bare provider name or a "Coding model" subtitle on the model row reads as a
     /// near-duplicate label rather than as an answer about which model will run.
     func testModelRowStatesTheChoiceAndListsRecentModels() {
@@ -73,6 +73,11 @@ final class LaunchProviderPickerTests: FixtureUITestCase {
         open(picker: "launch-model-picker", pushed: "Choose Model", in: app)
         let recent = app.buttons["launch-model-row-gpt-5.6-luna"]
         XCTAssertTrue(recent.waitToExist(timeout: 5), "Model chooser did not list the recent model.")
+        XCTAssertTrue(recent.isSelected, "The newest recent model is not the one chosen.")
+        XCTAssertFalse(
+            app.buttons["launch-model-row-default"].exists,
+            "The launch chooser still offers a Default that hides which model will run."
+        )
         XCTAssertTrue(
             app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Last used '")).firstMatch.waitToExist(timeout: 3),
             "Recent model did not render a relative last-used label."

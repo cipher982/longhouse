@@ -51,6 +51,9 @@ struct LaunchSessionSheet: View {
 
     @State private var selectedDeviceId: String = ""
     @State private var selectedProvider: String = ""
+    // The agent last picked by hand. A machine that cannot run it falls back
+    // to its own default, and the next machine that can gets it back.
+    @State private var preferredProvider: String = ""
     @State private var selectedModel: String?
     @State private var recentModels: [RecentModel]
     @State private var loadingModels = false
@@ -81,6 +84,7 @@ struct LaunchSessionSheet: View {
         self.onLaunched = onLaunched
         _machines = State(initialValue: previewMachines ?? [])
         _recentModels = State(initialValue: previewRecentModels ?? [])
+        _selectedModel = State(initialValue: previewRecentModels?.first?.model)
         _workspaces = State(initialValue: previewWorkspaces ?? [])
         if let selected = preselectedDeviceId,
            let machine = previewMachines?.first(where: { $0.deviceId == selected }) {
@@ -122,8 +126,11 @@ struct LaunchSessionSheet: View {
         return value.isEmpty ? nil : value
     }
 
+    // No "Default": a new session with no model runs whatever the machine's
+    // config says, which the reader cannot see. The newest model the agent
+    // reported is filled in once the recent list loads.
     private var selectedModelTitle: String {
-        normalizedModel ?? "Default"
+        normalizedModel ?? (loadingModels ? "Loading models…" : "Choose a model")
     }
 
     private var availableProviders: [String] {
@@ -226,6 +233,7 @@ struct LaunchSessionSheet: View {
                                 selectedProvider: selectedProvider,
                                 displayName: providerDisplayName
                             ) { provider in
+                                preferredProvider = provider
                                 selectedProvider = provider
                                 selectedModel = nil
                                 recentModels = []
@@ -271,6 +279,7 @@ struct LaunchSessionSheet: View {
                             machineNamesByDeviceId: Dictionary(
                                 uniqueKeysWithValues: machines.map { ($0.deviceId, $0.machineName) }
                             ),
+                            allowsDefault: false,
                             loading: $loadingModels,
                             errorMessage: $modelError
                         ) { model in
@@ -283,12 +292,7 @@ struct LaunchSessionSheet: View {
                             // The provider row directly above already says
                             // "Coding agent", so "Coding model" here read as a
                             // near-duplicate label rather than as an answer.
-                            // Name the row, and when nothing is pinned say why
-                            // no model name appears: the agent's own config on
-                            // that machine decides.
-                            subtitle: normalizedModel == nil
-                                ? "Model · let \(providerDisplayName(selectedProvider)) on this machine choose"
-                                : "Model · set for this session",
+                            subtitle: normalizedModel == nil ? "Model" : "Model · set for this session",
                             showsChevron: true
                         )
                     }
@@ -435,8 +439,14 @@ struct LaunchSessionSheet: View {
 
     private func selectMachine(_ machine: MachineDirectoryEntry) {
         selectedDeviceId = machine.deviceId
-        selectedProvider = machine.defaultProvider ?? ""
-        selectedModel = nil
+        let kept = [preferredProvider, selectedProvider].first {
+            !$0.isEmpty && machine.consoleLaunchProviders.contains($0)
+        }
+        let nextProvider = kept ?? machine.defaultProvider ?? ""
+        if nextProvider != selectedProvider {
+            selectedProvider = nextProvider
+            selectedModel = nil
+        }
         recentModels = []
         modelError = nil
         cwd = ""
@@ -517,6 +527,9 @@ struct LaunchSessionSheet: View {
             let models = try await api.recentModels(deviceId: deviceId, provider: provider)
             guard !Task.isCancelled, deviceId == selectedDeviceId, provider == selectedProvider else { return }
             recentModels = models
+            if normalizedModel == nil, let newest = models.first?.model {
+                selectedModel = newest
+            }
         } catch {
             guard deviceId == selectedDeviceId, provider == selectedProvider else { return }
             recentModels = []
@@ -586,7 +599,9 @@ struct LaunchSessionSheet: View {
               let result = try? await api.listMachines() else { return }
         machines = result
         if let machine = selectedMachine, !machine.consoleLaunchProviders.contains(selectedProvider) {
-            selectedProvider = machine.defaultProvider ?? ""
+            selectedProvider = machine.consoleLaunchProviders.contains(preferredProvider)
+                ? preferredProvider
+                : machine.defaultProvider ?? ""
             selectedModel = nil
             recentModels = []
             modelError = nil
