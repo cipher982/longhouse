@@ -30,11 +30,11 @@ Cursor has no scripted model (its CLI talks only to Cursor's servers), so its ce
 received" is its prompt log. That proves Longhouse's half (the exact command typed at an idle prompt, the session freed
 after), not Cursor's own handling of the command.
 
-``repeat_message`` (the providers in ``IDENTITY_LINK_PROVIDERS``, Helm and Console): the same words are sent twice
+``repeat_message`` (the cells in ``IDENTITY_LINK_CELLS``): the same words are sent twice
 through the app's input route, the second after the first turn ended. Each send's receipt must link to a transcript
 event of its own: text and time cannot tell the two apart (the server leaves a tie unlinked), so only a link by identity
-passes. For Claude each linked event must also be a user row in Claude's own transcript carrying the words, and the two
-rows must differ. Claude Helm then sends the same words twice more while a slow ``UserPromptSubmit`` hook (the
+passes. Each linked event must also be a user row in the provider's own transcript carrying the words (Claude's project
+JSONL, Pi's and OMP's session entries), and the two rows must differ. Claude Helm then sends the same words twice more while a slow ``UserPromptSubmit`` hook (the
 workspace's own settings, matching ``SLOW_PROMPT_MARKER``) holds Claude's prompt open past the Machine Agent's wait: the
 first of them returns before its turn opens, so its response cannot name its row, and the second enters that open turn
 before the first is linked, so text and time tie. Only the row the Machine Agent reports after the send returned links
@@ -62,6 +62,7 @@ from uuid import NAMESPACE_URL
 from uuid import uuid5
 
 from zerg.qa.pty_session import ProviderPtySession
+from zerg.qa.terminal_truth_lanes import TRANSCRIPT_ROOTS
 from zerg.qa.terminal_truth_lanes import RuntimeApi
 from zerg.qa.terminal_truth_providers import ANTIGRAVITY_HELM_USER_ARGS
 from zerg.qa.terminal_truth_providers import CODEX_HELM_FLAGS
@@ -108,9 +109,15 @@ def input_event_id(session_id: str, client_request_id: str) -> str:
     return str(uuid5(NAMESPACE_URL, f"longhouse:input:{str(session_id).strip().lower()}:{client_request_id}"))
 
 
-# Providers whose sends Longhouse links to their transcript events by identity (session_input_links): repeat_message
-# measures these. Every other provider falls back to text and time, which leaves a repeated message unlinked.
-IDENTITY_LINK_PROVIDERS = frozenset({"claude"})
+# The cells whose sends Longhouse links to their transcript events by identity (session_input_links), by provider and
+# mode: repeat_message measures these. Every other cell falls back to text and time, which leaves a repeated message
+# unlinked.
+IDENTITY_LINK_CELLS: dict[str, frozenset[str]] = {
+    "claude": frozenset({"helm", "console"}),
+    "pi": frozenset({"helm"}),
+    "omp": frozenset({"helm"}),
+}
+IDENTITY_LINK_PROVIDERS = frozenset(IDENTITY_LINK_CELLS)
 LINK_WAIT_S = 60.0  # a delivered send to its receipt naming the event it became
 # Claude Helm's queued sends: a prompt carrying this marker waits SLOW_PROMPT_S in a UserPromptSubmit hook, well past the
 # Machine Agent's wait for its turn to open (ECHO_TURN_WAIT, 1.5 s), so its send returns before its row exists.
@@ -201,36 +208,52 @@ def plan_repeat_cell(spec: CellSpec, nonce: str) -> CommandPlan:
         return CommandPlan(
             spec, nonce, not_measured=f"{spec.provider} sends are linked by text and time, which cannot tell a repeated message apart"
         )
-    if spec.mode not in ("helm", "console"):
-        return CommandPlan(spec, nonce, not_measured="the repeat_message scenario runs Helm and Console cells (Shadow has no input path)")
+    if spec.mode not in IDENTITY_LINK_CELLS[spec.provider]:
+        return CommandPlan(
+            spec,
+            nonce,
+            not_measured=f"{spec.provider} {spec.mode} sends are linked by text and time, which cannot tell a repeated message apart",
+        )
     plan = CommandPlan(spec, nonce)
     plan.turns = [{"id": f"{spec.key}:rep", "match": f"TTREP{nonce}", "match_scope": "latest", "reply": f"TTREPOK{nonce} noted"}]
     return plan
 
 
 def transcript_user_rows(home: Path, provider: str, *, with_origin: bool = False) -> dict[str, str]:
-    """uuid -> text of every user row in the provider's own transcripts under ``home`` (Claude only).
+    """Row id -> text of every user row in the provider's own transcripts under ``home``.
 
-    ``with_origin`` keeps only rows the Longhouse mod submitted as the user's words (``origin`` plugin ``longhouse``).
+    Claude: the project JSONL rows by ``uuid``. Pi and OMP: the session file's message entries by ``id``.
+    ``with_origin`` (Claude) keeps only rows the Longhouse mod submitted as the user's words (``origin`` plugin
+    ``longhouse``).
     """
 
     rows: dict[str, str] = {}
-    if provider != "claude":
-        return rows
-    for path in sorted((home / ".claude" / "projects").rglob("*.jsonl")):
-        with contextlib.suppress(OSError):
-            for line in path.read_text(errors="replace").splitlines():
-                with contextlib.suppress(ValueError, AttributeError):
-                    row = json.loads(line)
-                    if row.get("type") != "user" or not isinstance(row.get("uuid"), str):
-                        continue
-                    origin = row.get("origin") or {}
-                    if with_origin and not (origin.get("kind") == "plugin" and origin.get("name") == "longhouse" and origin.get("asUser")):
-                        continue
-                    content = (row.get("message") or {}).get("content")
-                    if isinstance(content, list):
-                        content = "".join(str(block.get("text") or "") for block in content if isinstance(block, dict))
-                    rows[row["uuid"]] = str(content or "")
+    roots = {"claude": (".claude/projects",), "pi": TRANSCRIPT_ROOTS["pi"], "omp": TRANSCRIPT_ROOTS["omp"]}.get(provider, ())
+    for root in roots:
+        for path in sorted((home / root).rglob("*.jsonl")):
+            with contextlib.suppress(OSError):
+                for line in path.read_text(errors="replace").splitlines():
+                    with contextlib.suppress(ValueError, AttributeError):
+                        row = json.loads(line)
+                        if provider == "claude":
+                            row_id, message = row.get("uuid"), row.get("message") or {}
+                            if row.get("type") != "user":
+                                continue
+                            origin = row.get("origin") or {}
+                            if with_origin and not (
+                                origin.get("kind") == "plugin" and origin.get("name") == "longhouse" and origin.get("asUser")
+                            ):
+                                continue
+                        else:
+                            row_id, message = row.get("id"), row.get("message") or {}
+                            if row.get("type") != "message" or message.get("role") != "user":
+                                continue
+                        if not isinstance(row_id, str):
+                            continue
+                        content = message.get("content")
+                        if isinstance(content, list):
+                            content = "".join(str(block.get("text") or "") for block in content if isinstance(block, dict))
+                        rows[row_id] = str(content or "")
     return rows
 
 
@@ -312,11 +335,13 @@ def repeat_checks(
     events = [linked[request_id] for request_id in request_ids]
     checks.append(("each send's receipt links to the transcript event it became", all(events), json.dumps(linked)))
     checks.append(("the two sends link to two different events", len({e for e in events if e}) == 2, json.dumps(events)))
-    if plan.spec.provider == "claude" and all(events):
-        rows = transcript_user_rows(home, "claude")
+    if all(events):
+        rows = transcript_user_rows(home, plan.spec.provider)
         found = {event: rows.get(str(event)) for event in events}
         ok = all(text is not None and plan.repeat in text for text in found.values())
-        checks.append(("each linked event is a user row in Claude's own transcript carrying the words", ok, json.dumps(found)[:400]))
+        checks.append(
+            (f"each linked event is a user row in {plan.spec.provider}'s own transcript carrying the words", ok, json.dumps(found)[:400])
+        )
     if console:
         derived = {request_id: input_event_id(sid, request_id) for request_id in request_ids}
         ok = all(linked[request_id] == derived[request_id] for request_id in request_ids)
