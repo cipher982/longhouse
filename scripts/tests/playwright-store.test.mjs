@@ -208,13 +208,50 @@ test("real playwright-core: dry-run parsing finds the pinned revision's director
 
 test("every script and config that launches a browser goes through the store", () => {
   const files = execFileSync("git", ["ls-files", "-co", "--exclude-standard"], { cwd: ROOT, encoding: "utf8" }).split("\n").filter(Boolean);
-  const imports = /(from\s+['"](@playwright\/test|playwright|playwright-core)['"])|require\(['"](playwright|@playwright\/test|playwright-core)['"]\)/;
+  const pkg = "(@playwright\\/test|playwright|playwright-core)";
+  const imports = new RegExp(`(from\\s+['"]${pkg}['"])|require\\(['"]${pkg}['"]\\)`);
+  // A value import, as opposed to `import type`. Bun evaluates CommonJS
+  // Playwright before any ES module in the graph, so this loads Playwright
+  // before the store module runs and it looks in ~/.cache/ms-playwright.
+  const valueImport = new RegExp(`^\\s*import\\s+(?!type\\s)[^;]*?from\\s+['"]${pkg}['"]|require\\(['"]${pkg}['"]\\)`, "m");
+  // The Playwright CLI loads Playwright before it loads a config, so a config
+  // only has to put the store path in the env its workers inherit.
+  const config = /(^|\/)playwright[^/]*\.config\.[cm]?[jt]s$/;
   const skip = /(\.spec\.|\/tests?\/|\/specs?\/|node_modules|^scripts\/playwright-store)/;
   const missing = [];
+  const direct = [];
   for (const rel of files) {
-    if (!/\.(ts|mjs|js)$/.test(rel) || skip.test(rel) || !fs.existsSync(path.join(ROOT, rel))) continue;
+    if (!/\.(ts|mts|cts|mjs|cjs|js)$/.test(rel) || skip.test(rel) || !fs.existsSync(path.join(ROOT, rel))) continue;
     const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
     if (imports.test(src) && !/playwright-store-auto(-webkit)?\.mjs/.test(src)) missing.push(rel);
+    if (!config.test(rel) && valueImport.test(src)) direct.push(rel);
   }
   assert.deepEqual(missing, [], `these import Playwright without ../playwright-store-auto.mjs, so they bypass the private store and its install lock:\n${missing.join("\n")}`);
+  assert.deepEqual(
+    direct,
+    [],
+    `these import a browser from Playwright itself; under Bun that loads Playwright before the store applies, so it looks in ~/.cache/ms-playwright. ` +
+      `Use \`import { chromium } from "<rel>/scripts/playwright-store-auto.mjs"\` (webkit: playwright-store-auto-webkit.mjs) and \`import type\` for types:\n${direct.join("\n")}`,
+  );
+});
+
+test("under Bun, Playwright from loadPlaywright() looks in the store", (t) => {
+  if (spawnSync("bun", ["--version"]).status !== 0) return t.skip("bun is not installed");
+  if (!fs.existsSync(path.join(ROOT, "node_modules/playwright/package.json"))) return t.skip("run bun install first");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pw-store-bun-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const probe = path.join(dir, "probe.ts");
+  fs.writeFileSync(
+    probe,
+    `import { loadPlaywright, storeDir } from ${JSON.stringify(STORE_CLI)};\n` +
+      `const { chromium } = loadPlaywright();\n` +
+      `console.log(JSON.stringify({ store: storeDir(), exe: chromium.executablePath() }));\n`,
+  );
+  // Unset at process start, as under a bare `bun script.ts`: the store path
+  // only exists once our module has run.
+  const env = { ...process.env };
+  delete env.PLAYWRIGHT_BROWSERS_PATH;
+  const out = execFileSync("bun", [probe], { env, encoding: "utf8" }).trim();
+  const { store, exe } = JSON.parse(out.split("\n").pop());
+  assert.ok(exe.startsWith(store + path.sep), `chromium ${exe} must come from the store ${store}`);
 });
