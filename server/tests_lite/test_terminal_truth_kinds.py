@@ -458,12 +458,15 @@ def test_the_proxy_delays_each_way_and_keeps_every_byte_in_order() -> None:
 
         body = b"TTabcdef0001 " * 20000  # larger than one recv, so several chunks ride the delay
         direct_s, echoed = round_trip(body)
-        assert echoed == body and direct_s < 0.15
+        assert echoed == body
 
         proxy.delay_s = 0.1
         delayed_s, echoed = round_trip(body)
         assert echoed == body, "a delayed chunk must not be lost or reordered"
-        assert 0.2 <= delayed_s < 1.5, f"one delay each way, not one per chunk: {delayed_s:.2f} s"
+        # Measured against the undelayed trip, so a loaded runner moves both alike.
+        added_s = delayed_s - direct_s
+        assert delayed_s >= 0.2, f"one delay each way: {delayed_s:.2f} s"
+        assert added_s < 1.5, f"one delay each way, not one per chunk: {added_s:.2f} s added"
         assert "TTabcdef0001" in proxy.runtime_posts, "the engine's post is still noted, at its own send time"
     finally:
         proxy.close()

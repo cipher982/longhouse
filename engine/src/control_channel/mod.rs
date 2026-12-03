@@ -3788,7 +3788,11 @@ printf '{{"type":"result","subtype":"success","is_error":false}}\n'
                         "message": {
                             "role": "user",
                             "content": [{"type": "text", "text": "private prompt"}]
-                        }
+                        },
+                        "uuid": crate::input_identity::input_event_id(
+                            &session_id,
+                            &format!("request-{run_id}")
+                        )
                     })
                 );
                 assert_eq!(
