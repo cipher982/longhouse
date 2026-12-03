@@ -3126,9 +3126,11 @@ def test_mid_turn_auto_steers_the_running_turn(live_catalog, live_catalog_client
 
 
 def test_mid_turn_auto_whose_steer_is_refused_waits_for_the_boundary(live_catalog, live_catalog_client):  # noqa: F811
-    """The turn ended between the observation and the steer: `auto` queues, it never fails."""
+    """The running turn refused the steer (someone is typing in the terminal): `auto`
+    queues for the boundary, it never fails. A turn_ended refusal starts the next turn
+    instead (``test_auto_whose_steer_met_a_finished_turn_starts_the_next_turn_at_once``)."""
 
-    email = "live-auto-turn-ended@test.local"
+    email = "live-auto-steer-refused@test.local"
     owner_id = live_catalog.create_user(email)
     cookies = {"longhouse_session": live_catalog.browser_cookie(owner_id=owner_id, email=email)}
     session_id = _seed_live_catalog_session(
@@ -3138,7 +3140,7 @@ def test_mid_turn_auto_whose_steer_is_refused_waits_for_the_boundary(live_catalo
         device_id="codex-machine-control",
         activity_kind="running",
     )
-    websocket = _TurnEndedMachineWebSocket()
+    websocket = _TypingInTerminalMachineWebSocket()
     asyncio.run(
         get_machine_control_channel_registry().register(
             owner_id=owner_id,
@@ -3153,19 +3155,162 @@ def test_mid_turn_auto_whose_steer_is_refused_waits_for_the_boundary(live_catalo
     try:
         resp = live_catalog_client.post(
             f"/sessions/{session_id}/input",
-            json={"text": "too late", "intent": "auto", "client_request_id": "codex-auto-turn-ended-1"},
+            json={"text": "while typing", "intent": "auto", "client_request_id": "codex-auto-steer-refused-1"},
             cookies=cookies,
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["outcome"] == "queued"
+        assert [frame["command_type"] for frame in websocket.sent] == ["session.steer_text"]
         receipt = _live_catalog_receipt(
             live_catalog,
             owner_id=owner_id,
             session_id=session_id,
-            client_request_id="codex-auto-turn-ended-1",
+            client_request_id="codex-auto-steer-refused-1",
         )
         assert receipt["status"] == INPUT_STATUS_QUEUED
     finally:
+        asyncio.run(_clear_machine_control_registry())
+
+
+class _ClaudeTurnEndedSteerMachineWebSocket:
+    """Fake Machine Agent with the engine's exact answers from the 2026-12-03 prove run.
+
+    A steer that lands after Claude finished its turn is refused with
+    ``turn_ended`` (``ok: false``); a send starts a turn and succeeds.
+    """
+
+    def __init__(self):
+        self.sent: list[dict[str, object]] = []
+
+    async def send_json(self, message):
+        self.sent.append(message)
+        if message["command_type"] == "session.steer_text":
+            result = {
+                "type": "command_result",
+                "command_id": message["command_id"],
+                "ok": False,
+                "error": {"code": "turn_ended", "message": "Claude has no active turn to steer"},
+            }
+        else:
+            result = {
+                "type": "command_result",
+                "command_id": message["command_id"],
+                "ok": True,
+                "result": {"exit_code": 0, "stdout": "", "stderr": "", "owner_input_turn_started": True},
+            }
+        await get_machine_control_channel_registry().complete_command(result)
+
+
+def _register_claude_turn_ended_machine(owner_id: int) -> _ClaudeTurnEndedSteerMachineWebSocket:
+    websocket = _ClaudeTurnEndedSteerMachineWebSocket()
+    asyncio.run(
+        get_machine_control_channel_registry().register(
+            owner_id=owner_id,
+            device_id=LIVE_CATALOG_DEVICE_ID,
+            machine_name=LIVE_CATALOG_DEVICE_ID,
+            engine_build="test-engine",
+            supports=["claude.send", "claude.steer"],
+            websocket=websocket,
+        )
+    )
+    return websocket
+
+
+def test_auto_whose_steer_met_a_finished_turn_starts_the_next_turn_at_once(
+    live_catalog,
+    live_catalog_client,  # noqa: F811
+):
+    """2026-12-03 prove run (claude/helm:repeat_message): a second Send arrived as the
+    first turn ended. The served state still read the turn as running, so the send was
+    routed as a steer; Claude answered ``turn_ended``; the receipt was parked ``queued``
+    and stayed there until the session was killed two minutes later. The drain and the
+    previous send's turn-start lock both wait on that same served state.
+
+    The engine's ``turn_ended`` is the boundary: `auto` starts the next turn with the
+    message right away, as a send, exactly once, without the user doing anything.
+    """
+
+    from zerg.services.session_kernel_projection import session_lock_scope_id
+
+    email = "live-auto-turn-ended-send@test.local"
+    owner_id = live_catalog.create_user(email)
+    cookies = {"longhouse_session": live_catalog.browser_cookie(owner_id=owner_id, email=email)}
+    # Served state: a turn is running, and it does not catch up during the test.
+    session_id = _seed_live_catalog_session(live_catalog, owner_id=owner_id, activity_kind="running")
+    websocket = _register_claude_turn_ended_machine(owner_id)
+    # The previous send's watcher still holds the turn-start lock for the turn that ended.
+    lock_scope_id = session_lock_scope_id(session_id)
+    assert asyncio.run(session_lock_manager.acquire(session_id=lock_scope_id, holder="previous-send", ttl_seconds=300))
+
+    try:
+        request = {"text": "same words", "intent": "auto", "client_request_id": "claude-auto-turn-ended-1"}
+        resp = live_catalog_client.post(f"/sessions/{session_id}/input", json=request, cookies=cookies)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["outcome"] == "sent", body
+        assert body["intent"] == "auto", "the response names what was applied: a send, not a steer"
+        assert [frame["command_type"] for frame in websocket.sent] == ["session.steer_text", "session.send_text"]
+        assert websocket.sent[1]["payload"]["text"] == "same words"
+
+        receipt = _live_catalog_receipt(
+            live_catalog,
+            owner_id=owner_id,
+            session_id=session_id,
+            client_request_id="claude-auto-turn-ended-1",
+        )
+        assert receipt["id"] == body["live_input_id"]
+        assert receipt["status"] == INPUT_STATUS_DELIVERED
+
+        replay = live_catalog_client.post(f"/sessions/{session_id}/input", json=request, cookies=cookies)
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["live_input_id"] == body["live_input_id"]
+        assert len(websocket.sent) == 2, "exactly once: a replay is the same operation"
+    finally:
+        asyncio.run(session_lock_manager.release(lock_scope_id))
+        asyncio.run(_clear_machine_control_registry())
+
+
+def test_auto_whose_steer_met_a_finished_turn_still_waits_behind_an_older_queued_message(
+    live_catalog,
+    live_catalog_client,  # noqa: F811
+):
+    """Turn starts stay in order: with an older message queued, the refused `auto`
+    send waits for the drain behind it instead of overtaking it."""
+
+    from zerg.services.session_kernel_projection import session_lock_scope_id
+
+    email = "live-auto-turn-ended-order@test.local"
+    owner_id = live_catalog.create_user(email)
+    cookies = {"longhouse_session": live_catalog.browser_cookie(owner_id=owner_id, email=email)}
+    session_id = _seed_live_catalog_session(live_catalog, owner_id=owner_id, activity_kind="running")
+    websocket = _register_claude_turn_ended_machine(owner_id)
+
+    try:
+        older = live_catalog_client.post(
+            f"/sessions/{session_id}/input",
+            json={"text": "first", "intent": "follow_up", "client_request_id": "claude-turn-ended-older"},
+            cookies=cookies,
+        )
+        assert older.status_code == 200, older.text
+        assert older.json()["outcome"] == "queued"
+
+        resp = live_catalog_client.post(
+            f"/sessions/{session_id}/input",
+            json={"text": "second", "intent": "auto", "client_request_id": "claude-turn-ended-newer"},
+            cookies=cookies,
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["outcome"] == "queued"
+        assert [frame["command_type"] for frame in websocket.sent] == ["session.steer_text"]
+        receipt = _live_catalog_receipt(
+            live_catalog,
+            owner_id=owner_id,
+            session_id=session_id,
+            client_request_id="claude-turn-ended-newer",
+        )
+        assert receipt["status"] == INPUT_STATUS_QUEUED
+    finally:
+        asyncio.run(session_lock_manager.release(session_lock_scope_id(session_id)))
         asyncio.run(_clear_machine_control_registry())
 
 

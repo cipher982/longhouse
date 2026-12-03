@@ -30,7 +30,7 @@ step, steer point): the `ARCHITECTURE.md` glossary.
 
 | Intent | Delivery | Receipt |
 |---|---|---|
-| `auto` (Send: the app's button, the CLI default) | the server decides on arrival: a running turn takes it as a steer at the next steer point; an idle target starts a turn with it. A refused steer waits for the turn boundary (Helm) or starts a turn (Console), never fails | response `intent` names what was applied |
+| `auto` (Send: the app's button, the CLI default) | the server decides on arrival: a running turn takes it as a steer at the next steer point; an idle target starts a turn with it. A steer refused because the turn already ended (`turn_ended`) starts the next turn at once, as a send; any other refused steer waits for the turn boundary (Helm) or starts a turn (Console). Never fails | response `intent` names what was applied |
 | `steer` | enters the running turn at its next steer point | `delivered`, or `409 steer_requires_active_turn` (`retry_with_intent: follow_up`) when no turn is running |
 | `follow_up` (rare, secondary) | durable, ordered, waits for the running turn to end and starts the next one | `queued`, then `delivered` |
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from contextlib import suppress
 from datetime import datetime
@@ -2503,6 +2504,47 @@ def _auto_enters_running_turn(body: SessionInputRequest) -> bool:
     return body.intent == INPUT_INTENT_AUTO and body.report_id is None and not is_slash_command(body.text)
 
 
+async def _take_turn_start_after_turn_ended(
+    *,
+    session_id,
+    receipt_id: str,
+    lock_scope_id: str,
+    holder: str,
+    steer_sent_at: float,
+) -> bool:
+    """May an `auto` send whose steer the engine refused with turn_ended start its turn now?
+
+    The engine has just reported that no turn is running, so this is a turn
+    boundary, observed more recently than the served state that routed the
+    message as a steer (2026-12-03: that state still read "thinking", and the
+    parked message waited on it for minutes). The usual turn-start ordering
+    still applies: nothing older may be queued or in flight, and the turn-start
+    lock is taken. A lock taken before the steer went out belongs to a turn
+    start whose turn the engine has now reported ended, so it is taken over;
+    one taken after it is a new turn start, and the message waits for the drain.
+    """
+
+    state = await _catalog_recent_input_summaries(session_id)
+    if state is None or state[1] > 0:
+        return False
+    if any(item.status == INPUT_STATUS_DELIVERING and item.live_input_id != receipt_id for item in state[0]):
+        return False
+    if await session_lock_manager.acquire(session_id=lock_scope_id, holder=holder, ttl_seconds=300):
+        return True
+    held = await session_lock_manager.get_lock_info(lock_scope_id)
+    if held is not None:
+        if held.acquired_at >= steer_sent_at:
+            return False
+        logger.info(
+            "auto send %s takes over turn-start lock %s held by %s: the engine reported its turn ended",
+            receipt_id,
+            lock_scope_id,
+            held.holder,
+        )
+        await session_lock_manager.release(lock_scope_id, held.holder)
+    return bool(await session_lock_manager.acquire(session_id=lock_scope_id, holder=holder, ttl_seconds=300))
+
+
 def _steer_receipt_turn(outcome: str, target) -> ConsoleTurnReceiptResponse | None:
     """The turn a steer receipt carries: none when the text entered the running turn.
 
@@ -3141,8 +3183,11 @@ async def _create_catalog_session_input_response(
         receipt_settled = False
         # The transcript event the Machine Agent says the send became, when it knows.
         transcript_event_id: str | None = None
+        applied_intent = body.intent
         try:
+            send_now = body.intent != INPUT_INTENT_STEER
             if body.intent == INPUT_INTENT_STEER:
+                from zerg.services.managed_local_control import MANAGED_LOCAL_STEER_TURN_ENDED
                 from zerg.services.managed_local_control import steer_text_to_managed_local_session
                 from zerg.services.runtime_admission import runtime_admission
 
@@ -3172,6 +3217,7 @@ async def _create_catalog_session_input_response(
                             "message": "The server could not confirm this operation; retry with the same client_request_id.",
                         }
                     raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=payload)
+                steer_sent_at = time.time()
                 try:
                     result = await steer_text_to_managed_local_session(
                         db=db,
@@ -3207,7 +3253,24 @@ async def _create_catalog_session_input_response(
                             live_input_id=receipt_id,
                         ),
                     )
-                if not result.ok and requested.intent == INPUT_INTENT_AUTO:
+                if (
+                    not result.ok
+                    and requested.intent == INPUT_INTENT_AUTO
+                    and result.error == MANAGED_LOCAL_STEER_TURN_ENDED
+                    and await _take_turn_start_after_turn_ended(
+                        session_id=source_session.id,
+                        receipt_id=receipt_id,
+                        lock_scope_id=lock_scope_id,
+                        holder=delivery_request_id,
+                        steer_sent_at=steer_sent_at,
+                    )
+                ):
+                    # The turn ended before the steer arrived, and the engine said so:
+                    # `auto` starts the next turn with it now, as a send.
+                    send_now = True
+                    lock_needs_cleanup = True
+                    applied_intent = requested.intent
+                elif not result.ok and requested.intent == INPUT_INTENT_AUTO:
                     # A definite refusal: nothing reached the provider. The
                     # message waits for the boundary drain instead of failing.
                     await _finish_catalog_input_receipt(
@@ -3224,7 +3287,7 @@ async def _create_catalog_session_input_response(
                         body=requested,
                         source="auto_steer_refused",
                     )
-                if not result.ok:
+                elif not result.ok:
                     await _finish_catalog_input_receipt(
                         receipt_id=receipt_id,
                         delivery_request_id=delivery_request_id,
@@ -3243,7 +3306,7 @@ async def _create_catalog_session_input_response(
                             live_input_id=receipt_id,
                         ),
                     )
-            else:
+            if send_now:
                 is_antigravity = str(getattr(source_session, "provider", "") or "").strip().lower() == "antigravity"
                 try:
                     dispatch_response = await _build_managed_local_chat_response(
@@ -3389,7 +3452,7 @@ async def _create_catalog_session_input_response(
                             source_session=source_session,
                             receipt_id=receipt_id,
                             client_request_id=client_request_id,
-                            body=body,
+                            body=requested,
                             source="managed_control_momentarily_unavailable",
                         )
                     await _finish_catalog_input_receipt(
@@ -3422,7 +3485,7 @@ async def _create_catalog_session_input_response(
                 input_id=None,
                 live_input_id=receipt_id,
                 client_request_id=client_request_id,
-                intent=body.intent,
+                intent=applied_intent,
                 queued=(await _catalog_recent_input_summaries(source_session.id) or ([], 0))[0],
             )
         except asyncio.CancelledError:
