@@ -7,8 +7,7 @@
 //
 //   node e2e/tools/send-timeline.mjs --web http://127.0.0.1:47201 \
 //     --api http://127.0.0.1:47311 --session <id> --scenario single|midturn
-import "../../scripts/playwright-store-auto.mjs";
-import { chromium } from "@playwright/test";
+import { chromium } from "../../scripts/playwright-store-auto.mjs";
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((pairs, arg, i, all) => {

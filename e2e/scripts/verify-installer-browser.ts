@@ -7,8 +7,7 @@
  * Usage:
  *   bunx tsx e2e/scripts/verify-installer-browser.ts --url http://127.0.0.1:PORT
  */
-import "../../scripts/playwright-store-auto.mjs";
-import { chromium } from "playwright";
+import { chromium } from "../../scripts/playwright-store-auto.mjs";
 
 function parseArgs(): { url: string } {
   const args = process.argv.slice(2);

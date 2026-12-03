@@ -4,14 +4,14 @@
  * This journey proves runtime invalidation/recovery, not transcript replay.
  * No API request can reach the linked Runtime Host. Keep output private.
  */
-import "../playwright-store-auto.mjs";
+import { chromium } from "../playwright-store-auto.mjs";
 import assert from "node:assert/strict";
 import { createServer, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { chromium, type Browser, type Page } from "playwright";
+import type { Browser, Page } from "playwright";
 import { buildSessionDetailStressFixture } from "../ui-fixtures/sessionDetailStress";
 import type {
   AgentSession,

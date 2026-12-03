@@ -1,5 +1,4 @@
-import "../../playwright-store-auto.mjs";
-import { chromium } from "playwright";
+import { chromium } from "../../playwright-store-auto.mjs";
 import { promises as fs } from "fs";
 
 const [baseUrlArg, token, sid, project, nonce, providerArg] = process.argv.slice(2);

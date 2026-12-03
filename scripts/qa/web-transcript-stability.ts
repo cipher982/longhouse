@@ -8,10 +8,10 @@
  *
  *   bunx tsx scripts/qa/web-transcript-stability.ts [--only=name,name] [--out=dir]
  */
-import "../playwright-store-auto.mjs";
+import { chromium } from "../playwright-store-auto.mjs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import type { Browser, BrowserContext, Page } from "playwright";
 import { ensureFrontend } from "../ui/frontend";
 import { buildRailSessionsFixture, buildSessionDetailStressFixture } from "../ui-fixtures/sessionDetailStress";
 

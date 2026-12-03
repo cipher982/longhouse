@@ -3,8 +3,7 @@
  * Find which DOM elements have running CSS animations
  */
 
-import "../../scripts/playwright-store-auto.mjs";
-import { chromium } from "playwright";
+import { chromium } from "../../scripts/playwright-store-auto.mjs";
 
 async function main() {
   const url = process.argv[2] || "http://localhost:30080/?fx=none";

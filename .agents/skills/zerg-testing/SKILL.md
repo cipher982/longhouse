@@ -96,9 +96,14 @@ installs under whatever Node is first on PATH, and has hung on this Mac for days
 (Playwright 1.57 never finishes extracting under Node 26, so the store installs
 under Bun).
 
-- Any script or config that imports Playwright starts with
-  `import "<rel>/scripts/playwright-store-auto.mjs"` (`-webkit` for WebKit);
-  `scripts/tests/playwright-store.test.mjs` fails the build if one is missing.
+- A script takes its browser from the store module, never from `playwright`:
+  `import { chromium } from "<rel>/scripts/playwright-store-auto.mjs"` (`webkit`
+  from `playwright-store-auto-webkit.mjs`), with types from
+  `import type { Page } from "playwright"`. Bun loads CommonJS Playwright before
+  any ES module runs, so a direct `import { chromium } from "playwright"` looks in
+  `~/.cache/ms-playwright` even after the store import. A Playwright config uses a
+  bare `import "<rel>/scripts/playwright-store-auto.mjs"`.
+  `scripts/tests/playwright-store.test.mjs` fails the build on either mistake.
 - `make ensure-playwright-browser` installs by hand; `node scripts/playwright-store.mjs
   status` reports without installing.
 

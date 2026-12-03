@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
 
-import "../playwright-store-auto.mjs";
+import { chromium } from "../playwright-store-auto.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { chromium, type Browser, type Page } from "playwright";
+import type { Browser, Page } from "playwright";
 
 interface Capture {
   frame: number;

@@ -15,10 +15,10 @@
  * --strips also saves PNGs through the turn. --report judges but exits 0.
  * Output: results.json, frames-<run>.json, story-<run>.txt and PNGs under --out.
  */
-import "../playwright-store-auto.mjs";
+import { chromium } from "../playwright-store-auto.mjs";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { chromium, type Browser } from "playwright";
+import type { Browser } from "playwright";
 import { ensureFrontend } from "../ui/frontend";
 import { FAULTS } from "./session-replay/faults";
 import { dump, judge, type Check } from "./session-replay/judge";

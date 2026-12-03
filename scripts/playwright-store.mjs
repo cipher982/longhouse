@@ -22,8 +22,11 @@
 // CLI:  node scripts/playwright-store.mjs ensure [chromium|webkit|firefox ...]
 //       node scripts/playwright-store.mjs status [names...]   (exit 1 if missing)
 //       node scripts/playwright-store.mjs path
-// Import: `import "<rel>/playwright-store-auto.mjs"` first in any script that
-// launches a browser, or call ensureBrowsersSync([...]) for non-chromium ones.
+// Import: a script that launches a browser takes it from the store module,
+// `import { chromium } from "<rel>/playwright-store-auto.mjs"` (`webkit` from
+// playwright-store-auto-webkit.mjs), never from "playwright" itself; types come
+// from `import type { ... } from "playwright"`. Playwright configs, which the
+// Playwright CLI loads after Playwright, use a bare `import "<rel>/playwright-store-auto.mjs"`.
 
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -89,6 +92,18 @@ export function applyStoreEnv() {
   const store = storeDir();
   process.env.PLAYWRIGHT_BROWSERS_PATH = store;
   return store;
+}
+
+// Playwright itself, loaded only after the store is applied. playwright-core
+// reads PLAYWRIGHT_BROWSERS_PATH once, when it is first loaded, and Bun
+// evaluates every CommonJS module in an import graph (Playwright is one) before
+// any ES module. So under `bun script.ts`, `import "./playwright-store-auto.mjs"`
+// followed by `import { chromium } from "playwright"` loads Playwright first and
+// it looks in its global cache, not this store. Requiring it from an ES module
+// body keeps the order under Node and Bun alike.
+export function loadPlaywright() {
+  applyStoreEnv();
+  return require("playwright");
 }
 
 function playwrightCli() {

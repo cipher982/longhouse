@@ -3,8 +3,7 @@
  * Check data attributes on the page
  */
 
-import "../../scripts/playwright-store-auto.mjs";
-import { chromium } from "playwright";
+import { chromium } from "../../scripts/playwright-store-auto.mjs";
 
 async function main() {
   const url = process.argv[2] || "http://localhost:30080/?fx=none";

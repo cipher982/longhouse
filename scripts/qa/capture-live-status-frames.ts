@@ -4,11 +4,11 @@
  * make capture-live-status-frames CAPTURE=/private/session.json
  * Output is private (real transcript screenshots/video); never commit it.
  */
-import "../playwright-store-auto.mjs";
+import { chromium } from "../playwright-store-auto.mjs";
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { chromium, type Page } from "playwright";
+import type { Page } from "playwright";
 
 const args = process.argv.slice(2);
 function option(name: string, fallback = ""): string {
