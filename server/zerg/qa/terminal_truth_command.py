@@ -118,6 +118,7 @@ IDENTITY_LINK_CELLS: dict[str, frozenset[str]] = {
     "pi": frozenset({"helm"}),
     "omp": frozenset({"helm"}),
     "opencode": frozenset({"helm"}),
+    "codex": frozenset({"helm"}),
 }
 IDENTITY_LINK_PROVIDERS = frozenset(IDENTITY_LINK_CELLS)
 LINK_WAIT_S = 60.0  # a delivered send to its receipt naming the event it became
@@ -225,7 +226,8 @@ def transcript_user_rows(home: Path, provider: str, *, with_origin: bool = False
     """Row id -> text of every user row in the provider's own transcripts under ``home``.
 
     Claude: the project JSONL rows by ``uuid``. Pi and OMP: the session file's message entries by ``id``. OpenCode: each
-    user text part in its store, by the event id the contract derives for it (``opencode_part_event_id``).
+    user text part in its store, by the event id the contract derives for it (``opencode_part_event_id``). Codex: each user
+    ``message`` response item in its rollouts, by ``line-<byte offset>``, the id the contract gives a rollout line.
     ``with_origin`` (Claude) keeps only rows the Longhouse mod submitted as the user's words (``origin`` plugin
     ``longhouse``).
     """
@@ -233,6 +235,8 @@ def transcript_user_rows(home: Path, provider: str, *, with_origin: bool = False
     rows: dict[str, str] = {}
     if provider == "opencode":
         return opencode_user_text_rows(home)
+    if provider == "codex":
+        return codex_user_rows(home)
     roots = {"claude": (".claude/projects",), "pi": TRANSCRIPT_ROOTS["pi"], "omp": TRANSCRIPT_ROOTS["omp"]}.get(provider, ())
     for root in roots:
         for path in sorted((home / root).rglob("*.jsonl")):
@@ -284,6 +288,26 @@ def opencode_user_text_rows(home: Path) -> dict[str, str]:
                     part, message = json.loads(part_raw), json.loads(message_raw)
                     if message.get("role") == "user" and part.get("type") == "text":
                         rows[opencode_part_event_id(str(session_id), str(part_id))] = str(part.get("text") or "")
+    return rows
+
+
+def codex_user_rows(home: Path) -> dict[str, str]:
+    """``line-<byte offset>`` -> text of every user message response item in the Codex rollouts under ``home``."""
+
+    rows: dict[str, str] = {}
+    for path in sorted((home / TRANSCRIPT_ROOTS["codex"][0]).rglob("*.jsonl")):
+        with contextlib.suppress(OSError):
+            offset = 0
+            for line in path.read_bytes().splitlines(keepends=True):
+                start, offset = offset, offset + len(line)
+                if b'"role":"user"' not in line:
+                    continue
+                with contextlib.suppress(ValueError, AttributeError):
+                    row = json.loads(line)
+                    payload = row.get("payload") or {}
+                    if row.get("type") == "response_item" and payload.get("type") == "message" and payload.get("role") == "user":
+                        content = payload.get("content") or []
+                        rows[f"line-{start}"] = "".join(str(block.get("text") or "") for block in content if isinstance(block, dict))
     return rows
 
 
