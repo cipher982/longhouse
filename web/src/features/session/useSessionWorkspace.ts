@@ -30,6 +30,7 @@ import {
   withHeldReplies,
   shouldRenderTranscriptPreview,
   timelineItemContainsSelection,
+  transcriptPreviewKind,
 } from "@/shared/session/model";
 import {
   connectSessionWorkspaceStream,
@@ -183,8 +184,8 @@ export function useSessionWorkspace(
   const queryClient = useQueryClient();
   const [streamConnected, setStreamConnected] = useState(false);
   // Thinking text is held beside the reply preview, not in it: the reply row
-  // keeps the last reply while the model thinks, and one live item still wins
-  // (a non-thinking frame, ingest or session change clears this).
+  // keeps the last reply while the model thinks. Reply text, an empty preview
+  // or a session change clears it; a call or subagent frame does not.
   const [streamThinking, setStreamThinking] =
     useState<SessionTranscriptPreview | null>(null);
   const [streamTranscriptPreview, setStreamTranscriptPreview] = useState<
@@ -347,7 +348,11 @@ export function useSessionWorkspace(
       { keepThinking = false }: { keepThinking?: boolean } = {},
     ) => {
       setStreamTranscriptPreview(transcriptPreview);
-      if (!keepThinking) setStreamThinking(null);
+      // Reply text ends the thought; a call or subagent starting does not. A
+      // provider that writes no durable row for minutes (OMP over Cursor) has
+      // only these two live items to show while it works.
+      const endsThought = !transcriptPreview || transcriptPreviewKind(transcriptPreview) === "reply";
+      if (!keepThinking && endsThought) setStreamThinking(null);
       queryClient.setQueriesData<AgentSessionWorkspaceResponse>(
         { queryKey: ["agent-session-workspace", sessionId] },
         (current) => {

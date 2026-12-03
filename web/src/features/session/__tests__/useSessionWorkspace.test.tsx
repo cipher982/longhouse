@@ -552,6 +552,49 @@ describe("useSessionWorkspace", () => {
     expect(result.current.liveActivity.thinking?.text).toBe("weighing options");
   });
 
+  it("keeps the live thought when a tool starts", () => {
+    // Cursor via OMP writes no durable row for minutes: the live thought and the
+    // running call are all the page has, so a tool frame must not drop the thought.
+    let handlers: { onWorkspaceChanged?: (data: Record<string, unknown>) => void } | undefined;
+    streamMocks.connectSessionWorkspaceStream.mockImplementation((_sessionId, nextHandlers) => {
+      handlers = nextHandlers;
+      return vi.fn();
+    });
+    const { result } = renderHook(() => useSessionWorkspace(baseSession.id));
+    const frame = (preview: Record<string, unknown>) => ({
+      session_id: baseSession.id,
+      change_kind: "transcript_preview",
+      latest_event_id: -5,
+      thread_session_count: 1,
+      transcript_preview: {
+        event_origin: "live_provisional",
+        is_provisional: true,
+        is_complete: false,
+        is_stale: false,
+        ...preview,
+      },
+    });
+    act(() => {
+      handlers?.onWorkspaceChanged?.(
+        frame({ event_id: 5, text: "weighing options", kind: "thinking", tool_name: null, timestamp: "2026-03-22T22:00:05Z" }),
+      );
+      handlers?.onWorkspaceChanged?.(
+        frame({
+          event_id: 6,
+          text: "ls",
+          kind: "tool",
+          tool_name: "bash",
+          tool_call_id: "call-1",
+          tool_call_state: "running",
+          tool_input_json: { command: "ls" },
+          timestamp: "2026-03-22T22:00:06Z",
+        }),
+      );
+    });
+    expect(result.current.liveActivity.thinking?.text).toBe("weighing options");
+    expect(result.current.session?.transcript_preview?.tool_call_id).toBe("call-1");
+  });
+
   it("keeps runtime wakes off transcript query families", () => {
     let handlers:
       | {
