@@ -32,6 +32,7 @@ const {
   compactAsyncJobEvidence,
   ompProviderIsIdle,
   peerLine,
+  sentEntryId,
 } = await import("./longhouse-omp-helm");
 
 describe("ompProviderIsIdle", () => {
@@ -777,12 +778,21 @@ describe("busy send", () => {
       (event: Record<string, unknown>, ctx: unknown) => Promise<unknown>
     > = {};
     const sent: Array<[unknown, unknown]> = [];
+    const entries: Array<Record<string, unknown>> = [];
     registerExtension({
       on: (name: string, handler: (typeof handlers)[string]) => {
         handlers[name] = handler;
       },
       sendUserMessage: (content: unknown, options: unknown) => {
         sent.push([content, options]);
+        // OMP starts the user message, then stores that object as an entry
+        // whose id it picks.
+        const message = { role: "user", content, timestamp: Date.now() };
+        const id = `entry-${sent.length}`;
+        setTimeout(async () => {
+          await handlers.message_start({ type: "message_start", message }, ctx);
+          entries.push({ type: "message", id, message });
+        }, 5);
         // OMP settles an idle send only when the turn it starts is over.
         return holdTurn ? new Promise<void>(() => undefined) : undefined;
       },
@@ -794,6 +804,7 @@ describe("busy send", () => {
       sessionManager: {
         getSessionId: () => "native-1",
         getSessionFile: () => join(channelDir, "session.jsonl"),
+        getEntries: () => entries,
       },
     };
     const command = async (requestId: string) => {
@@ -864,6 +875,8 @@ describe("busy send", () => {
       expect(delivered.ok).toBe(true);
       expect(sent.length).toBe(1);
       expect(sent[0][1]).toBeUndefined();
+      // The entry the send became: the Runtime Host links it by identity.
+      expect(delivered.transcript_event_id).toBe("entry-1");
 
       // A turn that outlives the launcher's acknowledgement wait is acknowledged
       // when it begins, not when it ends; the prompt was taken either way.
@@ -875,6 +888,7 @@ describe("busy send", () => {
       const accepted = await longTurn;
       expect(accepted.ok).toBe(true);
       expect(sent.length).toBe(2);
+      expect(accepted.transcript_event_id).toBe("entry-2");
     } finally {
       await handlers.session_shutdown({ type: "session_shutdown" }, ctx);
       for (const socket of sockets) socket.destroy();
@@ -904,5 +918,29 @@ describe("tool frames for the live preview", () => {
     const bounded = toolOutputTextOf({ partialResult: { content: [{ type: "text", text: long }] } });
     expect(bounded?.length).toBe(4096);
     expect(bounded?.endsWith("END")).toBe(true);
+  });
+});
+
+describe("the entry a send became", () => {
+  it("is the entry that stores the user message the send started", async () => {
+    const message = { role: "user", content: "same words", timestamp: 1 };
+    const typed = { role: "user", content: "same words", timestamp: 2 };
+    const entries = [
+      { type: "message", id: "typed", message: typed },
+      { type: "message", id: "mine", message },
+      { type: "message", id: "reply", message: { role: "assistant", content: "ok", timestamp: 1 } },
+    ];
+    expect(await sentEntryId(() => entries, message, 0)).toBe("mine");
+    // A provider that stores a copy: the user message stamped at the same instant.
+    expect(await sentEntryId(() => [{ type: "message", id: "copy", message: { ...message } }], message, 0)).toBe("copy");
+  });
+
+  it("waits for the entry to be written and gives up after its wait", async () => {
+    const message = { role: "user", content: "hello", timestamp: 3 };
+    const entries: Array<Record<string, unknown>> = [];
+    setTimeout(() => entries.push({ type: "message", id: "late", message }), 40);
+    expect(await sentEntryId(() => entries, message, 1_000)).toBe("late");
+    expect(await sentEntryId(() => [], message, 30)).toBeUndefined();
+    expect(await sentEntryId(() => entries, undefined, 0)).toBeUndefined();
   });
 });

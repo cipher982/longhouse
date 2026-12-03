@@ -663,6 +663,11 @@ pub(super) async fn execute_command(
                     "provider_session_id": summary.provider_session_id,
                     "status": summary.status,
                 });
+                if let Some(event_id) = &summary.transcript_event_id {
+                    // The session entry this send became: the Runtime Host
+                    // links the receipt to it by identity.
+                    result[TRANSCRIPT_EVENT_ID_FIELD] = json!(event_id);
+                }
                 if let Some(command) = crate::slash_input::command(&text) {
                     mark_helm_command(&mut result, &command, summary.turn_started);
                 }
@@ -689,9 +694,13 @@ pub(super) async fn execute_command(
                 })?;
                 // No slash command gets here: OMP Helm refuses them in
                 // admit_owner_text (schemas/managed_providers.yml).
-                return Ok(
-                    json!({"exit_code":0,"stdout":"","stderr":"","provider":"omp","transport":crate::omp_helm_control::OMP_HELM_TRANSPORT,"provider_session_id":summary.native_session_id,"status":summary.status}),
-                );
+                let mut result = json!({"exit_code":0,"stdout":"","stderr":"","provider":"omp","transport":crate::omp_helm_control::OMP_HELM_TRANSPORT,"provider_session_id":summary.native_session_id,"status":summary.status});
+                if let Some(event_id) = &summary.transcript_event_id {
+                    // The session entry this send became: the Runtime Host
+                    // links the receipt to it by identity.
+                    result[TRANSCRIPT_EVENT_ID_FIELD] = json!(event_id);
+                }
+                return Ok(result);
             }
             validate_codex_bridge_attached(&session_id, None)
                 .map_err(CommandError::session_not_attached)?;

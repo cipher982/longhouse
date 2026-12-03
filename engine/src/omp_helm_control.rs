@@ -61,6 +61,9 @@ struct OmpHelmState {
 pub struct OmpHelmCommandSummary {
     pub native_session_id: Option<String>,
     pub status: Option<String>,
+    /// The session entry a send became (its `id`, which Longhouse's parser
+    /// makes the row's event id), read back by the extension.
+    pub transcript_event_id: Option<String>,
 }
 
 fn load_state(
@@ -240,6 +243,7 @@ async fn terminate_owned(
     Ok(OmpHelmCommandSummary {
         native_session_id: state.native_session_id,
         status: Some(outcome.as_str().into()),
+        transcript_event_id: None,
     })
 }
 
@@ -314,6 +318,10 @@ pub async fn dispatch_with_attachments(
             .map(str::to_owned),
         status: value
             .get("status")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        transcript_event_id: value
+            .get("transcript_event_id")
             .and_then(Value::as_str)
             .map(str::to_owned),
     })

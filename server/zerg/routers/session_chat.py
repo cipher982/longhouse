@@ -2397,6 +2397,9 @@ async def _dispatch_provider_native_send(
     await _finish_catalog_input_receipt(
         receipt_id=receipt_id,
         delivery_request_id=delivery_request_id,
+        # The session entry Pi's extension read back for this send.
+        durable_event_id=dispatched_event_id(data),
+        control_command_id=result.command_id,
     )
     schedule_release_after_send(
         dict(result.data or {}),

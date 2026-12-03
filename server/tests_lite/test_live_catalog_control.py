@@ -720,7 +720,8 @@ async def test_pi_auto_and_queue_inputs_use_one_immediate_native_send_path(tmp_p
         return ManagedControlDispatchResult(
             ok=True,
             transport=MANAGED_CONTROL_TRANSPORT_ENGINE_CHANNEL,
-            data={"exit_code": 0},
+            # Pi's extension read back the session entry each send became.
+            data={"exit_code": 0, "transcript_event_id": f"entry-{len(commands)}"},
         )
 
     monkeypatch.setattr(dispatcher, "dispatch_managed_control_command", fake_dispatch)
@@ -762,6 +763,8 @@ async def test_pi_auto_and_queue_inputs_use_one_immediate_native_send_path(tmp_p
         receipts = db.query(LiveSessionInputReceipt).order_by(LiveSessionInputReceipt.created_at.asc()).all()
         assert [receipt.status for receipt in receipts] == ["delivered", "delivered"]
         assert [receipt.intent for receipt in receipts] == ["auto", "follow_up"]
+        # Each linked by identity at delivery, before any transcript batch arrives.
+        assert [receipt.durable_event_id for receipt in receipts] == ["entry-1", "entry-2"]
 
 
 @pytest.mark.asyncio

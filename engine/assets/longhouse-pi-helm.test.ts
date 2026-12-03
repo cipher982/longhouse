@@ -22,7 +22,9 @@ Object.assign(process.env, {
   LONGHOUSE_MANAGED_SESSION_ID: "pi-helm-test-session",
 });
 // Dynamic import is intentional: the extension validates launch-scoped identity at module load.
-const { default: registerExtension, toolArgumentsOf, toolOutputTextOf, submitAsTyped } = await import("./longhouse-pi-helm");
+const { default: registerExtension, toolArgumentsOf, toolOutputTextOf, submitAsTyped, sentEntryId } = await import(
+  "./longhouse-pi-helm"
+);
 
 const register = () => {
   const tools = new Map<string, RegisteredTool>();
@@ -154,5 +156,17 @@ describe("slash commands from the app", () => {
 
   it("refuses when Pi has no editor", async () => {
     await expect(submitAsTyped({}, "/name x", async () => class {} as never)).rejects.toThrow("no editor");
+  });
+});
+
+describe("the entry a send became", () => {
+  it("is the entry that stores the user message the send started, once Pi writes it", async () => {
+    const message = { role: "user", content: "same words", timestamp: 1 };
+    const entries: Array<Record<string, unknown>> = [
+      { type: "message", id: "earlier", message: { role: "user", content: "same words", timestamp: 0 } },
+    ];
+    setTimeout(() => entries.push({ type: "message", id: "mine", message }), 40);
+    expect(await sentEntryId(() => entries, message, 1_000)).toBe("mine");
+    expect(await sentEntryId(() => entries, { role: "user", content: "x", timestamp: 9 }, 30)).toBeUndefined();
   });
 });

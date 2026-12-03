@@ -70,6 +70,9 @@ pub struct PiHelmCommandSummary {
     pub turn_started: Option<bool>,
     pub provider_session_id: Option<String>,
     pub status: Option<String>,
+    /// The session entry a send became (its `id`, which Longhouse's parser
+    /// makes the row's event id), read back by the extension.
+    pub transcript_event_id: Option<String>,
 }
 
 fn load_state(
@@ -240,5 +243,9 @@ pub(crate) async fn dispatch_with_attachments(
             .and_then(Value::as_str)
             .map(str::to_owned),
         turn_started: value.get("turn_started").and_then(Value::as_bool),
+        transcript_event_id: value
+            .get("transcript_event_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     })
 }

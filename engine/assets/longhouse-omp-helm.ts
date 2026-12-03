@@ -1273,6 +1273,39 @@ function subagentSessionContext(ctx: unknown): boolean {
   return false;
 }
 
+// The session entry a send from the app became. OMP writes the user message a
+// send starts as an entry whose `id` it picks (Longhouse's parser makes that id
+// the row's event id), and stores the very message object its `message_start`
+// carried. So the send holds that object and finds the entry that stores it;
+// the Runtime Host then links the send to the row by identity, not by text and
+// time. `undefined` when it is not written within `timeoutMs`.
+export const SENT_ENTRY_WAIT_MS = 2_000;
+export const sentEntryId = async (
+  readEntries: () => unknown,
+  message: unknown,
+  timeoutMs: number = SENT_ENTRY_WAIT_MS,
+): Promise<string | undefined> => {
+  if (!message || typeof message !== "object") return undefined;
+  const sent = message as Record<string, unknown>;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const entries = readEntries();
+    if (Array.isArray(entries)) {
+      for (let index = entries.length - 1; index >= 0; index -= 1) {
+        const entry = entries[index] as Record<string, unknown> | undefined;
+        if (entry?.type !== "message" || typeof entry.id !== "string") continue;
+        const stored = entry.message as Record<string, unknown> | undefined;
+        // The same object, or (a provider that stores a copy) the user message
+        // stamped at the same instant.
+        if (stored === message || (stored?.role === "user" && stored.timestamp !== undefined && stored.timestamp === sent.timestamp))
+          return entry.id;
+      }
+    }
+    if (Date.now() >= deadline) return undefined;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+};
+
 export default function (pi: any) {
   const runtimeUrl = (process.env.LONGHOUSE_OMP_HELM_URL ?? "")
     .trim()
@@ -1686,6 +1719,20 @@ export default function (pi: any) {
   // (`agent_start`), or it settled the call, or it refused it. A refusal after
   // the acknowledgement has no command left to fail, so it is only swallowed.
   const turnStartWaiters = new Set<() => void>();
+  // A send waiting for the user message it starts (its `message_start`).
+  let claimUserMessage: ((message: unknown) => void) | undefined;
+  const nextUserMessage = (timeoutMs: number) =>
+    new Promise<unknown>((resolve) => {
+      const timer = setTimeout(() => {
+        claimUserMessage = undefined;
+        resolve(undefined);
+      }, timeoutMs);
+      claimUserMessage = (message) => {
+        clearTimeout(timer);
+        claimUserMessage = undefined;
+        resolve(message);
+      };
+    });
   const deliverIdleSend = async (content: unknown) => {
     const delivery = Promise.resolve(pi.sendUserMessage(content));
     void delivery.catch(() => undefined);
@@ -1727,6 +1774,7 @@ export default function (pi: any) {
       ok: false,
       ...current,
     };
+    let transcriptEventId: string | undefined;
     try {
       if (!authorityMatches)
         throw new Error("OMP Helm command authority is stale");
@@ -1742,8 +1790,12 @@ export default function (pi: any) {
         // it, so accepting into it is not delivery. Refuse; the Runtime Host
         // keeps the durable receipt, images included, queued for the
         // turn-boundary drain.
-        if (providerIsIdle(ctx)) await deliverIdleSend(literalMessage(content));
-        else
+        if (providerIsIdle(ctx)) {
+          // Idle, so the next user message OMP starts is this send's.
+          const userMessage = nextUserMessage(SENT_ENTRY_WAIT_MS);
+          await deliverIdleSend(literalMessage(content));
+          transcriptEventId = await sentEntryId(() => ctx.sessionManager?.getEntries?.(), await userMessage);
+        } else
           throw Object.assign(
             new Error("OMP provider is mid-turn; send waits for the turn boundary"),
             { code: "turn_active" },
@@ -1765,6 +1817,8 @@ export default function (pi: any) {
         ...reply,
         ok: true,
         status: providerIsIdle(ctx) ? "idle" : "active",
+        // The row this send became: the Runtime Host links it by identity.
+        ...(transcriptEventId === undefined ? {} : { transcript_event_id: transcriptEventId }),
       };
     } catch (error) {
       reply.error = {
@@ -1883,9 +1937,11 @@ export default function (pi: any) {
   pi.on("tool_execution_end", async (event: Frame, ctx: any) =>
     lifecycle("tool_execution_end", event, ctx),
   );
-  pi.on("message_start", async (event: Frame, ctx: any) =>
-    lifecycle("message_start", event, ctx),
-  );
+  pi.on("message_start", async (event: Frame, ctx: any) => {
+    const message = (event as Record<string, any>)?.message;
+    if (message?.role === "user" && !subagentSessionContext(ctx)) claimUserMessage?.(message);
+    return lifecycle("message_start", event, ctx);
+  });
   pi.on("message_end", async (event: Frame, ctx: any) =>
     lifecycle("message_end", event, ctx),
   );

@@ -956,6 +956,39 @@ if (!socketPath || !authToken || !launchSessionId) {
   throw new Error("Longhouse Pi Helm extension is missing launch-scoped channel identity");
 }
 
+// The session entry a send from the app became. Pi writes the user message a
+// send starts as an entry whose `id` it picks (Longhouse's parser makes that id
+// the row's event id), and stores the very message object its `message_start`
+// carried. So the send holds that object and finds the entry that stores it;
+// the Runtime Host then links the send to the row by identity, not by text and
+// time. `undefined` when it is not written within `timeoutMs`.
+export const SENT_ENTRY_WAIT_MS = 2_000;
+export const sentEntryId = async (
+  readEntries: () => unknown,
+  message: unknown,
+  timeoutMs: number = SENT_ENTRY_WAIT_MS,
+): Promise<string | undefined> => {
+  if (!message || typeof message !== "object") return undefined;
+  const sent = message as Record<string, unknown>;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const entries = readEntries();
+    if (Array.isArray(entries)) {
+      for (let index = entries.length - 1; index >= 0; index -= 1) {
+        const entry = entries[index] as Record<string, unknown> | undefined;
+        if (entry?.type !== "message" || typeof entry.id !== "string") continue;
+        const stored = entry.message as Record<string, unknown> | undefined;
+        // The same object, or (a provider that stores a copy) the user message
+        // stamped at the same instant.
+        if (stored === message || (stored?.role === "user" && stored.timestamp !== undefined && stored.timestamp === sent.timestamp))
+          return entry.id;
+      }
+    }
+    if (Date.now() >= deadline) return undefined;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+};
+
 export default function (pi: ExtensionAPI) {
   // Coordination authority arrives at launch, or later through a
   // coordination_authority frame when registration recovers in the background.
@@ -1192,12 +1225,27 @@ export default function (pi: ExtensionAPI) {
 
   // Sends waiting for the model turn their command opened to begin.
   const turnStartWaiters = new Set<() => void>();
+  // A send waiting for the user message it starts (its `message_start`).
+  let claimUserMessage: ((message: unknown) => void) | undefined;
+  const nextUserMessage = (timeoutMs: number) =>
+    new Promise<unknown>((resolve) => {
+      const timer = setTimeout(() => {
+        claimUserMessage = undefined;
+        resolve(undefined);
+      }, timeoutMs);
+      claimUserMessage = (message) => {
+        clearTimeout(timer);
+        claimUserMessage = undefined;
+        resolve(message);
+      };
+    });
 
   const handleCommand = async (command: Frame, ctx: ExtensionContext) => {
     const requestId = typeof command.request_id === "string" ? command.request_id : "";
     const kind = command.kind;
     let reply: Frame = { kind: "command_result", request_id: requestId, ok: false };
     let commandTurnStarted: boolean | undefined;
+    let transcriptEventId: string | undefined;
     try {
       const text = typeof command.text === "string" ? command.text : "";
       const content = userContent(text, command.attachments);
@@ -1222,7 +1270,10 @@ export default function (pi: ExtensionAPI) {
             turnStartWaiters.delete(wake);
           }
         } else {
+          // Idle, so the next user message Pi starts is this send's.
+          const userMessage = nextUserMessage(SENT_ENTRY_WAIT_MS);
           await Promise.resolve(pi.sendUserMessage(literalMessage(content), { expandPromptTemplates: false }));
+          transcriptEventId = await sentEntryId(() => ctx.sessionManager?.getEntries?.(), await userMessage);
         }
       } else if (kind === "steer") {
         if (ctx.isIdle()) throw new Error("Pi provider has no active turn to steer");
@@ -1240,6 +1291,8 @@ export default function (pi: ExtensionAPI) {
         provider_session_id: ctx.sessionManager.getSessionId(),
         status: ctx.isIdle() ? "idle" : "active",
         ...(commandTurnStarted === undefined ? {} : { turn_started: commandTurnStarted }),
+        // The row this send became: the Runtime Host links it by identity.
+        ...(transcriptEventId === undefined ? {} : { transcript_event_id: transcriptEventId }),
       };
     } catch (error) {
       reply.error = {
@@ -1312,7 +1365,10 @@ export default function (pi: ExtensionAPI) {
     emitActivity("running", undefined, ctx);
   });
   pi.on("message_start", async (event, ctx) => {
-    if (isChildSession(ctx) || (event as any)?.message?.role !== "assistant") return;
+    if (isChildSession(ctx)) return;
+    const message = (event as any)?.message;
+    if (message?.role === "user") claimUserMessage?.(message);
+    if (message?.role !== "assistant") return;
     write(sessionFrame({ kind: "message_start" }, ctx));
   });
   pi.on("message_update", async (event, ctx) => {
