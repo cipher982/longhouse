@@ -2337,7 +2337,9 @@ fn string_field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
     None
 }
 
-fn stable_event_uuid(provider_session_id: &str, part_id: &str, suffix: &str) -> String {
+/// The event id Longhouse gives an OpenCode part's event: the send path
+/// derives a user text part's (`opencode_control`), which it names itself.
+pub(crate) fn stable_event_uuid(provider_session_id: &str, part_id: &str, suffix: &str) -> String {
     Uuid::new_v5(
         &Uuid::NAMESPACE_URL,
         format!("opencode:{provider_session_id}:{part_id}:{suffix}").as_bytes(),

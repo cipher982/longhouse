@@ -3019,11 +3019,13 @@ mod tests {
             request.target,
             "/session/ses_native/prompt_async?directory=%2Ftmp%2Fnative+opencode"
         );
+        let body = serde_json::from_str::<Value>(&request.body).unwrap();
+        assert_eq!(body["parts"][0]["text"], "hello native");
+        // The send names its text part, so its result names the row it becomes.
+        let part_id = body["parts"][0]["id"].as_str().unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(&request.body).unwrap(),
-            json!({
-                "parts": [{"type": "text", "text": "hello native"}],
-            })
+            result["result"]["transcript_event_id"],
+            crate::opencode_db::stable_event_uuid("ses_native", part_id, "text")
         );
     }
 
@@ -3075,12 +3077,10 @@ mod tests {
             request.target,
             "/session/ses_native/prompt_async?directory=%2Ftmp%2Fnative+opencode"
         );
-        assert_eq!(
-            serde_json::from_str::<Value>(&request.body).unwrap(),
-            json!({
-                "parts": [{"type": "text", "text": "change course"}],
-            })
-        );
+        let body = serde_json::from_str::<Value>(&request.body).unwrap();
+        assert_eq!(body["parts"][0]["type"], "text");
+        assert_eq!(body["parts"][0]["text"], "change course");
+        assert!(body["parts"][0]["id"].as_str().unwrap().starts_with("prt_"));
     }
 
     #[tokio::test]

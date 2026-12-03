@@ -21,6 +21,9 @@ pub struct OpenCodeControlResult {
     /// Set when the owner's text was a slash command: whether it started a
     /// model turn (see [`crate::slash_input::mark_result`]).
     pub command_turn_started: Option<bool>,
+    /// The event a message became: Longhouse names its text part's id, so it
+    /// knows the row's event id before OpenCode writes it.
+    pub transcript_event_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +105,7 @@ pub async fn send_text(
         return Ok(OpenCodeControlResult {
             provider_session_id: state.provider_session_id,
             command_turn_started: None,
+            transcript_event_id: None,
         });
     }
     if let Some(command) = crate::slash_input::command(text) {
@@ -109,10 +113,15 @@ pub async fn send_text(
         return Ok(OpenCodeControlResult {
             provider_session_id: state.provider_session_id,
             command_turn_started: Some(turn_started),
+            transcript_event_id: None,
         });
     }
-    post_prompt_async(&state, &crate::slash_input::message_text(text), images).await?;
+    let text_part =
+        post_prompt_async(&state, &crate::slash_input::message_text(text), images).await?;
     Ok(OpenCodeControlResult {
+        transcript_event_id: text_part.map(|part_id| {
+            crate::opencode_db::stable_event_uuid(&state.provider_session_id, &part_id, "text")
+        }),
         provider_session_id: state.provider_session_id,
         command_turn_started: None,
     })
@@ -342,6 +351,7 @@ pub async fn steer_text(
     Ok(OpenCodeControlResult {
         provider_session_id: state.provider_session_id,
         command_turn_started: None,
+        transcript_event_id: None,
     })
 }
 
@@ -353,12 +363,14 @@ pub async fn interrupt(session_id: &str) -> Result<OpenCodeControlResult> {
         return Ok(OpenCodeControlResult {
             provider_session_id: state.provider_session_id,
             command_turn_started: None,
+            transcript_event_id: None,
         });
     }
     post_abort(&state).await?;
     Ok(OpenCodeControlResult {
         provider_session_id: state.provider_session_id,
         command_turn_started: None,
+        transcript_event_id: None,
     })
 }
 
@@ -460,6 +472,7 @@ pub async fn permission_reply(
     Ok(OpenCodeControlResult {
         provider_session_id: state.provider_session_id,
         command_turn_started: None,
+        transcript_event_id: None,
     })
 }
 
@@ -756,18 +769,64 @@ fn terminate_pid(pid: u32) -> Result<()> {
 /// that turn at its next step boundary, and one posted to an idle session
 /// starts a turn. `noReply` must stay unset: with it, an idle session stores
 /// the message and never answers (verified live against 1.17.20).
+///
+/// Longhouse names the message and its parts ([`identified_prompt`]), so it
+/// returns the text part's id: the row the message becomes.
 async fn post_prompt_async(
     state: &OpenCodeControlState,
     text: &str,
     images: &[crate::input_attachments::StagedAttachment],
-) -> Result<()> {
-    request_opencode_json(
-        state,
-        Method::POST,
-        "prompt_async",
-        Some(json!({ "parts": prompt_parts(text, images)? })),
-    )
-    .await
+) -> Result<Option<String>> {
+    let (body, text_part) = identified_prompt(prompt_parts(text, images)?);
+    request_opencode_json(state, Method::POST, "prompt_async", Some(body)).await?;
+    Ok(text_part)
+}
+
+/// The prompt body with ids Longhouse picks: `messageID` and each part's `id`.
+/// OpenCode (1.19 `session/prompt.ts` `createUserMessage`) stores the message
+/// and its parts under the ids a prompt gives, so the text part's id names the
+/// row before it exists (`opencode_db::stable_event_uuid`). Returns that id.
+fn identified_prompt(parts: Vec<Value>) -> (Value, Option<String>) {
+    let message_id = opencode_ascending_id("msg");
+    let mut text_part = None;
+    let parts: Vec<Value> = parts
+        .into_iter()
+        .map(|mut part| {
+            let id = opencode_ascending_id("prt");
+            if text_part.is_none() && part.get("type").and_then(Value::as_str) == Some("text") {
+                text_part = Some(id.clone());
+            }
+            part["id"] = json!(id);
+            part
+        })
+        .collect();
+    (json!({"messageID": message_id, "parts": parts}), text_part)
+}
+
+/// An id in OpenCode's own ascending form (1.19 `id/id.ts` `create`): the
+/// prefix, the low 48 bits of `milliseconds * 0x1000 + counter` as hex, and 14
+/// random base62 characters. OpenCode sorts a message's parts by id and its
+/// TUI compares ids, so a Longhouse id must sort with OpenCode's own: later
+/// ids, later parts.
+fn opencode_ascending_id(prefix: &str) -> String {
+    use rand::Rng;
+    use std::sync::Mutex;
+    static CLOCK: Mutex<(u64, u64)> = Mutex::new((0, 0));
+    const BASE62: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    let value = {
+        let mut clock = CLOCK.lock().unwrap_or_else(|error| error.into_inner());
+        // Never behind the last id, even if the wall clock steps back.
+        let ms = now_ms.max(clock.0);
+        clock.1 = if ms == clock.0 { clock.1 + 1 } else { 1 };
+        clock.0 = ms;
+        ms.wrapping_mul(0x1000).wrapping_add(clock.1)
+    };
+    let mut rng = rand::thread_rng();
+    let random: String = (0..14)
+        .map(|_| BASE62[rng.gen_range(0..BASE62.len())] as char)
+        .collect();
+    format!("{prefix}_{:012x}{random}", value & 0xffff_ffff_ffff)
 }
 
 /// OpenCode's message parts: the text (omitted when blank and images are
@@ -937,6 +996,52 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
+    fn a_prompt_names_its_message_and_parts_so_the_text_part_is_the_row() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("a.png");
+        std::fs::write(&path, b"\x89PNG-bytes").unwrap();
+        let staged = crate::input_attachments::StagedAttachment {
+            path,
+            mime_type: "image/png".to_string(),
+        };
+        let (body, text_part) =
+            super::identified_prompt(super::prompt_parts("same words", &[staged.clone()]).unwrap());
+        let message = body["messageID"].as_str().unwrap();
+        let ids: Vec<&str> = body["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|part| part["id"].as_str().unwrap())
+            .collect();
+        assert!(message.starts_with("msg_") && message.len() == 30);
+        assert!(ids
+            .iter()
+            .all(|id| id.starts_with("prt_") && id.len() == 30));
+        assert_eq!(text_part.as_deref(), Some(ids[0]));
+        // OpenCode sorts parts by id: the text part, then the image.
+        assert!(ids[0][..16] < ids[1][..16]);
+        // The same words again are another message with another row.
+        let (again, again_part) =
+            super::identified_prompt(super::prompt_parts("same words", &[]).unwrap());
+        assert_ne!(again["messageID"], body["messageID"]);
+        assert_ne!(again_part, text_part);
+        // An image alone has no text row to name.
+        let (_, none) = super::identified_prompt(super::prompt_parts("  ", &[staged]).unwrap());
+        assert_eq!(none, None);
+    }
+
+    #[test]
+    fn opencode_ids_carry_the_time_in_opencodes_own_form() {
+        let id = super::opencode_ascending_id("prt");
+        let encoded = u64::from_str_radix(&id[4..16], 16).unwrap();
+        let now = chrono::Utc::now().timestamp_millis() as u64;
+        // OpenCode's Identifier.timestamp reads the millisecond back.
+        let ms = (encoded / 0x1000) as i64;
+        let expected = ((now.wrapping_mul(0x1000)) & 0xffff_ffff_ffff) / 0x1000;
+        assert!((ms - expected as i64).abs() < 5_000, "{ms} vs {expected}");
+    }
+
+    #[test]
     fn prompt_parts_inline_staged_images_as_file_parts() {
         let temp = TempDir::new().unwrap();
         let path = temp.path().join("a.png");
@@ -1016,11 +1121,15 @@ mod tests {
             request.headers.get("content-type").unwrap(),
             "application/json"
         );
+        let body = serde_json::from_str::<Value>(&request.body).unwrap();
+        assert_eq!(body["parts"][0]["type"], "text");
+        assert_eq!(body["parts"][0]["text"], "hello opencode");
+        assert!(body["messageID"].as_str().unwrap().starts_with("msg_"));
+        // The row the message becomes, named before OpenCode writes it.
+        let part_id = body["parts"][0]["id"].as_str().unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(&request.body).unwrap(),
-            json!({
-                "parts": [{"type": "text", "text": "hello opencode"}],
-            })
+            result.transcript_event_id.as_deref(),
+            Some(crate::opencode_db::stable_event_uuid("ses_test123", part_id, "text").as_str())
         );
     }
 
@@ -1335,8 +1444,11 @@ mod tests {
         text: &str,
     ) -> Result<OpenCodeControlResult> {
         let state = read_bridge_state(session_id, Some(state_dir))?;
-        post_prompt_async(&state, text, &[]).await?;
+        let text_part = post_prompt_async(&state, text, &[]).await?;
         Ok(OpenCodeControlResult {
+            transcript_event_id: text_part.map(|part_id| {
+                crate::opencode_db::stable_event_uuid(&state.provider_session_id, &part_id, "text")
+            }),
             provider_session_id: state.provider_session_id,
             command_turn_started: None,
         })
@@ -1351,6 +1463,7 @@ mod tests {
         Ok(OpenCodeControlResult {
             provider_session_id: state.provider_session_id,
             command_turn_started: None,
+            transcript_event_id: None,
         })
     }
 

@@ -558,6 +558,11 @@ pub(super) async fn execute_command(
                     "transport": crate::opencode_control::OPENCODE_SERVER_BRIDGE_TRANSPORT,
                     "provider_session_id": summary.provider_session_id,
                 });
+                if let Some(event_id) = &summary.transcript_event_id {
+                    // The event this message becomes: Longhouse named its
+                    // text part. The Runtime Host links the receipt by it.
+                    result[TRANSCRIPT_EVENT_ID_FIELD] = json!(event_id);
+                }
                 if let (Some(command), Some(turn_started)) = (
                     crate::slash_input::command(&text),
                     summary.command_turn_started,
