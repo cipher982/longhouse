@@ -5111,18 +5111,26 @@ button.timeline-pane__status-chip:hover {
   background: rgba(246, 235, 214, 0.035);
 }
 
-.session-background-frontier__row-button {
+.session-background-frontier__row-button,
+.session-background-frontier__row-link {
   all: unset;
   display: block;
   width: 100%;
   cursor: pointer;
   text-align: left;
+  color: inherit;
+  text-decoration: none;
 }
 
-.session-background-frontier__row-button:focus-visible {
+.session-background-frontier__row-button:focus-visible,
+.session-background-frontier__row-link:focus-visible {
   outline: 1px solid var(--color-brand-primary);
   outline-offset: 2px;
   border-radius: 3px;
+}
+
+.session-background-frontier__row-link:hover .session-background-frontier__title {
+  color: var(--color-brand-primary-hover, #f5d078);
 }
 
 .session-background-frontier__line1 {
@@ -5260,6 +5268,7 @@ button.timeline-pane__status-chip:hover {
 }
 
 .session-background-frontier__line2 {
+  display: block;
   padding-left: 13px;
   margin-top: 1px;
   font-size: 11.5px;
@@ -5314,4 +5323,10 @@ button.timeline-pane__status-chip:hover {
 .session-background-frontier__overflow-btn:focus-visible {
   outline: 1px solid var(--color-brand-primary);
   outline-offset: 2px;
+}
+
+@media (max-width: 480px) {
+  .session-background-frontier__kind {
+    display: none;
+  }
 }

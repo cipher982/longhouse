@@ -257,4 +257,36 @@ describe("BackgroundTaskFrontier", () => {
     expect(within(frontier).getAllByTestId("session-background-frontier-item")).toHaveLength(8);
     expect(overflowBtn).toHaveTextContent("Show fewer");
   });
+
+  it("switches heading to Waiting when all active items are waiting", () => {
+    const nowMs = Date.parse("2026-12-03T18:20:00Z");
+    const delegation = {
+      state: "pending",
+      count: 1,
+      kinds: { subagent: 1 },
+      blocks_parent: false,
+      source: "native",
+      observed_at: "2026-12-03T18:19:55Z",
+      valid_until: "2026-12-03T18:21:00Z",
+      items: [
+        {
+          id: "agent-w1",
+          kind: "subagent",
+          status: "waiting",
+          description: "Wait for container health",
+          session_id: "sess-w1",
+          started_at: "2026-12-03T18:01:00Z",
+        },
+      ],
+    } as NonNullable<Parameters<typeof BackgroundTaskFrontier>[0]["delegation"]>;
+
+    render(
+      <MemoryRouter>
+        <BackgroundTaskFrontier delegation={delegation} pendingBackgroundAgentCount={1} nowMs={nowMs} />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId("session-background-frontier")).toHaveTextContent("Waiting");
+    expect(screen.getByTestId("session-background-frontier")).not.toHaveTextContent("Running now");
+  });
 });

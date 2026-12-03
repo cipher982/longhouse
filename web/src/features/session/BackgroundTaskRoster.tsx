@@ -347,6 +347,8 @@ export function BackgroundTaskFrontier({
   const hiddenCount = showAllRows ? 0 : Math.max(0, rows.length - MAX_VISIBLE_FRONTIER_ROWS);
   const visibleRows = hiddenCount > 0 ? rows.slice(0, MAX_VISIBLE_FRONTIER_ROWS) : rows;
   const summary = summarizeBackgroundRoster(activeItems, pendingBackgroundAgentCount);
+  const allWaiting = rows.every(({ task }) => taskStatusTone(task) === "waiting");
+  const headingLabel = allWaiting ? "Waiting" : "Running now";
 
   const toggleExpanded = (taskId: string) => {
     setExpandedIds((prev) => {
@@ -365,7 +367,7 @@ export function BackgroundTaskFrontier({
     >
       <span className="session-background-frontier__spine-dot" aria-hidden="true" />
       <div className="session-background-frontier__head">
-        <span className="session-background-frontier__label">Running now</span>
+        <span className="session-background-frontier__label">{headingLabel}</span>
         <span className="session-background-frontier__summary">{summary}</span>
       </div>
       <ul
@@ -408,11 +410,12 @@ export function BackgroundTaskFrontier({
           }
           const isExpandable = !task.session_id;
           const isDetailOpen = isExpandable && expandedIds.has(task.id);
+          const cappedDepth = Math.min(depth, 3);
 
           const nodeBody = (
             <>
-              <div className="session-background-frontier__line1">
-                <div className="session-background-frontier__left">
+              <span className="session-background-frontier__line1">
+                <span className="session-background-frontier__left">
                   <span
                     className={`session-background-frontier__dot session-background-frontier__dot--${dotVariant}`}
                     aria-hidden="true"
@@ -423,27 +426,7 @@ export function BackgroundTaskFrontier({
                     </span>
                   ) : null}
                   <span className="session-background-frontier__title" title={title}>
-                    {task.session_id ? (
-                      inRouter ? (
-                        <Link
-                          className="session-background-frontier__link"
-                          to={`/timeline/${task.session_id}`}
-                          aria-label={title}
-                        >
-                          {title}
-                        </Link>
-                      ) : (
-                        <a
-                          className="session-background-frontier__link"
-                          href={`/timeline/${task.session_id}`}
-                          aria-label={title}
-                        >
-                          {title}
-                        </a>
-                      )
-                    ) : (
-                      title
-                    )}
+                    {title}
                   </span>
                   <span
                     className={`session-background-frontier__kind${category === "shell" || category === "monitor" ? " is-shell" : ""}`}
@@ -453,8 +436,8 @@ export function BackgroundTaskFrontier({
                   {task.is_fork ? (
                     <span className="session-background-frontier__fork">fork</span>
                   ) : null}
-                </div>
-                <div className="session-background-frontier__right">
+                </span>
+                <span className="session-background-frontier__right">
                   {metrics.length > 0 ? (
                     <span className="session-background-frontier__metrics">
                       {metrics.join(" · ")}
@@ -467,15 +450,15 @@ export function BackgroundTaskFrontier({
                   ) : (
                     <span className="session-background-frontier__ext session-background-frontier__ext--spacer" aria-hidden="true" />
                   )}
-                </div>
-              </div>
+                </span>
+              </span>
               {stepText ? (
-                <div
+                <span
                   className={`session-background-frontier__line2${isStaleWait ? " is-stale" : tone === "waiting" ? " is-waiting" : ""}`}
                   title={stepText}
                 >
                   {stepText}
-                </div>
+                </span>
               ) : null}
             </>
           );
@@ -488,9 +471,27 @@ export function BackgroundTaskFrontier({
               data-task-kind={category}
               data-task-status={tone}
               data-spawn-depth={depth}
-              style={depth > 0 ? { marginLeft: `${depth * 14}px` } : undefined}
+              style={cappedDepth > 0 ? { marginLeft: `${cappedDepth * 14}px` } : undefined}
             >
-              {isExpandable ? (
+              {task.session_id ? (
+                inRouter ? (
+                  <Link
+                    className="session-background-frontier__row-link"
+                    to={`/timeline/${task.session_id}`}
+                    aria-label={title}
+                  >
+                    {nodeBody}
+                  </Link>
+                ) : (
+                  <a
+                    className="session-background-frontier__row-link"
+                    href={`/timeline/${task.session_id}`}
+                    aria-label={title}
+                  >
+                    {nodeBody}
+                  </a>
+                )
+              ) : (
                 <button
                   type="button"
                   className="session-background-frontier__row-button"
@@ -499,8 +500,6 @@ export function BackgroundTaskFrontier({
                 >
                   {nodeBody}
                 </button>
-              ) : (
-                nodeBody
               )}
             </li>
           );
