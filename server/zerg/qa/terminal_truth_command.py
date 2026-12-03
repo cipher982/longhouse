@@ -34,7 +34,11 @@ after), not Cursor's own handling of the command.
 through the app's input route, the second after the first turn ended. Each send's receipt must link to a transcript
 event of its own: text and time cannot tell the two apart (the server leaves a tie unlinked), so only a link by identity
 passes. For Claude each linked event must also be a user row in Claude's own transcript carrying the words, and the two
-rows must differ.
+rows must differ. Claude Helm then sends the same words twice more while a slow ``UserPromptSubmit`` hook (the
+workspace's own settings, matching ``SLOW_PROMPT_MARKER``) holds Claude's prompt open past the Machine Agent's wait, so
+the second send is queued behind the first: neither send's response can name its row, both receipts are delivered before
+either row exists, and only a row the Machine Agent reports after its send returned links them. Each must be the
+Longhouse mod's row (``origin`` plugin ``longhouse``).
 """
 
 from __future__ import annotations
@@ -108,6 +112,11 @@ def input_event_id(session_id: str, client_request_id: str) -> str:
 # measures these. Every other provider falls back to text and time, which leaves a repeated message unlinked.
 IDENTITY_LINK_PROVIDERS = frozenset({"claude"})
 LINK_WAIT_S = 60.0  # a delivered send to its receipt naming the event it became
+# Claude Helm's queued sends: a prompt carrying this marker waits SLOW_PROMPT_S in a UserPromptSubmit hook, well past the
+# Machine Agent's wait for its turn to open (ECHO_TURN_WAIT, 1.5 s), so its send returns before its row exists.
+SLOW_PROMPT_MARKER = "TTSLOW"
+SLOW_PROMPT_S = 8
+LATE_LINK_WAIT_S = 120.0  # two slow-opening turns, one after the other, to both receipts naming their rows
 
 
 @dataclass
@@ -129,6 +138,10 @@ class CommandPlan:
     @property
     def repeat(self) -> str:
         return f"TTREP{self.nonce} same words"
+
+    @property
+    def late_repeat(self) -> str:
+        return f"TTREP{self.nonce} {SLOW_PROMPT_MARKER} same words again"
 
     @property
     def custom_marker(self) -> str:
@@ -195,8 +208,11 @@ def plan_repeat_cell(spec: CellSpec, nonce: str) -> CommandPlan:
     return plan
 
 
-def transcript_user_rows(home: Path, provider: str) -> dict[str, str]:
-    """uuid -> text of every user row in the provider's own transcripts under ``home`` (Claude only)."""
+def transcript_user_rows(home: Path, provider: str, *, with_origin: bool = False) -> dict[str, str]:
+    """uuid -> text of every user row in the provider's own transcripts under ``home`` (Claude only).
+
+    ``with_origin`` keeps only rows the Longhouse mod submitted as the user's words (``origin`` plugin ``longhouse``).
+    """
 
     rows: dict[str, str] = {}
     if provider != "claude":
@@ -208,11 +224,38 @@ def transcript_user_rows(home: Path, provider: str) -> dict[str, str]:
                     row = json.loads(line)
                     if row.get("type") != "user" or not isinstance(row.get("uuid"), str):
                         continue
+                    origin = row.get("origin") or {}
+                    if with_origin and not (origin.get("kind") == "plugin" and origin.get("name") == "longhouse" and origin.get("asUser")):
+                        continue
                     content = (row.get("message") or {}).get("content")
                     if isinstance(content, list):
                         content = "".join(str(block.get("text") or "") for block in content if isinstance(block, dict))
                     rows[row["uuid"]] = str(content or "")
     return rows
+
+
+def write_slow_prompt_hook(workspace: Path) -> Path:
+    """A project ``UserPromptSubmit`` hook that holds a prompt carrying ``SLOW_PROMPT_MARKER`` for ``SLOW_PROMPT_S``.
+
+    A person's own slow prompt hook does the same: Claude Code opens the turn, and writes its row, only after it.
+    """
+
+    settings = workspace / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    command = f"grep -q {SLOW_PROMPT_MARKER} && sleep {SLOW_PROMPT_S}; exit 0"
+    settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": command, "timeout": 30}]}]}}))
+    return settings
+
+
+def wait_for_links(api: RuntimeApi, sid: str, request_ids: list[str], timeout: float) -> dict[str, str | None]:
+    linked: dict[str, str | None] = dict.fromkeys(request_ids)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and not all(linked.values()):
+        for request_id in request_ids:
+            linked[request_id] = linked[request_id] or receipt_event_id(api, sid, request_id)
+        if not all(linked.values()):
+            time.sleep(1)
+    return linked
 
 
 def receipt_event_id(api: RuntimeApi, sid: str, client_request_id: str) -> str | None:
@@ -265,13 +308,7 @@ def repeat_checks(
             checks.append((f"send {attempt + 1}'s own response names the transcript row it became", bool(named), str(named)))
             time.sleep(3)  # let the turn end, so the second send starts its own turn at an idle session
     request_ids = [str(sent.get("client_request_id") or "") for sent in sends[-2:]]
-    linked: dict[str, str | None] = dict.fromkeys(request_ids)
-    deadline = time.monotonic() + LINK_WAIT_S
-    while time.monotonic() < deadline and not all(linked.values()):
-        for request_id in request_ids:
-            linked[request_id] = linked[request_id] or receipt_event_id(api, sid, request_id)
-        if not all(linked.values()):
-            time.sleep(1)
+    linked = wait_for_links(api, sid, request_ids, LINK_WAIT_S)
     events = [linked[request_id] for request_id in request_ids]
     checks.append(("each send's receipt links to the transcript event it became", all(events), json.dumps(linked)))
     checks.append(("the two sends link to two different events", len({e for e in events if e}) == 2, json.dumps(events)))
@@ -284,6 +321,54 @@ def repeat_checks(
         derived = {request_id: input_event_id(sid, request_id) for request_id in request_ids}
         ok = all(linked[request_id] == derived[request_id] for request_id in request_ids)
         checks.append(("each Console row carries the id Longhouse gave its turn", ok, json.dumps(derived)))
+    elif plan.spec.provider == "claude":
+        checks += late_repeat_checks(api, sid, plan, sends, home, served)
+    return checks
+
+
+def late_repeat_checks(
+    api: RuntimeApi, sid: str, plan: CommandPlan, sends: list[dict[str, Any]], home: Path, served: Callable[[], int]
+) -> list[tuple[str, bool, str]]:
+    """Claude Helm: the same words twice while Claude holds the first prompt open, so the second queues behind it.
+
+    Neither response can name its row and both receipts are delivered before either row is written, so text and time
+    tie (the server leaves a tie unlinked) and the only way to a link is the row the Machine Agent reports later.
+    """
+
+    checks: list[tuple[str, bool, str]] = []
+    before = served()
+    late: list[dict[str, Any]] = []
+    for _attempt in range(2):
+        sent = send_input(api, sid, plan.late_repeat)
+        sends.append(sent)
+        late.append(sent)
+    deadline = time.monotonic() + REPLY_WAIT_S + 4 * SLOW_PROMPT_S
+    while time.monotonic() < deadline and served() < before + 2:
+        time.sleep(0.5)
+    checks.append(
+        (
+            "sends 3 and 4 of the same words, held by a slow prompt hook, both reach the model",
+            served() >= before + 2,
+            json.dumps([sent.get("status") for sent in late]),
+        )
+    )
+    checks.append(
+        (
+            "both returned before their rows existed (neither response named one)",
+            not any(sent.get("answered_event_id") for sent in late),
+            json.dumps([sent.get("answered_event_id") for sent in late]),
+        )
+    )
+    request_ids = [str(sent.get("client_request_id") or "") for sent in late]
+    linked = wait_for_links(api, sid, request_ids, LATE_LINK_WAIT_S)
+    events = [linked[request_id] for request_id in request_ids]
+    checks.append(("each queued send's receipt links to the transcript event it became", all(events), json.dumps(linked)))
+    checks.append(("the two queued sends link to two different events", len({e for e in events if e}) == 2, json.dumps(events)))
+    if all(events):
+        rows = transcript_user_rows(home, "claude", with_origin=True)
+        found = {event: rows.get(str(event)) for event in events}
+        ok = all(text is not None and plan.late_repeat in text for text in found.values())
+        checks.append(("each is the row the Longhouse mod submitted with the words", ok, json.dumps(found)[:400]))
     return checks
 
 
@@ -537,6 +622,8 @@ def run_command_cell_in(
     workspace = pas.root / "w" / provider / f"{spec.mode}-{plan.nonce}"
     workspace.mkdir(parents=True)
     out["custom_command_files"] = [str(p) for p in write_custom_command(provider, workspace, pas.home, plan.custom_marker)]
+    if spec.scenario == "repeat_message" and provider == "claude" and spec.mode == "helm":
+        out["slow_prompt_hook"] = str(write_slow_prompt_hook(workspace))
     recording, timing = pas.root / f"terminal-{provider}-{spec.scenario}.raw", pas.root / f"terminal-{provider}-{spec.scenario}.timing"
     api = RuntimeApi(pas.host.url, pas.host.token, workspace=workspace, device_id=pas.host.device_id)
     session: ProviderPtySession | None = None
