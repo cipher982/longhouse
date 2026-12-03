@@ -595,6 +595,53 @@ describe("useSessionWorkspace", () => {
     expect(result.current.session?.transcript_preview?.tool_call_id).toBe("call-1");
   });
 
+  it("keeps a running call through the ingest of a row that does not replace it", async () => {
+    // OMP writes a hidden bookkeeping line as each tool starts; its ingest frame
+    // says "no preview", and that must not retire the call it does not replace.
+    let handlers: { onWorkspaceChanged?: (data: Record<string, unknown>) => void } | undefined;
+    streamMocks.connectSessionWorkspaceStream.mockImplementation((_sessionId, nextHandlers) => {
+      handlers = nextHandlers;
+      return vi.fn();
+    });
+    const { result } = renderHook(() => useSessionWorkspace(baseSession.id));
+    act(() => {
+      handlers?.onWorkspaceChanged?.({
+        session_id: baseSession.id,
+        change_kind: "transcript_preview",
+        latest_event_id: -6,
+        thread_session_count: 1,
+        transcript_preview: {
+          event_id: 6,
+          text: "ls",
+          kind: "tool",
+          tool_name: "bash",
+          tool_call_id: "call-1",
+          tool_call_state: "running",
+          tool_input_json: { command: "ls" },
+          event_origin: "live_provisional",
+          timestamp: "2026-03-22T22:00:06Z",
+          is_provisional: true,
+          is_complete: false,
+          is_stale: false,
+        },
+      });
+    });
+    expect(result.current.liveActivity.call?.tool_call_id).toBe("call-1");
+    act(() => {
+      handlers?.onWorkspaceChanged?.({
+        session_id: baseSession.id,
+        change_kind: "ingest",
+        latest_event_id: 78,
+        thread_session_count: 1,
+        transcript_preview: null,
+      });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(result.current.liveActivity.call?.tool_call_id).toBe("call-1");
+  });
+
   it("keeps runtime wakes off transcript query families", () => {
     let handlers:
       | {

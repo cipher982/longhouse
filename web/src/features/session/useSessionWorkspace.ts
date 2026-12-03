@@ -343,10 +343,13 @@ export function useSessionWorkspace(
     let latestReported = 0;
     let retryTimer: number | null = null;
 
+    // The live item this stream last showed (reply text, a call or a subagent).
+    let heldPreview: SessionTranscriptPreview | null = null;
     const applyStreamTranscriptPreview = (
       transcriptPreview: SessionTranscriptPreview | null,
       { keepThinking = false }: { keepThinking?: boolean } = {},
     ) => {
+      heldPreview = transcriptPreview;
       setStreamTranscriptPreview(transcriptPreview);
       // Reply text ends the thought; a call or subagent starting does not. A
       // provider that writes no durable row for minutes (OMP over Cursor) has
@@ -377,8 +380,12 @@ export function useSessionWorkspace(
     };
     const retireReplyPreview = () => {
       transcript.retirePreview = false;
-      // Retiring the reply preview after an ingest must not take a live
-      // thinking row with it: the prompt's own ingest lands while thinking.
+      // An ingest that reports no preview retires live reply text, whose
+      // durable copy is now on the page. A call or subagent stays: an ingest
+      // says nothing about it (OMP writes a hidden line as each tool starts),
+      // and its own end frame, reply text or the turn's end retires it.
+      if (heldPreview && transcriptPreviewKind(heldPreview) !== "reply") return;
+      // Nor does it take a live thought: the prompt's own ingest lands while thinking.
       applyStreamTranscriptPreview(null, { keepThinking: true });
     };
     let freshnessTimer: number | null = null;
