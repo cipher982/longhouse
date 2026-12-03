@@ -1,19 +1,13 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type Ref, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { SessionChecklist, SessionChecklistItem } from "@/shared/api/agents";
+import { type PlanStepStatus, normalizePlanStatus } from "@/shared/session/model/planSteps";
+import "./chat/session-chat.css";
 
 // Remember expand/collapse per session while navigating around the app.
 const expandedBySession = new Map<string, boolean>();
 
-type StepStatus = "completed" | "in_progress" | "pending" | "skipped" | "failed";
-
-function normalizeStatus(raw: string): StepStatus {
-  const s = (raw || "").trim().toLowerCase();
-  if (s === "completed" || s === "done" || s === "complete") return "completed";
-  if (s === "in_progress" || s === "in-progress" || s === "running" || s === "active") return "in_progress";
-  if (s === "skipped" || s === "cancelled" || s === "canceled") return "skipped";
-  if (s === "failed" || s === "error") return "failed";
-  return "pending";
-}
+type StepStatus = PlanStepStatus;
+const normalizeStatus = normalizePlanStatus;
 
 const STATUS_WORD: Record<StepStatus, string> = {
   completed: "done",
@@ -61,7 +55,8 @@ export function isChecklistVisible(checklist: SessionChecklist | null | undefine
  * The agent's plan for the turn, in the composer dock. Collapsed it is one
  * line and a segmented track (one segment per step) so progress reads without
  * opening it; expanded it is a stepper. In-progress steps only animate while
- * the session is running (the parent composer's --running class).
+ * the session is running (the parent composer's --running class). A finished
+ * plan folds to one muted line ("All 4 done") until the next turn retires it.
  */
 export function SessionChecklistStrip({
   checklist,
@@ -78,6 +73,15 @@ export function SessionChecklistStrip({
   useEffect(() => {
     setExpanded(expandedBySession.get(sessionId) ?? false);
   }, [sessionId]);
+
+  // A plan that just finished folds to its one line; it stays open only if
+  // the reader opens it again.
+  const planState = checklist?.state;
+  useEffect(() => {
+    if (planState !== "complete") return;
+    expandedBySession.set(sessionId, false);
+    setExpanded(false);
+  }, [planState, sessionId]);
 
   // Opening a long plan shows the step being worked on, not the top of the list.
   useLayoutEffect(() => {
@@ -113,8 +117,6 @@ export function SessionChecklistStrip({
       return next;
     });
   };
-
-  let lastGroup: string | null = null;
 
   return (
     <div
@@ -157,7 +159,7 @@ export function SessionChecklistStrip({
             </svg>
           </span>
         </span>
-        {expanded ? null : (
+        {expanded || isComplete ? null : (
           <span className="session-plan__track" aria-hidden="true">
             {steps.map(({ item, status }, idx) => (
               <span
@@ -171,29 +173,66 @@ export function SessionChecklistStrip({
       </button>
 
       {expanded ? (
-        <ol id={listId} ref={listRef} className="session-plan__steps" data-testid="session-checklist-list">
-          {checklist.explanation ? <li className="session-plan__note">{checklist.explanation}</li> : null}
-          {steps.map(({ item, status }, idx) => {
-            const group = item.group?.trim() || null;
-            const showGroup = group !== null && group !== lastGroup;
-            if (group !== null) lastGroup = group;
-            return (
-              <li
-                key={item.id ?? `${idx}:${item.title}`}
-                className={`session-plan__step session-plan__step--${status}`}
-                aria-label={`${stepLabel(item, status)}, ${STATUS_WORD[status]}`}
-              >
-                {showGroup ? <div className="session-plan__group">{group}</div> : null}
-                <div className="session-plan__step-row">
-                  <StepNode status={status} index={idx} />
-                  <span className="session-plan__title">{stepLabel(item, status)}</span>
-                </div>
-              </li>
-            );
-          })}
-          {checklist.truncated ? <li className="session-plan__note">More steps not shown</li> : null}
-        </ol>
+        <PlanStepList
+          id={listId}
+          listRef={listRef}
+          items={checklist.items}
+          explanation={checklist.explanation}
+          truncated={checklist.truncated}
+          testId="session-checklist-list"
+        />
       ) : null}
     </div>
+  );
+}
+
+/** The plan as a stepper on a rail: the dock's open view and a plan call's detail in the transcript. */
+export function PlanStepList({
+  items,
+  explanation,
+  truncated,
+  id,
+  listRef,
+  testId,
+  inline = false,
+}: {
+  items: SessionChecklistItem[];
+  explanation?: string | null;
+  truncated?: boolean;
+  id?: string;
+  listRef?: Ref<HTMLOListElement>;
+  testId?: string;
+  inline?: boolean;
+}) {
+  let lastGroup: string | null = null;
+  return (
+    <ol
+      id={id}
+      ref={listRef}
+      className={`session-plan__steps${inline ? " session-plan__steps--inline" : ""}`}
+      data-testid={testId}
+    >
+      {explanation ? <li className="session-plan__note">{explanation}</li> : null}
+      {items.map((item, idx) => {
+        const status = normalizeStatus(item.status);
+        const group = item.group?.trim() || null;
+        const showGroup = group !== null && group !== lastGroup;
+        if (group !== null) lastGroup = group;
+        return (
+          <li
+            key={item.id ?? `${idx}:${item.title}`}
+            className={`session-plan__step session-plan__step--${status}`}
+            aria-label={`${stepLabel(item, status)}, ${STATUS_WORD[status]}`}
+          >
+            {showGroup ? <div className="session-plan__group">{group}</div> : null}
+            <div className="session-plan__step-row">
+              <StepNode status={status} index={idx} />
+              <span className="session-plan__title">{stepLabel(item, status)}</span>
+            </div>
+          </li>
+        );
+      })}
+      {truncated ? <li className="session-plan__note">More steps not shown</li> : null}
+    </ol>
   );
 }

@@ -1659,8 +1659,8 @@ export function buildSessionParkedCloseFixture(): SessionDetailFixture {
     ...(fixture.session.runtime_display as JsonObject),
     state: "idle",
     tone: "idle",
-    headline: "Waiting on 2 background tasks",
-    detail: "Waiting on 2 background tasks",
+    headline: "2 background tasks still running",
+    detail: "2 background tasks still running",
     phase_label: "Idle",
     compact_tool_label: null,
     is_live: false,
@@ -1726,6 +1726,108 @@ export function buildSessionParkedCloseFixture(): SessionDetailFixture {
     can_start_turn: true,
     can_interrupt_active_turn: false,
   };
+  fixture.turns = { turns: [], total: 0 };
+  return fixture;
+}
+
+/**
+ * An Antigravity Helm session after its turn ended while a command it
+ * started in the background keeps running (agy's Stop says fullyIdle false):
+ * the turn reads as over ("1 command still running", no Stop, no steer), the
+ * finished plan is one quiet line, and the plan call in the transcript opens
+ * as its steps. Invented content.
+ */
+export function buildSessionAntigravityBackgroundFixture(): SessionDetailFixture {
+  const fixture = buildSessionDetailStressFixture();
+  const sessionId = SESSION_DETAIL_STRESS_SESSION_ID;
+  const now = SESSION_DETAIL_STRESS_NOW;
+  const steps = [
+    { title: "Reindex the archive and check timers", status: "done" },
+    { title: "Inspect the detector container image", status: "done" },
+    { title: "Extend the camera health check", status: "done" },
+    { title: "Clean the stale build directory", status: "done" },
+  ];
+  const events: AgentEvent[] = [
+    makeEvent(4001, "user", "2026-04-15T16:00:00Z", { content_text: "Do the obvious maintenance and leave the long jobs running." }),
+    makeEvent(4002, "assistant", "2026-04-15T16:00:04Z", {
+      tool_name: "update_steps",
+      tool_input_json: { steps: steps.map((step, index) => ({ ...step, status: index === 0 ? "in_progress" : "pending" })) },
+      tool_call_id: "ag-plan-1",
+      tool_intent: "0/4 · Reindex the archive and check timers",
+    }),
+    makeEvent(4003, "tool", "2026-04-15T16:00:04Z", { tool_name: "update_steps", tool_output_text: "", tool_call_id: "ag-plan-1" }),
+    makeEvent(4004, "assistant", "2026-04-15T16:00:10Z", {
+      tool_name: "run_command",
+      tool_input_json: { CommandLine: "make reindex-archive" },
+      tool_call_id: "ag-reindex",
+      tool_intent: "Reindex the archive",
+    }),
+    makeEvent(4005, "tool", "2026-04-15T16:00:11Z", {
+      tool_name: "run_command",
+      tool_output_text: "Tool is running as a background task with task id: conv/task-12",
+      tool_call_id: "ag-reindex",
+      tool_call_state: "running",
+    }),
+    makeEvent(4006, "assistant", "2026-04-15T16:09:30Z", {
+      tool_name: "update_steps",
+      tool_input_json: { steps },
+      tool_call_id: "ag-plan-2",
+      tool_intent: "4/4 · Clean the stale build directory",
+    }),
+    makeEvent(4007, "tool", "2026-04-15T16:09:30Z", { tool_name: "update_steps", tool_output_text: "", tool_call_id: "ag-plan-2" }),
+    makeEvent(4008, "assistant", "2026-04-15T16:10:00Z", {
+      content_text: "All four are done. The reindex is still running in the background; I'll report when it finishes.",
+      turn_end: { duration_ms: 600_000, ended_at: "2026-04-15T16:10:00Z", message_count: 8 },
+    }),
+  ];
+  fixture.projection.items = events.map((event) => projectionEvent(event, sessionId));
+  fixture.session.provider = "antigravity";
+  fixture.session.status = "idle";
+  fixture.session.presence_state = "idle";
+  fixture.session.active_tool = null;
+  fixture.session.display_phase = "Idle";
+  fixture.session.checklist = {
+    items: steps.map((step) => ({ title: step.title, status: "completed" })),
+    counts: { total: 4, done: 4, in_progress: 0 },
+    current_title: null,
+    updated_at: "2026-04-15T16:09:30Z",
+    provider_tool: "update_steps",
+    state: "complete",
+  };
+  fixture.session.session_state = makeSessionState({
+    mode: "helm",
+    activity: {
+      state: "quiescent",
+      raw_kind: "idle",
+      tool: null,
+      source: "antigravity_hook",
+      observed_at: now,
+      valid_until: null,
+    },
+    delegation: {
+      state: "pending",
+      count: 1,
+      kinds: { shell: 1 },
+      items: [
+        {
+          id: "conv/task-12",
+          kind: "shell",
+          status: "running",
+          description: "Reindex the archive",
+          started_at: "2026-04-15T16:00:11Z",
+        },
+      ],
+      recent_items: [],
+      source: "transcript",
+      observed_at: "2026-04-15T16:00:11Z",
+      valid_until: "2026-04-15T16:42:00Z",
+    },
+    presentation: {
+      primary: { key: "delegated_work", label: "1 command still running", tone: "idle", observed_at: now },
+      access: { key: "live_control", label: "Live control", tone: "live", observed_at: now },
+      transcript: null,
+    },
+  });
   fixture.turns = { turns: [], total: 0 };
   return fixture;
 }

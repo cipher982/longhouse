@@ -1,3 +1,4 @@
+import { normalizePlanStatus, planFromToolInput } from "../../shared/session/model/planSteps";
 import { renderDiff } from "./diffs";
 import { escapeHtml } from "./escape";
 import { mediaStrip } from "./media";
@@ -73,6 +74,39 @@ export function failurePreviewNote(item: TranscriptItem): string {
     : "";
 }
 
+const PLAN_CHECK =
+  '<svg viewBox="0 0 12 12" width="9" height="9"><path d="M2.5 6.2 5 8.6l4.6-5.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const PLAN_STATUS_WORD = { completed: "done", in_progress: "in progress", pending: "not started", skipped: "skipped", failed: "failed" };
+
+/** A plan call's steps as the dock's stepper: check, ring or number on a rail. */
+function renderPlan(input: string | null | undefined): string {
+  const plan = planFromToolInput(input);
+  if (!plan) return "";
+  const steps = plan.items
+    .map((item, index) => {
+      const status = normalizePlanStatus(item.status);
+      const title = (status === "in_progress" && item.active_title) || item.title;
+      const node =
+        status === "completed"
+          ? PLAN_CHECK
+          : status === "failed"
+            ? "×"
+            : status === "skipped"
+              ? "–"
+              : status === "in_progress"
+                ? '<span class="plan-node-core"></span>'
+                : String(index + 1);
+      return (
+        `<li class="plan-step plan-step--${status}" aria-label="${escapeHtml(`${title}, ${PLAN_STATUS_WORD[status]}`)}">` +
+        `<span class="plan-node plan-node--${status}" aria-hidden="true">${node}</span>` +
+        `<span class="plan-title">${escapeHtml(title)}</span></li>`
+      );
+    })
+    .join("");
+  const note = plan.explanation ? `<li class="plan-note">${escapeHtml(plan.explanation)}</li>` : "";
+  return `<div class="section-label">Plan</div><ol class="plan-steps" data-testid="tool-plan-steps">${note}${steps}</ol>`;
+}
+
 export function toolDetails(item: TranscriptItem): string {
   // A failure is never hidden behind a duration: the exit chip wins (R4).
   const isFailure =
@@ -105,11 +139,15 @@ export function toolDetails(item: TranscriptItem): string {
     item.toolIntent && item.toolIntent !== subtitleText
       ? `<span class="tool-intent">${escapeHtml(item.toolIntent)}</span>`
       : "";
-  // A diff replaces the raw input block when the edit shape is known (R3).
+  // A diff replaces the raw input block when the edit shape is known (R3);
+  // a plan-writing call reads as the plan it wrote.
   const diffHtml = renderDiff(item.diff);
+  const planHtml = diffHtml ? "" : renderPlan(item.input);
   const input = diffHtml
     ? diffHtml
-    : item.input
+    : planHtml
+      ? planHtml
+      : item.input
       ? '<div class="section-label">Input</div><pre><code>' + escapeHtml(item.input) + "</code></pre>"
       : "";
   const media = mediaStrip(item.media || []);

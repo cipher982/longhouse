@@ -1177,6 +1177,92 @@ summary:has(> .run-dot) {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+
+/* A plan call's steps: the composer dock's stepper (SessionChecklistStrip). */
+.plan-steps {
+  list-style: none;
+  margin: 4px 0 2px;
+  padding: 0;
+}
+.plan-note {
+  padding-bottom: 8px;
+  color: var(--tertiary);
+}
+.plan-step {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding-bottom: 10px;
+  line-height: 18px;
+  color: var(--secondary);
+}
+.plan-step:last-child {
+  padding-bottom: 0;
+}
+.plan-step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 8.5px;
+  top: 20px;
+  bottom: -2px;
+  width: 1px;
+  background: var(--rule);
+}
+.plan-step--completed:not(:last-child)::before {
+  background: color-mix(in srgb, var(--diff-add) 45%, transparent);
+}
+.plan-node {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--tertiary) 70%, transparent);
+  background: var(--page);
+  font: 600 9.5px/1 ui-monospace, monospace;
+  color: var(--tertiary);
+}
+.plan-node--completed {
+  border-color: transparent;
+  background: var(--diff-add);
+  color: var(--page);
+}
+.plan-node--in_progress {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.plan-node-core {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.plan-node--failed {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--diff-remove) 20%, transparent);
+  color: var(--diff-remove);
+  font-size: 12px;
+}
+.plan-node--skipped {
+  border-style: dashed;
+}
+.plan-step--completed .plan-title,
+.plan-step--skipped .plan-title {
+  color: var(--tertiary);
+}
+.plan-step--in_progress .plan-title {
+  color: var(--text);
+  font-weight: 500;
+}
+.plan-step--failed .plan-title {
+  color: var(--diff-remove);
+}
   </style>
 </head>
 <body>
@@ -2008,6 +2094,61 @@ summary:has(> .run-dot) {
 		};
 	}
 	//#endregion
+	//#region src/shared/session/model/planSteps.ts
+	/** A provider's step status in the five words every plan surface uses. */
+	function normalizePlanStatus(raw) {
+		const s = (raw || "").trim().toLowerCase();
+		if (s === "completed" || s === "done" || s === "complete") return "completed";
+		if (s === "in_progress" || s === "in-progress" || s === "running" || s === "active") return "in_progress";
+		if (s === "skipped" || s === "cancelled" || s === "canceled") return "skipped";
+		if (s === "failed" || s === "error") return "failed";
+		return "pending";
+	}
+	function text(value) {
+		return typeof value === "string" && value.trim() ? value.trim() : null;
+	}
+	/**
+	* The steps a plan-writing call carries, in each provider's own shape:
+	* Antigravity `update_steps` ({steps: [{title, status}]}), Claude `TodoWrite`
+	* and OpenCode `todowrite` ({todos: [{content, status, activeForm}]}), Codex
+	* `update_plan` ({plan: [{step, status}], explanation}). Null for any other
+	* shape, so the caller shows the raw input.
+	*/
+	function planFromToolInput(input) {
+		if (typeof input === "string") try {
+			input = JSON.parse(input);
+		} catch {
+			return null;
+		}
+		if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+		const record = input;
+		const raw = [
+			record.steps,
+			record.todos,
+			record.plan
+		].find(Array.isArray);
+		if (!raw) return null;
+		const items = [];
+		for (const entry of raw) {
+			if (!entry || typeof entry !== "object") return null;
+			const step = entry;
+			const title = text(step.title) ?? text(step.content) ?? text(step.step);
+			const status = text(step.status);
+			if (!title || !status) return null;
+			items.push({
+				id: text(step.id),
+				title,
+				status,
+				active_title: text(step.activeForm) ?? text(step.active_title),
+				group: text(step.group)
+			});
+		}
+		return items.length > 0 ? {
+			items,
+			explanation: text(record.explanation)
+		} : null;
+	}
+	//#endregion
 	//#region src/embeds/ios-transcript/diffs.ts
 	function renderDiff(lines) {
 		if (!lines || !lines.length) return "";
@@ -2127,6 +2268,26 @@ summary:has(> .run-dot) {
 	function failurePreviewNote(item) {
 		return item.failurePreview ? "<div class=\"failure-preview\" role=\"note\"><span class=\"sr-only\">Error output: </span><pre>" + escapeHtml(item.failurePreview) + "</pre></div>" : "";
 	}
+	var PLAN_CHECK = "<svg viewBox=\"0 0 12 12\" width=\"9\" height=\"9\"><path d=\"M2.5 6.2 5 8.6l4.6-5.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>";
+	var PLAN_STATUS_WORD = {
+		completed: "done",
+		in_progress: "in progress",
+		pending: "not started",
+		skipped: "skipped",
+		failed: "failed"
+	};
+	/** A plan call's steps as the dock's stepper: check, ring or number on a rail. */
+	function renderPlan(input) {
+		const plan = planFromToolInput(input);
+		if (!plan) return "";
+		const steps = plan.items.map((item, index) => {
+			const status = normalizePlanStatus(item.status);
+			const title = status === "in_progress" && item.active_title || item.title;
+			const node = status === "completed" ? PLAN_CHECK : status === "failed" ? "×" : status === "skipped" ? "–" : status === "in_progress" ? "<span class=\"plan-node-core\"></span>" : String(index + 1);
+			return `<li class="plan-step plan-step--${status}" aria-label="${escapeHtml(`${title}, ${PLAN_STATUS_WORD[status]}`)}"><span class="plan-node plan-node--${status}" aria-hidden="true">${node}</span><span class="plan-title">${escapeHtml(title)}</span></li>`;
+		}).join("");
+		return `<div class="section-label">Plan</div><ol class="plan-steps" data-testid="tool-plan-steps">${plan.explanation ? `<li class="plan-note">${escapeHtml(plan.explanation)}</li>` : ""}${steps}</ol>`;
+	}
 	function toolDetails(item) {
 		const isFailure = !!item.failurePreview || typeof item.status === "string" && (item.status.indexOf("exit ") === 0 || item.status === "failed");
 		const meta = item.status === "running" ? "running" : item.status === "dropped" ? "dropped" : item.status === "orphan" ? "orphan" : isFailure ? "failed" : "";
@@ -2137,7 +2298,8 @@ summary:has(> .run-dot) {
 		const subtitleText = item.narrationTrail && item.toolIntent ? item.toolIntent : item.subtitle || item.toolIntent || "";
 		const intentNote = item.toolIntent && item.toolIntent !== subtitleText ? `<span class="tool-intent">${escapeHtml(item.toolIntent)}</span>` : "";
 		const diffHtml = renderDiff(item.diff);
-		const input = diffHtml ? diffHtml : item.input ? "<div class=\"section-label\">Input</div><pre><code>" + escapeHtml(item.input) + "</code></pre>" : "";
+		const planHtml = diffHtml ? "" : renderPlan(item.input);
+		const input = diffHtml ? diffHtml : planHtml ? planHtml : item.input ? "<div class=\"section-label\">Input</div><pre><code>" + escapeHtml(item.input) + "</code></pre>" : "";
 		const media = mediaStrip(item.media || []);
 		const provenance = (item.calls || []).map((call) => {
 			const childInput = call.input ? "<pre><code>" + escapeHtml(call.input) + "</code></pre>" : "";
@@ -5068,6 +5230,10 @@ summary:has(> .run-dot) {
 		"taskcreate",
 		"taskupdate"
 	]);
+	/** A call that writes the agent's plan (Antigravity `update_steps`, Claude `TodoWrite`, Codex `update_plan`, ...). */
+	function isChecklistWriteInteraction(interaction) {
+		return !(Boolean(interaction.presentation?.mcp_namespace) || interaction.toolName.startsWith("mcp__")) && [interaction.toolName, interaction.presentation?.tool_name].filter(Boolean).some((name) => CHECKLIST_WRITE_TOOLS.has(String(name).toLowerCase()));
+	}
 	function normalizedInteractionIdentity(interaction) {
 		const presentation = interaction.presentation;
 		return [
@@ -5156,9 +5322,8 @@ summary:has(> .run-dot) {
 		if (isToolInteractionDropped(interaction) || isToolInteractionRunning(interaction)) return false;
 		if (isToolInteractionFailed(interaction)) return false;
 		if (interaction.callEvent?.turn_end || interaction.resultEvent?.turn_end) return false;
-		const exactNames = [interaction.toolName, interaction.presentation?.tool_name].filter(Boolean).map((name) => String(name).toLowerCase());
 		if (isHumanInteraction(interaction)) return false;
-		if (!(Boolean(interaction.presentation?.mcp_namespace) || interaction.toolName.startsWith("mcp__")) && exactNames.some((name) => CHECKLIST_WRITE_TOOLS.has(name))) return false;
+		if (isChecklistWriteInteraction(interaction)) return false;
 		return true;
 	}
 	function activityCategory(interaction) {

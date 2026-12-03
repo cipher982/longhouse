@@ -4,7 +4,8 @@ import SwiftUI
 /// `SessionChecklistStrip`). Collapsed it is one line and a segmented track,
 /// one segment per step, so progress reads without opening it; tapping opens a
 /// stepper scrolled to the step being worked on. In-progress steps animate
-/// only while the session is working.
+/// only while the session is working. A finished plan folds to one line
+/// ("All 4 done") until the next turn retires it.
 struct SessionChecklistDockView: View {
     let checklist: SessionChecklist?
     let sessionId: String
@@ -25,7 +26,7 @@ struct SessionChecklistDockView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 8) {
                         header(checklist)
-                        if !expanded {
+                        if !expanded && !checklist.isComplete {
                             SessionPlanTrack(items: checklist.items, isWorking: isWorking)
                         }
                     }
@@ -70,6 +71,13 @@ struct SessionChecklistDockView: View {
             }
             .onChange(of: sessionId) { _, nextId in
                 expanded = Self.expandedBySession[nextId] ?? false
+            }
+            // A plan that just finished folds to its one line; it stays open
+            // only if the reader opens it again.
+            .onChange(of: checklist.isComplete) { _, complete in
+                guard complete else { return }
+                expanded = false
+                Self.expandedBySession[sessionId] = false
             }
         }
     }

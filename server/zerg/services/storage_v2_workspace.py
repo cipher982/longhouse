@@ -7,8 +7,6 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
-from dataclasses import field
 from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
@@ -26,6 +24,8 @@ from zerg.catalogd.client import CatalogUnavailable
 from zerg.config import get_settings
 from zerg.routers.agents_storage_v2 import read_storage_v2_session_events_page
 from zerg.services.agent_heartbeat_health import machine_transport_health_from_catalog_rows
+from zerg.services.background_tasks import BackgroundTasks
+from zerg.services.background_tasks import task_notification_entries
 from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.catalog_read_gateway import machine_heartbeats
 from zerg.services.catalog_read_gateway import resolve_session_alias
@@ -36,6 +36,7 @@ from zerg.services.session_input_links import input_receipts_from_rows
 from zerg.services.session_input_links import session_input_receipts
 from zerg.services.session_provider_facts import checklist as project_checklist
 from zerg.services.session_provider_facts import last_turn
+from zerg.services.session_provider_facts import latest_user_turn_at
 from zerg.services.session_provider_facts import project_session_hud
 from zerg.services.session_provider_facts import provider_facts_from_rows
 from zerg.services.session_provider_facts import recap
@@ -248,131 +249,6 @@ def _fact_tool_intent(pos_facts: Mapping[str, Mapping[str, Any]], tool_call_id: 
     return intent.strip() if isinstance(intent, str) and intent.strip() else None
 
 
-def _task_notification_entries(payload: object) -> list[dict[str, Any]]:
-    if not isinstance(payload, Mapping):
-        return []
-    entries = [dict(payload)]
-    extra = payload.get("additional_items")
-    if isinstance(extra, list):
-        source = payload.get("source")
-        for item in extra:
-            if isinstance(item, Mapping):
-                entry = dict(item)
-                if source and "source" not in entry:
-                    entry["source"] = source
-                entries.append(entry)
-    return entries
-
-
-# A background task's terminal status, as the state of the call that started it.
-_TASK_STATUS_CALL_STATE = {
-    "completed": "completed",
-    "fired": "completed",
-    "failed": "failed",
-    "timed_out": "failed",
-    "cancelled": "dropped",
-    "canceled": "dropped",
-    "killed": "dropped",
-    "stopped": "dropped",
-    "aborted": "dropped",
-}
-_TASK_NOTICE_FILL_KEYS = ("tool_use_id", "summary", "tool_name")
-
-
-@dataclass
-class _BackgroundTasks:
-    """The session's background tasks, joined by task id.
-
-    A provider that returns a handle for background work (Antigravity
-    ``task-N``) records a ``delegation.background`` fact naming the call that
-    started the task, and a ``delegation.task_notification`` fact when it
-    finishes, is cancelled or fires. The join is by task id, so it does not
-    depend on where either row falls in a page. Claude's
-    ``delegation.background`` (a pending-agent count, no task id) is not a task.
-    """
-
-    started: dict[str, dict[str, Any]] = field(default_factory=dict)
-    terminal: dict[str, str] = field(default_factory=dict)
-    # Where each task started and where the runtime dropped every task at once
-    # (Antigravity's server-restart notice, task id ``*``), as (at, position).
-    started_at: dict[str, tuple[str, int]] = field(default_factory=dict)
-    all_stopped_at: list[tuple[str, int]] = field(default_factory=list)
-    task_by_call: dict[str, str] = field(default_factory=dict)
-    # What each started task does, in the words of the call that started it.
-    summaries: dict[str, str] = field(default_factory=dict)
-
-    @classmethod
-    def from_facts(cls, facts: list[dict[str, object]]) -> _BackgroundTasks:
-        tasks = cls()
-        # Facts arrive newest first, so the first status seen for a task is its latest.
-        for fact in facts:
-            kind = fact.get("kind")
-            payload = fact.get("payload")
-            if kind == "delegation.background" and isinstance(payload, Mapping):
-                task_id = str(payload.get("task_id") or "").strip()
-                if not task_id:
-                    continue
-                tasks.started.setdefault(task_id, dict(payload))
-                tasks.started_at.setdefault(task_id, _fact_order(fact))
-                summary = payload.get("summary")
-                if isinstance(summary, str) and summary.strip():
-                    tasks.summaries.setdefault(task_id, summary)
-                call_id = str(payload.get("tool_use_id") or "").strip()
-                if call_id:
-                    tasks.task_by_call.setdefault(call_id, task_id)
-            elif kind == "delegation.task_notification":
-                for entry in _task_notification_entries(payload):
-                    task_id = str(entry.get("task_id") or "").strip()
-                    status = str(entry.get("status") or "").strip().lower()
-                    if task_id == "*" and status in _TASK_STATUS_CALL_STATE:
-                        tasks.all_stopped_at.append(_fact_order(fact))
-                    elif task_id and status in _TASK_STATUS_CALL_STATE:
-                        tasks.terminal.setdefault(task_id, status)
-        return tasks
-
-    def call_state(self, tool_call_id: str | None, *, closed: bool) -> str:
-        """The state of a call whose result was a background handle.
-
-        Running only while the task has a start and no end and the session is
-        open; a cancelled task's call is dropped. Anything else, including old
-        history recorded before these facts existed, reads as completed.
-        """
-        task_id = self.task_by_call.get(tool_call_id or "")
-        if task_id is None:
-            return "completed"
-        status = self.terminal.get(task_id)
-        if status is None:
-            started_at = self.started_at.get(task_id)
-            if started_at is not None and any(stop > started_at for stop in self.all_stopped_at):
-                return "dropped"
-            return "completed" if closed else "running"
-        return _TASK_STATUS_CALL_STATE.get(status, "completed")
-
-    def enrich(self, notification: dict[str, Any], content_text: object = None) -> dict[str, Any]:
-        """Fill a notice's missing call id, summary and tool name from the call that started its task.
-
-        An Antigravity notice's fact carries no output, which would put every
-        task's output into each session read; the notice row's own text holds
-        it, below its first line ("Task id ... finished with result:").
-        """
-        if notification.get("source") == "antigravity_task_notice" and not notification.get("result") and isinstance(content_text, str):
-            first, _, rest = content_text.partition("\n")
-            if first.startswith("Task id ") and rest.strip():
-                notification["result"] = rest.strip()
-        started = self.started.get(str(notification.get("task_id") or "").strip())
-        if started is None:
-            return notification
-        for key in _TASK_NOTICE_FILL_KEYS:
-            if not notification.get(key) and started.get(key):
-                notification[key] = started[key]
-        return notification
-
-
-def _fact_order(fact: Mapping[str, object]) -> tuple[str, int]:
-    position = fact.get("source_position")
-    return (str(fact.get("at") or ""), position if type(position) is int else 0)
-
-
 def _format_api_error_text(payload: Mapping[str, Any]) -> str:
     attempt = payload.get("retry_attempt")
     max_retries = payload.get("max_retries")
@@ -396,7 +272,7 @@ def _event_projection(
     facts_by_pos: Mapping[int, Mapping[str, Mapping[str, Any]]] | None = None,
     attached_api_error_positions: set[int] | None = None,
     tool_outcomes: Mapping[str, str] | None = None,
-    background_tasks: _BackgroundTasks | None = None,
+    background_tasks: BackgroundTasks | None = None,
 ) -> dict[str, object]:
     event_id = str(event["event_id"])
     tool_call_id = str(event["tool_call_id"]) if event.get("tool_call_id") else None
@@ -409,7 +285,7 @@ def _event_projection(
         if outcome == "failed":
             tool_call_state = "failed"
         elif outcome == "background":
-            tool_call_state = (background_tasks or _BackgroundTasks()).call_state(tool_call_id, closed=closed)
+            tool_call_state = (background_tasks or BackgroundTasks()).call_state(tool_call_id, closed=closed)
         else:
             tool_call_state = (
                 "completed" if tool_call_id in completed_tool_call_ids or cursor_run_ended else ("dropped" if closed else "running")
@@ -597,20 +473,17 @@ def _workspace_envelope(
     session_json["recap"] = recap(facts)
     session_json["sync_warning"] = sync_warning
     session_state_obj = getattr(session, "session_state", None)
-    last_user_ts = getattr(session_state_obj, "last_user_input_at", None)
-    if last_user_ts is None:
-        turn_obj = getattr(session_state_obj, "turn", None)
-        last_user_ts = getattr(turn_obj, "started_at", None)
+    last_user_ts = latest_user_turn_at(
+        getattr(session_state_obj, "last_user_input_at", None),
+        getattr(getattr(session_state_obj, "turn", None), "started_at", None),
+    )
     for event in reversed(events):
         if event.get("role") == "user" and event.get("interaction_kind") not in {
             "compaction_boundary",
             "provider_notification",
             "provider_reasoning",
         }:
-            ev_ts = event.get("timestamp")
-            if ev_ts:
-                if last_user_ts is None or str(ev_ts) > str(last_user_ts):
-                    last_user_ts = ev_ts
+            last_user_ts = latest_user_turn_at(last_user_ts, event.get("timestamp"))
             break
     activity_obj = getattr(session_state_obj, "activity", None)
     session_json["checklist"] = project_checklist(
@@ -697,7 +570,7 @@ def _page_items(
         and isinstance(event.get("item"), Mapping)
         and isinstance(event["item"].get("outcome"), str)
     }
-    background_tasks = _BackgroundTasks.from_facts(facts)
+    background_tasks = BackgroundTasks.from_facts(facts)
     session_run = getattr(getattr(session, "session_state", None), "run", None)
     cursor_run_ended = getattr(session, "provider", None) == "cursor" and getattr(session_run, "lifecycle", None) == "ended"
     total = int(page.get("total") or 0) if page is not None else 0
@@ -815,7 +688,7 @@ def _page_items(
     rich_user_keys = {
         (str(entry["task_id"]), str(entry.get("status") or ""))
         for item in items
-        for entry in _task_notification_entries((item.get("event") or {}).get("task_notification"))
+        for entry in task_notification_entries((item.get("event") or {}).get("task_notification"))
         if entry.get("source") in {"user", "user_message"} and entry.get("task_id")
     }
     if rich_user_keys:
@@ -824,7 +697,7 @@ def _page_items(
             ev = item.get("event")
             tn = ev.get("task_notification") if isinstance(ev, Mapping) else None
             if isinstance(tn, Mapping) and tn.get("source") == "queue_operation":
-                entries = _task_notification_entries(tn)
+                entries = task_notification_entries(tn)
                 if entries and all(
                     entry.get("task_id") and (str(entry["task_id"]), str(entry.get("status") or "")) in rich_user_keys for entry in entries
                 ):

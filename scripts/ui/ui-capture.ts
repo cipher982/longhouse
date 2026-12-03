@@ -77,6 +77,7 @@ import {
   buildSessionClaudeFidelityFixture,
   buildSessionDetailStressFixture,
   buildSessionParkedCloseFixture,
+  buildSessionAntigravityBackgroundFixture,
   buildSessionProseIdleFixture,
   buildSessionConsoleFixture,
   buildSessionResearchTurnFixture,
@@ -183,6 +184,7 @@ const SCENES = [
   "session-background-notices",
   "session-claude-fidelity",
   "session-parked-close",
+  "session-antigravity-background",
   "session-demo-shell",
   "landing",
   "landing-search",
@@ -270,6 +272,7 @@ const SESSION_DETAIL_SCENES: readonly SceneName[] = [
   "session-stale-observation",
   "session-tones",
   "session-parked-close",
+  "session-antigravity-background",
   "session-background-notices",
   "session-claude-fidelity",
   "session-demo-shell",
@@ -459,6 +462,7 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === "session-stale-observation" ||
     scene === "session-tones" ||
     scene === "session-parked-close" ||
+    scene === "session-antigravity-background" ||
     scene === "session-background-notices" ||
     scene === "session-claude-fidelity" ||
     scene === DEMO_SHELL_SCENE ||
@@ -648,6 +652,8 @@ export async function installSceneMocks(
                 ? buildSessionClaudeFidelityFixture()
               : scene === "session-parked-close"
                 ? buildSessionParkedCloseFixture()
+              : scene === "session-antigravity-background"
+                ? buildSessionAntigravityBackgroundFixture()
               : buildSessionDetailStressFixture();
     const sessionBasePath = `/api/timeline/sessions/${fixture.session.id}`;
 

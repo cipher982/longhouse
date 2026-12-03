@@ -245,18 +245,21 @@ def test_status_phrase_is_none_without_a_tool():
 
 
 @pytest.mark.parametrize(
-    ("kinds", "count", "label"),
+    ("kinds", "count", "counted"),
     [
-        ({"subagent": 2, "shell": 1}, 3, "Waiting on 2 subagents · 1 command"),
-        ({"subagent": 1}, 1, "Waiting on 1 subagent"),
-        ({"shell": 3}, 3, "Waiting on 3 commands"),
-        ({"monitor": 1, "subagent": 0}, 1, "Waiting on 1 monitor"),
-        ({}, 2, "Waiting on 2 background tasks"),
-        ({"mystery": 1}, 1, "Waiting on 1 task"),
+        ({"subagent": 2, "shell": 1}, 3, "2 subagents · 1 command"),
+        ({"subagent": 1}, 1, "1 subagent"),
+        ({"shell": 3}, 3, "3 commands"),
+        ({"monitor": 1, "subagent": 0}, 1, "1 monitor"),
+        ({}, 2, "2 background tasks"),
+        ({"mystery": 1}, 1, "1 task"),
     ],
 )
-def test_delegation_label_wording(kinds, count, label):
-    assert _delegation_label(SessionDelegationFacts(state="pending", count=count, kinds=kinds)) == label
+def test_delegation_label_wording(kinds, count, counted):
+    delegation = SessionDelegationFacts(state="pending", count=count, kinds=kinds)
+    # A loop blocked on its workers waits on them; work that outlives a finished turn is still running.
+    assert _delegation_label(delegation, blocked=True) == f"Waiting on {counted}"
+    assert _delegation_label(delegation) == f"{counted} still running"
 
 
 # --- Served call text reads the effective tool (call_text_for / resolve_call_text) ---

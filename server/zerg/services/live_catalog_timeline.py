@@ -39,6 +39,7 @@ from zerg.services.live_launch_readiness import project_live_launch_readiness
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
 from zerg.services.session_provider_facts import checklist as project_checklist
 from zerg.services.session_provider_facts import last_turn as project_last_turn
+from zerg.services.session_provider_facts import latest_user_turn_at
 from zerg.services.session_provider_facts import project_session_hud
 from zerg.services.session_provider_facts import provider_facts_from_rows
 from zerg.services.session_provider_facts import recap as project_recap
@@ -507,8 +508,9 @@ def _pending_response_from_catalog(
             "checklist": (
                 project_checklist(
                     norm_provider_facts,
-                    last_user_input_at=(
-                        session_state.last_user_input_at or (session_state.turn.started_at if session_state.turn is not None else None)
+                    last_user_input_at=latest_user_turn_at(
+                        session_state.last_user_input_at,
+                        session_state.turn.started_at if session_state.turn is not None else None,
                     ),
                     activity_state=session_state.activity.state,
                 )
@@ -668,8 +670,9 @@ def _response_from_catalog(
         checklist=(
             project_checklist(
                 norm_provider_facts,
-                last_user_input_at=(
-                    session_state.last_user_input_at or (session_state.turn.started_at if session_state.turn is not None else None)
+                last_user_input_at=latest_user_turn_at(
+                    session_state.last_user_input_at,
+                    session_state.turn.started_at if session_state.turn is not None else None,
                 ),
                 activity_state=session_state.activity.state,
             )

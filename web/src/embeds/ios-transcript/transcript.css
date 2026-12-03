@@ -1171,3 +1171,89 @@ summary:has(> .run-dot) {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+
+/* A plan call's steps: the composer dock's stepper (SessionChecklistStrip). */
+.plan-steps {
+  list-style: none;
+  margin: 4px 0 2px;
+  padding: 0;
+}
+.plan-note {
+  padding-bottom: 8px;
+  color: var(--tertiary);
+}
+.plan-step {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding-bottom: 10px;
+  line-height: 18px;
+  color: var(--secondary);
+}
+.plan-step:last-child {
+  padding-bottom: 0;
+}
+.plan-step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 8.5px;
+  top: 20px;
+  bottom: -2px;
+  width: 1px;
+  background: var(--rule);
+}
+.plan-step--completed:not(:last-child)::before {
+  background: color-mix(in srgb, var(--diff-add) 45%, transparent);
+}
+.plan-node {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--tertiary) 70%, transparent);
+  background: var(--page);
+  font: 600 9.5px/1 ui-monospace, monospace;
+  color: var(--tertiary);
+}
+.plan-node--completed {
+  border-color: transparent;
+  background: var(--diff-add);
+  color: var(--page);
+}
+.plan-node--in_progress {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.plan-node-core {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.plan-node--failed {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--diff-remove) 20%, transparent);
+  color: var(--diff-remove);
+  font-size: 12px;
+}
+.plan-node--skipped {
+  border-style: dashed;
+}
+.plan-step--completed .plan-title,
+.plan-step--skipped .plan-title {
+  color: var(--tertiary);
+}
+.plan-step--in_progress .plan-title {
+  color: var(--text);
+  font-weight: 500;
+}
+.plan-step--failed .plan-title {
+  color: var(--diff-remove);
+}

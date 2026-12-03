@@ -343,8 +343,12 @@ elif event == "PreToolUse":
 elif event in {"PostToolUse", "PostInvocation"}:
     state = "thinking"
 elif event == "Stop":
-    fully_idle = data.get("fullyIdle")
-    state = "idle" if fully_idle is True or str(fully_idle).lower() in {"1", "true"} else "running"
+    # Stop ends the turn even when background tasks it started are still
+    # running (fullyIdle false): agy is back at its prompt and takes input.
+    # Those tasks reach Longhouse as delegation facts from the transcript;
+    # reporting the session as running here showed "Working" for as long as
+    # they ran and kept the idle launcher from typing a remote send.
+    state = "idle"
 
 if state and session_id:
     hook_observed_at = now_iso()

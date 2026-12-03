@@ -282,6 +282,17 @@ def _normalize_checklist_status(raw: object) -> str | None:
     return cleaned[:32]
 
 
+def latest_user_turn_at(*candidates: datetime | str | None) -> datetime | None:
+    """The newest sign the user started a turn.
+
+    Longhouse records input it delivered; a message typed straight into the
+    provider's terminal shows up only as the turn it started (or as a user
+    row in the transcript). Whichever is newest is the user's last turn.
+    """
+    parsed = [at for at in (_parse_at(candidate) for candidate in candidates) if at is not None]
+    return max(parsed, default=None)
+
+
 def checklist(
     facts: list[dict[str, Any]],
     *,

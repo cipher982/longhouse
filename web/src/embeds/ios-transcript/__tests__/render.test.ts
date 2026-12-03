@@ -347,6 +347,37 @@ describe("rows", () => {
     expect(root().querySelector(".details-body")?.textContent).toContain("The tool failed without recording any output.");
   });
 
+  it("shows a plan call as its steps, and any other input as JSON", () => {
+    render({
+      items: [
+        {
+          id: "plan",
+          kind: "tool",
+          title: "Plan",
+          subtitle: "1/3 · Inspect",
+          status: "done",
+          input: JSON.stringify({
+            steps: [
+              { title: "Audit", status: "done" },
+              { title: "Inspect", status: "in_progress" },
+              { title: "Report", status: "pending" },
+            ],
+          }),
+          calls: [],
+        },
+        { id: "kill", kind: "tool", title: "Stop task", status: "done", input: '{"Action":"kill","TaskId":"c/task-1"}', calls: [] },
+      ],
+    });
+    const steps = Array.from(root().querySelectorAll("[data-testid='tool-plan-steps'] .plan-step"));
+    expect(steps.map((step) => step.getAttribute("aria-label"))).toEqual([
+      "Audit, done",
+      "Inspect, in progress",
+      "Report, not started",
+    ]);
+    expect(root().querySelectorAll("[data-testid='tool-plan-steps']")).toHaveLength(1);
+    expect(root().textContent).toContain('"Action":"kill"');
+  });
+
   it("replaces the input block with a diff", () => {
     render({
       items: [

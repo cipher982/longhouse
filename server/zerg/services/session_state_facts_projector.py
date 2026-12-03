@@ -32,7 +32,9 @@ from pydantic import ConfigDict
 from pydantic import Field
 
 from zerg.machine_evidence import canonical_evidence_hash
+from zerg.services.background_tasks import BackgroundTasks
 from zerg.services.console_control_projection import ConsoleControlProjection
+from zerg.services.session_provider_facts import provider_facts_from_rows
 from zerg.services.session_runtime import FAILED_RUN_END_REASONS
 from zerg.services.session_runtime import RUN_END_TERMINAL_STATES
 from zerg.services.session_runtime import RUN_TERMINAL_STATES
@@ -320,6 +322,7 @@ def project_served_session_state_facts(
             heads=heads,
             lease_valid_until=control.valid_until,
         )
+    delegation = _with_transcript_background_tasks(delegation, catalog_facts=catalog_facts, control=control, now=normalized_now)
     return assemble_session_state_facts(
         mode=served_mode,
         disposition=shadow.disposition,
@@ -1240,6 +1243,56 @@ def _project_delegation(
         source=source,
         observed_at=observed_at,
         valid_until=effective_valid_until,
+    )
+
+
+def _with_transcript_background_tasks(
+    delegation: SessionDelegationFacts,
+    *,
+    catalog_facts: Mapping[str, Any],
+    control: SessionControlFacts,
+    now: datetime,
+) -> SessionDelegationFacts:
+    """Background tasks the transcript shows still running, when no live registry speaks.
+
+    Antigravity's hooks report no task registry: a turn can end while a
+    command it started in the background (``task-N``) keeps running, and only
+    the transcript records the start and the end. While the session's process
+    is attached and nothing live claims the delegation axis, those open tasks
+    are the background work. A live registry, empty or not, always wins.
+    """
+    if delegation.items is not None or delegation.state == "pending":
+        return delegation
+    if control.connection not in {"connected", "degraded"}:
+        return delegation
+    facts = provider_facts_from_rows(catalog_facts.get("provider_facts"))
+    facts.sort(key=lambda fact: (fact["at"], fact.get("source_position") or 0), reverse=True)
+    open_tasks = BackgroundTasks.from_facts(facts).open_tasks()
+    if not open_tasks:
+        return delegation
+    items = [
+        SessionDelegationTaskResponse(
+            id=task_id,
+            # A background command is a shell; anything else agy backgrounds is its own agent.
+            kind="shell" if start.get("tool_name") == "run_command" else "subagent",
+            status="running",
+            description=_text(start.get("summary")) or _text(start.get("tool_name")),
+            started_at=_optional_wire_datetime(started_at, "started_at"),
+        )
+        for task_id, start, started_at in open_tasks
+    ]
+    kinds: dict[str, int] = {}
+    for item in items:
+        kinds[item.kind] = kinds.get(item.kind, 0) + 1
+    return SessionDelegationFacts(
+        state="pending",
+        count=len(items),
+        kinds=kinds,
+        items=items,
+        recent_items=delegation.recent_items,
+        source="transcript",
+        observed_at=max((item.started_at for item in items if item.started_at is not None), default=now),
+        valid_until=control.valid_until,
     )
 
 

@@ -1568,3 +1568,110 @@ def test_completed_console_run_stays_idle_with_runtime_terminal_reason():
     assert served.run.end_reason == "exit_0"
     assert served.presentation.primary is not None
     assert served.presentation.primary.key == "idle"
+
+
+def _background_fact(kind: str, at: datetime, position: int, payload: dict) -> dict:
+    return {"kind": kind, "at": at.isoformat(), "source_position": position, "payload": payload}
+
+
+def test_served_projector_lists_antigravity_background_tasks_the_transcript_shows_running():
+    """Antigravity's hooks report no task registry: its turn ends while a
+    background command it started keeps running. The transcript's task starts
+    and ends say what is still running."""
+
+    started = NOW - timedelta(minutes=20)
+    provider_facts = [
+        # Dropped with every other task when the runtime restarted.
+        _background_fact(
+            "delegation.background",
+            started - timedelta(minutes=30),
+            10,
+            {"task_id": "c/task-3", "tool_name": "run_command", "summary": "Tail the old log", "status": "running"},
+        ),
+        _background_fact(
+            "delegation.task_notification",
+            started - timedelta(minutes=25),
+            20,
+            {"task_id": "*", "status": "stopped", "source": "antigravity_task_notice"},
+        ),
+        # Finished.
+        _background_fact(
+            "delegation.background",
+            started - timedelta(minutes=5),
+            30,
+            {"task_id": "c/task-7", "tool_name": "run_command", "summary": "Run the unit tests", "status": "running"},
+        ),
+        _background_fact(
+            "delegation.task_notification",
+            started - timedelta(minutes=1),
+            40,
+            {"task_id": "c/task-7", "status": "completed", "source": "antigravity_task_notice"},
+        ),
+        # Still running.
+        _background_fact(
+            "delegation.background",
+            started,
+            50,
+            {"task_id": "c/task-9", "tool_name": "run_command", "summary": "Balance the root filesystem", "status": "running"},
+        ),
+    ]
+    catalog_facts = {**BOUND_CONTROL_CATALOG_FACTS, "provider_facts": provider_facts}
+    heads = [
+        _activity(observed_at=NOW, valid_until=NOW + timedelta(seconds=15), kind="idle"),
+        _control(observed_at=NOW - timedelta(seconds=10), grants=["interrupt", "send_input"]),
+    ]
+
+    def served(facts: dict, served_heads: list[dict]):
+        return project_served_session_state_facts(
+            session_id="session-1",
+            commit_seq=84,
+            catalog_facts=facts,
+            heads=served_heads,
+            supported_operations={"send_input", "interrupt"},
+            pending_interaction=None,
+            transcript=SessionTranscriptFacts(convergence="current", last_append_at=NOW),
+            host=SessionHostFacts(state="online", observed_at=NOW),
+            now=NOW,
+        )
+
+    state = served(catalog_facts, heads)
+    assert state.control.connection == "connected"
+    assert state.delegation.state == "pending"
+    assert state.delegation.source == "transcript"
+    assert state.delegation.kinds == {"shell": 1}
+    assert [(item.id, item.kind, item.description, item.started_at) for item in state.delegation.items or []] == [
+        ("c/task-9", "shell", "Balance the root filesystem", started)
+    ]
+    assert state.presentation.primary is not None
+    assert state.presentation.primary.key == "delegated_work"
+
+    # Once the task's end arrives, nothing is running.
+    ended = [
+        *provider_facts,
+        _background_fact(
+            "delegation.task_notification",
+            NOW - timedelta(seconds=30),
+            60,
+            {"task_id": "c/task-9", "status": "completed", "source": "antigravity_task_notice"},
+        ),
+    ]
+    assert served({**catalog_facts, "provider_facts": ended}, heads).delegation.items is None
+
+    # A live registry speaks for itself, even when it is empty.
+    registry = _head(
+        family="delegation",
+        source="antigravity_acp",
+        source_epoch="run-1",
+        value={
+            "authority_class": "provider_runtime",
+            "provider": "antigravity",
+            "session_id": "session-1",
+            "run_id": "run-1",
+            "count": 0,
+            "items": [],
+            "source": "antigravity_acp",
+            "observed_at": NOW.isoformat(),
+            "valid_until": (NOW + timedelta(minutes=5)).isoformat(),
+        },
+    )
+    assert served(catalog_facts, [*heads, registry]).delegation.items == []

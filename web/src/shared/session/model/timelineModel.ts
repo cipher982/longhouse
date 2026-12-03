@@ -181,6 +181,17 @@ const CHECKLIST_WRITE_TOOLS = new Set([
   "taskupdate",
 ]);
 
+/** A call that writes the agent's plan (Antigravity `update_steps`, Claude `TodoWrite`, Codex `update_plan`, ...). */
+export function isChecklistWriteInteraction(interaction: ToolInteraction): boolean {
+  const hasMcpNamespace = Boolean(interaction.presentation?.mcp_namespace) || interaction.toolName.startsWith("mcp__");
+  return (
+    !hasMcpNamespace &&
+    [interaction.toolName, interaction.presentation?.tool_name]
+      .filter(Boolean)
+      .some((name) => CHECKLIST_WRITE_TOOLS.has(String(name).toLowerCase()))
+  );
+}
+
 function normalizedInteractionIdentity(interaction: ToolInteraction): string {
   const presentation = interaction.presentation;
   return [interaction.toolName, presentation?.tool_name, presentation?.label]
@@ -357,12 +368,8 @@ export function isActivityEligible(interaction: ToolInteraction): boolean {
   // A turn-end footer rides on the call or its result; folding that row into a
   // group would hide the footer (matches iOS).
   if (interaction.callEvent?.turn_end || interaction.resultEvent?.turn_end) return false;
-  const exactNames = [interaction.toolName, interaction.presentation?.tool_name]
-    .filter(Boolean)
-    .map((name) => String(name).toLowerCase());
   if (isHumanInteraction(interaction)) return false;
-  const hasMcpNamespace = Boolean(interaction.presentation?.mcp_namespace) || interaction.toolName.startsWith("mcp__");
-  if (!hasMcpNamespace && exactNames.some((name) => CHECKLIST_WRITE_TOOLS.has(name))) return false;
+  if (isChecklistWriteInteraction(interaction)) return false;
   return true;
 }
 

@@ -56,6 +56,7 @@ export {
   isEditInteraction,
   isLivePreviewTimelineItem,
   isOutsideActiveContext,
+  isChecklistWriteInteraction,
   isToolInteractionDropped,
   isToolInteractionFailed,
   isToolInteractionRunning,

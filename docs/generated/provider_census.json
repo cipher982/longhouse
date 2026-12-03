@@ -2114,6 +2114,7 @@
     {
       "path": "server/tests_lite/test_session_state_facts_projector.py",
       "providers": [
+        "antigravity",
         "claude",
         "codex"
       ]

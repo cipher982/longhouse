@@ -462,7 +462,7 @@ def test_live_delegation_outlives_failed_parent_run():
     assert facts.run is not None and facts.run.lifecycle == "ended"
     assert facts.presentation.primary is not None
     assert facts.presentation.primary.key == "delegated_work"
-    assert facts.presentation.primary.label == "Waiting on 1 subagent"
+    assert facts.presentation.primary.label == "1 subagent still running"
 
 
 @pytest.mark.parametrize(
@@ -1716,8 +1716,8 @@ def test_typed_provider_auth_failures_keep_the_sign_in_presentation(terminal_rea
 @pytest.mark.parametrize(
     ("kind", "expected_label"),
     [
-        ("shell", "Waiting on 1 command"),
-        ("monitor", "Waiting on 1 monitor"),
+        ("shell", "1 command still running"),
+        ("monitor", "1 monitor still running"),
     ],
 )
 def test_passive_shell_or_monitor_delegation_stays_open_with_idle_tone_and_quiet_signal(kind, expected_label):

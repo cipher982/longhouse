@@ -1053,8 +1053,14 @@ _DELEGATION_NOUNS: dict[str, str] = {
 }
 
 
-def _delegation_label(delegation: SessionDelegationFacts) -> str:
-    """Registry membership describes background work, not a blocking wait."""
+def _delegation_label(delegation: SessionDelegationFacts, *, blocked: bool = False) -> str:
+    """Background work in counted nouns.
+
+    A loop blocked on its workers is waiting on them ("Waiting on 3
+    subagents"). Otherwise the turn is over and the work merely outlives it,
+    so it is still running ("1 command still running"), never a wait that
+    makes a finished turn read as busy.
+    """
     parts = []
     for kind in ("subagent", "shell", "monitor", "workflow", "teammate", "cloud_session", "mcp_task", "other"):
         count = delegation.kinds.get(kind, 0)
@@ -1064,7 +1070,8 @@ def _delegation_label(delegation: SessionDelegationFacts) -> str:
             noun = _DELEGATION_NOUNS.get(kind, "task")
             parts.append(f"{count} {noun}{'' if count == 1 else 's'}")
     fallback = f"{delegation.count} background {'task' if delegation.count == 1 else 'tasks'}"
-    return "Waiting on " + (" · ".join(parts) if parts else fallback)
+    counted = " · ".join(parts) if parts else fallback
+    return f"Waiting on {counted}" if blocked else f"{counted} still running"
 
 
 _ACTIVE_AGENT_KINDS = frozenset({"subagent", "teammate"})
@@ -1183,7 +1190,7 @@ def _primary(
     ):
         return SessionPresentationLabel(
             key="delegated_work",
-            label=_delegation_label(delegation),
+            label=_delegation_label(delegation, blocked=True),
             tone="active",
             observed_at=delegation.observed_at,
         )

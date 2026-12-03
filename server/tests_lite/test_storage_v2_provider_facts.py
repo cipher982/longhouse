@@ -20,13 +20,14 @@ from tests_lite.test_agents_storage_v2 import _InlineRenderPool
 from tests_lite.test_agents_storage_v2 import _payload
 from tests_lite.test_agents_storage_v2 import _storage_v2_stack
 from zerg.config import get_settings
+from zerg.provider_contract.session_title import resolve_title_provenance
 from zerg.services.session_provider_facts import last_turn
+from zerg.services.session_provider_facts import latest_user_turn_at
 from zerg.services.session_provider_facts import provider_facts_from_rows
 from zerg.services.session_provider_facts import recap
 from zerg.services.session_provider_facts import turn_ends_by_event
 from zerg.services.session_provider_facts import usage_label
 from zerg.services.session_provider_facts import usage_latest
-from zerg.provider_contract.session_title import resolve_title_provenance
 from zerg.services.storage_v2_workspace import _workspace_envelope
 
 
@@ -1437,6 +1438,17 @@ def test_session_checklist_projection_replace_upsert_and_retirement():
     assert completed["counts"] == {"total": 2, "done": 1, "in_progress": 0}
     retired = project_checklist(done_facts, last_user_input_at=t1, activity_state="thinking")
     assert retired is not None and retired["state"] == "stale"
+
+    # A message typed straight into the provider's terminal never updates
+    # Longhouse's input time; the turn it started still retires the plan.
+    typed_in_terminal = project_checklist(
+        done_facts,
+        last_user_input_at=latest_user_turn_at(t0 - timedelta(hours=1), t1),
+        activity_state="idle",
+    )
+    assert typed_in_terminal is not None and typed_in_terminal["state"] == "stale"
+    assert latest_user_turn_at(None, t1.isoformat(), t0) == t1
+    assert latest_user_turn_at(None, None) is None
 
 
 def test_workspace_envelope_surfaces_projected_checklist():

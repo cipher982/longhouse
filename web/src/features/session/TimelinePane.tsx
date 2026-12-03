@@ -51,6 +51,7 @@ import {
   getToolSummary,
   getToolTier,
   isAgentToolInteraction,
+  isChecklistWriteInteraction,
   isEditInteraction,
   isLivePreviewTimelineItem,
   isOutsideActiveContext,
@@ -77,6 +78,8 @@ import { useDebouncedValue } from "@/shared/hooks/useDebouncedValue";
 import { useScrollToLoad } from "./useScrollToLoad";
 import { CodeFence, detectLanguage } from "./CodeFence";
 import { EditDiffView } from "./EditDiffView";
+import { PlanStepList } from "./SessionChecklistStrip";
+import { planFromToolInput } from "@/shared/session/model/planSteps";
 import { MarkdownBody } from "./MarkdownBody";
 import { OUTBOX_STATE_LABEL, OutboxRow, type OutboxEntry } from "./OutboxRow";
 import { matchSendsToTranscript, type SendForMatch } from "./chat/unrecordedInputs";
@@ -848,6 +851,8 @@ function ToolDetailView({
   const inputRecord = getToolInputRecord(presentedInput);
   const inputText = formatToolInput(presentedInput);
   const editStat = getEditStat(interaction);
+  // A plan-writing call reads as the plan it wrote, like the dock's open view.
+  const plan = isChecklistWriteInteraction(interaction) ? planFromToolInput(presentedInput) : null;
   const hasInput = inputRecord
     ? Object.keys(inputRecord).length > 0
     : Boolean(inputText?.trim());
@@ -878,7 +883,12 @@ function ToolDetailView({
           ))}
         </section>
       ) : null}
-      {editStat.patch ? (
+      {plan ? (
+        <section className="tl-detail__block" data-testid="tool-plan-steps">
+          <div className="tl-detail__label">plan</div>
+          <PlanStepList items={plan.items} explanation={plan.explanation} inline />
+        </section>
+      ) : editStat.patch ? (
         <EditDiffView stat={editStat} />
       ) : hasInput ? (
         <section className="tl-detail__block">
@@ -890,30 +900,32 @@ function ToolDetailView({
           />
         </section>
       ) : null}
-      <section className="tl-detail__block">
-        <div className="tl-detail__label">output</div>
-        {outputText ? (
-          <CodeBlock
-            text={outputText}
-            language={detectLanguage(outputText, {
-              filePath: typeof inputRecord?.file_path === "string" ? inputRecord.file_path : null,
-              toolName: interaction.toolName,
-            })}
-            variant="output"
-          />
-        ) : (
-          <div className="tl-detail__empty">
-            {dropped
-              ? "Tool call dropped — no result was ever recorded."
-              : interaction.callEvent?.tool_call_state === "failed"
-                ? "The tool failed without recording any output."
-                : awaitingResult
-                  ? <AwaitingResultNote interaction={interaction} />
-                  : "No output recorded."}
-          </div>
-        )}
-        <MediaStrip mediaRefs={mediaRefs} variant="tool" />
-      </section>
+      {plan && !outputText ? null : (
+        <section className="tl-detail__block">
+          <div className="tl-detail__label">output</div>
+          {outputText ? (
+            <CodeBlock
+              text={outputText}
+              language={detectLanguage(outputText, {
+                filePath: typeof inputRecord?.file_path === "string" ? inputRecord.file_path : null,
+                toolName: interaction.toolName,
+              })}
+              variant="output"
+            />
+          ) : (
+            <div className="tl-detail__empty">
+              {dropped
+                ? "Tool call dropped — no result was ever recorded."
+                : interaction.callEvent?.tool_call_state === "failed"
+                  ? "The tool failed without recording any output."
+                  : awaitingResult
+                    ? <AwaitingResultNote interaction={interaction} />
+                    : "No output recorded."}
+            </div>
+          )}
+          <MediaStrip mediaRefs={mediaRefs} variant="tool" />
+        </section>
+      )}
       {presentation?.wrapper_recedes && rawInput != null ? (
         <section className="tl-detail__block">
           <div className="tl-detail__label">raw enclosing {presentation.source_tool_name}</div>

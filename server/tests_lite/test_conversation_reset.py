@@ -480,6 +480,47 @@ def test_antigravity_hook_keeps_provider_running_when_local_hook_fails(tmp_path:
     assert "continuing provider execution" in completed.stderr
 
 
+def test_antigravity_stop_with_background_tasks_still_running_ends_the_turn(tmp_path: Path) -> None:
+    """agy's Stop says fullyIdle false while a background shell runs; the turn is still over."""
+    script = tmp_path / "hook.sh"
+    script.write_text(
+        _ANTIGRAVITY_HOOK_SCRIPT.replace("__LONGHOUSE_HOME__", str(tmp_path)),
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    transcript = tmp_path / "conversation.json"
+    transcript.write_text("{}", encoding="utf-8")
+    env = os.environ.copy()
+    env["LONGHOUSE_MANAGED_SESSION_ID"] = "11111111-1111-4111-8111-111111111111"
+    env["LONGHOUSE_MANAGED_PROVIDER"] = "antigravity"
+    env["LONGHOUSE_HOME"] = str(tmp_path)
+    env["LONGHOUSE_HOOK_ENGINE"] = str(tmp_path / "must-not-run")
+
+    completed = subprocess.run(
+        [str(script), "Stop"],
+        input=json.dumps(
+            {
+                "conversationId": "22222222-2222-4222-8222-222222222222",
+                "transcriptPath": str(transcript),
+                "workspacePaths": [str(tmp_path)],
+                "fullyIdle": False,
+            }
+        ),
+        text=True,
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    [outbox] = list((tmp_path / "agent" / "outbox").glob("prs.*.json"))
+    assert json.loads(outbox.read_text())["state"] == "idle"
+    [state_file] = list(tmp_path.rglob(f"{env['LONGHOUSE_MANAGED_SESSION_ID']}.json"))
+    state = json.loads(state_file.read_text())
+    assert state["state"] == "idle"
+    assert state["last_hook_event"] == "Stop"
+
+
 def test_antigravity_hook_publishes_managed_binding_intent_without_running_engine(tmp_path: Path) -> None:
     script = tmp_path / "hook.sh"
     script.write_text(

@@ -1887,6 +1887,10 @@ _LATEST_PROVIDER_FACT_LIMITS = (
     ("turn.end", 1),
     ("delegation.scheduled", 32),
     ("session.checklist", 64),
+    # Background task starts and ends, so the session state can list the
+    # tasks still running when no live registry reports them (Antigravity).
+    ("delegation.background", 32),
+    ("delegation.task_notification", 64),
 )
 # The busiest real session carries a few hundred screenshots; past that the
 # session read stops being a bounded payload. The workspace joins what is here
