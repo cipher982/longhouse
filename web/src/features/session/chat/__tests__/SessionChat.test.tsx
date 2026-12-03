@@ -136,6 +136,12 @@ function waitForDuration(milliseconds: number): Promise<void> {
   return promise;
 }
 
+/** The entries SessionChat last reported for the transcript to render. */
+function lastOutbox(mock: ReturnType<typeof vi.fn>): OutboxEntry[] {
+  const calls = mock.mock.calls;
+  return (calls[calls.length - 1]?.[0] ?? []) as OutboxEntry[];
+}
+
 function renderSessionChat(
   props: Partial<React.ComponentProps<typeof SessionChat>> = {},
   options: { queryClient?: QueryClient } = {},
@@ -148,9 +154,16 @@ function renderSessionChat(
       },
     });
 
+  // One stable callback for the life of the render, as SessionDetailPage
+  // passes; it forwards to the newest callback a test supplied.
+  let forwardOutbox = props.onOutboxChange;
+  const onOutboxChange = vi.fn((entries: OutboxEntry[]) => {
+    forwardOutbox?.(entries);
+  });
   const defaultProps: React.ComponentProps<typeof SessionChat> = {
     session: makeSession(),
     ...props,
+    onOutboxChange,
   };
 
   const renderResult = render(
@@ -162,12 +175,16 @@ function renderSessionChat(
   return {
     queryClient,
     ...renderResult,
+    onOutboxChange,
+    /** The send rows the transcript would show now. */
+    outbox: () => lastOutbox(onOutboxChange),
     rerenderSessionChat(
       nextProps: Partial<React.ComponentProps<typeof SessionChat>>,
     ) {
+      if (nextProps.onOutboxChange) forwardOutbox = nextProps.onOutboxChange;
       renderResult.rerender(
         <QueryClientProvider client={queryClient}>
-          <SessionChat {...defaultProps} {...nextProps} />
+          <SessionChat {...defaultProps} {...nextProps} onOutboxChange={onOutboxChange} />
         </QueryClientProvider>,
       );
     },
@@ -893,7 +910,7 @@ describe("SessionChat", () => {
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
-    renderSessionChat({ chatMode: "managed_local" }, { queryClient });
+    const view = renderSessionChat({ chatMode: "managed_local" }, { queryClient });
 
     await user.type(screen.getByRole("textbox"), "Continue locally");
     await user.click(screen.getByRole("button", { name: /send/i }));
@@ -915,8 +932,9 @@ describe("SessionChat", () => {
     await waitFor(() => {
       expect(screen.getByRole("textbox")).toBeDisabled();
       expect(screen.getByRole("button", { name: /send/i })).toBeDisabled();
-      expect(screen.getByText("Delivering...")).toBeInTheDocument();
-      expect(screen.getByText("Continue locally")).toBeInTheDocument();
+      expect(view.outbox()).toMatchObject([
+        { text: "Continue locally", state: "sending" },
+      ]);
     });
 
     resolveInput?.({
@@ -983,24 +1001,25 @@ describe("SessionChat", () => {
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
-    renderSessionChat({ chatMode: "managed_local", timelineItems: [] });
+    const view = renderSessionChat({ chatMode: "managed_local", timelineItems: [] });
 
     await user.type(screen.getByRole("textbox"), "Continue locally");
     await user.click(screen.getByRole("button", { name: /send/i }));
 
-    // A restart is not a failure: no "Not confirmed" and no Retry click;
-    // the same operation is re-sent on its own once the runtime is back.
-    expect(
-      screen.queryByText("Not confirmed"),
-    ).not.toBeInTheDocument();
+    // A restart is not a failure: the row keeps saying Sending… with no
+    // Retry; the same operation is re-sent on its own once the runtime is back.
+    await waitFor(() =>
+      expect(view.outbox()).toMatchObject([
+        { text: "Continue locally", state: "sending" },
+      ]),
+    );
+    expect(view.outbox()[0].actions).toBeUndefined();
     await waitFor(() => expect(requestIds).toHaveLength(2), { timeout: 3_000 });
     expect(requestIds[1]).toBe(requestIds[0]);
     await waitFor(() =>
-      expect(
-        screen.queryByText("Continue locally", {
-          selector: "span.session-chat-pending-message__text",
-        }),
-      ).not.toBeInTheDocument(),
+      expect(view.outbox()).toMatchObject([
+        { text: "Continue locally", state: "delivered" },
+      ]),
     );
     const stored = JSON.parse(
       window.localStorage.getItem(
@@ -1045,7 +1064,7 @@ describe("SessionChat", () => {
       deadline: new Date(now + 60_000).toISOString(),
       cutoff: new Date(now + 90_000).toISOString(),
     });
-    renderSessionChat({ chatMode: "managed_local", timelineItems: [] });
+    const view = renderSessionChat({ chatMode: "managed_local", timelineItems: [] });
 
     await user.type(screen.getByRole("textbox"), "wait for the update");
     await user.click(screen.getByRole("button", { name: /send/i }));
@@ -1067,7 +1086,11 @@ describe("SessionChat", () => {
       }),
     );
     await waitFor(() => expect(postedRequestIds).toEqual([stored.clientRequestId]));
-    expect(screen.queryByText("Not delivered")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(view.outbox()).toMatchObject([
+        { text: "wait for the update", state: "delivered" },
+      ]),
+    );
   });
 
   it("reserves resumed attachments until persistence completes alongside another send", async () => {
@@ -1247,7 +1270,11 @@ describe("SessionChat", () => {
         }),
       );
       const releaseAttachmentPersistence = await delayedWrite.promise;
-      await screen.findByText("Delivered");
+      await waitFor(() =>
+        expect(
+          view.outbox().find((entry) => entry.text === "resume text first"),
+        ).toMatchObject({ state: "delivered" }),
+      );
       let attachmentPosts = 0;
       for (const send of sends) {
         if (send.clientRequestId === attachmentRequestId) {
@@ -1349,7 +1376,9 @@ describe("SessionChat", () => {
       HOST_LINK_COPY.sendQueued,
     );
     expect(postedRequestIds).toHaveLength(1);
-    expect(screen.queryByText("Not delivered")).not.toBeInTheDocument();
+    expect(firstView.outbox()).toMatchObject([
+      { text: "restart raced the send", state: "sending" },
+    ]);
     const requestId = postedRequestIds[0];
 
     const storedKey = Array.from({ length: window.localStorage.length }, (_, index) =>
@@ -1367,10 +1396,14 @@ describe("SessionChat", () => {
         runtime_epoch: "runtime-new",
       }),
     );
-    renderSessionChat({ chatMode: "managed_local", timelineItems: [] });
+    const secondView = renderSessionChat({ chatMode: "managed_local", timelineItems: [] });
     await waitFor(() => expect(postedRequestIds).toHaveLength(2));
     expect(postedRequestIds[1]).toBe(requestId);
-    expect(screen.queryByText("Not delivered")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(secondView.outbox()).toMatchObject([
+        { text: "restart raced the send", state: "delivered" },
+      ]),
+    );
     const delivered = JSON.parse(window.localStorage.getItem(storedKey!) ?? "null");
     expect(delivered).toMatchObject({ deliveryConfirmed: true });
     expect(delivered).not.toHaveProperty("waitingForHostUpdate");
@@ -1541,18 +1574,20 @@ describe("SessionChat", () => {
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
+    const texts = (view: { outbox: () => OutboxEntry[] }) =>
+      view.outbox().map((entry) => entry.text);
     const first = renderSessionChat({
       chatMode: "managed_local",
       session: makeSession({ id: "sess-1" }),
     });
-    expect(await screen.findByText("survive reload")).toBeInTheDocument();
+    await waitFor(() => expect(texts(first)).toEqual(["survive reload"]));
     first.unmount();
 
     const second = renderSessionChat({
       chatMode: "managed_local",
       session: makeSession({ id: "sess-1" }),
     });
-    expect(await screen.findByText("survive reload")).toBeInTheDocument();
+    await waitFor(() => expect(texts(second)).toEqual(["survive reload"]));
     window.localStorage.setItem(
       "longhouse:session-input:sess-2:web-switch-1",
       JSON.stringify({
@@ -1570,9 +1605,8 @@ describe("SessionChat", () => {
       session: makeSession({ id: "sess-2" }),
     });
     await waitFor(() =>
-      expect(screen.queryByText("survive reload")).not.toBeInTheDocument(),
+      expect(texts(second)).toEqual(["only for session two"]),
     );
-    expect(await screen.findByText("only for session two")).toBeInTheDocument();
     second.unmount();
   });
 
@@ -1611,42 +1645,40 @@ describe("SessionChat", () => {
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
-    renderSessionChat({
+    const view = renderSessionChat({
       chatMode: "managed_local",
       session: makeSession({ id: "sess-1" }),
     });
 
-    const pendingRow = (text: string) =>
-      screen
-        .getByText(text, { selector: "span.session-chat-pending-message__text" })
-        .closest(".session-chat-pending-message") as HTMLElement;
-    expect(await screen.findByText("plain text survives")).toBeInTheDocument();
-    expect(await screen.findByText("images were here")).toBeInTheDocument();
+    const row = (text: string) =>
+      view.outbox().find((entry) => entry.text === text);
     // Both become "Not sent" once an exact read finds no record, and the one
     // whose images this browser lost says so.
     await waitFor(
       () => {
-        expect(screen.getByText("couldn't reach Longhouse")).toBeInTheDocument();
-        expect(
-          screen.getByText(
+        expect(row("plain text survives")).toMatchObject({
+          state: "failed",
+          detail: "couldn't reach Longhouse",
+        });
+        expect(row("images were here")).toMatchObject({
+          state: "failed",
+          detail:
             "couldn't reach Longhouse, and this browser lost its images; send it again with the images",
-          ),
-        ).toBeInTheDocument();
+        });
       },
       { timeout: 4_000 },
     );
     // ...but only the text-only row may offer a same-ID retry; the one whose
     // images this browser lost can only be edited or discarded.
-    expect(
-      within(pendingRow("plain text survives")).getByRole("button", { name: "Retry" }),
-    ).toBeInTheDocument();
-    expect(
-      within(pendingRow("images were here")).queryByRole("button", { name: "Retry" }),
-    ).toBeNull();
-    expect(
-      within(pendingRow("images were here")).getByRole("button", { name: "Discard" }),
-    ).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    expect(row("plain text survives")?.actions?.map((a) => a.label)).toEqual([
+      "Retry",
+      "Edit",
+      "Discard",
+    ]);
+    expect(row("images were here")?.actions?.map((a) => a.label)).toEqual([
+      "Edit",
+      "Discard",
+    ]);
   });
 
   it("rejects a send whose request ID already belongs to a different payload", async () => {
@@ -1869,14 +1901,17 @@ describe("SessionChat", () => {
     const second = renderSessionChat({ chatMode: "managed_local", session });
     // Nothing is in flight after the remount, and an exact read finds no
     // record: Not sent, with Retry.
-    const retry = await screen.findByRole(
-      "button",
-      { name: "Retry" },
+    await waitFor(
+      () =>
+        expect(second.outbox()).toMatchObject([
+          { state: "failed", detail: "couldn't reach Longhouse" },
+        ]),
       { timeout: 4_000 },
     );
-    expect(screen.getByText("couldn't reach Longhouse")).toBeInTheDocument();
+    const retry = second.outbox()[0].actions?.find((a) => a.label === "Retry");
+    expect(retry).toBeDefined();
     expect(requestIds).toHaveLength(1);
-    await user.click(retry);
+    act(() => retry!.onClick());
     await waitFor(() => expect(requestIds).toHaveLength(2));
     expect(requestIds[1]).toBe(requestIds[0]);
     const attachment = multipartBodies[1].get("attachments");
@@ -1941,7 +1976,7 @@ describe("SessionChat", () => {
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
-    const { container } = renderSessionChat({
+    const { container, outbox } = renderSessionChat({
       chatMode: "managed_local",
       session: makeSession({
         provider: "codex",
@@ -1966,7 +2001,11 @@ describe("SessionChat", () => {
     expect(multipartBody?.get("text")).toBe("");
     expect(multipartBody?.get("intent")).toBe("auto");
     expect(multipartBody?.get("attachments")).toBeInstanceOf(File);
-    await waitFor(() => expect(screen.getByText("Delivered")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(outbox()).toMatchObject([
+        { text: "", state: "delivered", attachments: [{ filename: "shot.png" }] },
+      ]),
+    );
   });
 
   it("requires an explicit click for the first message when configured", async () => {
@@ -2025,6 +2064,7 @@ describe("SessionChat", () => {
     );
 
     let inputsReads = 0;
+    let postedRequestId: string | null = null;
     requestMock.mockImplementation((path: string, init?: RequestInit) => {
       if (String(path).endsWith("/lock")) {
         return Promise.resolve({ locked: true, fork_available: true });
@@ -2037,6 +2077,7 @@ describe("SessionChat", () => {
             : [
                 {
                   id: 42,
+                  client_request_id: postedRequestId,
                   text: "wait for it",
                   intent: "auto",
                   status: "queued",
@@ -2047,6 +2088,7 @@ describe("SessionChat", () => {
       }
       if (String(path).endsWith("/input") && init?.method === "POST") {
         const payload = JSON.parse(String(init.body ?? "{}"));
+        postedRequestId = payload.client_request_id;
         return Promise.resolve({
           outcome: "queued",
           input_id: 42,
@@ -2067,7 +2109,7 @@ describe("SessionChat", () => {
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
-    renderSessionChat(
+    const view = renderSessionChat(
       { chatMode: "managed_local", canFollowUp: true },
       { queryClient },
     );
@@ -2083,14 +2125,13 @@ describe("SessionChat", () => {
     expect(followUpButton).toBeEnabled();
     await user.click(followUpButton);
 
-    const chip = await screen.findByTestId("session-chat-queued");
-    expect(chip).toHaveTextContent("wait for it");
     // An `auto` receipt waiting at the server is not a follow-up.
-    expect(chip).toHaveTextContent("Waiting to send");
-    expect(chip).not.toHaveTextContent(/queue/i);
-    expect(
-      screen.getByRole("button", { name: /cancel queued message/i }),
-    ).toBeEnabled();
+    await waitFor(() =>
+      expect(view.outbox()).toMatchObject([
+        { text: "wait for it", state: "waiting" },
+      ]),
+    );
+    expect(view.outbox()[0].actions?.map((a) => a.label)).toEqual(["Cancel"]);
   });
 
   it("shows an uncertain Console dispatch as still sending, without the raw error or actions", async () => {
@@ -2114,15 +2155,18 @@ describe("SessionChat", () => {
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
-    renderSessionChat({ chatMode: "managed_local", canFollowUp: true });
+    const view = renderSessionChat({ chatMode: "managed_local", canFollowUp: true });
 
-    const chip = await screen.findByTestId("session-chat-queued");
-    expect(chip).toHaveTextContent("survive the reconnect");
     // The server still owns it: the row says Sending…, not the raw code,
     // and offers nothing to press.
-    expect(chip).toHaveTextContent("Sending…");
-    expect(chip).not.toHaveTextContent("turn_start_outcome_unknown");
-    expect(within(chip).queryByRole("button")).toBeNull();
+    await waitFor(() =>
+      expect(view.outbox()).toMatchObject([
+        { text: "survive the reconnect", state: "sending" },
+      ]),
+    );
+    const [entry] = view.outbox();
+    expect(entry.detail ?? null).toBeNull();
+    expect(entry.actions).toBeUndefined();
   });
 
   it("shows a persisted Console launch failure on the input instead of a request banner", async () => {
@@ -2327,7 +2371,6 @@ describe("SessionChat", () => {
       ),
     ).toBeInTheDocument();
     expect(requestId).not.toBe("");
-    expect(screen.queryByText("Not confirmed")).not.toBeInTheDocument();
   });
 
   it("loads a durable input failure after the Console session has ended", async () => {
@@ -2351,12 +2394,16 @@ describe("SessionChat", () => {
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
-    renderSessionChat({ chatMode: "managed_local", canFollowUp: false });
+    const view = renderSessionChat({ chatMode: "managed_local", canFollowUp: false });
 
-    const failure = await screen.findByTestId("session-chat-queued-failed");
-    expect(failure).toHaveTextContent("launch from missing cwd");
-    expect(failure).toHaveTextContent(
-      "cwd_not_found: cwd does not exist: /missing",
+    await waitFor(() =>
+      expect(view.outbox()).toMatchObject([
+        {
+          text: "launch from missing cwd",
+          state: "failed",
+          detail: "cwd_not_found: cwd does not exist: /missing",
+        },
+      ]),
     );
   });
 
@@ -2490,7 +2537,7 @@ describe("SessionChat", () => {
     await waitFor(() => expect(submittedIntent).toBe("auto"));
   });
 
-  it("clears accepted steer input without waiting for a durable user transcript row", async () => {
+  it("marks an accepted steer delivered without waiting for a durable user transcript row", async () => {
     const user = userEvent.setup();
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -2525,7 +2572,7 @@ describe("SessionChat", () => {
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
 
-    renderSessionChat(
+    const view = renderSessionChat(
       {
         chatMode: "managed_local",
         canFollowUp: true,
@@ -2545,11 +2592,12 @@ describe("SessionChat", () => {
     await user.type(screen.getByRole("textbox"), "redirect now");
     await user.click(screen.getByRole("button", { name: /^send$/i }));
 
-    await waitFor(() => {
-      expect(screen.queryByText("redirect now")).not.toBeInTheDocument();
-      expect(screen.queryByText("Delivering...")).not.toBeInTheDocument();
-    });
-    expect(screen.getByText("Delivered")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(view.outbox()).toMatchObject([
+        { text: "redirect now", state: "delivered" },
+      ]),
+    );
+    expect(screen.getByRole("textbox")).toHaveValue("");
   });
 
   describe("keyboard actions while a turn is running", () => {
@@ -2701,11 +2749,6 @@ describe("SessionChat", () => {
   });
 
   describe("with the outbox in the transcript", () => {
-    function lastOutbox(mock: ReturnType<typeof vi.fn>): OutboxEntry[] {
-      const calls = mock.mock.calls;
-      return (calls[calls.length - 1]?.[0] ?? []) as OutboxEntry[];
-    }
-
     function mockSendOutcome(
       outcome: "sent" | "queued",
       text: string,
@@ -3455,7 +3498,7 @@ describe("SessionChat", () => {
       firstView.unmount();
 
       const previousCallCount = requestMock.mock.calls.length;
-      renderSessionChat({ chatMode: "managed_local", timelineItems: [] });
+      const secondView = renderSessionChat({ chatMode: "managed_local", timelineItems: [] });
       await waitFor(() =>
         expect(
           requestMock.mock.calls
@@ -3463,9 +3506,8 @@ describe("SessionChat", () => {
             .some(([path]) => String(path).endsWith("/inputs")),
         ).toBe(true),
       );
-      expect(
-        screen.queryByTestId("session-chat-queued-failed"),
-      ).not.toBeInTheDocument();
+      await act(() => waitForDuration(50));
+      expect(secondView.outbox()).toEqual([]);
     });
 
     it("restores the stored model when editing a failed operation", async () => {
@@ -3855,9 +3897,6 @@ describe("SessionChat", () => {
           "Cancel",
         ]);
       });
-      expect(
-        screen.queryByTestId("session-chat-queued"),
-      ).not.toBeInTheDocument();
     });
 
     it("reports a follow-up receipt as following up after this turn", async () => {
@@ -4366,7 +4405,7 @@ describe("SessionChat", () => {
       ).toBeNull();
     });
 
-    it("shows no delivery banner for transcript-linked receipts when the outbox is not in the transcript", async () => {
+    it("reports no outbox row for a transcript-linked failed or delivery-unknown receipt", async () => {
       requestMock.mockImplementation((path: string, init?: RequestInit) => {
         if (String(path).endsWith("/lock")) {
           return Promise.resolve({ locked: false, fork_available: false });
@@ -4416,9 +4455,9 @@ describe("SessionChat", () => {
         await waitFor(() =>
           expect(requestMock.mock.calls.some(([p]) => String(p).endsWith("/inputs"))).toBe(true),
         );
-        await waitForDuration(300);
-        expect(screen.queryByTestId("session-chat-queued")).not.toBeInTheDocument();
-        expect(screen.queryByTestId("session-chat-queued-failed")).not.toBeInTheDocument();
+        await act(() => waitForDuration(300));
+        expect(view.onOutboxChange).toHaveBeenCalled();
+        expect(view.outbox()).toEqual([]);
       } finally {
         view.unmount();
         queryClient.clear();
@@ -4653,7 +4692,6 @@ describe("SessionChat", () => {
         "Edit",
         "Discard",
       ]);
-      expect(screen.queryByText("Delivered")).not.toBeInTheDocument();
     });
 
     it("keeps a same-text identity-less transcript row from clearing another operation", async () => {
@@ -4957,7 +4995,7 @@ describe("SessionChat composer status", () => {
       started_at: new Date(now - 5_000).toISOString(),
     };
     const turnStartedAt = new Date(now - 125_000).toISOString();
-    const { rerender, queryClient } = renderSessionChat(
+    const { rerender, queryClient, onOutboxChange } = renderSessionChat(
       {
         session: makeSession({
           session_state: { ...facts, turn: { started_at: turnStartedAt, active_call_count: 1, lead_call: lead } },
@@ -4975,6 +5013,7 @@ describe("SessionChat composer status", () => {
     rerender(
       <QueryClientProvider client={queryClient}>
         <SessionChat
+          onOutboxChange={onOutboxChange}
           session={makeSession({
             session_state: {
               ...facts,
@@ -5110,7 +5149,7 @@ describe("SessionChat composer status", () => {
 
   it("omits the composer clock without a turn anchor and suppresses it during delegated work", async () => {
     const now = Date.now();
-    const { rerender } = renderSessionChat(
+    const { rerender, onOutboxChange } = renderSessionChat(
       {
         session: makeSession({
           session_state: makeSessionStateFacts({
@@ -5156,6 +5195,7 @@ describe("SessionChat composer status", () => {
     rerender(
       <QueryClientProvider client={lockedClient()}>
         <SessionChat
+          onOutboxChange={onOutboxChange}
           session={makeSession({ session_state: delegatedFacts })}
           chatMode="managed_local"
           timelineItems={[
@@ -5180,7 +5220,7 @@ describe("SessionChat composer status", () => {
     const now = Date.now();
     const feed = new SessionActivityFeed();
 
-    const { container, rerender, unmount } = renderSessionChat(
+    const { container, rerender, unmount, onOutboxChange } = renderSessionChat(
       {
         session: makeSession({
           session_state: makeSessionStateFacts({
@@ -5240,6 +5280,7 @@ describe("SessionChat composer status", () => {
     rerender(
       <QueryClientProvider client={lockedClient()}>
         <SessionChat
+          onOutboxChange={onOutboxChange}
           session={makeSession({ session_state: delegatedFacts })}
           chatMode="managed_local"
           activityFeed={feed}

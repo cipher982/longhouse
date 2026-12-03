@@ -56,7 +56,6 @@ import { isSessionClosed } from "@/shared/session/sessionRuntime";
 import { copyToClipboard } from "@/shared/lib/clipboard";
 import { ManagedLaunchHintCard } from "../ManagedLaunchHintCard";
 import {
-  OUTBOX_STATE_LABEL,
   isFollowUpIntent,
   receiptOutboxState,
   type OutboxEntry,
@@ -257,11 +256,10 @@ interface SessionChatProps {
    */
   composerHeaderAccessory?: ReactNode;
   /**
-   * When provided, in-flight, queued, and failed sends are reported here for
-   * the transcript to render at its tail instead of stacking inside the
-   * composer.
+   * In-flight, queued and failed sends are reported here; the transcript
+   * renders them (TimelinePane). The composer shows none of them itself.
    */
-  onOutboxChange?: (entries: OutboxEntry[]) => void;
+  onOutboxChange: (entries: OutboxEntry[]) => void;
   /** The session's live workspace stream is connected and fresh. */
   streamConnected?: boolean;
   editedFilesLabel?: string | null;
@@ -782,7 +780,6 @@ export function SessionChat({
   editedFilesLabel = null,
   editedFilesTitle = null,
 }: SessionChatProps) {
-  const outboxInTranscript = Boolean(onOutboxChange);
   const windowActivity = useWindowActivity();
   const activity = session.session_state.activity;
   const renderNowMs = Date.now();
@@ -837,7 +834,6 @@ export function SessionChat({
     }
   }, [session.id, session.selected_model]);
 
-  const [sentConfirmation, setSentConfirmation] = useState(false);
   const [pendingManagedLocalInputs, setPendingManagedLocalInputs] = useState<
     PendingManagedLocalInput[]
   >([]);
@@ -940,9 +936,6 @@ export function SessionChat({
       waiters.clear();
     };
   }, [session.id]);
-  const sentConfirmationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
-    null,
-  );
 
   // The composer's height follows the draft, whoever changed it: typing,
   // a send clearing it, a failed send or queued item restoring it, or a
@@ -954,13 +947,6 @@ export function SessionChat({
     el.style.height = "auto";
     if (el.scrollHeight > 0) el.style.height = `${el.scrollHeight}px`;
   }, [draft]);
-
-  useEffect(() => {
-    return () => {
-      if (sentConfirmationTimerRef.current)
-        clearTimeout(sentConfirmationTimerRef.current);
-    };
-  }, []);
 
   const handleDraftChange = useCallback((nextDraft: string) => {
     setDraft(nextDraft);
@@ -1493,28 +1479,16 @@ export function SessionChat({
     pendingManagedLocalInputs.map((pending) => pending.clientRequestId),
   );
   const dismissedInputIds = readDismissedInputIds(session.id);
-  const activeQueuedInputs = (queuedInputsQuery.data ?? []).filter(
-    (row) =>
-      row.turn?.origin !== "wake" &&
-      !(row.client_request_id && pendingInputIds.has(row.client_request_id)) &&
-      !(row.client_request_id && dismissedInputIds.has(row.client_request_id)) &&
-      !(row.intent === "steer" && row.last_error === "turn_ended") &&
-      !inTranscript(row) &&
-      (row.status === "queued" ||
-        row.status === "delivering" ||
-        hasUnknownDeliveryError(row.last_error)),
-  );
   const followUpsFull =
-    activeQueuedInputs.filter((row) => row.status === "queued").length >= 5;
-  const failedInputs = (queuedInputsQuery.data ?? []).filter(
-    (row) =>
-      row.turn?.origin !== "wake" &&
-      !(row.client_request_id && pendingInputIds.has(row.client_request_id)) &&
-      !(row.client_request_id && dismissedInputIds.has(row.client_request_id)) &&
-      (row.status === "failed" || row.status === "cancelled") &&
-      !hasUnknownDeliveryError(row.last_error) &&
-      !inTranscript(row),
-  );
+    (queuedInputsQuery.data ?? []).filter(
+      (row) =>
+        row.status === "queued" &&
+        row.turn?.origin !== "wake" &&
+        !(row.client_request_id && pendingInputIds.has(row.client_request_id)) &&
+        !(row.client_request_id && dismissedInputIds.has(row.client_request_id)) &&
+        !(row.intent === "steer" && row.last_error === "turn_ended") &&
+        !inTranscript(row),
+    ).length >= 5;
   // Offer an explicit "Follow up instead" fallback instead of silently remapping
   // the user's original steer intent.
   const [turnEndedDraft, setTurnEndedDraft] =
@@ -1691,17 +1665,6 @@ export function SessionChat({
             receipt.id,
             receipt.live_input_id,
           );
-          if (!turnState) {
-            if (sentConfirmationTimerRef.current) {
-              clearTimeout(sentConfirmationTimerRef.current);
-              sentConfirmationTimerRef.current = null;
-            }
-            setSentConfirmation(true);
-            sentConfirmationTimerRef.current = setTimeout(
-              () => setSentConfirmation(false),
-              2_000,
-            );
-          }
           return { kind: "accepted", clientRequestId };
         }
         const activePhase =
@@ -1992,13 +1955,6 @@ export function SessionChat({
               time_remaining_seconds: null,
               fork_available: true,
             },
-          );
-          if (sentConfirmationTimerRef.current)
-            clearTimeout(sentConfirmationTimerRef.current);
-          setSentConfirmation(true);
-          sentConfirmationTimerRef.current = setTimeout(
-            () => setSentConfirmation(false),
-            2_000,
           );
           refreshAfterSend();
           return { kind: "accepted", clientRequestId };
@@ -2931,16 +2887,12 @@ export function SessionChat({
   // Before paint, so the transcript shows a send in the same frame the
   // composer clears instead of one frame later.
   useLayoutEffect(() => {
-    onOutboxChange?.(outboxEntries);
+    onOutboxChange(outboxEntries);
   }, [onOutboxChange, outboxEntries]);
-  useEffect(() => {
-    if (!onOutboxChange) return;
-    return () => onOutboxChange([]);
-  }, [onOutboxChange]);
+  useEffect(() => () => onOutboxChange([]), [onOutboxChange]);
   // The transcript row already says "Not delivered" with its own
   // Follow-up-instead action; repeating it above the composer is noise.
-  const errorShownInTranscript =
-    outboxInTranscript && Boolean(error) && Boolean(turnEndedDraft);
+  const errorShownInTranscript = Boolean(error) && Boolean(turnEndedDraft);
 
   const hostUpdateQueued = pendingManagedLocalInputs.some(
     (pending) =>
@@ -3130,64 +3082,6 @@ export function SessionChat({
       ? "Message to continue"
       : composerPlaceholder || "Message";
 
-  // Renders inside the composer frame itself, between the head row and the
-  // input (see below) — one framed object, not a separate block floating
-  // above it.
-  const queuedBanner =
-    ownsManagedInputs && !outboxInTranscript && activeQueuedInputs.length > 0 ? (
-      <div className="session-chat-queued" data-testid="session-chat-queued">
-        <div className="session-chat-queued__label">
-          {activeQueuedInputs.some((row) =>
-            hasRuntimeDrainingError(row.last_error)
-          )
-            ? "Runtime restarting — retry with same request"
-            : activeQueuedInputs.some(
-                (row) =>
-                  row.status === "delivering" ||
-                  hasProviderDeliveryUnknownError(row.last_error),
-              )
-              ? "Delivery status uncertain"
-              : activeQueuedInputs.every((row) => isFollowUpIntent(row.intent))
-                ? "Follow-up waiting"
-                : "Waiting to send"}
-        </div>
-        <ul className="session-chat-queued__list">
-          {activeQueuedInputs.map((row) => (
-            <li
-              key={
-                row.client_request_id ?? row.live_input_id ?? row.id ?? row.text
-              }
-              className="session-chat-queued__item"
-            >
-              <span className="session-chat-queued__text">{row.text}</span>
-              <span
-                className={`session-chat-queued__status session-chat-queued__status--${row.status}`}
-              >
-                {gaveUpWithoutAnswer(row)
-                  ? OUTBOX_STATE_LABEL.unconfirmed
-                  : row.status === "delivering" ||
-                      hasUnknownDeliveryError(row.last_error)
-                    ? OUTBOX_STATE_LABEL.sending
-                    : OUTBOX_STATE_LABEL[
-                      isFollowUpIntent(row.intent) ? "follow-up" : "waiting"
-                    ]}
-              </span>
-              {row.status === "queued" ? (
-                <button
-                  type="button"
-                  className="session-chat-queued__cancel"
-                  onClick={() => void handleCancelQueuedInput(row)}
-                  aria-label="Cancel queued message"
-                >
-                  Cancel
-                </button>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      </div>
-    ) : null;
-
   // Console sessions pick a model per turn, so their dock composer is two
   // rows: the text, then a toolbar holding attach, the model chip and the
   // actions. Helm keeps the one-row composer; a second row appears only for a
@@ -3245,9 +3139,6 @@ export function SessionChat({
   ) : null;
   const composerActions = (
     <>
-      {isManagedLocal && sentConfirmation && !outboxInTranscript ? (
-        <span className="session-chat-sent-notice">Delivered</span>
-      ) : null}
       {isMobileComposer ? null : stopInterruptButton}
       {canSteerNow && canFollowUpNow ? (
         <Button
@@ -3446,72 +3337,6 @@ export function SessionChat({
         </div>
       ) : null}
 
-      {turnEndedDraft && !outboxInTranscript ? (
-        <div
-          className="session-chat-queued session-chat-queued--failed"
-          data-testid="session-chat-turn-ended"
-        >
-          <div className="session-chat-queued__label">Active turn ended</div>
-          <div className="session-chat-queued__item">
-            <span className="session-chat-queued__text">{turnEndedDraft.text}</span>
-            <button
-              type="button"
-              className="session-chat-queued__cancel"
-              onClick={() => void handleFollowUpInsteadAfterTurnEnded()}
-            >
-              Follow up instead
-            </button>
-            <button
-              type="button"
-              className="session-chat-queued__cancel"
-              onClick={() => setTurnEndedDraft(null)}
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {ownsManagedInputs && !outboxInTranscript && failedInputs.length > 0 ? (
-        <div
-          className="session-chat-queued session-chat-queued--failed"
-          data-testid="session-chat-queued-failed"
-        >
-          <div className="session-chat-queued__label">Delivery failed</div>
-          <ul className="session-chat-queued__list">
-            {failedInputs.map((row) => {
-              const clientRequestId = row.client_request_id;
-              return (
-                <li
-                  key={
-                    clientRequestId ??
-                    row.live_input_id ??
-                    row.id ??
-                    row.text
-                  }
-                  className="session-chat-queued__item"
-                >
-                  <span className="session-chat-queued__text">{row.text}</span>
-                  <span className="session-chat-queued__status session-chat-queued__status--failed">
-                    {row.last_error || "failed"}
-                  </span>
-                  {clientRequestId ? (
-                    <button
-                      type="button"
-                      className="session-chat-queued__cancel"
-                      aria-label="Dismiss failed input"
-                      onClick={() => handleDiscardPending(clientRequestId)}
-                    >
-                      Dismiss
-                    </button>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ) : null}
-
       {isComposerDisabled && retainDockComposer ? (
         <p className="session-chat-control-note" role="status">
           {composerDisabledReason}
@@ -3541,113 +3366,6 @@ export function SessionChat({
           checklist={session.checklist}
           sessionId={session.id}
         />
-        {queuedBanner}
-        {ownsManagedInputs && !outboxInTranscript
-          ? pendingManagedLocalInputs
-              .filter((pendingInput) => pendingInput.phase !== "delivered")
-              .map((pendingInput) => (
-                <div
-                  className="session-chat-pending-message"
-                  key={pendingInput.clientRequestId}
-                >
-                  <span className="session-chat-pending-message__text">
-                    {pendingInput.text}
-                  </span>
-                  <span className="session-chat-pending-message__status">
-                    {pendingInput.phase === "unknown"
-                      ? OUTBOX_STATE_LABEL.sending
-                      : pendingInput.phase === "failed"
-                        ? pendingInput.detail || "Not delivered"
-                        : pendingInput.phase === "queued"
-                          ? OUTBOX_STATE_LABEL[
-                              isFollowUpIntent(pendingInput.intent)
-                                ? "follow-up"
-                                : "waiting"
-                            ]
-                          : pendingInput.phase === "active"
-                            ? "Console turn active"
-                            : "Delivering..."}
-                  </span>
-                  {pendingInput.legacyModelMissing ? (
-                    <span className="session-chat-pending-message__warning">
-                      {LEGACY_MODEL_WARNING}
-                    </span>
-                  ) : null}
-                  {pendingInput.attachments.length > 0 ? (
-                    <span className="session-chat-pending-message__attachments">
-                      {pendingInput.attachments
-                        .map((attachment) => attachment.filename)
-                        .join(", ")}
-                    </span>
-                  ) : null}
-                  {pendingInput.deliveryStatus === NOT_SENT_STATUS &&
-                  !pendingInput.attachmentsLost ? (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      disabled={isSubmitting}
-                      onClick={() =>
-                        void handleManagedLocalSend(
-                          pendingInput.text,
-                          pendingInput.intent,
-                          pendingInput.attachments,
-                          {
-                            existingClientRequestId:
-                              pendingInput.clientRequestId,
-                            model: pendingInput.model,
-                            legacyModelMissing:
-                              pendingInput.legacyModelMissing,
-                          },
-                        )
-                      }
-                    >
-                      Retry
-                    </Button>
-                  ) : null}
-                  {(pendingInput.phase === "unknown" ||
-                    pendingInput.phase === "failed") &&
-                  (!isManagedLocal || isComposerDisabled) &&
-                  pendingInput.text.trim().length > 0 ? (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => void copyToClipboard(pendingInput.text)}
-                    >
-                      Copy
-                    </Button>
-                  ) : null}
-                  {pendingInput.phase === "failed" ||
-                  pendingInput.phase === "unknown" ? (
-                    <>
-                      {pendingInput.phase === "failed" &&
-                      isManagedLocal &&
-                      !isComposerDisabled ? (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => handleEditPending(pendingInput)}
-                        >
-                          Edit
-                        </Button>
-                      ) : null}
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        onClick={() =>
-                          handleDiscardPending(pendingInput.clientRequestId)
-                        }
-                      >
-                        Discard
-                      </Button>
-                    </>
-                  ) : null}
-                </div>
-              ))
-          : null}
         {showComposerUnavailableState ? (
           managedLaunchSuggestion ? (
             <ManagedLaunchHintCard

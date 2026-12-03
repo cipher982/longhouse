@@ -80,13 +80,15 @@ async function snapshot() {
     const assistantRows = assistantEls.length;
     const lastAssistant = assistantEls.length ? text(assistantEls.at(-1)).slice(-60) : null;
     const head = text(document.querySelector("[data-testid=session-chat-composer-head] .session-chat-composer__head-label"));
-    const turnEnded = !!document.querySelector("[data-testid=session-chat-turn-ended]");
+    // A steer whose turn ended first becomes an outbox row with Follow up instead.
+    const turnEnded = [...document.querySelectorAll("[data-testid=session-outbox-row] .tl-msg__outbox-detail")].some(
+      (el) => /turn ended before it arrived/.test(el.textContent ?? ""),
+    );
     const sendButton = [...document.querySelectorAll(".session-chat-composer button")]
       .map((b) => text(b))
       .filter((t) => t && /send|queue|update|stop/i.test(t))
       .join("|");
-    const notice = text(document.querySelector(".session-chat-sent-notice"));
-    return { outbox: outbox.join(" ; "), assistantRows, lastAssistant, userRows: userRows.length, lastUser: userRows.at(-1) ?? null, head, turnEnded, sendButton, notice };
+    return { outbox: outbox.join(" ; "), assistantRows, lastAssistant, userRows: userRows.length, lastUser: userRows.at(-1) ?? null, head, turnEnded, sendButton };
   });
 }
 

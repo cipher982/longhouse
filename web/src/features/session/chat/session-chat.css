@@ -85,89 +85,6 @@
   color: rgba(212, 184, 122, 0.78);
 }
 
-.session-chat-queued {
-  padding: var(--space-2) var(--space-3);
-  background: var(--color-surface-elevated);
-  border-bottom: 1px solid var(--color-border-primary);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  font-size: var(--font-size-sm);
-}
-
-/* Inside the composer card: a step on the surface ladder, not a full-bleed
-   banner — the frame (leaf hairline, corner points) already owns the
-   panel's edges. */
-.session-chat-composer--dock > .session-chat-queued {
-  border-bottom: 0;
-  border-radius: 2px;
-}
-
-.session-chat-queued--failed {
-  background: rgba(228, 87, 46, 0.1);
-  border-bottom-color: rgba(228, 87, 46, 0.28);
-}
-
-.session-chat-queued__label {
-  font-weight: 600;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-  text-transform: none;
-  letter-spacing: 0;
-}
-
-.session-chat-queued__list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
-.session-chat-queued__item {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
-  background: rgba(8, 12, 24, 0.28);
-  border-radius: var(--radius-sm);
-}
-
-.session-chat-queued__text {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: rgba(225, 235, 248, 0.92);
-}
-
-.session-chat-queued__status {
-  font-size: var(--font-size-xs);
-  color: rgba(200, 210, 230, 0.75);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.session-chat-queued__status--failed {
-  color: rgba(240, 170, 150, 0.95);
-  text-transform: none;
-}
-
-.session-chat-queued__cancel {
-  background: transparent;
-  border: 1px solid rgba(200, 210, 230, 0.3);
-  border-radius: var(--radius-sm);
-  color: rgba(225, 235, 248, 0.85);
-  padding: 2px var(--space-2);
-  cursor: pointer;
-  font-size: var(--font-size-xs);
-}
-
-.session-chat-queued__cancel:hover {
-  border-color: rgba(225, 235, 248, 0.6);
-}
-
 .session-chat-composer {
   display: flex;
   flex-direction: column;
@@ -529,40 +446,6 @@
   margin-top: var(--space-2);
 }
 
-/* Pending message pill — shows while managed-local POST is in flight */
-.session-chat-pending-message {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-}
-
-.session-chat-pending-message__text {
-  max-width: 72%;
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-lg) var(--radius-lg) var(--radius-sm) var(--radius-lg);
-  background: rgba(181, 148, 83, 0.18);
-  border: 1px solid rgba(181, 148, 83, 0.28);
-  color: rgba(243, 234, 217, 0.6);
-  font-size: var(--font-size-sm);
-  line-height: 1.45;
-  word-break: break-word;
-}
-
-.session-chat-pending-message__status {
-  flex-shrink: 0;
-  font-size: var(--font-size-xs);
-  font-weight: 600;
-  color: rgba(181, 148, 83, 0.9);
-}
-
-.session-chat-sent-notice {
-  font-size: var(--font-size-xs);
-  color: rgba(138, 200, 138, 0.75);
-  margin-right: auto;
-}
-
 .session-chat-confirmation {
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md);
@@ -598,10 +481,6 @@
   .session-chat-composer-row .session-chat-action-icon { display: block; }
   :is(.session-chat-composer-row, .session-chat-composer-toolbar) > .ui-button { width: 44px; padding-inline: 0; }
   .session-chat-composer-row textarea { min-width: 0; }
-
-  .session-chat-pending-message {
-    padding: 4px 0;
-  }
 }
 
 @media (max-width: 767px) {
