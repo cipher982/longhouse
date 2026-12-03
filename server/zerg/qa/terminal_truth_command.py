@@ -61,6 +61,7 @@ from typing import Any
 from uuid import NAMESPACE_URL
 from uuid import uuid5
 
+from zerg.qa.provider_sqlite import open_readonly
 from zerg.qa.pty_session import ProviderPtySession
 from zerg.qa.terminal_truth_lanes import TRANSCRIPT_ROOTS
 from zerg.qa.terminal_truth_lanes import RuntimeApi
@@ -116,6 +117,7 @@ IDENTITY_LINK_CELLS: dict[str, frozenset[str]] = {
     "claude": frozenset({"helm", "console"}),
     "pi": frozenset({"helm"}),
     "omp": frozenset({"helm"}),
+    "opencode": frozenset({"helm"}),
 }
 IDENTITY_LINK_PROVIDERS = frozenset(IDENTITY_LINK_CELLS)
 LINK_WAIT_S = 60.0  # a delivered send to its receipt naming the event it became
@@ -222,12 +224,15 @@ def plan_repeat_cell(spec: CellSpec, nonce: str) -> CommandPlan:
 def transcript_user_rows(home: Path, provider: str, *, with_origin: bool = False) -> dict[str, str]:
     """Row id -> text of every user row in the provider's own transcripts under ``home``.
 
-    Claude: the project JSONL rows by ``uuid``. Pi and OMP: the session file's message entries by ``id``.
+    Claude: the project JSONL rows by ``uuid``. Pi and OMP: the session file's message entries by ``id``. OpenCode: each
+    user text part in its store, by the event id the contract derives for it (``opencode_part_event_id``).
     ``with_origin`` (Claude) keeps only rows the Longhouse mod submitted as the user's words (``origin`` plugin
     ``longhouse``).
     """
 
     rows: dict[str, str] = {}
+    if provider == "opencode":
+        return opencode_user_text_rows(home)
     roots = {"claude": (".claude/projects",), "pi": TRANSCRIPT_ROOTS["pi"], "omp": TRANSCRIPT_ROOTS["omp"]}.get(provider, ())
     for root in roots:
         for path in sorted((home / root).rglob("*.jsonl")):
@@ -254,6 +259,31 @@ def transcript_user_rows(home: Path, provider: str, *, with_origin: bool = False
                         if isinstance(content, list):
                             content = "".join(str(block.get("text") or "") for block in content if isinstance(block, dict))
                         rows[row_id] = str(content or "")
+    return rows
+
+
+def opencode_part_event_id(session_id: str, part_id: str) -> str:
+    """The event id the contract gives an OpenCode user text part, computed here, not imported.
+
+    The documented formula (engine/src/opencode_db.rs ``stable_event_uuid``): uuid5(URL, "opencode:<session>:<part>:text").
+    """
+
+    return str(uuid5(NAMESPACE_URL, f"opencode:{session_id}:{part_id}:text"))
+
+
+def opencode_user_text_rows(home: Path) -> dict[str, str]:
+    """Event id -> text of every user text part in OpenCode's own store under ``home``."""
+
+    rows: dict[str, str] = {}
+    for db in sorted((home / ".local" / "share" / "opencode").glob("*.db")):
+        with contextlib.suppress(sqlite3.Error), contextlib.closing(open_readonly(db)) as conn:
+            for session_id, part_id, part_raw, message_raw in conn.execute(
+                "SELECT part.session_id, part.id, part.data, message.data FROM part JOIN message ON message.id = part.message_id"
+            ):
+                with contextlib.suppress(ValueError, AttributeError, TypeError):
+                    part, message = json.loads(part_raw), json.loads(message_raw)
+                    if message.get("role") == "user" and part.get("type") == "text":
+                        rows[opencode_part_event_id(str(session_id), str(part_id))] = str(part.get("text") or "")
     return rows
 
 
