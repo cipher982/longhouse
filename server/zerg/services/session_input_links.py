@@ -78,42 +78,6 @@ def dispatched_event_id(result: object) -> str | None:
     return value if isinstance(value, str) and 0 < len(value) <= 128 else None
 
 
-async def link_late_transcript_event(message: object, *, owner_id: int) -> bool:
-    """Link a send to the row a later result for its command names.
-
-    A Claude Helm send queued behind a running turn (or whose turn opened
-    slowly) returns before Claude Code writes its row. The Machine Agent reads
-    the row once it is written and sends the command's result again with
-    ``transcript_event_id``; nothing is waiting for that result any more, so it
-    lands here. The send's receipt recorded the command id when it was
-    delivered. Returns whether the message was such a result.
-    """
-
-    if not isinstance(message, dict) or message.get("ok") is not True:
-        return False
-    event_id = dispatched_event_id(message.get("result"))
-    command_id = message.get("command_id")
-    if event_id is None or not isinstance(command_id, str) or not 0 < len(command_id) <= 96:
-        return False
-    from zerg.services.catalogd_supervisor import get_catalogd_client
-
-    catalogd = get_catalogd_client()
-    if catalogd is None:
-        return True
-    try:
-        result = await catalogd.call(
-            "session.input.link_late_event.v2",
-            {"owner_id": int(owner_id), "control_command_id": command_id, "durable_event_id": event_id},
-            timeout_seconds=2.0,
-        )
-    except Exception:  # noqa: BLE001 - the text/time link at ingest still applies
-        logger.warning("Failed to link command %s to transcript event %s", command_id, event_id, exc_info=True)
-        return True
-    if isinstance(result, dict) and result.get("linked"):
-        logger.info("Linked receipt %s to transcript event %s from a late result", result.get("receipt_id"), event_id)
-    return True
-
-
 def normalize_input_text(value: str | None) -> str:
     """Whitespace-insensitive equality, removing only engine-added prompt tails."""
     without_engine_blocks = _REPORT_EVIDENCE_BLOCK.sub("", _ATTACHMENT_BLOCK.sub("", value or ""))

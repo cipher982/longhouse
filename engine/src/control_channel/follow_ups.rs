@@ -5,11 +5,11 @@
 //! became (`transcript_event_id`). If Claude Code queued it behind a running
 //! turn, or its turn opened slowly, the row does not exist yet: the Machine
 //! Agent keeps reading for it and, once it is written, sends the same result
-//! again with the row named. The Runtime Host links the send's receipt to that
-//! row by identity (`agents_control.py`, a `command_result` it no longer waits
-//! for). A follow-up waits here while the control channel is down, so a
-//! reconnect does not lose it; an engine restart does, and the send then
-//! links by text and time.
+//! again with the row named. The Runtime Host takes it as any late reply
+//! (`control.command_result.apply.v2`, which finds the send's receipt from the
+//! command id) and links the receipt to that row by identity. A follow-up
+//! waits here while the control channel is down, so a reconnect does not lose
+//! it; an engine restart does, and the send then links by text and time.
 
 use std::collections::VecDeque;
 use std::future::Future;

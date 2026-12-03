@@ -681,7 +681,6 @@ async def wake_next_live_catalog_input(session_id: UUID | str) -> bool:
             delivery_request_id=request_id,
             status="delivered",
             durable_event_id=dispatched_event_id(data),
-            control_command_id=result.command_id,
         )
         from zerg.services.session_chat_impl import schedule_release_after_send
 

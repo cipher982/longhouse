@@ -433,7 +433,6 @@ async def test_catalog_input_dispatches_and_projects_live_receipt_only(tmp_path,
             transport=MANAGED_CONTROL_TRANSPORT_ENGINE_CHANNEL,
             # The Machine Agent read back the transcript row the send became.
             data={"exit_code": 0, "turn_id": "turn-1", "transcript_event_id": "row-1"},
-            command_id="managed-control:direct",
         )
 
     monkeypatch.setattr(dispatcher, "dispatch_managed_control_command", fake_dispatch)
@@ -465,8 +464,6 @@ async def test_catalog_input_dispatches_and_projects_live_receipt_only(tmp_path,
         assert receipt.archive_session_input_id is None
         # Linked by identity at delivery, before any transcript batch arrives.
         assert receipt.durable_event_id == "row-1"
-        # A late result for this command could still name the row.
-        assert receipt.control_command_id == "managed-control:direct"
 
 
 @pytest.mark.asyncio
@@ -836,7 +833,6 @@ async def test_catalog_terminal_wake_dispatches_next_live_receipt(tmp_path, monk
             ok=True,
             transport=MANAGED_CONTROL_TRANSPORT_ENGINE_CHANNEL,
             data={"exit_code": 0, "turn_id": "turn-queued", "transcript_event_id": "row-queued"},
-            command_id="managed-control:queued",
         )
 
     monkeypatch.setattr(dispatcher, "dispatch_managed_control_command", fake_dispatch)
@@ -850,7 +846,6 @@ async def test_catalog_terminal_wake_dispatches_next_live_receipt(tmp_path, monk
         assert receipt.delivery_request_id
         # The row the Machine Agent read back links the queued send by identity.
         assert receipt.durable_event_id == (None if indeterminate else "row-queued")
-        assert receipt.control_command_id == (None if indeterminate else "managed-control:queued")
     if indeterminate:
         assert await wake_next_live_catalog_input(session_id) is False
         assert dispatch_count == 1, "a lost ACK must not cause a second provider delivery"

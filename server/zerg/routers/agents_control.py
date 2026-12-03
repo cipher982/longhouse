@@ -24,7 +24,6 @@ from zerg.services.console_turns import reconcile_starting_console_turns_for_dev
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
 from zerg.services.runtime_admission import runtime_admission
 from zerg.services.session_chat_impl import _resolve_agents_owner_id
-from zerg.services.session_input_links import link_late_transcript_event
 
 logger = logging.getLogger(__name__)
 
@@ -281,9 +280,6 @@ async def machine_control_websocket(websocket: WebSocket) -> None:
             elif message_type == "command_result":
                 await registry.mark_seen(owner_id=owner_id, device_id=device_id)
                 matched = await registry.complete_command(message, owner_id=owner_id, device_id=device_id)
-                if not matched and await link_late_transcript_event(message, owner_id=owner_id):
-                    # A send's result again, now naming the row it became.
-                    continue
                 if not matched:
                     try:
                         matched = await _reconcile_machine_control_operation_result(

@@ -1906,6 +1906,30 @@ def test_late_delivered_reply_settles_an_unanswered_send(live_catalog, live_cata
         asyncio.run(_clear_machine_control_registry())
 
 
+def test_a_second_reply_names_the_row_of_a_send_already_delivered(live_catalog, live_catalog_client):  # noqa: F811
+    """A Claude Helm send whose turn opened after its reply (queued behind a running
+    turn, or a slow prompt hook): the Machine Agent answers delivered with no row,
+    then sends the same result again once Claude Code writes the row
+    (engine/src/control_channel/follow_ups.rs). That second reply links it."""
+
+    try:
+        owner_id, session_id, command_id = _send_unanswered_helm_input(
+            live_catalog, live_catalog_client, email="late-row@test.local", client_request_id="late-row-1"
+        )
+        first = {"exit_code": 0, "stdout": "", "stderr": "", "owner_input_path": "claude_mod", "owner_input_turn_started": False}
+        assert _deliver_late_reply(owner_id=owner_id, command_id=command_id, ok=True, result=first)
+        receipt = _live_catalog_receipt(live_catalog, owner_id=owner_id, session_id=session_id, client_request_id="late-row-1")
+        assert receipt["status"] == INPUT_STATUS_DELIVERED
+        assert receipt["durable_event_id"] is None
+
+        assert _deliver_late_reply(owner_id=owner_id, command_id=command_id, ok=True, result={**first, "transcript_event_id": "row-late"})
+        receipt = _live_catalog_receipt(live_catalog, owner_id=owner_id, session_id=session_id, client_request_id="late-row-1")
+        assert receipt["status"] == INPUT_STATUS_DELIVERED
+        assert receipt["durable_event_id"] == "row-late"
+    finally:
+        asyncio.run(_clear_machine_control_registry())
+
+
 def test_late_failure_fails_a_send_still_delivering(live_catalog, live_catalog_client):  # noqa: F811
     try:
         owner_id, session_id, command_id = _send_unanswered_helm_input(

@@ -237,12 +237,7 @@ async def test_catalog_multipart_uses_live_receipt_without_legacy_db(monkeypatch
     assert f"/inputs/{receipt_id}/attachments/{attachment_id}/blob" in calls["dispatch"]["attachments"][0]["blob_url"]
     # A named row is the send's link by identity; without one the link is left to ingest.
     assert calls["finishes"] == [
-        {
-            "receipt_id": receipt_id,
-            "delivery_request_id": calls["receipt"]["delivery_request_id"],
-            "durable_event_id": named_row,
-            "control_command_id": None,
-        }
+        {"receipt_id": receipt_id, "delivery_request_id": calls["receipt"]["delivery_request_id"], "durable_event_id": named_row}
     ]
 
 
