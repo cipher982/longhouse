@@ -4,7 +4,8 @@
  * new chat is in a chat app. Machine, workspace, agent and model are chips
  * under the prompt; the machine and folder start where the last launch ran,
  * the agent and model on what was used most recently. Images pasted or
- * dropped on the prompt go with the first message.
+ * dropped on the prompt go with the first message. Only the Start button
+ * starts a session; Enter in the prompt is a newline.
  */
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { Link } from "react-router";
@@ -138,10 +139,11 @@ export default function NewSessionComposer({
               void form.submit();
             }}
             onKeyDown={(event) => {
-              // Enter in a chip's text field (path, filter, model id, name)
-              // keeps what was typed and closes the chip. Left alone, the
-              // browser submits the form, which starts the session with a
-              // half-written prompt. Only Enter in the prompt starts it.
+              // Starting an agent run is a big step, so only the Start button
+              // does it: Enter in the prompt is a newline. Enter in a chip's
+              // text field (path, filter, model id, name) keeps what was typed
+              // and closes the chip; left alone, the browser would submit the
+              // form and start the session with a half-written prompt.
               if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
               if (!(event.target instanceof HTMLInputElement)) return;
               event.preventDefault();
@@ -155,12 +157,6 @@ export default function NewSessionComposer({
               className="new-session__prompt"
               value={form.prompt}
               onChange={(event) => form.setPrompt(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  void form.submit();
-                }
-              }}
               onPaste={(event) => {
                 const images = imageFiles(
                   Array.from(event.clipboardData.items)

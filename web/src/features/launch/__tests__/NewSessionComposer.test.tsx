@@ -538,7 +538,8 @@ describe("NewSessionComposer", () => {
     renderModal({ onLaunched });
 
     await user.type(await screen.findByTestId("launch-cwd-input"), "/Users/me/repo");
-    await user.type(screen.getByTestId("launch-prompt"), "Fix the flaky reconnect test{Enter}");
+    await user.type(screen.getByTestId("launch-prompt"), "Fix the flaky reconnect test");
+    await user.click(screen.getByTestId("launch-submit"));
 
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("s-1"));
     expect(apiMocks.postSessionInput).toHaveBeenCalledWith(
@@ -548,6 +549,25 @@ describe("NewSessionComposer", () => {
     expect(apiMocks.createConsoleSession.mock.invocationCallOrder[0]).toBeLessThan(
       apiMocks.postSessionInput.mock.invocationCallOrder[0],
     );
+  });
+
+  it("treats Enter in the prompt as a newline; only Start starts the session", async () => {
+    apiMocks.listMachines.mockResolvedValue({ machines: [machine()] });
+    apiMocks.createConsoleSession.mockResolvedValue({ session_id: "s-4", thread_id: "t-4", created: true });
+    const onLaunched = vi.fn();
+    const user = userEvent.setup();
+    renderModal({ onLaunched });
+
+    await user.type(await screen.findByTestId("launch-cwd-input"), "/Users/me/repo");
+    const prompt = screen.getByTestId("launch-prompt");
+    await user.type(prompt, "First line{Enter}second line");
+    await user.type(prompt, "{Meta>}{Enter}{/Meta}{Control>}{Enter}{/Control}{Shift>}{Enter}{/Shift}");
+
+    expect((prompt as HTMLTextAreaElement).value).toMatch(/^First line\nsecond line\n/);
+    expect(apiMocks.createConsoleSession).not.toHaveBeenCalled();
+
+    await user.click(screen.getByTestId("launch-submit"));
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("s-4"));
   });
 
   it("closes the chip on Enter in a chip field instead of starting the session", async () => {
