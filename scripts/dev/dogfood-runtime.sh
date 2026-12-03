@@ -463,12 +463,27 @@ run_detached() {
     ${ARGS[@]+"${ARGS[@]}"} >"$log_path" 2>&1 </dev/null &
   pid=$!
   log "==> Refresh runs detached as pid $pid, so a dropped session does not interrupt it. Log: $log_path"
-  tail -n +1 -f "$log_path" &
-  FOLLOWER=$!  # global: the EXIT trap runs after this function's locals are gone
-  trap 'kill "$FOLLOWER" 2>/dev/null || true' EXIT
+  follow_log "$log_path" "$pid"
   wait "$pid" || rc=$?
-  sleep 1  # let the follower print the last lines
   return "$rc"
+}
+
+# Print $1 as it grows until process $2 exits, then whatever is left. It counts
+# the bytes it printed, so the last lines are never lost: a `tail -f` follower
+# given a fixed second to catch up dropped the refresh's final error on a
+# loaded host. Portable to macOS bash 3.2 (no `tail --pid`).
+follow_log() {
+  local path="$1" pid="$2" offset=0 size
+  while :; do
+    size="$(wc -c <"$path" | tr -d ' ')"
+    if ((size > offset)); then
+      tail -c +"$((offset + 1))" "$path" | head -c "$((size - offset))"
+      offset="$size"
+    fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.5
+  done
+  tail -c +"$((offset + 1))" "$path"
 }
 
 if [[ "${LONGHOUSE_DOGFOOD_RUNTIME_SOURCE_ONLY:-0}" == "1" ]]; then
