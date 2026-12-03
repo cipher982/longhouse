@@ -150,6 +150,7 @@ markers = C["markers"]
 reply_words = markers["reply"]
 tail_words = markers["tool_output"]
 call_marker = (markers["tool_started"] or [""])[0]
+thinking_words = markers["thinking"]
 panel_checked = False
 
 
@@ -209,6 +210,10 @@ while not os.path.exists(C["stop_file"]) and time.monotonic() - ready_t < 120:
             seen("tool_tail")
         # The shot is taken a few seconds into the call, so what is drawn is the settled running row, not its first frame.
         first.setdefault("mid_run_row", r)
+    # The thought in progress shows in the composer's live line (the dock); a design that draws a live row is checked below.
+    if any(w and w in s["live"] for w in thinking_words):
+        seen("thinking_line")
+        first.setdefault("thinking_line_text", s["live"][:200])
     # The composer's live line is where a running call shows while it runs (the transcript groups it as "1 running"):
     # it names the command, and opening it shows the output so far, as a person would see it.
     if call_marker and call_marker in s["live"]:
@@ -270,9 +275,9 @@ if reply_words and not any(n >= 1 for n in marker_counts.values()):
 if max_run_rows > 1:
     failures.append(f"{max_run_rows} running-call rows at once for a turn with one call (the live preview drew a second row for the durable call)")
 if scenario == "thinking":
-    if "thinking_row" not in first:
-        failures.append("no live Thinking row appeared during the turn")
-    elif not C.get("no_press"):
+    if "thinking_row" not in first and "thinking_line" not in first:
+        failures.append("the thought in progress never showed: no live Thinking row, and the live line never carried its words")
+    elif "thinking_row" in first and not C.get("no_press"):
         row = thinking_before_press
         if row["expanded"] or row["body"]:
             failures.append(f"thinking row was not collapsed by default: {row}")
