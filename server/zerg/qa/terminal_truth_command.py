@@ -29,6 +29,12 @@ Cursor has no scripted model (its CLI talks only to Cursor's servers), so its ce
 (fake_cursor/cursor-agent) that records the keystrokes Longhouse typed and acts on them as Cursor's prompt does; "the model
 received" is its prompt log. That proves Longhouse's half (the exact command typed at an idle prompt, the session freed
 after), not Cursor's own handling of the command.
+
+``repeat_message`` (the providers in ``IDENTITY_LINK_PROVIDERS``, Helm and Console): the same words are sent twice
+through the app's input route, the second after the first turn ended. Each send's receipt must link to a transcript
+event of its own: text and time cannot tell the two apart (the server leaves a tie unlinked), so only a link by identity
+passes. For Claude each linked event must also be a user row in Claude's own transcript carrying the words, and the two
+rows must differ.
 """
 
 from __future__ import annotations
@@ -48,6 +54,8 @@ from dataclasses import dataclass
 from dataclasses import field
 from pathlib import Path
 from typing import Any
+from uuid import NAMESPACE_URL
+from uuid import uuid5
 
 from zerg.qa.pty_session import ProviderPtySession
 from zerg.qa.terminal_truth_lanes import RuntimeApi
@@ -67,7 +75,7 @@ from zerg.qa.terminal_truth_scenarios import build_pass
 from zerg.qa.terminal_truth_scenarios import stop_pass
 from zerg.qa.terminal_truth_verdicts import CellSpec
 
-SCENARIOS = ("slash_command",)
+SCENARIOS = ("slash_command", "repeat_message")
 CONTRACTS = Path(__file__).resolve().parents[1] / "config" / "managed_provider_contracts.json"
 # Providers with no scripted model. Other input scenarios (steer) read this; slash_command runs Cursor against a fake.
 NOT_MEASURABLE = {
@@ -86,6 +94,22 @@ CUSTOM_COMMAND = "ttcheck"
 CONSOLE_PROVIDERS = frozenset({"codex"})
 
 
+def input_event_id(session_id: str, client_request_id: str) -> str:
+    """The row id the contract derives for a send, computed here, not imported.
+
+    The verifier recomputes the documented formula (engine/src/input_identity.rs,
+    zerg.services.session_input_links) so a shared bug cannot pass both sides.
+    """
+
+    return str(uuid5(NAMESPACE_URL, f"longhouse:input:{str(session_id).strip().lower()}:{client_request_id}"))
+
+
+# Providers whose sends Longhouse links to their transcript events by identity (session_input_links): repeat_message
+# measures these. Every other provider falls back to text and time, which leaves a repeated message unlinked.
+IDENTITY_LINK_PROVIDERS = frozenset({"claude"})
+LINK_WAIT_S = 60.0  # a delivered send to its receipt naming the event it became
+
+
 @dataclass
 class CommandPlan:
     spec: CellSpec
@@ -101,6 +125,10 @@ class CommandPlan:
     @property
     def end(self) -> str:
         return f"TTEND{self.nonce} last message"
+
+    @property
+    def repeat(self) -> str:
+        return f"TTREP{self.nonce} same words"
 
     @property
     def custom_marker(self) -> str:
@@ -132,6 +160,8 @@ def contract_cases(provider: str) -> list[dict[str, Any]]:
 
 def plan_command_cell(spec: CellSpec) -> CommandPlan:
     nonce = secrets.token_hex(3)
+    if spec.scenario == "repeat_message":
+        return plan_repeat_cell(spec, nonce)
     if spec.provider in NOT_MEASURABLE and spec.provider not in FAKE_MODEL_PROVIDERS:
         return CommandPlan(spec, nonce, not_measured=NOT_MEASURABLE[spec.provider])
     if spec.mode == "console" and spec.provider not in CONSOLE_PROVIDERS:
@@ -151,6 +181,110 @@ def plan_command_cell(spec: CellSpec) -> CommandPlan:
         {"id": f"{spec.key}:warm", "match": f"TTRUTH{nonce}", "match_scope": scope, "reply": f"TTWARMOK{nonce} ready"},
     ]
     return plan
+
+
+def plan_repeat_cell(spec: CellSpec, nonce: str) -> CommandPlan:
+    if spec.provider not in IDENTITY_LINK_PROVIDERS:
+        return CommandPlan(
+            spec, nonce, not_measured=f"{spec.provider} sends are linked by text and time, which cannot tell a repeated message apart"
+        )
+    if spec.mode not in ("helm", "console"):
+        return CommandPlan(spec, nonce, not_measured="the repeat_message scenario runs Helm and Console cells (Shadow has no input path)")
+    plan = CommandPlan(spec, nonce)
+    plan.turns = [{"id": f"{spec.key}:rep", "match": f"TTREP{nonce}", "match_scope": "latest", "reply": f"TTREPOK{nonce} noted"}]
+    return plan
+
+
+def transcript_user_rows(home: Path, provider: str) -> dict[str, str]:
+    """uuid -> text of every user row in the provider's own transcripts under ``home`` (Claude only)."""
+
+    rows: dict[str, str] = {}
+    if provider != "claude":
+        return rows
+    for path in sorted((home / ".claude" / "projects").rglob("*.jsonl")):
+        with contextlib.suppress(OSError):
+            for line in path.read_text(errors="replace").splitlines():
+                with contextlib.suppress(ValueError, AttributeError):
+                    row = json.loads(line)
+                    if row.get("type") != "user" or not isinstance(row.get("uuid"), str):
+                        continue
+                    content = (row.get("message") or {}).get("content")
+                    if isinstance(content, list):
+                        content = "".join(str(block.get("text") or "") for block in content if isinstance(block, dict))
+                    rows[row["uuid"]] = str(content or "")
+    return rows
+
+
+def receipt_event_id(api: RuntimeApi, sid: str, client_request_id: str) -> str | None:
+    got, body = api.get(f"/api/sessions/{sid}/inputs?client_request_id={client_request_id}", browser=True)
+    if got != 200:
+        return None
+    with contextlib.suppress(ValueError, IndexError, AttributeError):
+        event_id = json.loads(body)[0].get("durable_event_id")
+        return str(event_id) if event_id else None
+    return None
+
+
+def repeat_checks(
+    api: RuntimeApi, sid: str, plan: CommandPlan, sends: list[dict[str, Any]], home: Path, served: Callable[[], int]
+) -> list[tuple[str, bool, str]]:
+    """Send the same words twice; each send must link to a transcript event of its own.
+
+    Each check has to fail where text and time decide the link:
+    * Console sends both turns back to back and each row has to carry the id Longhouse derived for its turn
+      (``input_event_id``), which only a Machine Agent that hands Claude Code the row id can produce.
+    * Helm sends one after the other (a second send while the first turn is ending races into a steer), and each
+      send's own response has to name its row: the engine reads the row back before it answers, while ingest,
+      the only other way to a link, comes after.
+    """
+
+    checks: list[tuple[str, bool, str]] = []
+    console = plan.spec.mode == "console"
+    if console:
+        before = served()
+        for attempt in range(2):
+            sent = send_console_turn(api, sid, plan.repeat)
+            sends.append(sent)
+            checks.append(
+                (f"send {attempt + 1} of the same words starts a turn", sent.get("status") == "delivered", str(sent.get("status")))
+            )
+        deadline = time.monotonic() + REPLY_WAIT_S
+        while time.monotonic() < deadline and served() < before + 2:
+            time.sleep(0.5)
+        checks.append(("both sends reach the model", served() >= before + 2, f"{served() - before} model requests"))
+    else:
+        for attempt in range(2):
+            before = served()
+            sent = send_input(api, sid, plan.repeat)
+            sends.append(sent)
+            deadline = time.monotonic() + REPLY_WAIT_S
+            while time.monotonic() < deadline and served() <= before:
+                time.sleep(0.5)
+            checks.append((f"send {attempt + 1} of the same words reaches the model", served() > before, str(sent.get("status"))))
+            named = sent.get("answered_event_id")
+            checks.append((f"send {attempt + 1}'s own response names the transcript row it became", bool(named), str(named)))
+            time.sleep(3)  # let the turn end, so the second send starts its own turn at an idle session
+    request_ids = [str(sent.get("client_request_id") or "") for sent in sends[-2:]]
+    linked: dict[str, str | None] = dict.fromkeys(request_ids)
+    deadline = time.monotonic() + LINK_WAIT_S
+    while time.monotonic() < deadline and not all(linked.values()):
+        for request_id in request_ids:
+            linked[request_id] = linked[request_id] or receipt_event_id(api, sid, request_id)
+        if not all(linked.values()):
+            time.sleep(1)
+    events = [linked[request_id] for request_id in request_ids]
+    checks.append(("each send's receipt links to the transcript event it became", all(events), json.dumps(linked)))
+    checks.append(("the two sends link to two different events", len({e for e in events if e}) == 2, json.dumps(events)))
+    if plan.spec.provider == "claude" and all(events):
+        rows = transcript_user_rows(home, "claude")
+        found = {event: rows.get(str(event)) for event in events}
+        ok = all(text is not None and plan.repeat in text for text in found.values())
+        checks.append(("each linked event is a user row in Claude's own transcript carrying the words", ok, json.dumps(found)[:400]))
+    if console:
+        derived = {request_id: input_event_id(sid, request_id) for request_id in request_ids}
+        ok = all(linked[request_id] == derived[request_id] for request_id in request_ids)
+        checks.append(("each Console row carries the id Longhouse gave its turn", ok, json.dumps(derived)))
+    return checks
 
 
 def write_custom_command(provider: str, workspace: Path, home: Path, marker: str) -> list[Path]:
@@ -255,16 +389,22 @@ def _send_action(api: RuntimeApi, sid: str) -> dict[str, Any] | None:
 
 
 def send_input(api: RuntimeApi, sid: str, text: str) -> dict[str, Any]:
-    """Send ``text`` through the app's input route and follow its receipt to delivered or failed."""
+    """Send ``text`` through the app's input route and follow its receipt to delivered or failed.
+
+    ``answered_event_id`` is the transcript row the route's own response already named for this send, if any.
+    """
 
     request_id = f"tt-{secrets.token_hex(5)}"
     status, body = api.post_raw(
         f"/api/sessions/{sid}/input", {"text": text, "intent": "auto", "client_request_id": request_id}, browser=True
     )
-    out: dict[str, Any] = {"text": text, "http_status": status, "response": body[:600]}
+    out: dict[str, Any] = {"text": text, "client_request_id": request_id, "http_status": status, "response": body[:600]}
     if status >= 300:
         out["status"] = "rejected"
         return out
+    with contextlib.suppress(ValueError, AttributeError, TypeError):
+        answered = [row for row in json.loads(body).get("queued") or [] if row.get("client_request_id") == request_id]
+        out["answered_event_id"] = answered[0].get("durable_event_id") if answered else None
     deadline = time.monotonic() + CASE_WAIT_S
     receipt: dict[str, Any] = {}
     while time.monotonic() < deadline:
@@ -287,8 +427,9 @@ def send_console_turn(api: RuntimeApi, sid: str, text: str) -> dict[str, Any]:
     """Send ``text`` as a Console turn. Longhouse refuses a command before the turn starts, so a refusal is the request
     failing with its reason; an accepted turn counts as delivered."""
 
-    status, body = api.post_raw(f"/api/agents/sessions/{sid}/turns", {"message": text, "client_request_id": f"tt-{secrets.token_hex(5)}"})
-    out: dict[str, Any] = {"text": text, "http_status": status, "response": body[:600]}
+    request_id = f"tt-{secrets.token_hex(5)}"
+    status, body = api.post_raw(f"/api/agents/sessions/{sid}/turns", {"message": text, "client_request_id": request_id})
+    out: dict[str, Any] = {"text": text, "client_request_id": request_id, "http_status": status, "response": body[:600]}
     out["status"] = "delivered" if status < 300 else "rejected"
     if status >= 300:
         out["last_error"] = body[:600]
@@ -466,61 +607,63 @@ def run_command_cell_in(
                 raise RuntimeError(f"the Runtime Host never offered send_input within {CONTROL_WAIT_S:.0f}s (session {sid})")
         assert sid is not None
         out["session_id"] = sid
+        if spec.scenario == "repeat_message":
+            checks += repeat_checks(api, sid, plan, sends, pas.home, lambda: pas.model.served_requests([f"{spec.key}:rep"]))
+        else:
+            # A real model takes a bare marker as a task and starts running tools, which stop at Cursor's approval prompt.
+            ask = " Reply with the single word OK. Do not use any tools." if real_cursor else ""
+            warm = send(sid, plan.warm + ask)
+            sends.append(warm)
+            deadline = time.monotonic() + REPLY_WAIT_S
+            while time.monotonic() < deadline and not model_got("warm", f"TTRUTH{plan.nonce}"):
+                time.sleep(0.5)
+            checks.append(("a message from the app reaches the model", model_got("warm", f"TTRUTH{plan.nonce}"), warm.get("status", "")))
+            time.sleep(3)  # let the warm turn end so every command starts at an idle session
 
-        # A real model takes a bare marker as a task and starts running tools, which stop at Cursor's approval prompt.
-        ask = " Reply with the single word OK. Do not use any tools." if real_cursor else ""
-        warm = send(sid, plan.warm + ask)
-        sends.append(warm)
-        deadline = time.monotonic() + REPLY_WAIT_S
-        while time.monotonic() < deadline and not model_got("warm", f"TTRUTH{plan.nonce}"):
-            time.sleep(0.5)
-        checks.append(("a message from the app reaches the model", model_got("warm", f"TTRUTH{plan.nonce}"), warm.get("status", "")))
-        time.sleep(3)  # let the warm turn end so every command starts at an idle session
+            for case in plan.cases:
+                text = plan.text_for(case)
+                sent = send(sid, text)
+                sends.append(sent)
+                effect: str | None = None
+                if sent.get("status") == "delivered" and case.get("expect") == "text":
+                    deadline = time.monotonic() + REPLY_WAIT_S
+                    while time.monotonic() < deadline and not any(plan.model_text_for(case) in t for t in user_texts()):
+                        time.sleep(0.5)
+                    time.sleep(3)  # let the literal's turn end so the next case starts at an idle session
+                if sent.get("status") == "delivered" and case.get("expect") == "ran":
+                    deadline = time.monotonic() + EFFECT_WAIT_S
+                    while time.monotonic() < deadline:
+                        if case.get("command") == CUSTOM_COMMAND:
+                            effect = "custom command expanded for the model" if model_got("cmd", plan.custom_marker) else None
+                        elif "TTNAME" in str(case.get("args") or ""):
+                            effect = name_recorded(pas.home, f"TTNAME{plan.nonce}", skip=(dump_dir, pas.root / "w"))
+                        else:
+                            effect = "delivered as a command"
+                        if effect:
+                            break
+                        time.sleep(1)
+                sent["effect"] = effect
+                ok, detail = judge_case(plan, case, sent, effect, user_texts())
+                checks.append((f"{text} ({case.get('expect')})", ok, detail))
+                time.sleep(2)
 
-        for case in plan.cases:
-            text = plan.text_for(case)
-            sent = send(sid, text)
-            sends.append(sent)
-            effect: str | None = None
-            if sent.get("status") == "delivered" and case.get("expect") == "text":
-                deadline = time.monotonic() + REPLY_WAIT_S
-                while time.monotonic() < deadline and not any(plan.model_text_for(case) in t for t in user_texts()):
-                    time.sleep(0.5)
-                time.sleep(3)  # let the literal's turn end so the next case starts at an idle session
-            if sent.get("status") == "delivered" and case.get("expect") == "ran":
-                deadline = time.monotonic() + EFFECT_WAIT_S
-                while time.monotonic() < deadline:
-                    if case.get("command") == CUSTOM_COMMAND:
-                        effect = "custom command expanded for the model" if model_got("cmd", plan.custom_marker) else None
-                    elif "TTNAME" in str(case.get("args") or ""):
-                        effect = name_recorded(pas.home, f"TTNAME{plan.nonce}", skip=(dump_dir, pas.root / "w"))
-                    else:
-                        effect = "delivered as a command"
-                    if effect:
-                        break
-                    time.sleep(1)
-            sent["effect"] = effect
-            ok, detail = judge_case(plan, case, sent, effect, user_texts())
-            checks.append((f"{text} ({case.get('expect')})", ok, detail))
-            time.sleep(2)
-
-        end = send(sid, plan.end + ask)
-        sends.append(end)
-        deadline = time.monotonic() + REPLY_WAIT_S
-        while time.monotonic() < deadline and not model_got("end", f"TTEND{plan.nonce}"):
-            time.sleep(0.5)
-        checks.append(
-            (
-                "a message after the commands still reaches the model (the session was freed)",
-                model_got("end", f"TTEND{plan.nonce}"),
-                end.get("status", ""),
+            end = send(sid, plan.end + ask)
+            sends.append(end)
+            deadline = time.monotonic() + REPLY_WAIT_S
+            while time.monotonic() < deadline and not model_got("end", f"TTEND{plan.nonce}"):
+                time.sleep(0.5)
+            checks.append(
+                (
+                    "a message after the commands still reaches the model (the session was freed)",
+                    model_got("end", f"TTEND{plan.nonce}"),
+                    end.get("status", ""),
+                )
             )
-        )
-        texts = user_texts()
-        leaked = [plan.text_for(c) for c in plan.cases if leaked_as_text(c, plan.text_for(c), texts)]
-        checks.append(
-            ("no command reached the model as text", not leaked, f"leaked: {leaked}" if leaked else f"{len(texts)} user texts checked")
-        )
+            texts = user_texts()
+            leaked = [plan.text_for(c) for c in plan.cases if leaked_as_text(c, plan.text_for(c), texts)]
+            checks.append(
+                ("no command reached the model as text", not leaked, f"leaked: {leaked}" if leaked else f"{len(texts)} user texts checked")
+            )
     except Exception as exc:  # noqa: BLE001 - becomes the cell's failure reason
         out["error"] = f"{type(exc).__name__}: {exc}"
     finally:
