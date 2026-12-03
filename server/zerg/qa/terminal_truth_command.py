@@ -35,10 +35,10 @@ through the app's input route, the second after the first turn ended. Each send'
 event of its own: text and time cannot tell the two apart (the server leaves a tie unlinked), so only a link by identity
 passes. For Claude each linked event must also be a user row in Claude's own transcript carrying the words, and the two
 rows must differ. Claude Helm then sends the same words twice more while a slow ``UserPromptSubmit`` hook (the
-workspace's own settings, matching ``SLOW_PROMPT_MARKER``) holds Claude's prompt open past the Machine Agent's wait, so
-the second send is queued behind the first: neither send's response can name its row, both receipts are delivered before
-either row exists, and only a row the Machine Agent reports after its send returned links them. Each must be the
-Longhouse mod's row (``origin`` plugin ``longhouse``).
+workspace's own settings, matching ``SLOW_PROMPT_MARKER``) holds Claude's prompt open past the Machine Agent's wait: the
+first of them returns before its turn opens, so its response cannot name its row, and the second enters that open turn
+before the first is linked, so text and time tie. Only the row the Machine Agent reports after the send returned links
+it; it must be the Longhouse mod's row (``origin`` plugin ``longhouse``), and the second send must never take it.
 """
 
 from __future__ import annotations
@@ -329,47 +329,51 @@ def repeat_checks(
 def late_repeat_checks(
     api: RuntimeApi, sid: str, plan: CommandPlan, sends: list[dict[str, Any]], home: Path, served: Callable[[], int]
 ) -> list[tuple[str, bool, str]]:
-    """Claude Helm: the same words twice while Claude holds the first prompt open, so the second queues behind it.
+    """Claude Helm: a send whose turn opens after its response, then the same words again while that turn is open.
 
-    Neither response can name its row and both receipts are delivered before either row is written, so text and time
-    tie (the server leaves a tie unlinked) and the only way to a link is the row the Machine Agent reports later.
+    Send 3 returns before its turn opens (a slow prompt hook), so its response cannot name its row. Send 4, the same
+    words a moment later, is taken into that open turn (as a steer, or queued behind it), and its receipt is delivered
+    before send 3's row is linked: text and time see two receipts for one row and leave it unlinked. Only the row the
+    Machine Agent reports after send 3 returned links it, and send 4 must never take it.
     """
 
     checks: list[tuple[str, bool, str]] = []
     before = served()
-    late: list[dict[str, Any]] = []
-    for _attempt in range(2):
-        sent = send_input(api, sid, plan.late_repeat)
-        sends.append(sent)
-        late.append(sent)
+    late = send_input(api, sid, plan.late_repeat)
+    again = send_input(api, sid, plan.late_repeat)
+    sends += [late, again]
     deadline = time.monotonic() + REPLY_WAIT_S + 4 * SLOW_PROMPT_S
     while time.monotonic() < deadline and served() < before + 2:
         time.sleep(0.5)
+    routed = {"send 3": late.get("status"), "send 4": again.get("status"), "send 4 intent": _response_intent(again)}
     checks.append(
-        (
-            "sends 3 and 4 of the same words, held by a slow prompt hook, both reach the model",
-            served() >= before + 2,
-            json.dumps([sent.get("status") for sent in late]),
-        )
+        ("sends 3 and 4 of the same words, held by a slow prompt hook, both reach the model", served() >= before + 2, json.dumps(routed))
     )
     checks.append(
         (
-            "both returned before their rows existed (neither response named one)",
-            not any(sent.get("answered_event_id") for sent in late),
-            json.dumps([sent.get("answered_event_id") for sent in late]),
+            "send 3 returned before its turn opened (its response named no row)",
+            not late.get("answered_event_id"),
+            str(late.get("answered_event_id")),
         )
     )
-    request_ids = [str(sent.get("client_request_id") or "") for sent in late]
-    linked = wait_for_links(api, sid, request_ids, LATE_LINK_WAIT_S)
-    events = [linked[request_id] for request_id in request_ids]
-    checks.append(("each queued send's receipt links to the transcript event it became", all(events), json.dumps(linked)))
-    checks.append(("the two queued sends link to two different events", len({e for e in events if e}) == 2, json.dumps(events)))
-    if all(events):
+    late_id, again_id = str(late.get("client_request_id") or ""), str(again.get("client_request_id") or "")
+    linked = wait_for_links(api, sid, [late_id], LATE_LINK_WAIT_S)
+    checks.append(("send 3's receipt links to the transcript event it became", bool(linked[late_id]), json.dumps(linked)))
+    if linked[late_id]:
         rows = transcript_user_rows(home, "claude", with_origin=True)
-        found = {event: rows.get(str(event)) for event in events}
-        ok = all(text is not None and plan.late_repeat in text for text in found.values())
-        checks.append(("each is the row the Longhouse mod submitted with the words", ok, json.dumps(found)[:400]))
+        text = rows.get(str(linked[late_id]))
+        checks.append(
+            ("it is the row the Longhouse mod submitted with the words", text is not None and plan.late_repeat in text, str(text)[:200])
+        )
+    other = receipt_event_id(api, sid, again_id)
+    checks.append(("send 4 never takes send 3's row", other is None or other != linked[late_id], json.dumps({again_id: other})))
     return checks
+
+
+def _response_intent(sent: dict[str, Any]) -> str | None:
+    with contextlib.suppress(ValueError, AttributeError, TypeError):
+        return json.loads(str(sent.get("response") or "")).get("intent")
+    return None
 
 
 def write_custom_command(provider: str, workspace: Path, home: Path, marker: str) -> list[Path]:
