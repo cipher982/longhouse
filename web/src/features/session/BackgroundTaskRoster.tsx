@@ -319,6 +319,193 @@ export function BackgroundTaskRosterList({
   );
 }
 
+/**
+ * Live transcript frontier (B2 Tree Spine): renders active subagents, shells,
+ * and monitors directly at the bottom of the timeline spine so ongoing work is
+ * visible in the viewport by default without opening a popover.
+ */
+export function BackgroundTaskFrontier({
+  delegation,
+  pendingBackgroundAgentCount,
+  nowMs,
+}: {
+  delegation: SessionStateFacts["delegation"] | null | undefined;
+  pendingBackgroundAgentCount?: number | null;
+  nowMs: number;
+}) {
+  const inRouter = useInRouterContext();
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const activeItems = useMemo(() => delegation?.items ?? [], [delegation?.items]);
+  const rows = useMemo(() => buildRosterTree(activeItems), [activeItems]);
+
+  if (rows.length === 0) {
+    return null;
+  }
+
+  const summary = summarizeBackgroundRoster(activeItems, pendingBackgroundAgentCount);
+
+  const toggleExpanded = (taskId: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(taskId)) next.delete(taskId);
+      else next.add(taskId);
+      return next;
+    });
+  };
+
+  return (
+    <section
+      className="session-background-frontier"
+      data-testid="session-background-frontier"
+      aria-label="Running background work"
+    >
+      <span className="session-background-frontier__spine-dot" aria-hidden="true" />
+      <div className="session-background-frontier__head">
+        <span className="session-background-frontier__label">Running now</span>
+        <span className="session-background-frontier__summary">{summary}</span>
+      </div>
+      <ul
+        className="session-background-frontier__tree"
+        data-testid="session-background-frontier-list"
+      >
+        {rows.map(({ task, depth }) => {
+          const category = classifyTaskCategory(task.kind);
+          const tone = taskStatusTone(task);
+          const progress = task.native_progress;
+          const title = task.description?.trim() || task.id;
+          const elapsedMs = formatTaskElapsedMs(task, nowMs, delegation);
+          const isStaleWait =
+            tone === "waiting" && elapsedMs != null && elapsedMs >= STALE_WAIT_THRESHOLD_MS;
+          const stepText =
+            progress?.step_label?.trim() ||
+            (isStaleWait && elapsedMs != null
+              ? `Waiting on background work · ${formatTurnDuration(elapsedMs)}`
+              : tone === "waiting"
+                ? "Waiting on background work"
+                : null);
+          const tokens = progress?.tokens ?? progress?.context_tokens ?? null;
+          const kindLabel =
+            category === "monitor"
+              ? "monitor"
+              : category === "shell"
+                ? "shell"
+                : task.agent_type?.trim() || "agent";
+          const dotVariant =
+            category === "shell" || category === "monitor"
+              ? "shell"
+              : isStaleWait
+                ? "stale"
+                : tone;
+          const metrics: string[] = [];
+          if (elapsedMs != null) metrics.push(formatTurnDuration(elapsedMs));
+          if (tokens != null && tokens > 0) metrics.push(`↓${formatCompactTokens(tokens)}`);
+          if (progress?.tool_count != null && progress.tool_count > 0) {
+            metrics.push(`${progress.tool_count}t`);
+          }
+          const isExpandable = !task.session_id;
+          const isDetailOpen = isExpandable && expandedIds.has(task.id);
+
+          const nodeBody = (
+            <>
+              <div className="session-background-frontier__line1">
+                <div className="session-background-frontier__left">
+                  <span
+                    className={`session-background-frontier__dot session-background-frontier__dot--${dotVariant}`}
+                    aria-hidden="true"
+                  />
+                  {depth > 0 ? (
+                    <span className="session-background-frontier__branch" aria-hidden="true">
+                      └─
+                    </span>
+                  ) : null}
+                  <span className="session-background-frontier__title" title={title}>
+                    {task.session_id ? (
+                      inRouter ? (
+                        <Link
+                          className="session-background-frontier__link"
+                          to={`/timeline/${task.session_id}`}
+                          aria-label={title}
+                        >
+                          {title}
+                        </Link>
+                      ) : (
+                        <a
+                          className="session-background-frontier__link"
+                          href={`/timeline/${task.session_id}`}
+                          aria-label={title}
+                        >
+                          {title}
+                        </a>
+                      )
+                    ) : (
+                      title
+                    )}
+                  </span>
+                  <span
+                    className={`session-background-frontier__kind${category === "shell" || category === "monitor" ? " is-shell" : ""}`}
+                  >
+                    {kindLabel}
+                  </span>
+                  {task.is_fork ? (
+                    <span className="session-background-frontier__fork">fork</span>
+                  ) : null}
+                </div>
+                <div className="session-background-frontier__right">
+                  {metrics.length > 0 ? (
+                    <span className="session-background-frontier__metrics">
+                      {metrics.join(" · ")}
+                    </span>
+                  ) : null}
+                  {task.session_id ? (
+                    <span className="session-background-frontier__ext" aria-hidden="true">
+                      ↗
+                    </span>
+                  ) : (
+                    <span className="session-background-frontier__ext session-background-frontier__ext--spacer" aria-hidden="true" />
+                  )}
+                </div>
+              </div>
+              {stepText ? (
+                <div
+                  className={`session-background-frontier__line2${isStaleWait ? " is-stale" : tone === "waiting" ? " is-waiting" : ""}`}
+                  title={stepText}
+                >
+                  {stepText}
+                </div>
+              ) : null}
+            </>
+          );
+
+          return (
+            <li
+              key={task.id}
+              className={`session-background-frontier__node${task.session_id ? " is-linked" : " is-expandable"}${isDetailOpen ? " is-detail-open" : ""}`}
+              data-testid="session-background-frontier-item"
+              data-task-kind={category}
+              data-task-status={tone}
+              data-spawn-depth={depth}
+              style={depth > 0 ? { marginLeft: `${depth * 14}px` } : undefined}
+            >
+              {isExpandable ? (
+                <button
+                  type="button"
+                  className="session-background-frontier__row-button"
+                  aria-expanded={isDetailOpen}
+                  onClick={() => toggleExpanded(task.id)}
+                >
+                  {nodeBody}
+                </button>
+              ) : (
+                nodeBody
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 export function BackgroundTaskRoster({
   delegation,
   pendingBackgroundAgentCount,

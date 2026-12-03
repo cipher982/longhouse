@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { BackgroundTaskRoster, summarizeBackgroundRoster } from "../BackgroundTaskRoster";
+import {
+  BackgroundTaskFrontier,
+  BackgroundTaskRoster,
+  summarizeBackgroundRoster,
+} from "../BackgroundTaskRoster";
 import type { SessionStateFacts } from "@/shared/api/agents";
 
 describe("BackgroundTaskRoster", () => {
@@ -113,5 +117,108 @@ describe("BackgroundTaskRoster", () => {
     expect(screen.getByTestId("session-background-roster")).toHaveTextContent(
       "Waiting for 3 background agents",
     );
+  });
+});
+
+describe("BackgroundTaskFrontier", () => {
+  it("renders nothing when there are no active delegation items", () => {
+    const { container } = render(
+      <MemoryRouter>
+        <BackgroundTaskFrontier delegation={null} pendingBackgroundAgentCount={2} nowMs={Date.now()} />
+      </MemoryRouter>,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("renders active agents and shells expanded by default on the timeline spine", () => {
+    const nowMs = Date.parse("2026-12-03T18:20:00Z");
+    const delegation = {
+      state: "pending",
+      count: 3,
+      kinds: { subagent: 2, shell: 1 },
+      blocks_parent: false,
+      source: "native",
+      observed_at: "2026-12-03T18:19:55Z",
+      valid_until: "2026-12-03T18:21:00Z",
+      items: [
+        {
+          id: "agent-a1",
+          kind: "subagent",
+          status: "running",
+          description: "Fix g55 cube-side data jobs",
+          agent_type: "general-purpose",
+          session_id: "sess-a1",
+          started_at: "2026-12-03T18:00:00Z",
+          native_progress: {
+            status: "running",
+            step_label: "Watching drive_mirror.py run progress",
+            tokens: 240_100,
+            tool_count: 128,
+            duration_ms: 1_200_000,
+          },
+        },
+        {
+          id: "agent-a2",
+          kind: "subagent",
+          status: "waiting",
+          parent_agent_id: "agent-a1",
+          is_fork: true,
+          description: "Wait for hdr container rebuild",
+          agent_type: "Explore",
+          session_id: "sess-a2",
+          started_at: "2026-12-03T18:01:00Z",
+          native_progress: {
+            status: "waiting",
+            step_label: "Waiting on 1 shell",
+            tokens: 18_400,
+            tool_count: 12,
+          },
+        },
+        {
+          id: "shell-s1",
+          kind: "shell",
+          status: "running",
+          description: "Run baseline control-plane test suite",
+          started_at: "2026-12-03T18:12:00Z",
+          native_progress: {
+            status: "running",
+            step_label: "pytest tests/control_plane/ -q",
+          },
+        },
+      ],
+    } as NonNullable<Parameters<typeof BackgroundTaskFrontier>[0]["delegation"]>;
+
+    render(
+      <MemoryRouter>
+        <BackgroundTaskFrontier delegation={delegation} pendingBackgroundAgentCount={2} nowMs={nowMs} />
+      </MemoryRouter>,
+    );
+
+    const frontier = screen.getByTestId("session-background-frontier");
+    expect(frontier).toHaveTextContent("Running now");
+    expect(frontier).toHaveTextContent("2 agents (1 running, 1 waiting) · 1 shell");
+
+    const rows = within(frontier).getAllByTestId("session-background-frontier-item");
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveTextContent("Fix g55 cube-side data jobs");
+    expect(rows[0]).toHaveTextContent("Watching drive_mirror.py run progress");
+    expect(rows[0]).toHaveTextContent("20m");
+    expect(rows[0]).toHaveTextContent("↓240.1k");
+    expect(rows[0]).toHaveTextContent("128t");
+    expect(within(rows[0]).getByRole("link", { name: "Fix g55 cube-side data jobs" })).toHaveAttribute(
+      "href",
+      "/timeline/sess-a1",
+    );
+
+    expect(rows[1]).toHaveAttribute("data-spawn-depth", "1");
+    expect(rows[1]).toHaveAttribute("data-task-status", "waiting");
+    expect(rows[1]).toHaveTextContent("fork");
+
+    // Unlinked shell row toggles detail expansion on click
+    const shellButton = within(rows[2]).getByRole("button");
+    expect(shellButton).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(shellButton);
+    expect(shellButton).toHaveAttribute("aria-expanded", "true");
+    expect(rows[2]).toHaveClass("is-detail-open");
   });
 });

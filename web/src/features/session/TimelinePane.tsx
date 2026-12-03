@@ -157,6 +157,9 @@ interface TimelinePaneProps {
   liveness?: TimelineLiveness | null;
   topBanner?: ReactNode;
   subagents?: readonly SubagentChild[];
+  /** Live ongoing work (active subagents/shells) rendered at the bottom of the
+   *  transcript spine when the view is unfiltered. */
+  liveTail?: ReactNode;
 }
 
 
@@ -1515,6 +1518,7 @@ export const TimelinePane = memo(function TimelinePane({
   liveness = null,
   topBanner = null,
   subagents = [],
+  liveTail = null,
 }: TimelinePaneProps) {
   const [eventFilter, setEventFilter] = useState<EventFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -2654,7 +2658,7 @@ export const TimelinePane = memo(function TimelinePane({
             description="Longhouse couldn't read this session's messages. Reload the page to try again."
             details={errorDetails(error)}
           />
-        ) : filteredItems.length === 0 && visibleOutbox.length === 0 && placedOutbox.length === 0 ? (
+        ) : filteredItems.length === 0 && visibleOutbox.length === 0 && placedOutbox.length === 0 && !liveTail ? (
           <EmptyState
             title="No events"
             description={
@@ -2682,6 +2686,7 @@ export const TimelinePane = memo(function TimelinePane({
           // height and the line spans the whole transcript.
           <div ref={setRowsElement} className="timeline-pane__rows">
           {renderRows()}
+          {eventFilter === "all" && !debouncedSearch.trim() ? liveTail : null}
           </div>
         )}
         {rail ? <div className="timeline-pane__rail-anchor">{rail}</div> : null}
