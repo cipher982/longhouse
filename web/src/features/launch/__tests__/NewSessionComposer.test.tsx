@@ -1,10 +1,11 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import NewSessionComposer from "../NewSessionComposer";
 import type { MachineDirectoryEntry } from "@/shared/api/index";
+import { MACHINE_DIRECTORY_QUERY_KEY } from "@/features/machines/useMachines";
 
 const apiMocks = vi.hoisted(() => ({
   createConsoleSession: vi.fn(),
@@ -32,10 +33,13 @@ vi.mock("@/features/session/chat/imageCompression", () => ({
   compressImageForUpload: vi.fn(async (file: File) => ({ blob: file, byteSize: file.size, mimeType: file.type })),
 }));
 
+let lastQueryClient: QueryClient;
+
 function renderModal(props: Partial<React.ComponentProps<typeof NewSessionComposer>> = {}) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  lastQueryClient = queryClient;
   const defaultProps: React.ComponentProps<typeof NewSessionComposer> = {
     onLaunched: vi.fn(),
     ...props,
@@ -1092,5 +1096,33 @@ describe("NewSessionComposer", () => {
         attachments: [expect.objectContaining({ filename: "shot.png" })],
       }),
     );
+  });
+  it("keeps the draft on screen while every machine drops out, and waits to start", async () => {
+    apiMocks.listMachines.mockResolvedValue({ machines: [machine()] });
+    const user = userEvent.setup();
+    renderModal();
+
+    await user.type(await screen.findByTestId("launch-cwd-input"), "/Users/me/repo");
+    await user.type(screen.getByTestId("launch-prompt"), "Half-written task");
+
+    // A deploy: the stream reports the machine offline for a few seconds.
+    const offline = { machines: [machine({ online: false, control_channel_status: "disconnected" })] };
+    apiMocks.listMachines.mockResolvedValue(offline);
+    act(() => {
+      lastQueryClient.setQueryData(MACHINE_DIRECTORY_QUERY_KEY, offline);
+    });
+    await screen.findByTestId("launch-waiting");
+    expect(screen.getByTestId("launch-prompt")).toHaveValue("Half-written task");
+    expect(screen.queryByTestId("launch-no-launchable")).not.toBeInTheDocument();
+    expect(screen.getByTestId("launch-waiting")).toBeInTheDocument();
+    expect(screen.getByTestId("launch-submit")).toBeDisabled();
+    expect(screen.getByTestId("launch-machine-select").querySelector("summary")).toHaveTextContent("cinder");
+
+    apiMocks.listMachines.mockResolvedValue({ machines: [machine()] });
+    act(() => {
+      lastQueryClient.setQueryData(MACHINE_DIRECTORY_QUERY_KEY, { machines: [machine()] });
+    });
+    await waitFor(() => expect(screen.queryByTestId("launch-waiting")).not.toBeInTheDocument());
+    expect(screen.getByTestId("launch-submit")).toBeEnabled();
   });
 });

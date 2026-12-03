@@ -229,7 +229,7 @@ export function SessionSwitcher({
                 id={`session-switcher-${row.id}`}
                 role="option"
                 aria-selected={row.id === selected?.id}
-                className={`session-rail__row${row.id === selected?.id ? " is-active" : ""}`}
+                className={`session-rail__row session-rail__row--switcher${row.id === selected?.id ? " is-active" : ""}`}
                 data-testid="session-switcher-row"
                 onMouseEnter={() => setHighlight(index)}
                 onClick={() => onOpen(row.id)}

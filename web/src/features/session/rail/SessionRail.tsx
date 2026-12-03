@@ -337,20 +337,6 @@ function SessionRail({
         : [],
     [switcherOpen, data?.sessions, nowMs, activeSession],
   );
-  // The machine lives in the tooltip. A row shows it only when another row
-  // has the same title on a different machine, where it is the one thing
-  // telling them apart. Twins on one machine get nothing: the label would
-  // only cut the title shorter.
-  const sharedTitles = useMemo(() => {
-    const hosts = new Map<string, Set<string | null>>();
-    for (const row of rows) {
-      const seen = hosts.get(row.title) ?? new Set<string | null>();
-      seen.add(row.host);
-      hosts.set(row.title, seen);
-    }
-    return new Set([...hosts].filter(([, seen]) => seen.size > 1).map(([title]) => title));
-  }, [rows]);
-
   useRailPrefetch(
     useMemo(() => rows.map((row) => row.id), [rows]),
     activeSessionId,
@@ -403,7 +389,6 @@ function SessionRail({
   const renderRow = (row: RailRow, index: number) => {
     const active = row.id === activeSessionId;
     const hotkey = index < RAIL_HOTKEY_COUNT ? railHotkeyLabel(index, mac) : null;
-    const host = row.host && sharedTitles.has(row.title) ? row.host : null;
     const flag = railStatusFlag(row);
     const dotState = flag === "Failed" ? "failed" : flag ? "waiting" : row.lamp;
     const fullStatus = row.stateText || "status unknown";
@@ -434,7 +419,6 @@ function SessionRail({
           {strip ? null : (
             <>
               <span className="session-rail__title">{row.title}</span>
-              {host ? <span className="session-rail__host">{host}</span> : null}
               <span className="session-rail__status" data-state={dotState} aria-hidden="true">
                 {flag ? <span className="session-rail__flag">{flag}</span> : null}
                 {row.hearth ? (

@@ -151,7 +151,7 @@
 /* One line per session, like a Timeline row: mark, title, status. */
 .session-rail__row {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto auto;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
   column-gap: 8px;
   align-items: center;
   width: 100%;
@@ -206,6 +206,16 @@
   white-space: nowrap;
 }
 
+/* The ⌘K switcher searches every machine, so its rows keep a machine column;
+   the rail does not (the machine is in each row's tooltip). */
+.session-rail__row--switcher {
+  grid-template-columns: 16px minmax(0, 1fr) auto auto;
+}
+
+.session-rail__row--switcher .session-rail__status {
+  grid-column: 4;
+}
+
 .session-rail__host {
   grid-column: 3;
   max-width: 64px;
@@ -219,7 +229,7 @@
 /* Status is the dot. A word appears only when the session needs the user,
    in the Timeline's attention colour; the full status is in the tooltip. */
 .session-rail__status {
-  grid-column: 4;
+  grid-column: 3;
   justify-self: end;
   display: inline-flex;
   align-items: center;
@@ -711,18 +721,13 @@
   grid-row: 1;
 }
 
-.session-rail__row.has-detail .session-rail__host {
-  grid-column: 3;
-  grid-row: 1;
-}
-
 .session-rail__row.has-detail .session-rail__status {
-  grid-column: 4;
+  grid-column: 3;
   grid-row: 1 / span 2;
 }
 
 .session-rail__detail {
-  grid-column: 2 / 4;
+  grid-column: 2;
   grid-row: 2;
   min-width: 0;
   overflow: hidden;

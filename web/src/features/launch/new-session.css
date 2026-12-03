@@ -227,6 +227,12 @@
   color: var(--color-text-secondary);
 }
 
+.new-session__note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
 .new-session__error {
   margin: 0;
 }

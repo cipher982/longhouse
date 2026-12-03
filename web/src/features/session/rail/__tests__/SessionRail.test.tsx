@@ -184,7 +184,7 @@ describe("SessionRailFrame", () => {
     else delete (window.navigator as { platform?: string }).platform;
   });
 
-  it("spends the row on the title: status in the name, machine only to tell twins apart", async () => {
+  it("spends the row on the title: status in the name, machine only in the tooltip", async () => {
     const twins = list(["a", "b", "c"]);
     twins.sessions[1].head = { ...session("b", "Deploy the proxy"), device_id: "cinder" } as AgentSession;
     twins.sessions[2].head = { ...session("c", "Deploy the proxy"), device_id: "cube" } as AgentSession;
@@ -195,21 +195,11 @@ describe("SessionRailFrame", () => {
 
     // An idle session shows no status word; its name still says it.
     expect(byId("a").querySelector(".session-rail__flag")).toBeNull();
-    expect(byId("a").querySelector(".session-rail__host")).toBeNull();
     expect(byId("a").getAttribute("aria-label")).toMatch(/^Session a, cinder, \S/);
-    // Same title on two machines: the machine is what tells them apart.
-    expect(byId("b").querySelector(".session-rail__host")).toHaveTextContent("cinder");
-    expect(byId("c").querySelector(".session-rail__host")).toHaveTextContent("cube");
-  });
-
-  it("does not label twins that share a machine, since the machine tells them nothing", async () => {
-    const twins = list(["a", "b", "c"]);
-    twins.sessions[1].head = { ...session("b", "Hatch execution contract"), device_id: "cube-ws" } as AgentSession;
-    twins.sessions[2].head = { ...session("c", "Hatch execution contract"), device_id: "cube-ws" } as AgentSession;
-    fetchAgentSessionsMock.mockResolvedValue(twins);
-    renderRail("a");
-    const rows = await screen.findAllByTestId("session-rail-row");
-    for (const row of rows) expect(row.querySelector(".session-rail__host")).toBeNull();
+    // Same-titled rows stay plain; the machine is in the tooltip, not the row.
+    expect(byId("b")).not.toHaveTextContent("cinder");
+    expect(byId("c")).not.toHaveTextContent("cube");
+    expect(byId("c").getAttribute("title")).toContain("cube");
   });
 
   it("lists recent sessions, marks the open one, and switches on Control-number", async () => {

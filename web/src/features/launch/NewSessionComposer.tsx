@@ -6,7 +6,7 @@
  * the agent and model on what was used most recently. Images pasted or
  * dropped on the prompt go with the first message.
  */
-import { useCallback, useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { Link } from "react-router";
 
 import type { MachineDirectoryEntry } from "@/shared/api/index";
@@ -79,6 +79,13 @@ export default function NewSessionComposer({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
 
   const ready = form.launchable.length > 0;
+  // Once the composer has shown, it stays: a deploy or a reconnect drops every
+  // machine for a few seconds, and swapping the draft out for the empty state
+  // looked like the text and images were gone. Start waits instead.
+  const [composerShown, setComposerShown] = useState(false);
+  useEffect(() => {
+    if (ready) setComposerShown(true);
+  }, [ready]);
   useReadinessFlag({ ready: !form.machinesQuery.isPending });
   useEffect(() => {
     if (ready) promptRef.current?.focus();
@@ -103,6 +110,9 @@ export default function NewSessionComposer({
   };
 
   const { selectedMachine, attachments } = form;
+  // The chosen machine by name even while it cannot launch, so the chip does
+  // not fall back to "Choose a machine" during a reconnect.
+  const chosenMachine = selectedMachine ?? form.machines.find((m) => m.device_id === form.deviceId);
   const imageFiles = (items: Iterable<File>) => Array.from(items).filter((file) => file.type.startsWith("image/"));
   const providers = selectedMachine ? launchProvidersForMachine(selectedMachine) : [];
   const deviceLabels = Object.fromEntries(form.machines.map((m) => [m.device_id, m.machine_name]));
@@ -116,9 +126,9 @@ export default function NewSessionComposer({
             <Spinner size="md" />
             <p>Loading machines…</p>
           </div>
-        ) : form.machinesQuery.isError ? (
+        ) : !ready && !composerShown && form.machinesQuery.isError ? (
           <p className="text-danger">Failed to load machines.</p>
-        ) : !ready ? (
+        ) : !ready && !composerShown ? (
           <LaunchEmptyState machines={form.machines} />
         ) : (
           <form
@@ -178,10 +188,10 @@ export default function NewSessionComposer({
             ) : null}
             <div className="new-session__chips">
               <details ref={machinePickerRef} className="launch-chip" data-testid="launch-machine-select">
-                <summary aria-haspopup="listbox" aria-label={`Machine: ${selectedMachine?.machine_name ?? "choose"}`}>
-                  <span className="launch-machine-status is-ready" aria-hidden="true" />
+                <summary aria-haspopup="listbox" aria-label={`Machine: ${chosenMachine?.machine_name ?? "choose"}`}>
+                  <span className={`launch-machine-status ${selectedMachine ? "is-ready" : "is-offline"}`} aria-hidden="true" />
                   <span className="launch-chip__key">on</span>
-                  <span className="launch-chip__value">{selectedMachine?.machine_name ?? "Choose a machine"}</span>
+                  <span className="launch-chip__value">{chosenMachine?.machine_name ?? "Choose a machine"}</span>
                   <Caret />
                 </summary>
                 <div className="launch-chip__panel" data-popover-panel>
@@ -345,6 +355,13 @@ export default function NewSessionComposer({
             </div>
           </form>
         )}
+
+        {composerShown && !ready ? (
+          <p className="new-session__note" data-testid="launch-waiting" role="status">
+            No machine can start a session right now; it usually means Longhouse is updating or a machine is
+            reconnecting. Your draft stays here, and Start comes back when a machine does.
+          </p>
+        ) : null}
 
         {ready && selectedMachine ? <ProviderSignInList machine={selectedMachine} /> : null}
 
