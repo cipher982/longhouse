@@ -49,26 +49,30 @@ film_last = {"sig": None, "t": -FILM_FLOOR_S}
 
 
 def contact_sheet():
-    """Up to 12 evenly spaced frames in one viewport-sized grid, each captioned with its time and live line: the one image
+    """Up to 8 evenly spaced frames at half size, two to a row, each captioned with its time and live line: the one image
     an agent looks at first. Drawn by this browser on a blank page, so it needs nothing installed."""
     import base64
     import html
 
-    count = min(12, len(film))
+    count = min(8, len(film))
     picks = [film[round(i * (len(film) - 1) / max(1, count - 1))] for i in range(count)]
-    cols = 4 if C["width"] >= 1000 else 2
-    cell_w, cell_h = C["width"] // cols, C["height"] // 3
+    cols = 2 if C["width"] >= 1000 else 4
+    scale = 0.5 if C["width"] >= 1000 else 1.0
+    cell_w, img_h, caption_h = int(C["width"] * scale), int(C["height"] * scale), 24
     cells = []
     for f in picks:
         data = base64.b64encode(open(f"{FILM_DIR}/{f['frame']}", "rb").read()).decode()
-        caption = html.escape(f"{f['t']:.1f}s  {f['live'] or f['ribbon'][:60] or '-'}"[:90])
+        caption = html.escape(f"{f['t']:.1f}s  {f['live'] or f['ribbon'][:80] or '-'}"[:110])
         cells.append(
-            f'<figure style="margin:0;width:{cell_w}px;height:{cell_h}px;overflow:hidden;background:#111">'
-            f'<img src="data:image/png;base64,{data}" style="width:{cell_w}px;height:{cell_h - 22}px;object-fit:contain;display:block">'
-            f'<figcaption style="font:12px monospace;color:#eee;padding:3px 5px;white-space:nowrap">{caption}</figcaption></figure>'
+            f'<figure style="margin:0;width:{cell_w}px;background:#111;border:1px solid #333;box-sizing:border-box">'
+            f'<img src="data:image/png;base64,{data}" style="width:100%;height:{img_h}px;display:block">'
+            f'<figcaption style="height:{caption_h}px;font:13px/24px monospace;color:#eee;padding:0 6px;white-space:nowrap;overflow:hidden">{caption}</figcaption></figure>'
         )
-    page = f'<div style="display:grid;grid-template-columns:repeat({cols},{cell_w}px);background:#000">{"".join(cells)}</div>'
+    rows = -(-count // cols)
+    width, height = cols * cell_w, rows * (img_h + caption_h + 2)
     goto_url("about:blank")
+    cdp("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=False)
+    page = f'<div style="display:grid;grid-template-columns:repeat({cols},{cell_w}px);background:#000">{"".join(cells)}</div>'
     js(f"document.body.style.margin = '0'; document.body.innerHTML = {json.dumps(page)}; 0")
     wait_for_js("[...document.images].every((i) => i.complete)", timeout=10)
     path = f"{OUT}/{label}-film.png"
@@ -145,6 +149,8 @@ TAIL_CELLS = {("omp", "helm"), ("omp", "console"), ("pi", "helm")}
 markers = C["markers"]
 reply_words = markers["reply"]
 tail_words = markers["tool_output"]
+call_marker = (markers["tool_started"] or [""])[0]
+panel_checked = False
 
 
 def seen(key):
@@ -203,6 +209,22 @@ while not os.path.exists(C["stop_file"]) and time.monotonic() - ready_t < 120:
             seen("tool_tail")
         # The shot is taken a few seconds into the call, so what is drawn is the settled running row, not its first frame.
         first.setdefault("mid_run_row", r)
+    # The composer's live line is where a running call shows while it runs (the transcript groups it as "1 running"):
+    # it names the command, and opening it shows the output so far, as a person would see it.
+    if call_marker and call_marker in s["live"]:
+        seen("run_row")
+        row_tools.add(s["live"].split(" : ")[0].strip())
+        tool_names.add(s["live"][:200])
+        if not panel_checked and time.monotonic() - ready_t >= first["run_row"] + MID_AFTER_S:
+            panel_checked = True
+            js("document.querySelector('[data-testid=\"session-live-box\"]').click(); 0")
+            time.sleep(0.3)
+            panel = js("(document.querySelector('[data-testid=\"session-live-panel\"]') || {}).innerText || ''")
+            first["live_panel"] = panel[-300:]
+            if any(w and w in panel for w in tail_words):
+                seen("tool_tail")
+            shot("mid-tool-panel")
+            js("document.querySelector('[data-testid=\"session-live-box\"]').click(); 0")
     started_at = first.get("run_row", first.get("subagent_label"))
     if scenario in ("tool", "subagent") and not mid_shot and started_at is not None and time.monotonic() - ready_t >= started_at + MID_AFTER_S:
         shot("mid-" + scenario)
@@ -263,18 +285,19 @@ if scenario == "thinking":
 elif scenario == "tool":
     want = {"claude": "Bash", "antigravity": "run_command", "omp": "bash", "pi": "bash", "codex": "exec"}.get(C["provider"], "")
     if "run_row" not in first:
-        failures.append("no running tool row appeared during the turn")
+        failures.append("no running call appeared during the turn (no running row, and the live line never named the command)")
     else:
         # The row names its tool in a label, or is headlined by it when it has nothing better. Antigravity's display name for run_command is
         # "Shell"; the state strip carries the raw name.
-        row_name = {"antigravity": "shell"}.get(C["provider"], want.lower())
+        # A shell tool's display name is "Shell" in every provider; the raw name also counts.
+        names = {want.lower(), "shell"}
         named = {t.lower() for t in row_tools} | {t.split(" | ")[0].lower() for t in tool_names}
-        if row_name not in named:
-            failures.append(f"the running row does not name its tool {row_name!r}: {sorted(named)}")
-        if want and not any(want.lower() in b.lower() for b in ribbons):
+        if not names & named:
+            failures.append(f"the running call does not name its tool ({' or '.join(sorted(names))}): {sorted(named)}")
+        if want and not any(n in b.lower() for b in ribbons for n in names):
             failures.append(f"the state strip never said it was using {want!r}: {ribbons}")
     if "run_row" in first and "tool_tail" not in first and (C["provider"], C["mode"]) in TAIL_CELLS:
-        failures.append("running tool row never showed any of the command's output lines")
+        failures.append(f"the running call never showed any of the command's output lines (live panel: {first.get('live_panel', '')!r})")
 elif scenario == "subagent":
     # Claude carries the spawn marker in the agent description; OMP's label is the task's agent name.
     spawn = "TtSub" if C["provider"] == "omp" else markers["subagent_started"][0]

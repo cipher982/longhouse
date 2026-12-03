@@ -31,6 +31,9 @@ def main() -> int:
             session = page.context.new_cdp_session(page)
 
             def cdp(method: str, **params: Any) -> dict[str, Any]:
+                if method == "Emulation.setDeviceMetricsOverride":
+                    # Playwright screenshots at its own viewport and ignores a CDP override, so the size goes through it.
+                    page.set_viewport_size({"width": params["width"], "height": params["height"]})
                 return session.send(method, params)
 
             def js(expression: str) -> Any:
