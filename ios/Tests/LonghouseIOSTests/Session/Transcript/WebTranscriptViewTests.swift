@@ -120,16 +120,36 @@ final class WebTranscriptViewTests: XCTestCase {
                 submittedInputs: [makeSubmittedInput(text: "t", clientRequestId: "r", serverInputId: nil, phase: phase, lastError: error)]
             ).first?.row.subtitle
         }
-        XCTAssertEqual(subtitle(.couldNotConfirm), "Not confirmed")
         XCTAssertEqual(subtitle(.sent), "Delivered")
         XCTAssertEqual(subtitle(.working), "Delivered")
         XCTAssertEqual(subtitle(.queued), "Waiting to send")
         XCTAssertEqual(subtitle(.submitting), "Sending…")
         XCTAssertEqual(subtitle(.submitting, "reconnecting to Longhouse"), "Sending…: reconnecting to Longhouse")
         XCTAssertEqual(subtitle(.submitting, HostLinkCopy.sendQueued), HostLinkCopy.sendQueued)
-        XCTAssertEqual(subtitle(.couldNotConfirm, HostLinkCopy.sendQueued), HostLinkCopy.sendQueued)
+        XCTAssertEqual(subtitle(.noAnswer, "delivery_unknown: no echo"), "No answer from your machine: it may still reach the agent")
+        XCTAssertEqual(subtitle(.notSent), "Not sent: couldn't reach Longhouse")
         XCTAssertEqual(subtitle(.needsUserDecision, "The active turn already ended."), "Needs choice: The active turn already ended.")
         XCTAssertEqual(subtitle(.failed, "provider_auth_missing: run login"), "Not delivered: provider_auth_missing: run login")
+    }
+
+    /// The document draws actions from the row status
+    /// (web/src/embeds/ios-transcript/rows.ts): Edit and Hide for `noAnswer`,
+    /// Retry, Edit and Discard for `notSent`, Edit and Discard for `failed`.
+    /// A send Longhouse has or may have shows none.
+    func testOnlySettledFailuresCarryActionStatuses() {
+        func status(_ phase: SubmittedInputPhase) -> String? {
+            WebTranscriptView.overlayRows(
+                projectionItems: [],
+                submittedInputs: [makeSubmittedInput(text: "t", clientRequestId: "r", serverInputId: nil, phase: phase, lastError: nil)]
+            ).first?.row.status
+        }
+        let actionStatuses: Set<String> = ["noAnswer", "notSent", "failed", "needsUserDecision"]
+        for pending in [SubmittedInputPhase.submitting, .queued, .working, .sent] {
+            XCTAssertFalse(actionStatuses.contains(status(pending) ?? ""), "\(pending) must not offer actions")
+        }
+        XCTAssertEqual(status(.noAnswer), "noAnswer")
+        XCTAssertEqual(status(.notSent), "notSent")
+        XCTAssertEqual(status(.failed), "failed")
     }
 
     /// The label says where the message is. Web keeps the same strings

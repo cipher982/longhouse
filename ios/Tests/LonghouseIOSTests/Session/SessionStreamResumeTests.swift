@@ -646,8 +646,12 @@ struct SessionStreamResumeTests {
         #expect(SessionViewModel.pendingInputPollDelay(submittedInputs: [working], now: createdAt) == 750_000_000)
         #expect(SessionViewModel.pendingInputPollDelay(submittedInputs: [working], now: createdAt.addingTimeInterval(20)) == 2_000_000_000)
         #expect(SessionViewModel.pendingInputPollDelay(submittedInputs: [working], now: createdAt.addingTimeInterval(60)) == 5_000_000_000)
-        #expect(SessionViewModel.pendingInputPollDelay(submittedInputs: [working], now: createdAt.addingTimeInterval(121)) == nil)
+        // A pending send never ages out of polling.
+        #expect(SessionViewModel.pendingInputPollDelay(submittedInputs: [working], now: createdAt.addingTimeInterval(121)) == 5_000_000_000)
         #expect(SessionViewModel.pendingInputPollDelay(submittedInputs: [failed], now: createdAt) == nil)
+        var noAnswer = failed
+        noAnswer.phase = .noAnswer
+        #expect(SessionViewModel.pendingInputPollDelay(submittedInputs: [noAnswer], now: createdAt) == 15_000_000_000)
     }
 
     /// Condition-poll budget for the async helpers below.

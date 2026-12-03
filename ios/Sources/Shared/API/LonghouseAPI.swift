@@ -499,7 +499,7 @@ struct LonghouseAPI: Sendable {
         }()
         let disposition: SessionInputReceiptDisposition = {
             if rawDisposition == "rejected" { return .rejected }
-            if rawDisposition == "unknown" { return .couldNotConfirm }
+            if rawDisposition == "unknown" { return .unknown }
             // A durable receipt proves server ownership. Its status describes
             // delivery, not whether the operation was accepted.
             return .accepted

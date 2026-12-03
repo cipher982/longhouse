@@ -174,7 +174,7 @@ struct SessionInputReconciliationTests {
     }
 
     @Test
-    func unconfirmedConsoleInputResolvesWhenLinkedEchoIsBehindLoadedWindow() {
+    func noAnswerInputResolvesWhenLinkedEchoIsBehindLoadedWindow() {
         let laterEvent = assistantEvent("later-1", at: "2026-10-08T04:10:00Z")
         let linkedOffPage = served(
             "req-1",
@@ -184,7 +184,7 @@ struct SessionInputReconciliationTests {
             turnState: "active"
         )
         let resolved = SessionViewModel.resolvedSubmittedInputIds(
-            submittedInputs: [input("req-1", phase: .couldNotConfirm, turnId: "turn-1")],
+            submittedInputs: [input("req-1", phase: .noAnswer, turnId: "turn-1")],
             events: [laterEvent],
             receipts: [linkedOffPage]
         )

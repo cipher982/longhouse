@@ -134,6 +134,9 @@ final class SessionViewModel: ObservableObject {
     /// Monotonic counter; each send increments it. Used so a delayed "Delivered."
     /// auto-dismiss task only clears the label it owns.
     private(set) var sendCounter: UInt64 = 0
+    /// Sends with a POST in flight or an automatic resend scheduled. A receipt
+    /// fetch that finds no record of one of these proves nothing yet.
+    private var sendsInFlight: Set<String> = []
 
     private var pollTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
@@ -1119,7 +1122,8 @@ final class SessionViewModel: ObservableObject {
     }
 
     /// Discard is explicit: only this action releases retained bytes for a
-    /// rejected/failed/cancelled operation.
+    /// rejected/failed/cancelled operation. Hide on a no-answer row is the
+    /// same local dismissal; the transcript still shows a late echo.
     func discardPendingInput(
         clientRequestId: String,
         sessionId: String,
@@ -1143,9 +1147,9 @@ final class SessionViewModel: ObservableObject {
                 text: intent.text,
                 intent: intent.intent,
                 attachmentSummaries: intent.displayAttachmentSummaries.map(SubmittedInputAttachmentSummary.init),
-                phase: intent.isDeliveryConfirmed ? .sent : .couldNotConfirm,
+                phase: intent.isDeliveryConfirmed ? .sent : .submitting,
                 serverInputId: nil,
-                lastError: intent.isDeliveryConfirmed ? nil : "Delivery status is not confirmed yet.",
+                lastError: nil,
                 createdAt: intent.createdAt
             )
         })
@@ -1169,10 +1173,12 @@ final class SessionViewModel: ObservableObject {
                     id: sessionId,
                     clientRequestId: intent.clientRequestId
                 ) else {
-                    markInputUnconfirmedIfUnresolved(
-                        intent.clientRequestId,
-                        lastError: "Delivery status is not confirmed yet."
-                    )
+                    // No record and no POST left to make: it never reached
+                    // Longhouse, so Retry with the same id is safe.
+                    if !sendsInFlight.contains(intent.clientRequestId),
+                       submittedInputs.first(where: { $0.clientRequestId == intent.clientRequestId })?.phase == .submitting {
+                        updateSubmittedInput(intent.clientRequestId, phase: .notSent, serverInputId: nil, lastError: nil)
+                    }
                     continue
                 }
                 // A receipt linked to its durable transcript event is in the
@@ -1212,25 +1218,28 @@ final class SessionViewModel: ObservableObject {
                         }
                         return terminalStatus == "delivered" || terminalStatus == "sent"
                     }()
-                    let ambiguousDelivery = isUncertainDeliveryError(receipt.error)
+                    // The server's verdict after waiting for an echo; a later
+                    // echo still settles it as delivered.
+                    let noAnswer = terminalStatus == "failed" && Self.isNoAnswerError(receipt.error)
                     let cancelled = !stoppedAfterDelivery
                         && (terminalStatus == "cancelled" || turnState == "cancelled")
                     let terminalFailure = cancelled || (
-                        !ambiguousDelivery
-                            && (terminalStatus == "failed" || turnState == "failed")
+                        !noAnswer && (terminalStatus == "failed" || turnState == "failed")
                     )
                     let currentTurnIsFresh = receipt.turn?.isFresh == true
                     let queued = (turnState == "queued" && currentTurnIsFresh)
                         || (turnState == nil && terminalStatus == "queued")
                     let workingConsole =
                         currentTurnIsFresh && Self.workingConsoleTurnStates.contains(turnState ?? "")
+                    // Delivering, a stale Console turn, or anything else
+                    // unsettled stays pending and keeps polling.
                     let phase: SubmittedInputPhase = {
                         if terminalSuccess { return .sent }
                         if workingConsole { return .working }
                         if queued { return .queued }
-                        if ambiguousDelivery { return .couldNotConfirm }
+                        if noAnswer { return .noAnswer }
                         if terminalFailure { return .failed }
-                        return .couldNotConfirm
+                        return .submitting
                     }()
                     if terminalSuccess, !intent.isDeliveryConfirmed {
                         _ = pendingInputStore.save(intent.confirmedReceiptSummary())
@@ -1238,8 +1247,8 @@ final class SessionViewModel: ObservableObject {
                     let lastError: String?
                     if cancelled {
                         lastError = "This input was cancelled before completion."
-                    } else if ambiguousDelivery || phase == .couldNotConfirm {
-                        lastError = receipt.error ?? "Delivery status is not confirmed yet."
+                    } else if noAnswer {
+                        lastError = receipt.error
                     } else if terminalFailure {
                         lastError = receipt.error ?? "The turn did not complete."
                     } else {
@@ -1269,61 +1278,24 @@ final class SessionViewModel: ObservableObject {
                         deliveryStatus: receipt.deliveryStatus,
                         lastError: receipt.error ?? "The server rejected this input."
                     )
-                case .couldNotConfirm:
-                    markInputUnconfirmedIfUnresolved(
-                        intent.clientRequestId,
-                        serverInputId: receipt.inputId,
-                        liveInputId: receipt.liveInputId,
-                        turnId: receipt.turn?.turnId,
-                        runId: receipt.turn?.runId,
-                        deliveryStatus: receipt.deliveryStatus,
-                        lastError: receipt.error ?? "Delivery status is not confirmed yet."
-                    )
+                case .unknown:
+                    // Still pending; the next poll asks again.
+                    break
                 }
             } catch {
                 // A failed receipt fetch adds no evidence and cannot erase a
                 // newer accepted turn.
-                markInputUnconfirmedIfUnresolved(
-                    intent.clientRequestId,
-                    lastError: "Delivery status is not confirmed yet."
-                )
             }
         }
     }
 
-
-    private func markInputUnconfirmedIfUnresolved(
-        _ clientRequestId: String,
-        serverInputId: Int? = nil,
-        liveInputId: String? = nil,
-        turnId: String? = nil,
-        runId: String? = nil,
-        deliveryStatus: String? = nil,
-        lastError: String
-    ) {
-        // Missing or ambiguous receipt reads must not downgrade a newer result.
-        guard let current = submittedInputs.first(where: {
-            $0.clientRequestId == clientRequestId
-        }) else { return }
-        guard current.phase == .submitting || current.phase == .couldNotConfirm else { return }
-        updateSubmittedInput(
-            clientRequestId,
-            phase: .couldNotConfirm,
-            serverInputId: serverInputId ?? current.serverInputId,
-            liveInputId: liveInputId ?? current.liveInputId,
-            turnId: turnId ?? current.turnId,
-            runId: runId ?? current.runId,
-            deliveryStatus: deliveryStatus ?? current.deliveryStatus,
-            lastError: lastError
-        )
-    }
-
     /// Automatic retries for transport failures, draining responses and K1
     /// refusals reuse the original request ID so server idempotency bounds
-    /// duplicate delivery across restarts.
+    /// duplicate delivery across restarts. They only get the POST to
+    /// Longhouse; receipt polling owns everything after. Web uses the same
+    /// delays (AUTO_RETRY_DELAYS_MS in web/src/features/session/chat/SessionChat.tsx).
     private static let automaticResendDelays: [Duration] = [
-        .seconds(1), .seconds(2), .seconds(3), .seconds(5), .seconds(8),
-        .seconds(10), .seconds(10), .seconds(15), .seconds(15), .seconds(20),
+        .seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(15),
     ]
     static let reconnectingDetail = "reconnecting to Longhouse"
 
@@ -1365,11 +1337,11 @@ final class SessionViewModel: ObservableObject {
         )
         Task { [weak self] in
             try? await Task.sleep(for: delay)
-            guard let self,
-                  let phase = self.submittedInputs.first(where: {
+            guard let self else { return }
+            self.sendsInFlight.remove(pending.clientRequestId)
+            guard self.submittedInputs.first(where: {
                       $0.clientRequestId == pending.clientRequestId
-                  })?.phase,
-                  phase == .submitting || phase == .couldNotConfirm,
+                  })?.phase == .submitting,
                   let current = self.pendingInput(
                       clientRequestId: pending.clientRequestId,
                       sessionId: sessionId,
@@ -1430,7 +1402,7 @@ final class SessionViewModel: ObservableObject {
     func submittedInputsForTranscript(at now: Date) -> [SubmittedInput] {
         guard hostUpdateState.isActive(at: now) else { return submittedInputs }
         return submittedInputs.map { input in
-            guard input.phase == .submitting || input.phase == .couldNotConfirm else { return input }
+            guard input.phase == .submitting else { return input }
             var queuedInput = input
             queuedInput.lastError = HostLinkCopy.sendQueued
             return queuedInput
@@ -1446,15 +1418,20 @@ final class SessionViewModel: ObservableObject {
         guard let api = apiFactory(appState.serverURL) else {
             updateSubmittedInput(
                 pending.clientRequestId,
-                phase: .couldNotConfirm,
+                phase: .notSent,
                 serverInputId: nil,
                 lastError: "The Longhouse server URL is invalid."
             )
-            errorMessage = "Could not confirm delivery. Check the server URL and retry with the same request."
             return .unknown
         }
         isSending = true
-        defer { isSending = false }
+        sendsInFlight.insert(pending.clientRequestId)
+        // A scheduled resend keeps the send in flight until it wakes.
+        var resendScheduled = false
+        defer {
+            isSending = false
+            if !resendScheduled { sendsInFlight.remove(pending.clientRequestId) }
+        }
         do {
             let response: SessionInputResponse
             if pending.attachments.isEmpty {
@@ -1509,15 +1486,14 @@ final class SessionViewModel: ObservableObject {
             case .unknown:
                 updateSubmittedInput(
                     pending.clientRequestId,
-                    phase: .couldNotConfirm,
+                    phase: .submitting,
                     serverInputId: response.inputId,
                     liveInputId: response.liveInputId,
                     turnId: response.turn?.turnId,
                     runId: response.turn?.runId,
                     deliveryStatus: response.deliveryStatus,
-                    lastError: "Delivery status is not confirmed yet."
+                    lastError: nil
                 )
-                refreshErrorMessage = "Delivery status is not confirmed yet."
                 return .unknown
             case .rejected:
                 updateSubmittedInput(
@@ -1561,7 +1537,7 @@ final class SessionViewModel: ObservableObject {
                     if terminalSuccess { return .sent }
                     if workingConsole { return .working }
                     if queued { return .queued }
-                    return .couldNotConfirm
+                    return .submitting
                 }()
                 if terminalSuccess {
                     _ = pendingInputStore.save(pending.confirmedReceiptSummary())
@@ -1575,9 +1551,7 @@ final class SessionViewModel: ObservableObject {
                     runId: response.turn?.runId,
                     deliveryStatus: response.deliveryStatus,
                     appliedIntent: response.intent.rawValue,
-                    lastError: terminalFailure
-                        ? "The turn did not complete."
-                        : (phase == .couldNotConfirm ? "Delivery status is not confirmed yet." : nil)
+                    lastError: terminalFailure ? "The turn did not complete." : nil
                 )
             }
             Task { [weak self] in
@@ -1621,6 +1595,7 @@ final class SessionViewModel: ObservableObject {
             if inputError.errorCode?.lowercased() == "runtime_draining",
                inputError.inputId == nil, inputError.liveInputId == nil,
                scheduleAutomaticResend(pending, sessionId: sessionId, appState: appState, attempt: automaticResendAttempt) {
+                resendScheduled = true
                 errorMessage = nil
                 return .unknown
             }
@@ -1632,23 +1607,19 @@ final class SessionViewModel: ObservableObject {
                 !ambiguousDelivery
                     && inputError.deliveryStatus?.lowercased() == "failed"
             )
-            let phase: SubmittedInputPhase = ambiguousDelivery && !cancelled
-                ? .couldNotConfirm
-                : (inputError.disposition == .rejected || terminalFailure
-                    ? .failed
-                    : .couldNotConfirm)
+            let failed = cancelled
+                || (!ambiguousDelivery && (inputError.disposition == .rejected || terminalFailure))
             updateSubmittedInput(
                 pending.clientRequestId,
-                phase: phase,
+                phase: failed ? .failed : .submitting,
                 serverInputId: inputError.inputId,
                 liveInputId: inputError.liveInputId,
                 turnId: inputError.turn?.turnId,
                 runId: inputError.turn?.runId,
                 deliveryStatus: inputError.deliveryStatus,
-                lastError: inputError.message
+                lastError: failed ? inputError.message : nil
             )
             if inputError.disposition == .unknown || ambiguousDelivery {
-                refreshErrorMessage = inputError.message
                 return .unknown
             }
             if inputError.disposition == .accepted {
@@ -1665,7 +1636,6 @@ final class SessionViewModel: ObservableObject {
             } else {
                 runtimeRetryAfter = nil
             }
-            let failureMessage = sendFailureMessage(for: error)
             if canRetrySameRequest(error),
                scheduleAutomaticResend(
                    pending,
@@ -1674,29 +1644,21 @@ final class SessionViewModel: ObservableObject {
                    attempt: automaticResendAttempt,
                    retryAfter: runtimeRetryAfter
                ) {
+                resendScheduled = true
                 errorMessage = nil
                 return .unknown
             }
-            if runtimeRetryAfter != nil {
+            if canRetrySameRequest(error) || sendConfirmationMayHaveLanded(error) {
+                // Resends are spent or the answer was ambiguous. The row stays
+                // pending until an exact receipt fetch, made after this last
+                // attempt, follows the server's record or finds none (Not sent).
                 updateSubmittedInput(
                     pending.clientRequestId,
-                    phase: .couldNotConfirm,
+                    phase: .submitting,
                     serverInputId: nil,
-                    lastError: HostLinkCopy.sendQueued
+                    lastError: nil
                 )
                 errorMessage = nil
-                refreshErrorMessage = nil
-                return .unknown
-            }
-            if sendConfirmationMayHaveLanded(error) {
-                updateSubmittedInput(
-                    pending.clientRequestId,
-                    phase: .couldNotConfirm,
-                    serverInputId: nil,
-                    lastError: failureMessage
-                )
-                errorMessage = nil
-                refreshErrorMessage = failureMessage
                 Task { [weak self] in
                     guard let self else { return }
                     let normalizedServerURL = TranscriptSnapshot.normalizedServerURL(appState.serverURL)
@@ -1713,6 +1675,7 @@ final class SessionViewModel: ObservableObject {
             }
             // A definitive rejection still retains its complete payload until
             // the user edits it into a newly persisted operation or discards it.
+            let failureMessage = sendFailureMessage(for: error)
             updateSubmittedInput(
                 pending.clientRequestId,
                 phase: .failed,
@@ -2158,6 +2121,8 @@ final class SessionViewModel: ObservableObject {
         completedTicks < 3 ? 750_000_000 : 5_000_000_000
     }
 
+    /// A pending send polls its exact receipt until it settles, slower as it
+    /// ages; a stale Console turn never stops it.
     static func pendingInputPollDelay(submittedInputs: [SubmittedInput], now: Date) -> UInt64? {
         let activePhases: Set<SubmittedInputPhase> = [.submitting, .queued, .working]
         if submittedInputs.contains(where: {
@@ -2171,9 +2136,10 @@ final class SessionViewModel: ObservableObject {
             guard activePhases.contains(input.phase) else { return nil }
             return max(0, now.timeIntervalSince(input.createdAt))
         }
-        guard let youngest = activeAges.min() else { return nil }
-        let hasQueuedInput = submittedInputs.contains { $0.phase == .queued }
-        guard hasQueuedInput || youngest <= 120 else { return nil }
+        guard let youngest = activeAges.min() else {
+            // A late echo can still settle a no-answer row as delivered.
+            return submittedInputs.contains { $0.phase == .noAnswer } ? 15_000_000_000 : nil
+        }
         if youngest <= 15 { return 750_000_000 }
         if youngest <= 45 { return 2_000_000_000 }
         return 5_000_000_000
@@ -3957,10 +3923,10 @@ final class SessionViewModel: ObservableObject {
                 || input.phase == .queued
                 || input.phase == .submitting
                 || input.phase == .working
-                || input.phase == .couldNotConfirm
+                || input.phase == .noAnswer
             else { continue }
             // A queued Console turn has not started, so it keeps its row until
-            // it runs. Once a turn is running, sent, or unconfirmed, a linked
+            // it runs. Once a turn is running, sent, or pending, a linked
             // echo in or behind the loaded transcript supersedes the row.
             if input.turnId != nil && input.phase == .queued { continue }
             if linkedRequestIds.contains(input.clientRequestId) {
@@ -3991,27 +3957,14 @@ final class SessionViewModel: ObservableObject {
         return resolved
     }
 
+    /// The reason under a definite failure. Errors that may have landed
+    /// never get here: their row stays pending until the receipt answers.
     private func sendFailureMessage(for error: Error) -> String {
         switch error {
-        case LonghouseAPIError.upstreamFailed:
-            return "Longhouse couldn't confirm delivery. Refreshing to check whether it landed."
-        case LonghouseAPIError.requestFailed:
-            return "Longhouse couldn't confirm delivery. Refreshing to check whether it landed."
         case LonghouseAPIError.httpRejected(_, let message):
             return message
-        case LonghouseAPIError.unexpectedResponse(let message):
-            return message
-        case LonghouseAPIError.serviceUnavailable:
-            return "Longhouse is temporarily unavailable. Refreshing to check whether it landed."
         case LonghouseAPIError.structured(_, _, let message):
             return message.isEmpty ? "Longhouse couldn't send this message." : message
-        case is DecodingError:
-            return "Longhouse returned an unexpected send response. Refreshing to check whether it landed."
-        case let urlError as URLError:
-            if urlError.code == .notConnectedToInternet || urlError.code == .networkConnectionLost {
-                return "The network dropped before Longhouse could confirm delivery. Refreshing to check whether it landed."
-            }
-            return "Longhouse couldn't confirm delivery. Refreshing to check whether it landed."
         default:
             return error.localizedDescription
         }
@@ -4036,6 +3989,15 @@ final class SessionViewModel: ObservableObject {
         default:
             return false
         }
+    }
+
+    /// A failed receipt with one of these codes is the server's "no answer"
+    /// verdict (session_chat.py `_UNKNOWN_DELIVERY_CODES`), not a failure.
+    nonisolated static func isNoAnswerError(_ value: String?) -> Bool {
+        guard let value else { return false }
+        let code = value.split(separator: ":", maxSplits: 1).first
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        return ["delivery_unknown", "provider_unknown", "provider_delivery_unknown"].contains(code ?? "")
     }
 
     private func sendConfirmationMayHaveLanded(_ error: Error) -> Bool {

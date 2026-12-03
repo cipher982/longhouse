@@ -295,7 +295,7 @@ enum QueuedInputIndicator {
 enum SessionInputReceiptDisposition: String, Codable, Sendable {
     case accepted
     case rejected
-    case couldNotConfirm
+    case unknown
 }
 
 /// Structured input errors carry the same operation authority as success

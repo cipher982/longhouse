@@ -1175,9 +1175,6 @@ struct SessionViewModelTests {
         #expect(model.submittedInputsForTranscript(at: Date()).first?.lastError == HostLinkCopy.sendQueued)
         #expect(await api.sentRequestIds() == [requestId])
 
-        model.submittedInputs[0].phase = .couldNotConfirm
-        model.submittedInputs[0].lastError = "Delivery status is not confirmed yet."
-        #expect(model.submittedInputsForTranscript(at: Date()).first?.lastError == HostLinkCopy.sendQueued)
         await waitForCount("runtime restart same-id resend", atLeast: 2, sourceLocation: #_sourceLocation) {
             await api.sentRequestIds().count
         }
@@ -1238,9 +1235,35 @@ struct SessionViewModelTests {
     }
 
     @Test
-    func deliveryUnknownErrorRetainsSamePendingOperation() async throws {
+    func deliveryUnknownAnswerStaysPendingWhileReceiptDelivers() async throws {
         let before = try makeWorkspace(eventId: 10, content: "Before send")
+        let appState = AppState()
+        appState.serverURL = "https://example.longhouse.ai"
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lh-delivery-unknown-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PendingInputStore(directory: directory)
+        let authGeneration = SharedAuthStore.authGeneration(for: appState.serverURL)
+        let clientRequestId = "delivering-after-502"
+        #expect(store.save(PendingInputIntent(
+            clientRequestId: clientRequestId,
+            serverURL: appState.serverURL,
+            authGeneration: authGeneration,
+            sessionId: "session-1",
+            text: "retain this",
+            intent: "auto",
+            attachments: [],
+            createdAt: Date()
+        )))
         let api = FakeSessionWorkspaceClient(workspaces: [before])
+        await api.setSessionInputReceiptResponse(SessionInputReceiptState(
+            clientRequestId: clientRequestId,
+            intent: "auto",
+            status: "delivering",
+            disposition: .accepted,
+            deliveryStatus: "delivering",
+            liveInputId: "receipt-1"
+        ))
         await api.failFutureSends(
             LonghouseAPIError.structured(
                 status: 502,
@@ -1248,12 +1271,6 @@ struct SessionViewModelTests {
                 message: "Provider handoff status is unknown."
             )
         )
-        let appState = AppState()
-        appState.serverURL = "https://example.longhouse.ai"
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lh-delivery-unknown-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = PendingInputStore(directory: directory)
         let model = SessionViewModel(
             apiFactory: { _ in api },
             enableRealtime: false,
@@ -1261,16 +1278,28 @@ struct SessionViewModelTests {
         )
 
         await model.start(sessionId: "session-1", appState: appState)
-        let sent = await model.sendResult(text: "retain this", sessionId: "session-1", appState: appState)
+        await api.waitForSessionInputReceiptQuery()
+        let sent = await model.retryPendingInput(
+            clientRequestId: clientRequestId,
+            sessionId: "session-1",
+            appState: appState
+        )
+        for _ in 0..<20 { await Task.yield() }
 
-        #expect(!sent.isSuccessfulHandoff)
-        #expect(model.submittedInputs.first?.phase == .couldNotConfirm)
-        let requestId = try #require(model.submittedInputs.first?.clientRequestId)
+        // Longhouse may have it: the row keeps sending, with no actions and
+        // no banner, until the receipt settles.
+        #expect(!sent)
+        #expect(await api.sentRequestIds() == [clientRequestId])
+        let row = try #require(model.submittedInputs.first)
+        #expect(row.phase == .submitting)
+        #expect(WebTranscriptView.submittedStatus(row) == "Sending…")
+        #expect(model.errorMessage == nil)
+        #expect(model.refreshErrorMessage == nil)
         #expect(store.load(
             serverURL: appState.serverURL,
             sessionId: "session-1",
-            authGeneration: SharedAuthStore.authGeneration(for: appState.serverURL)
-        ).map(\.clientRequestId) == [requestId])
+            authGeneration: authGeneration
+        ).map(\.clientRequestId) == [clientRequestId])
     }
 
     @Test
@@ -1351,7 +1380,7 @@ struct SessionViewModelTests {
     }
 
     @Test
-    func failedDeliveryUnknownReceiptRemainsRetryableAfterReopen() async throws {
+    func failedDeliveryUnknownReceiptReadsNoAnswerUntilEchoLinks() async throws {
         let before = try makeWorkspace(eventId: 10, content: "Before send")
         let appState = AppState()
         appState.serverURL = "https://example.longhouse.ai"
@@ -1398,9 +1427,14 @@ struct SessionViewModelTests {
             await Task.yield()
         }
 
-        #expect(model.submittedInputs.first?.phase == .couldNotConfirm)
+        #expect(model.submittedInputs.first?.phase == .noAnswer)
         #expect(model.submittedInputs.first?.deliveryStatus == "failed")
         #expect(model.submittedInputs.first?.lastError == error)
+        #expect(model.submittedInputs.first.map(WebTranscriptView.submittedStatus)
+            == "No answer from your machine: it may still reach the agent")
+        #expect(model.errorMessage == nil)
+        #expect(model.refreshErrorMessage == nil)
+        #expect(SessionViewModel.pendingInputPollDelay(submittedInputs: model.submittedInputs, now: Date()) != nil)
         #expect(
             store.load(
                 serverURL: appState.serverURL,
@@ -1408,6 +1442,77 @@ struct SessionViewModelTests {
                 authGeneration: authGeneration
             ).map(\.clientRequestId) == [clientRequestId]
         )
+
+        // The agent answered after all: the server links the echo and the
+        // same receipt settles as delivered.
+        await api.setSessionInputReceiptResponse(SessionInputReceiptState(
+            clientRequestId: clientRequestId,
+            intent: "auto",
+            status: "delivered",
+            disposition: .accepted,
+            deliveryStatus: "delivered",
+            liveInputId: "receipt-1",
+            eventId: "late-echo",
+            createdAt: ISO8601DateFormatter().string(from: Date())
+        ))
+        let reopened = SessionViewModel(
+            apiFactory: { _ in api },
+            enableRealtime: false,
+            pendingInputStore: store
+        )
+        await reopened.start(sessionId: "session-1", appState: appState)
+        await waitForCondition("late echo settles the no-answer row") {
+            reopened.submittedInputs.first.map { $0.phase == .sent } ?? true
+        }
+        #expect(reopened.submittedInputs.first?.linkedEventId == "late-echo")
+    }
+
+    @Test
+    func hidingNoAnswerRowDismissesItLocally() async throws {
+        let before = try makeWorkspace(eventId: 10, content: "Before send")
+        let appState = AppState()
+        appState.serverURL = "https://example.longhouse.ai"
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lh-hide-no-answer-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PendingInputStore(directory: directory)
+        let authGeneration = SharedAuthStore.authGeneration(for: appState.serverURL)
+        let clientRequestId = "hide-no-answer"
+        #expect(store.save(PendingInputIntent(
+            clientRequestId: clientRequestId,
+            serverURL: appState.serverURL,
+            authGeneration: authGeneration,
+            sessionId: "session-1",
+            text: "hide me",
+            intent: "auto",
+            attachments: [],
+            createdAt: Date()
+        )))
+        let api = FakeSessionWorkspaceClient(workspaces: [before])
+        await api.setSessionInputReceiptResponse(SessionInputReceiptState(
+            clientRequestId: clientRequestId,
+            intent: "auto",
+            status: "failed",
+            disposition: .accepted,
+            deliveryStatus: "failed",
+            error: "provider_delivery_unknown: no echo after 60s"
+        ))
+        let model = SessionViewModel(
+            apiFactory: { _ in api },
+            enableRealtime: false,
+            pendingInputStore: store
+        )
+
+        await model.start(sessionId: "session-1", appState: appState)
+        await waitForCondition("no-answer verdict") {
+            model.submittedInputs.first?.phase == .noAnswer
+        }
+        // Hide is the discard action: local only, never a resend.
+        model.discardPendingInput(clientRequestId: clientRequestId, sessionId: "session-1", appState: appState)
+
+        #expect(model.submittedInputs.isEmpty)
+        #expect(store.load(serverURL: appState.serverURL, sessionId: "session-1", authGeneration: authGeneration).isEmpty)
+        #expect(await api.sentRequestIds().isEmpty)
     }
     @Test
     func reopeningRestoresEachPendingOperationWithoutDispatching() async throws {
@@ -1729,7 +1834,7 @@ struct SessionViewModelTests {
     }
 
     @Test
-    func staleConsoleReceiptIsUnconfirmedAndRetainsPayload() async throws {
+    func staleConsoleReceiptStaysPendingAndKeepsPolling() async throws {
         let before = try makeWorkspace(eventId: 10, content: "Before send")
         let appState = AppState()
         appState.serverURL = "https://example.longhouse.ai"
@@ -1788,13 +1893,14 @@ struct SessionViewModelTests {
             await Task.yield()
         }
 
-        #expect(model.submittedInputs.first?.phase == .couldNotConfirm)
-        #expect(model.submittedInputs.first?.lastError == "Delivery status is not confirmed yet.")
+        #expect(model.submittedInputs.first?.phase == .submitting)
+        #expect(model.submittedInputs.first?.lastError == nil)
+        // A stale turn slows nothing down: the exact receipt is polled by ID.
         #expect(
             SessionViewModel.pendingInputPollDelay(
                 submittedInputs: model.submittedInputs,
                 now: Date()
-            ) == nil
+            ) == 2_000_000_000
         )
         let retained = store.load(
             serverURL: appState.serverURL,
@@ -1884,7 +1990,7 @@ struct SessionViewModelTests {
     func staleLinkedConsoleReceiptKeepsSentRowUntilEchoLoads() async throws {
         // When the server already linked the durable echo, delivery is
         // confirmed even if the turn reads stale, but the row stays visible as
-        // `.sent` (never `.couldNotConfirm`) until the echo actually loads.
+        // `.sent` (never a pending phase) until the echo actually loads.
         let earlierTail = try makeWorkspace(
             eventId: 10,
             content: "Before send",
@@ -1990,7 +2096,8 @@ struct SessionViewModelTests {
 
         #expect(result == .accepted)
         #expect(model.lastSendOutcome == .unknown)
-        #expect(model.submittedInputs.first?.phase == .couldNotConfirm)
+        #expect(model.submittedInputs.first?.phase == .submitting)
+        #expect(model.refreshErrorMessage == nil)
         #expect(store.load(
             serverURL: appState.serverURL,
             sessionId: "session-1",
@@ -2025,7 +2132,7 @@ struct SessionViewModelTests {
         let result = await model.sendResult(text: "still delivering", sessionId: "session-1", appState: appState)
 
         #expect(result == .accepted)
-        #expect(model.submittedInputs.first?.phase == .couldNotConfirm)
+        #expect(model.submittedInputs.first?.phase == .submitting)
         #expect(model.submittedInputs.first?.deliveryStatus == "delivering")
         #expect(store.load(
             serverURL: appState.serverURL,
@@ -2227,7 +2334,7 @@ struct SessionViewModelTests {
     }
 
     @Test
-    func successfulRetryClearsPriorUnconfirmedBubbleForSameText() async throws {
+    func unreachedSendReadsNotSentAndRetriesSameRequest() async throws {
         let before = try makeWorkspace(eventId: 10, content: "Before send")
         let api = FakeSessionWorkspaceClient(workspaces: [before])
         await api.setSendSteps([
@@ -2248,15 +2355,23 @@ struct SessionViewModelTests {
         await model.start(sessionId: "session-1", appState: appState)
         let failed = await model.sendResult(text: "retry me", sessionId: "session-1", appState: appState)
         #expect(!failed.isSuccessfulHandoff)
-        #expect(model.submittedInputs.first?.phase == .couldNotConfirm)
+        // Pending until the exact receipt fetch after the attempt finds none.
+        await waitForCondition("receipt fetch finds no record") {
+            model.submittedInputs.first?.phase == .notSent
+        }
+        let row = try #require(model.submittedInputs.first)
+        #expect(WebTranscriptView.submittedStatus(row) == "Not sent: couldn't reach Longhouse")
+        #expect(model.errorMessage == nil)
+        #expect(model.refreshErrorMessage == nil)
 
-        let requestId = try #require(model.submittedInputs.first?.clientRequestId)
+        let requestId = row.clientRequestId
         let retried = await model.retryPendingInput(
             clientRequestId: requestId,
             sessionId: "session-1",
             appState: appState
         )
         #expect(retried)
+        #expect(await api.sentRequestIds() == [requestId, requestId])
         #expect(model.submittedInputs.count == 1)
         #expect(model.submittedInputs.first?.phase == .sent)
         #expect(model.submittedInputs.first?.serverInputId == 11)
@@ -2877,7 +2992,7 @@ struct SessionViewModelTests {
 
         #expect(!sent.isSuccessfulHandoff)
         #expect(model.submittedInputs.count == 1)
-        #expect(model.submittedInputs.first?.phase == .couldNotConfirm)
+        #expect(model.submittedInputs.first?.phase == .notSent)
         #expect(model.items.map(\.id) == ["event:11"])
     }
 

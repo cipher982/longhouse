@@ -1,12 +1,19 @@
 import Foundation
 import UIKit
 
+/// The raw value is the row status the transcript document draws
+/// (web/src/embeds/ios-transcript/rows.ts). A send Longhouse has or may have
+/// stays `submitting`, `queued` or `working` until its receipt settles.
 enum SubmittedInputPhase: String, Sendable, Hashable {
     case submitting
     case working
     case sent
     case queued
-    case couldNotConfirm
+    /// The receipt failed with a delivery-unknown code: the server gave up
+    /// waiting for an echo, but the message may still reach the agent.
+    case noAnswer
+    /// Every POST failed in transport and the server has no receipt.
+    case notSent
     case failed
     case needsUserDecision
 }

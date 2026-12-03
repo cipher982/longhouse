@@ -194,8 +194,8 @@ extension WebTranscriptView {
     /// client knows. One vocabulary with web (OUTBOX_STATE_LABEL in
     /// OutboxRow.tsx, which joins a label and its reason with ": "). Once the
     /// transcript echoes the message the optimistic row retires, so no label
-    /// is needed for "in the transcript". "Not confirmed" carries no reason on
-    /// either platform; its Retry and Discard actions say what to do.
+    /// is needed for "in the transcript". A send Longhouse may have reads as
+    /// sending until its receipt settles; ambiguity is never a failure.
     nonisolated static func submittedStatus(_ input: SubmittedInput) -> String {
         let lastError = input.lastError
         switch input.phase {
@@ -219,8 +219,8 @@ extension WebTranscriptView {
                 // placed at its send time, is past its steer point.
                 settled: input.placedAtSendTime || input.linkedEventId != nil
             )
-        case .couldNotConfirm:
-            return lastError == HostLinkCopy.sendQueued ? HostLinkCopy.sendQueued : "Not confirmed"
+        case .noAnswer: return "No answer from your machine: it may still reach the agent"
+        case .notSent: return "Not sent: couldn't reach Longhouse"
         case .failed: return lastError.map { "Not delivered: \($0)" } ?? "Not delivered"
         case .needsUserDecision:
             return lastError.map { "Needs choice: \($0)" } ?? "Needs choice"
