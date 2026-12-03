@@ -3924,10 +3924,12 @@ final class SessionViewModel: ObservableObject {
                 || input.phase == .submitting
                 || input.phase == .working
                 || input.phase == .noAnswer
+                || input.phase == .notSent
             else { continue }
             // A queued Console turn has not started, so it keeps its row until
-            // it runs. Once a turn is running, sent, or pending, a linked
-            // echo in or behind the loaded transcript supersedes the row.
+            // it runs. Once a turn is running, sent, pending, or without an
+            // answer or receipt, a linked echo in or behind the loaded
+            // transcript supersedes the row: the echo is proof it arrived.
             if input.turnId != nil && input.phase == .queued { continue }
             if linkedRequestIds.contains(input.clientRequestId) {
                 resolved.insert(input.id)
