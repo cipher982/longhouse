@@ -256,6 +256,11 @@ pub struct StorageV2SessionFacts {
     /// under one parent tool call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_run_id: Option<String>,
+    /// The calling Longhouse session of a launcher's child run (a Hatch run),
+    /// from the launch label. Unlike `parent_provider_session_id` this is
+    /// Longhouse's own id, so it can name a caller of another provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_longhouse_session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

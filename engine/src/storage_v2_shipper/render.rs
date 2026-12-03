@@ -344,6 +344,7 @@ pub(super) fn session_facts(
             .is_sidechain
             .then(|| metadata.workflow_run_id.clone())
             .flatten(),
+        parent_longhouse_session_id: metadata.parent_longhouse_session_id.clone(),
     })
 }
 

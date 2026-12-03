@@ -5669,3 +5669,134 @@ async def test_commit_binds_only_itself_not_every_recent_spawn_child(daemon_path
         assert child_row.subagent_parent_session_id == str(parent_id)
         assert child_row.is_subagent == 1
     engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_hatch_label_hides_and_links_a_session_shipped_before_it(daemon_paths):
+    """A Hatch run's first batch can ship before its label. The next labelled
+    batch hides it, records the label on the timeline rows too, and binds it
+    under its caller even though the caller is another provider's session."""
+    database_path, socket_path = daemon_paths
+    now = datetime.now(UTC).replace(microsecond=0)
+    caller_id = uuid4()
+    child_id = uuid4()
+    stranger_id = uuid4()
+    caller_epoch = uuid4()
+    child_epoch = uuid4()
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = CatalogClient(socket_path)
+    try:
+
+        def listing(include_hidden: bool) -> dict:
+            return {
+                "owner_id": 42,
+                "include_state_heads": True,
+                "project": None,
+                "provider": None,
+                "environment": None,
+                "device_id": None,
+                "days_back": 14,
+                "include_test": False,
+                "hide_autonomous": True,
+                "include_automation": False,
+                "include_hidden": include_hidden,
+                "limit": 10,
+                "offset": 0,
+            }
+
+        def listed(rows: list) -> set[str]:
+            return {row["facts"]["catalog"]["session_id"] for row in rows}
+
+        caller = _raw_params(
+            epoch=caller_epoch,
+            session_id=caller_id,
+            start=0,
+            end=7,
+            records=(b"caller\n",),
+            sealed_at=now,
+            provider="claude",
+            opaque_source_id="caller.jsonl",
+        )
+        await client.call("storage.raw_object.commit.v2", caller)
+
+        first = _raw_params(
+            epoch=child_epoch,
+            session_id=child_id,
+            start=0,
+            end=6,
+            records=(b"first\n",),
+            sealed_at=now,
+            provider="antigravity",
+            opaque_source_id="brain/transcript.jsonl",
+        )
+        first["session_facts"]["cwd"] = None
+        manifest = _render_manifest(uuid4(), source_epoch=child_epoch, provider="antigravity", opaque_source_id="brain/transcript.jsonl")
+        manifest.update(user_messages=1)
+        first.update(render_state="ready", render_manifest=manifest, projectors=["search-v2"])
+        await client.call("storage.raw_object.commit.v2", first)
+        session = await client.call("storage.session.read.v2", {"session_id": str(child_id)})
+        assert session["session"]["hidden_from_default_timeline"] is False
+        before = await client.call("session.timeline.list.v2", listing(False))
+        assert str(child_id) in listed(before["rows"])
+
+        # A label naming a session that is not this owner's links nothing.
+        stray = _raw_params(
+            epoch=child_epoch,
+            session_id=child_id,
+            start=6,
+            end=12,
+            records=(b"stray\n",),
+            sealed_at=now + timedelta(seconds=1),
+            provider="antigravity",
+            opaque_source_id="brain/transcript.jsonl",
+        )
+        stray["epoch_opened_at"] = now.isoformat()
+        stray["session_facts"].update(
+            origin_kind="hatch_automation",
+            launch_actor="automation",
+            launch_surface="hatch",
+            parent_longhouse_session_id=str(stranger_id),
+        )
+        await client.call("storage.raw_object.commit.v2", stray)
+        session = await client.call("storage.session.read.v2", {"session_id": str(child_id)})
+        assert session["session"]["origin_kind"] == "hatch_automation"
+        assert session["session"]["hidden_from_default_timeline"] is True
+        assert session["session"]["subagent_parent_session_id"] is None
+
+        labelled = _raw_params(
+            epoch=child_epoch,
+            session_id=child_id,
+            start=12,
+            end=17,
+            records=(b"done\n",),
+            sealed_at=now + timedelta(seconds=2),
+            provider="antigravity",
+            opaque_source_id="brain/transcript.jsonl",
+        )
+        labelled["epoch_opened_at"] = now.isoformat()
+        labelled["session_facts"].update(
+            origin_kind="hatch_automation",
+            launch_actor="automation",
+            launch_surface="hatch",
+            parent_longhouse_session_id=str(caller_id).upper(),
+        )
+        await client.call("storage.raw_object.commit.v2", labelled)
+
+        session = await client.call("storage.session.read.v2", {"session_id": str(child_id)})
+        assert session["session"]["origin_kind"] == "hatch_automation"
+        assert session["session"]["hidden_from_default_timeline"] is True
+        assert session["session"]["launch_surface"] == "hatch"
+        assert session["session"]["subagent_parent_session_id"] == str(caller_id)
+        assert session["session"]["is_subagent"] is True
+        caller_session = await client.call("storage.session.read.v2", {"session_id": str(caller_id)})
+        assert caller_session["session"]["hidden_from_default_timeline"] is False
+        assert caller_session["session"]["is_subagent"] is False
+
+        default = await client.call("session.timeline.list.v2", listing(False))
+        assert str(child_id) not in listed(default["rows"])
+        everything = await client.call("session.timeline.list.v2", listing(True))
+        assert str(child_id) in listed(everything["rows"])
+    finally:
+        await client.close()
+        await daemon.close()

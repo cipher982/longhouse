@@ -473,6 +473,10 @@ pub struct CapturedWitness {
     /// and no events), so the host must not mint one either.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub render_withheld: bool,
+    /// What the launcher said about this session (a Hatch run), read from
+    /// its label file by the shipper after the parse. See `launch_label`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_label: Option<crate::launch_label::LaunchLabel>,
     /// Content digest of each local media file a line named by URI (an
     /// Antigravity screenshot), as the laptop read it. The bytes ship as media
     /// objects; this is how the host finds them from the URI in the raw line.
@@ -559,6 +563,7 @@ impl<'a> CapturingWitness<'a> {
             previous_provider_session_id: None,
             managed_binding_is_exact: false,
             render_withheld: false,
+            launch_label: None,
             media: std::collections::HashMap::new(),
         }
     }

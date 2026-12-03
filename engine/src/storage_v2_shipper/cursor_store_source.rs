@@ -1901,6 +1901,7 @@ pub(crate) fn cursor_session_facts(
         parent_provider_session_id: None,
         parent_tool_call_id: None,
         workflow_run_id: None,
+        parent_longhouse_session_id: None,
     })
 }
 

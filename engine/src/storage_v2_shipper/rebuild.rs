@@ -118,6 +118,9 @@ pub(crate) fn rebuild_envelope(
         Some(&envelope.provider),
     )?;
     parse_result.metadata.managed_binding_is_exact = witness.managed_binding_is_exact;
+    if let Some(label) = witness.launch_label.as_ref() {
+        crate::launch_label::apply_label(&mut parse_result.metadata, label);
+    }
     let mut records = Vec::with_capacity(envelope.records.len());
     for record in &envelope.records {
         let bytes = record.bytes()?;
@@ -462,6 +465,7 @@ impl EpochRequest {
                     parent_provider_session_id: None,
                     parent_tool_call_id: None,
                     workflow_run_id: None,
+                    parent_longhouse_session_id: None,
                 },
                 records: stored.records.clone(),
                 facts: stored.facts.clone(),
@@ -1369,6 +1373,81 @@ mod tests {
             .contains("no stored envelopes"));
         // Session "s" is not a UUID, so no file-parser generation is named.
         assert!(lines[1].get("generation").is_none());
+    }
+
+    /// A Hatch run's transcript ships like any other, carrying the launch label
+    /// Hatch wrote for it, and a host rebuild from the shipped envelope (with
+    /// no access to the label file) reaches the same session facts.
+    #[test]
+    fn launch_label_ships_in_the_witness_and_rebuilds() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("longhouse");
+        let previous_home = std::env::var_os("LONGHOUSE_HOME");
+        unsafe {
+            std::env::set_var("LONGHOUSE_HOME", &home);
+        }
+        let session_id = "6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a0b";
+        let caller = "99999999-8888-4777-8666-555555555555";
+        let label_dir = home.join("provider-session-metadata").join("claude");
+        fs::create_dir_all(&label_dir).unwrap();
+        fs::write(
+            label_dir.join(format!("{session_id}.json")),
+            format!(
+                r#"{{"provider":"claude","provider_session_id":"{session_id}","origin_kind":"hatch_automation","launch_actor":"automation","launch_surface":"hatch","hatch_run_id":"hatch_test","parent_longhouse_session_id":"{caller}"}}"#
+            ),
+        )
+        .unwrap();
+        let case = tempfile::tempdir().unwrap();
+        let path = case.path().join(format!("{session_id}.jsonl"));
+        fs::write(
+            &path,
+            format!(
+                "{{\"type\":\"user\",\"uuid\":\"019c638d-0000-0000-0000-0000000000c1\",\"sessionId\":\"{session_id}\",\"timestamp\":\"2026-12-03T00:00:00Z\",\"message\":{{\"role\":\"user\",\"content\":\"review this\"}},\"cwd\":\"/tmp/proj\"}}\n\
+                 {{\"type\":\"assistant\",\"uuid\":\"019c638d-0000-0000-0000-0000000000c2\",\"sessionId\":\"{session_id}\",\"timestamp\":\"2026-12-03T00:00:01Z\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"looks fine\"}}]}},\"cwd\":\"/tmp/proj\"}}\n"
+            ),
+        )
+        .unwrap();
+        let shipped = ship_all(&path, "claude", case.path(), usize::MAX / 2);
+        // The host has neither the transcript nor the label file.
+        drop(case);
+        fs::remove_dir_all(&home).unwrap();
+        let problems = rebuild_mismatches(&shipped);
+        unsafe {
+            match previous_home {
+                Some(value) => std::env::set_var("LONGHOUSE_HOME", value),
+                None => std::env::remove_var("LONGHOUSE_HOME"),
+            }
+        }
+        assert!(!shipped.envelopes.is_empty());
+        for envelope in &shipped.envelopes {
+            let session = &envelope.session;
+            assert_eq!(session.origin_kind.as_deref(), Some("hatch_automation"));
+            assert_eq!(session.launch_actor.as_deref(), Some("automation"));
+            assert_eq!(session.launch_surface.as_deref(), Some("hatch"));
+            assert_eq!(session.parent_longhouse_session_id.as_deref(), Some(caller));
+            let witness = envelope
+                .facts
+                .iter()
+                .find(|fact| fact.kind == CAPTURE_WITNESS_FACT_KIND)
+                .expect("capture witness");
+            assert_eq!(
+                witness.payload["launch_label"]["hatch_run_id"].as_str(),
+                Some("hatch_test")
+            );
+        }
+        assert!(problems.is_empty(), "rebuild differs: {problems:?}");
+        // The witness is what carries the label: without it the host would
+        // rebuild an unlabelled session.
+        let mut without = shipped.clone();
+        for envelope in &mut without.envelopes {
+            for fact in &mut envelope.facts {
+                if fact.kind == CAPTURE_WITNESS_FACT_KIND {
+                    fact.payload.as_object_mut().unwrap().remove("launch_label");
+                }
+            }
+        }
+        assert!(!rebuild_mismatches(&without).is_empty());
     }
 
     #[test]

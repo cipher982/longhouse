@@ -106,6 +106,7 @@ pub(crate) fn prepare_next_cursor_acp_envelope(
                 parent_provider_session_id: None,
                 parent_tool_call_id: None,
                 workflow_run_id: None,
+                parent_longhouse_session_id: None,
             },
             records: batch
                 .records

@@ -37,6 +37,9 @@ _OPTIONAL_SESSION_FIELDS = frozenset(
         "parent_provider_session_id",
         "parent_tool_call_id",
         "workflow_run_id",
+        # The calling Longhouse session of a launcher's child run (Hatch),
+        # which may be another provider's session.
+        "parent_longhouse_session_id",
     }
 )
 # What the provider reports about where it ran: paths and names as the
@@ -56,6 +59,7 @@ _SESSION_IDENTITY_FIELDS = (
     ("parent_provider_session_id", 255),
     ("parent_tool_call_id", 255),
     ("workflow_run_id", 255),
+    ("parent_longhouse_session_id", 64),
 )
 
 

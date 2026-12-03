@@ -232,6 +232,26 @@ _SCOPED_PARENT_SESSION_ID = select(_storage_session.c.session_id).where(
     _storage_session.c.provider == bindparam("p_provider"),
     _storage_session.c.machine_id == bindparam("p_machine_id"),
 )
+_OWNED_SESSION_ID = select(_storage_session.c.session_id).where(
+    _storage_session.c.session_id == bindparam("p_session_id"),
+    _storage_session.c.owner_id == bindparam("p_owner_id"),
+)
+
+
+def _caller_session_id(connection, *, session_facts: dict, session_key: str, owner_id: str | None) -> str | None:
+    """The calling session a launcher named for its child run, when it is this owner's."""
+
+    caller = str(session_facts.get("parent_longhouse_session_id") or "").strip().lower()
+    if not caller or owner_id is None or caller == session_key:
+        return None
+    try:
+        caller = str(UUID(caller))
+    except ValueError:
+        return None
+    row = connection.execute(_OWNED_SESSION_ID, {"p_session_id": caller, "p_owner_id": str(owner_id)}).first()
+    return str(row[0]) if row is not None else None
+
+
 _RAW_OBJECT_BY_ENVELOPE = select(LiveRawObject.__table__).where(LiveRawObject.__table__.c.envelope_id == bindparam("p_envelope_id"))
 
 
@@ -1150,7 +1170,8 @@ class IngestMixin:
             )
             hatch_automation = (
                 (
-                    (existing_session is not None and existing_session["origin_kind"] == "hatch_automation")
+                    session_facts["origin_kind"] == "hatch_automation"
+                    or (existing_session is not None and existing_session["origin_kind"] == "hatch_automation")
                     or (live_catalog_session is not None and live_catalog_session["origin_kind"] == "hatch_automation")
                 )
                 and live_console_session is None
@@ -1338,6 +1359,25 @@ class IngestMixin:
                         session_values["subagent_parent_source_id"] = parent_source_id
                     if resolved_parent is not None:
                         session_values["subagent_parent_session_id"] = resolved_parent
+            # A launcher's child run (Hatch) names its caller by Longhouse
+            # session id. The caller is often another provider's session, so the
+            # provider-alias lookup above cannot find it. Bind it as the parent
+            # when it is this owner's session; the run is then the caller's
+            # worker, as a provider subagent would be.
+            caller_session_id = _caller_session_id(
+                connection,
+                session_facts=session_facts,
+                session_key=session_key,
+                owner_id=effective_owner_id,
+            )
+            if caller_session_id is not None:
+                existing_parent = (
+                    str(existing_session.get("subagent_parent_session_id") or "").strip() if existing_session is not None else ""
+                )
+                if not existing_parent and "subagent_parent_session_id" not in session_values:
+                    session_values["subagent_parent_session_id"] = caller_session_id
+                if (existing_parent or session_values.get("subagent_parent_session_id")) == caller_session_id:
+                    session_values["is_subagent"] = 1
             if bool(session_facts.get("is_subagent")):
                 session_values.setdefault("subagent_parent_provider_session_id", None)
                 session_values.setdefault("subagent_parent_session_id", None)

@@ -702,6 +702,22 @@ fn prepare_file_envelope(
         .as_deref()
         .is_some_and(|thread| thread == parse_result.metadata.session_id);
     captured_witness.managed_binding_is_exact = parse_result.metadata.managed_binding_is_exact;
+    // A launcher (Hatch) labels the sessions it starts in a file keyed by the
+    // provider's own session id. Read it here, ship it in the witness, and
+    // apply it so the rebuild and the laptop agree.
+    captured_witness.launch_label = {
+        let metadata = &parse_result.metadata;
+        crate::launch_label::read_label(
+            provider,
+            metadata
+                .provider_session_id
+                .as_deref()
+                .unwrap_or(&metadata.session_id),
+        )
+    };
+    if let Some(label) = captured_witness.launch_label.as_ref() {
+        crate::launch_label::apply_label(&mut parse_result.metadata, label);
+    }
     if framing == RawSourceFraming::LfDelimited
         && raw_batch.range_end > parse_result.last_good_offset
     {
