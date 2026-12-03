@@ -13,6 +13,9 @@ and what else does this user own."
 
 from __future__ import annotations
 
+import threading
+import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import timezone
@@ -20,6 +23,8 @@ from typing import Any
 from typing import Mapping
 
 from zerg.provider_contract.managed_provider_contracts import machine_control_operations_by_provider
+from zerg.services.catalog_read_gateway import CatalogReadError
+from zerg.services.catalog_read_gateway import provider_recency
 from zerg.services.machine_control_channel import MachineControlChannelRegistry
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
 
@@ -32,6 +37,49 @@ LAUNCH_BLOCKED_PROVIDERS_NOT_READY = "providers_not_ready"
 # does any work. "unknown" stays launchable: a provider Longhouse cannot probe
 # is not evidence of a problem.
 UNLAUNCHABLE_READINESS_STATES = frozenset({"not_authenticated", "cli_missing"})
+# The default agent follows what the owner used last. The ranking moves only
+# when a different provider starts a session, so the directory (read on every
+# launch sheet open and every machine transition) reuses one read for a while
+# instead of aggregating sessions each time.
+PROVIDER_RECENCY_DAYS = 90
+PROVIDER_RECENCY_TTL_SECS = 300.0
+_provider_recency_cache: dict[int, tuple[float, tuple[str, ...]]] = {}
+_provider_recency_lock = threading.Lock()
+
+
+def recent_provider_order(owner_id: int) -> tuple[str, ...]:
+    """The owner's providers, most recently used first, cached for a few minutes.
+
+    A failed read keeps the last ranking (or none): the launch default is a
+    convenience and never fails the directory.
+    """
+    now = time.monotonic()
+    with _provider_recency_lock:
+        cached = _provider_recency_cache.get(owner_id)
+    if cached is not None and cached[0] > now:
+        return cached[1]
+    try:
+        payload = provider_recency(owner_id=owner_id, days_back=PROVIDER_RECENCY_DAYS)
+    except CatalogReadError:
+        return cached[1] if cached is not None else ()
+    order = tuple(str(item["provider"]) for item in payload.get("providers", []) if item.get("provider"))
+    with _provider_recency_lock:
+        _provider_recency_cache[owner_id] = (now + PROVIDER_RECENCY_TTL_SECS, order)
+    return order
+
+
+def note_provider_launched(owner_id: int, provider: str) -> None:
+    """Put a provider just launched first in the cached ranking.
+
+    Its session reaches the catalog only once the provider writes a
+    transcript, so without this the next launch sheet would still open on
+    the previous agent until the cache expired.
+    """
+    with _provider_recency_lock:
+        cached = _provider_recency_cache.get(owner_id)
+        if cached is not None:
+            order = (provider, *(other for other in cached[1] if other != provider))
+            _provider_recency_cache[owner_id] = (cached[0], order)
 
 
 def provider_not_ready_detail(registry: Any, *, owner_id: int, device_id: str, provider: str) -> dict[str, str] | None:
@@ -128,6 +176,7 @@ def _launch_projection(
     *,
     connected: bool,
     provider_readiness: Mapping[str, Mapping[str, str]] | None = None,
+    provider_order: Sequence[str] = (),
 ) -> MachineLaunchProjection:
     readiness = provider_readiness or {}
     options: list[MachineLaunchProviderOption] = []
@@ -162,7 +211,12 @@ def _launch_projection(
         )
 
     candidates = [option.provider for option in options]
-    default_provider = "codex" if "codex" in candidates else candidates[0]
+    # The provider the owner used most recently that this machine can launch;
+    # with no history, Codex when offered, else the first.
+    default_provider = next(
+        (provider for provider in provider_order if provider in candidates),
+        "codex" if "codex" in candidates else candidates[0],
+    )
     return MachineLaunchProjection(
         blocked_by=None,
         providers=tuple(options),
@@ -182,6 +236,7 @@ def build_machines_directory(
     owner_id: int,
     enrollments: list[dict[str, Any]],
     registry: MachineControlChannelRegistry | None = None,
+    provider_order: Sequence[str] = (),
 ) -> list[MachineEntry]:
     """Build the per-owner machines list.
 
@@ -207,6 +262,7 @@ def build_machines_directory(
             control_operations_by_provider,
             connected=True,
             provider_readiness=conn_info.provider_readiness,
+            provider_order=provider_order,
         )
         entry = MachineEntry(
             device_id=conn_info.device_id,

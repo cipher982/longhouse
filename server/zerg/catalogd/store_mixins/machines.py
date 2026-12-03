@@ -807,6 +807,41 @@ class MachinesMixin:
                 "models": models,
             }
 
+    def list_provider_recency(self, *, owner_id: int, days_back: int) -> dict[str, Any]:
+        """The owner's providers, most recently used first, from sessions active inside the window.
+
+        Every session counts, however it started (a CLI, a launch, an import);
+        test and e2e environments do not. The launch sheet's default agent is
+        the first of these a machine can launch.
+        """
+
+        table = StorageSession.__table__
+        observed_at = datetime.now(UTC)
+        last_used = func.max(table.c.last_activity_at)
+        statement = (
+            select(table.c.provider, last_used.label("last_used_at"))
+            .where(
+                table.c.owner_id == str(owner_id),
+                table.c.last_activity_at >= observed_at - timedelta(days=days_back),
+                table.c.environment.notin_(("test", "e2e")),
+            )
+            .group_by(table.c.provider)
+            .order_by(last_used.desc(), table.c.provider.asc())
+        )
+        with _read_snapshot(self.engine) as connection:
+            rows = connection.execute(statement).fetchall()
+            commit_seq = _current_commit_seq(connection)
+        return {
+            "commit_seq": str(commit_seq),
+            "observed_at": observed_at.isoformat(),
+            "days_back": days_back,
+            "providers": [
+                {"provider": str(row.provider), "last_used_at": _as_aware_utc(row.last_used_at).isoformat()}
+                for row in rows
+                if str(row.provider or "").strip()
+            ],
+        }
+
     def list_machine_workspaces(
         self,
         *,

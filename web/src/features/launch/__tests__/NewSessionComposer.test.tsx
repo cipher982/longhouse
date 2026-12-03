@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
@@ -9,6 +9,7 @@ import type { MachineDirectoryEntry } from "@/shared/api/index";
 const apiMocks = vi.hoisted(() => ({
   createConsoleSession: vi.fn(),
   postSessionInput: vi.fn(),
+  postSessionInputMultipart: vi.fn(),
   fetchWorkspaceSuggestions: vi.fn(),
   fetchRecentModels: vi.fn(),
   listMachines: vi.fn(),
@@ -25,6 +26,11 @@ vi.mock("@/shared/api/index", async (importOriginal) => {
   };
 
 });
+
+vi.mock("@/features/session/chat/imageCompression", () => ({
+  ImageCompressionError: class ImageCompressionError extends Error {},
+  compressImageForUpload: vi.fn(async (file: File) => ({ blob: file, byteSize: file.size, mimeType: file.type })),
+}));
 
 function renderModal(props: Partial<React.ComponentProps<typeof NewSessionComposer>> = {}) {
   const queryClient = new QueryClient({
@@ -83,8 +89,11 @@ function machine(overrides: Partial<MachineDirectoryEntry> = {}): MachineDirecto
 describe("NewSessionComposer", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    URL.createObjectURL = vi.fn(() => "blob:test-preview");
+    URL.revokeObjectURL = vi.fn();
     apiMocks.createConsoleSession.mockReset();
     apiMocks.postSessionInput.mockReset();
+    apiMocks.postSessionInputMultipart.mockReset();
     apiMocks.fetchWorkspaceSuggestions.mockResolvedValue({
       device_id: "cinder",
       workspaces: [],
@@ -598,19 +607,32 @@ describe("NewSessionComposer", () => {
     expect(screen.queryByTestId("launch-first-input-error")).toBeNull();
   });
 
-  it("starts where the last launch left off", async () => {
+  it("starts on the last launch's machine and folder, with the agent and model used most recently", async () => {
+    // An old browser record still names an agent and model; the server's
+    // recency default and the recent-models list win over it.
     window.localStorage.setItem(
       "longhouse:launch:last",
-      JSON.stringify({ deviceId: "cube", provider: "opencode", model: "glm-5.3", cwd: "/Users/me/git/me" }),
+      JSON.stringify({ deviceId: "cube", provider: "codex", model: "gpt-5.5", cwd: "/Users/me/git/me" }),
     );
     const providers = {
       control_operations_by_provider: { codex: ["turn_start"], opencode: ["turn_start"] },
       launch: {
         blocked_by: null,
         providers: [{ provider: "codex" }, { provider: "opencode" }],
-        default_provider: "codex",
+        default_provider: "opencode",
       },
     };
+    apiMocks.fetchRecentModels.mockImplementation(async (dev: string, prov: string) => ({
+      device_id: dev,
+      provider: prov,
+      models:
+        prov === "opencode"
+          ? [
+              { model: "glm-5.3", last_used_at: "2026-12-02T12:00:00Z" },
+              { model: "kimi-k3", last_used_at: "2026-11-02T12:00:00Z" },
+            ]
+          : [],
+    }));
     apiMocks.listMachines.mockResolvedValue({
       machines: [
         machine({ device_id: "cinder", machine_name: "cinder", ...providers }),
@@ -974,10 +996,12 @@ describe("NewSessionComposer", () => {
       expect(screen.getByTestId("launch-cwd-input")).toHaveValue("/home/david/git/zerg/longhouse");
     });
 
-    // Switch to Codex then back to Claude -> Claude remembers opus 5.5.
+    // Switch to Codex (its newest model) then back to Claude -> Claude remembers opus 5.5.
     await user.click(providerChip.querySelector("summary")!);
     await user.click(screen.getByRole("button", { name: /^Codex$/i }));
-    expect(screen.getByTestId("launch-model-select").querySelector("summary")).toHaveTextContent("Default model");
+    await waitFor(() =>
+      expect(screen.getByTestId("launch-model-select").querySelector("summary")).toHaveTextContent("gpt 6.1 sol"),
+    );
     await user.click(providerChip.querySelector("summary")!);
     await user.click(screen.getByRole("button", { name: /^Claude$/i }));
     expect(screen.getByTestId("launch-model-select").querySelector("summary")).toHaveTextContent("opus 5.5");
@@ -986,5 +1010,87 @@ describe("NewSessionComposer", () => {
     const cwdInput = screen.getByTestId("launch-cwd-input");
     await user.clear(cwdInput);
     expect(cwdInput).toHaveValue("");
+  });
+  it("names the newest model instead of offering a blind Default", async () => {
+    apiMocks.listMachines.mockResolvedValue({ machines: [machine()] });
+    apiMocks.fetchRecentModels.mockResolvedValue({
+      device_id: "cinder",
+      provider: "codex",
+      models: [
+        { model: "gpt-6.1-sol", label: "gpt 6.1 sol", last_used_at: "2026-12-02T12:00:00Z" },
+        { model: "gpt-5.5", last_used_at: "2026-10-02T12:00:00Z" },
+      ],
+    });
+    apiMocks.createConsoleSession.mockResolvedValue({ session_id: "s-9", thread_id: "t-9", created: true });
+    const user = userEvent.setup();
+    renderModal();
+
+    const modelChip = await screen.findByTestId("launch-model-select");
+    await waitFor(() => expect(modelChip.querySelector("summary")).toHaveTextContent("gpt 6.1 sol"));
+    await user.click(modelChip.querySelector("summary")!);
+    expect(screen.queryByRole("button", { name: /^Default/ })).not.toBeInTheDocument();
+
+    await user.type(screen.getByTestId("launch-cwd-input"), "/Users/me/repo");
+    await user.click(screen.getByTestId("launch-submit"));
+    await waitFor(() =>
+      expect(apiMocks.createConsoleSession).toHaveBeenCalledWith(expect.objectContaining({ model: "gpt-6.1-sol" })),
+    );
+  });
+
+  it("keeps the chosen agent across a machine that cannot run it and back", async () => {
+    const both = {
+      control_operations_by_provider: { claude: ["turn_start"], codex: ["turn_start"] },
+      launch: { blocked_by: null, providers: [{ provider: "claude" }, { provider: "codex" }], default_provider: "codex" },
+    };
+    apiMocks.listMachines.mockResolvedValue({
+      machines: [
+        machine({ device_id: "cinder", machine_name: "cinder", ...both }),
+        machine({ device_id: "cube", machine_name: "cube" }),
+      ],
+    });
+    const user = userEvent.setup();
+    renderModal({ initialDeviceId: "cinder" });
+
+    const providerChip = await screen.findByTestId("launch-provider-select");
+    await user.click(providerChip.querySelector("summary")!);
+    await user.click(screen.getByRole("button", { name: /^Claude$/i }));
+
+    const machineChip = screen.getByTestId("launch-machine-select");
+    await user.click(machineChip.querySelector("summary")!);
+    await user.click(screen.getByRole("option", { name: /cube/i }));
+    expect(screen.getByText("Codex")).toBeInTheDocument();
+
+    await user.click(machineChip.querySelector("summary")!);
+    await user.click(screen.getByRole("option", { name: /cinder/i }));
+    expect(screen.getByTestId("launch-provider-select").querySelector("summary")).toHaveTextContent("Claude");
+  });
+
+  it("sends a pasted screenshot with the first message", async () => {
+    apiMocks.listMachines.mockResolvedValue({ machines: [machine()] });
+    apiMocks.createConsoleSession.mockResolvedValue({ session_id: "s-img", thread_id: "t-img", created: true });
+    apiMocks.postSessionInputMultipart.mockResolvedValue({ disposition: "accepted", outcome: "sent", intent: "auto", queued: [] });
+    const onLaunched = vi.fn();
+    const user = userEvent.setup();
+    renderModal({ onLaunched });
+
+    await user.type(await screen.findByTestId("launch-cwd-input"), "/Users/me/repo");
+    const prompt = screen.getByTestId("launch-prompt");
+    await user.type(prompt, "What is wrong here?");
+    const shot = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
+    fireEvent.paste(prompt, {
+      clipboardData: { items: [{ kind: "file", type: "image/png", getAsFile: () => shot }] },
+    });
+    expect(await screen.findByRole("img", { name: "shot.png" })).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("launch-submit"));
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("s-img"));
+    expect(apiMocks.postSessionInput).not.toHaveBeenCalled();
+    expect(apiMocks.postSessionInputMultipart).toHaveBeenCalledWith(
+      "s-img",
+      expect.objectContaining({
+        text: "What is wrong here?",
+        attachments: [expect.objectContaining({ filename: "shot.png" })],
+      }),
+    );
   });
 });

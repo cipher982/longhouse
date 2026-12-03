@@ -2,7 +2,9 @@
  * The new-session pane: what to work on first, then where. It is the main
  * pane of the app shell (`/timeline/new`), beside the session rail, the way a
  * new chat is in a chat app. Machine, workspace, agent and model are chips
- * under the prompt that start on the last launch's choices.
+ * under the prompt; the machine and folder start where the last launch ran,
+ * the agent and model on what was used most recently. Images pasted or
+ * dropped on the prompt go with the first message.
  */
 import { useCallback, useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { Link } from "react-router";
@@ -12,6 +14,7 @@ import { Spinner } from "@/shared/ui";
 import { useReadinessFlag } from "@/shared/lib/readiness-contract";
 import { getProviderLabel } from "@/shared/lib/providers";
 import ConnectMachine from "@/features/machines/ConnectMachine";
+import { AttachmentTray } from "@/features/session/chat/AttachmentTray";
 import { onlineForLabel } from "@/features/machines/machineStatus";
 import ProviderSignInList from "./ProviderSignInList";
 import ModelPicker from "./ModelPicker";
@@ -99,7 +102,8 @@ export default function NewSessionComposer({
     if (ref.current) ref.current.open = false;
   };
 
-  const { selectedMachine } = form;
+  const { selectedMachine, attachments } = form;
+  const imageFiles = (items: Iterable<File>) => Array.from(items).filter((file) => file.type.startsWith("image/"));
   const providers = selectedMachine ? launchProvidersForMachine(selectedMachine) : [];
   const deviceLabels = Object.fromEntries(form.machines.map((m) => [m.device_id, m.machine_name]));
 
@@ -135,11 +139,43 @@ export default function NewSessionComposer({
                   void form.submit();
                 }
               }}
+              onPaste={(event) => {
+                const images = imageFiles(
+                  Array.from(event.clipboardData.items)
+                    .filter((item) => item.kind === "file")
+                    .map((item) => item.getAsFile())
+                    .filter((file): file is File => file !== null),
+                );
+                if (!images.length) return;
+                event.preventDefault();
+                void attachments.addFiles(images);
+              }}
+              onDragOver={(event) => {
+                if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+              }}
+              onDrop={(event) => {
+                if (!event.dataTransfer.files.length) return;
+                // Any file drop: a browser left to itself opens the file and loses the draft.
+                event.preventDefault();
+                const images = imageFiles(event.dataTransfer.files);
+                if (images.length) void attachments.addFiles(images);
+              }}
               rows={3}
-              placeholder="Describe a task…"
+              placeholder="Describe a task, or paste a screenshot…"
               aria-label="First message"
               data-testid="launch-prompt"
             />
+            {attachments.attachments.length > 0 || attachments.error || attachments.isCompressing ? (
+              <AttachmentTray
+                attachments={attachments.attachments}
+                onAddFiles={attachments.addFiles}
+                onRemove={attachments.removeAttachment}
+                isCompressing={attachments.isCompressing}
+                error={attachments.error}
+                onClearError={attachments.clearError}
+                disabled={form.submitting}
+              />
+            ) : null}
             <div className="new-session__chips">
               <details ref={machinePickerRef} className="launch-chip" data-testid="launch-machine-select">
                 <summary aria-haspopup="listbox" aria-label={`Machine: ${selectedMachine?.machine_name ?? "choose"}`}>
@@ -276,6 +312,7 @@ export default function NewSessionComposer({
                 deviceLabels={deviceLabels}
                 testId="launch-model-select"
                 compact
+                allowDefault={false}
               />
 
               <details ref={advancedPickerRef} className="launch-chip launch-chip--quiet" data-testid="launch-advanced-runtime">

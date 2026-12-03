@@ -59,6 +59,7 @@ _READ_BUDGETS = {
     "session.read.batch.v2": (_SESSION_SNAPSHOT_DEADLINE_SECONDS, _SESSION_SNAPSHOT_ATTEMPT_SECONDS),
     "machine.workspace.list.v2": (_WORKSPACE_DEADLINE_SECONDS, _WORKSPACE_ATTEMPT_SECONDS),
     "machine.models.list.v2": (_WORKSPACE_DEADLINE_SECONDS, _WORKSPACE_ATTEMPT_SECONDS),
+    "session.provider_recency.list.v2": (_WORKSPACE_DEADLINE_SECONDS, _WORKSPACE_ATTEMPT_SECONDS),
     "session.timeline.list.v2": (_TIMELINE_DEADLINE_SECONDS, _TIMELINE_ATTEMPT_SECONDS),
     # The same candidate statement as the timeline, aggregated instead of paged.
     "machine.activity.summary.v2": (_TIMELINE_DEADLINE_SECONDS, _TIMELINE_ATTEMPT_SECONDS),
@@ -228,6 +229,10 @@ def machine_models(
             "days_back": days_back,
         },
     )
+
+
+def provider_recency(*, owner_id: int, days_back: int) -> dict[str, Any]:
+    return _call("session.provider_recency.list.v2", {"owner_id": owner_id, "days_back": days_back})
 
 
 def recent_visible_web_presence(*, owner_id: int, threshold: str) -> bool:

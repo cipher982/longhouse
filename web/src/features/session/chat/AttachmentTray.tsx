@@ -1,6 +1,7 @@
 import { useRef } from "react";
 
 import { COMPOSER_ATTACHMENT_LIMITS, type ComposerAttachment } from "./useComposerAttachments";
+import "./attachment-tray.css";
 
 // Any image the browser can decode; it is re-encoded before upload.
 const ACCEPT = "image/*";

@@ -41,6 +41,7 @@ from zerg.services.catalog_read_gateway import machine_workspaces
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
 from zerg.services.machine_status import directory_entry_response
 from zerg.services.machines_directory import build_machines_directory
+from zerg.services.machines_directory import recent_provider_order
 from zerg.services.machines_summary import build_machines_summary
 from zerg.services.observability_views import build_machine_health_list_response
 from zerg.services.session_chat_impl import _resolve_agents_owner_id
@@ -80,7 +81,11 @@ def list_machines(
         enrollments = enrolled_machines(owner_id).get("enrollments", [])
     except CatalogReadError as exc:
         raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
-    entries = build_machines_directory(owner_id=owner_id, enrollments=enrollments)
+    entries = build_machines_directory(
+        owner_id=owner_id,
+        enrollments=enrollments,
+        provider_order=recent_provider_order(owner_id),
+    )
     return MachineDirectoryResponse(machines=[directory_entry_response(entry.to_response()) for entry in entries])
 
 

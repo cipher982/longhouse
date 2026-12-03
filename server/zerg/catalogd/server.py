@@ -1119,6 +1119,11 @@ class CatalogDaemon:
             frozenset({"days_back", "device_id", "limit", "owner_id", "provider"}),
             "machine.models.list.v2 has invalid parameters",
         ),
+        "session.provider_recency.list.v2": _Route(
+            "_list_provider_recency",
+            frozenset({"days_back", "owner_id"}),
+            "session.provider_recency.list.v2 has invalid parameters",
+        ),
         "backup.snapshot.create.v2": _Route(
             "_create_backup_snapshot", frozenset({"data_root", "output_dir"}), "backup.snapshot.create.v2 has invalid parameters"
         ),
@@ -3385,6 +3390,17 @@ class CatalogDaemon:
             return self._error(request, "invalid_request", "days_back must be an integer from 1 through 180")
         assert self._store is not None
         result = await self._run_read_store(self._store.list_machine_models, **params)
+        return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _list_provider_recency(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        owner_id = request.params["owner_id"]
+        days_back = request.params["days_back"]
+        if type(owner_id) is not int or owner_id <= 0:
+            return self._error(request, "invalid_request", "owner_id must be a positive integer")
+        if type(days_back) is not int or not 1 <= days_back <= 180:
+            return self._error(request, "invalid_request", "days_back must be an integer from 1 through 180")
+        assert self._store is not None
+        result = await self._run_read_store(self._store.list_provider_recency, owner_id=owner_id, days_back=days_back)
         return CatalogRpcResponse(id=request.id, result=result)
 
     async def _list_machine_workspaces(self, request: CatalogRpcRequest) -> CatalogRpcResponse:

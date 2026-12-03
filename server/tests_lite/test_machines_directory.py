@@ -626,3 +626,76 @@ def test_readiness_update_frame_replaces_the_hello_snapshot(tmp_path):
     assert stale is False
     assert [option.provider for option in launch.providers] == ["claude", "omp"]
     assert launch.unavailable_providers == ()
+
+
+def test_default_agent_is_the_most_recently_used_one_the_machine_offers(tmp_path):
+    SessionLocal = _make_db(tmp_path)
+    _seed_user(SessionLocal)
+    registry = MachineControlChannelRegistry()
+    _register(registry, owner_id=OWNER_ID, device_id="cube", supports=("codex.turn_start", "claude.turn_start"))
+
+    def default_for(order):
+        entry = build_machines_directory(
+            owner_id=OWNER_ID,
+            enrollments=_enrollments(SessionLocal),
+            registry=registry,
+            provider_order=order,
+        )[0]
+        return entry.launch.default_provider
+
+    # Antigravity was used last but this machine cannot launch it.
+    assert default_for(("antigravity", "claude", "codex")) == "claude"
+    assert default_for(("codex", "claude")) == "codex"
+    # No history: the old rule.
+    assert default_for(()) == "codex"
+
+
+def test_machines_route_defaults_to_the_agent_used_last():
+    import zerg.services.machines_directory as directory
+
+    directory._provider_recency_cache.clear()
+    try:
+        with provision_live_catalog() as live:
+            owner_id = live.create_user("owner@recency.test")
+            live.create_device_token(owner_id=owner_id, device_id="cinder")
+            cookie = live.browser_cookie(owner_id=owner_id, email="owner@recency.test")
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            live.commit_session(owner_id=owner_id, provider="codex", now=now - timedelta(days=3))
+            live.commit_session(owner_id=owner_id, provider="claude", now=now - timedelta(hours=1))
+            live.commit_session(owner_id=owner_id, provider="codex", now=now - timedelta(days=200))
+
+            recency = live.rpc("session.provider_recency.list.v2", {"owner_id": owner_id, "days_back": 90})
+            assert [item["provider"] for item in recency["providers"]] == ["claude", "codex"]
+
+            registry = MachineControlChannelRegistry()
+            _register(registry, owner_id=owner_id, device_id="cinder", supports=("codex.turn_start", "claude.turn_start"))
+            original, module = _swap_registry(registry)
+            try:
+                with live.http_client() as client:
+                    response = client.get("/timeline/machines", cookies={"longhouse_session": cookie})
+            finally:
+                module.get_machine_control_channel_registry = original
+    finally:
+        directory._provider_recency_cache.clear()
+
+    assert response.status_code == 200, response.text
+    assert response.json()["machines"][0]["launch"]["default_provider"] == "claude"
+
+
+def test_a_launch_moves_its_agent_to_the_front_of_the_cached_ranking(monkeypatch):
+    import zerg.services.machines_directory as directory
+
+    reads = []
+
+    def fake_recency(*, owner_id, days_back):
+        reads.append(owner_id)
+        return {"providers": [{"provider": "claude"}, {"provider": "omp"}]}
+
+    monkeypatch.setattr(directory, "provider_recency", fake_recency)
+    monkeypatch.setattr(directory, "_provider_recency_cache", {})
+
+    assert directory.recent_provider_order(7) == ("claude", "omp")
+    directory.note_provider_launched(7, "omp")
+    assert directory.recent_provider_order(7) == ("omp", "claude")
+    # One catalog read: the second answer came from the cache.
+    assert reads == [7]

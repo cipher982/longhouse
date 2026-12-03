@@ -3,8 +3,12 @@
  * (`NewSessionComposer`) renders it; the Timeline, the rail and the Machines
  * page all open that pane rather than keeping their own launcher.
  *
- * A Console session is created empty, so a prompt typed here is sent as the
- * session's first input right after the create returns.
+ * A Console session is created empty, so a prompt typed here (and any pasted
+ * images) is sent as the session's first input right after the create returns.
+ *
+ * The agent starts on the server's default, the provider the owner used most
+ * recently that the machine can launch, and the model on the newest one that
+ * agent reported. Neither is a "let the machine decide" blank.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -12,23 +16,28 @@ import { useQuery } from "@tanstack/react-query";
 import {
   ApiError,
   createConsoleSession,
+  fetchRecentModels,
   fetchWorkspaceSuggestions,
   postSessionInput,
+  postSessionInputMultipart,
   type MachineDirectoryEntry,
 } from "@/shared/api/index";
+import { getStarterModels } from "@/shared/lib/providers";
 import { lastSeenLabel } from "@/features/machines/machineStatus";
 import { useMachineDirectory } from "@/features/machines/useMachines";
+import { useComposerAttachments } from "@/features/session/chat/useComposerAttachments";
 
 const WORKSPACE_LIMIT = 12;
 const LAST_LAUNCH_KEY = "longhouse:launch:last";
 
-/** What the last successful launch chose, so the next one starts there. */
+/**
+ * Where the last successful launch ran, so the next one starts there. Agent
+ * and model are not kept here: the server's recency ranking and the recent
+ * models list already follow every session, not just launches from this browser.
+ */
 export interface LastLaunch {
   deviceId: string;
-  provider: string;
-  model: string;
   cwd: string;
-  modelByProvider?: Record<string, string>;
 }
 
 function normalizeGitRepo(gitRepo: string | null | undefined): string | null {
@@ -56,24 +65,7 @@ export function readLastLaunch(): LastLaunch | null {
     if (!raw) return null;
     const value = JSON.parse(raw) as Partial<LastLaunch>;
     if (typeof value.deviceId !== "string" || !value.deviceId) return null;
-    const provider = typeof value.provider === "string" ? value.provider : "";
-    const model = typeof value.model === "string" ? value.model : "";
-    const modelByProvider: Record<string, string> = {};
-    if (value.modelByProvider && typeof value.modelByProvider === "object") {
-      for (const [k, v] of Object.entries(value.modelByProvider)) {
-        if (typeof v === "string") modelByProvider[k] = v;
-      }
-    }
-    if (provider && !(provider in modelByProvider)) {
-      modelByProvider[provider] = model;
-    }
-    return {
-      deviceId: value.deviceId,
-      provider,
-      model,
-      cwd: typeof value.cwd === "string" ? value.cwd : "",
-      modelByProvider,
-    };
+    return { deviceId: value.deviceId, cwd: typeof value.cwd === "string" ? value.cwd : "" };
   } catch {
     return null;
   }
@@ -135,9 +127,9 @@ export function useLaunchForm({
   const [deviceId, setDeviceId] = useState<string>("");
   const [provider, setProvider] = useState<string>("");
   const [model, setModelState] = useState<string>("");
-  const [modelByProvider, setModelByProvider] = useState<Record<string, string>>(
-    () => last?.modelByProvider ?? {},
-  );
+  // Models picked in this pane, per agent, so switching agents back and forth
+  // keeps each one's choice. An agent not in here starts on its newest model.
+  const [modelByProvider, setModelByProvider] = useState<Record<string, string>>({});
   const [cwd, setCwd] = useState<string>("");
   const [prompt, setPrompt] = useState<string>("");
   const [workspaceSearch, setWorkspaceSearch] = useState<string>("");
@@ -147,6 +139,14 @@ export function useLaunchForm({
   const [firstInputFailure, setFirstInputFailure] = useState<FirstInputFailure | null>(null);
   const autoSelectedDeviceRef = useRef<string | null>(null);
   const preferredRepoRef = useRef<string | null>(null);
+  // The agent the reader is on, by choice or by default. A machine that cannot
+  // run it falls back to its own default, and the next machine that can run
+  // it gets it back, so cinder -> cube -> cinder never loses the choice.
+  const preferredProviderRef = useRef<string>("");
+  // The agent whose model was filled from the recent list, so a cleared or
+  // half-typed "Other model id" is never refilled under the reader.
+  const autoModelProviderRef = useRef<string | null>(null);
+  const attachments = useComposerAttachments();
 
   const setModel = useCallback(
     (next: string) => {
@@ -165,6 +165,7 @@ export function useLaunchForm({
   const selectedMachine = launchable.find((m) => m.device_id === deviceId);
   const canSubmit =
     !submitting &&
+    !attachments.isCompressing &&
     !firstInputFailure &&
     !!deviceId &&
     !!provider &&
@@ -179,6 +180,14 @@ export function useLaunchForm({
     staleTime: 15_000,
   });
   const workspaces = useMemo(() => workspacesQuery.data?.workspaces ?? [], [workspacesQuery.data]);
+  // Same query key as ModelPicker, so the two share one fetch.
+  const recentModelsQuery = useQuery({
+    queryKey: ["recent-models", deviceId, provider],
+    queryFn: () => fetchRecentModels(deviceId, provider),
+    enabled: Boolean(deviceId && provider),
+    staleTime: 15_000,
+    refetchOnMount: "always",
+  });
   const filteredWorkspaces = useMemo(() => {
     const q = workspaceSearch.trim().toLowerCase();
     if (!q) return workspaces;
@@ -186,16 +195,16 @@ export function useLaunchForm({
   }, [workspaces, workspaceSearch]);
 
   // Start on the machine the caller named, else the last one used, else the
-  // first launchable machine. Keep the last-used agent and its remembered model
-  // on whichever machine starts; restore the folder only on the same machine.
+  // first launchable machine, with that machine's default agent; restore the
+  // folder only on the same machine.
   useEffect(() => {
     if (!launchable.length || deviceId) return;
     const find = (id: string | undefined) => (id ? launchable.find((m) => m.device_id === id) : undefined);
     const machine = find(initialDeviceId) ?? find(last?.deviceId) ?? launchable[0];
     setDeviceId(machine.device_id);
-    const chosenProvider = pickProvider(machine, last?.provider);
+    const chosenProvider = defaultProvider(machine);
+    preferredProviderRef.current = chosenProvider;
     setProvider(chosenProvider);
-    setModelState(last?.modelByProvider?.[chosenProvider] ?? "");
     if (last && last.deviceId === machine.device_id && last.cwd) {
       setCwd(last.cwd);
       autoSelectedDeviceRef.current = machine.device_id;
@@ -212,6 +221,21 @@ export function useLaunchForm({
       setModelState(modelByProvider[nextProvider] ?? "");
     }
   }, [selectedMachine, provider, modelByProvider]);
+
+  // An agent with no model picked here starts on the newest model it
+  // reported (this machine first, then the reader's others), else its first
+  // starter alias. Once per agent: clearing the box afterwards is the reader's call.
+  useEffect(() => {
+    if (!provider || autoModelProviderRef.current === provider) return;
+    if (model) {
+      autoModelProviderRef.current = provider;
+      return;
+    }
+    if (!recentModelsQuery.isSuccess && !recentModelsQuery.isError) return;
+    autoModelProviderRef.current = provider;
+    const newest = recentModelsQuery.data?.models[0]?.model ?? getStarterModels(provider)[0]?.model ?? "";
+    if (newest) setModelState(newest);
+  }, [provider, model, recentModelsQuery.isSuccess, recentModelsQuery.isError, recentModelsQuery.data]);
 
   // Auto-select a workspace once per machine when suggestions arrive (preferring
   // the same git_repo across a machine switch). Never fight the user clearing "Other path".
@@ -231,24 +255,25 @@ export function useLaunchForm({
   // new launch: the started session stays reachable from the error's link.
   useEffect(() => {
     setFirstInputFailure(null);
-  }, [prompt, deviceId, provider, model, cwd, displayName]);
+  }, [prompt, deviceId, provider, model, cwd, displayName, attachments.attachments]);
 
   const chooseMachine = useCallback(
     (machine: MachineDirectoryEntry) => {
       const currentRepo = normalizeGitRepo(workspaces.find((w) => w.path === cwd)?.git_repo);
       preferredRepoRef.current = currentRepo;
       autoSelectedDeviceRef.current = null;
-      const nextProvider = pickProvider(machine, provider);
+      const nextProvider = pickProvider(machine, preferredProviderRef.current, provider);
       setDeviceId(machine.device_id);
       setProvider(nextProvider);
       if (nextProvider !== provider) {
+        if (provider) setModelByProvider((prev) => ({ ...prev, [provider]: model }));
         setModelState(modelByProvider[nextProvider] ?? "");
       }
       setCwd("");
       setWorkspaceSearch("");
       setError(null);
     },
-    [cwd, modelByProvider, provider, workspaces],
+    [cwd, model, modelByProvider, provider, workspaces],
   );
 
   const chooseProvider = useCallback(
@@ -256,6 +281,7 @@ export function useLaunchForm({
       if (provider) {
         setModelByProvider((prev) => ({ ...prev, [provider]: model }));
       }
+      preferredProviderRef.current = next;
       setProvider(next);
       setModelState(modelByProvider[next] ?? "");
       setError(null);
@@ -288,24 +314,22 @@ export function useLaunchForm({
       setSubmitting(false);
       return;
     }
-    const nextModelByProvider = { ...modelByProvider, [provider]: model.trim() };
-    setModelByProvider(nextModelByProvider);
-    writeLastLaunch({
-      deviceId,
-      provider,
-      model: model.trim(),
-      cwd: cwd.trim(),
-      modelByProvider: nextModelByProvider,
-    });
+    writeLastLaunch({ deviceId, cwd: cwd.trim() });
     const text = prompt.trim();
-    if (text) {
+    const images = attachments.attachments.map(({ blob, filename }) => ({ blob, filename }));
+    if (text || images.length) {
       try {
-        await postSessionInput(sessionId, {
+        const input = {
           text,
-          intent: "auto",
+          intent: "auto" as const,
           client_request_id: newClientRequestId(),
           model: model.trim() || null,
-        });
+        };
+        if (images.length) {
+          await postSessionInputMultipart(sessionId, { ...input, attachments: images });
+        } else {
+          await postSessionInput(sessionId, input);
+        }
       } catch (err) {
         setFirstInputFailure({
           sessionId,
@@ -315,9 +339,10 @@ export function useLaunchForm({
         return;
       }
     }
+    attachments.clear();
     setSubmitting(false);
     onLaunched(sessionId);
-  }, [canSubmit, deviceId, provider, model, modelByProvider, cwd, displayName, prompt, onLaunched]);
+  }, [canSubmit, deviceId, provider, model, cwd, displayName, prompt, attachments, onLaunched]);
 
   return {
     machinesQuery,
@@ -333,6 +358,7 @@ export function useLaunchForm({
     setCwd,
     prompt,
     setPrompt,
+    attachments,
     workspaces,
     filteredWorkspaces,
     workspaceSearch,

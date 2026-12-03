@@ -62,6 +62,7 @@ from zerg.services.live_session_inputs import list_recent_live_input_receipts_ca
 from zerg.services.live_session_inputs import load_live_input_receipt_by_client_request
 from zerg.services.live_session_inputs import record_live_input_receipt_best_effort
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
+from zerg.services.machines_directory import note_provider_launched
 from zerg.services.machines_directory import provider_not_ready_detail
 from zerg.services.managed_local_control import ManagedLocalSendResult
 from zerg.services.managed_local_control import answer_pause_request_on_managed_local_session
@@ -1404,6 +1405,7 @@ async def create_console_session_endpoint(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    note_provider_launched(int(current_user.id), provider)
     return ConsoleSessionCreateResponse(
         session_id=str(created.session_id),
         thread_id=str(created.thread_id),

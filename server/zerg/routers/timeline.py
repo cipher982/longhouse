@@ -58,6 +58,7 @@ from zerg.services.live_catalog_timeline import list_live_catalog_timeline
 from zerg.services.live_catalog_timeline import read_live_catalog_session
 from zerg.services.live_catalog_timeline import read_live_catalog_sessions
 from zerg.services.live_catalog_timeline import stream_live_catalog_timeline
+from zerg.services.machines_directory import recent_provider_order
 from zerg.services.machines_directory_stream import machines_directory_response
 from zerg.services.machines_directory_stream import stream_machines_directory
 from zerg.services.machines_summary import build_machines_summary
@@ -264,7 +265,11 @@ def list_browser_machines(
         enrollments = enrolled_machines(owner_id).get("enrollments", [])
     except CatalogReadError as exc:
         raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
-    return machines_directory_response(owner_id=owner_id, enrollments=enrollments)
+    return machines_directory_response(
+        owner_id=owner_id,
+        enrollments=enrollments,
+        provider_order=recent_provider_order(owner_id),
+    )
 
 
 def _read_enrollments(owner_id: int) -> list[dict]:

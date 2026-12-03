@@ -13,6 +13,13 @@ export interface ModelPickerProps {
   compact?: boolean;
   pickerRef?: RefObject<HTMLDetailsElement | null>;
   deviceLabels?: Record<string, string>;
+  /**
+   * Offer "Default" (send no model). A live session's composer keeps it: no
+   * model there means the session goes on with the one it has. The launch
+   * pane does not: a new session with no model runs whatever the machine's
+   * config says, which the reader cannot see, so it always names one.
+   */
+  allowDefault?: boolean;
 }
 
 const MODEL_TIME = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
@@ -43,6 +50,7 @@ export default function ModelPicker({
   compact = false,
   pickerRef: externalPickerRef,
   deviceLabels,
+  allowDefault = true,
 }: ModelPickerProps) {
   const internalPickerRef = useRef<HTMLDetailsElement | null>(null);
   const detailsRef = externalPickerRef ?? internalPickerRef;
@@ -89,6 +97,7 @@ export default function ModelPicker({
         remoteMachineLabel={remoteMachineLabel}
         onChange={onChange}
         choose={choose}
+        allowDefault={allowDefault}
       />
     );
   }
@@ -175,6 +184,7 @@ interface CompactModelPickerProps {
   remoteMachineLabel: (sourceDeviceId: string | null | undefined) => string | null;
   onChange: (model: string) => void;
   choose: (model: string) => void;
+  allowDefault: boolean;
 }
 
 // The composer's model chip. It sits at the bottom of the window, so its menu
@@ -192,6 +202,7 @@ function CompactModelPicker({
   remoteMachineLabel,
   onChange,
   choose,
+  allowDefault,
 }: CompactModelPickerProps) {
   useEffect(() => {
     const close = (event: Event) => {
@@ -236,7 +247,9 @@ function CompactModelPicker({
     ? models.find((recent) => recent.model === selectedModel)?.label ||
       starterModels.find((starter) => starter.model === selectedModel)?.label ||
       selectedModel
-    : "Default model";
+    : allowDefault
+      ? "Default model"
+      : "Choose a model";
   const hasListedOptions = models.length > 0 || starterModels.length > 0;
   return (
     <details ref={detailsRef} className="model-chip" data-testid={testId}>
@@ -293,18 +306,20 @@ function CompactModelPicker({
           );
         })}
         {hasListedOptions ? <div className="model-chip__divider" /> : null}
-        <button
-          type="button"
-          className={`model-chip__option${!selectedModel ? " is-selected" : ""}`}
-          aria-pressed={!selectedModel}
-          onClick={() => pick("")}
-        >
-          <span className="model-chip__option-copy">
-            <span className="model-chip__option-name">Default</span>
-            <small>{providerLabel}'s config on this machine decides</small>
-          </span>
-          {!selectedModel ? <CheckIcon /> : null}
-        </button>
+        {allowDefault ? (
+          <button
+            type="button"
+            className={`model-chip__option${!selectedModel ? " is-selected" : ""}`}
+            aria-pressed={!selectedModel}
+            onClick={() => pick("")}
+          >
+            <span className="model-chip__option-copy">
+              <span className="model-chip__option-name">Default</span>
+              <small>{providerLabel}'s config on this machine decides</small>
+            </span>
+            {!selectedModel ? <CheckIcon /> : null}
+          </button>
+        ) : null}
         <label className="model-chip__manual">
           <span>Other model id</span>
           <input

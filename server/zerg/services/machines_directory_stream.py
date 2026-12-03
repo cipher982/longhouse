@@ -18,6 +18,7 @@ from zerg.schemas.machines import MachineDirectoryResponse
 from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.machine_status import directory_entry_response
 from zerg.services.machines_directory import build_machines_directory
+from zerg.services.machines_directory import recent_provider_order
 from zerg.services.session_pubsub import TOPIC_MACHINES
 from zerg.services.session_pubsub import get_pubsub
 
@@ -25,10 +26,15 @@ from zerg.services.session_pubsub import get_pubsub
 _POLL_TIMEOUT_SECS = 5.0
 
 
-def machines_directory_response(*, owner_id: int, enrollments: list[dict[str, Any]]) -> MachineDirectoryResponse:
+def machines_directory_response(
+    *,
+    owner_id: int,
+    enrollments: list[dict[str, Any]],
+    provider_order: tuple[str, ...] = (),
+) -> MachineDirectoryResponse:
     """The served directory body, shared by the REST reads and the stream."""
 
-    entries = build_machines_directory(owner_id=owner_id, enrollments=enrollments)
+    entries = build_machines_directory(owner_id=owner_id, enrollments=enrollments, provider_order=provider_order)
     return MachineDirectoryResponse(machines=[directory_entry_response(entry.to_response()) for entry in entries])
 
 
@@ -72,7 +78,12 @@ async def stream_machines_directory(
                     enrollments = None
                 if enrollments is not None:
                     owed = False
-                    body = machines_directory_response(owner_id=owner_id, enrollments=enrollments).model_dump(mode="json")
+                    provider_order = await asyncio.to_thread(recent_provider_order, owner_id)
+                    body = machines_directory_response(
+                        owner_id=owner_id,
+                        enrollments=enrollments,
+                        provider_order=provider_order,
+                    ).model_dump(mode="json")
                     signature = _signature(body)
                     if signature != sent:
                         sent = signature
