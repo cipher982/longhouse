@@ -1724,6 +1724,29 @@
    "retryable": false
   }
  },
+ "session.input.link_late_event.v2": {
+  "declared_nulls": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "session.input.link_late_event.v2 has invalid parameters",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "empty": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "session.input.link_late_event.v2 has invalid parameters",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "extra": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "session.input.link_late_event.v2 has invalid parameters",
+   "retry_after_ms": null,
+   "retryable": false
+  }
+ },
  "session.input.queued.list.v2": {
   "declared_nulls": {
    "code": "invalid_request",
