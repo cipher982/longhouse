@@ -29,12 +29,48 @@ export interface UseComposerAttachmentsApi {
   clearError: () => void;
 }
 
-export function useComposerAttachments(): UseComposerAttachmentsApi {
+type UnsentAttachment = Pick<ComposerAttachment, "filename" | "mimeType" | "byteSize" | "blob">;
+
+/**
+ * Unsent images, per session, for the life of the page. The session composer
+ * remounts whenever the user opens another session; its text draft survives
+ * that in sessionStorage, and its images survive it here. Bytes are too large
+ * for sessionStorage, so a reload still drops them.
+ */
+const unsentAttachments = new Map<string, UnsentAttachment[]>();
+
+/** An explicit sign-out leaves nothing behind. */
+export function clearUnsentAttachments(): void {
+  unsentAttachments.clear();
+}
+
+let restoredCounter = 0;
+function withPreview(attachment: UnsentAttachment): ComposerAttachment {
+  restoredCounter += 1;
+  return {
+    ...attachment,
+    clientId: `att-kept-${restoredCounter}`,
+    previewUrl: URL.createObjectURL(attachment.blob),
+  };
+}
+
+/**
+ * `sessionId` keeps unsent images for that session across a remount; `keep`
+ * turns that off, as for the text draft, while a queued message is being
+ * edited (its images already have a durable home in the outbox).
+ */
+export function useComposerAttachments(
+  sessionId?: string,
+  keep = true,
+): UseComposerAttachmentsApi {
   // Ref is the source of truth so concurrent compress operations agree on the
   // current count; state mirrors it for render. React 18's batching makes a
   // pure setState(prev=>...) callback unreliable as a "read latest" path.
   const ref = useRef<ComposerAttachment[]>([]);
-  const [attachments, setAttachmentsState] = useState<ComposerAttachment[]>([]);
+  const [attachments, setAttachmentsState] = useState<ComposerAttachment[]>(() => {
+    ref.current = (sessionId ? unsentAttachments.get(sessionId) ?? [] : []).map(withPreview);
+    return [...ref.current];
+  });
   const [isCompressing, setIsCompressing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const counterRef = useRef(0);
@@ -46,12 +82,34 @@ export function useComposerAttachments(): UseComposerAttachmentsApi {
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
+    // A remount that found the previews already revoked (StrictMode's
+    // rehearsal unmount) takes the kept images again.
+    if (ref.current.length === 0 && sessionId) {
+      const kept = unsentAttachments.get(sessionId);
+      if (kept?.length) {
+        ref.current = kept.map(withPreview);
+        setAttachmentsState([...ref.current]);
+      }
+    }
     return () => {
       mountedRef.current = false;
       ref.current.forEach((a) => URL.revokeObjectURL(a.previewUrl));
       ref.current = [];
     };
-  }, []);
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!sessionId || !keep) return;
+    if (attachments.length > 0) {
+      unsentAttachments.set(
+        sessionId,
+        attachments.map(({ filename, mimeType, byteSize, blob }) => ({ filename, mimeType, byteSize, blob })),
+      );
+    } else {
+      unsentAttachments.delete(sessionId);
+    }
+  }, [attachments, keep, sessionId]);
 
   const addFiles = useCallback(
     async (files: FileList | File[]) => {

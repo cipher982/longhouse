@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { ApiError } from "@/shared/api/base";
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import { SessionChat, type SessionChatTarget } from "../SessionChat";
+import { clearComposerDrafts } from "../composerDraft";
 import type { SessionLockInfo } from "@/shared/api/index";
 import type { TimelineItem } from "@/shared/session/model";
 import { makeSessionStateFacts } from "@/shared/test/sessionState";
@@ -216,6 +217,7 @@ describe("SessionChat", () => {
     });
     fetchWithRefreshMock.mockReset();
     window.sessionStorage.clear();
+    clearComposerDrafts();
     requestMock.mockReset();
     writeTextMock.mockReset();
     writeTextMock.mockResolvedValue(undefined);
@@ -1779,6 +1781,25 @@ describe("SessionChat", () => {
       Array.from(new Uint8Array(attachmentBytes)),
     ).toEqual(bytes);
     second.unmount();
+  });
+  it("keeps an unsent image when the user opens another session and comes back", async () => {
+    const user = userEvent.setup();
+    const session = makeSession({
+      provider: "codex",
+      capabilities: { attach_images: true },
+    });
+    const first = renderSessionChat({ chatMode: "managed_local", session });
+    const input = first.container.querySelector('input[type="file"]') as HTMLInputElement | null;
+    expect(input).toBeTruthy();
+    await user.upload(input!, new File([new Uint8Array([1, 2, 3])], "screenshot.png", { type: "image/png" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /send/i })).toBeEnabled());
+    // Opening another session unmounts this composer (it is keyed by session).
+    first.unmount();
+
+    renderSessionChat({ chatMode: "managed_local", session });
+    // An image alone is enough to send, so Send is live again with no text.
+    await waitFor(() => expect(screen.getByRole("button", { name: /send/i })).toBeEnabled());
+    expect(screen.getByLabelText("Next instruction")).toHaveValue("");
   });
   it("routes attachment-only sends through multipart with empty text", async () => {
     const user = userEvent.setup();

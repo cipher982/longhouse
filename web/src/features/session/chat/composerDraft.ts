@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import { clearUnsentAttachments } from "./useComposerAttachments";
+
 const DRAFT_PREFIX = "longhouse:composer-draft:";
 
 function readDraft(sessionId: string): string {
@@ -37,6 +39,7 @@ export function useComposerDraft(
 
 /** An explicit sign-out leaves nothing behind. */
 export function clearComposerDrafts(): void {
+  clearUnsentAttachments();
   try {
     for (const key of Object.keys(window.sessionStorage)) {
       if (key.startsWith(DRAFT_PREFIX)) window.sessionStorage.removeItem(key);

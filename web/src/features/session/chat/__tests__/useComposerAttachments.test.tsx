@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { clearComposerDrafts } from "../composerDraft";
 import { useComposerAttachments } from "../useComposerAttachments";
 
 vi.mock("../imageCompression", () => ({
@@ -97,5 +98,54 @@ describe("useComposerAttachments", () => {
     act(() => result.current.clear());
     expect(result.current.attachments).toHaveLength(0);
     expect(URL.revokeObjectURL).toHaveBeenCalled();
+  });
+
+  describe("kept per session across a remount", () => {
+    beforeEach(() => clearComposerDrafts());
+
+    it("brings back unsent images when the session's composer mounts again", async () => {
+      const first = renderHook(() => useComposerAttachments("sess-a"));
+      await act(async () => {
+        await first.result.current.addFiles([makeFile("shot.png", "image/png")]);
+      });
+      expect(first.result.current.attachments).toHaveLength(1);
+      first.unmount();
+
+      const again = renderHook(() => useComposerAttachments("sess-a"));
+      expect(again.result.current.attachments.map((a) => a.filename)).toEqual(["shot.png"]);
+
+      // Another session starts empty.
+      const other = renderHook(() => useComposerAttachments("sess-b"));
+      expect(other.result.current.attachments).toEqual([]);
+    });
+
+    it("forgets them once they are sent (cleared)", async () => {
+      const first = renderHook(() => useComposerAttachments("sess-a"));
+      await act(async () => {
+        await first.result.current.addFiles([makeFile("shot.png", "image/png")]);
+      });
+      act(() => first.result.current.clear());
+      first.unmount();
+      expect(renderHook(() => useComposerAttachments("sess-a")).result.current.attachments).toEqual([]);
+    });
+
+    it("keeps nothing while a queued message is being edited", async () => {
+      const first = renderHook(() => useComposerAttachments("sess-a", false));
+      await act(async () => {
+        await first.result.current.addFiles([makeFile("shot.png", "image/png")]);
+      });
+      first.unmount();
+      expect(renderHook(() => useComposerAttachments("sess-a")).result.current.attachments).toEqual([]);
+    });
+
+    it("drops them on sign-out", async () => {
+      const first = renderHook(() => useComposerAttachments("sess-a"));
+      await act(async () => {
+        await first.result.current.addFiles([makeFile("shot.png", "image/png")]);
+      });
+      first.unmount();
+      clearComposerDrafts();
+      expect(renderHook(() => useComposerAttachments("sess-a")).result.current.attachments).toEqual([]);
+    });
   });
 });

@@ -780,7 +780,6 @@ export function SessionChat({
   const isComposerDisabled = Boolean(composerDisabledReason);
   const attachImagesEnabled =
     isManagedLocal && Boolean(session.capabilities?.attach_images);
-  const composerAttachments = useComposerAttachments();
   const hasHadComposer = useRef(false);
   if (!isComposerDisabled) hasHadComposer.current = true;
   const retainDockComposer =
@@ -791,6 +790,7 @@ export function SessionChat({
   const isMobileComposer = useMediaQuery("(max-width: 767px)");
   const [editingPendingId, setEditingPendingId] = useState<string | null>(null);
   const [draft, setDraft] = useComposerDraft(session.id, editingPendingId === null);
+  const composerAttachments = useComposerAttachments(session.id, editingPendingId === null);
   const [selectedModel, setSelectedModel] = useState(
     () => session.selected_model?.trim() ?? "",
   );
