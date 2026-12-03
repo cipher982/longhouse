@@ -36,18 +36,16 @@ every step there, and removes it on exit. A release therefore never sweeps
 another checkout's unpushed work into the tag.
 
 What it does, in order (each step's details and reasons are in the script):
-bump every manifest in `.bumpversion.toml`; commit and run `make test-ci` on that
-exact commit under the heavy-build lock (do not wrap `make release` in your own
-`lockf`); push the candidate to `main` by exact SHA; wait on `CI`, `Release` and
+bump every manifest in `.bumpversion.toml` and commit; push the candidate to
+`main` by exact SHA (no local tests: CI on that SHA is the gate); wait on `CI`, `Release` and
 `Launch Gate` for that SHA plus a matching build on the canary
 (`scripts/ops/launch-readiness.py --skip-demo`); `gh release create`, which fires
 `publish.yml` (PyPI wheel) and `local-runtime-release.yml` (engine and CLI
 binaries, signed and notarized DMG); then verify the release assets and that
 both notarization fields read `notarized`. A failed release is safe to rerun
 with the same `VERSION`: the script resumes from the unpushed bump kept at
-`refs/longhouse/release-candidates/<version>` and skips a validation that
-already passed (`RELEASE_REVALIDATE=1` forces it). It refuses when the tag
-already exists.
+`refs/longhouse/release-candidates/<version>`. It refuses when the tag already
+exists.
 
 ## Verify an install
 

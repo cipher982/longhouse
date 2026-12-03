@@ -19,11 +19,10 @@ removes it on exit, success or failure. The primary checkout is not involved.
      Note: this is the release version, not the per-commit build identity.
      Build identity advances on every commit; release version only moves
      when you run this script.
-   2. Commits the versioned candidate locally and runs the full validation
-      (`make test-ci`) under the shared heavy-build lock. Only this step holds
-      the lock; the rest of the release waits on GitHub, so other agents' builds
-      are not blocked for the few minutes that takes.
-   3. Pushes the validated candidate to main.
+   2. Commits the versioned candidate locally. Nothing runs tests here: CI
+      already ran on every commit under it, and step 4 waits for CI on the
+      candidate's exact SHA.
+   3. Pushes the candidate to main.
    4. Waits for exact-SHA CI, deploy, installer, and live-surface gates (hosted QA runs
       asynchronously and gates production promotion, not the release).
    5. Creates the GitHub release with tag VERSION (fires publish.yml + local-runtime-release.yml).
@@ -59,8 +58,8 @@ if [[ -z "${LONGHOUSE_RELEASE_CHECKOUT:-}" ]]; then
   git -C "$ROOT" fetch --quiet origin main
   REMOTE_HEAD="$(git -C "$ROOT" rev-parse origin/main)"
   # Releases took a median 28 min and up to 77 min (v0.1.68..v0.1.75, bump commit to
-  # release workflows done), and single steps block much longer (the heavy-build lock
-  # wait, the 2 h gate wait, up to 6 h of notarization). No fixed TTL holds a live
+  # release workflows done), and single steps block much longer (the
+  # 2 h gate wait, up to 6 h of notarization). No fixed TTL holds a live
   # release without also holding a dead one for hours, so the keepalive renews it every
   # minute while this script lives; the 10 min TTL only bounds a stopped keepalive (a
   # hung or suspended run), and a release that dies frees it at once.
@@ -129,7 +128,7 @@ if git -C "$ROOT" ls-remote --tags origin "refs/tags/$VERSION" | grep -q "$VERSI
 fi
 
 if [[ "$CURRENT_VERSION" == "$PYVER" ]]; then
-  echo "All manifests are already at $PYVER; reusing the current candidate and validating it again."
+  echo "All manifests are already at $PYVER; reusing the current candidate."
 else
   if ! command -v bump-my-version >/dev/null 2>&1; then
     echo "bump-my-version not found on PATH. Install with: uv tool install bump-my-version" >&2
@@ -182,48 +181,14 @@ BUMP_SHA="$(git -C "$ROOT" rev-parse HEAD)"
 echo "Versioned candidate: ${BUMP_SHA:0:10}"
 lh_ring_lock_renew 600 "$BUMP_SHA" >/dev/null || true  # the lock's status names the candidate
 
-# The validation is the one heavy step of a release; everything after it waits on
-# GitHub. Hold the machine-wide heavy-build lock for this step only, so other
-# agents can build while the gates and notarization run (an outer
-# `lockf <lock> make release` wrapper is detected, not deadlocked on).
-. "$ROOT/scripts/lib/heavy-build-lock.sh"
-
-# The isolated guest defaults to 2 CPU / 4 GiB, sized for cube's shared pods. A
-# release holds the lock alone on a 16-core laptop; the 4 GiB ceiling is what
-# OOM-killed rustc mid-validation on 2026-09-29 (v0.1.58) after ~30 minutes of
-# swap thrash. Callers can still override either value.
-docker_cpus="$(docker info --format '{{.NCPU}}' 2>/dev/null || true)"
-[[ "$docker_cpus" =~ ^[0-9]+$ ]] || docker_cpus=8
-export LONGHOUSE_TEST_CPUS="${LONGHOUSE_TEST_CPUS:-$(( docker_cpus < 8 ? docker_cpus : 8 ))}"
-export LONGHOUSE_TEST_MEMORY="${LONGHOUSE_TEST_MEMORY:-8g}"
-
-# A resume (same version, candidate already committed) must not repeat a
-# validation the exact commit already passed: v0.1.58's gate failed after a green
-# validation and a retry would have paid it again. The stamp is keyed by commit
-# SHA in the clone's git common dir (the release checkout is disposable), written
-# only once make test-ci succeeded and left the tree clean (below), so an edited
-# candidate has a new SHA and revalidates, and a validation that dirtied the tree
-# is never stamped.
-VALIDATED_STAMP="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)/release-validated/$BUMP_SHA"
-if [[ -z "${RELEASE_REVALIDATE:-}" && -f "$VALIDATED_STAMP" ]]; then
-  echo "Candidate ${BUMP_SHA:0:10} already passed make test-ci ($(cat "$VALIDATED_STAMP")); skipping. RELEASE_REVALIDATE=1 forces it."
-else
-  echo "Running full release validation on the exact candidate commit..."
-  lh_run_heavy bash -c 'cd "$1" && make test-ci' _ "$ROOT"
-  NEEDS_STAMP=1
-fi
-
-if ! git -C "$ROOT" diff --quiet || ! git -C "$ROOT" diff --cached --quiet; then
-  echo "Release validation changed tracked files. Commit the generated updates, then rerun the same release." >&2
-  exit 1
-fi
-if [[ -n "${NEEDS_STAMP:-}" ]]; then
-  mkdir -p "$(dirname "$VALIDATED_STAMP")"
-  date -u +%Y-%m-%dT%H:%M:%SZ > "$VALIDATED_STAMP"
-fi
+# No local validation: the bump changes only version strings, every commit it
+# sits on already ran CI on main, and the gates below wait for CI, Release and
+# Launch Gate on this exact SHA before anything is tagged. The local `make
+# test-ci` that ran here repeated that CI (11-13 min) and failed v0.1.87 four
+# times on a slow-disk timeout CI did not have (2026-12-03).
 
 # A candidate that needed no bump commit is already on origin/main; other
-# agents landing on top of it during validation must not fail the release.
+# agents landing on top of it must not fail the release.
 lh_ring_lock_renew 600 "$BUMP_SHA" >/dev/null || {
   echo "This run no longer holds the release lock (above); not pushing. Rerun make release VERSION=$VERSION." >&2
   exit 1
@@ -234,7 +199,7 @@ if git -C "$ROOT" merge-base --is-ancestor "$BUMP_SHA" origin/main; then
 # Race-safe: only push if origin/main hasn't moved since the clean check above.
 # If another agent pushed in between, bail out so they can land and we retry.
 elif echo "Pushing versioned candidate to main..." && ! git -C "$ROOT" push origin "$BUMP_SHA:refs/heads/main"; then
-  # Other agents land on main during the validation. When the bump
+  # Other agents land on main meanwhile. When the bump
   # commit is the only local commit, replay it onto origin/main: that only
   # adds already-pushed work, and the exact-SHA CI and deploy gates below run
   # on the rebased candidate before any release is created.

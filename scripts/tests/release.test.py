@@ -8,50 +8,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = (ROOT / "scripts" / "ops" / "release.sh").read_text(encoding="utf-8")
-HEAVY_LOCK_LIB = (ROOT / "scripts" / "lib" / "heavy-build-lock.sh").read_text(encoding="utf-8")
 
 
-def test_full_validation_gates_candidate_push() -> None:
-    bump = SOURCE.index("bump-my-version bump")
+def test_the_release_runs_no_tests_of_its_own() -> None:
+    # CI on the candidate's exact SHA is the gate (below). A local `make test-ci`
+    # repeated it and failed v0.1.87 four times on a timeout CI did not have.
+    assert "make test" not in SOURCE
+    assert "heavy-build-lock" not in SOURCE
     commit = SOURCE.index('git -C "$ROOT" commit')
-    validation = SOURCE.index("make test-ci'")
     push = SOURCE.index('git -C "$ROOT" push')
-
-    assert bump < commit < validation < push
-
-
-def test_the_lock_is_kept_like_every_other_holder() -> None:
-    assert '. "$ROOT/scripts/lib/heavy-build-lock.sh"' in SOURCE
-    assert 'lockf -k "$HEAVY_BUILD_LOCK"' in HEAVY_LOCK_LIB
-
-
-def test_only_the_validation_holds_the_heavy_build_lock() -> None:
-    validation = SOURCE.index("run_heavy bash -c 'cd \"$1\" && make test-ci'")
     gates = SOURCE.index('echo "Waiting for pre-release exact-SHA gates')
-
-    # The lock is taken by the validation step alone: never around the gate,
-    # publish, or notarization waits that follow it.
-    assert SOURCE.count("run_heavy ") == 1  # the one call (lh_run_heavy, from scripts/lib/heavy-build-lock.sh)
-    assert validation < gates
-    assert "heavy_lock_held_by_ancestor" in HEAVY_LOCK_LIB  # an outer lockf wrapper must not deadlock us
-
-
-def test_a_resume_skips_validation_the_exact_commit_already_passed() -> None:
-    stamp = SOURCE.index('VALIDATED_STAMP="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)/release-validated/$BUMP_SHA"')
-    validation = SOURCE.index("run_heavy bash -c 'cd \"$1\" && make test-ci'")
-    clean_check = SOURCE.index("Release validation changed tracked files")
-    write = SOURCE.index('> "$VALIDATED_STAMP"')
-    push = SOURCE.index('git -C "$ROOT" push')
-
-    # Keyed by commit SHA, written only after test-ci returned (set -e) AND the
-    # validation left the tree clean, and the candidate push comes after all of it.
-    assert stamp < validation < clean_check < write < push
-    assert 'RELEASE_REVALIDATE' in SOURCE
-
-
-def test_validation_guest_is_sized_for_the_laptop_not_cubes_shared_pods() -> None:
-    assert "docker_cpus < 8 ? docker_cpus : 8" in SOURCE  # never more CPUs than the Docker VM has
-    assert 'LONGHOUSE_TEST_MEMORY="${LONGHOUSE_TEST_MEMORY:-8g}"' in SOURCE
+    release_create = SOURCE.index("gh release create")
+    assert commit < push < gates < release_create
 
 
 def test_pre_release_gate_precedes_github_release_and_skips_only_release_evidence() -> None:
@@ -160,13 +128,14 @@ elif name == "docker":
 
 LANE_STUBS = {
     # The lane runs whatever the fixture origin holds: the real release.sh and libraries, stubs for the rest.
-    "scripts/ops/launch-readiness.py": "#!/usr/bin/env python3\nimport sys, os\n"
-                                       "open(os.environ['FIXTURE_ROOT'] + '/readiness', 'a').write(' '.join(sys.argv[1:3]) + '\\n')\n",
-    "Makefile": "test-ci:\n"
-                "\tgit rev-parse HEAD >> $(FIXTURE_ROOT)/validated\n"
-                "\tpwd >> $(FIXTURE_ROOT)/validated_in\n"
-                "\tpython3 scripts/ops/ring_lock.py status release >> $(FIXTURE_ROOT)/lock_during\n"
-                "\ttest \"$(FIXTURE_TESTCI_FAIL)\" != 1\n",
+    # The gate wait records the SHA it waits on, the checkout it runs in and the release lock while it holds it.
+    "scripts/ops/launch-readiness.py": "#!/usr/bin/env python3\nimport os, subprocess, sys\n"
+                                       "root = os.environ['FIXTURE_ROOT']\n"
+                                       "open(root + '/readiness', 'a').write(' '.join(sys.argv[1:3]) + '\\n')\n"
+                                       "open(root + '/readiness_in', 'a').write(os.getcwd() + '\\n')\n"
+                                       "lock = subprocess.run([sys.executable, 'scripts/ops/ring_lock.py', 'status', 'release'],\n"
+                                       "                      capture_output=True, text=True).stdout\n"
+                                       "open(root + '/lock_during', 'a').write(lock)\n",
 }
 
 
@@ -183,7 +152,7 @@ class ReleaseFixture:
         files = {path: body.format(v="0.1.1") for path, body in VERSION_FILES.items()}
         files.update(LANE_STUBS)
         for rel in ("scripts/ops/release.sh", "scripts/ops/ring_lock.py", "scripts/lib/ring-lock.sh",
-                    "scripts/lib/exact-checkout.sh", "scripts/lib/heavy-build-lock.sh"):
+                    "scripts/lib/exact-checkout.sh"):
             files[rel] = (ROOT / rel).read_text()
         for rel, body in files.items():
             path = self.work / rel
@@ -194,6 +163,11 @@ class ReleaseFixture:
         self.git(self.work, "add", "-A")
         self.git(self.work, "commit", "-q", "-m", "fixture")
         self.git(self.work, "push", "-q", "origin", "main")
+        # Pushes fail while this file exists.
+        self.reject_pushes = self.root / "reject-pushes"
+        hook = self.origin / "hooks" / "pre-receive"
+        hook.write_text(f"#!/bin/sh\ntest ! -e '{self.reject_pushes}'\n")
+        hook.chmod(0o755)
         self.bin.mkdir()
         for name in ("bump-my-version", "gh", "docker", "uv", "cargo"):
             (self.bin / name).write_text(STUB)
@@ -213,7 +187,6 @@ class ReleaseFixture:
             # bump-my-version runs in the release checkout, whatever its path: it rewrites relative paths.
             "FIXTURE_VERSION_FILES": ":".join(VERSION_FILES),
             "LONGHOUSE_EXACT_CHECKOUT_PARENT": str(self.lanes),
-            "LONGHOUSE_HEAVY_BUILD_LOCK": str(self.root / "heavy.lock"),
             "RELEASE_SETTLE_SECONDS": "0",
             **env,
         })
@@ -251,8 +224,8 @@ def test_release_runs_from_a_disposable_checkout_pushes_the_bump_and_tags_that_e
         assert f.git(f.origin, "log", "-1", "--format=%s", "main") == "Bump version to 0.1.2"
         assert 'version = "0.1.2"' in f.git(f.origin, "show", "main:server/pyproject.toml")
         assert ["release", "create", "v0.1.2", "--target", bump] == f.gh_calls()[[c[:2] for c in f.gh_calls()].index(["release", "create"])][:5]
-        assert f.read("validated") == [bump]  # make test-ci ran on the exact candidate
-        [lane] = f.read("validated_in")
+        assert f.read("readiness")[0] == f"--sha {bump}"  # the gates waited on the exact candidate
+        lane = f.read("readiness_in")[0]
         assert Path(lane).parent == f.lanes and lane != str(f.work), lane
         lock = "\n".join(f.read("lock_during"))
         assert "release held by" in lock and "make release v0.1.2" in lock and bump[:12] in lock, lock
@@ -264,17 +237,20 @@ def test_release_runs_from_a_disposable_checkout_pushes_the_bump_and_tags_that_e
         f.close()
 
 
-def test_a_failed_validation_cleans_up_and_a_rerun_resumes_the_same_candidate() -> None:
+def test_a_failed_push_keeps_the_candidate_and_a_rerun_resumes_it() -> None:
     f = ReleaseFixture()
     try:
-        failed = f.release(FIXTURE_TESTCI_FAIL="1")
+        f.reject_pushes.touch()
+        failed = f.release()
         assert failed.returncode != 0
+        assert "Push failed" in failed.stderr, failed.stdout + failed.stderr
         before = f.git(f.origin, "rev-parse", "main")
         assert f.git(f.origin, "log", "-1", "--format=%s", "main") == "fixture"  # nothing pushed
-        [candidate] = f.read("validated")
-        assert f.git(f.work, "rev-parse", "refs/longhouse/release-candidates/v0.1.2") == candidate
+        assert f.read("readiness") == []  # no gate waited on an unpushed commit
+        candidate = f.git(f.work, "rev-parse", "refs/longhouse/release-candidates/v0.1.2")
         f.assert_nothing_left()
 
+        f.reject_pushes.unlink()
         resumed = f.release()
         assert resumed.returncode == 0, resumed.stdout + resumed.stderr
         assert f"Resuming v0.1.2 from its unpushed candidate {candidate[:10]}" in resumed.stdout
@@ -296,7 +272,7 @@ def test_a_second_release_refuses_while_one_is_in_flight() -> None:
         result = f.release()
         assert result.returncode == 1
         assert "ring-lock: REFUSED: release held by" in result.stderr and "make release v0.1.9" in result.stderr
-        assert f.read("validated") == [] and not (f.lanes.exists() and any(f.lanes.iterdir()))
+        assert f.read("readiness") == [] and not (f.lanes.exists() and any(f.lanes.iterdir()))
         assert f.git(f.origin, "log", "-1", "--format=%s", "main") == "fixture"
     finally:
         f.close()
@@ -349,11 +325,7 @@ def test_heavy_build_lock_reports_holder_and_times_out() -> None:
 
 
 if __name__ == "__main__":
-    test_full_validation_gates_candidate_push()
-    test_the_lock_is_kept_like_every_other_holder()
-    test_only_the_validation_holds_the_heavy_build_lock()
-    test_a_resume_skips_validation_the_exact_commit_already_passed()
-    test_validation_guest_is_sized_for_the_laptop_not_cubes_shared_pods()
+    test_the_release_runs_no_tests_of_its_own()
     test_pre_release_gate_precedes_github_release_and_skips_only_release_evidence()
     test_final_launch_readiness_also_skips_only_the_demo()
     test_release_dispatches_only_path_filtered_gates_missing_for_exact_sha()
@@ -361,7 +333,7 @@ if __name__ == "__main__":
     test_same_version_resumes_a_pushed_candidate()
     test_release_fetches_remote_branch_before_building_changelog()
     test_release_runs_from_a_disposable_checkout_pushes_the_bump_and_tags_that_exact_sha()
-    test_a_failed_validation_cleans_up_and_a_rerun_resumes_the_same_candidate()
+    test_a_failed_push_keeps_the_candidate_and_a_rerun_resumes_it()
     test_a_second_release_refuses_while_one_is_in_flight()
     test_heavy_build_lock_reports_holder_and_times_out()
     print("release tests passed")

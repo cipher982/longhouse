@@ -676,7 +676,7 @@ check-push-readiness: ## Before pushing: stale duplicate commits on main and ver
 install-precommit-autofix: ## Once per clone: self-staging pre-commit shims; retires only its own obsolete pre-push hook
 	@./scripts/ops/install-precommit-autofix.sh
 
-test-ci: ## Broad pre-release CI check (about 7 min in the release guest; not required for every push)
+test-ci: ## Broad local check: backend, frontend, engine, wheel, shipper (CI covers the same on every push; the release no longer runs it)
 	$(MAKE) validate
 	$(MAKE) import-smoke
 	$(MAKE) test TEST=
