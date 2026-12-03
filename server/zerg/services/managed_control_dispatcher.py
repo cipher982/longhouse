@@ -31,6 +31,12 @@ MANAGED_CONTROL_TRANSPORT_ENGINE_CHANNEL = "engine_channel"
 MANAGED_CONTROL_TRANSPORT_NONE = "none"
 MANAGED_CONTROL_UNAVAILABLE_ERROR = "Managed control channel is not connected or does not advertise this capability"
 
+# Commands whose one record is the caller's input receipt. They check the lease
+# and carry its grant but write no control operation; the engine's durable
+# command receipt fences a reused command id. Every other controlled command
+# reserves and finishes an operation row in catalogd.
+_RECEIPT_RECORDED_COMMANDS = frozenset({MANAGED_CONTROL_COMMAND_SEND_TEXT, MANAGED_CONTROL_COMMAND_STEER_TEXT})
+
 
 # Why a dispatch failed, as structure rather than prose.
 #
@@ -153,6 +159,42 @@ def _engine_command_id(
     return f"managed-control:{getattr(session, 'id')}:{command}:{digest}"
 
 
+async def _read_catalog_managed_control_grant(
+    *,
+    session: AgentSession,
+    command_type: str,
+    capability: str,
+) -> tuple[Mapping[str, Any] | None, str | None]:
+    """Validate the lease and return its grant without writing an operation."""
+
+    from zerg.services.catalogd_supervisor import get_catalogd_client
+
+    catalogd = get_catalogd_client()
+    device_id = _session_device_id(session)
+    if catalogd is None or device_id is None:
+        return None, "control_unavailable"
+    try:
+        result = await catalogd.call(
+            "control.grant.read.v2",
+            {
+                "session_id": str(getattr(session, "id")),
+                "device_id": device_id,
+                "provider": str(getattr(session, "provider", "") or "").strip().lower() or "unknown",
+                "capability": capability,
+            },
+            timeout_seconds=1.0,
+        )
+    except Exception:
+        logger.warning("Failed to read the managed-control grant for session %s", getattr(session, "id", None), exc_info=True)
+        return None, "control_unavailable"
+    grant = _normalize_catalog_control_grant(result.get("grant"))
+    if result.get("allowed") is not True or grant is None:
+        reason = str(result.get("reason") or "control_unavailable")
+        logger.info("Managed control %s refused for session %s: %s", command_type, getattr(session, "id", None), reason)
+        return None, reason
+    return grant, None
+
+
 async def _prepare_catalog_managed_control_operation(
     *,
     owner_id: int,
@@ -162,7 +204,7 @@ async def _prepare_catalog_managed_control_operation(
     capability: str,
     payload: Mapping[str, Any],
     timeout_secs: int,
-) -> tuple[str, Mapping[str, Any]] | None:
+) -> tuple[tuple[str, Mapping[str, Any]] | None, str | None]:
     """Atomically validate the lease and reserve the command in catalogd."""
 
     from zerg.services.catalogd_supervisor import get_catalogd_client
@@ -359,27 +401,35 @@ async def dispatch_managed_control_command(
         )
         prepared_operation_id = None
         if action is not None and command_type is not None and command_id is not None:
-            prepared, prepare_reason = await _prepare_catalog_managed_control_operation(
-                owner_id=owner_id,
-                session=session,
-                command_type=command_type,
-                command_id=command_id,
-                capability=action,
-                payload={
-                    "provider": str(getattr(session, "provider", "") or "").strip().lower(),
-                    **dispatch_payload,
-                },
-                timeout_secs=timeout_secs,
-            )
-            if prepared is None:
+            grant: Mapping[str, Any] | None
+            if command_type in _RECEIPT_RECORDED_COMMANDS:
+                grant, refusal = await _read_catalog_managed_control_grant(
+                    session=session,
+                    command_type=command_type,
+                    capability=action,
+                )
+            else:
+                prepared, refusal = await _prepare_catalog_managed_control_operation(
+                    owner_id=owner_id,
+                    session=session,
+                    command_type=command_type,
+                    command_id=command_id,
+                    capability=action,
+                    payload={
+                        "provider": str(getattr(session, "provider", "") or "").strip().lower(),
+                        **dispatch_payload,
+                    },
+                    timeout_secs=timeout_secs,
+                )
+                prepared_operation_id, grant = prepared if prepared is not None else (None, None)
+            if grant is None:
                 return ManagedControlDispatchResult(
                     ok=False,
                     transport=MANAGED_CONTROL_TRANSPORT_NONE,
                     error=MANAGED_CONTROL_UNAVAILABLE_ERROR,
                     failure_kind=DISPATCH_FAILURE_PRECONDITION,
-                    failure_reason=prepare_reason,
+                    failure_reason=refusal,
                 )
-            prepared_operation_id, grant = prepared
             run_id = str(grant["run_id"])
             dispatch_payload["longhouse_control_grant"] = {
                 "connection_id": grant["connection_id"],
@@ -499,11 +549,10 @@ async def _dispatch_engine_channel(
                 },
             )
         else:
-            # Keep the catalog operation running until the same command
-            # identity is reconciled. The engine may have accepted the frame
-            # before the response was lost; finishing it as failed would
-            # discard the durable reconciliation boundary and make a later
-            # retry indistinguishable from a new provider side effect.
+            # Leave the outcome unknown: an operation stays running, and a
+            # send's receipt records delivery_unknown, which a same-id replay
+            # never re-dispatches. The engine may have accepted the frame
+            # before the response was lost.
             message = (
                 "Machine Agent control command outcome is indeterminate; it was not replayed: "
                 f"{response.error or 'the control response was lost'}"

@@ -46,6 +46,8 @@ _SAFE_RETRY_METHODS = {
     "notification.apns.device.upsert.v2",
     "notification.apns.live_activity.upsert.v2",
     "notification.apns.live_activity.end.v2",
+    # A pure read of the current lease.
+    "control.grant.read.v2",
     # Both control mutations are caller-keyed and exact/idempotent. A replay
     # returns the reserved grant or observes the already-terminal operation.
     "control.command.prepare.v2",

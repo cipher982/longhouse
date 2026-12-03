@@ -78,7 +78,7 @@ def _seed_live_control_lease(
 ) -> _SeededControlLease:
     """Leave in the live catalog what a Helm launch leaves there.
 
-    ``control.command.prepare.v2`` refuses a command unless all three pieces are
+    catalogd's grant check refuses a command unless all three pieces are
     present: an open run on the primary thread, an attached connection carrying
     the adapter's own identity, and the control fact that identity published.
     Seeding is direct rather than driven through a heartbeat because the
@@ -226,6 +226,15 @@ def _read_control_operation(database_path: Path, *, command_id: str) -> dict[str
                 "result": json.loads(operation.result_json) if operation.result_json else None,
                 "error": json.loads(operation.error_json) if operation.error_json else None,
             }
+    finally:
+        engine.dispose()
+
+
+def _control_operation_count(database_path: Path, *, session_id: UUID) -> int:
+    engine = create_catalog_engine(database_path)
+    try:
+        with Session(engine) as db:
+            return db.query(LiveMachineControlOperation).filter(LiveMachineControlOperation.session_id == str(session_id)).count()
     finally:
         engine.dispose()
 
@@ -577,35 +586,29 @@ def test_dispatch_managed_control_command_uses_engine_channel_when_connected(liv
 
 
 def test_dispatch_managed_control_command_records_the_operation_in_the_live_catalog(live_catalog):  # noqa: F811
-    """A dispatch leaves one durable operation behind, written by catalogd.
+    """An interrupt leaves one durable operation behind, written by catalogd.
 
-    This used to stand up a private live-store database and an inline write
-    serializer, and assert the API process wrote the operation row itself. That
-    write only happens when ``live_catalog_enabled()`` is false, which on a
-    Runtime Host it never is, so the assertion described a branch production
-    does not take. On the live catalog the operation is reserved by
-    ``control.command.prepare.v2`` before the frame goes out and finished by
-    ``control.operation.finish.v2`` when the engine answers -- a write the API
-    process never performs itself. Same claim, real path: one daemon, one lease,
-    and the row read back out of the live catalog.
+    ``control.command.prepare.v2`` reserves it before the frame goes out and
+    ``control.operation.finish.v2`` finishes it when the engine answers -- a
+    write the API process never performs itself.
     """
 
     database_path, _socket_path = catalogd_supervisor.catalogd_paths()
     session_id = uuid4()
     lease = _seed_live_control_lease(database_path, session_id=session_id)
     session = _session(id=session_id)
-    command_id = f"managed-control:{session_id}:session.send_text:req-live-catalog"
+    command_id = f"managed-control:{session_id}:session.interrupt:req-live-catalog"
 
     async def _run():
         await _clear_machine_registry()
         try:
-            websocket = await _connect_fake_engine(owner_id=42, supports=["codex.send"])
+            websocket = await _connect_fake_engine(owner_id=42, supports=["codex.interrupt"])
             completer = asyncio.create_task(
                 _complete_first_machine_command(
                     websocket,
                     {
                         "ok": True,
-                        "result": {"exit_code": 0, "stdout": "accepted", "stderr": ""},
+                        "result": {"exit_code": 0, "stdout": "interrupted", "stderr": ""},
                     },
                 )
             )
@@ -614,8 +617,8 @@ def test_dispatch_managed_control_command_records_the_operation_in_the_live_cata
                 owner_id=42,
                 session=session,
                 timeout_secs=15,
-                command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
-                payload={"text": "continue"},
+                command_type=MANAGED_CONTROL_COMMAND_INTERRUPT,
+                payload={},
                 request_id="req-live-catalog",
             )
             await completer
@@ -623,15 +626,7 @@ def test_dispatch_managed_control_command_records_the_operation_in_the_live_cata
             assert result.ok is True
             assert result.transport == MANAGED_CONTROL_TRANSPORT_ENGINE_CHANNEL
             assert websocket.sent[0]["command_id"] == command_id
-            # catalogd resolved this grant from the seeded lease; the test never
-            # tells the dispatcher what identity to carry.
-            assert websocket.sent[0]["payload"]["longhouse_control_grant"] == {
-                "connection_id": lease.adapter_connection_id,
-                "catalog_connection_id": lease.catalog_connection_id,
-                "run_id": str(lease.run_id),
-                "lease_generation": lease.lease_generation,
-                "identity_source": "adapter_bound",
-            }
+            assert websocket.sent[0]["payload"]["longhouse_control_grant"] == _expected_control_grant(lease)
         finally:
             await _clear_machine_registry()
 
@@ -642,31 +637,137 @@ def test_dispatch_managed_control_command_records_the_operation_in_the_live_cata
     assert operation["session_id"] == str(session_id)
     assert operation["device_id"] == "cinder"
     assert operation["provider"] == "codex"
-    assert operation["command_type"] == MANAGED_CONTROL_COMMAND_SEND_TEXT
+    assert operation["command_type"] == MANAGED_CONTROL_COMMAND_INTERRUPT
     assert operation["status"] == "succeeded"
-    assert operation["result"] == {"exit_code": 0, "stdout": "accepted", "stderr": ""}
+    assert operation["result"] == {"exit_code": 0, "stdout": "interrupted", "stderr": ""}
     assert operation["error"] is None
-    assert operation["request"]["payload"] == {"provider": "codex", "text": "continue"}
+    assert operation["request"]["payload"] == {"provider": "codex"}
 
 
-def test_catalog_managed_control_uses_catalogd_for_grant_and_operation(monkeypatch):
+@pytest.mark.parametrize(
+    ("command_type", "payload"),
+    [
+        (MANAGED_CONTROL_COMMAND_SEND_TEXT, {"text": "continue"}),
+        (MANAGED_CONTROL_COMMAND_STEER_TEXT, {"text": "also check the tests", "intent": "steer"}),
+    ],
+)
+def test_send_and_steer_carry_the_grant_and_write_no_operation(live_catalog, command_type, payload):  # noqa: F811
+    """A send's one record is its input receipt; catalogd only checks the lease.
+
+    On david010 (2026-12-03) a send's operation said timed_out while its
+    receipt said failed and the engine had delivered it.
+    """
+
+    database_path, _socket_path = catalogd_supervisor.catalogd_paths()
+    session_id = uuid4()
+    lease = _seed_live_control_lease(database_path, session_id=session_id)
+
+    async def _run():
+        await _clear_machine_registry()
+        try:
+            websocket = await _connect_fake_engine(owner_id=42, supports=["codex.send", "codex.steer"])
+            completer = asyncio.create_task(
+                _complete_first_machine_command(
+                    websocket,
+                    {"ok": True, "result": {"exit_code": 0, "stdout": "accepted", "stderr": ""}},
+                )
+            )
+            result = await dispatch_managed_control_command(
+                db=object(),
+                owner_id=42,
+                session=_session(id=session_id),
+                timeout_secs=15,
+                command_type=command_type,
+                payload=payload,
+                request_id="req-one-record",
+            )
+            await completer
+            assert result.ok is True
+            assert websocket.sent[0]["command_id"] == f"managed-control:{session_id}:{command_type}:req-one-record"
+            # catalogd resolved this grant from the seeded lease; the test never
+            # tells the dispatcher what identity to carry.
+            assert websocket.sent[0]["payload"]["longhouse_control_grant"] == _expected_control_grant(lease)
+        finally:
+            await _clear_machine_registry()
+
+    asyncio.run(_run())
+
+    assert _control_operation_count(database_path, session_id=session_id) == 0
+
+
+@pytest.mark.parametrize(
+    ("lease_device_id", "expected_reason"),
+    [
+        (None, "control_unavailable"),
+        # The lease belongs to another machine than the one the send targets.
+        ("another-machine", "identity_diverged"),
+    ],
+)
+def test_send_without_a_matching_lease_is_refused_before_the_engine(live_catalog, lease_device_id, expected_reason):  # noqa: F811
+    """The lease check survives without the operation row: no grant, no frame."""
+
+    database_path, _socket_path = catalogd_supervisor.catalogd_paths()
+    session_id = uuid4()
+    if lease_device_id is not None:
+        _seed_live_control_lease(database_path, session_id=session_id, device_id=lease_device_id)
+
+    async def _run():
+        await _clear_machine_registry()
+        try:
+            websocket = await _connect_fake_engine(owner_id=42, supports=["codex.send"])
+            result = await dispatch_managed_control_command(
+                db=object(),
+                owner_id=42,
+                session=_session(id=session_id),
+                timeout_secs=15,
+                command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
+                payload={"text": "continue"},
+                request_id="req-no-lease",
+            )
+            assert websocket.sent == []
+            return result
+        finally:
+            await _clear_machine_registry()
+
+    result = asyncio.run(_run())
+
+    assert result.ok is False
+    assert result.transport == MANAGED_CONTROL_TRANSPORT_NONE
+    assert result.failure_kind == dispatcher_module.DISPATCH_FAILURE_PRECONDITION
+    assert result.failure_reason == expected_reason
+    assert _control_operation_count(database_path, session_id=session_id) == 0
+
+
+@pytest.mark.parametrize(
+    ("command_type", "payload", "supports", "expected_methods"),
+    [
+        (MANAGED_CONTROL_COMMAND_SEND_TEXT, {"text": "continue"}, "codex.send", ["control.grant.read.v2"]),
+        (MANAGED_CONTROL_COMMAND_STEER_TEXT, {"text": "continue", "intent": "steer"}, "codex.steer", ["control.grant.read.v2"]),
+        (
+            MANAGED_CONTROL_COMMAND_INTERRUPT,
+            {},
+            "codex.interrupt",
+            ["control.command.prepare.v2", "control.operation.finish.v2"],
+        ),
+    ],
+)
+def test_catalog_managed_control_uses_catalogd_for_grant_and_operation(monkeypatch, command_type, payload, supports, expected_methods):
     calls = []
+    grant = {
+        "connection_id": "adapter-17",
+        "catalog_connection_id": 17,
+        "run_id": str(uuid4()),
+        "lease_generation": "adapter-lease",
+        "identity_source": "adapter_bound",
+    }
 
     class _CatalogClient:
         async def call(self, method, params, **_kwargs):
             calls.append((method, params))
+            if method == "control.grant.read.v2":
+                return {"allowed": True, "reason": None, "grant": grant}
             if method == "control.command.prepare.v2":
-                return {
-                    "allowed": True,
-                    "operation_id": params["operation_id"],
-                    "grant": {
-                        "connection_id": "adapter-17",
-                        "catalog_connection_id": 17,
-                        "run_id": str(uuid4()),
-                        "lease_generation": "adapter-lease",
-                        "identity_source": "adapter_bound",
-                    },
-                }
+                return {"allowed": True, "operation_id": params["operation_id"], "grant": grant}
             if method == "control.operation.finish.v2":
                 return {"found": True, "changed": True, "commit_seq": "2"}
             raise AssertionError(method)
@@ -676,15 +777,11 @@ def test_catalog_managed_control_uses_catalogd_for_grant_and_operation(monkeypat
         "zerg.services.catalogd_supervisor.get_catalogd_client",
         lambda: _CatalogClient(),
     )
-    # This used to also assert the API process never opened the live write
-    # serializer itself. That inline write only existed on the legacy branch;
-    # the dispatcher no longer imports a serializer at all, so the only way to
-    # reserve and finish an operation is the catalogd round trip asserted below.
 
     async def _run():
         await _clear_machine_registry()
         try:
-            websocket = await _connect_fake_engine(owner_id=42, supports=["codex.send"])
+            websocket = await _connect_fake_engine(owner_id=42, supports=[supports])
             session = _session()
             completer = asyncio.create_task(
                 _complete_first_machine_command(
@@ -700,21 +797,20 @@ def test_catalog_managed_control_uses_catalogd_for_grant_and_operation(monkeypat
                 owner_id=42,
                 session=session,
                 timeout_secs=15,
-                command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
-                payload={"text": "continue"},
+                command_type=command_type,
+                payload=payload,
                 request_id="req-catalog",
             )
             await completer
             assert result.ok is True
-            assert [method for method, _params in calls] == [
-                "control.command.prepare.v2",
-                "control.operation.finish.v2",
-            ]
-            grant = websocket.sent[0]["payload"]["longhouse_control_grant"]
-            assert grant["connection_id"] == "adapter-17"
-            assert grant["catalog_connection_id"] == 17
-            assert grant["lease_generation"] == "adapter-lease"
-            assert grant["identity_source"] == "adapter_bound"
+            # Send and steer are recorded by their input receipt: one read of
+            # the lease, no operation write. Interrupt reserves and finishes one.
+            assert [method for method, _params in calls] == expected_methods
+            sent_grant = websocket.sent[0]["payload"]["longhouse_control_grant"]
+            assert sent_grant["connection_id"] == "adapter-17"
+            assert sent_grant["catalog_connection_id"] == 17
+            assert sent_grant["lease_generation"] == "adapter-lease"
+            assert sent_grant["identity_source"] == "adapter_bound"
         finally:
             await _clear_machine_registry()
 
@@ -749,7 +845,7 @@ def test_catalog_managed_control_normalizes_pre_identity_replay(monkeypatch):
     async def _run():
         await _clear_machine_registry()
         try:
-            websocket = await _connect_fake_engine(owner_id=42, supports=["codex.send"])
+            websocket = await _connect_fake_engine(owner_id=42, supports=["codex.interrupt"])
             session = _session()
             completer = asyncio.create_task(
                 _complete_first_machine_command(
@@ -762,8 +858,8 @@ def test_catalog_managed_control_normalizes_pre_identity_replay(monkeypatch):
                 owner_id=42,
                 session=session,
                 timeout_secs=15,
-                command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
-                payload={"text": "continue"},
+                command_type=MANAGED_CONTROL_COMMAND_INTERRUPT,
+                payload={},
                 request_id="req-legacy-replay",
             )
             await completer
@@ -1097,7 +1193,7 @@ def test_dispatch_managed_control_command_rejects_malformed_engine_success(live_
     async def _run():
         await _clear_machine_registry()
         try:
-            websocket = await _connect_fake_engine(owner_id=42, supports=["codex.send"])
+            websocket = await _connect_fake_engine(owner_id=42, supports=["codex.interrupt"])
             completer = asyncio.create_task(
                 _complete_first_machine_command(
                     websocket,
@@ -1112,8 +1208,8 @@ def test_dispatch_managed_control_command_rejects_malformed_engine_success(live_
                 owner_id=42,
                 session=_session(id=session_id),
                 timeout_secs=1,
-                command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
-                payload={"text": "continue"},
+                command_type=MANAGED_CONTROL_COMMAND_INTERRUPT,
+                payload={},
                 request_id="req-malformed",
             )
             await completer
@@ -1130,7 +1226,7 @@ def test_dispatch_managed_control_command_rejects_malformed_engine_success(live_
 
     operation = _read_control_operation(
         database_path,
-        command_id=f"managed-control:{session_id}:session.send_text:req-malformed",
+        command_id=f"managed-control:{session_id}:session.interrupt:req-malformed",
     )
     assert operation["status"] == "running"
 
@@ -1177,8 +1273,8 @@ def test_engine_result_stands_when_the_catalog_finish_is_late(live_catalog, monk
             owner_id=42,
             session=_session(id=session_id),
             timeout_secs=1,
-            command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
-            payload={"text": "continue"},
+            command_type=MANAGED_CONTROL_COMMAND_INTERRUPT,
+            payload={},
             request_id="req-finish-late",
         )
         await asyncio.gather(*catalog_write_retry._pending)
@@ -1186,13 +1282,26 @@ def test_engine_result_stands_when_the_catalog_finish_is_late(live_catalog, monk
 
     result = asyncio.run(_run())
 
-    command_id = f"managed-control:{session_id}:session.send_text:req-finish-late"
+    command_id = f"managed-control:{session_id}:session.interrupt:req-finish-late"
     assert result.ok is True
     assert [call["command_id"] for call in calls] == [command_id]
     assert finishes == ["succeeded", "succeeded"]
 
 
-def test_command_indeterminate_retries_with_the_same_open_operation(live_catalog, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize(
+    ("command_type", "payload"),
+    [
+        (MANAGED_CONTROL_COMMAND_INTERRUPT, {}),
+        (MANAGED_CONTROL_COMMAND_SEND_TEXT, {"text": "continue"}),
+    ],
+)
+def test_command_indeterminate_retries_with_the_same_open_operation(live_catalog, monkeypatch, command_type, payload):  # noqa: F811
+    """A same-id replay reaches the engine's durable fence, which never re-runs it.
+
+    An interrupt keeps its operation running; a send has no operation and its
+    receipt stays the record.
+    """
+
     session_id, _lease = _seed_lease_for_new_session()
     database_path, _socket_path = catalogd_supervisor.catalogd_paths()
     calls = []
@@ -1224,8 +1333,8 @@ def test_command_indeterminate_retries_with_the_same_open_operation(live_catalog
             "owner_id": 42,
             "session": _session(id=session_id),
             "timeout_secs": 1,
-            "command_type": MANAGED_CONTROL_COMMAND_SEND_TEXT,
-            "payload": {"text": "continue"},
+            "command_type": command_type,
+            "payload": payload,
             "request_id": "req-accepted-unknown",
         }
         first = await dispatch_managed_control_command(**kwargs)
@@ -1234,15 +1343,18 @@ def test_command_indeterminate_retries_with_the_same_open_operation(live_catalog
 
     first, second = asyncio.run(_dispatch())
 
-    command_id = f"managed-control:{session_id}:session.send_text:req-accepted-unknown"
-    operation = _read_control_operation(database_path, command_id=command_id)
+    command_id = f"managed-control:{session_id}:{command_type}:req-accepted-unknown"
     assert [call["command_id"] for call in calls] == [command_id, command_id]
     assert first.ok is False
     assert first.failure_reason == "indeterminate"
     assert second.ok is False
     assert second.failure_reason == "indeterminate"
-    assert operation["status"] == "running"
-    assert operation["error"] is None
+    if command_type == MANAGED_CONTROL_COMMAND_SEND_TEXT:
+        assert _control_operation_count(database_path, session_id=session_id) == 0
+    else:
+        operation = _read_control_operation(database_path, command_id=command_id)
+        assert operation["status"] == "running"
+        assert operation["error"] is None
 
 
 def test_definitive_engine_failure_still_finishes_the_operation(live_catalog, monkeypatch):  # noqa: F811
@@ -1270,15 +1382,15 @@ def test_definitive_engine_failure_still_finishes_the_operation(live_catalog, mo
             owner_id=42,
             session=_session(id=session_id),
             timeout_secs=1,
-            command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
-            payload={"text": "continue"},
+            command_type=MANAGED_CONTROL_COMMAND_INTERRUPT,
+            payload={},
             request_id="req-provider-rejected",
         )
     )
 
     operation = _read_control_operation(
         database_path,
-        command_id=f"managed-control:{session_id}:session.send_text:req-provider-rejected",
+        command_id=f"managed-control:{session_id}:session.interrupt:req-provider-rejected",
     )
     assert result.ok is True
     assert result.data == {"exit_code": 1, "stdout": "", "stderr": "provider refused input"}
@@ -1308,13 +1420,13 @@ def test_ambiguous_engine_transport_keeps_durable_operation_open_for_reconciliat
             owner_id=42,
             session=_session(id=session_id),
             timeout_secs=1,
-            command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
-            payload={"text": "continue"},
+            command_type=MANAGED_CONTROL_COMMAND_INTERRUPT,
+            payload={},
             request_id="req-ambiguous-restart",
         )
     )
 
-    command_id = f"managed-control:{session_id}:session.send_text:req-ambiguous-restart"
+    command_id = f"managed-control:{session_id}:session.interrupt:req-ambiguous-restart"
     operation = _read_control_operation(database_path, command_id=command_id)
     assert result.ok is False
     assert result.failure_kind == dispatcher_module.DISPATCH_FAILURE_TRANSPORT
@@ -1355,13 +1467,13 @@ def test_not_sent_engine_transport_retries_same_command_identity(monkeypatch, li
             owner_id=42,
             session=_session(id=session_id),
             timeout_secs=1,
-            command_type=MANAGED_CONTROL_COMMAND_SEND_TEXT,
-            payload={"text": "continue"},
+            command_type=MANAGED_CONTROL_COMMAND_INTERRUPT,
+            payload={},
             request_id="req-not-sent-retry",
         )
     )
 
-    command_id = f"managed-control:{session_id}:session.send_text:req-not-sent-retry"
+    command_id = f"managed-control:{session_id}:session.interrupt:req-not-sent-retry"
     operation = _read_control_operation(database_path, command_id=command_id)
     assert result.ok is True
     assert result.data == {"exit_code": 0, "stdout": "accepted", "stderr": ""}

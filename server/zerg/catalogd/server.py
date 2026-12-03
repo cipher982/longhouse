@@ -889,6 +889,11 @@ class CatalogDaemon:
             frozenset({"device_id", "message", "owner_id"}),
             "control.command_result.apply.v2 has invalid parameters",
         ),
+        "control.grant.read.v2": _Route(
+            "_read_control_grant",
+            frozenset({"capability", "device_id", "provider", "session_id"}),
+            "control.grant.read.v2 has invalid parameters",
+        ),
         "control.command.prepare.v2": _Route(
             "_prepare_control_command",
             frozenset(
@@ -2207,6 +2212,24 @@ class CatalogDaemon:
             device_id=device_id,
             message=normalized_message,
         )
+        return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _read_control_grant(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        params = dict(request.params)
+        session_id = params["session_id"]
+        try:
+            parsed = uuid.UUID(session_id) if isinstance(session_id, str) else None
+        except ValueError:
+            parsed = None
+        if parsed is None or str(parsed) != session_id:
+            return self._error(request, "invalid_request", "session_id must be a canonical UUID")
+        for field, maximum in (("device_id", 255), ("provider", 64)):
+            if not _is_string(params[field], maximum=maximum):
+                return self._error(request, "invalid_request", f"{field} must contain 1 to {maximum} characters")
+        if params["capability"] not in {"send", "interrupt", "terminate"}:
+            return self._error(request, "invalid_request", "capability is not recognized")
+        assert self._store is not None
+        result = await self._run_read_store(self._store.read_control_grant, **params)
         return CatalogRpcResponse(id=request.id, result=result)
 
     async def _prepare_control_command(self, request: CatalogRpcRequest) -> CatalogRpcResponse:

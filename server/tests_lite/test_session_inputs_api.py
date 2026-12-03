@@ -155,7 +155,7 @@ def _machine_evidence(
     """The typed facts the provider adapter reports through the heartbeat.
 
     The control fact binds an adapter connection identity to the catalog
-    connection; without it ``control.command.prepare.v2`` refuses every command
+    connection; without it catalogd's grant check refuses every command
     with ``identity_unbound``, so a session can be attached and still
     uncontrollable. The activity fact is what makes the session quiescent, and
     a queue drain will not claim a receipt for a session that is mid-turn; pass
@@ -1051,7 +1051,7 @@ def test_intent_auto_sends_now_and_acks_from_the_live_receipt(live_catalog, live
 def test_delivered_send_answers_sent_when_catalog_writes_are_late(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
     """david010, 2026-12-03: Claude took the message, then both bookkeeping
     writes missed their 1 s deadline behind a post-deploy ANALYZE and the send
-    answered 502 delivery_unknown. The engine's ok is the answer; the writes land late."""
+    answered 502 delivery_unknown. The engine's ok is the answer; the receipt write lands late."""
     from zerg.catalogd.client import CatalogClient
     from zerg.services import catalog_write_retry
 
@@ -1062,10 +1062,12 @@ def test_delivered_send_answers_sent_when_catalog_writes_are_late(live_catalog, 
     websocket = asyncio.run(_register_fake_machine_control(owner_id=owner_id, supports=["claude.send"], device_id=LIVE_CATALOG_DEVICE_ID))
     monkeypatch.setattr(catalog_write_retry, "RETRY_DELAYS_SECS", (0.05, 0.1, 0.2))
     missed: list[str] = []
+    called: list[str] = []
     real_call = CatalogClient.call
 
     async def _late_call(self, method, params, *args, **kwargs):
-        if method in {"control.operation.finish.v2", "session.input.finish.v2"} and method not in missed:
+        called.append(method)
+        if method == "session.input.finish.v2" and method not in missed:
             missed.append(method)
             raise TimeoutError(f"catalogd deadline exceeded for {method}")
         return await real_call(self, method, params, *args, **kwargs)
@@ -1081,7 +1083,12 @@ def test_delivered_send_answers_sent_when_catalog_writes_are_late(live_catalog, 
         assert resp.status_code == 200, resp.text
         assert resp.json()["outcome"] == "sent"
         assert len(websocket.sent) == 1
-        assert sorted(missed) == ["control.operation.finish.v2", "session.input.finish.v2"]
+        assert missed == ["session.input.finish.v2"]
+        # One record per send: the receipt. The lease is read, no control
+        # operation is reserved or finished beside it.
+        assert "control.grant.read.v2" in called
+        assert "control.command.prepare.v2" not in called
+        assert "control.operation.finish.v2" not in called
 
         deadline = datetime.now(timezone.utc) + timedelta(seconds=5)
         receipt = None

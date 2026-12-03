@@ -483,6 +483,29 @@
    "retryable": false
   }
  },
+ "control.grant.read.v2": {
+  "declared_nulls": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "session_id must be a canonical UUID",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "empty": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "control.grant.read.v2 has invalid parameters",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "extra": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "control.grant.read.v2 has invalid parameters",
+   "retry_after_ms": null,
+   "retryable": false
+  }
+ },
  "control.operation.finish.v2": {
   "declared_nulls": {
    "code": "invalid_request",

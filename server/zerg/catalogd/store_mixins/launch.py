@@ -35,6 +35,7 @@ from zerg.catalogd.store import _live_console_turn_dto
 from zerg.catalogd.store import _live_control_grant_payload
 from zerg.catalogd.store import _live_thread_source_path
 from zerg.catalogd.store import _open_run_holds_live_ownership
+from zerg.catalogd.store import _read_snapshot
 from zerg.catalogd.store import _receipt_error_code
 from zerg.catalogd.store import _retire_orphaned_open_run
 from zerg.catalogd.store import _settle_console_turn
@@ -320,6 +321,40 @@ class LaunchMixin:
                 "match_kind": match_kind,
                 "commit_seq": str(commit_seq),
             }
+
+    def read_control_grant(
+        self,
+        *,
+        session_id: str,
+        device_id: str,
+        provider: str,
+        capability: str,
+    ) -> dict[str, Any]:
+        """Check the command-time lease and return its grant, writing nothing.
+
+        Send and steer are recorded by their input receipt, and the engine
+        fences a reused command id with its own durable receipt, so they need
+        the grant and not an operation row.
+        """
+
+        from zerg.services.live_control_catalog import get_canonical_live_control_grant
+
+        with _read_snapshot(self.engine) as connection:
+            orm = Session(bind=connection, expire_on_commit=False)
+            try:
+                grant, denial_reason = get_canonical_live_control_grant(
+                    orm,
+                    session_id=session_id,
+                    provider=provider,
+                    device_id=device_id,
+                    capability=capability,
+                    now=datetime.now(UTC),
+                )
+            finally:
+                orm.close()
+        if grant is None:
+            return {"allowed": False, "reason": denial_reason or "control_unavailable", "grant": None}
+        return {"allowed": True, "reason": None, "grant": _live_control_grant_payload(grant)}
 
     def prepare_control_command(
         self,

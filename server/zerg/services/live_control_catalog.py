@@ -506,17 +506,16 @@ def _is_transient_delivery_failure(result: "ManagedControlDispatchResult") -> bo
     message silently starts eating user input.
 
     Retry is confined to *precondition* failures — the control path was not
-    available, so nothing was prepared and nothing was sent. That is the only
+    available, so nothing was sent. That is the only
     surface where retry is unambiguously safe, and it is the one the reported
     incident lands on: a peer whose channel was momentarily down.
 
     Everything past that point is consumed, deliberately:
 
-    - A transport failure has already created a control operation, and the
-      websocket may have written the frame before raising. Replaying needs both
-      durable engine dedupe (today an in-memory cache) and a grant that survived
-      the reconnect (today a new lease generation revokes it). Neither holds, so
-      a retry would risk injecting the prompt twice.
+    - After a transport failure the websocket may have written the frame
+      before raising. The engine fences a reused command id, but a requeue
+      needs a fresh one (see `_drain_attempt_request_id`), so a retry would
+      risk injecting the prompt twice.
     - A provider that saw the input and refused it should not be retried at all,
       except for an adapter's turn_active: it refused only because its turn was
       still running, the model never saw the text, and the boundary drain is
@@ -533,15 +532,14 @@ def _is_transient_delivery_failure(result: "ManagedControlDispatchResult") -> bo
 
 
 # Refusals a later attempt can plausibly satisfy, so a turn start's durable receipt
-# goes back to the queue: catalogd prepare reasons for a control path that has
+# goes back to the queue: catalogd grant refusals for a control path that has
 # not converged yet, and the adapter's turn_active (its turn started after the
 # observed boundary). The boundary drain and the OMP/Pi native-send path share
 # this one set.
 #
 # All describe a control path that has not converged yet and does converge on
-# reconnect. Deliberately excluded: idempotency_conflict and operation_finished
-# (a retry can never satisfy them), and unsupported, session_closed, run_ended,
-# identity_diverged, control_head_rejected, not_granted, grant_revoked — all
+# reconnect. Deliberately excluded: unsupported, session_closed, run_ended,
+# identity_diverged, control_head_rejected, not_granted — all
 # decisions about this session that waiting will not change.
 # Engine claim budgets for durable Antigravity input dispatches.
 # A turn start (`6.0s`) sits inside the engine RPC budget (`10s`), the HTTP route wait
@@ -656,8 +654,9 @@ async def wake_next_live_catalog_input(session_id: UUID | str) -> bool:
             # outcome keeps the receipt delivering and is never replayed), so a
             # retry cannot inject twice. A retry still needs its own id: when
             # the earlier attempt reached the engine and was refused
-            # (turn_active, a detached extension), the engine and catalogd both
-            # remember that command id as finished and would refuse a replay.
+            # (turn_active, a detached extension), the engine's durable command
+            # receipt remembers that id and would answer a replay with the old
+            # refusal.
             request_id=_drain_attempt_request_id(receipt),
             run_id=None,
         )
