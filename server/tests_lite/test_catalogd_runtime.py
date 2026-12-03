@@ -17,6 +17,7 @@ from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.schema import read_catalog_meta
 from zerg.catalogd.server import CatalogDaemon
+from zerg.catalogd.store import CatalogStore
 from zerg.models.live_store import LiveArchiveOutbox
 from zerg.models.live_store import LiveRuntimeState
 from zerg.models.live_store import LiveSessionCatalog
@@ -438,3 +439,134 @@ async def test_runtime_apply_full_frame_preserves_ordered_terminal_outcome(daemo
         await client.close()
         await daemon.close()
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_hook_idle_that_lands_after_the_helm_closing_preview_still_ends_the_turn(daemon_paths):
+    """Prove run 20261203T193830 (claude/helm:repeat_message), as timestamped there.
+
+    Claude's Stop hook recorded `idle` at 19:39:16.013. The Helm relay's closing
+    preview (`turn_completed`) was observed at 16.180 and shipped on the runtime
+    batch lane; the hook's idle rides the presence lane, a separate POST. When the
+    preview is applied first, the idle is older than the newest *progress* on
+    the runtime row. A preview says nothing about the phase, so it must not fence
+    one out: the served activity has to read the turn as over. It read
+    `thinking`, so the next `auto` send was routed as a steer into a turn that
+    had already ended, and the UI showed "thinking" until the next hook.
+    """
+
+    from zerg.services.session_runtime import phase_freshness_ms
+
+    database_path, socket_path = daemon_paths
+    engine = create_catalog_engine(database_path)
+    initialize_catalog_schema(engine)
+    prompt_at = datetime(2026, 12, 3, 19, 39, 15, 646000, tzinfo=UTC)
+    # Facts are served against the wall clock; keep the recorded spacing.
+    shift = datetime.now(UTC) - prompt_at - timedelta(seconds=1)
+    prompt_at += shift
+    idle_at = datetime(2026, 12, 3, 19, 39, 16, 13746, tzinfo=UTC) + shift
+    closing_preview_at = datetime(2026, 12, 3, 19, 39, 16, 180449, tzinfo=UTC) + shift
+    session_id = str(uuid4())
+    thread_id = str(uuid4())
+    run_id = str(uuid4())
+    runtime_key = f"claude:{session_id}"
+    with engine.begin() as connection:
+        connection.execute(
+            LiveSessionCatalog.__table__.insert().values(
+                session_id=session_id, provider="claude", environment="dev", started_at=prompt_at, user_state="active"
+            )
+        )
+        connection.execute(
+            LiveSessionThread.__table__.insert().values(
+                id=thread_id,
+                session_id=session_id,
+                provider="claude",
+                is_primary=1,
+                branch_kind="root",
+                created_at=prompt_at,
+                updated_at=prompt_at,
+            )
+        )
+        connection.execute(
+            LiveSessionRun.__table__.insert().values(
+                id=run_id,
+                thread_id=thread_id,
+                provider="claude",
+                host_id="cinder",
+                launch_origin="longhouse_spawned",
+                started_at=prompt_at - timedelta(seconds=10),
+            )
+        )
+    engine.dispose()
+
+    def hook(phase: str, occurred_at: datetime, hook_event: str) -> dict:
+        # What `/api/agents/presence` builds from the hook's presence file.
+        return {
+            "runtime_key": runtime_key,
+            "session_id": session_id,
+            "thread_id": None,
+            "run_id": run_id,
+            "provider": "claude",
+            "device_id": "cinder",
+            "source": "claude_hook",
+            "kind": "phase_signal",
+            "phase": phase,
+            "tool_name": None,
+            "occurred_at": occurred_at.isoformat(),
+            "freshness_ms": phase_freshness_ms(phase),
+            "dedupe_key": f"presence:{session_id}:{phase}:{hook_event}:-:{occurred_at.isoformat()}",
+            "payload": {"hook_event_name": hook_event},
+        }
+
+    closing_preview = {
+        # What the Machine Agent ships from the Helm status slot (`status_slot::runtime_events`).
+        "runtime_key": runtime_key,
+        "session_id": session_id,
+        "thread_id": None,
+        "run_id": run_id,
+        "provider": "claude",
+        "device_id": "cinder",
+        "source": "claude_helm_channel",
+        "kind": "progress_signal",
+        "phase": None,
+        "tool_name": None,
+        "occurred_at": closing_preview_at.isoformat(),
+        "freshness_ms": None,
+        "dedupe_key": f"claude-progress:{session_id}:{run_id}:{run_id}:1:1:3",
+        "payload": {
+            "progress_kind": "claude_helm_stream",
+            "turn_id": f"{run_id}:1:1",
+            "seq": 3,
+            "run_id": run_id,
+            "live_text": "TTREPOKf67a0e noted",
+            "turn_completed": True,
+            "managed_transport": "claude_helm_channel",
+            "execution_lifetime": "interactive",
+        },
+    }
+
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = CatalogClient(socket_path)
+    try:
+
+        async def served_activity() -> str | None:
+            # The router's question (`session.input.activity.read.v2`), minus its owner gate.
+            read_engine = create_catalog_engine(database_path)
+            try:
+                return CatalogStore(read_engine).read_session_activity(session_id=session_id)["activity_state"]
+            finally:
+                read_engine.dispose()
+
+        await client.call("session.runtime.apply.v2", {"events": [hook("thinking", prompt_at, "UserPromptSubmit")]})
+        assert await served_activity() == "thinking"
+
+        await client.call("session.runtime.apply.v2", {"events": [closing_preview]})
+        applied = await client.call("session.runtime.apply.v2", {"events": [hook("idle", idle_at, "Stop")]})
+
+        assert await served_activity() == "quiescent"
+        assert applied["updated_runtime_keys"] == [runtime_key]
+        assert applied["activity_facts"]["changed_heads"] == 1
+    finally:
+        await client.close()
+        await daemon.close()

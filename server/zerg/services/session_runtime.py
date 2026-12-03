@@ -1335,9 +1335,15 @@ def _reduce_runtime_event(db: Session, event: RuntimeEventIngest) -> RuntimeEven
         state.device_id = event.device_id
 
     if event.kind == "phase_signal":
+        # Only phase evidence fences a phase. A progress signal counts only
+        # while it is what set the phase (it cleared a wait or reopened an ended
+        # run). Otherwise it is a preview on its own delivery lane: Claude
+        # Helm's closing preview is observed after the Stop hook's idle and
+        # often lands first, and fencing on it dropped that idle, so the turn
+        # read as running until the next hook (prove run 20261203T193830).
         latest_phase_signal_at = _latest_timestamp(
             state.last_runtime_signal_at,
-            state.last_progress_at,
+            state.last_progress_at if state.phase_source == "progress" else None,
             state.terminal_at,
         )
         next_phase = (event.phase or state.phase or "idle").strip() or "idle"
