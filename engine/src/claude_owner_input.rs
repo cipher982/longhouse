@@ -1191,6 +1191,42 @@ pub fn await_echo(dir: &Path, id: &str, turn_wait: Duration, row_wait: Duration)
     }
 }
 
+/// Where send `id` stands on its way to a transcript row, read once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EchoProgress {
+    /// Its row is written: the row's event id.
+    Row(String),
+    /// It will never have one: Claude Code dropped or refused it, or no hook
+    /// has named a transcript to find it in.
+    NoRow,
+    /// Its turn has not opened, or its row is not written yet.
+    Waiting,
+}
+
+/// [`await_echo`]'s check, once. A send queued behind a running turn opens
+/// its turn when that turn ends, which can be long after its send returned;
+/// the Machine Agent reads this until the row is there and reports it then.
+pub fn echo_progress(dir: &Path, id: &str) -> EchoProgress {
+    if current_transcript(dir).is_none() {
+        return EchoProgress::NoRow;
+    }
+    let states = states_for(dir, id);
+    if states.is_empty()
+        || states
+            .iter()
+            .any(|entry| NO_ROW_STATES.contains(&entry.state.as_str()))
+    {
+        return EchoProgress::NoRow;
+    }
+    if !states.iter().any(|entry| entry.state == "delivered") {
+        return EchoProgress::Waiting;
+    }
+    match echo_for(dir, id) {
+        Some(event_id) => EchoProgress::Row(event_id),
+        None => EchoProgress::Waiting,
+    }
+}
+
 /// A stand-in for the mod in tests: runs the real watcher and answers every
 /// pending input it streams with `outcome` (`submitted` for a send,
 /// `aborted`/`no_turn` for an abort), until the returned guard drops.
@@ -2078,5 +2114,39 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_late_send_is_waiting_until_its_turn_opens_and_its_row_is_written() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, transcript) = echo_spool(root.path());
+        // Never sent through the mod: nothing will ever name it.
+        assert_eq!(echo_progress(&dir, "unknown"), EchoProgress::NoRow);
+
+        sent(&dir, "late", "same words", &["claimed", "submitted"]);
+        assert_eq!(echo_progress(&dir, "late"), EchoProgress::Waiting);
+        // The running turn ended: its turn opens, its row follows.
+        append_ledger(&dir, "late", "delivered", None, None).unwrap();
+        assert_eq!(echo_progress(&dir, "late"), EchoProgress::Waiting);
+        row(&transcript, "row-late", "same words", by_mod(), &soon());
+        assert_eq!(
+            echo_progress(&dir, "late"),
+            EchoProgress::Row("row-late".to_string())
+        );
+
+        // Dropped from Claude Code's queue (the session ended first).
+        sent(
+            &dir,
+            "dropped",
+            "same words",
+            &["claimed", "submitted", "failed"],
+        );
+        assert_eq!(echo_progress(&dir, "dropped"), EchoProgress::NoRow);
+
+        // A launch whose hooks never named a transcript.
+        let bare = spool_dir(root.path(), "s0");
+        fs::create_dir_all(&bare).unwrap();
+        sent(&bare, "a", "hello", &["claimed", "submitted", "delivered"]);
+        assert_eq!(echo_progress(&bare, "a"), EchoProgress::NoRow);
     }
 }

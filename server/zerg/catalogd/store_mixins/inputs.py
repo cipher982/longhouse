@@ -231,12 +231,16 @@ class InputsMixin:
         status: str,
         error: str | None,
         durable_event_id: str | None = None,
+        control_command_id: str | None = None,
     ) -> dict[str, Any]:
         """Apply the terminal delivery result and archive projection atomically.
 
         ``durable_event_id`` is the transcript event the Machine Agent says a
         delivered send became (it read the row back from the transcript). That
         is the send's link by identity, so it is recorded with the outcome.
+        ``control_command_id`` is the engine command that delivered it: a send
+        whose row was not written yet names it later under that id
+        (:meth:`link_late_dispatched_event`).
         """
 
         from zerg.services.live_session_inputs import _snapshot
@@ -288,6 +292,9 @@ class InputsMixin:
                         "commit_seq": str(_current_commit_seq(connection)),
                     }
                 if status == "delivered":
+                    if control_command_id:
+                        # Committed with the outcome below.
+                        row.control_command_id = control_command_id
                     snapshot = mark_live_receipt_delivered_with_projection(
                         orm,
                         receipt_id=receipt_id,
@@ -715,6 +722,40 @@ class InputsMixin:
                 candidates=candidates,
                 observed_at=observed_at,
             )
+
+    def link_late_dispatched_event(
+        self,
+        *,
+        owner_id: int,
+        control_command_id: str,
+        durable_event_id: str,
+    ) -> dict[str, Any]:
+        """Link a delivered send to the transcript event its command later named.
+
+        A Claude send queued behind a running turn returns before Claude Code
+        writes its row; the Machine Agent reads the row once it is written and
+        reports it for the same command. Only the owner's delivered send that
+        command carried is linked (a ``delivery_unknown`` one too: the row is
+        proof it arrived).
+        """
+
+        observed_at = datetime.now(UTC)
+        table = LiveSessionInputReceipt.__table__
+        with _write_transaction(self.engine) as connection:
+            row = connection.execute(
+                select(table.c.id, table.c.session_id, table.c.status, table.c.error_json).where(
+                    table.c.control_command_id == control_command_id,
+                    table.c.owner_id == owner_id,
+                )
+            ).first()
+            if row is None or (row.status != "delivered" and not _delivery_was_unknown(row.status, row.error_json)):
+                return {"linked": False, "commit_seq": str(_current_commit_seq(connection))}
+            commit_seq = _link_by_identity(connection, str(row.id), str(row.session_id), durable_event_id, observed_at)
+            return {
+                "linked": commit_seq is not None,
+                "receipt_id": str(row.id),
+                "commit_seq": str(commit_seq if commit_seq is not None else _current_commit_seq(connection)),
+            }
 
     def list_recent_input_receipts(self, *, session_id: str) -> dict[str, Any]:
         """Return queued/delivering and bounded recent terminal receipts."""

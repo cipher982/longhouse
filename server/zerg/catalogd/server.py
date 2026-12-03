@@ -1001,7 +1001,7 @@ class CatalogDaemon:
         ),
         "session.input.finish.v2": _Route(
             "_finish_queued_input",
-            frozenset({"delivery_request_id", "durable_event_id", "error", "receipt_id", "status"}),
+            frozenset({"control_command_id", "delivery_request_id", "durable_event_id", "error", "receipt_id", "status"}),
             "session.input.finish.v2 has invalid parameters",
         ),
         "session.input.attachment.create.v2": _Route(
@@ -1053,6 +1053,11 @@ class CatalogDaemon:
             "storage.render.host_commit.v2 has invalid parameters",
         ),
         "session.input.link_events.v2": _Route("_link_input_receipts_to_events"),
+        "session.input.link_late_event.v2": _Route(
+            "_link_late_dispatched_event",
+            frozenset({"owner_id", "control_command_id", "durable_event_id"}),
+            "session.input.link_late_event.v2 has invalid parameters",
+        ),
         "session.input.cancel.v2": _Route(
             "_cancel_input_receipt", frozenset({"receipt_id", "session_id"}), "session.input.cancel.v2 has invalid parameters"
         ),
@@ -2691,6 +2696,12 @@ class CatalogDaemon:
             return self._error(
                 request, "invalid_request", "durable_event_id must be null or, for a delivered send, contain 1 to 128 characters"
             )
+        # The engine command that delivered it; a late result names its row by it.
+        control_command_id = request.params["control_command_id"]
+        if control_command_id is not None and (status != "delivered" or not _is_string(control_command_id, maximum=96)):
+            return self._error(
+                request, "invalid_request", "control_command_id must be null or, for a delivered send, contain 1 to 96 characters"
+            )
         assert self._store is not None
         result = await self._run_store(
             self._store.finish_queued_input,
@@ -2699,6 +2710,7 @@ class CatalogDaemon:
             status=status,
             error=error,
             durable_event_id=durable_event_id,
+            control_command_id=control_command_id,
         )
         return CatalogRpcResponse(id=request.id, result=result)
 
@@ -2967,6 +2979,21 @@ class CatalogDaemon:
             session_id=request.params["session_id"],
             candidates=candidates,
             observed_at=observed_at,
+        )
+        return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _link_late_dispatched_event(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        owner_id = request.params["owner_id"]
+        control_command_id = request.params["control_command_id"]
+        durable_event_id = request.params["durable_event_id"]
+        if type(owner_id) is not int or not _is_string(control_command_id, maximum=96) or not _is_string(durable_event_id, maximum=128):
+            return self._error(request, "invalid_request", "session.input.link_late_event.v2 has invalid parameters")
+        assert self._store is not None
+        result = await self._run_store(
+            self._store.link_late_dispatched_event,
+            owner_id=owner_id,
+            control_command_id=control_command_id,
+            durable_event_id=durable_event_id,
         )
         return CatalogRpcResponse(id=request.id, result=result)
 

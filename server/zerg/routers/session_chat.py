@@ -2099,6 +2099,7 @@ async def _retry_runtime_draining_catalog_input(
 
     # The transcript event the Machine Agent says the send became, when it knows.
     transcript_event_id: str | None = None
+    control_command_id: str | None = None
     if body.intent == INPUT_INTENT_STEER:
         from zerg.services.managed_local_control import steer_text_to_managed_local_session
         from zerg.services.runtime_admission import runtime_admission
@@ -2215,12 +2216,13 @@ async def _retry_runtime_draining_catalog_input(
                 ),
             )
 
-        transcript_event_id = _dispatched_transcript_event_id(dispatch_response)
+        transcript_event_id, control_command_id = _dispatched_identity(dispatch_response)
 
     await _finish_catalog_input_receipt(
         receipt_id=existing.id,
         delivery_request_id=delivery_request_id,
         durable_event_id=transcript_event_id,
+        control_command_id=control_command_id,
     )
     return SessionInputResponse(
         outcome="sent",
@@ -2260,6 +2262,7 @@ async def _finish_catalog_input_receipt(
     error: str | None = None,
     status_value: str | None = None,
     durable_event_id: str | None = None,
+    control_command_id: str | None = None,
 ) -> None:
     await finish_input_receipt(
         receipt_id=receipt_id,
@@ -2267,17 +2270,21 @@ async def _finish_catalog_input_receipt(
         status=status_value or ("delivered" if error is None else "failed"),
         error=error,
         durable_event_id=durable_event_id,
+        control_command_id=control_command_id,
     )
 
 
-def _dispatched_transcript_event_id(dispatch_response) -> str | None:
-    """The transcript event a delivered send became, from the dispatch's own response."""
+def _dispatched_identity(dispatch_response) -> tuple[str | None, str | None]:
+    """The transcript event a delivered send became and the engine command that delivered it, from the dispatch's own response."""
 
     try:
         payload = json.loads(dispatch_response.body or b"{}")
     except Exception:  # noqa: BLE001 - no id is the no-identity case, never a failure
-        return None
-    return dispatched_event_id(payload)
+        return None, None
+    if not isinstance(payload, dict):
+        return None, None
+    command_id = payload.get("control_command_id")
+    return dispatched_event_id(payload), command_id if isinstance(command_id, str) and 0 < len(command_id) <= 96 else None
 
 
 async def _dispatch_provider_native_send(
@@ -3183,6 +3190,7 @@ async def _create_catalog_session_input_response(
         receipt_settled = False
         # The transcript event the Machine Agent says the send became, when it knows.
         transcript_event_id: str | None = None
+        control_command_id: str | None = None
         applied_intent = body.intent
         try:
             send_now = body.intent != INPUT_INTENT_STEER
@@ -3472,12 +3480,13 @@ async def _create_catalog_session_input_response(
                             delivery_status="failed",
                         ),
                     )
-                transcript_event_id = _dispatched_transcript_event_id(dispatch_response)
+                transcript_event_id, control_command_id = _dispatched_identity(dispatch_response)
 
             await _finish_catalog_input_receipt(
                 receipt_id=receipt_id,
                 delivery_request_id=delivery_request_id,
                 durable_event_id=transcript_event_id,
+                control_command_id=control_command_id,
             )
             receipt_settled = True
             return SessionInputResponse(

@@ -337,6 +337,7 @@ async def test_catalogd_claims_and_finishes_queued_input_exactly_once(daemon_pat
                 "status": "delivered",
                 "error": None,
                 "durable_event_id": None,
+                "control_command_id": None,
             },
         )
         assert finished["changed"] is True
@@ -348,6 +349,7 @@ async def test_catalogd_claims_and_finishes_queued_input_exactly_once(daemon_pat
                 "status": "delivered",
                 "error": None,
                 "durable_event_id": None,
+                "control_command_id": None,
             },
         )
         assert finish_replay["changed"] is False

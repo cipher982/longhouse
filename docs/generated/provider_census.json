@@ -170,6 +170,13 @@
       ]
     },
     {
+      "path": "engine/src/control_channel/follow_ups.rs",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "engine/src/control_channel/mod.rs",
       "providers": [
         "antigravity",

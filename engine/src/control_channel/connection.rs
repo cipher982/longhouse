@@ -326,6 +326,27 @@ pub(super) async fn run_once(
                     last_capabilities = capabilities;
                 }
             }
+            _ = super::follow_ups::ready() => {
+                let mut frames = super::follow_ups::take().into_iter();
+                while let Some(frame) = frames.next() {
+                    if let Some(command_id) = frame.get("command_id").and_then(Value::as_str) {
+                        // A replay of the command gets the result with its row.
+                        completed_commands.insert(command_id.to_string(), frame.clone());
+                    }
+                    let sent = send_control_message(
+                        &mut stream,
+                        Message::Text(frame.to_string().into()),
+                        "machine control follow-up result",
+                        status,
+                    )
+                    .await;
+                    if let Err(error) = sent {
+                        // Sent after the reconnect instead.
+                        super::follow_ups::requeue(std::iter::once(frame).chain(frames).collect());
+                        return Err(error);
+                    }
+                }
+            }
             Some((command_id, result)) = command_result_rx.recv() => {
                 in_flight_commands.remove(&command_id);
                 completed_commands.insert(command_id, result.clone());
@@ -451,8 +472,14 @@ pub(super) async fn run_once(
                 tokio::spawn(async move {
                     let mut task_cache = CompletedCommandCache::new(0, Duration::ZERO)
                         .with_durable_receipts(durable_receipts);
-                    let result = handle_command_frame(frame, &mut task_cache, &config).await;
+                    let result = handle_command_frame(frame.clone(), &mut task_cache, &config).await;
+                    // A Claude send whose turn had not opened yet names its
+                    // row in a second result, once Claude Code writes it.
+                    let late = super::follow_ups::late_transcript_event(&frame, &result);
                     let _ = tx.send((command_id, result));
+                    if let Some(late) = late {
+                        late.await;
+                    }
                 });
             }
         }

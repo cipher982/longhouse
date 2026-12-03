@@ -67,6 +67,9 @@ class ManagedControlDispatchResult:
     # For precondition failures, catalogd's machine-readable reason
     # (control_unavailable, idempotency_conflict, operation_finished, ...).
     failure_reason: str | None = None
+    # The engine command id the Machine Agent answered. A send whose row was
+    # not written yet names it later in a second result for this id.
+    command_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -585,6 +588,7 @@ async def _dispatch_engine_channel(
             ok=True,
             transport=MANAGED_CONTROL_TRANSPORT_ENGINE_CHANNEL,
             data=data,
+            command_id=command_id,
         )
 
     code, error = _engine_error_message(message.get("error"), "Machine Agent control command failed")

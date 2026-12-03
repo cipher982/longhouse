@@ -1131,6 +1131,9 @@ async def _dispatch_catalog_managed_text(
     event_id = dispatched_event_id(data)
     if event_id is not None:
         content["transcript_event_id"] = event_id
+    if result.command_id:
+        # A send whose row was not written yet names it later for this command.
+        content["control_command_id"] = result.command_id
     if data.get("command"):
         content["command"] = str(data["command"])
         content["turn_started"] = dispatch_command_turn(data)

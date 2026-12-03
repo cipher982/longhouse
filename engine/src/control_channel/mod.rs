@@ -54,6 +54,7 @@ use std::path::{Path, PathBuf};
 mod capabilities;
 mod connection;
 mod dispatch;
+mod follow_ups;
 mod receipts;
 mod turn_start;
 
@@ -68,6 +69,9 @@ pub use self::connection::spawn_control_channel;
 pub(crate) use self::dispatch::steer_local_session;
 
 const COMMAND_SEND_TEXT: &str = "session.send_text";
+/// The send result field naming the transcript event an owner send became.
+/// The Runtime Host links the send's receipt to that event by identity.
+const TRANSCRIPT_EVENT_ID_FIELD: &str = "transcript_event_id";
 const COMMAND_INTERRUPT: &str = "session.interrupt";
 const COMMAND_STEER_TEXT: &str = "session.steer_text";
 const COMMAND_ANSWER_PAUSE: &str = "session.answer_pause";

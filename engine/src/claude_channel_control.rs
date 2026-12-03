@@ -521,6 +521,53 @@ async fn route_owner_message(
     }
 }
 
+/// How long the Machine Agent keeps reading for the row of a send that had
+/// none when it returned: a send queued behind a running turn opens its turn
+/// only when that turn ends.
+pub const LATE_ECHO_GIVE_UP: Duration = Duration::from_secs(6 * 60 * 60);
+/// How often it reads: quickly while a short turn ends, then calmly.
+const LATE_ECHO_FAST_POLL: Duration = Duration::from_secs(1);
+const LATE_ECHO_FAST_FOR: Duration = Duration::from_secs(120);
+const LATE_ECHO_SLOW_POLL: Duration = Duration::from_secs(5);
+
+/// The transcript event an owner send through the mod became, for a send
+/// whose result went back before its row was written (its turn was queued
+/// behind a running one, or opened slowly). `None` once it can have no row,
+/// or after `give_up`: Longhouse then links it by text and time.
+pub async fn await_late_echo(
+    session_id: &str,
+    command_id: &str,
+    state_root: Option<&Path>,
+    give_up: Duration,
+) -> Option<String> {
+    let dir = owner_input_dir(session_id, state_root).ok()?;
+    let id = claude_owner_input::input_id_for_command(command_id);
+    let started = Instant::now();
+    loop {
+        let (dir_now, id_now) = (dir.clone(), id.clone());
+        let progress = tokio::task::spawn_blocking(move || {
+            claude_owner_input::echo_progress(&dir_now, &id_now)
+        })
+        .await
+        .ok()?;
+        match progress {
+            claude_owner_input::EchoProgress::Row(event_id) => return Some(event_id),
+            claude_owner_input::EchoProgress::NoRow => return None,
+            claude_owner_input::EchoProgress::Waiting => {}
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= give_up {
+            return None;
+        }
+        let poll = if elapsed < LATE_ECHO_FAST_FOR {
+            LATE_ECHO_FAST_POLL
+        } else {
+            LATE_ECHO_SLOW_POLL
+        };
+        sleep(poll.min(give_up - elapsed)).await;
+    }
+}
+
 /// Record a steer for a running Claude Console turn. The session's lifecycle
 /// hook delivers it at the next tool boundary, or at Stop keeps the turn going
 /// with it; SessionStart/UserPromptSubmit clear a leftover, so it never
@@ -1515,6 +1562,73 @@ mod tests {
                 command_ran: false,
                 event_id: Some("row-1".to_string()),
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_send_queued_behind_a_running_turn_names_its_row_once_written() {
+        let temp = tempfile::tempdir().unwrap();
+        ready_state(temp.path(), 1);
+        mod_route(temp.path(), "2.1.296 (Claude Code)");
+        let transcript = temp.path().join("transcript.jsonl");
+        std::fs::write(&transcript, b"").unwrap();
+        turn_control_at(
+            SESSION_ID,
+            "SessionStart",
+            &json!({"transcript_path": transcript}),
+            Some(temp.path()),
+        );
+        // Claude Code queued it: submitted, its turn not open yet.
+        let _mod = claude_owner_input::spawn_fake_mod(owner_dir(temp.path()), "submitted")
+            .attached(&owner_dir(temp.path()));
+        let summary = send_text(send_config(temp.path(), "same words", vec![]))
+            .await
+            .unwrap();
+        let owner_input = summary.owner_input.unwrap();
+        assert_eq!((owner_input.delivered, owner_input.event_id), (false, None));
+
+        let waiter = tokio::spawn({
+            let root = temp.path().to_path_buf();
+            async move {
+                await_late_echo(SESSION_ID, "cmd-1", Some(&root), Duration::from_secs(20)).await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        assert!(!waiter.is_finished());
+        // The running turn ended: the send's turn opens and its row is written.
+        let id = claude_owner_input::input_id_for_command("cmd-1");
+        claude_owner_input::append_ledger(&owner_dir(temp.path()), &id, "delivered", None, None)
+            .unwrap();
+        std::fs::write(
+            &transcript,
+            format!(
+                "{}\n",
+                json!({"type": "user", "uuid": "row-late", "timestamp": Utc::now().to_rfc3339(),
+                       "origin": {"kind": "plugin", "name": "longhouse", "asUser": true},
+                       "message": {"role": "user", "content": "same words"}})
+            ),
+        )
+        .unwrap();
+        assert_eq!(waiter.await.unwrap().as_deref(), Some("row-late"));
+
+        // A send Claude Code dropped never names a row, and the wait ends.
+        claude_owner_input::append_ledger(
+            &owner_dir(temp.path()),
+            &claude_owner_input::input_id_for_command("cmd-2"),
+            "failed",
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            await_late_echo(
+                SESSION_ID,
+                "cmd-2",
+                Some(temp.path()),
+                Duration::from_secs(20)
+            )
+            .await,
+            None
         );
     }
 

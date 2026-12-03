@@ -311,6 +311,7 @@ async def test_finish_queued_input_can_return_a_receipt_to_the_queue(daemon_path
                 "status": "queued",
                 "error": "Managed control channel is not connected",
                 "durable_event_id": None,
+                "control_command_id": None,
             },
         )
         assert finished.get("changed") is True, finished
@@ -348,6 +349,7 @@ async def test_finish_queued_input_still_rejects_unknown_statuses(daemon_paths):
                     "status": "sideways",
                     "error": None,
                     "durable_event_id": None,
+                    "control_command_id": None,
                 },
             )
     finally:

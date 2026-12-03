@@ -3,10 +3,6 @@
 
 use super::*;
 
-/// The send result field naming the transcript event an owner send became.
-/// The Runtime Host links the send's receipt to that event by identity.
-const TRANSCRIPT_EVENT_ID_FIELD: &str = "transcript_event_id";
-
 pub(super) async fn handle_command_frame(
     frame: Value,
     completed_commands: &mut CompletedCommandCache,
