@@ -327,8 +327,12 @@ def repeat_checks(
             while time.monotonic() < deadline and served() <= before:
                 time.sleep(0.5)
             checks.append((f"send {attempt + 1} of the same words reaches the model", served() > before, str(sent.get("status"))))
-            named = sent.get("answered_event_id")
-            checks.append((f"send {attempt + 1}'s own response names the transcript row it became", bool(named), str(named)))
+            # A send the server parked (the session not yet seen idle) is delivered by the drain: the receipt must
+            # name its row in the same write that settles it delivered, before any transcript batch could.
+            parked = _response_outcome(sent) == "queued"
+            named = (sent.get("receipt") or {}).get("durable_event_id") if parked else sent.get("answered_event_id")
+            how = "its receipt names, as it is delivered," if parked else "its own response names"
+            checks.append((f"send {attempt + 1}: {how} the transcript row it became", bool(named), str(named)))
             time.sleep(3)  # let the turn end, so the second send starts its own turn at an idle session
     request_ids = [str(sent.get("client_request_id") or "") for sent in sends[-2:]]
     linked = wait_for_links(api, sid, request_ids, LINK_WAIT_S)
@@ -393,6 +397,12 @@ def late_repeat_checks(
     other = receipt_event_id(api, sid, again_id)
     checks.append(("send 4 never takes send 3's row", other is None or other != linked[late_id], json.dumps({again_id: other})))
     return checks
+
+
+def _response_outcome(sent: dict[str, Any]) -> str | None:
+    with contextlib.suppress(ValueError, AttributeError, TypeError):
+        return json.loads(str(sent.get("response") or "")).get("outcome")
+    return None
 
 
 def _response_intent(sent: dict[str, Any]) -> str | None:
