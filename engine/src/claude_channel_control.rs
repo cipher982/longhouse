@@ -87,6 +87,11 @@ pub struct OwnerInputDelivery {
     pub delivered: bool,
     /// A slash command the mod ran that started no model turn.
     pub command_ran: bool,
+    /// The transcript event the send became: the `uuid` Claude Code gave its
+    /// row, read from the transcript once its turn started
+    /// ([`claude_owner_input::await_echo`]). `None` when it was not written
+    /// in time, which leaves the link to text and time.
+    pub event_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,6 +239,7 @@ pub async fn send_text(
                             reason: Some("answered_open_question".to_string()),
                             delivered: true,
                             command_ran: false,
+                            event_id: None,
                         }),
                     });
                 }
@@ -310,6 +316,7 @@ pub async fn send_text(
             reason: Some("literal_slash_text".to_string()),
             delivered: false,
             command_ran: false,
+            event_id: None,
         });
     } else if owner_message {
         match route_owner_message(
@@ -344,6 +351,7 @@ pub async fn send_text(
                     reason: Some(reason),
                     delivered: false,
                     command_ran: false,
+                    event_id: None,
                 });
             }
         }
@@ -419,6 +427,12 @@ pub async fn answer_question(
 /// attaches before Claude's first prompt, so this covers only a send racing
 /// the session's start.
 const MOD_ATTACH_WAIT: Duration = Duration::from_secs(3);
+/// After the mod reported a send submitted: how long it may take to open its
+/// turn. An idle session opens it in milliseconds; one still running a turn
+/// queues it, and this is all that case costs the send.
+const ECHO_TURN_WAIT: Duration = Duration::from_millis(1_500);
+/// After the turn opened: how long Claude Code may take to write its row.
+const ECHO_ROW_WAIT: Duration = Duration::from_secs(2);
 
 enum OwnerRoute {
     Mod(OwnerInputDelivery),
@@ -476,18 +490,26 @@ async fn route_owner_message(
         while !claude_owner_input::watcher_attached(&dir) && Instant::now() < attach_deadline {
             std::thread::sleep(DEFAULT_POLL_INTERVAL);
         }
-        claude_owner_input::deliver_send(&dir, &id, &text, budget)
+        let receipt = claude_owner_input::deliver_send(&dir, &id, &text, budget)?;
+        // A message to an idle session opens its turn at once: name the row
+        // it became, so the Runtime Host links it by identity. A slash command
+        // writes no such row.
+        let event_id = (!receipt.command_ran)
+            .then(|| claude_owner_input::await_echo(&dir, &id, ECHO_TURN_WAIT, ECHO_ROW_WAIT))
+            .flatten();
+        Ok::<_, DeliveryError>((receipt, event_id))
     })
     .await
     .map_err(|err| {
         ClaudeChannelControlError::CommandFailed(format!("owner input task failed: {err}"))
     })?;
     match outcome {
-        Ok(receipt) => Ok(OwnerRoute::Mod(OwnerInputDelivery {
+        Ok((receipt, event_id)) => Ok(OwnerRoute::Mod(OwnerInputDelivery {
             path: claude_owner_input::PATH_MOD,
             reason: receipt.command_ran.then(|| "command_ran".to_string()),
-            delivered: receipt.delivered,
+            delivered: receipt.delivered || event_id.is_some(),
             command_ran: receipt.command_ran,
+            event_id,
         })),
         // Withdrawn before anything took it: it can never arrive twice.
         Err(DeliveryError::NotPickedUp(reason)) => Ok(OwnerRoute::Channel(reason.to_string())),
@@ -849,6 +871,19 @@ fn turn_control_at(
     let request = state_path.with_extension(INTERRUPT_REQUEST_EXTENSION);
     let tool = state_path.with_extension(FOREGROUND_TOOL_EXTENSION);
     let steer = state_path.with_extension(STEER_REQUEST_EXTENSION);
+    if matches!(event, "SessionStart" | "UserPromptSubmit") {
+        // A send through the mod finds its row in this transcript; `/clear`
+        // starts a new one, which its SessionStart names.
+        if let Some(transcript) = input
+            .get("transcript_path")
+            .and_then(serde_json::Value::as_str)
+        {
+            let _ = claude_owner_input::record_transcript(
+                &state_path.with_extension("owner-input"),
+                Path::new(transcript),
+            );
+        }
+    }
     match event {
         "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => {
             let _ = std::fs::write(state_path.with_extension(TURN_ACTIVE_EXTENSION), b"{}");
@@ -1424,6 +1459,7 @@ mod tests {
                 reason: None,
                 delivered: false,
                 command_ran: false,
+                event_id: None,
             })
         );
         let states: Vec<String> = claude_owner_input::ledger(&owner_dir(temp.path()))
@@ -1431,6 +1467,55 @@ mod tests {
             .map(|entry| format!("{}:{}", entry.id, entry.state))
             .collect();
         assert_eq!(states, ["cmd-1:claimed", "cmd-1:submitted"]);
+    }
+
+    #[tokio::test]
+    async fn owner_send_names_the_transcript_row_it_became() {
+        let temp = tempfile::tempdir().unwrap();
+        ready_state(temp.path(), 1);
+        mod_route(temp.path(), "2.1.296 (Claude Code)");
+        // Claude's SessionStart hook names the transcript the send's row goes to.
+        let transcript = temp.path().join("transcript.jsonl");
+        assert_eq!(
+            turn_control_at(
+                SESSION_ID,
+                "SessionStart",
+                &json!({"transcript_path": transcript}),
+                Some(temp.path())
+            ),
+            None
+        );
+        // The row Claude Code writes when the send's turn opens (stamped just
+        // ahead, since the send itself is only recorded below).
+        let at = (Utc::now() + chrono::Duration::seconds(1)).to_rfc3339();
+        std::fs::write(
+            &transcript,
+            format!(
+                "{}\n",
+                json!({"type": "user", "uuid": "row-1", "timestamp": at,
+                       "origin": {"kind": "plugin", "name": "longhouse", "asUser": true},
+                       "message": {"role": "user", "content": "create proof.txt"}})
+            ),
+        )
+        .unwrap();
+        let _mod =
+            claude_owner_input::spawn_fake_mod(owner_dir(temp.path()), "submitted+delivered")
+                .attached(&owner_dir(temp.path()));
+
+        let summary = send_text(send_config(temp.path(), "create proof.txt", vec![]))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            summary.owner_input,
+            Some(OwnerInputDelivery {
+                path: "claude_mod",
+                reason: None,
+                delivered: true,
+                command_ran: false,
+                event_id: Some("row-1".to_string()),
+            })
+        );
     }
 
     fn open_fake_question(root: &Path) {
@@ -1506,6 +1591,7 @@ mod tests {
                 reason: None,
                 delivered: false,
                 command_ran: false,
+                event_id: None,
             })
         );
         let states = ledger_states(temp.path());
@@ -1607,6 +1693,7 @@ mod tests {
                 reason: Some("mod_not_attached".to_string()),
                 delivered: false,
                 command_ran: false,
+                event_id: None,
             })
         );
         assert_eq!(rx.await.unwrap().body["meta"]["from"], "session-owner");

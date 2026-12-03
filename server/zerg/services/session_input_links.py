@@ -1,8 +1,11 @@
 """Link Longhouse sends to the durable transcript events they became.
 
-A provider writes injected text into its own transcript with no Longhouse
-identity attached, so the honest link is text plus time, made once at ingest
-and persisted on the receipt. Clients then reconcile their optimistic rows by
+The link is made by identity wherever the Machine Agent can know the row a
+send became: it writes the row with :func:`input_event_id` where the provider
+lets the sender choose the row's id (Claude Console), or it reads the row back
+from the transcript and names it in the send's result (Claude Helm through the
+mod). Everything else falls back to text plus time, made once at ingest and
+persisted on the receipt. Clients then reconcile their optimistic rows by
 `client_request_id` instead of guessing, whether or not the echo is on the
 page they have loaded.
 """
@@ -14,7 +17,9 @@ import re
 from datetime import UTC
 from datetime import datetime
 from typing import Any
+from uuid import NAMESPACE_URL
 from uuid import UUID
+from uuid import uuid5
 
 from zerg.auth.media_url_tokens import MEDIA_URL_TOKEN_PARAMETER
 from zerg.auth.media_url_tokens import MediaUrlTokenError
@@ -50,6 +55,27 @@ _REPORT_EVIDENCE_BLOCK = re.compile(
 # The engine renders an attached image in a user row as a trailing marker; the
 # receipt holds only the text the user typed.
 _IMAGE_MARKERS = re.compile(r"(?:\s*\[image attached(?:: [^\]\r\n]+)?\])+\s*\Z")
+
+
+def input_event_id(session_id: UUID | str, client_request_id: str) -> str:
+    """The event id Longhouse gives a send's row where the provider lets it choose.
+
+    The Machine Agent derives the same id (``engine/src/input_identity.rs``);
+    both must stay identical.
+    """
+
+    return str(uuid5(NAMESPACE_URL, f"longhouse:input:{str(session_id).strip().lower()}:{client_request_id}"))
+
+
+def dispatched_event_id(result: object) -> str | None:
+    """The transcript event a send became, as the Machine Agent's send result names it.
+
+    Claude Helm reads its row back once the turn opens (``transcript_event_id``);
+    other providers and a send still queued in the provider say nothing.
+    """
+
+    value = result.get("transcript_event_id") if isinstance(result, dict) else None
+    return value if isinstance(value, str) and 0 < len(value) <= 128 else None
 
 
 def normalize_input_text(value: str | None) -> str:

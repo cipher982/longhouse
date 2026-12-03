@@ -27,6 +27,7 @@ from zerg.models.live_store import LiveSessionThread
 from zerg.provider_contract.managed_provider_contracts import contract_for_provider
 from zerg.services.catalog_write_retry import finish_input_receipt
 from zerg.services.managed_control_state import DEFAULT_MANAGED_CONTROL_LEASE_TTL_MS
+from zerg.services.session_input_links import dispatched_event_id
 from zerg.services.session_state_facts_projector import authorize_exact_control_fact
 from zerg.utils.time import normalize_utc
 
@@ -684,7 +685,12 @@ async def wake_next_live_catalog_input(session_id: UUID | str) -> bool:
                 await session_lock_manager.release(lock_scope_id, request_id)
             return False
 
-        await finish_input_receipt(receipt_id=str(receipt["id"]), delivery_request_id=request_id, status="delivered")
+        await finish_input_receipt(
+            receipt_id=str(receipt["id"]),
+            delivery_request_id=request_id,
+            status="delivered",
+            durable_event_id=dispatched_event_id(data),
+        )
         from zerg.services.session_chat_impl import schedule_release_after_send
 
         schedule_release_after_send(

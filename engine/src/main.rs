@@ -63,6 +63,7 @@ mod hook_outbox;
 mod host_link;
 mod import_scope;
 mod input_attachments;
+mod input_identity;
 mod launch_label;
 mod machine_presence;
 mod managed_antigravity_scan;

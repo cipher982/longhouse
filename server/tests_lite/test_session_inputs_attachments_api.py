@@ -136,7 +136,8 @@ _PNG_BYTES = (
 
 
 @pytest.mark.asyncio
-async def test_catalog_multipart_uses_live_receipt_without_legacy_db(monkeypatch, tmp_path):
+@pytest.mark.parametrize("named_row", [None, "row-1"])
+async def test_catalog_multipart_uses_live_receipt_without_legacy_db(monkeypatch, tmp_path, named_row):
     import zerg.routers.session_inputs_attachments as route
 
     _set_blob_root(monkeypatch, tmp_path)
@@ -189,7 +190,8 @@ async def test_catalog_multipart_uses_live_receipt_without_legacy_db(monkeypatch
 
     async def dispatch(**kwargs):
         calls["dispatch"] = kwargs
-        return JSONResponse({"accepted": True})
+        # The Machine Agent names the transcript row the send became when it read it back.
+        return JSONResponse({"accepted": True, **({"transcript_event_id": named_row} if named_row else {})})
 
     async def finish(**kwargs):
         calls.setdefault("finishes", []).append(kwargs)
@@ -233,7 +235,10 @@ async def test_catalog_multipart_uses_live_receipt_without_legacy_db(monkeypatch
     assert calls["store"]["input_receipt_id"] == receipt_id
     assert calls["dispatch"]["db"] is None
     assert f"/inputs/{receipt_id}/attachments/{attachment_id}/blob" in calls["dispatch"]["attachments"][0]["blob_url"]
-    assert calls["finishes"] == [{"receipt_id": receipt_id, "delivery_request_id": calls["receipt"]["delivery_request_id"]}]
+    # A named row is the send's link by identity; without one the link is left to ingest.
+    assert calls["finishes"] == [
+        {"receipt_id": receipt_id, "delivery_request_id": calls["receipt"]["delivery_request_id"], "durable_event_id": named_row}
+    ]
 
 
 @pytest.mark.asyncio

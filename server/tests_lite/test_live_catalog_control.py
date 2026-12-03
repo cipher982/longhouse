@@ -33,6 +33,7 @@ from zerg.models.live_store import LiveSessionInputReceipt
 from zerg.models.live_store import LiveSessionRun
 from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveUser
+from zerg.provider_contract.managed_provider_contracts import contract_for_provider
 from zerg.routers.session_chat import PauseRequestResponseRequest
 from zerg.routers.session_chat import SessionInputRequest
 from zerg.routers.session_chat import _create_session_input_response
@@ -45,7 +46,6 @@ from zerg.services.live_control_catalog import wake_next_live_catalog_input
 from zerg.services.live_session_inputs import upsert_live_input_receipt
 from zerg.services.managed_control_dispatcher import MANAGED_CONTROL_TRANSPORT_ENGINE_CHANNEL
 from zerg.services.managed_control_dispatcher import ManagedControlDispatchResult
-from zerg.provider_contract.managed_provider_contracts import contract_for_provider
 from zerg.services.session_kernel_projection import session_lock_scope_id
 from zerg.services.session_locks import session_lock_manager
 
@@ -431,7 +431,8 @@ async def test_catalog_input_dispatches_and_projects_live_receipt_only(tmp_path,
         return ManagedControlDispatchResult(
             ok=True,
             transport=MANAGED_CONTROL_TRANSPORT_ENGINE_CHANNEL,
-            data={"exit_code": 0, "turn_id": "turn-1"},
+            # The Machine Agent read back the transcript row the send became.
+            data={"exit_code": 0, "turn_id": "turn-1", "transcript_event_id": "row-1"},
         )
 
     monkeypatch.setattr(dispatcher, "dispatch_managed_control_command", fake_dispatch)
@@ -461,6 +462,8 @@ async def test_catalog_input_dispatches_and_projects_live_receipt_only(tmp_path,
         assert receipt.status == "delivered"
         assert receipt.client_request_id == "catalog-control-1"
         assert receipt.archive_session_input_id is None
+        # Linked by identity at delivery, before any transcript batch arrives.
+        assert receipt.durable_event_id == "row-1"
 
 
 @pytest.mark.asyncio
@@ -826,7 +829,7 @@ async def test_catalog_terminal_wake_dispatches_next_live_receipt(tmp_path, monk
         return ManagedControlDispatchResult(
             ok=True,
             transport=MANAGED_CONTROL_TRANSPORT_ENGINE_CHANNEL,
-            data={"exit_code": 0, "turn_id": "turn-queued"},
+            data={"exit_code": 0, "turn_id": "turn-queued", "transcript_event_id": "row-queued"},
         )
 
     monkeypatch.setattr(dispatcher, "dispatch_managed_control_command", fake_dispatch)
@@ -838,6 +841,8 @@ async def test_catalog_terminal_wake_dispatches_next_live_receipt(tmp_path, monk
         receipt = db.query(LiveSessionInputReceipt).one()
         assert receipt.status == ("delivering" if indeterminate else "delivered")
         assert receipt.delivery_request_id
+        # The row the Machine Agent read back links the queued send by identity.
+        assert receipt.durable_event_id == (None if indeterminate else "row-queued")
     if indeterminate:
         assert await wake_next_live_catalog_input(session_id) is False
         assert dispatch_count == 1, "a lost ACK must not cause a second provider delivery"

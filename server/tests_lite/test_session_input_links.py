@@ -20,6 +20,8 @@ from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionInputReceipt
 from zerg.models.live_store import LiveSessionThread
 from zerg.services.live_session_inputs import upsert_live_input_receipt
+from zerg.services.session_input_links import dispatched_event_id
+from zerg.services.session_input_links import input_event_id
 from zerg.services.session_input_links import input_origins_by_event
 from zerg.services.session_input_links import user_input_candidates
 from zerg.services.storage_v2_workspace import _workspace_envelope
@@ -544,3 +546,178 @@ def test_late_delivered_finish_overrides_an_unknown_verdict_only(tmp_path):
     assert late["changed"] is True
     assert late["receipt"]["status"] == "delivered"
     assert refused["changed"] is False
+
+
+# --- Linking by identity -------------------------------------------------------
+
+
+def test_input_event_id_is_the_one_the_machine_agent_derives():
+    # Pinned on both sides: engine/src/input_identity.rs pins the same value.
+    assert input_event_id("8F2C0A51-7D3E-4B9A-9C61-2E4F5A6B7C8D", "req-1") == "ad4f4608-ba88-5f02-8b39-76f18a763742"
+    assert input_event_id("8f2c0a51-7d3e-4b9a-9c61-2e4f5a6b7c8d", "req-1") == "ad4f4608-ba88-5f02-8b39-76f18a763742"
+
+
+def test_dispatched_event_id_reads_only_a_plain_id():
+    assert dispatched_event_id({"transcript_event_id": "row-1"}) == "row-1"
+    assert dispatched_event_id({"transcript_event_id": ""}) is None
+    assert dispatched_event_id({"transcript_event_id": 7}) is None
+    assert dispatched_event_id({}) is None
+    assert dispatched_event_id(None) is None
+
+
+def test_the_same_words_sent_twice_link_each_send_to_its_own_row_by_identity(tmp_path):
+    """Text and time cannot tell two identical sends apart; the id each row carries does."""
+    engine = create_catalog_engine(tmp_path / "identity-repeat.db")
+    initialize_catalog_schema(engine)
+    session_id = uuid4()
+    sent_at = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+    for index in range(2):
+        _seed_delivered_receipt(
+            engine, session_id=session_id, text="yes", client_request_id=f"request-{index}", created_at=sent_at + timedelta(seconds=index)
+        )
+    try:
+        store = CatalogStore(engine)
+        # The second row lands first: identity, not order, decides.
+        result = store.link_input_receipts_to_events(
+            session_id=str(session_id),
+            candidates=[
+                _candidate(input_event_id(session_id, "request-1"), "yes", sent_at + timedelta(seconds=11)),
+                _candidate(input_event_id(session_id, "request-0"), "yes", sent_at + timedelta(seconds=10)),
+            ],
+            observed_at=sent_at + timedelta(minutes=1),
+        )
+        receipts = {row["client_request_id"]: row for row in store.list_session_input_receipts(session_id=str(session_id))["receipts"]}
+
+        assert {entry["client_request_id"] for entry in result["linked"]} == {"request-0", "request-1"}
+        assert receipts["request-0"]["durable_event_id"] == input_event_id(session_id, "request-0")
+        assert receipts["request-1"]["durable_event_id"] == input_event_id(session_id, "request-1")
+    finally:
+        engine.dispose()
+
+
+def test_an_event_linked_by_identity_never_also_links_by_text(tmp_path):
+    engine = create_catalog_engine(tmp_path / "identity-first.db")
+    initialize_catalog_schema(engine)
+    session_id = uuid4()
+    sent_at = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+    _seed_delivered_receipt(engine, session_id=session_id, text="yes", client_request_id="console", created_at=sent_at)
+    _seed_delivered_receipt(engine, session_id=session_id, text="yes", client_request_id="other", created_at=sent_at)
+    try:
+        store = CatalogStore(engine)
+        result = store.link_input_receipts_to_events(
+            session_id=str(session_id),
+            candidates=[_candidate(input_event_id(session_id, "console"), "yes", sent_at + timedelta(seconds=2))],
+            observed_at=sent_at + timedelta(minutes=1),
+        )
+        receipts = {row["client_request_id"]: row for row in store.list_session_input_receipts(session_id=str(session_id))["receipts"]}
+
+        assert [entry["client_request_id"] for entry in result["linked"]] == ["console"]
+        assert receipts["other"]["durable_event_id"] is None
+    finally:
+        engine.dispose()
+
+
+def test_a_named_row_settles_the_send_and_takes_its_event_out_of_text_matching(tmp_path):
+    """Claude Helm: the Machine Agent reads the row its send became and names it in the send's result."""
+    engine = create_catalog_engine(tmp_path / "identity-finish.db")
+    initialize_catalog_schema(engine)
+    session_id = uuid4()
+    sent_at = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+    first = _seed_unknown_receipt(
+        engine, session_id=session_id, text="yes", client_request_id="first", created_at=sent_at, error={"code": "delivery_unknown"}
+    )
+    with Session(engine) as db:
+        db.query(LiveSessionInputReceipt).filter_by(id=first).update({"status": "delivering", "error_json": None})
+        db.commit()
+    second = _seed_unknown_receipt(
+        engine,
+        session_id=session_id,
+        text="yes",
+        client_request_id="second",
+        created_at=sent_at + timedelta(seconds=30),
+        error={"code": "delivery_unknown"},
+    )
+    with Session(engine) as db:
+        db.query(LiveSessionInputReceipt).filter_by(id=second).update({"status": "delivering", "error_json": None})
+        db.commit()
+    try:
+        store = CatalogStore(engine)
+        before = store.read_input_receipt(owner_id=7, session_id=str(session_id), client_request_id="first")["commit_seq"]
+
+        finished = store.finish_queued_input(
+            receipt_id=first, delivery_request_id="delivery-1", status="delivered", error=None, durable_event_id="row-first"
+        )
+        assert finished["changed"] is True
+        assert finished["receipt"]["status"] == "delivered"
+        assert finished["receipt"]["durable_event_id"] == "row-first"
+        assert int(finished["commit_seq"]) > int(before)
+        # A replayed finish changes nothing.
+        replay = store.finish_queued_input(
+            receipt_id=first, delivery_request_id="delivery-1", status="delivered", error=None, durable_event_id="row-first"
+        )
+        assert replay["changed"] is False
+
+        # Both rows arrive; the first is taken, so the second send's row is the only "yes" left for it.
+        store.finish_queued_input(receipt_id=second, delivery_request_id="delivery-1", status="delivered", error=None)
+        result = store.link_input_receipts_to_events(
+            session_id=str(session_id),
+            candidates=[
+                _candidate("row-first", "yes", sent_at + timedelta(seconds=1)),
+                _candidate("row-second", "yes", sent_at + timedelta(seconds=31)),
+            ],
+            observed_at=sent_at + timedelta(minutes=1),
+        )
+        receipts = {row["client_request_id"]: row for row in store.list_session_input_receipts(session_id=str(session_id))["receipts"]}
+        assert [entry["client_request_id"] for entry in result["linked"]] == ["second"]
+        assert receipts["first"]["durable_event_id"] == "row-first"
+        assert receipts["second"]["durable_event_id"] == "row-second"
+    finally:
+        engine.dispose()
+
+
+def test_a_named_row_replaces_a_text_link_that_guessed_otherwise(tmp_path):
+    engine = create_catalog_engine(tmp_path / "identity-overrides.db")
+    initialize_catalog_schema(engine)
+    session_id = uuid4()
+    sent_at = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+    receipt_id = _seed_unknown_receipt(
+        engine, session_id=session_id, text="yes", client_request_id="mine", created_at=sent_at, error={"code": "delivery_unknown"}
+    )
+    try:
+        store = CatalogStore(engine)
+        # The terminal typed the same words first and text/time took that row.
+        store.link_input_receipts_to_events(
+            session_id=str(session_id),
+            candidates=[_candidate("row-typed", "yes", sent_at + timedelta(seconds=1))],
+            observed_at=sent_at + timedelta(seconds=5),
+        )
+        assert store.list_session_input_receipts(session_id=str(session_id))["receipts"][0]["durable_event_id"] == "row-typed"
+
+        finished = store.finish_queued_input(
+            receipt_id=receipt_id, delivery_request_id="delivery-1", status="delivered", error=None, durable_event_id="row-mine"
+        )
+
+        assert finished["changed"] is True
+        assert finished["receipt"]["durable_event_id"] == "row-mine"
+    finally:
+        engine.dispose()
+
+
+def test_a_failed_send_takes_no_identity(tmp_path):
+    engine = create_catalog_engine(tmp_path / "identity-failed.db")
+    initialize_catalog_schema(engine)
+    session_id = uuid4()
+    sent_at = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+    receipt_id = _seed_unknown_receipt(
+        engine, session_id=session_id, text="yes", client_request_id="mine", created_at=sent_at, error={"code": "delivery_unknown"}
+    )
+    with Session(engine) as db:
+        db.query(LiveSessionInputReceipt).filter_by(id=receipt_id).update({"status": "delivering", "error_json": None})
+        db.commit()
+    try:
+        store = CatalogStore(engine)
+        finished = store.finish_queued_input(receipt_id=receipt_id, delivery_request_id="delivery-1", status="failed", error="refused")
+        assert finished["receipt"]["status"] == "failed"
+        assert finished["receipt"]["durable_event_id"] is None
+    finally:
+        engine.dispose()

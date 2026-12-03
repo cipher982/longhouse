@@ -208,40 +208,68 @@ impl StreamProgress {
 
 struct ClaudeInput {
     fifo: PathBuf,
+    /// The Longhouse session, for the id a user turn's row gets.
+    session_id: String,
 }
 
 impl ClaudeInput {
-    fn new(fifo: PathBuf) -> Self {
-        Self { fifo }
+    fn new(fifo: PathBuf, session_id: &str) -> Self {
+        Self {
+            fifo,
+            session_id: session_id.to_string(),
+        }
     }
 
-    async fn write_message(&self, text: &str) -> Result<()> {
-        self.send_input(text, &[]).await
+    async fn write_message(&self, text: &str, client_request_id: Option<&str>) -> Result<()> {
+        self.send_turn_input(text, &[], client_request_id).await
     }
+}
+
+/// The stream-json user message for `text`. With `row_id`, Claude Code writes
+/// the row with it as its `uuid`, which Longhouse's parser makes the event id.
+fn claude_user_message(text: &str, row_id: Option<String>) -> Value {
+    // A slash command goes as the plain-string prompt, the form Claude
+    // Code's headless mode reads as a typed command; anything else is a
+    // text block (a `//` literal with one slash dropped).
+    let command = crate::slash_input::command(text).is_some();
+    let content = if command {
+        json!(text)
+    } else {
+        json!([{"type": "text", "text": crate::slash_input::message_text(text)}])
+    };
+    let mut message = json!({
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": content
+        }
+    });
+    // A command's rows are the command's, not this message's.
+    if let Some(row_id) = row_id.filter(|_| !command) {
+        message["uuid"] = json!(row_id);
+    }
+    message
 }
 
 impl ConsoleInput for ClaudeInput {
     fn send_input<'a>(
         &'a self,
         text: &'a str,
+        images: &'a [PathBuf],
+    ) -> crate::console_lifecycle::InputFuture<'a> {
+        self.send_turn_input(text, images, None)
+    }
+
+    fn send_turn_input<'a>(
+        &'a self,
+        text: &'a str,
         _images: &'a [PathBuf],
+        client_request_id: Option<&'a str>,
     ) -> crate::console_lifecycle::InputFuture<'a> {
         Box::pin(async move {
-            // A slash command goes as the plain-string prompt, the form Claude
-            // Code's headless mode reads as a typed command; anything else is a
-            // text block (a `//` literal with one slash dropped).
-            let content = if crate::slash_input::command(text).is_some() {
-                json!(text)
-            } else {
-                json!([{"type": "text", "text": crate::slash_input::message_text(text)}])
-            };
-            let message = json!({
-                "type": "user",
-                "message": {
-                    "role": "user",
-                    "content": content
-                }
-            });
+            let row_id = client_request_id
+                .map(|request| crate::input_identity::input_event_id(&self.session_id, request));
+            let message = claude_user_message(text, row_id);
             crate::console_rpc::write_command(&self.fifo, &message).await
         })
     }
@@ -380,7 +408,7 @@ pub async fn start_claude_print_turn(
         .with_context(|| format!("spawning `{}` --print", config.claude_bin))?;
     let pid = child.id().context("claude --print returned no pid")?;
     let process_group_id = i32::try_from(pid).context("Claude pid exceeds process-group range")?;
-    let input = Arc::new(ClaudeInput::new(stdin_path.clone()));
+    let input = Arc::new(ClaudeInput::new(stdin_path.clone(), &config.session_id));
     sink.process_group_id = Some(process_group_id);
     let result = spawn_record(
         &config,
@@ -446,7 +474,10 @@ pub async fn start_claude_print_turn(
     }
     sink.post_phase("thinking", None).await;
     invocation.expect_input_ack();
-    if let Err(error) = input.write_message(&config.prompt).await {
+    if let Err(error) = input
+        .write_message(&config.prompt, config.client_request_id.as_deref())
+        .await
+    {
         invocation.take_active_turn();
         let _ = registry.record_invocation_state(&config.run_id, "closed", 0);
         invocation.close_input().await.ok();
@@ -685,7 +716,11 @@ async fn bind_wake_turn(
     }
     if is_user_turn {
         if let Err(error) = invocation
-            .write_input(&config.prompt, &config.image_paths)
+            .write_turn_input(
+                &config.prompt,
+                &config.image_paths,
+                config.client_request_id.as_deref(),
+            )
             .await
         {
             invocation.close_input().await.ok();
@@ -999,7 +1034,7 @@ pub async fn recover_claude_print_turns(
                     .map(PathBuf::from)
                     .unwrap_or_else(|| stdout_path.with_file_name("stderr.log"));
                 let sink = claude_sink_for_claim(&claim, machine_name, local_db_path.clone())?;
-                let input = Arc::new(ClaudeInput::new(stdin_path));
+                let input = Arc::new(ClaudeInput::new(stdin_path, &claim.session_id));
                 let invocation = match ConsoleInvocation::from_claim(&claim, input) {
                     Ok(invocation) => Arc::new(invocation),
                     Err(error) => {
@@ -2378,6 +2413,48 @@ mod tests {
             provider_thread_id: PROVIDER_THREAD.to_string(),
             live: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_user_turns_row_gets_the_id_the_runtime_host_links_it_by() {
+        let session = "8f2c0a51-7d3e-4b9a-9c61-2e4f5a6b7c8d";
+        let id = crate::input_identity::input_event_id(session, "req-1");
+        let message = claude_user_message("run the tests", Some(id.clone()));
+        assert_eq!(message["uuid"], json!(id));
+        assert_eq!(
+            message["message"]["content"],
+            json!([{"type": "text", "text": "run the tests"}])
+        );
+        // A wake has no client request, and so no id.
+        assert!(claude_user_message("run the tests", None)
+            .get("uuid")
+            .is_none());
+        // A slash command's rows are the command's.
+        assert!(claude_user_message("/compact", Some(id))
+            .get("uuid")
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn console_input_writes_the_row_id_for_its_client_request() {
+        let temp = tempfile::tempdir().unwrap();
+        let fifo = temp.path().join("stdin");
+        std::fs::write(&fifo, b"").unwrap();
+        let session = "8f2c0a51-7d3e-4b9a-9c61-2e4f5a6b7c8d";
+        let input = ClaudeInput::new(fifo.clone(), session);
+        // A regular file stands in for the FIFO: read and empty it after each write.
+        let written = || -> Value {
+            let line = std::fs::read_to_string(&fifo).unwrap();
+            std::fs::write(&fifo, b"").unwrap();
+            serde_json::from_str(line.trim()).unwrap()
+        };
+        input.write_message("first", Some("req-1")).await.unwrap();
+        assert_eq!(
+            written()["uuid"],
+            json!(crate::input_identity::input_event_id(session, "req-1"))
+        );
+        input.send_input("second", &[]).await.unwrap();
+        assert!(written().get("uuid").is_none());
     }
 
     #[test]

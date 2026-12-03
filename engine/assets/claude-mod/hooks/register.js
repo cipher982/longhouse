@@ -103,9 +103,15 @@ async function send($, input) {
   // Resolves when the turn it opens starts: now when idle, after the running
   // turn otherwise. A refusal rejects at once, so it is awaited briefly before
   // the input is reported submitted, and its outcome is recorded after that.
+  // A prompt Claude Code removed from its queue before it ran (session end,
+  // `/clear`, a policy) resolves with `{ drop }`: that is a failure too, and
+  // the engine counts on it, since a send it was told was delivered must have
+  // a transcript row (engine/src/claude_owner_input.rs, "Which transcript row").
   let refused
   const outcome = started.then(
-    () => undefined,
+    (result) => {
+      if (result && typeof result === 'object' && typeof result.drop === 'string') refused = result.drop
+    },
     (error) => {
       refused = error
     },

@@ -569,6 +569,9 @@ pub fn deliver_send(
     text: &str,
     budget: Duration,
 ) -> Result<SendReceipt, DeliveryError> {
+    // Before the mod can see it, so its row is never looked for without it.
+    fs::create_dir_all(dir)?;
+    record_send(dir, id, text)?;
     let pending = enqueue_once(
         dir,
         &OwnerInputItem {
@@ -856,6 +859,338 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::rename(&temporary, path)
 }
 
+// --- Which transcript row each send became ------------------------------------
+//
+// Longhouse links a send to the transcript event it became by that event's id,
+// never by matching text and time (a repeated message has two identical
+// candidates). Claude Code gives the row its `uuid` inside `$.prompt.submit`
+// and hands the mod back only `{ text }` (2.1.332), so the engine reads the row
+// from the transcript instead: the mod is the only writer of user rows whose
+// origin is `{kind: "plugin", name: "longhouse", asUser: true}`, and Claude Code
+// runs the prompts it queued in the order they were submitted. So the delivered
+// sends, in the order the mod submitted them, are those rows in transcript
+// order, each with the text its send carried. Claude's parser makes a user
+// row's event id its `uuid`, so the uuid is the durable event the send became.
+
+const TRANSCRIPT_FILE: &str = "transcript.json";
+const SENDS_FILE: &str = "sends.jsonl";
+const ECHOES_FILE: &str = "echoes.jsonl";
+/// The most of a transcript one match reads, from its end.
+const ECHO_SCAN_BYTES: u64 = 8 * 1024 * 1024;
+/// Claude Code writes a send's row after the mod reported it submitted; both
+/// clocks are this machine's, so this only absorbs timestamp rounding.
+const ECHO_CLOCK_SKEW_MS: i64 = 2_000;
+/// Ledger states after which a send opens no turn and writes no row.
+const NO_ROW_STATES: &[&str] = &["failed", "aborted", "no_turn", "withdrawn"];
+
+#[derive(Serialize, Deserialize)]
+struct TranscriptRecord {
+    path: PathBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SendDigest {
+    id: String,
+    text_sha256: String,
+}
+
+/// One delivered send and the transcript row Claude Code wrote for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Echo {
+    pub id: String,
+    /// The row's `uuid`: the event id Longhouse's Claude parser gives it.
+    pub event_id: String,
+    pub transcript: PathBuf,
+    /// Where the row ends: the next match reads on from here.
+    pub offset: u64,
+}
+
+/// Remember the session's transcript, which Claude's hooks name, so a send can
+/// find its row. Only a session launched with the mod has a spool to write to.
+pub fn record_transcript(dir: &Path, transcript: &Path) -> io::Result<()> {
+    if !dir.is_dir() || current_transcript(dir).as_deref() == Some(transcript) {
+        return Ok(());
+    }
+    write_atomic(
+        &dir.join(TRANSCRIPT_FILE),
+        &serde_json::to_vec(&TranscriptRecord {
+            path: transcript.to_path_buf(),
+        })?,
+    )
+}
+
+fn current_transcript(dir: &Path) -> Option<PathBuf> {
+    let record: TranscriptRecord =
+        serde_json::from_slice(&fs::read(dir.join(TRANSCRIPT_FILE)).ok()?).ok()?;
+    Some(record.path)
+}
+
+/// What a send's row must say, whitespace aside.
+fn text_digest(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{:x}", Sha256::digest(normalized.as_bytes()))
+}
+
+/// Note what send `id` says, so its row can be told from another send's.
+fn record_send(dir: &Path, id: &str, text: &str) -> io::Result<()> {
+    append_jsonl(
+        &dir.join(SENDS_FILE),
+        &[SendDigest {
+            id: id.to_string(),
+            text_sha256: text_digest(text),
+        }],
+    )
+}
+
+fn append_jsonl<T: Serialize>(path: &Path, items: &[T]) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    for item in items {
+        serde_json::to_writer(&mut bytes, item)?;
+        bytes.push(b'\n');
+    }
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .write_all(&bytes)
+}
+
+fn read_jsonl<T: serde::de::DeserializeOwned>(path: &Path) -> Vec<T> {
+    let Ok(file) = File::open(path) else {
+        return Vec::new();
+    };
+    BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_str(&line).ok())
+        .collect()
+}
+
+/// The event id of the row send `id` became, once Claude Code has written it.
+pub fn echo_for(dir: &Path, id: &str) -> Option<String> {
+    match_echoes(dir)
+        .into_iter()
+        .find(|echo| echo.id == id)
+        .map(|echo| echo.event_id)
+}
+
+/// Match every delivered send not matched yet to its row, record the new
+/// matches, and return them all. A send whose row is not written yet stays
+/// unmatched; one that a later match passed over never had a row.
+pub fn match_echoes(dir: &Path) -> Vec<Echo> {
+    use std::collections::{HashMap, HashSet};
+
+    let mut echoes: Vec<Echo> = read_jsonl(&dir.join(ECHOES_FILE));
+    let Some(transcript) = current_transcript(dir) else {
+        return echoes;
+    };
+    let mut digests: HashMap<String, String> = HashMap::new();
+    for send in read_jsonl::<SendDigest>(&dir.join(SENDS_FILE)) {
+        digests.entry(send.id).or_insert(send.text_sha256);
+    }
+    let mut submitted: Vec<(String, Option<chrono::DateTime<chrono::Utc>>)> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut delivered = HashSet::new();
+    let mut no_row = HashSet::new();
+    for entry in ledger(dir) {
+        match entry.state.as_str() {
+            "submitted" => {
+                if seen.insert(entry.id.clone()) {
+                    let at = chrono::DateTime::parse_from_rfc3339(&entry.at)
+                        .ok()
+                        .map(|at| at.with_timezone(&chrono::Utc));
+                    submitted.push((entry.id, at));
+                }
+            }
+            "delivered" => {
+                delivered.insert(entry.id);
+            }
+            state if NO_ROW_STATES.contains(&state) => {
+                no_row.insert(entry.id);
+            }
+            _ => {}
+        }
+    }
+    let matched_ids: HashSet<&str> = echoes.iter().map(|echo| echo.id.as_str()).collect();
+    let matched_rows: HashSet<&str> = echoes.iter().map(|echo| echo.event_id.as_str()).collect();
+    // Only sends after the last match: Claude Code runs prompts in order, so
+    // an earlier send with no row by then never wrote one.
+    let last = echoes.last();
+    let first = last
+        .and_then(|echo| submitted.iter().position(|(id, _)| *id == echo.id))
+        .map_or(0, |position| position + 1);
+    let wanted: Vec<_> = submitted[first.min(submitted.len())..]
+        .iter()
+        .filter(|(id, _)| {
+            delivered.contains(id) && !no_row.contains(id) && !matched_ids.contains(id.as_str())
+        })
+        .filter_map(|(id, at)| Some((id.clone(), *at, digests.get(id)?.clone())))
+        .collect();
+    if wanted.is_empty() {
+        return echoes;
+    }
+    let start = match last {
+        Some(echo) if echo.transcript == transcript => echo.offset,
+        _ => 0,
+    };
+    let rows: Vec<ModRow> = mod_rows(&transcript, start)
+        .into_iter()
+        .filter(|row| !matched_rows.contains(row.uuid.as_str()))
+        .collect();
+    let mut next = 0;
+    let mut found = Vec::new();
+    for (id, at, digest) in wanted {
+        let earliest = at.map(|at| at - chrono::Duration::milliseconds(ECHO_CLOCK_SKEW_MS));
+        let Some(skip) = rows[next..].iter().position(|row| {
+            row.digest == digest
+                && match (row.at, earliest) {
+                    (Some(row_at), Some(earliest)) => row_at >= earliest,
+                    _ => true,
+                }
+        }) else {
+            continue;
+        };
+        let row = &rows[next + skip];
+        found.push(Echo {
+            id,
+            event_id: row.uuid.clone(),
+            transcript: transcript.clone(),
+            offset: row.end,
+        });
+        next += skip + 1;
+    }
+    if !found.is_empty() && append_jsonl(&dir.join(ECHOES_FILE), &found).is_ok() {
+        echoes.extend(found);
+    }
+    echoes
+}
+
+struct ModRow {
+    uuid: String,
+    digest: String,
+    at: Option<chrono::DateTime<chrono::Utc>>,
+    end: u64,
+}
+
+/// The user rows the Longhouse mod submitted, in transcript order, from `start`
+/// (or the last [`ECHO_SCAN_BYTES`]). Only whole lines count: Claude Code may
+/// be writing the next one.
+fn mod_rows(transcript: &Path, start: u64) -> Vec<ModRow> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let Ok(mut file) = File::open(transcript) else {
+        return Vec::new();
+    };
+    let Ok(len) = file.metadata().map(|meta| meta.len()) else {
+        return Vec::new();
+    };
+    let mut at = start.max(len.saturating_sub(ECHO_SCAN_BYTES));
+    if at > len || file.seek(SeekFrom::Start(at)).is_err() {
+        return Vec::new();
+    }
+    let mut reader = BufReader::new(file.take(len - at));
+    let mut line = Vec::new();
+    if at > start {
+        // Started inside a line: skip to the next whole one.
+        match reader.read_until(b'\n', &mut line) {
+            Ok(read) => at += read as u64,
+            Err(_) => return Vec::new(),
+        }
+    }
+    let marker = format!("\"{MOD_NAME}\"");
+    let mut rows = Vec::new();
+    loop {
+        line.clear();
+        let Ok(read) = reader.read_until(b'\n', &mut line) else {
+            break;
+        };
+        if read == 0 || line.last() != Some(&b'\n') {
+            break;
+        }
+        at += read as u64;
+        if !line
+            .windows(marker.len())
+            .any(|window| window == marker.as_bytes())
+        {
+            continue;
+        }
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if let Some(row) = mod_row(&value, at) {
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+fn mod_row(value: &serde_json::Value, end: u64) -> Option<ModRow> {
+    let origin = value.get("origin")?;
+    if value.get("type")?.as_str()? != "user"
+        || origin.get("kind")?.as_str()? != "plugin"
+        || origin.get("name")?.as_str()? != MOD_NAME
+        || !origin.get("asUser")?.as_bool()?
+    {
+        return None;
+    }
+    let text = match value.pointer("/message/content")? {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| block.get("text").and_then(serde_json::Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    Some(ModRow {
+        uuid: value.get("uuid")?.as_str()?.to_string(),
+        digest: text_digest(&text),
+        at: value
+            .get("timestamp")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| at.with_timezone(&chrono::Utc)),
+        end,
+    })
+}
+
+/// Wait briefly for send `id` to open its turn and for its row to be written,
+/// and return the row's event id. A send queued behind a running turn has no
+/// row yet: `None`, and Longhouse links it by text and time instead.
+pub fn await_echo(dir: &Path, id: &str, turn_wait: Duration, row_wait: Duration) -> Option<String> {
+    // No hook has named the transcript (a launch that predates this): there
+    // is nowhere to look.
+    current_transcript(dir)?;
+    let started = Instant::now();
+    let mut delivered_at: Option<Instant> = None;
+    loop {
+        let states = states_for(dir, id);
+        if states
+            .iter()
+            .any(|entry| NO_ROW_STATES.contains(&entry.state.as_str()))
+        {
+            return None;
+        }
+        if delivered_at.is_none() && states.iter().any(|entry| entry.state == "delivered") {
+            delivered_at = Some(Instant::now());
+        }
+        match delivered_at {
+            Some(at) => {
+                if let Some(event_id) = echo_for(dir, id) {
+                    return Some(event_id);
+                }
+                if at.elapsed() >= row_wait {
+                    return None;
+                }
+            }
+            None if started.elapsed() >= turn_wait => return None,
+            None => {}
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
 /// A stand-in for the mod in tests: runs the real watcher and answers every
 /// pending input it streams with `outcome` (`submitted` for a send,
 /// `aborted`/`no_turn` for an abort), until the returned guard drops.
@@ -922,7 +1257,11 @@ pub(crate) fn spawn_fake_mod_answering(
                     outcome
                 };
                 let turn = (outcome == "aborted").then_some("turn-1");
-                let _ = append_ledger(&dir, &input.id, outcome, None, turn);
+                // `submitted+delivered`: each step in order, as the mod
+                // reports a message that opened its turn at once.
+                for step in outcome.split('+') {
+                    let _ = append_ledger(&dir, &input.id, step, None, turn);
+                }
             }
         }
     });
@@ -1529,5 +1868,215 @@ mod tests {
             ]
         );
         assert!(detaches(&dir));
+    }
+
+    // --- Which transcript row each send became ------------------------------
+
+    /// A spool whose hooks named `transcript.jsonl` in it.
+    fn echo_spool(root: &Path) -> (PathBuf, PathBuf) {
+        let dir = spool_dir(root, "s1");
+        fs::create_dir_all(&dir).unwrap();
+        let transcript = root.join("transcript.jsonl");
+        fs::write(&transcript, b"").unwrap();
+        record_transcript(&dir, &transcript).unwrap();
+        (dir, transcript)
+    }
+
+    /// What the mod and Claude Code record for one send, up to `last` state.
+    fn sent(dir: &Path, id: &str, text: &str, steps: &[&str]) {
+        record_send(dir, id, text).unwrap();
+        for step in steps {
+            append_ledger(dir, id, step, None, None).unwrap();
+        }
+    }
+
+    fn row(transcript: &Path, uuid: &str, text: &str, origin: serde_json::Value, at: &str) {
+        let line = json!({
+            "type": "user",
+            "uuid": uuid,
+            "timestamp": at,
+            "origin": origin,
+            "message": {"role": "user", "content": text},
+        });
+        let mut file = OpenOptions::new().append(true).open(transcript).unwrap();
+        writeln!(file, "{line}").unwrap();
+    }
+
+    fn by_mod() -> serde_json::Value {
+        json!({"kind": "plugin", "name": MOD_NAME, "asUser": true})
+    }
+
+    fn soon() -> String {
+        (chrono::Utc::now() + chrono::Duration::seconds(1)).to_rfc3339()
+    }
+
+    #[test]
+    fn the_same_words_sent_twice_are_two_rows_each_its_own_send() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, transcript) = echo_spool(root.path());
+        // History that is not either send's: an earlier launch's row, and the
+        // person typing the same words in the terminal.
+        row(
+            &transcript,
+            "row-old",
+            "yes",
+            by_mod(),
+            "2026-01-01T00:00:00Z",
+        );
+        sent(&dir, "a", "yes", &["claimed", "submitted", "delivered"]);
+        sent(&dir, "b", "yes", &["claimed", "submitted", "delivered"]);
+        row(
+            &transcript,
+            "row-typed",
+            "yes",
+            json!({"kind": "human"}),
+            &soon(),
+        );
+        row(&transcript, "row-a", "yes", by_mod(), &soon());
+        row(&transcript, "row-b", "yes", by_mod(), &soon());
+
+        assert_eq!(echo_for(&dir, "b").as_deref(), Some("row-b"));
+        assert_eq!(echo_for(&dir, "a").as_deref(), Some("row-a"));
+        // Recorded once: asking again matches nothing new.
+        assert_eq!(match_echoes(&dir).len(), 2);
+        assert_eq!(read_jsonl::<Echo>(&dir.join(ECHOES_FILE)).len(), 2);
+    }
+
+    #[test]
+    fn a_send_claude_code_dropped_never_takes_the_next_ones_row() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, transcript) = echo_spool(root.path());
+        sent(&dir, "dropped", "yes", &["claimed", "submitted", "failed"]);
+        sent(&dir, "kept", "yes", &["claimed", "submitted", "delivered"]);
+        row(&transcript, "row-kept", "yes", by_mod(), &soon());
+
+        assert_eq!(echo_for(&dir, "dropped"), None);
+        assert_eq!(echo_for(&dir, "kept").as_deref(), Some("row-kept"));
+    }
+
+    #[test]
+    fn a_send_still_queued_or_not_written_yet_waits_for_its_row() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, transcript) = echo_spool(root.path());
+        sent(&dir, "a", "first", &["claimed", "submitted", "delivered"]);
+        // Queued behind the running turn: no turn, so no row to look for.
+        sent(&dir, "b", "second", &["claimed", "submitted"]);
+        assert_eq!(echo_for(&dir, "a"), None);
+
+        row(&transcript, "row-a", "first", by_mod(), &soon());
+        assert_eq!(echo_for(&dir, "a").as_deref(), Some("row-a"));
+        assert_eq!(echo_for(&dir, "b"), None);
+
+        append_ledger(&dir, "b", "delivered", None, None).unwrap();
+        row(&transcript, "row-b", "second", by_mod(), &soon());
+        assert_eq!(echo_for(&dir, "b").as_deref(), Some("row-b"));
+        // The second match read on from where the first one ended.
+        let echoes = read_jsonl::<Echo>(&dir.join(ECHOES_FILE));
+        assert!(echoes[0].offset < echoes[1].offset);
+    }
+
+    #[test]
+    fn a_row_with_other_words_is_never_a_sends_row() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, transcript) = echo_spool(root.path());
+        sent(
+            &dir,
+            "a",
+            "run the   tests",
+            &["claimed", "submitted", "delivered"],
+        );
+        // Something else the mod put in front of the model (a command it ran).
+        row(
+            &transcript,
+            "row-command",
+            "expanded command",
+            by_mod(),
+            &soon(),
+        );
+        // Claude Code's own rows: not the mod's, or not as the user's words.
+        row(
+            &transcript,
+            "row-plugin",
+            "run the tests",
+            json!({"kind": "plugin", "name": MOD_NAME}),
+            &soon(),
+        );
+        row(&transcript, "row-a", "run the tests\n", by_mod(), &soon());
+
+        assert_eq!(echo_for(&dir, "a").as_deref(), Some("row-a"));
+    }
+
+    #[test]
+    fn after_clear_rows_are_read_from_the_new_transcript() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, transcript) = echo_spool(root.path());
+        sent(&dir, "a", "hello", &["claimed", "submitted", "delivered"]);
+        row(&transcript, "row-a", "hello", by_mod(), &soon());
+        assert_eq!(echo_for(&dir, "a").as_deref(), Some("row-a"));
+
+        let cleared = root.path().join("cleared.jsonl");
+        fs::write(&cleared, b"").unwrap();
+        record_transcript(&dir, &cleared).unwrap();
+        sent(&dir, "b", "hello", &["claimed", "submitted", "delivered"]);
+        row(&cleared, "row-b", "hello", by_mod(), &soon());
+        assert_eq!(echo_for(&dir, "b").as_deref(), Some("row-b"));
+    }
+
+    #[test]
+    fn a_half_written_row_is_not_read() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, transcript) = echo_spool(root.path());
+        sent(&dir, "a", "hello", &["claimed", "submitted", "delivered"]);
+        let line = json!({"type": "user", "uuid": "row-a", "origin": by_mod(),
+                          "message": {"role": "user", "content": "hello"}})
+        .to_string();
+        fs::write(&transcript, &line.as_bytes()[..line.len() / 2]).unwrap();
+        assert_eq!(echo_for(&dir, "a"), None);
+        fs::write(&transcript, format!("{line}\n")).unwrap();
+        assert_eq!(echo_for(&dir, "a").as_deref(), Some("row-a"));
+    }
+
+    #[test]
+    fn await_echo_names_the_row_once_the_turn_opened_and_gives_up_otherwise() {
+        let root = tempfile::tempdir().unwrap();
+        // No hook named a transcript: nothing to wait for.
+        let bare = spool_dir(root.path(), "s0");
+        fs::create_dir_all(&bare).unwrap();
+        sent(&bare, "a", "hello", &["claimed", "submitted", "delivered"]);
+        let started = Instant::now();
+        assert_eq!(
+            await_echo(&bare, "a", Duration::from_secs(5), Duration::from_secs(5)),
+            None
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        let (dir, transcript) = echo_spool(root.path());
+        sent(&dir, "a", "hello", &["claimed", "submitted"]);
+        let writer = {
+            let (dir, transcript) = (dir.clone(), transcript.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                append_ledger(&dir, "a", "delivered", None, None).unwrap();
+                std::thread::sleep(Duration::from_millis(100));
+                row(&transcript, "row-a", "hello", by_mod(), &soon());
+            })
+        };
+        assert_eq!(
+            await_echo(&dir, "a", Duration::from_secs(5), Duration::from_secs(5)).as_deref(),
+            Some("row-a")
+        );
+        writer.join().unwrap();
+
+        // Queued behind a running turn: no turn within the wait.
+        sent(&dir, "b", "later", &["claimed", "submitted"]);
+        assert_eq!(
+            await_echo(
+                &dir,
+                "b",
+                Duration::from_millis(200),
+                Duration::from_secs(5)
+            ),
+            None
+        );
     }
 }

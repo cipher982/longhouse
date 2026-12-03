@@ -69,6 +69,19 @@ pub fn recovered_invocation_cleanup(claim: &crate::turn_claims::TurnClaim) -> In
 
 pub trait ConsoleInput: Send + Sync {
     fn send_input<'a>(&'a self, text: &'a str, images: &'a [PathBuf]) -> InputFuture<'a>;
+    /// A user turn's input. A provider that lets the sender choose its row's
+    /// id writes it with [`crate::input_identity::input_event_id`] for this
+    /// client request, so the Runtime Host links the send by identity; the
+    /// others send it as [`ConsoleInput::send_input`] does.
+    fn send_turn_input<'a>(
+        &'a self,
+        text: &'a str,
+        images: &'a [PathBuf],
+        client_request_id: Option<&'a str>,
+    ) -> InputFuture<'a> {
+        let _ = client_request_id;
+        self.send_input(text, images)
+    }
     fn close_input(&self) -> InputFuture<'_>;
     /// The provider echoes each input it consumes (Claude
     /// `--replay-user-messages`), so a turn can wait for that echo.
@@ -391,6 +404,7 @@ impl ConsoleInvocation {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .echoes_consumed_input();
+        let client_request_id;
         {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if state.phase != InvocationState::Parked || state.pending.is_empty() || state.closing {
@@ -399,6 +413,7 @@ impl ConsoleInvocation {
             if binding.origin != TurnOrigin::User {
                 bail!("only a user turn can write input into a parked invocation");
             }
+            client_request_id = binding.client_request_id.clone();
             state.phase = InvocationState::Responding;
             state.current_turn = Some(binding.clone());
             state.latest_turn = binding;
@@ -409,7 +424,8 @@ impl ConsoleInvocation {
             state.awaiting_input_ack = echoes;
             discard_retained_wakes(&self.provider, &self.provider_thread_id);
         }
-        self.write_input(text, images).await
+        self.write_turn_input(text, images, client_request_id.as_deref())
+            .await
     }
     pub async fn queue_user_input(
         &self,
@@ -432,7 +448,8 @@ impl ConsoleInvocation {
             }
             state.queued_turn = Some(binding.clone());
         }
-        self.write_input(text, images).await
+        self.write_turn_input(text, images, binding.client_request_id.as_deref())
+            .await
     }
     pub fn has_queued_user_turn(&self, run_id: &str) -> bool {
         self.state
@@ -443,6 +460,15 @@ impl ConsoleInvocation {
             .is_some_and(|binding| binding.run_id == run_id)
     }
     pub async fn write_input(&self, text: &str, images: &[PathBuf]) -> Result<()> {
+        self.write_turn_input(text, images, None).await
+    }
+    /// [`Self::write_input`] for the user turn of `client_request_id`.
+    pub async fn write_turn_input(
+        &self,
+        text: &str,
+        images: &[PathBuf],
+        client_request_id: Option<&str>,
+    ) -> Result<()> {
         let input = self
             .input
             .lock()
@@ -451,7 +477,7 @@ impl ConsoleInvocation {
         if input.echoes_consumed_input() {
             self.expect_input_ack();
         }
-        input.send_input(text, images).await
+        input.send_turn_input(text, images, client_request_id).await
     }
 
     pub fn replace_input(&self, input: Arc<dyn ConsoleInput>) {

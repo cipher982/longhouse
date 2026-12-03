@@ -43,7 +43,7 @@ async function loadMod(
   const aborts: string[] = [];
   const commandRuns: Array<{ command: string; args: string }> = [];
   const appended: unknown[] = [];
-  let resolveTurn: () => void = () => undefined;
+  let resolveTurn: (value?: unknown) => void = () => undefined;
   let streamEnded: () => void = () => undefined;
   const streamDone = new Promise<void>((resolve) => {
     streamEnded = resolve;
@@ -95,7 +95,7 @@ async function loadMod(
       submit: (args: { text: string; asUser: boolean }) => {
         submits.push(args);
         if (options.refuse) return Promise.reject(new Error(options.refuse));
-        return new Promise<void>((resolve) => {
+        return new Promise<unknown>((resolve) => {
           resolveTurn = resolve;
         });
       },
@@ -167,7 +167,7 @@ async function loadMod(
     return yielded;
   };
   const sent = () => fetches.flatMap((call) => JSON.parse(call.body) as Array<Record<string, unknown>>);
-  return { $, fire, settle, runs, submits, aborts, commandRuns, appended, acks, step, fetches, sent, hooks, resolveTurn: () => resolveTurn() };
+  return { $, fire, settle, runs, submits, aborts, commandRuns, appended, acks, step, fetches, sent, hooks, resolveTurn: (value?: unknown) => resolveTurn(value) };
 }
 
 const line = (value: object) => JSON.stringify(value) + "\n";
@@ -241,6 +241,19 @@ describe("Longhouse Claude mod", () => {
       "claim --id cmd-1 --session session-1",
       "ack --id cmd-1 --state submitted --session session-1",
       "ack --id cmd-1 --state delivered --turn-id turn-7 --session session-1",
+    ]);
+  });
+
+  it("reports a prompt Claude Code dropped from its queue as failed, never as delivered", async () => {
+    const mod = await loadMod([line({ id: "cmd-1", kind: "send", text: "hello", state: "pending" })]);
+    await mod.fire("session.start");
+    await mod.settle();
+    mod.resolveTurn({ drop: "the prompt was removed from the queue before it ran" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mod.acks()).toEqual([
+      "claim --id cmd-1 --session session-1",
+      "ack --id cmd-1 --state submitted --session session-1",
+      "ack --id cmd-1 --state failed --detail the prompt was removed from the queue before it ran --session session-1",
     ]);
   });
 

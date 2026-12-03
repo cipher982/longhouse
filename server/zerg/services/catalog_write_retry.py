@@ -52,6 +52,7 @@ async def finish_input_receipt(
     delivery_request_id: str,
     status: str,
     error: str | None = None,
+    durable_event_id: str | None = None,
 ) -> None:
     """Record a send's settled outcome; a slow catalog writes it late.
 
@@ -67,6 +68,9 @@ async def finish_input_receipt(
         "delivery_request_id": delivery_request_id,
         "status": status,
         "error": str(error)[:500] if error else None,
+        # The transcript event the Machine Agent says the send became: its
+        # link by identity (session_input_links).
+        "durable_event_id": durable_event_id if status == "delivered" and durable_event_id else None,
     }
 
     async def write() -> bool:

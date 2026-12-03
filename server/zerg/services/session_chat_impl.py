@@ -34,6 +34,7 @@ from zerg.services.managed_local_control import await_managed_local_hook_phase_u
 from zerg.services.managed_local_control import await_managed_local_turn_terminal
 from zerg.services.managed_local_control import get_managed_local_control_status_for_phase
 from zerg.services.managed_local_event_polling import MANAGED_LOCAL_POLL_INTERVAL_SECS
+from zerg.services.session_input_links import dispatched_event_id
 from zerg.services.session_kernel_projection import project_session_kernel_fields
 from zerg.services.session_kernel_projection import session_lock_scope_id
 from zerg.services.session_locks import session_lock_manager
@@ -1127,6 +1128,9 @@ async def _dispatch_catalog_managed_text(
         "request_id": request_id,
         "verification": "live_control_ack",
     }
+    event_id = dispatched_event_id(data)
+    if event_id is not None:
+        content["transcript_event_id"] = event_id
     if data.get("command"):
         content["command"] = str(data["command"])
         content["turn_started"] = dispatch_command_turn(data)

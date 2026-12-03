@@ -3,6 +3,10 @@
 
 use super::*;
 
+/// The send result field naming the transcript event an owner send became.
+/// The Runtime Host links the send's receipt to that event by identity.
+const TRANSCRIPT_EVENT_ID_FIELD: &str = "transcript_event_id";
+
 pub(super) async fn handle_command_frame(
     frame: Value,
     completed_commands: &mut CompletedCommandCache,
@@ -531,6 +535,11 @@ pub(super) async fn execute_command(
                     result["owner_input_path"] = json!(owner_input.path);
                     result["owner_input_reason"] = json!(owner_input.reason);
                     result["owner_input_turn_started"] = json!(owner_input.delivered);
+                    if let Some(event_id) = &owner_input.event_id {
+                        // The transcript event this send became: the Runtime
+                        // Host links the receipt to it by identity.
+                        result[TRANSCRIPT_EVENT_ID_FIELD] = json!(event_id);
+                    }
                     if let Some(command) = crate::slash_input::command(&text) {
                         crate::slash_input::mark_result(
                             &mut result,

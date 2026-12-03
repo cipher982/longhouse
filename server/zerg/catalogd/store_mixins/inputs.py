@@ -224,8 +224,14 @@ class InputsMixin:
         delivery_request_id: str,
         status: str,
         error: str | None,
+        durable_event_id: str | None = None,
     ) -> dict[str, Any]:
-        """Apply the terminal delivery result and archive projection atomically."""
+        """Apply the terminal delivery result and archive projection atomically.
+
+        ``durable_event_id`` is the transcript event the Machine Agent says a
+        delivered send became (it read the row back from the transcript). That
+        is the send's link by identity, so it is recorded with the outcome.
+        """
 
         from zerg.services.live_session_inputs import _snapshot
         from zerg.services.live_session_inputs import mark_live_receipt_delivered_with_projection
@@ -246,7 +252,19 @@ class InputsMixin:
                     }
                 if str(row.status) == status:
                     snapshot = _snapshot(row)
+                    session_id = str(row.session_id)
                     orm.rollback()
+                    # Settled already (a text link can land first): the
+                    # identity the Machine Agent read still names the event.
+                    if status == "delivered" and durable_event_id:
+                        linked = _link_by_identity(connection, receipt_id, session_id, durable_event_id, observed_at)
+                        if linked is not None:
+                            return {
+                                "found": True,
+                                "changed": True,
+                                "receipt": _input_receipt_dto(_receipt_snapshot(connection, receipt_id)),
+                                "commit_seq": str(linked),
+                            }
                     return {
                         "found": True,
                         "changed": False,
@@ -289,11 +307,21 @@ class InputsMixin:
                     )
                 if snapshot is None:
                     raise RuntimeError("claimed input receipt disappeared during finish")
+                session_id = str(row.session_id)
             except BaseException:
                 orm.rollback()
                 raise
             finally:
                 orm.close()
+            if status == "delivered" and durable_event_id:
+                linked = _link_by_identity(connection, receipt_id, session_id, durable_event_id, observed_at)
+                if linked is not None:
+                    return {
+                        "found": True,
+                        "changed": True,
+                        "receipt": _input_receipt_dto(_receipt_snapshot(connection, receipt_id)),
+                        "commit_seq": str(linked),
+                    }
             commit_seq = _advance_commit_seq(connection, observed_at)
             return {
                 "found": True,
@@ -904,15 +932,29 @@ def link_input_receipts_in_transaction(
 ) -> dict[str, Any]:
     """Link delivered sends to the durable user events they became.
 
-    Without a Longhouse identity on the provider event, text/time is a
-    lossy fallback. Link only when both the receipt and event each have
-    exactly one eligible counterpart. If duplicate text leaves either side
-    ambiguous, preserve the receipt unlinked; never break ties by ordering.
+    By identity first: an event whose id is the one Longhouse gave the send's
+    row (``input_event_id``; the Machine Agent writes it where the provider
+    lets it choose) is that send's, whatever its text. An event the Machine
+    Agent already named for a send at delivery (``finish_queued_input``) is
+    taken. Only what is left falls back to text/time, which is lossy: link
+    only when both the receipt and event each have exactly one eligible
+    counterpart. If duplicate text leaves either side ambiguous, preserve the
+    receipt unlinked; never break ties by ordering.
     """
     from zerg.services.session_input_links import normalize_input_text
 
     table = LiveSessionInputReceipt.__table__
-    linked: list[dict[str, str]] = []
+    linked = _link_candidates_by_identity(connection, session_id=session_id, candidates=candidates, observed_at=observed_at)
+    taken = {
+        str(event_id)
+        for event_id in connection.execute(
+            select(table.c.durable_event_id).where(
+                table.c.session_id == session_id,
+                table.c.durable_event_id.in_([str(candidate["event_id"]) for candidate in candidates]),
+            )
+        ).scalars()
+    }
+    candidates = [candidate for candidate in candidates if str(candidate["event_id"]) not in taken]
     receipts = (
         connection.execute(
             select(table)
@@ -930,8 +972,8 @@ def link_input_receipts_in_transaction(
     # transcript is the proof it arrived. A send refused before delivery stays
     # failed even if the same text was typed again.
     receipts = [row for row in receipts if row["status"] != "failed" or _delivery_was_unknown(row["status"], row["error_json"])]
-    if not receipts:
-        return {"linked": linked, "commit_seq": str(_current_commit_seq(connection))}
+    if not candidates:
+        receipts = []
     # Matching only on text and time is inherently lossy. Link only
     # when each receipt has one eligible event and each event has one
     # eligible receipt; ties on either side remain unlinked rather
@@ -1005,3 +1047,95 @@ def link_input_receipts_in_transaction(
         # A link names who sent a user row (its input_origin).
         _advance_transcript_revision(connection, session_ids=(session_id,), commit_seq=int(commit_seq))
     return {"linked": linked, "commit_seq": str(commit_seq)}
+
+
+# A send's row lands within seconds of its receipt; a Console turn can wait in
+# its queue behind others. Receipts older than this before the batch's oldest
+# event are not looked at for an identity link.
+_IDENTITY_LINK_LOOKBACK = timedelta(days=1)
+
+
+def _link_candidates_by_identity(
+    connection,
+    *,
+    session_id: str,
+    candidates: list[dict[str, Any]],
+    observed_at: datetime,
+) -> list[dict[str, str]]:
+    """Link each event whose id is the one Longhouse gave a send's row to that send.
+
+    It is proof of delivery, so it settles the receipt delivered and replaces
+    a text/time link that guessed otherwise. Does not advance the commit
+    sequence: its caller does, once, for every link it makes.
+    """
+
+    from zerg.services.session_input_links import input_event_id
+
+    if not candidates:
+        return []
+    table = LiveSessionInputReceipt.__table__
+    oldest = min(candidate["timestamp"] for candidate in candidates)
+    if oldest.tzinfo is None:
+        oldest = oldest.replace(tzinfo=UTC)
+    receipts = connection.execute(
+        select(table.c.id, table.c.client_request_id, table.c.durable_event_id).where(
+            table.c.session_id == session_id,
+            table.c.client_request_id.is_not(None),
+            table.c.status != "cancelled",
+            table.c.created_at >= oldest - _IDENTITY_LINK_LOOKBACK,
+        )
+    ).all()
+    by_event = {input_event_id(session_id, str(row.client_request_id)): row for row in receipts}
+    linked: list[dict[str, str]] = []
+    for candidate in candidates:
+        event_id = str(candidate["event_id"])
+        row = by_event.get(event_id)
+        if row is None or row.durable_event_id == event_id:
+            continue
+        _set_identity_link(connection, receipt_id=str(row.id), session_id=session_id, event_id=event_id, observed_at=observed_at)
+        linked.append({"receipt_id": str(row.id), "client_request_id": str(row.client_request_id), "durable_event_id": event_id})
+    return linked
+
+
+def _set_identity_link(connection, *, receipt_id: str, session_id: str, event_id: str, observed_at: datetime) -> None:
+    table = LiveSessionInputReceipt.__table__
+    # Identity is proof; a text/time guess that gave this event to another
+    # receipt yields to it.
+    connection.execute(
+        update(table)
+        .where(table.c.session_id == session_id, table.c.durable_event_id == event_id, table.c.id != receipt_id)
+        .values(durable_event_id=None, updated_at=observed_at)
+    )
+    connection.execute(
+        update(table)
+        .where(table.c.id == receipt_id)
+        .values(durable_event_id=event_id, status="delivered", error_json=None, updated_at=observed_at)
+    )
+
+
+def _link_by_identity(connection, receipt_id: str, session_id: str, event_id: str, observed_at: datetime) -> int | None:
+    """Link one delivered send to the event the Machine Agent says it became.
+
+    Returns the commit sequence it advanced to, or None when the receipt
+    already named that event.
+    """
+
+    table = LiveSessionInputReceipt.__table__
+    current = connection.execute(select(table.c.durable_event_id, table.c.status).where(table.c.id == receipt_id)).first()
+    if current is None or (current.durable_event_id == event_id and current.status == "delivered"):
+        return None
+    _set_identity_link(connection, receipt_id=receipt_id, session_id=session_id, event_id=event_id, observed_at=observed_at)
+    commit_seq = int(_advance_commit_seq(connection, observed_at))
+    # A link names who sent a user row (its input_origin).
+    _advance_transcript_revision(connection, session_ids=(session_id,), commit_seq=commit_seq)
+    return commit_seq
+
+
+def _receipt_snapshot(connection, receipt_id: str):
+    from zerg.services.live_session_inputs import _snapshot
+
+    orm = Session(bind=connection, join_transaction_mode="create_savepoint", expire_on_commit=False)
+    try:
+        return _snapshot(orm.get(LiveSessionInputReceipt, receipt_id))
+    finally:
+        orm.close()

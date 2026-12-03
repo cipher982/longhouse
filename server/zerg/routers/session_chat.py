@@ -83,6 +83,7 @@ from zerg.services.session_chat_impl import _load_session_for_continuation
 from zerg.services.session_chat_impl import _lock_scope_id_for_session
 from zerg.services.session_chat_impl import _managed_local_launch_response_from_plan
 from zerg.services.session_chat_impl import _resolve_agents_owner_id
+from zerg.services.session_input_links import dispatched_event_id
 from zerg.services.session_input_uploads import InputUploads
 from zerg.services.session_input_uploads import delete_input_uploads
 from zerg.services.session_input_uploads import store_input_uploads
@@ -2095,6 +2096,8 @@ async def _retry_runtime_draining_catalog_input(
                 ),
             ) from exc
 
+    # The transcript event the Machine Agent says the send became, when it knows.
+    transcript_event_id: str | None = None
     if body.intent == INPUT_INTENT_STEER:
         from zerg.services.managed_local_control import steer_text_to_managed_local_session
         from zerg.services.runtime_admission import runtime_admission
@@ -2211,9 +2214,12 @@ async def _retry_runtime_draining_catalog_input(
                 ),
             )
 
+        transcript_event_id = _dispatched_transcript_event_id(dispatch_response)
+
     await _finish_catalog_input_receipt(
         receipt_id=existing.id,
         delivery_request_id=delivery_request_id,
+        durable_event_id=transcript_event_id,
     )
     return SessionInputResponse(
         outcome="sent",
@@ -2252,13 +2258,25 @@ async def _finish_catalog_input_receipt(
     delivery_request_id: str,
     error: str | None = None,
     status_value: str | None = None,
+    durable_event_id: str | None = None,
 ) -> None:
     await finish_input_receipt(
         receipt_id=receipt_id,
         delivery_request_id=delivery_request_id,
         status=status_value or ("delivered" if error is None else "failed"),
         error=error,
+        durable_event_id=durable_event_id,
     )
+
+
+def _dispatched_transcript_event_id(dispatch_response) -> str | None:
+    """The transcript event a delivered send became, from the dispatch's own response."""
+
+    try:
+        payload = json.loads(dispatch_response.body or b"{}")
+    except Exception:  # noqa: BLE001 - no id is the no-identity case, never a failure
+        return None
+    return dispatched_event_id(payload)
 
 
 async def _dispatch_provider_native_send(
@@ -3121,6 +3139,8 @@ async def _create_catalog_session_input_response(
     async def _dispatch_and_settle_input() -> SessionInputResponse:
         lock_needs_cleanup = send_lock_held
         receipt_settled = False
+        # The transcript event the Machine Agent says the send became, when it knows.
+        transcript_event_id: str | None = None
         try:
             if body.intent == INPUT_INTENT_STEER:
                 from zerg.services.managed_local_control import steer_text_to_managed_local_session
@@ -3389,10 +3409,12 @@ async def _create_catalog_session_input_response(
                             delivery_status="failed",
                         ),
                     )
+                transcript_event_id = _dispatched_transcript_event_id(dispatch_response)
 
             await _finish_catalog_input_receipt(
                 receipt_id=receipt_id,
                 delivery_request_id=delivery_request_id,
+                durable_event_id=transcript_event_id,
             )
             receipt_settled = True
             return SessionInputResponse(

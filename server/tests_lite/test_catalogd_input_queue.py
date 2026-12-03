@@ -4,10 +4,10 @@ from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from types import SimpleNamespace
 from sqlalchemy.orm import Session
 
 from zerg.catalogd.client import CatalogClient
@@ -336,6 +336,7 @@ async def test_catalogd_claims_and_finishes_queued_input_exactly_once(daemon_pat
                 "delivery_request_id": "delivery-1",
                 "status": "delivered",
                 "error": None,
+                "durable_event_id": None,
             },
         )
         assert finished["changed"] is True
@@ -346,6 +347,7 @@ async def test_catalogd_claims_and_finishes_queued_input_exactly_once(daemon_pat
                 "delivery_request_id": "delivery-1",
                 "status": "delivered",
                 "error": None,
+                "durable_event_id": None,
             },
         )
         assert finish_replay["changed"] is False

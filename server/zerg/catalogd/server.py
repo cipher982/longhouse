@@ -1001,7 +1001,7 @@ class CatalogDaemon:
         ),
         "session.input.finish.v2": _Route(
             "_finish_queued_input",
-            frozenset({"delivery_request_id", "error", "receipt_id", "status"}),
+            frozenset({"delivery_request_id", "durable_event_id", "error", "receipt_id", "status"}),
             "session.input.finish.v2 has invalid parameters",
         ),
         "session.input.attachment.create.v2": _Route(
@@ -2685,6 +2685,12 @@ class CatalogDaemon:
         error = request.params["error"]
         if error is not None and (not isinstance(error, str) or not error or len(error) > 500):
             return self._error(request, "invalid_request", "error must be null or contain 1 to 500 characters")
+        # The transcript event the Machine Agent says a delivered send became.
+        durable_event_id = request.params["durable_event_id"]
+        if durable_event_id is not None and (status != "delivered" or not _is_string(durable_event_id, maximum=128)):
+            return self._error(
+                request, "invalid_request", "durable_event_id must be null or, for a delivered send, contain 1 to 128 characters"
+            )
         assert self._store is not None
         result = await self._run_store(
             self._store.finish_queued_input,
@@ -2692,6 +2698,7 @@ class CatalogDaemon:
             delivery_request_id=delivery_request_id,
             status=status,
             error=error,
+            durable_event_id=durable_event_id,
         )
         return CatalogRpcResponse(id=request.id, result=result)
 
