@@ -712,6 +712,11 @@ MEMORY_TMP_TARGETS = frozenset(
         # (catalogd 2 s deadline, 20 s run-end waits) failed this lane about
         # half the time on the shared CI disk.
         "test-managed-launch-lifecycle",
+        # The release's broad check runs the backend suite in this guest too.
+        # On the build host's disk a catalog commit reached 183 ms p99, and
+        # the 520-commit page-read tests passed the 60 s timeout even run
+        # alone (10-17 s on tmpfs); v0.1.87 failed validation four times.
+        "test-ci",
     }
 )
 
