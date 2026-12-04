@@ -294,6 +294,19 @@ pub async fn shutdown_owned_child(
     pgid: Option<i32>,
     grace: Duration,
 ) -> GroupShutdown {
+    shutdown_owned_child_within(child, pgid, grace, KILL_CONFIRM_BUDGET).await
+}
+
+/// [`shutdown_owned_child`] with the time allowed to confirm a `SIGKILL` given
+/// explicitly. Tests that must see `Killed` pass a budget a loaded CI runner
+/// cannot overrun: a killed process still has to be scheduled to exit and be
+/// reaped, and 500 ms of that has run out on a busy 4-CPU runner.
+async fn shutdown_owned_child_within(
+    child: &mut Child,
+    pgid: Option<i32>,
+    grace: Duration,
+    kill_confirm: Duration,
+) -> GroupShutdown {
     // One deadline for the whole polite phase. Timing the child wait and the
     // group wait separately spent up to two graces before reporting
     // `Terminated`, which contradicts what that outcome claims.
@@ -350,16 +363,14 @@ pub async fn shutdown_owned_child(
     let reaped_on_kill = if !exited_on_term {
         let _ = child.start_kill();
         matches!(
-            tokio::time::timeout(KILL_CONFIRM_BUDGET, child.wait()).await,
+            tokio::time::timeout(kill_confirm, child.wait()).await,
             Ok(Ok(_))
         )
     } else {
         true
     };
     match pgid {
-        Some(pgid) if !wait_for_group_exit(pgid, KILL_CONFIRM_BUDGET).await => {
-            GroupShutdown::Survived
-        }
+        Some(pgid) if !wait_for_group_exit(pgid, kill_confirm).await => GroupShutdown::Survived,
         None if !reaped_on_kill => GroupShutdown::Survived,
         _ => GroupShutdown::Killed,
     }
@@ -389,6 +400,10 @@ mod tests {
     use super::*;
     use std::process::Stdio;
     use tokio::process::Command;
+
+    /// Time a test allows a `SIGKILL` to be confirmed. The kill always lands;
+    /// only the reap waits on a busy runner's scheduler.
+    const SLOW_RUNNER_KILL_CONFIRM: Duration = Duration::from_secs(10);
 
     /// Spawn a sleeper in its own process group, with a child of its own so the
     /// tests exercise group semantics rather than single-pid semantics.
@@ -514,8 +529,13 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(250)).await;
 
         // Short grace so the test does not pay the full default twice.
-        let outcome =
-            shutdown_owned_child(&mut child, Some(pgid), Duration::from_millis(100)).await;
+        let outcome = shutdown_owned_child_within(
+            &mut child,
+            Some(pgid),
+            Duration::from_millis(100),
+            SLOW_RUNNER_KILL_CONFIRM,
+        )
+        .await;
 
         assert_eq!(outcome, GroupShutdown::Killed);
         assert_group_gone(pgid, "group survived SIGKILL").await;
@@ -540,7 +560,13 @@ mod tests {
         let pid = child.id().expect("test child pid");
         tokio::time::sleep(Duration::from_millis(250)).await;
 
-        let outcome = shutdown_owned_child(&mut child, None, Duration::from_millis(100)).await;
+        let outcome = shutdown_owned_child_within(
+            &mut child,
+            None,
+            Duration::from_millis(100),
+            SLOW_RUNNER_KILL_CONFIRM,
+        )
+        .await;
 
         assert_eq!(
             outcome,
