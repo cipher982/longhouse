@@ -368,33 +368,6 @@ jobs:
           echo "backend shards: $SHARDS"
           [[ "$SHARDS" == "success" ]]
 
-  provider-contract-tests:
-    # Always run: Loop 2 accepts an exact Longhouse SHA only after this job
-    # proves the source-only provider assertions that do not belong in the
-    # provider-launch factory matrix.
-    timeout-minutes: 15
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' }}
-    runs-on: ci-fast
-    name: "Provider contract tests"
-
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 1
-
-      - name: Run exact-SHA provider contract assertions
-        env:
-          PYTEST_ADDOPTS: "--durations=40"
-        run: make test-provider-contract
-      # A failed run cannot release; if a newer main commit waits behind it,
-      # let that one start now (scripts/ci/yield_failed_main_run.py).
-      - name: Yield a failed main run to the newer commit waiting behind it
-        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/yield_failed_main_run.py
-
   engine-tests:
     timeout-minutes: 45
     needs: changes

@@ -696,13 +696,10 @@ def size_for_local_daemon() -> None:
 # open SQLite databases in tempdirs under /tmp, and on a disk-backed /tmp the
 # unit suite ran ~6x slower than the same guest locally. Their tempdirs are
 # small; the cap only bounds a runaway, and unused tmpfs costs no memory.
-# Provider contract tests start a real catalog daemon per test and hit the
-# same fsync stalls ("catalogd deadline exceeded").
 MEMORY_TMP_TARGETS = frozenset(
     {
         "test",
         "test-backend-single",
-        "test-provider-contract",
         "test-engine",
         "test-engine-single",
         "test-engine-projection-failure",

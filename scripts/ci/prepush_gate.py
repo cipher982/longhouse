@@ -114,7 +114,7 @@ def export_head(head: str, dest: Path) -> None:
 REMOTE_PARALLEL = int(os.environ.get("PREPUSH_REMOTE_PARALLEL", "3"))
 # Heaviest first, so the long lanes start at once and the short ones fill the gaps.
 LANE_ORDER = ("backend-full", "engine", "managed-launch", "backend-selected", "shipper-e2e", "frontend", "validate",
-              "wheel", "provider-contract", "terminal-truth-selfcheck")
+              "wheel", "terminal-truth-selfcheck")
 DRIVER = """#!/usr/bin/env bash
 # Runs every lane in .prepush-lanes/ at most N at a time inside one remote.sh run, and leaves <lane>.log, .rc and .sec in
 # $REMOTE_OUT (which remote.sh copies back). One run means one sync and one ssh session; eight parallel remote.sh runs

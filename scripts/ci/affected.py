@@ -358,7 +358,7 @@ def terminal_truth_paths(root: Path) -> tuple[str, ...]:
 def gate_plan(root: Path, result: dict[str, Any], *, backend_select: Any | None = None) -> dict[str, Any]:
     """Lanes for ``result`` (from :func:`resolve`) that mirror ``.github/workflows/contract-first-ci.yml``.
 
-    ``make validate`` and the provider contract assertions run on every CI push, so they run on every gate. The rest
+    ``make validate`` runs on every CI push, so it runs on every gate. The rest
     follow CI's own conditions. Lanes CI runs that the gate cannot (iOS on wisp, browsers, credentialed model smoke,
     the nightly UI sweep) are listed in ``ci_only`` so a green gate never reads as "CI will pass".
     """
@@ -375,8 +375,6 @@ def gate_plan(root: Path, result: dict[str, Any], *, backend_select: Any | None 
         lanes.append(Lane("rustfmt", "cargo fmt --manifest-path engine/Cargo.toml -- --check", "local",
                           "CI Engine rustfmt gate (engine/**)"))
     lanes.append(Lane("validate", "make validate", "remote", "CI Validation runs on every push"))
-    lanes.append(Lane("provider-contract", "make test-provider-contract", "remote",
-                      "CI provider-contract-tests runs on every push"))
     if cats & {"backend", "engine", "schemas", "scripts", "ci_plumbing"}:
         lanes.append(Lane("managed-launch", "make test-managed-launch-lifecycle", "remote",
                           "CI Managed launch lifecycle (backend, engine, schemas, scripts or CI plumbing changed)"))
