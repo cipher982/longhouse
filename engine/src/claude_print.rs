@@ -2046,7 +2046,19 @@ impl ClaudePrintSink {
 /// Assistant messages carrying `tool_use` blocks mean the provider is
 /// executing a tool; a `user` event in print mode is a tool result coming
 /// back, after which the model is thinking again.
+///
+/// Only the main loop speaks for the session's phase. A background subagent's
+/// events carry a `parent_tool_use_id`; counting them here made a session whose
+/// main loop sat in a ten-minute tool read "Thinking" with the subagent's
+/// command, and an idle main loop read "Running a command". Subagent work is
+/// reported on the delegation axis (`background_tasks_changed`), not here.
 fn claude_phase_from_event(event: &Value) -> Option<(&'static str, Option<String>)> {
+    if event
+        .get("parent_tool_use_id")
+        .is_some_and(|value| !value.is_null())
+    {
+        return None;
+    }
     match event.get("type").and_then(Value::as_str) {
         Some("assistant") => {
             let tool = event
@@ -4131,6 +4143,20 @@ for _ in sys.stdin:
         );
         let system = json!({"type": "system", "subtype": "init"});
         assert_eq!(claude_phase_from_event(&system), None);
+        // A background subagent's tool call and tool result are not the main
+        // loop's phase.
+        let mut subagent_call = tool_call.clone();
+        subagent_call["parent_tool_use_id"] = json!("toolu_parent");
+        assert_eq!(claude_phase_from_event(&subagent_call), None);
+        let mut subagent_result = tool_result.clone();
+        subagent_result["parent_tool_use_id"] = json!("toolu_parent");
+        assert_eq!(claude_phase_from_event(&subagent_result), None);
+        let mut main_call = tool_call.clone();
+        main_call["parent_tool_use_id"] = Value::Null;
+        assert_eq!(
+            claude_phase_from_event(&main_call),
+            Some(("running", Some("Bash".to_string())))
+        );
     }
     #[test]
     fn persist_local_phase_survives_locked_sqlite_db_without_stalling() {

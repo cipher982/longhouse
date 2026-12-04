@@ -173,16 +173,25 @@ def project_shadow_session_state_facts(
 
     durable_run_id = _active_run_id(catalog_facts)
     latest_run_id = _text(_mapping(catalog_facts.get("latest_run")).get("id"))
-    delegation_run_id = latest_run_id if _project_mode(catalog_facts) == "console" else durable_run_id
+    console = _project_mode(catalog_facts) == "console"
+    delegation_run_id = latest_run_id if console else durable_run_id
+    # A Console process outlives its runs: every background-task wake opens a
+    # new run under the same provider process, and between two wakes the latest
+    # run has ended while the process is alive. Binding activity to the *open*
+    # run discarded every observation in that gap, so the session read as if
+    # nothing had ever been observed. Console activity binds to the latest run,
+    # as its delegation already does; a machine assertion renews only an open
+    # run's evidence, so an ended run's last word ages out instead of reading live.
+    activity_run_id = latest_run_id if console else durable_run_id
     activity_head, rejected_activity = _effective_head(
         heads,
         session_id=session_id,
         family="activity",
         now=normalized_now,
-        expected_run_id=durable_run_id,
+        expected_run_id=activity_run_id,
         require_run_binding=True,
         retain_expired=True,
-        asserted_at=_runtime_assertion(catalog_facts),
+        asserted_at=_runtime_assertion(catalog_facts) if durable_run_id is not None or not console else None,
     )
     control_head, rejected_control = _effective_head(
         heads,

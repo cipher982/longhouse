@@ -1783,3 +1783,93 @@ def test_background_task_order_compares_times_not_strings():
         {"kind": "delegation.background", "at": "2026-12-01T19:00:00Z", "payload": {"task_id": "c/task-1", "status": "running"}},
     ]
     assert BackgroundTasks.from_facts(facts).open_tasks() == []
+
+
+def _console_activity(*, run_id: str, observed_at: datetime, kind: str) -> dict:
+    head = _head(
+        family="activity",
+        source="claude_print",
+        source_epoch=run_id,
+        value={
+            "authority_class": "provider_runtime",
+            "provider": "claude",
+            "session_id": "session-console",
+            "run_id": run_id,
+            "kind": kind,
+            "raw_kind": kind,
+            "source": "claude_print",
+            "observed_at": observed_at.isoformat(),
+            "valid_until": (observed_at + timedelta(minutes=10)).isoformat(),
+        },
+    )
+    return head
+
+
+def _console_wake_gap_facts(*, ended_at: datetime, runtime_asserted_at: datetime | None = None) -> dict:
+    return {
+        **CATALOG_FACTS,
+        "catalog": {**CATALOG_FACTS["catalog"], "session_id": "session-console", "origin_kind": "console", "launch_surface": "web"},
+        "readiness": {"state": "adopted", "execution_lifetime": "one_shot"},
+        "latest_run": {
+            "id": "run-wake-2",
+            "started_at": (ended_at - timedelta(minutes=3)).isoformat(),
+            "ended_at": ended_at.isoformat(),
+            "exit_status": "run_completed",
+        },
+        "runtime": {
+            "run_id": "run-wake-2",
+            "terminal_state": "run_completed",
+            "terminal_reason": "run_completed",
+            "last_asserted_at": runtime_asserted_at.isoformat() if runtime_asserted_at is not None else None,
+        },
+    }
+
+
+def _project_console(heads: list[dict], catalog_facts: dict):
+    return project_served_session_state_facts(
+        session_id="session-console",
+        commit_seq=97,
+        catalog_facts=catalog_facts,
+        heads=heads,
+        supported_operations={"start_turn"},
+        pending_interaction=None,
+        transcript=SessionTranscriptFacts(convergence="current"),
+        host=SessionHostFacts(state="online", observed_at=NOW),
+        now=NOW,
+    )
+
+
+def test_console_activity_survives_the_gap_between_wake_runs():
+    """One `claude --print` process spans many runs: each background-task wake
+    opens a new one. Between two wakes the latest run has ended while the
+    process lives, and its last observation is still the truth about the main
+    loop. It used to be rejected outright, leaving the row with no evidence and
+    a recency anchor from whatever durable column happened to be stale."""
+
+    ended_at = NOW - timedelta(seconds=5)
+    heads = [
+        _console_activity(run_id="run-wake-1", observed_at=NOW - timedelta(minutes=9), kind="running"),
+        _console_activity(run_id="run-wake-2", observed_at=ended_at, kind="idle"),
+    ]
+    served = _project_console(heads, _console_wake_gap_facts(ended_at=ended_at))
+
+    assert served.run is not None and served.run.lifecycle == "ended"
+    # Bound to the latest run: the older run's evidence still never competes.
+    assert served.activity.raw_kind == "idle"
+    assert served.activity.observed_at == ended_at
+    assert served.presentation.primary is not None
+    assert served.presentation.primary.key == "idle"
+
+
+def test_console_ended_run_evidence_is_not_renewed_by_a_machine_assertion():
+    """A machine assertion vouches for an open run. After the run ended, it
+    must not hold the run's last `running` observation current."""
+
+    observed_at = NOW - timedelta(minutes=2)
+    heads = [_console_activity(run_id="run-wake-2", observed_at=observed_at, kind="running")]
+    served = _project_console(heads, _console_wake_gap_facts(ended_at=NOW - timedelta(seconds=30), runtime_asserted_at=NOW))
+
+    assert served.activity.state == "unknown"
+    assert served.activity.raw_kind == "running"
+    assert served.presentation.primary is not None
+    assert served.presentation.primary.key == "idle"

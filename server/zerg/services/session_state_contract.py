@@ -1074,6 +1074,24 @@ def _delegation_label(delegation: SessionDelegationFacts, *, blocked: bool = Fal
     return f"Waiting on {counted}" if blocked else f"{counted} still running"
 
 
+def _delegation_counted(delegation: SessionDelegationFacts) -> str:
+    """The background work as counted nouns, for a label whose main loop is working."""
+    return _delegation_label(delegation).removesuffix(" still running")
+
+
+def _with_background(label: str, delegation: SessionDelegationFacts) -> str:
+    """A working main loop's label, with any background work beside it.
+
+    The headline is the main loop's own state; background work that runs at the
+    same time is part of what the session is doing, so it rides along
+    ("Running a command · 3 subagents") instead of competing for the headline.
+    """
+
+    if delegation.state != "pending" or delegation.count <= 0:
+        return label
+    return f"{label} · {_delegation_counted(delegation)}"
+
+
 _ACTIVE_AGENT_KINDS = frozenset({"subagent", "teammate"})
 _PASSIVE_OR_TERMINAL_DELEGATION_STATUSES = frozenset(
     {"waiting", "completed", "failed", "killed", "stopped", "cancelled", "canceled", "aborted", "timed_out"}
@@ -1195,7 +1213,12 @@ def _primary(
             observed_at=delegation.observed_at,
         )
     if activity.state == "thinking":
-        return SessionPresentationLabel(key="thinking", label="Thinking", tone="thinking", observed_at=activity.observed_at)
+        return SessionPresentationLabel(
+            key="thinking",
+            label=_with_background("Thinking", delegation),
+            tone="thinking",
+            observed_at=activity.observed_at,
+        )
     if activity.state == "executing":
         # Several calls at once read as a count, so web and iOS say the same
         # thing; otherwise the canonical present-tense phrase from
@@ -1203,7 +1226,12 @@ def _primary(
         # name; no named tool reads "Working".
         calls = turn.active_call_count if turn is not None else None
         label = f"{calls} calls running" if calls is not None and calls > 1 else (tool_status_phrase(activity.tool) or "Working")
-        return SessionPresentationLabel(key="executing", label=label, tone="running", observed_at=activity.observed_at)
+        return SessionPresentationLabel(
+            key="executing",
+            label=_with_background(label, delegation),
+            tone="running",
+            observed_at=activity.observed_at,
+        )
     if activity.state == "stalled":
         return SessionPresentationLabel(key="stalled", label="Stalled", tone="stalled", observed_at=activity.observed_at)
     # There is deliberately no `blocked` rung. A block is a provider statement

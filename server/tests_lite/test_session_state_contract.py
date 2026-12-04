@@ -472,8 +472,8 @@ def test_live_delegation_outlives_failed_parent_run():
         # workers says so; that is not thinking.
         (True, "delegated_work", "Waiting on 3 subagents"),
         # Work merely running beside a busy loop (a Claude background agent)
-        # never outranks the loop's own thinking.
-        (False, "thinking", "Thinking"),
+        # never outranks the loop's own thinking; it rides along in the label.
+        (False, "thinking", "Thinking · 3 subagents"),
     ],
 )
 def test_a_loop_blocked_on_its_workers_reads_as_waiting_not_thinking(blocks_parent, expected_key, expected_label):
