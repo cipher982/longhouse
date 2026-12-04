@@ -806,6 +806,18 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-core/src/state_projector.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "scripts/ci/perf-soak.py",
       "providers": [
         "claude",

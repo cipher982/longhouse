@@ -1,0 +1,21 @@
+[package]
+name = "longhouse-core"
+version = "0.1.88"
+edition = "2021"
+description = "Shared Longhouse Runtime Host core: catalogd RPC client, canonical session-state projector, and wire contracts"
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["net", "io-util", "sync", "time", "rt", "macros"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

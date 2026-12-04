@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/longhouse-core",
+    "crates/longhouse-runtime",
+]
+
+[profile.ci]
+inherits = "release"
+codegen-units = 16
+debug = 0
+lto = false
+opt-level = 2
+strip = "symbols"

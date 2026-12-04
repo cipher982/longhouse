@@ -1,0 +1,23 @@
+[package]
+name = "longhouse-runtime"
+version = "0.1.88"
+edition = "2021"
+description = "Longhouse Rust Runtime Host strangler front-end speaking catalogd LHR2 RPC"
+license = "Apache-2.0"
+
+[[bin]]
+name = "longhouse-runtime"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["http1", "http2", "json", "query", "tokio"] }
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+longhouse-core = { path = "../longhouse-core" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"

@@ -1,0 +1,2694 @@
+//! Pure Rust canonical session-state projector.
+//!
+//! Mirrors `server/zerg/services/session_state_facts_projector.py`,
+//! `server/zerg/services/session_state_contract.py`,
+//! `server/zerg/services/live_catalog_timeline.py`, and
+//! `server/zerg/services/tool_presentation.py` with byte-identical JSON parity.
+
+use crate::state_contract::*;
+use chrono::{DateTime, Duration, NaiveDateTime, SecondsFormat, Utc};
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+const HEARTBEAT_STALE_SECONDS: i64 = 120;
+const ACTIVITY_OBSERVATION_LEASE_SECONDS: i64 = 15;
+const MAX_OBSERVATION_DELAY_SECONDS: i64 = 60;
+const PHASE_SUPERSEDED_SKEW_SECONDS: i64 = 30;
+const CONTINUATION_RETENTION_HOURS: i64 = 12;
+
+const FAILED_RUN_END_REASONS: &[&str] = &[
+    "adapter_unavailable",
+    "failed",
+    "provider_auth_helper_failed",
+    "provider_auth_invalid",
+    "provider_auth_missing",
+    "provider_auth_required",
+    "provider_launch_failed",
+    "run_failed",
+    "turn_start_ambiguous",
+    "turn_start_outcome_unknown",
+    "turn_start_process_gone",
+];
+
+const RUN_END_TERMINAL_STATES: &[&str] = &["process_gone", "session_ended"];
+const RUN_TERMINAL_STATES: &[&str] = &["run_cancelled", "run_completed", "run_failed"];
+const GRANTED_OPERATIONS: &[&str] = &[
+    "send_input",
+    "interrupt",
+    "terminate",
+    "tail_output",
+    "resume",
+];
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GoldenCorpusRow {
+    pub row: Value,
+    pub commit_seq: i64,
+    pub observed_at: String,
+    pub expected_session_state: Value,
+    pub expected_timeline_anchor_at: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProjectedCatalogSession {
+    pub session_state: SessionStateFacts,
+    pub timeline_anchor_at: Option<String>,
+    pub last_activity_at: Option<String>,
+}
+
+/// Format a UTC `DateTime` identically to Pydantic v2's RFC 3339 serializer:
+/// 6-digit microseconds when non-zero, whole seconds when zero, `Z` suffix.
+pub fn format_utc(dt: DateTime<Utc>) -> String {
+    if dt.timestamp_subsec_micros() != 0 {
+        dt.to_rfc3339_opts(SecondsFormat::Micros, true)
+    } else {
+        dt.to_rfc3339_opts(SecondsFormat::Secs, true)
+    }
+}
+
+/// Parse an RFC 3339 / ISO-8601 datetime string. Rejects naive strings unless `allow_naive` is true.
+pub fn parse_dt(raw: &Value, allow_naive: bool) -> Option<DateTime<Utc>> {
+    let s = raw.as_str()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    // Space separator with offset, e.g. "2026-12-04 03:12:39.481532+00:00"
+    let normalized = if s.len() > 10 && s.as_bytes()[10] == b' ' {
+        let mut owned = s.to_string();
+        owned.replace_range(10..11, "T");
+        owned
+    } else {
+        s.to_string()
+    };
+    if let Ok(dt) = DateTime::parse_from_rfc3339(&normalized) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    if allow_naive {
+        for fmt in [
+            "%Y-%m-%dT%H:%M:%S%.f",
+            "%Y-%m-%dT%H:%M:%S",
+            "%Y-%m-%d %H:%M:%S%.f",
+            "%Y-%m-%d %H:%M:%S",
+        ] {
+            if let Ok(ndt) = NaiveDateTime::parse_from_str(s, fmt) {
+                return Some(DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc));
+            }
+        }
+    }
+    None
+}
+
+fn opt_wire_dt(val: Option<&Value>) -> Option<DateTime<Utc>> {
+    val.and_then(|v| parse_dt(v, false))
+}
+
+fn opt_catalog_dt(val: Option<&Value>) -> Option<DateTime<Utc>> {
+    val.and_then(|v| parse_dt(v, true))
+}
+
+fn text_of(val: Option<&Value>) -> Option<String> {
+    let v = val?;
+    match v {
+        Value::Null => None,
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Value::Bool(b) => {
+            if *b {
+                Some("True".to_string())
+            } else {
+                None
+            }
+        }
+        Value::Number(n) => {
+            if n.as_i64() == Some(0) || n.as_f64() == Some(0.0) {
+                None
+            } else {
+                Some(n.to_string())
+            }
+        }
+        other => {
+            let s = other.to_string();
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+    }
+}
+
+fn as_obj(val: Option<&Value>) -> Option<&Map<String, Value>> {
+    val.and_then(Value::as_object)
+}
+
+fn str_field(obj: Option<&Map<String, Value>>, key: &str) -> Option<String> {
+    text_of(obj.and_then(|m| m.get(key)))
+}
+
+fn i64_field(obj: Option<&Map<String, Value>>, key: &str) -> Option<i64> {
+    obj.and_then(|m| m.get(key))
+        .and_then(|v| if v.is_boolean() { None } else { v.as_i64() })
+}
+
+fn bool_field(obj: Option<&Map<String, Value>>, key: &str) -> bool {
+    obj.and_then(|m| m.get(key))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn supported_operations(provider: Option<&str>) -> HashSet<&'static str> {
+    match provider.unwrap_or("").trim().to_ascii_lowercase().as_str() {
+        "claude" | "opencode" | "cursor" | "pi" | "omp" => [
+            "interrupt",
+            "reattach",
+            "resume",
+            "send_input",
+            "tail_output",
+            "terminate",
+        ]
+        .into_iter()
+        .collect(),
+        "codex" => [
+            "fork_thread",
+            "interrupt",
+            "reattach",
+            "resume",
+            "send_input",
+            "tail_output",
+            "terminate",
+        ]
+        .into_iter()
+        .collect(),
+        "antigravity" => ["interrupt", "send_input", "tail_output", "terminate"]
+            .into_iter()
+            .collect(),
+        _ => HashSet::new(),
+    }
+}
+
+pub fn tool_status_phrase(tool: Option<&str>) -> Option<String> {
+    let raw = tool?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let mut split = raw.splitn(2, char::is_whitespace);
+    let first = split.next().unwrap_or("");
+    let rest = split.next().unwrap_or("").trim();
+    let name = first
+        .split(|c| matches!(c, '(' | '{' | '['))
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(first);
+
+    let is_command_line = if rest.is_empty() {
+        false
+    } else {
+        !matches!(
+            serde_json::from_str::<Value>(rest),
+            Ok(Value::Object(_)) | Ok(Value::Array(_))
+        )
+    };
+    if is_command_line {
+        return Some("Running a command".to_string());
+    }
+
+    if name.eq_ignore_ascii_case("manage_task") {
+        let tail = raw[name.len()..].trim();
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(tail) {
+            if let Some(act_raw) = map.get("Action").and_then(Value::as_str) {
+                let mut action = act_raw.trim();
+                if action.starts_with('"') && action.ends_with('"') && action.len() >= 2 {
+                    action = &action[1..action.len() - 1];
+                }
+                match action.to_ascii_lowercase().as_str() {
+                    "kill" => return Some("Stopping a background task".to_string()),
+                    "send_input" => return Some("Sending input to a background task".to_string()),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if let Some(status) = lookup_tool_status(name) {
+        return Some(status.to_string());
+    }
+    let lower = name.to_ascii_lowercase();
+    if let Some(status) = lookup_tool_status_lower(&lower) {
+        return Some(status.to_string());
+    }
+
+    let mcp_parts: Vec<&str> = name.split("__").collect();
+    if mcp_parts.len() == 3 && mcp_parts[0] == "mcp" {
+        let replaced = mcp_parts[2].replace('_', " ");
+        let method = if replaced.trim().is_empty() {
+            mcp_parts[2]
+        } else {
+            replaced.trim()
+        };
+        let truncated: String = method.chars().take(32).collect();
+        return Some(format!("Using {truncated}"));
+    }
+
+    let truncated: String = name.chars().take(32).collect();
+    Some(format!("Using {truncated}"))
+}
+
+fn lookup_tool_status(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Bash" | "shell" | "shell_command" | "exec_command" | "run_shell_command"
+        | "run_terminal_cmd" | "run_command" | "exec" | "local_shell_call" => "Running a command",
+        "write_stdin" => "Sending input to a command",
+        "eval" => "Running code",
+        "Monitor" => "Watching a command",
+        "BashOutput" => "Reading command output",
+        "manage_task" => "Checking a background task",
+        "KillShell" => "Stopping a command",
+        "Read" | "read_file" | "ReadFile" | "view_file" | "read_many_files"
+        | "view_file_outline" | "view_code_item" | "NotebookRead" => "Reading files",
+        "view_image" => "Viewing an image",
+        "Edit"
+        | "MultiEdit"
+        | "StrReplace"
+        | "str_replace_editor"
+        | "search_replace"
+        | "replace"
+        | "edit_file"
+        | "apply_patch"
+        | "replace_file_content"
+        | "multi_replace_file_content" => "Editing files",
+        "delete" | "delete_file" => "Deleting a file",
+        "NotebookEdit" => "Editing a notebook",
+        "Write" | "write_file" | "write_to_file" | "create_file" => "Writing a file",
+        "Grep"
+        | "find"
+        | "codebase_search"
+        | "grep_search"
+        | "search_content"
+        | "search_file_content" => "Searching",
+        "recall" => "Searching past sessions",
+        "Glob" | "LS" | "list_files" | "list" | "list_dir" | "list_directory" | "find_by_name" => {
+            "Listing files"
+        }
+        "WebFetch" | "web_fetch" | "fetch" | "read_url_content" => "Fetching a page",
+        "WebSearch" | "web_search" | "web_search_call" | "search_web" | "google_web_search"
+        | "web__run" => "Searching the web",
+        "Agent" | "Task" | "subagent" | "invoke_subagent" | "spawn_agent" => "Running a subagent",
+        "manage_subagents" => "Managing subagents",
+        "followup_task" | "send_message" | "SendMessage" => "Messaging a subagent",
+        "list_agents" | "ListAgents" => "Checking subagents",
+        "interrupt_agent" | "close_agent" => "Stopping a subagent",
+        "Workflow" | "run_workflow" => "Running a workflow",
+        "swarm" => "Running subagents",
+        "swarm_note" => "Updating the board",
+        "post_message" => "Posting to the board",
+        "read_board" => "Reading the board",
+        "TodoWrite" | "update_plan" | "todo" | "update_steps" => "Updating the plan",
+        "TodoRead" => "Reading the plan",
+        "TaskCreate" | "TaskUpdate" => "Updating tasks",
+        "TaskList" | "TaskGet" => "Reading tasks",
+        "enter_plan_mode" | "EnterPlanMode" => "Planning",
+        "exit_plan_mode" | "ExitPlanMode" => "Finishing the plan",
+        "goal" | "create_goal" | "update_goal" => "Updating the goal",
+        "get_goal" => "Reading the goal",
+        "AskUserQuestion" | "request_user_input" | "AskQuestion" | "ask_question" | "question"
+        | "ask" => "Asking a question",
+        "wait" | "AwaitShell" | "swarm_wait" => "Waiting",
+        "wait_agent" => "Waiting on a subagent",
+        "schedule" | "ScheduleWakeup" => "Scheduling a wake-up",
+        "StructuredOutput" | "yield" => "Returning a result",
+        "ToolSearch" | "tool_search" | "tool_search_call" | "GetDynamicTools" => "Finding tools",
+        "Skill" => "Loading a skill",
+        "CallDynamicTool" => "Using a tool",
+        "TaskStop" => "Stopping a task",
+        "Artifact" => "Publishing an artifact",
+        _ => return None,
+    })
+}
+
+fn lookup_tool_status_lower(lower: &str) -> Option<&'static str> {
+    Some(match lower {
+        "bash" | "shell" | "shell_command" | "exec_command" | "run_shell_command"
+        | "run_terminal_cmd" | "run_command" | "exec" | "local_shell_call" => "Running a command",
+        "write_stdin" => "Sending input to a command",
+        "eval" => "Running code",
+        "monitor" => "Watching a command",
+        "bashoutput" => "Reading command output",
+        "manage_task" => "Checking a background task",
+        "killshell" => "Stopping a command",
+        "read" | "read_file" | "readfile" | "view_file" | "read_many_files"
+        | "view_file_outline" | "view_code_item" | "notebookread" => "Reading files",
+        "view_image" => "Viewing an image",
+        "edit"
+        | "multiedit"
+        | "strreplace"
+        | "str_replace_editor"
+        | "search_replace"
+        | "replace"
+        | "edit_file"
+        | "apply_patch"
+        | "replace_file_content"
+        | "multi_replace_file_content" => "Editing files",
+        "delete" | "delete_file" => "Deleting a file",
+        "notebookedit" => "Editing a notebook",
+        "write" | "write_file" | "write_to_file" | "create_file" => "Writing a file",
+        "grep"
+        | "find"
+        | "codebase_search"
+        | "grep_search"
+        | "search_content"
+        | "search_file_content" => "Searching",
+        "recall" => "Searching past sessions",
+        "glob" | "ls" | "list_files" | "list" | "list_dir" | "list_directory" | "find_by_name" => {
+            "Listing files"
+        }
+        "webfetch" | "web_fetch" | "fetch" | "read_url_content" => "Fetching a page",
+        "websearch" | "web_search" | "web_search_call" | "search_web" | "google_web_search"
+        | "web__run" => "Searching the web",
+        "agent" | "task" | "subagent" | "invoke_subagent" | "spawn_agent" => "Running a subagent",
+        "manage_subagents" => "Managing subagents",
+        "followup_task" | "send_message" | "sendmessage" => "Messaging a subagent",
+        "list_agents" | "listagents" => "Checking subagents",
+        "interrupt_agent" | "close_agent" => "Stopping a subagent",
+        "workflow" | "run_workflow" => "Running a workflow",
+        "swarm" => "Running subagents",
+        "swarm_note" => "Updating the board",
+        "post_message" => "Posting to the board",
+        "read_board" => "Reading the board",
+        "todowrite" | "update_plan" | "todo" | "update_steps" => "Updating the plan",
+        "todoread" => "Reading the plan",
+        "taskcreate" | "taskupdate" => "Updating tasks",
+        "tasklist" | "taskget" => "Reading tasks",
+        "enter_plan_mode" | "enterplanmode" => "Planning",
+        "exit_plan_mode" | "exitplanmode" => "Finishing the plan",
+        "goal" | "create_goal" | "update_goal" => "Updating the goal",
+        "get_goal" => "Reading the goal",
+        "askuserquestion" | "request_user_input" | "askquestion" | "ask_question" | "question"
+        | "ask" => "Asking a question",
+        "wait" | "awaitshell" | "swarm_wait" => "Waiting",
+        "wait_agent" => "Waiting on a subagent",
+        "schedule" | "schedulewakeup" => "Scheduling a wake-up",
+        "structuredoutput" | "yield" => "Returning a result",
+        "toolsearch" | "tool_search" | "tool_search_call" | "getdynamictools" => "Finding tools",
+        "skill" => "Loading a skill",
+        "calldynamictool" => "Using a tool",
+        "taskstop" => "Stopping a task",
+        "artifact" => "Publishing an artifact",
+        _ => return None,
+    })
+}
+
+fn canonicalize_evidence_value(val: &Value, field: Option<&str>) -> Option<Value> {
+    match val {
+        Value::Object(map) => {
+            let mut sorted: BTreeMap<String, Value> = BTreeMap::new();
+            for (k, v) in map {
+                sorted.insert(k.clone(), canonicalize_evidence_value(v, Some(k.as_str()))?);
+            }
+            let mut out = Map::new();
+            for (k, v) in sorted {
+                out.insert(k, v);
+            }
+            Some(Value::Object(out))
+        }
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(canonicalize_evidence_value(item, field)?);
+            }
+            Some(Value::Array(out))
+        }
+        Value::Number(n) => {
+            if n.is_f64() && n.as_i64().is_none() && n.as_u64().is_none() {
+                return None;
+            }
+            Some(Value::Number(n.clone()))
+        }
+        Value::String(s) => {
+            let is_ts_field = matches!(
+                field,
+                Some(
+                    "observed_at"
+                        | "valid_until"
+                        | "source_mtime"
+                        | "hook_observed_at"
+                        | "claimed_at"
+                        | "response_at"
+                )
+            );
+            if is_ts_field && s.contains('T') {
+                if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+                    return Some(Value::String(
+                        dt.with_timezone(&Utc)
+                            .to_rfc3339_opts(SecondsFormat::Micros, true),
+                    ));
+                }
+            }
+            Some(Value::String(s.clone()))
+        }
+        other => Some(other.clone()),
+    }
+}
+
+fn canonical_evidence_hash(value: &Value) -> Option<String> {
+    let canonical = canonicalize_evidence_value(value, None)?;
+    let encoded = serde_json::to_string(&canonical).ok()?;
+    let digest = Sha256::digest(encoded.as_bytes());
+    Some(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn authority_rank(family: &str, authority_class: &str) -> Option<u8> {
+    match (family, authority_class) {
+        ("activity", "provider_runtime")
+        | ("delegation", "provider_runtime")
+        | ("control", "provider_control")
+        | ("continuation", "retained_launch_contract") => Some(1),
+        _ => None,
+    }
+}
+
+fn activity_state_from_kind(kind: &str) -> &'static str {
+    match kind {
+        "thinking" => "thinking",
+        "running" => "executing",
+        "idle" | "needs_user" | "blocked" => "quiescent",
+        "stalled" => "stalled",
+        _ => "unknown",
+    }
+}
+
+fn head_value_obj(head: &Map<String, Value>) -> Option<Value> {
+    match head.get("value_json") {
+        Some(Value::String(s)) => {
+            let parsed: Value = serde_json::from_str(s).ok()?;
+            if parsed.is_object() {
+                Some(parsed)
+            } else {
+                None
+            }
+        }
+        Some(v @ Value::Object(_)) => Some(v.clone()),
+        _ => None,
+    }
+}
+
+fn head_receipt(head: &Map<String, Value>) -> Option<DateTime<Utc>> {
+    opt_catalog_dt(head.get("received_at"))
+}
+
+struct WinningHead<'a> {
+    head: &'a Map<String, Value>,
+    value: Value,
+    observed_at: DateTime<Utc>,
+    valid_until: DateTime<Utc>,
+}
+
+fn select_effective_head<'a>(
+    heads: &'a [Value],
+    family: &str,
+    session_id: &str,
+    expected_run_id: Option<&str>,
+    require_run_binding: bool,
+    retain_expired: bool,
+    now: DateTime<Utc>,
+    asserted_at: Option<DateTime<Utc>>,
+    allowed_control_coords: Option<&HashSet<(String, String, String)>>,
+    control_assertions: Option<&HashMap<(String, String, String), (String, DateTime<Utc>)>>,
+) -> Option<WinningHead<'a>> {
+    let mut best: Option<(
+        (bool, u8, DateTime<Utc>, String, String, String),
+        WinningHead<'a>,
+    )> = None;
+
+    for raw_head in heads {
+        let Some(head) = raw_head.as_object() else {
+            continue;
+        };
+        if head.get("family").and_then(Value::as_str) != Some(family) {
+            continue;
+        }
+        let Some(value) = head_value_obj(head) else {
+            continue;
+        };
+        let Some(val_obj) = value.as_object() else {
+            continue;
+        };
+        if head.get("session_id").and_then(Value::as_str) != Some(session_id)
+            || val_obj.get("session_id").and_then(Value::as_str) != Some(session_id)
+        {
+            continue;
+        }
+        let Some(source) = head
+            .get("source")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if val_obj.get("source").and_then(Value::as_str) != Some(source) {
+            continue;
+        }
+        if family == "control" {
+            let expected_hash = head.get("evidence_hash").and_then(Value::as_str);
+            if canonical_evidence_hash(&value).as_deref() != expected_hash {
+                continue;
+            }
+        }
+        let subject_key = head
+            .get("subject_key")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        match family {
+            "activity" | "delegation" => {
+                let Some(rid) = str_field(Some(val_obj), "run_id") else {
+                    continue;
+                };
+                if subject_key != format!("run:{rid}") {
+                    continue;
+                }
+            }
+            "control" => {
+                let Some(cid) = str_field(Some(val_obj), "connection_id") else {
+                    continue;
+                };
+                let Some(lg) = str_field(Some(val_obj), "lease_generation") else {
+                    continue;
+                };
+                if subject_key != format!("connection:{cid}:{lg}") {
+                    continue;
+                }
+                let Some(raw_grants) = val_obj.get("granted_operations").and_then(Value::as_array)
+                else {
+                    continue;
+                };
+                let mut grants_vec = Vec::with_capacity(raw_grants.len());
+                let mut grants_valid = true;
+                for g in raw_grants {
+                    let Some(gs) = g.as_str() else {
+                        grants_valid = false;
+                        break;
+                    };
+                    if !GRANTED_OPERATIONS.contains(&gs) {
+                        grants_valid = false;
+                        break;
+                    }
+                    grants_vec.push(gs);
+                }
+                if !grants_valid {
+                    continue;
+                }
+                let mut sorted_unique = grants_vec.clone();
+                sorted_unique.sort_unstable();
+                sorted_unique.dedup();
+                if sorted_unique != grants_vec {
+                    continue;
+                }
+            }
+            "continuation" => {
+                let cs = val_obj.get("contract_state").and_then(Value::as_str);
+                if !matches!(cs, Some("valid" | "invalid")) {
+                    continue;
+                }
+                if subject_key != format!("resume:{session_id}") {
+                    continue;
+                }
+            }
+            _ => continue,
+        }
+
+        let Some(auth_class) = val_obj.get("authority_class").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(rank) = authority_rank(family, auth_class) else {
+            continue;
+        };
+        let Some(observed_at) = opt_wire_dt(val_obj.get("observed_at")) else {
+            continue;
+        };
+        let val_run_id = str_field(Some(val_obj), "run_id");
+        if require_run_binding {
+            if expected_run_id.is_none() || val_run_id.as_deref() != expected_run_id {
+                continue;
+            }
+        }
+
+        let mut effective_asserted_at = asserted_at;
+        if family == "control" {
+            let coord = (
+                val_run_id.clone().unwrap_or_default(),
+                str_field(Some(val_obj), "connection_id").unwrap_or_default(),
+                str_field(Some(val_obj), "lease_generation").unwrap_or_default(),
+            );
+            if let Some(allowed) = allowed_control_coords {
+                if !allowed.contains(&coord) {
+                    continue;
+                }
+            }
+            if effective_asserted_at.is_none() {
+                if let Some(map) = control_assertions {
+                    if let Some((conn_state, last_health)) = map.get(&coord) {
+                        let head_state = val_obj
+                            .get("state")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase();
+                        if conn_state == &head_state
+                            && matches!(head_state.as_str(), "attached" | "degraded")
+                        {
+                            effective_asserted_at = Some(*last_health);
+                        }
+                    }
+                }
+            }
+        }
+
+        let valid_until = if family == "control" {
+            let Some(ttl_ms) = i64_field(Some(val_obj), "lease_ttl_ms").filter(|v| *v > 0) else {
+                continue;
+            };
+            let anchor = match effective_asserted_at {
+                Some(a) if a > observed_at => a,
+                _ => observed_at,
+            };
+            anchor + Duration::milliseconds(ttl_ms)
+        } else {
+            let Some(declared) = opt_wire_dt(
+                val_obj
+                    .get("valid_until")
+                    .or_else(|| head.get("valid_until")),
+            ) else {
+                continue;
+            };
+            if family == "activity" {
+                let mut anchors: Vec<DateTime<Utc>> = Vec::new();
+                if let Some(recv) = head_receipt(head) {
+                    if recv - observed_at <= Duration::seconds(MAX_OBSERVATION_DELAY_SECONDS) {
+                        anchors.push(recv);
+                    }
+                }
+                if let Some(a) = effective_asserted_at {
+                    anchors.push(a);
+                }
+                if let Some(max_anchor) = anchors.into_iter().max() {
+                    max_anchor + Duration::seconds(ACTIVITY_OBSERVATION_LEASE_SECONDS)
+                } else {
+                    observed_at
+                }
+            } else {
+                declared
+            }
+        };
+
+        let fresh = valid_until > now;
+        if !fresh && !retain_expired {
+            continue;
+        }
+        let tie_key = (
+            fresh,
+            rank,
+            observed_at,
+            head.get("source")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            head.get("source_epoch")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            head.get("evidence_hash")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        );
+        let replace = match &best {
+            None => true,
+            Some((best_key, _)) => tie_key > *best_key,
+        };
+        if replace {
+            best = Some((
+                tie_key,
+                WinningHead {
+                    head,
+                    value,
+                    observed_at,
+                    valid_until,
+                },
+            ));
+        }
+    }
+
+    best.map(|(_, w)| w)
+}
+
+#[derive(Debug, Clone)]
+struct ConsoleControlProj {
+    turn_state: String,
+    machine_online: bool,
+    adapter_available: bool,
+    interrupt_adapter_available: bool,
+    can_start_turn: bool,
+    start_turn_blocked_by: Option<String>,
+    can_interrupt_active_turn: bool,
+    invocation_close_adapter_available: bool,
+}
+
+impl ConsoleControlProj {
+    fn from_catalog_facts(obj: Option<&Map<String, Value>>) -> Self {
+        let raw_ts = str_field(obj, "turn_state")
+            .unwrap_or_else(|| "idle".to_string())
+            .to_ascii_lowercase();
+        let turn_state = match raw_ts.as_str() {
+            "idle" | "queued" | "starting" | "active" | "draining" => raw_ts,
+            _ => "idle".to_string(),
+        };
+        let blocked = match str_field(obj, "start_turn_blocked_by").as_deref() {
+            None => None,
+            Some(
+                b @ ("session_closed"
+                | "execution_target_missing"
+                | "machine_offline"
+                | "adapter_unavailable"),
+            ) => Some(b.to_string()),
+            Some(_) => Some("adapter_unavailable".to_string()),
+        };
+        Self {
+            turn_state,
+            machine_online: bool_field(obj, "machine_online"),
+            adapter_available: bool_field(obj, "adapter_available"),
+            interrupt_adapter_available: bool_field(obj, "interrupt_adapter_available"),
+            can_start_turn: bool_field(obj, "can_start_turn"),
+            start_turn_blocked_by: blocked,
+            can_interrupt_active_turn: bool_field(obj, "can_interrupt_active_turn"),
+            invocation_close_adapter_available: bool_field(
+                obj,
+                "invocation_close_adapter_available",
+            ),
+        }
+    }
+
+    fn connection(&self) -> &'static str {
+        if !self.machine_online {
+            "disconnected"
+        } else if !self.adapter_available {
+            "degraded"
+        } else {
+            "connected"
+        }
+    }
+
+    fn turn_is_executing(&self) -> bool {
+        matches!(self.turn_state.as_str(), "starting" | "active" | "draining")
+    }
+
+    fn interrupt_unavailable_reason(&self) -> &'static str {
+        if !self.machine_online {
+            "machine_offline"
+        } else if !self.interrupt_adapter_available {
+            "unsupported"
+        } else if !self.turn_is_executing() {
+            "no_active_turn"
+        } else {
+            "interrupt_unavailable"
+        }
+    }
+}
+
+fn project_delegation_task(
+    item: &Map<String, Value>,
+    children: Option<&Map<String, Value>>,
+) -> SessionDelegationTask {
+    let parent_tool_call_id = str_field(Some(item), "parent_tool_call_id");
+    let native_child_id = str_field(Some(item), "native_child_id");
+    let item_id = str_field(Some(item), "id").unwrap_or_default();
+
+    let child = children.and_then(|ch| {
+        parent_tool_call_id
+            .as_deref()
+            .and_then(|k| ch.get(k))
+            .or_else(|| {
+                native_child_id
+                    .as_deref()
+                    .and_then(|k| ch.get(&format!("native:{k}")))
+            })
+            .or_else(|| ch.get(&format!("native:{item_id}")))
+            .and_then(Value::as_object)
+    });
+
+    let native_progress = as_obj(item.get("native_progress")).map(|np| {
+        let last_intent = str_field(Some(np), "last_intent");
+        let current_tool = str_field(Some(np), "current_tool");
+        let status = str_field(Some(np), "status");
+        let step_label = last_intent
+            .clone()
+            .or_else(|| tool_status_phrase(current_tool.as_deref()))
+            .or_else(|| {
+                if status.as_deref().map(str::to_ascii_lowercase).as_deref() == Some("thinking") {
+                    Some("Thinking".to_string())
+                } else {
+                    None
+                }
+            });
+        SessionDelegationProgress {
+            observed_at: opt_catalog_dt(np.get("observed_at")).map(format_utc),
+            status,
+            current_tool,
+            last_intent,
+            tool_count: i64_field(Some(np), "tool_count"),
+            requests: i64_field(Some(np), "requests"),
+            tokens: i64_field(Some(np), "tokens").or_else(|| i64_field(child, "tokens")),
+            context_tokens: i64_field(Some(np), "context_tokens")
+                .or_else(|| i64_field(child, "context_tokens")),
+            context_window: i64_field(Some(np), "context_window")
+                .or_else(|| i64_field(child, "context_window")),
+            duration_ms: i64_field(Some(np), "duration_ms")
+                .or_else(|| i64_field(child, "duration_ms")),
+            step_label,
+        }
+    });
+
+    let is_fork = item
+        .get("is_fork")
+        .and_then(Value::as_bool)
+        .or_else(|| child.and_then(|c| c.get("is_fork").and_then(Value::as_bool)));
+    let spawn_depth =
+        i64_field(Some(item), "spawn_depth").or_else(|| i64_field(child, "spawn_depth"));
+
+    SessionDelegationTask {
+        id: item_id,
+        kind: str_field(Some(item), "kind").unwrap_or_else(|| "other".to_string()),
+        status: str_field(Some(item), "status").unwrap_or_else(|| "running".to_string()),
+        description: str_field(Some(item), "description"),
+        agent_type: str_field(Some(item), "agent_type").or_else(|| str_field(child, "agent_type")),
+        model: str_field(Some(item), "model").or_else(|| str_field(child, "model")),
+        is_fork,
+        parent_agent_id: str_field(Some(item), "parent_agent_id")
+            .or_else(|| str_field(child, "parent_agent_id")),
+        spawn_depth,
+        first_observed_at: opt_catalog_dt(item.get("first_observed_at")).map(format_utc),
+        started_at: opt_catalog_dt(item.get("started_at"))
+            .or_else(|| opt_catalog_dt(child.and_then(|c| c.get("started_at"))))
+            .map(format_utc),
+        last_activity_at: opt_catalog_dt(item.get("last_activity_at"))
+            .or_else(|| opt_catalog_dt(child.and_then(|c| c.get("last_activity_at"))))
+            .map(format_utc),
+        session_id: str_field(Some(item), "session_id").or_else(|| str_field(child, "session_id")),
+        user_messages: i64_field(Some(item), "user_messages")
+            .or_else(|| i64_field(child, "user_messages")),
+        assistant_messages: i64_field(Some(item), "assistant_messages")
+            .or_else(|| i64_field(child, "assistant_messages")),
+        tool_calls: i64_field(Some(item), "tool_calls").or_else(|| i64_field(child, "tool_calls")),
+        registered_at: opt_catalog_dt(item.get("registered_at")).map(format_utc),
+        native_progress,
+        ended_at: opt_catalog_dt(item.get("ended_at"))
+            .or_else(|| opt_catalog_dt(child.and_then(|c| c.get("ended_at"))))
+            .map(format_utc),
+    }
+}
+
+fn project_delegation(
+    winner: Option<&WinningHead<'_>>,
+    now: DateTime<Utc>,
+    children: Option<&Map<String, Value>>,
+    lease_valid_until: Option<DateTime<Utc>>,
+) -> SessionDelegationFacts {
+    let Some(w) = winner else {
+        return SessionDelegationFacts::default();
+    };
+    let val_obj = w.value.as_object();
+    let source = str_field(Some(w.head), "source");
+    let lease_active = lease_valid_until.is_some_and(|l| l > now);
+    let raw_items_val = val_obj.and_then(|m| m.get("items"));
+    let raw_recent_val = val_obj.and_then(|m| m.get("recent_items"));
+
+    if w.valid_until <= now && !lease_active {
+        let items = match raw_items_val {
+            Some(Value::Array(arr)) if arr.is_empty() => Some(Vec::new()),
+            _ => None,
+        };
+        let recent = raw_recent_val
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_object)
+                    .map(|m| project_delegation_task(m, children))
+                    .collect()
+            })
+            .unwrap_or_default();
+        return SessionDelegationFacts {
+            state: "unknown".to_string(),
+            count: 0,
+            kinds: BTreeMap::new(),
+            items,
+            recent_items: Some(recent),
+            blocks_parent: false,
+            source,
+            observed_at: Some(format_utc(w.observed_at)),
+            valid_until: Some(format_utc(w.valid_until)),
+        };
+    }
+
+    let mut kinds = BTreeMap::new();
+    if let Some(raw_kinds) = val_obj
+        .and_then(|m| m.get("kinds"))
+        .and_then(Value::as_object)
+    {
+        for (k, v) in raw_kinds {
+            if !k.trim().is_empty() {
+                if let Some(n) = v.as_i64().filter(|n| !v.is_boolean() && *n > 0) {
+                    kinds.insert(k.clone(), n as usize);
+                }
+            }
+        }
+    }
+    let mut count = i64_field(val_obj, "count")
+        .filter(|n| *n >= 0)
+        .map(|n| n as usize)
+        .unwrap_or_else(|| kinds.values().sum());
+
+    let items = if let Some(arr) = raw_items_val.and_then(Value::as_array) {
+        let projected: Vec<SessionDelegationTask> = arr
+            .iter()
+            .filter_map(Value::as_object)
+            .map(|m| project_delegation_task(m, children))
+            .collect();
+        count = projected.len();
+        kinds.clear();
+        for task in &projected {
+            *kinds.entry(task.kind.clone()).or_insert(0) += 1;
+        }
+        Some(projected)
+    } else {
+        None
+    };
+
+    let recent_items = raw_recent_val.and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .filter_map(Value::as_object)
+            .map(|m| project_delegation_task(m, children))
+            .collect()
+    });
+
+    if count == 0 && w.valid_until <= now {
+        let empty_items = match raw_items_val {
+            Some(Value::Array(arr)) if arr.is_empty() => Some(Vec::new()),
+            _ => None,
+        };
+        return SessionDelegationFacts {
+            state: "unknown".to_string(),
+            count: 0,
+            kinds: BTreeMap::new(),
+            items: empty_items,
+            recent_items,
+            blocks_parent: false,
+            source,
+            observed_at: Some(format_utc(w.observed_at)),
+            valid_until: Some(format_utc(w.valid_until)),
+        };
+    }
+
+    let effective_valid_until = if count > 0 && lease_active {
+        w.valid_until.max(lease_valid_until.unwrap())
+    } else {
+        w.valid_until
+    };
+    let blocks_parent = count > 0
+        && val_obj
+            .and_then(|m| m.get("blocks_parent"))
+            .and_then(Value::as_bool)
+            == Some(true);
+
+    SessionDelegationFacts {
+        state: if count > 0 { "pending" } else { "none" }.to_string(),
+        count,
+        kinds,
+        items,
+        recent_items,
+        blocks_parent,
+        source,
+        observed_at: Some(format_utc(w.observed_at)),
+        valid_until: Some(format_utc(effective_valid_until)),
+    }
+}
+
+fn delegation_counted_str(d: &SessionDelegationFacts) -> String {
+    const ORDER: &[(&str, &str)] = &[
+        ("subagent", "subagent"),
+        ("shell", "command"),
+        ("monitor", "monitor"),
+        ("workflow", "workflow"),
+        ("teammate", "teammate"),
+        ("cloud_session", "cloud session"),
+        ("mcp_task", "MCP task"),
+        ("other", "task"),
+    ];
+    let known: HashSet<&str> = ORDER.iter().map(|(k, _)| *k).collect();
+    let mut parts = Vec::new();
+    for (key, noun) in ORDER {
+        let cnt = if *key == "other" {
+            d.kinds
+                .iter()
+                .filter(|(k, _)| !known.contains(k.as_str()) || k.as_str() == "other")
+                .map(|(_, v)| *v)
+                .sum()
+        } else {
+            *d.kinds.get(*key).unwrap_or(&0)
+        };
+        if cnt > 0 {
+            let suffix = if cnt == 1 { "" } else { "s" };
+            parts.push(format!("{cnt} {noun}{suffix}"));
+        }
+    }
+    if parts.is_empty() {
+        let noun = if d.count == 1 { "task" } else { "tasks" };
+        format!("{} background {noun}", d.count)
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn delegation_label(d: &SessionDelegationFacts, blocked: bool) -> String {
+    let counted = delegation_counted_str(d);
+    if blocked {
+        format!("Waiting on {counted}")
+    } else {
+        format!("{counted} still running")
+    }
+}
+
+fn with_background(label: &str, d: &SessionDelegationFacts) -> String {
+    if d.state == "pending" && d.count > 0 {
+        format!("{label} · {}", delegation_counted_str(d))
+    } else {
+        label.to_string()
+    }
+}
+
+fn delegation_has_active_agent(d: &SessionDelegationFacts) -> bool {
+    if let Some(items) = &d.items {
+        items.iter().any(|item| {
+            matches!(item.kind.as_str(), "subagent" | "teammate")
+                && !matches!(
+                    item.status.trim().to_ascii_lowercase().as_str(),
+                    "waiting"
+                        | "completed"
+                        | "failed"
+                        | "killed"
+                        | "stopped"
+                        | "cancelled"
+                        | "canceled"
+                        | "aborted"
+                        | "timed_out"
+                )
+        })
+    } else {
+        *d.kinds.get("subagent").unwrap_or(&0) > 0 || *d.kinds.get("teammate").unwrap_or(&0) > 0
+    }
+}
+
+fn last_seen_label(raw_kind: &str) -> Option<&'static str> {
+    Some(match raw_kind {
+        "thinking" => "Last observed thinking",
+        "running" => "Last observed running a tool",
+        "idle" | "needs_user" => "Last observed idle",
+        "blocked" => "Last observed blocked",
+        "stalled" => "Last observed stalled",
+        _ => return None,
+    })
+}
+
+fn turn_time_from_us(us: Option<i64>) -> Option<DateTime<Utc>> {
+    let us = us?;
+    DateTime::<Utc>::from_timestamp_micros(us)
+}
+
+/// Project one catalog row (`{"facts": {...}, "heads": [...]}`) into canonical
+/// `SessionStateFacts` + `timeline_anchor_at`.
+pub fn project_catalog_session_facts(
+    row: &Value,
+    commit_seq: i64,
+    observed_at_str: &str,
+) -> ProjectedCatalogSession {
+    let now = DateTime::parse_from_rfc3339(observed_at_str)
+        .map(|d| d.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now());
+
+    let facts = as_obj(row.get("facts"));
+    let heads: &[Value] = if row.get("heads_truncated").and_then(Value::as_bool) == Some(true) {
+        &[]
+    } else {
+        row.get("heads")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    };
+
+    let catalog = as_obj(facts.and_then(|f| f.get("catalog")));
+    let card = as_obj(facts.and_then(|f| f.get("card")));
+    let readiness = as_obj(facts.and_then(|f| f.get("readiness")));
+    let latest_run = as_obj(facts.and_then(|f| f.get("latest_run")));
+    let runtime = as_obj(facts.and_then(|f| f.get("runtime")));
+    let primary_thread = as_obj(facts.and_then(|f| f.get("primary_thread")));
+    let latest_console_turn = as_obj(facts.and_then(|f| f.get("latest_console_turn")));
+    let connections = facts
+        .and_then(|f| f.get("connections"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let delegation_children = as_obj(facts.and_then(|f| f.get("delegation_children")));
+
+    let session_id = str_field(catalog, "session_id").unwrap_or_default();
+    let provider = str_field(catalog, "provider");
+    let supported_ops = supported_operations(provider.as_deref());
+
+    // 1. Mode
+    let origin_kind = str_field(catalog, "origin_kind");
+    let launch_surface = str_field(catalog, "launch_surface");
+    let execution_lifetime = str_field(readiness, "execution_lifetime");
+    let launch_origin = str_field(latest_run, "launch_origin");
+    let owns_control = connections.iter().any(|c| {
+        matches!(
+            str_field(c.as_object(), "acquisition_kind").as_deref(),
+            Some("spawned_control" | "adopted_control")
+        )
+    });
+    let mode = if origin_kind.as_deref() == Some("console")
+        || execution_lifetime.as_deref() == Some("one_shot")
+        || matches!(launch_surface.as_deref(), Some("web" | "ios" | "api"))
+    {
+        "console"
+    } else if execution_lifetime.as_deref() == Some("live_control")
+        || owns_control
+        || matches!(
+            launch_origin.as_deref(),
+            Some("longhouse_spawned" | "longhouse_continued")
+        )
+    {
+        "helm"
+    } else {
+        "shadow"
+    }
+    .to_string();
+
+    // 2. Disposition
+    let closed_at = opt_wire_dt(catalog.and_then(|c| c.get("closed_at")));
+    let disposition = match closed_at {
+        None => SessionDispositionFacts {
+            state: "open".to_string(),
+            closed_at: None,
+            close_reason: None,
+        },
+        Some(dt) => SessionDispositionFacts {
+            state: "closed".to_string(),
+            closed_at: Some(format_utc(dt)),
+            close_reason: Some(
+                str_field(catalog, "close_reason").unwrap_or_else(|| "user_closed".to_string()),
+            ),
+        },
+    };
+
+    // 3. Launch
+    let launch = match str_field(readiness, "state").as_deref() {
+        Some(s @ ("pending" | "dispatched" | "failed" | "adopted" | "abandoned")) => {
+            Some(SessionLaunchFacts {
+                state: s.to_string(),
+                error_code: str_field(readiness, "error_code"),
+                error_message: str_field(readiness, "error_message"),
+            })
+        }
+        _ => None,
+    };
+
+    // 4. Console control projection (when origin_kind == console and not pre-injected, default to offline)
+    let console_control_map = as_obj(facts.and_then(|f| f.get("console_control")));
+    let cp = if console_control_map.is_some() {
+        ConsoleControlProj::from_catalog_facts(console_control_map)
+    } else if origin_kind.as_deref() == Some("console") {
+        let device_id =
+            str_field(primary_thread, "device_id").or_else(|| str_field(catalog, "device_id"));
+        let cwd = str_field(primary_thread, "cwd").or_else(|| str_field(catalog, "cwd"));
+        let target_ok = device_id.is_some() && cwd.is_some();
+        let blocked_by = if closed_at.is_some() {
+            Some("session_closed".to_string())
+        } else if !target_ok {
+            Some("execution_target_missing".to_string())
+        } else {
+            Some("machine_offline".to_string())
+        };
+        let ts = str_field(latest_console_turn, "state")
+            .unwrap_or_else(|| "idle".to_string())
+            .to_ascii_lowercase();
+        ConsoleControlProj {
+            turn_state: match ts.as_str() {
+                "idle" | "queued" | "starting" | "active" | "draining" => ts,
+                _ => "idle".to_string(),
+            },
+            machine_online: false,
+            adapter_available: false,
+            interrupt_adapter_available: false,
+            can_start_turn: false,
+            start_turn_blocked_by: blocked_by,
+            can_interrupt_active_turn: false,
+            invocation_close_adapter_available: false,
+        }
+    } else {
+        ConsoleControlProj::from_catalog_facts(None)
+    };
+
+    // 5. Host facts
+    let host = match as_obj(facts.and_then(|f| f.get("machine_heartbeat"))) {
+        None => SessionHostFacts {
+            state: "unknown".to_string(),
+            observed_at: None,
+        },
+        Some(hb) => match opt_catalog_dt(hb.get("received_at")) {
+            None => SessionHostFacts {
+                state: "unknown".to_string(),
+                observed_at: None,
+            },
+            Some(obs) => {
+                let state = if bool_field(Some(hb), "is_offline") {
+                    "offline"
+                } else if (now - obs).num_seconds() > HEARTBEAT_STALE_SECONDS
+                    || (now - obs) > Duration::seconds(HEARTBEAT_STALE_SECONDS)
+                {
+                    "stale"
+                } else {
+                    "online"
+                };
+                SessionHostFacts {
+                    state: state.to_string(),
+                    observed_at: Some(format_utc(obs)),
+                }
+            }
+        },
+    };
+
+    // 6. Run bindings & bound control coordinates
+    let latest_run_id = str_field(latest_run, "id");
+    let latest_run_ended = opt_wire_dt(latest_run.and_then(|r| r.get("ended_at")));
+    let durable_run_id = if latest_run_ended.is_some() {
+        None
+    } else {
+        latest_run_id.clone()
+    };
+    let activity_run_id = if mode == "console" {
+        latest_run_id.as_deref()
+    } else {
+        durable_run_id.as_deref()
+    };
+    let runtime_asserted_at = if durable_run_id.is_some() || mode != "console" {
+        opt_wire_dt(runtime.and_then(|r| r.get("last_asserted_at")))
+    } else {
+        None
+    };
+
+    let mut allowed_control_coords: HashSet<(String, String, String)> = HashSet::new();
+    let mut control_assertions: HashMap<(String, String, String), (String, DateTime<Utc>)> =
+        HashMap::new();
+    for conn in connections {
+        let Some(cobj) = conn.as_object() else {
+            continue;
+        };
+        if cobj.get("released_at").is_some_and(|v| !v.is_null()) {
+            continue;
+        }
+        let cstate = str_field(Some(cobj), "state")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if matches!(cstate.as_str(), "released" | "ended") {
+            continue;
+        }
+        if let (Some(rid), Some(cid), Some(lg)) = (
+            str_field(Some(cobj), "run_id"),
+            str_field(Some(cobj), "adapter_connection_id"),
+            str_field(Some(cobj), "lease_generation"),
+        ) {
+            let coord = (rid, cid, lg);
+            allowed_control_coords.insert(coord.clone());
+            if let Some(lh) = opt_wire_dt(cobj.get("last_health_at")) {
+                control_assertions.insert(coord, (cstate, lh));
+            }
+        }
+    }
+
+    // 7. Shadow activity
+    let activity_winner = select_effective_head(
+        heads,
+        "activity",
+        &session_id,
+        activity_run_id,
+        true,
+        true,
+        now,
+        runtime_asserted_at,
+        None,
+        None,
+    );
+    let mut activity = match &activity_winner {
+        None => SessionActivityFacts {
+            state: "unknown".to_string(),
+            raw_kind: None,
+            tool: None,
+            source: None,
+            observed_at: None,
+            valid_until: None,
+        },
+        Some(w) => {
+            let vobj = w.value.as_object();
+            let kind = str_field(vobj, "kind").unwrap_or_default();
+            let raw_kind = str_field(vobj, "raw_kind").or_else(|| {
+                if kind.is_empty() {
+                    None
+                } else {
+                    Some(kind.clone())
+                }
+            });
+            let state = if w.valid_until > now {
+                activity_state_from_kind(&kind)
+            } else {
+                "unknown"
+            };
+            SessionActivityFacts {
+                state: state.to_string(),
+                raw_kind,
+                tool: str_field(vobj, "tool_name"),
+                source: str_field(Some(w.head), "source"),
+                observed_at: Some(format_utc(w.observed_at)),
+                valid_until: Some(format_utc(w.valid_until)),
+            }
+        }
+    };
+
+    // 8. Shadow control
+    let control_winner = select_effective_head(
+        heads,
+        "control",
+        &session_id,
+        durable_run_id.as_deref(),
+        true,
+        false,
+        now,
+        None,
+        Some(&allowed_control_coords),
+        Some(&control_assertions),
+    );
+    let shadow_control = control_winner.as_ref().map(|w| {
+        let vobj = w.value.as_object();
+        let connection = match str_field(vobj, "state").as_deref() {
+            Some("attached") => "connected",
+            Some("degraded") => "degraded",
+            Some("detached") => "disconnected",
+            _ => "unknown",
+        };
+        let grants: HashSet<String> = vobj
+            .and_then(|m| m.get("granted_operations"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let make_action = |op: &str| {
+            if !supported_ops.contains(op) {
+                SessionActionAvailability::unavailable("unsupported")
+            } else if !grants.contains(op) {
+                SessionActionAvailability::unavailable("not_granted")
+            } else if connection != "connected" {
+                SessionActionAvailability::unavailable("connection_unavailable")
+            } else {
+                SessionActionAvailability::available()
+            }
+        };
+        let terminal_attached = vobj
+            .and_then(|m| m.get("terminal_attached"))
+            .and_then(Value::as_bool);
+        SessionControlFacts {
+            ownership: "owned".to_string(),
+            connection: connection.to_string(),
+            control_plane: None,
+            connection_id: str_field(vobj, "connection_id"),
+            lease_generation: str_field(vobj, "lease_generation"),
+            terminal_attached,
+            actions: SessionControlActions {
+                start_turn: SessionActionAvailability::unavailable("not_console"),
+                send_input: make_action("send_input"),
+                interrupt: make_action("interrupt"),
+                terminate: make_action("terminate"),
+                reattach: SessionActionAvailability::unavailable("reattach_unavailable"),
+                resume: make_action("resume"),
+                branch: SessionActionAvailability::unavailable("resume_unavailable"),
+            },
+            observed_at: Some(format_utc(w.observed_at)),
+            valid_until: Some(format_utc(w.valid_until)),
+        }
+    });
+
+    // 9. Run facts (uses shadow control & shadow activity)
+    let run = match latest_run_id.as_deref() {
+        None => {
+            if launch
+                .as_ref()
+                .is_some_and(|l| matches!(l.state.as_str(), "pending" | "dispatched"))
+            {
+                Some(SessionRunFacts {
+                    id: None,
+                    lifecycle: "starting".to_string(),
+                    started_at: opt_wire_dt(catalog.and_then(|c| c.get("started_at")))
+                        .map(format_utc),
+                    ended_at: None,
+                    end_reason: None,
+                })
+            } else {
+                None
+            }
+        }
+        Some(rid) => {
+            let started_at = opt_wire_dt(latest_run.and_then(|r| r.get("started_at")));
+            let run_evidence_current = shadow_control.as_ref().is_some_and(|c| {
+                control_winner.as_ref().is_some_and(|w| w.valid_until > now)
+                    && matches!(c.connection.as_str(), "connected" | "degraded")
+            }) || activity_winner.as_ref().is_some_and(|w| {
+                w.valid_until > now
+                    && matches!(
+                        activity.state.as_str(),
+                        "thinking" | "executing" | "blocked"
+                    )
+            }) || launch
+                .as_ref()
+                .is_some_and(|l| matches!(l.state.as_str(), "pending" | "dispatched"));
+
+            let lifecycle = if latest_run_ended.is_some() {
+                "ended"
+            } else if mode == "console" {
+                match cp.turn_state.as_str() {
+                    "queued" | "starting" => "starting",
+                    "active" | "draining" => "running",
+                    _ => "unknown",
+                }
+            } else if run_evidence_current {
+                "running"
+            } else {
+                "unknown"
+            };
+
+            let end_reason = if latest_run_ended.is_none() {
+                None
+            } else {
+                let exit_status = str_field(latest_run, "exit_status");
+                let rt_run_id = str_field(runtime, "run_id");
+                let rt_state = str_field(runtime, "terminal_state");
+                let rt_reason = str_field(runtime, "terminal_reason");
+                let matches_run = rt_run_id.is_none() || rt_run_id.as_deref() == Some(rid);
+                let terminal_known = rt_state.as_deref().is_some_and(|s| {
+                    RUN_END_TERMINAL_STATES.contains(&s) || RUN_TERMINAL_STATES.contains(&s)
+                });
+                if matches_run && terminal_known {
+                    let rts = rt_state.as_deref().unwrap_or("");
+                    if rts == "run_failed"
+                        && !rt_reason
+                            .as_deref()
+                            .is_some_and(|r| FAILED_RUN_END_REASONS.contains(&r))
+                    {
+                        Some("run_failed".to_string())
+                    } else if rts == "run_completed" {
+                        if matches!(rt_reason.as_deref(), Some("run_completed" | "exit_0")) {
+                            rt_reason
+                        } else {
+                            exit_status.or_else(|| Some("run_completed".to_string()))
+                        }
+                    } else if rt_reason.is_some() {
+                        rt_reason
+                    } else {
+                        exit_status.or(rt_state)
+                    }
+                } else {
+                    exit_status
+                }
+            };
+
+            Some(SessionRunFacts {
+                id: Some(rid.to_string()),
+                lifecycle: lifecycle.to_string(),
+                started_at: started_at.map(format_utc),
+                ended_at: latest_run_ended.map(format_utc),
+                end_reason,
+            })
+        }
+    };
+
+    // 10. Shadow delegation
+    let delegation_run_id = if mode == "console" {
+        latest_run_id.as_deref()
+    } else {
+        durable_run_id.as_deref()
+    };
+    let delegation_winner = select_effective_head(
+        heads,
+        "delegation",
+        &session_id,
+        delegation_run_id,
+        true,
+        true,
+        now,
+        None,
+        None,
+        None,
+    );
+    let shadow_delegation =
+        project_delegation(delegation_winner.as_ref(), now, delegation_children, None);
+
+    // 11. Served control
+    let resume_action = compute_resume_action(
+        &mode,
+        &supported_ops,
+        run.as_ref(),
+        &host,
+        heads,
+        &session_id,
+        provider.as_deref(),
+        str_field(catalog, "cwd").as_deref(),
+        as_obj(facts.and_then(|f| f.get("resume"))),
+        now,
+    );
+    let branch_action = if resume_action.state != "available" {
+        SessionActionAvailability::unavailable(
+            resume_action
+                .reason
+                .as_deref()
+                .unwrap_or("resume_unavailable"),
+        )
+    } else if !supported_ops.contains("fork_thread") {
+        SessionActionAvailability::unavailable("fork_unsupported")
+    } else if str_field(catalog, "permission_mode_source").is_none() {
+        SessionActionAvailability::unavailable("permission_mode_unknown")
+    } else {
+        SessionActionAvailability::available()
+    };
+
+    let (reattach_ok, reattach_reason) = compute_durable_reattach(
+        &mode,
+        &supported_ops,
+        shadow_control.is_some(),
+        run.as_ref(),
+        latest_run_id.as_deref(),
+        connections,
+    );
+
+    let start_turn_action = if mode == "console" && cp.can_start_turn {
+        SessionActionAvailability::available()
+    } else {
+        SessionActionAvailability::unavailable(cp.start_turn_blocked_by.as_deref().unwrap_or(
+            if mode != "console" {
+                "not_console"
+            } else {
+                "start_turn_unavailable"
+            },
+        ))
+    };
+
+    let durable_control_plane = connections
+        .iter()
+        .rev()
+        .filter_map(Value::as_object)
+        .find(|c| {
+            c.get("released_at").map_or(true, Value::is_null)
+                && str_field(Some(c), "control_plane").is_some()
+        })
+        .and_then(|c| str_field(Some(c), "control_plane"));
+
+    let served_control = if mode == "console" {
+        let parked_pending = cp.turn_state == "idle"
+            && run
+                .as_ref()
+                .is_some_and(|r| r.id.is_some() && r.lifecycle == "ended")
+            && shadow_delegation.state == "pending"
+            && shadow_delegation.count > 0;
+        let interrupt_ok = cp.can_interrupt_active_turn
+            || (parked_pending && cp.machine_online && cp.invocation_close_adapter_available);
+        let interrupt_action = if interrupt_ok {
+            SessionActionAvailability::available()
+        } else if parked_pending && cp.machine_online && !cp.invocation_close_adapter_available {
+            SessionActionAvailability::unavailable("unsupported")
+        } else {
+            SessionActionAvailability::unavailable(cp.interrupt_unavailable_reason())
+        };
+        SessionControlFacts {
+            ownership: "owned".to_string(),
+            connection: cp.connection().to_string(),
+            control_plane: durable_control_plane,
+            connection_id: None,
+            lease_generation: None,
+            terminal_attached: None,
+            actions: SessionControlActions {
+                start_turn: start_turn_action,
+                send_input: SessionActionAvailability::unavailable("use_start_turn"),
+                interrupt: interrupt_action,
+                terminate: SessionActionAvailability::unavailable("unsupported"),
+                reattach: SessionActionAvailability::unavailable("not_helm"),
+                resume: resume_action,
+                branch: branch_action,
+            },
+            observed_at: None,
+            valid_until: None,
+        }
+    } else if let Some(mut obs) = shadow_control {
+        let reattach = if obs.connection != "connected" && reattach_ok {
+            SessionActionAvailability::available()
+        } else if obs.connection == "connected" {
+            SessionActionAvailability::unavailable("already_connected")
+        } else {
+            SessionActionAvailability::unavailable(reattach_reason)
+        };
+        obs.control_plane = connections
+            .iter()
+            .filter_map(Value::as_object)
+            .find(|c| {
+                str_field(Some(c), "adapter_connection_id") == obs.connection_id
+                    && str_field(Some(c), "lease_generation") == obs.lease_generation
+            })
+            .and_then(|c| str_field(Some(c), "control_plane"));
+        obs.actions.start_turn = start_turn_action;
+        obs.actions.reattach = reattach;
+        obs.actions.resume = resume_action;
+        obs.actions.branch = branch_action;
+        obs
+    } else {
+        let owned = mode == "helm";
+        let unavail = if owned {
+            "control_unknown"
+        } else {
+            "observe_only"
+        };
+        SessionControlFacts {
+            ownership: if owned { "owned" } else { "unowned" }.to_string(),
+            connection: if mode == "shadow" {
+                "not_applicable"
+            } else {
+                "unknown"
+            }
+            .to_string(),
+            control_plane: durable_control_plane,
+            connection_id: None,
+            lease_generation: None,
+            terminal_attached: None,
+            actions: SessionControlActions {
+                start_turn: start_turn_action,
+                send_input: SessionActionAvailability::unavailable(unavail),
+                interrupt: SessionActionAvailability::unavailable(unavail),
+                terminate: SessionActionAvailability::unavailable(unavail),
+                reattach: if mode == "helm" && reattach_ok {
+                    SessionActionAvailability::available()
+                } else {
+                    SessionActionAvailability::unavailable(reattach_reason)
+                },
+                resume: resume_action,
+                branch: branch_action,
+            },
+            observed_at: None,
+            valid_until: None,
+        }
+    };
+
+    // 12. Helm activity lease hold
+    let control_valid_dt = served_control
+        .valid_until
+        .as_deref()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.with_timezone(&Utc));
+    let transcript_last_at = opt_wire_dt(catalog.and_then(|c| c.get("last_activity_at")));
+    let activity_obs_dt = activity_winner.as_ref().map(|w| w.observed_at);
+    let superseded = match (activity_obs_dt, transcript_last_at) {
+        (Some(ao), Some(tl)) => tl > ao + Duration::seconds(PHASE_SUPERSEDED_SKEW_SECONDS),
+        _ => false,
+    };
+    if !superseded
+        && mode == "helm"
+        && activity.state == "unknown"
+        && matches!(activity.raw_kind.as_deref(), Some("thinking" | "running"))
+        && !matches!(activity.source.as_deref(), Some("fallback" | "progress"))
+        && matches!(served_control.connection.as_str(), "connected" | "degraded")
+        && control_valid_dt.is_some_and(|cv| cv > now)
+    {
+        if let Some(rk) = activity.raw_kind.as_deref() {
+            activity.state = activity_state_from_kind(rk).to_string();
+            activity.valid_until = served_control.valid_until.clone();
+        }
+    }
+
+    // 13. Helm delegation lease hold
+    let delegation = if mode == "helm"
+        && shadow_delegation.observed_at.is_some()
+        && matches!(served_control.connection.as_str(), "connected" | "degraded")
+        && control_valid_dt.is_some_and(|cv| cv > now)
+        && (shadow_delegation.state == "unknown"
+            || (shadow_delegation.state == "pending"
+                && delegation_winner
+                    .as_ref()
+                    .is_some_and(|w| w.valid_until < control_valid_dt.unwrap())))
+    {
+        let helm_winner = select_effective_head(
+            heads,
+            "delegation",
+            &session_id,
+            durable_run_id.as_deref(),
+            true,
+            true,
+            now,
+            None,
+            None,
+            None,
+        );
+        project_delegation(
+            helm_winner.as_ref(),
+            now,
+            delegation_children,
+            control_valid_dt,
+        )
+    } else {
+        shadow_delegation
+    };
+
+    // 14. Pending interaction
+    let pending_interaction =
+        project_pending_interaction(as_obj(facts.and_then(|f| f.get("pending_interaction"))));
+
+    // 15. Transcript facts
+    let started_at = opt_catalog_dt(catalog.and_then(|c| c.get("started_at"))).unwrap_or(now);
+    let last_activity_dt = opt_catalog_dt(card.and_then(|c| c.get("last_activity_at")))
+        .or_else(|| opt_catalog_dt(catalog.and_then(|c| c.get("last_activity_at"))))
+        .unwrap_or(started_at);
+    let user_messages = i64_field(card, "user_messages")
+        .or_else(|| i64_field(catalog, "user_messages"))
+        .unwrap_or(0);
+    let assistant_messages = i64_field(card, "assistant_messages")
+        .or_else(|| i64_field(catalog, "assistant_messages"))
+        .unwrap_or(0);
+    let archive_state = str_field(card, "archive_state").or_else(|| {
+        if card.is_none() {
+            Some("pending".to_string())
+        } else {
+            None
+        }
+    });
+    let coords = as_obj(facts.and_then(|f| f.get("transcript_coordinates")));
+    let source_rev = i64_field(coords, "source_revision");
+    let durable_rev = i64_field(coords, "durable_revision");
+    let render_rev = i64_field(coords, "render_revision");
+    let transcript_rev = i64_field(coords, "transcript_revision").unwrap_or(0);
+    let last_append_at = opt_catalog_dt(coords.and_then(|c| c.get("last_append_at")));
+    let legacy_rev = i64_field(catalog, "transcript_revision").unwrap_or(0);
+
+    // Observe-only live_observation: true when shadow mode has a fresh active runtime or open connection
+    // For storage-v2 catalog facts, live_observation is derived from capabilities.observe_only (false for historical/imported).
+    let live_observation = false;
+    let has_expected_content = source_rev.is_some_and(|v| v > 0)
+        || durable_rev.is_some_and(|v| v > 0)
+        || render_rev.is_some_and(|v| v > 0)
+        || legacy_rev > 0
+        || user_messages > 0
+        || assistant_messages > 0;
+    let revision_lag = match (source_rev, render_rev) {
+        (Some(sr), Some(rr)) => Some(sr > rr),
+        _ => None,
+    };
+    let lagging = revision_lag == Some(true)
+        || (archive_state.as_deref() == Some("pending") && has_expected_content)
+        || (revision_lag.is_none() && user_messages > assistant_messages);
+    let convergence = if lagging {
+        "lagging"
+    } else if archive_state.as_deref() == Some("pending") && !has_expected_content {
+        "current"
+    } else if revision_lag == Some(false)
+        || matches!(archive_state.as_deref(), Some("current" | "legacy_hot"))
+    {
+        "current"
+    } else {
+        "unknown"
+    };
+    let transcript = SessionTranscriptFacts {
+        convergence: convergence.to_string(),
+        source_revision: source_rev,
+        durable_revision: durable_rev,
+        render_revision: render_rev,
+        transcript_revision: transcript_rev,
+        last_append_at: last_append_at.map(format_utc),
+        searchable: legacy_rev > 0 || user_messages > 0 || assistant_messages > 0,
+        live_observation,
+    };
+
+    // 16. Turn facts (with Claim B wake-turn clock fix)
+    let turn = project_turn_facts(
+        catalog.and_then(|c| c.get("turn_state")),
+        &activity.state,
+        latest_run,
+        latest_console_turn,
+    );
+
+    // 17. Timestamps, unread, working_set
+    let last_result_dt = opt_wire_dt(catalog.and_then(|c| c.get("last_console_result_at")));
+    let last_read_dt = opt_wire_dt(catalog.and_then(|c| c.get("last_read_at")));
+    let unread = match last_result_dt {
+        None => false,
+        Some(res) => last_read_dt.map_or(true, |rd| res > rd),
+    };
+    let last_result_outcome = str_field(catalog, "last_console_result_outcome");
+    let last_user_input_dt = opt_wire_dt(catalog.and_then(|c| c.get("last_user_input_at")));
+
+    let working_set = if disposition.state == "closed" {
+        "history"
+    } else if mode != "console" && run.as_ref().is_some_and(|r| r.lifecycle == "ended") {
+        "history"
+    } else if mode == "console"
+        && run
+            .as_ref()
+            .is_some_and(|r| matches!(r.lifecycle.as_str(), "starting" | "running"))
+        && !(activity.state == "unknown" && activity.raw_kind.is_some())
+    {
+        "open"
+    } else if pending_interaction.is_some()
+        || matches!(activity.state.as_str(), "thinking" | "executing")
+        || (delegation.state == "pending" && delegation.count > 0)
+        || served_control.terminal_attached == Some(true)
+    {
+        "open"
+    } else {
+        "history"
+    }
+    .to_string();
+
+    // 18. Presentation (Policy v9)
+    let presentation = assemble_presentation(
+        &mode,
+        &disposition,
+        launch.as_ref(),
+        run.as_ref(),
+        &activity,
+        &delegation,
+        &served_control,
+        pending_interaction.as_ref(),
+        &transcript,
+        turn.as_ref(),
+    );
+
+    let timeline_anchor_at = activity
+        .observed_at
+        .clone()
+        .or_else(|| Some(format_utc(last_activity_dt)));
+
+    let session_state = SessionStateFacts {
+        state_contract_version: STATE_CONTRACT_VERSION,
+        presentation_policy_version: PRESENTATION_POLICY_VERSION,
+        commit_seq,
+        mode,
+        disposition,
+        launch,
+        run,
+        activity,
+        delegation,
+        control: Some(served_control),
+        pending_interaction,
+        transcript,
+        host,
+        turn,
+        last_user_input_at: last_user_input_dt.map(format_utc),
+        last_result_at: last_result_dt.map(format_utc),
+        last_result_outcome,
+        unread,
+        working_set,
+        presentation,
+    };
+
+    ProjectedCatalogSession {
+        session_state,
+        timeline_anchor_at,
+        last_activity_at: Some(format_utc(last_activity_dt)),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_resume_action(
+    mode: &str,
+    supported_ops: &HashSet<&str>,
+    run: Option<&SessionRunFacts>,
+    host: &SessionHostFacts,
+    heads: &[Value],
+    session_id: &str,
+    provider: Option<&str>,
+    cwd: Option<&str>,
+    resume_obj: Option<&Map<String, Value>>,
+    now: DateTime<Utc>,
+) -> SessionActionAvailability {
+    if mode != "helm" {
+        return SessionActionAvailability::unavailable("not_helm");
+    }
+    if !supported_ops.contains("resume") {
+        return SessionActionAvailability::unavailable("unsupported");
+    }
+    if run.is_some_and(|r| matches!(r.lifecycle.as_str(), "starting" | "running")) {
+        return SessionActionAvailability::unavailable("run_active");
+    }
+    if matches!(host.state.as_str(), "offline" | "stale") {
+        return SessionActionAvailability::unavailable("machine_offline");
+    }
+    if host.state == "unknown" {
+        return SessionActionAvailability::unavailable("machine_unknown");
+    }
+    let Some(winner) = select_effective_head(
+        heads,
+        "continuation",
+        session_id,
+        None,
+        false,
+        true,
+        now,
+        None,
+        None,
+        None,
+    ) else {
+        return SessionActionAvailability::unavailable("contract_missing");
+    };
+    if now - winner.observed_at > Duration::hours(CONTINUATION_RETENTION_HOURS) {
+        return SessionActionAvailability::unavailable("contract_missing");
+    }
+    let vobj = winner.value.as_object();
+    if provider.is_none() || str_field(vobj, "provider").as_deref() != provider {
+        return SessionActionAvailability::unavailable("provider_incompatible");
+    }
+    if str_field(vobj, "contract_state").as_deref() != Some("valid") {
+        return SessionActionAvailability::unavailable(
+            str_field(vobj, "unavailable_reason").unwrap_or_else(|| "contract_invalid".to_string()),
+        );
+    }
+    if cwd.is_none() || str_field(vobj, "cwd").as_deref() != cwd {
+        return SessionActionAvailability::unavailable("workspace_mismatch");
+    }
+    let provider_session_id = str_field(resume_obj, "provider_session_id");
+    if provider_session_id.is_none()
+        || str_field(vobj, "provider_session_id") != provider_session_id
+    {
+        return SessionActionAvailability::unavailable("provider_identity_mismatch");
+    }
+    SessionActionAvailability::available()
+}
+
+fn compute_durable_reattach(
+    mode: &str,
+    supported_ops: &HashSet<&str>,
+    has_observed_control: bool,
+    run: Option<&SessionRunFacts>,
+    latest_run_id: Option<&str>,
+    connections: &[Value],
+) -> (bool, &'static str) {
+    if !supported_ops.contains("reattach") {
+        return (false, "unsupported");
+    }
+    if mode != "helm" {
+        return (false, "not_helm");
+    }
+    if !has_observed_control
+        && run.is_some_and(|r| matches!(r.lifecycle.as_str(), "starting" | "running"))
+    {
+        return (false, "run_active");
+    }
+    let mut saw_attached = false;
+    for conn in connections {
+        let Some(cobj) = conn.as_object() else {
+            continue;
+        };
+        if cobj.get("released_at").is_some_and(|v| !v.is_null()) {
+            continue;
+        }
+        let conn_run = str_field(Some(cobj), "run_id");
+        if let (Some(lrid), Some(crid)) = (latest_run_id, conn_run.as_deref()) {
+            if lrid != crid {
+                continue;
+            }
+        }
+        let state = str_field(Some(cobj), "state")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if matches!(state.as_str(), "released" | "ended") {
+            continue;
+        }
+        if !has_observed_control && state == "attached" {
+            saw_attached = true;
+            continue;
+        }
+        if bool_field(Some(cobj), "can_resume") {
+            return (true, "reattach_available");
+        }
+    }
+    if saw_attached {
+        (false, "already_connected")
+    } else {
+        (false, "reattach_unavailable")
+    }
+}
+
+fn project_pending_interaction(
+    raw: Option<&Map<String, Value>>,
+) -> Option<SessionPendingInteractionFacts> {
+    let raw = raw?;
+    let mut merged = as_obj(raw.get("projection")).cloned().unwrap_or_default();
+    for key in [
+        "id",
+        "session_id",
+        "runtime_key",
+        "kind",
+        "status",
+        "provider",
+        "can_respond",
+        "occurred_at",
+        "last_seen_at",
+        "resolved_at",
+        "expires_at",
+    ] {
+        if let Some(v) = raw.get(key) {
+            merged.insert(key.to_string(), v.clone());
+        }
+    }
+    if str_field(Some(&merged), "status").as_deref() != Some("pending") {
+        return None;
+    }
+    let kind = match str_field(Some(&merged), "kind").as_deref() {
+        Some("structured_question") => "question",
+        Some("permission_prompt") => "permission",
+        Some("plan_approval") => "approval",
+        _ => return None,
+    };
+    let id = str_field(Some(&merged), "id")
+        .or_else(|| str_field(Some(&merged), "request_key"))
+        .or_else(|| str_field(Some(&merged), "provider_request_id"))?;
+    Some(SessionPendingInteractionFacts {
+        id,
+        kind: kind.to_string(),
+        opened_at: opt_catalog_dt(
+            merged
+                .get("occurred_at")
+                .or_else(|| merged.get("created_at")),
+        )
+        .map(format_utc),
+        resolved_at: opt_catalog_dt(merged.get("resolved_at")).map(format_utc),
+        provider_request_id: str_field(Some(&merged), "provider_request_id"),
+        can_respond: bool_field(Some(&merged), "can_respond"),
+    })
+}
+
+fn project_turn_facts(
+    turn_state_val: Option<&Value>,
+    activity_state: &str,
+    latest_run: Option<&Map<String, Value>>,
+    latest_console_turn: Option<&Map<String, Value>>,
+) -> Option<SessionTurnFacts> {
+    let parsed_state: Option<Map<String, Value>> = match turn_state_val {
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s)
+            .ok()
+            .and_then(|v| v.as_object().cloned()),
+        Some(Value::Object(m)) => Some(m.clone()),
+        _ => None,
+    };
+    let mut started_at = parsed_state
+        .as_ref()
+        .and_then(|m| i64_field(Some(m), "turn_at_us"))
+        .and_then(|us| turn_time_from_us(Some(us)));
+
+    if matches!(
+        str_field(latest_console_turn, "state").as_deref(),
+        Some("starting" | "active" | "draining")
+    ) {
+        if let Some(c_at) = opt_wire_dt(latest_console_turn.and_then(|t| t.get("created_at"))) {
+            if started_at.map_or(true, |s| c_at > s) {
+                started_at = Some(c_at);
+            }
+        }
+    }
+    if matches!(activity_state, "thinking" | "executing") {
+        if let Some(r_at) = opt_wire_dt(latest_run.and_then(|r| r.get("started_at"))) {
+            if started_at.map_or(true, |s| r_at > s) {
+                started_at = Some(r_at);
+            }
+        }
+    }
+
+    let Some(state) = parsed_state else {
+        return Some(SessionTurnFacts {
+            started_at: started_at.map(format_utc),
+            active_call_count: None,
+            lead_call: None,
+        });
+    };
+
+    let open_calls: Option<Vec<&Map<String, Value>>> = state
+        .get("open")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_object).collect());
+    let active_call_count = open_calls.as_ref().map(Vec::len);
+    let lead_call = open_calls
+        .as_ref()
+        .and_then(|calls| calls.first().copied())
+        .and_then(|lead| {
+            let id = str_field(Some(lead), "id")?;
+            let tool = str_field(Some(lead), "tool")?;
+            Some(SessionToolCall {
+                tool_call_id: id,
+                status: tool_status_phrase(Some(&tool)).unwrap_or_else(|| "Working".to_string()),
+                tool,
+                headline: str_field(Some(lead), "intent"),
+                started_at: turn_time_from_us(i64_field(Some(lead), "at_us")).map(format_utc),
+            })
+        });
+
+    Some(SessionTurnFacts {
+        started_at: started_at.map(format_utc),
+        active_call_count,
+        lead_call,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_presentation(
+    mode: &str,
+    disposition: &SessionDispositionFacts,
+    launch: Option<&SessionLaunchFacts>,
+    run: Option<&SessionRunFacts>,
+    activity: &SessionActivityFacts,
+    delegation: &SessionDelegationFacts,
+    control: &SessionControlFacts,
+    interaction: Option<&SessionPendingInteractionFacts>,
+    transcript: &SessionTranscriptFacts,
+    turn: Option<&SessionTurnFacts>,
+) -> SessionPresentation {
+    let badge = |key: &str, label: String, tone: &str, observed_at: Option<String>| {
+        SessionPresentationBadge {
+            key: key.to_string(),
+            label,
+            tone: tone.to_string(),
+            observed_at,
+        }
+    };
+
+    let active_calls = turn.and_then(|t| t.active_call_count).unwrap_or(0);
+
+    let primary = if disposition.state == "closed" {
+        Some(badge(
+            "closed",
+            "Closed".to_string(),
+            "closed",
+            disposition.closed_at.clone(),
+        ))
+    } else if launch.is_some_and(|l| matches!(l.state.as_str(), "failed" | "abandoned")) {
+        Some(badge(
+            "launch_failed",
+            "Launch failed".to_string(),
+            "blocked",
+            None,
+        ))
+    } else if run.is_some_and(|r| r.lifecycle == "starting") {
+        Some(badge(
+            "starting",
+            "Starting".to_string(),
+            "active",
+            run.and_then(|r| r.started_at.clone()),
+        ))
+    } else if let Some(pi) = interaction.filter(|pi| pi.can_respond) {
+        if pi.kind == "question" {
+            Some(badge(
+                "needs_answer",
+                "Needs your answer".to_string(),
+                "blocked",
+                pi.opened_at.clone(),
+            ))
+        } else {
+            Some(badge(
+                "needs_approval",
+                "Needs approval".to_string(),
+                "blocked",
+                pi.opened_at.clone(),
+            ))
+        }
+    } else if activity.state == "thinking"
+        && delegation.state == "pending"
+        && delegation.count > 0
+        && delegation.blocks_parent
+        && active_calls == 0
+    {
+        Some(badge(
+            "delegated_work",
+            delegation_label(delegation, true),
+            "active",
+            delegation.observed_at.clone(),
+        ))
+    } else if activity.state == "thinking" {
+        Some(badge(
+            "thinking",
+            with_background("Thinking", delegation),
+            "thinking",
+            activity.observed_at.clone(),
+        ))
+    } else if activity.state == "executing" {
+        let base = if active_calls > 1 {
+            format!("{active_calls} calls running")
+        } else {
+            tool_status_phrase(activity.tool.as_deref()).unwrap_or_else(|| "Working".to_string())
+        };
+        Some(badge(
+            "executing",
+            with_background(&base, delegation),
+            "running",
+            activity.observed_at.clone(),
+        ))
+    } else if activity.state == "stalled" {
+        Some(badge(
+            "stalled",
+            "Stalled".to_string(),
+            "stalled",
+            activity.observed_at.clone(),
+        ))
+    } else if delegation.state == "pending"
+        && delegation.count > 0
+        && matches!(activity.state.as_str(), "quiescent" | "unknown")
+    {
+        Some(badge(
+            "delegated_work",
+            delegation_label(delegation, false),
+            if delegation_has_active_agent(delegation) {
+                "active"
+            } else {
+                "idle"
+            },
+            delegation.observed_at.clone(),
+        ))
+    } else if run.is_some_and(|r| {
+        r.lifecycle == "ended"
+            && matches!(
+                r.end_reason.as_deref(),
+                Some("provider_auth_required" | "provider_auth_missing" | "provider_auth_invalid")
+            )
+    }) {
+        Some(badge(
+            "provider_auth_required",
+            "Provider authentication required".to_string(),
+            "blocked",
+            run.and_then(|r| r.ended_at.clone()),
+        ))
+    } else if run.is_some_and(|r| {
+        r.lifecycle == "ended"
+            && r.end_reason
+                .as_deref()
+                .is_some_and(|er| FAILED_RUN_END_REASONS.contains(&er))
+    }) {
+        Some(badge(
+            "ended",
+            "Run failed".to_string(),
+            "blocked",
+            run.and_then(|r| r.ended_at.clone()),
+        ))
+    } else if activity.state == "quiescent" {
+        Some(badge(
+            "idle",
+            "Idle".to_string(),
+            "idle",
+            activity.observed_at.clone(),
+        ))
+    } else if mode == "console"
+        && run.is_some_and(|r| {
+            r.lifecycle == "ended"
+                && matches!(r.end_reason.as_deref(), Some("run_completed" | "exit_0"))
+        })
+    {
+        Some(badge(
+            "idle",
+            "Idle".to_string(),
+            "idle",
+            run.and_then(|r| r.ended_at.clone()),
+        ))
+    } else if run.is_some_and(|r| r.lifecycle == "ended") {
+        Some(badge(
+            "ended",
+            "Ended".to_string(),
+            "closed",
+            run.and_then(|r| r.ended_at.clone()),
+        ))
+    } else if mode == "console"
+        && run.is_some_and(|r| r.lifecycle == "running")
+        && !(activity.state == "unknown" && activity.raw_kind.is_some())
+    {
+        Some(badge(
+            "executing",
+            "Working".to_string(),
+            "running",
+            run.and_then(|r| r.started_at.clone()),
+        ))
+    } else if mode == "console"
+        && run.is_none()
+        && control.ownership == "owned"
+        && control.connection == "connected"
+        && control.actions.start_turn.state == "available"
+    {
+        Some(badge("ready", "Ready".to_string(), "idle", None))
+    } else if run.is_some()
+        && mode == "helm"
+        && activity.state == "unknown"
+        && matches!(activity.raw_kind.as_deref(), Some("idle" | "needs_user"))
+        && (matches!(control.connection.as_str(), "connected" | "degraded")
+            || control.terminal_attached == Some(true))
+    {
+        Some(badge(
+            "idle",
+            "Idle".to_string(),
+            "idle",
+            activity.observed_at.clone(),
+        ))
+    } else if run.is_some()
+        && activity.state == "unknown"
+        && activity.raw_kind.is_some()
+        && (mode == "console" || matches!(control.connection.as_str(), "connected" | "degraded"))
+        && activity
+            .raw_kind
+            .as_deref()
+            .and_then(last_seen_label)
+            .is_some()
+    {
+        Some(badge(
+            "no_recent_activity",
+            last_seen_label(activity.raw_kind.as_deref().unwrap())
+                .unwrap()
+                .to_string(),
+            "quiet",
+            activity.observed_at.clone(),
+        ))
+    } else if run.is_some() {
+        Some(badge(
+            "activity_unknown",
+            "Activity unknown".to_string(),
+            "quiet",
+            None,
+        ))
+    } else if mode == "shadow"
+        && activity.state == "unknown"
+        && activity.raw_kind.is_none()
+        && !transcript.live_observation
+    {
+        Some(badge("imported", "Imported".to_string(), "inactive", None))
+    } else {
+        None
+    };
+
+    let signal = match &primary {
+        None => SessionPresentationSignal {
+            state: "unknown".to_string(),
+            valid_until: None,
+        },
+        Some(p) if p.key == "closed" || p.tone == "closed" => SessionPresentationSignal {
+            state: "closed".to_string(),
+            valid_until: None,
+        },
+        Some(p) if matches!(p.tone.as_str(), "blocked" | "stalled") => SessionPresentationSignal {
+            state: "attention".to_string(),
+            valid_until: if p.key == "stalled" {
+                activity.valid_until.clone()
+            } else {
+                None
+            },
+        },
+        Some(p) if matches!(p.tone.as_str(), "running" | "thinking" | "active") => {
+            let valid_until = if p.key == "delegated_work" {
+                delegation.valid_until.clone()
+            } else if matches!(activity.state.as_str(), "thinking" | "executing") {
+                activity.valid_until.clone()
+            } else {
+                None
+            };
+            SessionPresentationSignal {
+                state: "working".to_string(),
+                valid_until,
+            }
+        }
+        Some(p) if p.key == "delegated_work" && p.tone == "idle" => SessionPresentationSignal {
+            state: "quiet".to_string(),
+            valid_until: delegation.valid_until.clone(),
+        },
+        Some(p) if matches!(p.key.as_str(), "idle" | "ready") => SessionPresentationSignal {
+            state: "quiet".to_string(),
+            valid_until: None,
+        },
+        _ => SessionPresentationSignal {
+            state: "unknown".to_string(),
+            valid_until: None,
+        },
+    };
+
+    let access = if disposition.state == "closed" {
+        None
+    } else if mode == "console" && control.ownership == "owned" {
+        if control.actions.start_turn.state == "available" {
+            Some(badge(
+                "live_control",
+                "Live control".to_string(),
+                "live",
+                control.observed_at.clone(),
+            ))
+        } else {
+            match control.actions.start_turn.reason.as_deref() {
+                Some("session_closed") => None,
+                Some("machine_offline") => Some(badge(
+                    "machine_offline",
+                    "Machine offline".to_string(),
+                    "degraded",
+                    control.observed_at.clone(),
+                )),
+                Some("adapter_unavailable") => Some(badge(
+                    "console_no_turn_path",
+                    "Can't send".to_string(),
+                    "inactive",
+                    control.observed_at.clone(),
+                )),
+                Some("execution_target_missing") => Some(badge(
+                    "console_no_target",
+                    "No target".to_string(),
+                    "inactive",
+                    control.observed_at.clone(),
+                )),
+                _ => None,
+            }
+        }
+    } else if mode == "helm" && run.is_some_and(|r| r.lifecycle == "ended") {
+        None
+    } else if control.ownership == "owned"
+        && (control.connection == "connected"
+            || [
+                &control.actions.start_turn,
+                &control.actions.send_input,
+                &control.actions.interrupt,
+                &control.actions.terminate,
+            ]
+            .iter()
+            .any(|a| a.state == "available"))
+    {
+        Some(badge(
+            "live_control",
+            "Live control".to_string(),
+            "live",
+            control.observed_at.clone(),
+        ))
+    } else if control.actions.reattach.state == "available" {
+        Some(badge(
+            "reattach",
+            "Reattach".to_string(),
+            "reattach",
+            control.observed_at.clone(),
+        ))
+    } else if control.connection == "degraded" {
+        Some(badge(
+            "control_degraded",
+            "Control degraded".to_string(),
+            "degraded",
+            control.observed_at.clone(),
+        ))
+    } else if control.ownership == "owned" && control.connection == "unknown" {
+        Some(badge(
+            "control_unknown",
+            "Control unknown".to_string(),
+            "inactive",
+            control.observed_at.clone(),
+        ))
+    } else if control.ownership == "unowned" && transcript.live_observation {
+        Some(badge(
+            "observe_only",
+            "Observe only".to_string(),
+            "observe",
+            transcript.last_append_at.clone(),
+        ))
+    } else if transcript.searchable {
+        Some(badge(
+            "search_only",
+            "Search only".to_string(),
+            "search",
+            None,
+        ))
+    } else {
+        None
+    };
+
+    let transcript_badge = if transcript.convergence == "lagging" {
+        Some(badge(
+            "transcript_lagging",
+            "Transcript catching up".to_string(),
+            "inactive",
+            transcript.last_append_at.clone(),
+        ))
+    } else {
+        None
+    };
+
+    SessionPresentation {
+        primary,
+        access,
+        transcript: transcript_badge,
+        signal,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tool_status_phrase_covers_known_tools_commands_and_mcp() {
+        assert_eq!(
+            tool_status_phrase(Some("Bash")).as_deref(),
+            Some("Running a command")
+        );
+        assert_eq!(
+            tool_status_phrase(Some("run_command")).as_deref(),
+            Some("Running a command")
+        );
+        assert_eq!(
+            tool_status_phrase(Some("ls -la /tmp")).as_deref(),
+            Some("Running a command")
+        );
+        assert_eq!(
+            tool_status_phrase(Some(r#"manage_task {"Action": "kill", "TaskId": "t1"}"#))
+                .as_deref(),
+            Some("Stopping a background task")
+        );
+        assert_eq!(
+            tool_status_phrase(Some("mcp__github__list_pull_requests")).as_deref(),
+            Some("Using list pull requests")
+        );
+    }
+
+    #[test]
+    fn claim_b_advances_wake_turn_started_at_to_newer_active_run() {
+        let row = json!({
+            "facts": {
+                "catalog": {
+                    "session_id": "s-1",
+                    "provider": "claude",
+                    "origin_kind": "console",
+                    "started_at": "2026-12-04T00:00:00Z",
+                    "last_activity_at": "2026-12-04T02:02:47Z",
+                    "turn_state": "{\"turn_at_us\": 1764808061000000, \"open\": []}"
+                },
+                "card": {
+                    "archive_state": "current",
+                    "user_messages": 2,
+                    "assistant_messages": 2,
+                    "last_activity_at": "2026-12-04T02:02:47Z"
+                },
+                "latest_run": {
+                    "id": "run-wake",
+                    "started_at": "2026-12-04T02:02:46Z",
+                    "ended_at": null
+                },
+                "runtime": {
+                    "last_asserted_at": "2026-12-04T02:02:50Z"
+                }
+            },
+            "heads": [
+                {
+                    "family": "activity",
+                    "session_id": "s-1",
+                    "subject_key": "run:run-wake",
+                    "source": "claude_print",
+                    "source_epoch": "run-wake",
+                    "evidence_hash": "abc",
+                    "received_at": "2026-12-04T02:02:47Z",
+                    "valid_until": "2026-12-04T02:12:47Z",
+                    "value_json": "{\"authority_class\":\"provider_runtime\",\"kind\":\"running\",\"observed_at\":\"2026-12-04T02:02:47Z\",\"provider\":\"claude\",\"raw_kind\":\"running\",\"run_id\":\"run-wake\",\"session_id\":\"s-1\",\"source\":\"claude_print\",\"tool_name\":\"Bash\",\"valid_until\":\"2026-12-04T02:12:47Z\"}"
+                }
+            ],
+            "heads_truncated": false
+        });
+        let proj = project_catalog_session_facts(&row, 42, "2026-12-04T02:02:55Z");
+        assert_eq!(proj.session_state.activity.state, "executing");
+        assert_eq!(
+            proj.session_state
+                .turn
+                .as_ref()
+                .and_then(|t| t.started_at.as_deref()),
+            Some("2026-12-04T02:02:46Z")
+        );
+        assert_eq!(
+            proj.session_state
+                .presentation
+                .primary
+                .as_ref()
+                .map(|p| p.label.as_str()),
+            Some("Running a command")
+        );
+    }
+
+    #[test]
+    fn truncated_heads_project_without_activity_evidence() {
+        let row = json!({
+            "facts": {
+                "catalog": {
+                    "session_id": "s-2",
+                    "provider": "claude",
+                    "origin_kind": "console",
+                    "started_at": "2026-12-04T00:00:00Z",
+                    "last_activity_at": "2026-12-04T02:00:00Z"
+                },
+                "latest_run": {
+                    "id": "run-1",
+                    "started_at": "2026-12-04T01:00:00Z",
+                    "ended_at": null
+                }
+            },
+            "heads": [
+                {
+                    "family": "activity",
+                    "session_id": "s-2",
+                    "subject_key": "run:run-1",
+                    "source": "claude_print",
+                    "source_epoch": "run-1",
+                    "evidence_hash": "abc",
+                    "received_at": "2026-12-04T02:00:00Z",
+                    "valid_until": "2026-12-04T02:10:00Z",
+                    "value_json": "{\"authority_class\":\"provider_runtime\",\"kind\":\"running\",\"observed_at\":\"2026-12-04T02:00:00Z\",\"provider\":\"claude\",\"raw_kind\":\"running\",\"run_id\":\"run-1\",\"session_id\":\"s-2\",\"source\":\"claude_print\",\"tool_name\":\"Bash\",\"valid_until\":\"2026-12-04T02:10:00Z\"}"
+                }
+            ],
+            "heads_truncated": true
+        });
+        let proj = project_catalog_session_facts(&row, 99, "2026-12-04T02:00:05Z");
+        assert_eq!(proj.session_state.activity.state, "unknown");
+        assert_eq!(proj.session_state.activity.observed_at, None);
+    }
+}
