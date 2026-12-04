@@ -389,6 +389,7 @@ export function useSessionWorkspace(
       applyStreamTranscriptPreview(null, { keepThinking: true });
     };
     let freshnessTimer: number | null = null;
+    let stateDeltaWaitTimer: number | null = null;
     const armFreshnessDeadline = () => {
       setStreamConnected(true);
       if (freshnessTimer !== null) window.clearTimeout(freshnessTimer);
@@ -662,7 +663,18 @@ export function useSessionWorkspace(
           // transcript is often silent while it waits on its workers, so the
           // transcript lane never reads the subagent list again; read it here.
           if (data.change_kind === "ingest_dependency") runWorkers();
-          runBase();
+          if (data.state_delta === "follows") {
+            // Wait briefly for the pushed `state_delta` frame before falling
+            // back to an HTTP `/workspace` refetch.
+            if (stateDeltaWaitTimer === null) {
+              stateDeltaWaitTimer = window.setTimeout(() => {
+                stateDeltaWaitTimer = null;
+                if (!disposed) runBase();
+              }, PUSHED_DELTA_WAIT_MS);
+            }
+          } else {
+            runBase();
+          }
           // The attach frame and every wake after a catalog read carry the
           // revision. An ingest frame without one could not read the catalog,
           // so it reads to be safe; other frames without one are not about
@@ -698,6 +710,44 @@ export function useSessionWorkspace(
             if (transcript.retirePreview && !transcript.inFlight) retireReplyPreview();
           }
         },
+        onStateDelta: (data) => {
+          armFreshnessDeadline();
+          if (stateDeltaWaitTimer !== null) {
+            window.clearTimeout(stateDeltaWaitTimer);
+            stateDeltaWaitTimer = null;
+          }
+          const incoming = data.state.session;
+          queryClient.setQueriesData<AgentSessionWorkspaceResponse>(
+            { queryKey: ["agent-session-workspace", sessionId] },
+            (current) => {
+              if (!current) return current;
+              const currentSeq = current.session.session_state?.commit_seq ?? 0;
+              const incomingSeq = incoming.session_state?.commit_seq ?? 0;
+              if (currentSeq > 0 && incomingSeq > 0 && incomingSeq < currentSeq) {
+                return current;
+              }
+              const mergedSession = heldPreview
+                ? applyTranscriptPreviewToSession(incoming, heldPreview)
+                : incoming;
+              return {
+                ...current,
+                session: mergedSession,
+                ...(typeof data.state.transcript_revision === "number"
+                  ? { transcript_revision: data.state.transcript_revision }
+                  : {}),
+                ...(data.state.workspace_revision
+                  ? { workspace_revision: data.state.workspace_revision }
+                  : {}),
+                thread: {
+                  ...current.thread,
+                  sessions: current.thread.sessions.map((item) =>
+                    item.id === sessionId ? mergedSession : item,
+                  ),
+                },
+              };
+            },
+          );
+        },
         onError: () => {
           if (freshnessTimer !== null) {
             window.clearTimeout(freshnessTimer);
@@ -709,6 +759,7 @@ export function useSessionWorkspace(
       {
         previewKinds: ["thinking"],
         projectionDelta: true,
+        includeState: true,
         skipInitial: workspaceReady,
         knownWorkspaceFingerprint: knownWorkspaceFingerprintRef.current,
         ...(streamEpochRef.current
@@ -722,6 +773,7 @@ export function useSessionWorkspace(
       observeTranscriptRevisionRef.current = null;
       if (freshnessTimer !== null) window.clearTimeout(freshnessTimer);
       if (retryTimer !== null) window.clearTimeout(retryTimer);
+      if (stateDeltaWaitTimer !== null) window.clearTimeout(stateDeltaWaitTimer);
       if (base.timer !== null) window.clearTimeout(base.timer);
       if (workers.timer !== null) window.clearTimeout(workers.timer);
       stopWaitingForDelta();

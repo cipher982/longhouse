@@ -1590,11 +1590,11 @@ async def _wait_for_session_change(subscription):
     return await subscription.next_message(timeout=WORKSPACE_STREAM_CHANGE_WAIT_SECONDS)
 
 
-async def _wait_for_workspace_stream_messages(session_subscription, lifecycle_subscription, side_task=None):
-    """Wait for a session or lifecycle message, or for ``side_task`` to finish.
+async def _wait_for_workspace_stream_messages(session_subscription, lifecycle_subscription, *side_tasks):
+    """Wait for a session or lifecycle message, or for any ``side_tasks`` to finish.
 
-    ``side_task`` (a pushed projection delta being read) only wakes the wait;
-    it is never cancelled here and its result is read by the caller.
+    ``side_tasks`` (pushed projection or state deltas being read) only wake the
+    wait; they are never cancelled here and their results are read by the caller.
     """
 
     async def next_message(subscription):
@@ -1602,11 +1602,11 @@ async def _wait_for_workspace_stream_messages(session_subscription, lifecycle_su
 
     session_task = asyncio.create_task(next_message(session_subscription))
     lifecycle_task = asyncio.create_task(next_message(lifecycle_subscription))
-    waiting = {session_task, lifecycle_task}
-    if side_task is not None and not side_task.done():
-        waiting.add(side_task)
+    active_side = [task for task in side_tasks if task is not None and not task.done()]
+    waiting = {session_task, lifecycle_task, *active_side}
     done, pending = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
-    pending.discard(side_task)
+    for task in active_side:
+        pending.discard(task)
     for task in pending:
         task.cancel()
     if pending:
@@ -1666,8 +1666,8 @@ async def _workspace_commit_lookup(session_id: UUID, owner_id: int) -> tuple[int
     return catalog_commit_seq, revision
 
 
-async def _workspace_projection_delta(session_id: UUID, owner_id: int) -> dict | None:
-    """The newest head rows as a delta after the window's first row, or None.
+async def _workspace_projection_delta(session_id: UUID, owner_id: int, *, include_state: bool = False) -> tuple[dict | None, dict | None]:
+    """The newest head rows as a delta after the window's first row, plus optional state delta.
 
     Never raises: a delta is an optimization, and without one the client
     reads the rows over HTTP.
@@ -1685,7 +1685,10 @@ async def _workspace_projection_delta(session_id: UUID, owner_id: int) -> dict |
             ),
             timeout=PROJECTION_DELTA_TIMEOUT_SECONDS,
         )
-        return _projection_delta_from_workspace(workspace)
+        return (
+            _projection_delta_from_workspace(workspace),
+            _state_delta_from_workspace(workspace) if include_state else None,
+        )
     except Exception:  # noqa: BLE001 - see docstring
         logger.info(
             "workspace stream projection delta unavailable session=%s took_ms=%.0f",
@@ -1693,7 +1696,46 @@ async def _workspace_projection_delta(session_id: UUID, owner_id: int) -> dict |
             (monotonic() - started) * 1000,
             exc_info=True,
         )
+        return None, None
+
+
+async def _workspace_state_delta(session_id: UUID, owner_id: int) -> dict | None:
+    """Header-only session state delta pushed inline on non-preview wakes."""
+    started = monotonic()
+    try:
+        workspace = await asyncio.wait_for(
+            build_storage_v2_workspace(
+                session_id=session_id,
+                owner_id=owner_id,
+                branch_mode="head",
+                limit=0,
+                anchor="tail",
+                include_projection=False,
+            ),
+            timeout=PROJECTION_DELTA_TIMEOUT_SECONDS,
+        )
+        return _state_delta_from_workspace(workspace)
+    except Exception:  # noqa: BLE001 - see docstring
+        logger.info(
+            "workspace stream state delta unavailable session=%s took_ms=%.0f",
+            session_id,
+            (monotonic() - started) * 1000,
+            exc_info=True,
+        )
         return None
+
+
+def _state_delta_from_workspace(workspace: object) -> dict | None:
+    if not isinstance(workspace, dict):
+        return None
+    session_payload = workspace.get("session")
+    if not isinstance(session_payload, dict):
+        return None
+    return {
+        "session": session_payload,
+        "transcript_revision": workspace.get("transcript_revision"),
+        "workspace_revision": workspace.get("workspace_revision"),
+    }
 
 
 def _projection_delta_from_workspace(workspace: object) -> dict | None:
@@ -1739,6 +1781,7 @@ async def _live_catalog_workspace_stream(
     heartbeat_interval_seconds: float | None = None,
     accepted_preview_kinds: frozenset[str] = frozenset(),
     projection_delta: bool = False,
+    include_state: bool = False,
     transcript_revision: int | None = None,
 ):
     """Live-only invalidation stream; archive detail is fetched via a child.
@@ -1834,12 +1877,33 @@ async def _live_catalog_workspace_stream(
         # Earliest publish behind the running delta read, and behind the rerun it owes.
         delta_published = None
         delta_rerun_published = None
+        state_task: asyncio.Task | None = None
+        state_task_seq = 0
+        state_rerun = False
+        state_seq = 0
+        state_published = None
+        state_rerun_published = None
         push_stream = "canary" if include_canary_markers else "workspace"
         try:
             while not await request.is_disconnected():
                 if delta_task is not None and delta_task.done():
-                    delta = delta_task.result()
+                    delta, piggybacked_state = delta_task.result()
                     delta_task = None
+                    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+                    if piggybacked_state is not None:
+                        yield {
+                            "event": "state_delta",
+                            "data": json.dumps(
+                                {
+                                    "session_id": str(session_id),
+                                    "pubsub_seq": delta_task_seq,
+                                    "server_now_ms": now_ms,
+                                    "state": piggybacked_state,
+                                },
+                                default=str,
+                            ),
+                        }
+                        observe_push(f"{push_stream}_state_delta", delta_published, session_id=str(session_id), subscribed_at=subscribed_at)
                     if delta is not None:
                         yield {
                             "event": "projection_delta",
@@ -1847,7 +1911,7 @@ async def _live_catalog_workspace_stream(
                                 {
                                     "session_id": str(session_id),
                                     "pubsub_seq": delta_task_seq,
-                                    "server_now_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
+                                    "server_now_ms": now_ms,
                                     "delta": delta,
                                 },
                                 default=str,
@@ -1859,8 +1923,33 @@ async def _live_catalog_workspace_stream(
                         delta_rerun = False
                         delta_task_seq = delta_seq
                         delta_published, delta_rerun_published = delta_rerun_published, None
-                        delta_task = asyncio.create_task(_workspace_projection_delta(session_id, owner_id))
-                message, lifecycle_message = await _wait_for_workspace_stream_messages(subscription, lifecycle_subscription, delta_task)
+                        delta_task = asyncio.create_task(_workspace_projection_delta(session_id, owner_id, include_state=include_state))
+                if state_task is not None and state_task.done():
+                    state_delta = state_task.result()
+                    state_task = None
+                    if state_delta is not None:
+                        yield {
+                            "event": "state_delta",
+                            "data": json.dumps(
+                                {
+                                    "session_id": str(session_id),
+                                    "pubsub_seq": state_task_seq,
+                                    "server_now_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
+                                    "state": state_delta,
+                                },
+                                default=str,
+                            ),
+                        }
+                        observe_push(f"{push_stream}_state_delta", state_published, session_id=str(session_id), subscribed_at=subscribed_at)
+                    state_published = None
+                    if state_rerun and owner_id is not None:
+                        state_rerun = False
+                        state_task_seq = state_seq
+                        state_published, state_rerun_published = state_rerun_published, None
+                        state_task = asyncio.create_task(_workspace_state_delta(session_id, owner_id))
+                message, lifecycle_message = await _wait_for_workspace_stream_messages(
+                    subscription, lifecycle_subscription, delta_task, state_task
+                )
                 if subscription.take_overflow() or lifecycle_subscription.take_overflow():
                     # A lost wake cannot be re-derived here. End the response:
                     # the client reconnects with its Last-Event-ID and either
@@ -1874,8 +1963,12 @@ async def _live_catalog_workspace_stream(
                         yield {"event": "host_lifecycle", "data": json.dumps(lifecycle)}
                     if lifecycle_message.payload.get("drain_complete"):
                         return
-                if message is None and lifecycle_message is None and delta_task is not None and delta_task.done():
-                    continue  # the delta read finished; the loop top sends it
+                if (
+                    message is None
+                    and lifecycle_message is None
+                    and ((delta_task is not None and delta_task.done()) or (state_task is not None and state_task.done()))
+                ):
+                    continue  # a delta read finished; the loop top sends it
                 if message is None:
                     if heartbeat_interval_seconds is None or monotonic() - last_heartbeat >= heartbeat_interval_seconds:
                         yield {"event": "heartbeat", "data": json.dumps({"timestamp": _utc_now_z()})}
@@ -1910,16 +2003,27 @@ async def _live_catalog_workspace_stream(
                         if burst_lookup is None:
                             burst_lookup = await _workspace_commit_lookup(session_id, owner_id)
                         catalog_commit_seq, frame_transcript_revision = burst_lookup
-                    delta_follows = projection_delta and owner_id is not None and _workspace_change_kind(message.payload) == "ingest"
+                    change_kind = _workspace_change_kind(message.payload)
+                    delta_follows = projection_delta and owner_id is not None and change_kind == "ingest"
+                    state_follows = include_state and owner_id is not None and change_kind != "transcript_preview"
                     if delta_follows:
                         delta_seq = message.seq
                         if delta_task is None:
                             delta_task_seq = delta_seq
                             delta_published = earliest_publish([message])
-                            delta_task = asyncio.create_task(_workspace_projection_delta(session_id, owner_id))
+                            delta_task = asyncio.create_task(_workspace_projection_delta(session_id, owner_id, include_state=include_state))
                         else:
                             delta_rerun = True
                             delta_rerun_published = earliest_publish([message], delta_rerun_published)
+                    elif state_follows:
+                        state_seq = message.seq
+                        if state_task is None:
+                            state_task_seq = state_seq
+                            state_published = earliest_publish([message])
+                            state_task = asyncio.create_task(_workspace_state_delta(session_id, owner_id))
+                        else:
+                            state_rerun = True
+                            state_rerun_published = earliest_publish([message], state_rerun_published)
                     published = earliest_publish([message])
                     # A wake published before this stream subscribed is a replay from the topic
                     # buffer on reconnect (a phone back from the background): its fanout stamp says
@@ -1932,8 +2036,9 @@ async def _live_catalog_workspace_stream(
                             {
                                 "session_id": str(session_id),
                                 "stream_epoch": current_stream_epoch,
-                                "change_kind": _workspace_change_kind(message.payload),
+                                "change_kind": change_kind,
                                 **({"projection_delta": "follows"} if delta_follows else {}),
+                                **({"state_delta": "follows"} if state_follows else {}),
                                 "latest_event_id": latest_event_id,
                                 "server_now_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
                                 "catalog_commit_seq": catalog_commit_seq,
@@ -1950,6 +2055,8 @@ async def _live_catalog_workspace_stream(
         finally:
             if delta_task is not None:
                 delta_task.cancel()
+            if state_task is not None:
+                state_task.cancel()
 
 
 @timeline_stream_router.get("/sessions/{session_id}/workspace/stream")
@@ -1982,6 +2089,13 @@ async def stream_session_workspace(
         description=(
             "When true, an ingest wake is marked `projection_delta: follows` and the newest head rows (lite detail) arrive "
             "in a following `projection_delta` frame, so the client need not read them back over HTTP."
+        ),
+    ),
+    include_state: bool = Query(
+        False,
+        description=(
+            "When true, non-preview wakes are marked `state_delta: follows` and the updated session header/state arrives "
+            "in a following `state_delta` frame, avoiding an HTTP workspace refetch on runtime updates."
         ),
     ),
     caller: Caller = Depends(get_current_browser_caller_short_lived),
@@ -2027,6 +2141,7 @@ async def stream_session_workspace(
             stream_epoch=stream_epoch,
             accepted_preview_kinds=frozenset(k.strip() for k in (preview_kinds or "").split(",") if k.strip()),
             projection_delta=projection_delta,
+            include_state=include_state,
             transcript_revision=transcript_revision_of(owned_session),
         )
     )

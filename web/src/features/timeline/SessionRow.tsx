@@ -6,7 +6,7 @@
  * transitions (idle → thinking → idle) crossfade in place.
  */
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
 import { setSessionTimelineVisibility } from "@/shared/api/agents";
@@ -56,7 +56,7 @@ export interface SessionRowProps {
   sortableListeners?: SyntheticListenerMap;
 }
 
-export function SessionRow({
+export const SessionRow = memo(function SessionRow({
   thread,
   onClick,
   onPrefetch,
@@ -315,7 +315,7 @@ export function SessionRow({
       </span>
     </div>
   );
-}
+});
 
 /**
  * The row's status word, its tone and its lamp, shared by the Timeline row and

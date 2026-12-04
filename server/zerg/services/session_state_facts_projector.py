@@ -348,23 +348,52 @@ def project_served_session_state_facts(
         last_console_result_outcome=_text(catalog.get("last_console_result_outcome")),
         last_read_at=_optional_wire_datetime(catalog.get("last_read_at"), "catalog.last_read_at"),
         last_user_input_at=_optional_wire_datetime(catalog.get("last_user_input_at"), "catalog.last_user_input_at"),
-        turn=project_turn_facts(catalog.get("turn_state")),
+        turn=project_turn_facts(
+            catalog.get("turn_state"),
+            activity_state=activity.state,
+            latest_run=catalog_facts.get("latest_run"),
+            latest_console_turn=catalog_facts.get("latest_console_turn"),
+        ),
     )
 
 
-def project_turn_facts(turn_state: Any) -> SessionTurnFacts:
-    """The served turn axis from the session row's folded turn state."""
+def project_turn_facts(
+    turn_state: Any,
+    *,
+    activity_state: str | None = None,
+    latest_run: Any = None,
+    latest_console_turn: Any = None,
+) -> SessionTurnFacts:
+    """The served turn axis from the session row's folded turn state.
+
+    ``sessions.turn_state.turn_at_us`` retains the last sealed human turn across
+    idle gaps until a new user message seals, and Console background-task wakes
+    are provider notifications that never advance ``turn_at_us``. Advance
+    ``started_at`` to an active Console turn's ``created_at`` or a newer active
+    run's ``started_at`` so the detail clock never displays the previous turn's
+    duration during a fresh turn or wake.
+    """
 
     state = decode_turn_json(turn_state)
+    started_at = turn_time(state.get("turn_at_us")) if state is not None else None
+    console_turn = _mapping(latest_console_turn)
+    if _text(console_turn.get("state")) in {"starting", "active", "draining"}:
+        console_started_at = _optional_wire_datetime(console_turn.get("created_at"), "latest_console_turn.created_at")
+        if console_started_at is not None and (started_at is None or console_started_at > started_at):
+            started_at = console_started_at
+    if activity_state in {"thinking", "executing"}:
+        run_started_at = _optional_wire_datetime(_mapping(latest_run).get("started_at"), "latest_run.started_at")
+        if run_started_at is not None and (started_at is None or run_started_at > started_at):
+            started_at = run_started_at
     if state is None:
-        return SessionTurnFacts()
+        return SessionTurnFacts(started_at=started_at)
     open_calls = state.get("open")
     calls = [call for call in open_calls if isinstance(call, Mapping)] if isinstance(open_calls, list) else None
     lead = calls[0] if calls else None
     lead_tool = _text(lead.get("tool")) if lead is not None else None
     lead_id = _text(lead.get("id")) if lead is not None else None
     return SessionTurnFacts(
-        started_at=turn_time(state.get("turn_at_us")),
+        started_at=started_at,
         active_call_count=len(calls) if calls is not None else None,
         lead_call=(
             SessionToolCall(

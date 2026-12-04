@@ -373,6 +373,7 @@ describe("useSessionWorkspace", () => {
       {
         previewKinds: ["thinking"],
         projectionDelta: true,
+        includeState: true,
         skipInitial: false,
         knownWorkspaceFingerprint: null,
       },
@@ -388,6 +389,7 @@ describe("useSessionWorkspace", () => {
       {
         previewKinds: ["thinking"],
         projectionDelta: true,
+        includeState: true,
         skipInitial: true,
         knownWorkspaceFingerprint: "sha256:workspace",
       },

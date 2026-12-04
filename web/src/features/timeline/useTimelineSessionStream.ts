@@ -20,8 +20,18 @@ function sessionAnchorMillis(card: TimelineSessionCard): number {
   return new Date(getTimelineCardAnchor(card)).getTime();
 }
 
+function sessionCommitSeq(card: TimelineSessionCard): number {
+  const seq = card.head.session_state?.commit_seq;
+  return typeof seq === "number" && Number.isFinite(seq) ? seq : 0;
+}
+
 function sortSessionsByAnchor(sessions: TimelineSessionCard[]): TimelineSessionCard[] {
-  return [...sessions].sort((a, b) => sessionAnchorMillis(b) - sessionAnchorMillis(a));
+  // Precompute timestamps once per card (Schwartzian transform) instead of
+  // calling `new Date(...)` O(N log N) times inside the sort comparator.
+  return sessions
+    .map((card) => ({ card, anchorMs: sessionAnchorMillis(card) }))
+    .sort((a, b) => b.anchorMs - a.anchorMs)
+    .map((entry) => entry.card);
 }
 
 function upsertTimelineSession(
@@ -29,6 +39,15 @@ function upsertTimelineSession(
   event: TimelineSessionUpsertEvent,
   limit: number | undefined,
 ): TimelineSessionsListResponse {
+  const existing = current.sessions.find((session) => session.thread_id === event.session.thread_id);
+  if (existing) {
+    const existingSeq = sessionCommitSeq(existing);
+    const incomingSeq = sessionCommitSeq(event.session);
+    // Rows never step backwards by commit_seq (matches iOS TimelineRowRevision).
+    if (existingSeq > 0 && incomingSeq > 0 && incomingSeq < existingSeq) {
+      return current;
+    }
+  }
   const sessions = sortSessionsByAnchor([
     event.session,
     ...current.sessions.filter((session) => session.thread_id !== event.session.thread_id),

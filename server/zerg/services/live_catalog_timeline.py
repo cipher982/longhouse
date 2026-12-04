@@ -5,10 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
+from collections import OrderedDict
 from collections.abc import Mapping
 from datetime import datetime
+from datetime import timedelta
 from datetime import timezone
 from functools import cached_property
+from hashlib import blake2b
 from time import monotonic
 from typing import Any
 from uuid import UUID
@@ -784,6 +788,87 @@ def _bounded_heads(row: Mapping[str, Any], *, surface: str) -> Any:
     return []
 
 
+_TIMELINE_ROW_CACHE_MAX = 4096
+_DEFAULT_PROJECT_CATALOG_SESSION_FACTS = project_catalog_session_facts
+_timeline_row_cache_lock = threading.Lock()
+_timeline_row_cache: OrderedDict[tuple[Any, ...], tuple[SessionResponse, datetime, datetime | None]] = OrderedDict()
+
+
+def clear_timeline_row_projection_cache() -> None:
+    with _timeline_row_cache_lock:
+        _timeline_row_cache.clear()
+
+
+def _console_registry_cache_key(facts: Mapping[str, Any]) -> tuple[Any, ...]:
+    catalog = facts.get("catalog") if isinstance(facts.get("catalog"), Mapping) else {}
+    thread = facts.get("primary_thread") if isinstance(facts.get("primary_thread"), Mapping) else {}
+    owner_id = facts.get("owner_id")
+    device_id = str((thread.get("device_id") if thread else None) or catalog.get("device_id") or "").strip()
+    provider = str(catalog.get("provider") or "").strip()
+    if not isinstance(owner_id, int) or not device_id:
+        return (False, False, False, False)
+    registry = get_machine_control_channel_registry()
+    online = bool(registry.is_online(owner_id=owner_id, device_id=device_id))
+    if not online:
+        return (False, False, False, False)
+    return (
+        True,
+        bool(registry.supports(owner_id=owner_id, device_id=device_id, capability=f"{provider}.turn_start")),
+        bool(registry.supports(owner_id=owner_id, device_id=device_id, capability=f"{provider}.turn_interrupt")),
+        bool(registry.supports(owner_id=owner_id, device_id=device_id, capability=f"{provider}.invocation_close")),
+    )
+
+
+def _earliest_projection_expiry(
+    projected: SessionResponse,
+    *,
+    facts: Mapping[str, Any],
+    observed_at: datetime,
+) -> datetime | None:
+    """Earliest timestamp at which the cached projection could change solely due to clock."""
+    candidates: list[datetime] = []
+    state = projected.session_state
+    for axis in (state.activity, state.delegation, state.control):
+        valid_until = getattr(axis, "valid_until", None)
+        if isinstance(valid_until, datetime):
+            candidates.append(valid_until)
+    hb = facts.get("machine_heartbeat")
+    if isinstance(hb, Mapping) and not hb.get("is_offline"):
+        received = decode_catalog_datetime(hb.get("received_at"))
+        if isinstance(received, datetime):
+            hb_expiry = received + timedelta(seconds=DEFAULT_MACHINE_HEARTBEAT_STALE_AFTER_SECONDS)
+            if hb_expiry > observed_at:
+                candidates.append(hb_expiry)
+    return min(candidates) if candidates else None
+
+
+def _row_projection_cache_key(
+    facts: Mapping[str, Any],
+    canonical_heads: Any,
+    *,
+    has_heads: bool,
+) -> tuple[Any, ...]:
+    catalog = facts.get("catalog") if isinstance(facts.get("catalog"), Mapping) else {}
+    session_id = str(catalog.get("session_id") or "")
+    digest = blake2b(
+        json.dumps(
+            {"f": facts, "h": canonical_heads if has_heads else None},
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8"),
+        digest_size=16,
+    ).digest()
+    return (session_id, has_heads, _console_registry_cache_key(facts), digest)
+
+
+def _rebind_cached_commit_seq(projected: SessionResponse, *, commit_seq: int | None) -> SessionResponse:
+    if commit_seq is None or projected.session_state.commit_seq == commit_seq:
+        return projected
+    next_state = projected.session_state.model_copy(update={"commit_seq": commit_seq})
+    return projected.model_copy(update={"session_state": next_state, "runtime_version": commit_seq})
+
+
 def project_catalog_timeline_row(
     row: Mapping[str, Any],
     *,
@@ -799,12 +884,37 @@ def project_catalog_timeline_row(
     """
 
     canonical_heads = _bounded_heads(row, surface=surface)
+    has_heads = isinstance(canonical_heads, list)
+    effective_commit_seq = commit_seq if has_heads else None
+    facts = row["facts"]
+    use_cache = project_catalog_session_facts is _DEFAULT_PROJECT_CATALOG_SESSION_FACTS
+    cache_key: tuple[Any, ...] | None = None
+    if use_cache:
+        cache_key = _row_projection_cache_key(facts, canonical_heads, has_heads=has_heads)
+        with _timeline_row_cache_lock:
+            cached = _timeline_row_cache.get(cache_key)
+            if cached is not None:
+                cached_response, cached_observed_at, earliest_expiry = cached
+                if observed_at >= cached_observed_at and (earliest_expiry is None or observed_at < earliest_expiry):
+                    _timeline_row_cache.move_to_end(cache_key)
+                    projected = _rebind_cached_commit_seq(cached_response, commit_seq=effective_commit_seq)
+                    record_served_state(projected, surface=surface)
+                    return projected
+
     projected = project_catalog_session_facts(
-        row["facts"],
+        facts,
         observed_at=observed_at,
-        canonical_heads=canonical_heads if isinstance(canonical_heads, list) else None,
-        commit_seq=commit_seq if isinstance(canonical_heads, list) else None,
+        canonical_heads=canonical_heads if has_heads else None,
+        commit_seq=effective_commit_seq,
     )
+    if use_cache and cache_key is not None and isinstance(projected, SessionResponse):
+        earliest_expiry = _earliest_projection_expiry(projected, facts=facts, observed_at=observed_at)
+        if earliest_expiry is None or earliest_expiry > observed_at:
+            with _timeline_row_cache_lock:
+                _timeline_row_cache[cache_key] = (projected, observed_at, earliest_expiry)
+                _timeline_row_cache.move_to_end(cache_key)
+                while len(_timeline_row_cache) > _TIMELINE_ROW_CACHE_MAX:
+                    _timeline_row_cache.popitem(last=False)
     record_served_state(projected, surface=surface)
     return projected
 

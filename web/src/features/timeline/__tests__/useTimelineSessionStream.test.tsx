@@ -148,4 +148,38 @@ describe("useTimelineSessionStream", () => {
     expect(pendingTimelineArrivalsForTest("rail")).toBe(1);
     resetTimelinePaintBeaconForTest();
   });
+
+  it("refuses older commit_seq upserts so timeline rows never step backwards", () => {
+    const filters = { limit: 10 };
+    const { queryClient } = renderStream(filters, { enabled: true });
+    const newer = {
+      thread_id: "t-1",
+      head: {
+        id: "s-1",
+        started_at: "2026-11-25T10:00:00Z",
+        last_activity_at: "2026-11-25T10:05:00Z",
+        session_state: { commit_seq: 50, working_set: "open", unread: false, disposition: { state: "open", reason: null } },
+      },
+    } as unknown as TimelineSessionCard;
+    const stale = {
+      thread_id: "t-1",
+      head: {
+        id: "s-1",
+        started_at: "2026-11-25T10:00:00Z",
+        last_activity_at: "2026-11-25T10:01:00Z",
+        session_state: { commit_seq: 42, working_set: "history", unread: false, disposition: { state: "open", reason: null } },
+      },
+    } as unknown as TimelineSessionCard;
+    queryClient.setQueryData<TimelineSessionsListResponse>(["agent-sessions", filters], {
+      sessions: [newer],
+      total: 1,
+      has_real_sessions: true,
+    });
+    const upsert = MockEventSource.instances[0].addEventListener.mock.calls.find(([name]) => name === "session_upsert")![1] as (
+      event: MessageEvent,
+    ) => void;
+    upsert(new MessageEvent("session_upsert", { data: JSON.stringify({ session: stale, total: 1, has_real_sessions: true }) }));
+    const held = queryClient.getQueryData<TimelineSessionsListResponse>(["agent-sessions", filters]);
+    expect(held?.sessions[0].head.session_state?.commit_seq).toBe(50);
+  });
 });

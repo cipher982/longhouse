@@ -12863,6 +12863,8 @@ export interface operations {
                 preview_kinds?: string | null;
                 /** @description When true, an ingest wake is marked `projection_delta: follows` and the newest head rows (lite detail) arrive in a following `projection_delta` frame, so the client need not read them back over HTTP. */
                 projection_delta?: boolean;
+                /** @description When true, non-preview wakes are marked `state_delta: follows` and the updated session header/state arrives in a following `state_delta` frame, avoiding an HTTP workspace refetch on runtime updates. */
+                include_state?: boolean;
             };
             header?: never;
             path: {

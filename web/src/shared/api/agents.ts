@@ -1039,6 +1039,8 @@ export interface SessionWorkspaceStreamChange {
   transcript_preview?: SessionTranscriptPreview | null;
   /** "follows": a `projection_delta` frame with the newest rows is on its way. */
   projection_delta?: "follows" | null;
+  /** "follows": a `state_delta` frame with updated session state is on its way. */
+  state_delta?: "follows" | null;
   /** Where the transcript is after this wake; absent on preview frames. */
   transcript_revision?: number | null;
   /** Replayed from the server's buffer on reconnect: its fanout stamp is how long this tab was away. */
@@ -1054,11 +1056,24 @@ export interface SessionWorkspaceProjectionDelta {
   delta: AgentSessionProjectionResponse & { anchor_cursor: string };
 }
 
+/** Updated session header/state pushed inline after a workspace wake (opt-in). */
+export interface SessionWorkspaceStateDelta {
+  session_id: string;
+  pubsub_seq?: number;
+  server_now_ms?: number;
+  state: {
+    session: AgentSession;
+    transcript_revision?: number | null;
+    workspace_revision?: AgentSessionWorkspaceResponse["workspace_revision"];
+  };
+}
+
 export interface SessionWorkspaceStreamHandlers {
   onConnected?: (data: SessionWorkspaceStreamConnected) => void;
   onReplayGap?: (data: SessionWorkspaceStreamReplayGap) => void;
   onWorkspaceChanged?: (data: SessionWorkspaceStreamChange) => void;
   onProjectionDelta?: (data: SessionWorkspaceProjectionDelta) => void;
+  onStateDelta?: (data: SessionWorkspaceStateDelta) => void;
   onHeartbeat?: (timestamp: string) => void;
   onError?: (error: Event) => void;
   onHostLifecycle?: (data: HostLifecycle) => void;
@@ -1080,11 +1095,16 @@ export function connectSessionWorkspaceStream(
     previewKinds?: readonly string[];
     /** Ask for the newest rows after each ingest wake instead of reading them back. */
     projectionDelta?: boolean;
+    /** Ask for updated session header/state inline instead of refetching /workspace. */
+    includeState?: boolean;
   } = {},
 ): () => void {
   const params = new URLSearchParams();
   if (options.projectionDelta) {
     params.set("projection_delta", "true");
+  }
+  if (options.includeState) {
+    params.set("include_state", "true");
   }
   if (options.previewKinds?.length) {
     params.set("preview_kinds", options.previewKinds.join(","));
@@ -1156,6 +1176,12 @@ export function connectSessionWorkspaceStream(
           ...data,
           delta: { ...hydrateLiteProjection(data.delta), anchor_cursor: data.delta.anchor_cursor },
         });
+      }
+    });
+    eventSource.addEventListener("state_delta", (event: MessageEvent) => {
+      const data = parseStreamEventData<SessionWorkspaceStateDelta>(event);
+      if (data?.state?.session) {
+        handlers.onStateDelta?.(data);
       }
     });
     eventSource.addEventListener("host_lifecycle", (event: MessageEvent) => {

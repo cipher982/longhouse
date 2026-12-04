@@ -1855,3 +1855,29 @@ def test_console_ended_run_evidence_is_not_renewed_by_a_machine_assertion():
     assert served.activity.raw_kind == "running"
     assert served.presentation.primary is not None
     assert served.presentation.primary.key == "idle"
+
+
+def test_active_console_wake_advances_turn_started_at_past_previous_turn():
+    """A Console background-task wake is a provider notification, so sealed
+    turn_state keeps the previous human turn's timestamp. While the wake turn is
+    active, turn.started_at advances to the active Console turn's created_at."""
+    from zerg.services.session_state_facts_projector import project_turn_facts
+
+    old_turn_us = int((NOW - timedelta(hours=2)).timestamp() * 1_000_000)
+    wake_started_at = NOW - timedelta(seconds=12)
+    turn = project_turn_facts(
+        {"turn_at_us": old_turn_us, "open": []},
+        activity_state="thinking",
+        latest_run={"id": "run-wake-3", "started_at": wake_started_at.isoformat(), "ended_at": None},
+        latest_console_turn={"state": "active", "origin": "wake", "created_at": wake_started_at.isoformat()},
+    )
+    assert turn.started_at == wake_started_at
+
+    # Once the turn is settled/idle, the historical sealed turn_at_us stands.
+    idle_turn = project_turn_facts(
+        {"turn_at_us": old_turn_us, "open": []},
+        activity_state="quiescent",
+        latest_run={"id": "run-wake-3", "started_at": wake_started_at.isoformat(), "ended_at": NOW.isoformat()},
+        latest_console_turn={"state": "completed", "origin": "wake", "created_at": wake_started_at.isoformat()},
+    )
+    assert idle_turn.started_at == NOW - timedelta(hours=2)
