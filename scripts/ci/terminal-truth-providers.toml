@@ -19,9 +19,9 @@
 [codex]
 kind = "npm"
 package = "@openai/codex"
-version = "0.173.0"
+version = "0.174.0"
 binary = "codex"
-reports = "codex-cli 0.173.0"
+reports = "codex-cli 0.174.0"
 
 [claude]
 kind = "npm"
@@ -46,9 +46,9 @@ reports = "1.8.0"
 
 [omp]
 kind = "omp"
-version = "19.4.0"
+version = "19.4.4"
 binary = "omp"
-reports = "omp/19.4.0"
+reports = "omp/19.4.4"
 
 [antigravity]
 kind = "agy"
