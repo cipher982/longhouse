@@ -820,11 +820,24 @@ export function dropSupersededToolStarts(
 }
 
 /** The background task a notice reports on, when its notices can share one row. */
+function noticeTaskId(notice: unknown): string {
+  const taskId = notice && typeof notice === "object" ? (notice as Record<string, unknown>).task_id : null;
+  return typeof taskId === "string" ? taskId.trim() : "";
+}
+
+/** The notice's batched items, when every one is about the notice's own task. */
+function sameTaskBatch(event: AgentEvent): boolean {
+  const notice = event.task_notification as Record<string, unknown> | null | undefined;
+  const extra = notice?.additional_items;
+  return Array.isArray(extra) && extra.length > 0 && extra.every((item) => noticeTaskId(item) === noticeTaskId(notice));
+}
+
 function taskStreamKey(event: AgentEvent): string | null {
   const notice = event.task_notification as Record<string, unknown> | null | undefined;
   if (!notice) return null;
-  if (Array.isArray(notice.additional_items) && notice.additional_items.length > 0) return null;
-  const taskId = typeof notice.task_id === "string" ? notice.task_id.trim() : "";
+  // A batch about several tasks keeps its own "N tasks updated" row.
+  if (Array.isArray(notice.additional_items) && notice.additional_items.length > 0 && !sameTaskBatch(event)) return null;
+  const taskId = noticeTaskId(notice);
   // `*` is Antigravity's "every task stopped"; orphan ids name a restart, not a task.
   if (!taskId || taskId === "*" || taskId.startsWith("__orphan_summary__")) return null;
   return taskId;
@@ -850,7 +863,8 @@ function groupTaskStreams(items: TimelineItem[], eventIdToSelectionKey: Map<Agen
     const at = key === null ? undefined : open.get(key);
     if (key === null || at === undefined) {
       if (key !== null) open.set(key, out.length);
-      out.push(item);
+      // One record carrying several events of one Monitor is already a stream.
+      out.push(key !== null && sameTaskBatch(item.event) ? { ...item, stream: [item.event] } : item);
       continue;
     }
     const head = out[at] as Extract<TimelineItem, { kind: "provider_notification" }>;

@@ -89,6 +89,34 @@ describe("task streams", () => {
     expect(model.items.filter((entry) => entry.kind === "provider_notification" && entry.stream)).toHaveLength(0);
   });
 
+  it("one record batching a Monitor's events is that Monitor's stream; a batch of several tasks is not", () => {
+    clock = 0;
+    const batch = monitor(1, "lane", "lane", "round 1", {
+      additional_items: [
+        { task_id: "lane", event: "round 2" },
+        { task_id: "lane", event: "round 2" },
+      ],
+      omitted_items: 1,
+    });
+    const mixed = item({
+      id: 2,
+      role: "system",
+      interaction_kind: "provider_notification",
+      task_notification: { task_id: "a", status: "completed", additional_items: [{ task_id: "b", status: "completed" }] },
+    });
+    const model = buildTimelineModel([batch, mixed]);
+    const [lane, other] = model.items;
+    if (lane.kind !== "provider_notification" || other.kind !== "provider_notification") throw new Error("notices");
+    expect(lane.stream?.map((e) => e.id)).toEqual([1]);
+    expect(other.stream).toBeUndefined();
+    const summary = summarizeTaskStream(lane.stream ?? []);
+    expect(summary.count).toBe(4);
+    expect(summary.entries.map((entry) => [entry.id, entry.line, entry.repeat])).toEqual([
+      ["1", "round 1", 1],
+      ["1:1", "round 2", 2],
+    ]);
+  });
+
   it("a call between two notices ends the group", () => {
     clock = 0;
     const model = buildTimelineModel([
@@ -127,6 +155,14 @@ describe("task streams", () => {
     expect(summary.entries.map((entry) => entry.line)).toEqual(["tick", 'Monitor "x" stream ended']);
   });
 
+  it("keeps a task's own output: a completed notice opens to its result", () => {
+    const summary = summarizeTaskStream([
+      { id: 1, timestamp: "2026-12-04T18:00:00Z", task_notification: { task_id: "t", event: "tick", stream_kind: "monitor", stream_label: "x" } },
+      { id: 2, timestamp: "2026-12-04T18:10:00Z", task_notification: { task_id: "t", status: "completed", summary: 'Background command "x" completed (exit code 0)', result: "all 12 green" } },
+    ]);
+    expect(summary.entries[1]).toMatchObject({ line: 'Background command "x" completed (exit code 0)', body: "all 12 green" });
+  });
+
   it("gives a lone Monitor event its text behind a tap", () => {
     const summary = summarizeTaskStream([
       { id: 1, timestamp: "2026-12-04T18:00:00Z", task_notification: { task_id: "t", event: "only one" } },
@@ -146,6 +182,9 @@ describe("task streams", () => {
     const html = providerNotification(lane);
     expect(html).toContain('data-testid="session-task-stream"');
     expect(html).toContain("4 events");
+    // A closed <details> shows only its summary, so the newest line lives there.
+    const summaryHtml = html.slice(html.indexOf("<summary>"), html.indexOf("</summary>"));
+    expect(summaryHtml).toContain("task-stream-latest");
     expect(html).toContain("×2");
     expect(html).toContain(`data-open-key="provider-notification:2:5"`);
     expect(html).toContain("ColabRequestError: Failed to issue request POST");

@@ -70,7 +70,7 @@ pub(crate) use self::ship::*;
 // v6: Antigravity hook injections are system rows, task notices are their own
 // rows with background-task facts, and failed or backgrounded tool results
 // carry `item.outcome`.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v7";
+pub(crate) const PARSER_REVISION: &str = "engine-parser-v8";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.

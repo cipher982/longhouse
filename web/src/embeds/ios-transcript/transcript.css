@@ -1035,6 +1035,7 @@ summary:has(> .run-dot) {
   background: #67b87a;
 }
 
+.task-notice-dot.status-expired,
 .task-notice-dot.status-running,
 .subagent-dot.status-running {
   background: #e2a452;
@@ -1075,7 +1076,12 @@ summary:has(> .run-dot) {
   text-transform: uppercase;
   color: var(--secondary);
 }
+/* The newest line sits in the summary, under the head, so a closed row shows it. */
+.task-stream > summary {
+  flex-wrap: wrap;
+}
 .task-stream-latest {
+  flex-basis: 100%;
   padding: 0 0 4px 18px;
   overflow: hidden;
   text-overflow: ellipsis;

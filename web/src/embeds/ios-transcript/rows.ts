@@ -196,8 +196,7 @@ function taskStreamRow(item: TranscriptItem): string {
     .join("");
   return `
         <details class="tool row notice task-notice task-stream" data-testid="session-task-stream" data-open-key="${escapeHtml(item.id)}">
-          <summary><span class="task-notice-dot${status}" aria-hidden="true"></span>${kind}<span class="tool-title">${escapeHtml(stream.label)}</span><span class="tool-subtitle">${escapeHtml(count)} · ${escapeHtml(stream.range)}</span></summary>
-          ${latest}
+          <summary><span class="task-notice-dot${status}" aria-hidden="true"></span>${kind}<span class="tool-title">${escapeHtml(stream.label)}</span><span class="tool-subtitle">${escapeHtml(count)} · ${escapeHtml(stream.range)}</span>${latest}</summary>
           <div class="details-body"><ol class="task-stream-events">${omitted}${entries}</ol></div>
         </details>
       `;

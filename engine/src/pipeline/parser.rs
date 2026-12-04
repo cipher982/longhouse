@@ -2732,6 +2732,12 @@ const MAX_PROVIDER_FACT_PAYLOAD_CHARS: usize = 8_192;
 /// repeats a discriminator to mint duplicate `(source_position, kind)` rows.
 /// Provider facts are evidence, so oversized optional prose is omitted by the
 /// caller rather than silently changing native identifiers.
+fn json_chars(value: &Value) -> usize {
+    serde_json::to_string(value)
+        .map(|encoded| encoded.chars().count())
+        .unwrap_or(usize::MAX / 2)
+}
+
 fn push_bounded_provider_fact(
     facts: &mut Vec<ParsedProviderFact>,
     kind: &str,
@@ -3179,14 +3185,17 @@ fn parse_claude_task_notifications(content: &str) -> Vec<ParsedTaskNotification>
 
 /// One notice per task, status and event text: a Monitor's events share a
 /// task id and carry no status, so the event text keeps them apart.
-fn claude_task_notification_dedupe_key(
-    notif: &ParsedTaskNotification,
-) -> Option<(String, String, String)> {
+/// The key that marks two notices in one record as copies of one notice. A
+/// Monitor event has none: a Monitor repeats its text ("GPU unavailable") and
+/// every repeat is its own event.
+fn claude_task_notification_dedupe_key(notif: &ParsedTaskNotification) -> Option<(String, String)> {
+    if notif.event.is_some() {
+        return None;
+    }
     let task_id = non_empty_trimmed(notif.task_id.as_deref())?;
     Some((
         task_id.to_string(),
         notif.status.as_deref().unwrap_or("").trim().to_string(),
-        notif.event.as_deref().unwrap_or("").to_string(),
     ))
 }
 
@@ -3728,12 +3737,37 @@ fn emit_claude_task_notification_facts(
         _ => return,
     };
     if unseen.len() > 1 {
-        let extra: Vec<Value> = unseen
-            .iter()
-            .skip(1)
-            .map(|n| claude_task_notification_payload(n, source))
-            .collect();
+        // A batch of long Monitor events can pass the fact size cap, and a
+        // fact over the cap is dropped whole. The extra items share what is
+        // left: an event that does not fit is shortened, one that still does
+        // not fit is counted.
+        let budget = MAX_PROVIDER_FACT_PAYLOAD_CHARS - 256;
+        let mut used = json_chars(&Value::Object(payload.clone()));
+        let mut extra = Vec::new();
+        let mut omitted = 0u64;
+        for notif in unseen.iter().skip(1) {
+            let mut item = claude_task_notification_payload(notif, source);
+            let mut size = json_chars(&item);
+            if used + size + 1 > budget {
+                if let Some(event) = item.get("event").and_then(Value::as_str) {
+                    let over = used + size + 1 - budget;
+                    let keep = event.chars().count().saturating_sub(over * 2);
+                    let shortened = format!("{}…", bounded_text(event, keep));
+                    item["event"] = Value::String(shortened);
+                    size = json_chars(&item);
+                }
+            }
+            if used + size + 1 > budget {
+                omitted += 1;
+                continue;
+            }
+            used += size + 1;
+            extra.push(item);
+        }
         payload.insert("additional_items".to_string(), Value::Array(extra));
+        if omitted > 0 {
+            payload.insert("omitted_items".to_string(), Value::from(omitted));
+        }
     }
     push_claude_fact(
         facts,
@@ -9836,6 +9870,47 @@ mod tests {
     }
 
     #[test]
+    fn test_claude_a_batch_of_long_monitor_events_stays_under_the_fact_cap() {
+        // Five 2,000-character events in one popAll pass the 8,192 cap
+        // together; the fact must survive with every event accounted for.
+        let dir = tempfile::tempdir().unwrap();
+        let long = "x".repeat(1_990);
+        let one = |n: usize| {
+            format!("<task-notification>\n<task-id>bhpflwe8p</task-id>\n<summary>Monitor event: \"lane\"</summary>\n<event>{n}{long}</event>\n</task-notification>")
+        };
+        let content = (0..5).map(one).collect::<Vec<_>>().join("\n");
+        let line = json!({
+            "type": "queue-operation",
+            "operation": "popAll",
+            "timestamp": "2026-12-04T17:50:00.000Z",
+            "content": content,
+        })
+        .to_string();
+        let path = make_jsonl_file(
+            dir.path(),
+            "claude-monitor-long-batch.jsonl",
+            &[line.as_str()],
+        );
+        let result = parse_session_file(&path, 0).unwrap();
+        let fact = result
+            .provider_facts
+            .iter()
+            .find(|fact| fact.kind == "delegation.task_notification")
+            .expect("the fact survives the cap");
+        assert!(
+            serde_json::to_string(&fact.payload)
+                .unwrap()
+                .chars()
+                .count()
+                <= MAX_PROVIDER_FACT_PAYLOAD_CHARS
+        );
+        let kept = fact.payload["additional_items"].as_array().unwrap().len() as u64;
+        let omitted = fact.payload["omitted_items"].as_u64().unwrap_or(0);
+        assert_eq!(1 + kept + omitted, 5);
+        assert!(kept >= 2, "kept {kept}");
+    }
+
+    #[test]
     fn test_claude_batched_monitor_events_of_one_task_are_all_kept() {
         // A popAll can carry several events of one Monitor: same task id, no
         // status. Each is its own notice, not a duplicate of the first.
@@ -9847,7 +9922,7 @@ mod tests {
             "type": "queue-operation",
             "operation": "popAll",
             "timestamp": "2026-12-04T17:50:00.000Z",
-            "content": format!("{}\n{}", one("round 1 failed"), one("round 2 failed")),
+            "content": format!("{}\n{}\n{}", one("round 1 failed"), one("round 2 failed"), one("round 2 failed")),
         })
         .to_string();
         let path = make_jsonl_file(dir.path(), "claude-monitor-batch.jsonl", &[line.as_str()]);
@@ -9858,10 +9933,10 @@ mod tests {
             .find(|fact| fact.kind == "delegation.task_notification")
             .expect("task notification fact");
         assert_eq!(fact.payload["event"], "round 1 failed");
-        assert_eq!(
-            fact.payload["additional_items"][0]["event"],
-            "round 2 failed"
-        );
+        // A repeated text is a second event, not a copy.
+        let more = fact.payload["additional_items"].as_array().unwrap();
+        assert_eq!(more.len(), 2);
+        assert!(more.iter().all(|item| item["event"] == "round 2 failed"));
     }
 
     #[test]

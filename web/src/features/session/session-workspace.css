@@ -4468,6 +4468,7 @@ button.timeline-pane__status-chip:hover {
 .tl-task-notice.is-status-cancelled .tl-task-notice__dot {
   background: var(--color-intent-danger);
 }
+.tl-task-notice.is-status-expired .tl-task-notice__dot,
 .tl-task-notice.is-status-waiting .tl-task-notice__dot,
 .tl-task-notice.is-status-running .tl-task-notice__dot {
   background: var(--color-intent-warning);

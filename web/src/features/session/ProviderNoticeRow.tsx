@@ -24,14 +24,32 @@ export function ProviderNoticeRow({
   isSelected: boolean;
   recovered?: boolean;
   subagentSessionId?: string | null;
-  /** Every notice of one background task, when there is more than one. */
+  /** Every notice of one background task, when it reported more than once. */
   stream?: readonly AgentEvent[];
 }) {
-  if (stream && stream.length > 1) {
-    return <TaskStreamRow members={stream} isSelected={isSelected} subagentSessionId={subagentSessionId} />;
+  // Held here so a notice the reader opened stays open when the task's next
+  // event arrives and the row becomes a stream.
+  const [expanded, setExpanded] = useState(false);
+  if (stream && stream.length > 0) {
+    return (
+      <TaskStreamRow
+        members={stream}
+        isSelected={isSelected}
+        subagentSessionId={subagentSessionId}
+        expanded={expanded}
+        setExpanded={setExpanded}
+      />
+    );
   }
   return (
-    <SingleNoticeRow event={event} isSelected={isSelected} recovered={recovered} subagentSessionId={subagentSessionId} />
+    <SingleNoticeRow
+      event={event}
+      isSelected={isSelected}
+      recovered={recovered}
+      subagentSessionId={subagentSessionId}
+      expanded={expanded}
+      setExpanded={setExpanded}
+    />
   );
 }
 
@@ -50,17 +68,20 @@ function TaskStreamRow({
   members,
   isSelected,
   subagentSessionId,
+  expanded,
+  setExpanded,
 }: {
   members: readonly AgentEvent[];
   isSelected: boolean;
   subagentSessionId: string | null;
+  expanded: boolean;
+  setExpanded: (open: boolean | ((open: boolean) => boolean)) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const [openEntries, setOpenEntries] = useState<ReadonlySet<string>>(new Set());
   const inRouter = useInRouterContext();
   useEffect(() => {
     if (isSelected) setExpanded(true);
-  }, [isSelected]);
+  }, [isSelected, setExpanded]);
   const first = members[0];
   const stream = summarizeTaskStream(members);
   const bodyId = `task-stream-body-${first.id}`;
@@ -160,13 +181,16 @@ function SingleNoticeRow({
   isSelected,
   recovered,
   subagentSessionId,
+  expanded,
+  setExpanded,
 }: {
   event: AgentEvent;
   isSelected: boolean;
   recovered: boolean;
   subagentSessionId: string | null;
+  expanded: boolean;
+  setExpanded: (open: boolean | ((open: boolean) => boolean)) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const inRouter = useInRouterContext();
 
   if (event.waiting_background_agents != null && event.waiting_background_agents > 0) {

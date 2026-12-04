@@ -64,6 +64,13 @@ describe("TaskStreamRow", () => {
     expect(screen.getByTestId("session-task-stream-events")).toBeTruthy();
   });
 
+  it("an opened notice stays open when its task's next event arrives", () => {
+    const { rerender } = render(<ProviderNoticeRow event={stream[0]} isSelected={false} />);
+    fireEvent.click(screen.getByRole("button", { name: /Expand/ }));
+    rerender(<ProviderNoticeRow event={stream[0]} stream={stream.slice(0, 2)} isSelected={false} />);
+    expect(screen.getByTestId("session-task-stream-events")).toBeTruthy();
+  });
+
   it("a single notice keeps the plain row, its event behind a tap", () => {
     render(<ProviderNoticeRow event={stream[0]} isSelected={false} />);
     expect(screen.queryByTestId("session-task-stream")).toBeNull();

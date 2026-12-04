@@ -715,7 +715,7 @@ function mapItem(
       return row;
     case "provider_notification": {
       row = notificationRow(id, item.event.content_text ?? "", { event: item.event });
-      if (item.stream && item.stream.length > 1) row.taskStream = taskStreamRow(item.stream, clock);
+      if (item.stream) row.taskStream = taskStreamRow(item.stream, clock);
       return row;
     }
     case "reasoning": {

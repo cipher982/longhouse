@@ -1335,6 +1335,59 @@ def test_a_monitor_event_delivered_as_a_user_row_hides_only_its_own_queue_copy()
     assert ids == ["q-tick-1", "u-tick-2"]
 
 
+def test_a_repeated_monitor_event_delivered_once_as_a_user_row_hides_one_queue_copy():
+    """A Monitor repeats its text ("GPU H100 unavailable"); one user-row copy stands for one queued copy."""
+    session_id = uuid4()
+    session = SimpleNamespace(
+        provider="claude",
+        origin_kind=None,
+        runtime_display=SimpleNamespace(lifecycle="open"),
+        capabilities=SimpleNamespace(live_control_available=True, can_start_turn=True),
+        model_dump=lambda mode: {"id": str(session_id)},
+    )
+    t0 = datetime(2026, 12, 4, 17, 48, tzinfo=UTC)
+    events, facts = [], []
+    rows = [
+        ("q-1", "system", "queue_operation"),
+        ("q-2", "system", "queue_operation"),
+        ("q-3", "system", "queue_operation"),
+        ("u-3", "user", "user_message"),
+    ]
+    for position, (event_id, role, source) in enumerate(rows):
+        at = t0 + timedelta(seconds=position)
+        events.append(
+            {
+                **_event(event_id, role, at),
+                "interaction_kind": "provider_notification",
+                "content_text": 'Monitor event: "lane"',
+                "raw_locator": {"source_position": position, "event_subordinal": 0},
+            }
+        )
+        facts.append(
+            {
+                "kind": "delegation.task_notification",
+                "at": at,
+                "source_position": position,
+                "payload": {"task_id": "bhpflwe8p", "source": source, "event": "GPU H100 unavailable"},
+            }
+        )
+    envelope = _workspace_envelope(
+        owner_id=7,
+        session_id=session_id,
+        session=session,
+        session_commit_seq="4",
+        branch_mode="head",
+        anchor="tail",
+        cursor=None,
+        storage={"commit_seq": "4", "session": {"updated_at": (t0 + timedelta(seconds=4)).isoformat()}},
+        page={"events": events, "total": len(events), "generation_id": "g1", "next_cursor": None},
+        receipts=[],
+        facts=facts,
+    )
+    ids = [item["event"]["id"] for item in envelope["projection"]["items"] if item.get("event")]
+    assert len(ids) == 3 and "u-3" in ids
+
+
 @pytest.mark.asyncio
 async def test_engine_wire_fact_shapes_project_worktree_cron_waiting_and_dedup(monkeypatch):
     """Engine parser.rs fact keys validate through catalogd and project onto HUD and workspace items."""

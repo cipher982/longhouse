@@ -380,7 +380,22 @@ const STREAM_KINDS: Record<string, string> = { monitor: "Monitor", shell: "Comma
  * call this.
  */
 export function summarizeTaskStream(members: readonly TaskStreamMember[]): TaskStreamSummary {
-  const notices = members.map((member) => member.task_notification ?? {});
+  // A record can batch several events of the task: each is its own entry.
+  const expanded = members.flatMap((member) => {
+    const notice = member.task_notification ?? {};
+    const extra = Array.isArray(notice.additional_items)
+      ? notice.additional_items.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+      : [];
+    return [
+      { id: String(member.id), timestamp: member.timestamp, content_text: member.content_text, notice },
+      ...extra.map((item, index) => ({ id: `${member.id}:${index + 1}`, timestamp: member.timestamp, content_text: null, notice: item })),
+    ];
+  });
+  const omitted = members.reduce((sum, member) => {
+    const value = member.task_notification?.omitted_items;
+    return sum + (typeof value === "number" && value > 0 ? value : 0);
+  }, 0);
+  const notices = expanded.map((entry) => entry.notice);
   const named = notices.find((notice) => typeof notice.stream_label === "string" && notice.stream_label.trim());
   const first = buildTaskNotificationEntrySummary(notices[0] ?? {}, members[0]?.content_text);
   const kind = typeof named?.stream_kind === "string" ? (STREAM_KINDS[named.stream_kind] ?? null) : null;
@@ -389,25 +404,36 @@ export function summarizeTaskStream(members: readonly TaskStreamMember[]): TaskS
   const entries: TaskStreamEntry[] = [];
   let status: string | null = null;
   let failed = 0;
-  members.forEach((member, index) => {
-    const notice = notices[index];
+  expanded.forEach((member) => {
+    const notice = member.notice;
     const noticeStatus = typeof notice.status === "string" && notice.status.trim() ? notice.status.trim() : null;
     if (noticeStatus) status = noticeStatus;
     if (noticeStatus === "failed") failed += 1;
-    const text = taskEventText(notice) ?? buildTaskNotificationEntrySummary(notice, member.content_text).summary;
-    const line = lastLine(text) || text;
-    const body = text.includes("\n") ? text : null;
+    const event = taskEventText(notice);
+    let line: string;
+    let body: string | null;
+    if (event) {
+      // A Monitor event: its newest line reads in the list, the whole text on tap.
+      line = lastLine(event) || event;
+      body = event.includes("\n") ? event : null;
+    } else {
+      // A task's own notice (a command or agent ending): its summary, with its
+      // note and output on tap.
+      const entry = buildTaskNotificationEntrySummary(notice, member.content_text);
+      line = entry.summary;
+      body = [entry.note, entry.result].filter((part): part is string => Boolean(part)).join("\n\n") || null;
+    }
     const previous = entries[entries.length - 1];
     if (previous && previous.line === line && previous.body === body) {
       previous.repeat += 1;
       return;
     }
-    entries.push({ id: String(member.id), timestamp: member.timestamp, line, body, repeat: 1 });
+    entries.push({ id: member.id, timestamp: member.timestamp, line, body, repeat: 1 });
   });
   return {
     kind,
     label,
-    count: members.length,
+    count: expanded.length + omitted,
     firstAt: members[0]?.timestamp ?? "",
     lastAt: members[members.length - 1]?.timestamp ?? "",
     latest: entries.length > 0 ? entries[entries.length - 1].line : null,

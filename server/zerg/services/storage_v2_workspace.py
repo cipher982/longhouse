@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import re
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC
@@ -703,12 +704,14 @@ def _page_items(
     def _notice_key(entry: Mapping[str, Any]) -> tuple[str, str, str]:
         return (str(entry["task_id"]), str(entry.get("status") or ""), str(entry.get("event") or ""))
 
-    rich_user_keys = {
+    # Counted, not a set: a Monitor repeats its text, and each user-row copy
+    # stands for exactly one queued copy.
+    rich_user_keys = Counter(
         _notice_key(entry)
         for item in items
         for entry in task_notification_entries((item.get("event") or {}).get("task_notification"))
         if entry.get("source") in {"user", "user_message"} and entry.get("task_id")
-    }
+    )
     if rich_user_keys:
         deduped_items: list[dict[str, object]] = []
         for item in items:
@@ -716,7 +719,9 @@ def _page_items(
             tn = ev.get("task_notification") if isinstance(ev, Mapping) else None
             if isinstance(tn, Mapping) and tn.get("source") == "queue_operation":
                 entries = task_notification_entries(tn)
-                if entries and all(entry.get("task_id") and _notice_key(entry) in rich_user_keys for entry in entries):
+                if entries and all(entry.get("task_id") and rich_user_keys[_notice_key(entry)] > 0 for entry in entries):
+                    for entry in entries:
+                        rich_user_keys[_notice_key(entry)] -= 1
                     continue
             deduped_items.append(item)
         items = deduped_items
