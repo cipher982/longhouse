@@ -1217,6 +1217,7 @@
     "outputSchema",
     "outputSchemaMode",
     "parentId",
+    "parentToolCallId",
     "perCallModel",
     "perCallModelIdentity",
     "perCallThinkingLevel",

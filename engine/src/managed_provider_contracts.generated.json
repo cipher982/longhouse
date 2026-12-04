@@ -5461,8 +5461,10 @@
             "composer": [
               "addDecorator",
               "addKeyHandler",
+              "onVimChange",
               "setShape",
-              "setSubmitTransform"
+              "setSubmitTransform",
+              "vimState"
             ],
             "ui": [],
             "context": [

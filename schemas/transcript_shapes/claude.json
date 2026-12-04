@@ -2160,7 +2160,7 @@
     "user/meta+origin_channel+string": {
       "classification": "transcript",
       "first_seen_version": "2.1.153",
-      "last_seen_version": "2.1.325",
+      "last_seen_version": "2.1.336",
       "entrypoints": [
         "cli"
       ],
@@ -2180,11 +2180,13 @@
         "promptSource",
         "queueSkipAttachments",
         "queueSkipSlashCommands",
+        "sentAtMs",
         "sessionId",
         "slug",
         "timestamp",
         "turnOrigin",
         "turnPosition",
+        "turnPromptId",
         "type",
         "userType",
         "uuid",
@@ -2397,7 +2399,7 @@
     "user/meta+string": {
       "classification": "transcript",
       "first_seen_version": "2.1.153",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.336",
       "entrypoints": [
         "cli",
         "sdk-cli"
@@ -2408,6 +2410,8 @@
         "dataFlowOn",
         "entrypoint",
         "gitBranch",
+        "hookText",
+        "hookTextLead",
         "isMeta",
         "isSidechain",
         "message",
@@ -2667,7 +2671,7 @@
     "user/text": {
       "classification": "transcript",
       "first_seen_version": "2.1.152",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.336",
       "entrypoints": [
         "cli",
         "sdk-cli"
@@ -2692,6 +2696,7 @@
         "session_id",
         "slug",
         "timestamp",
+        "turnAttributionKey",
         "turnOrigin",
         "turnPosition",
         "turnPromptId",
@@ -2734,7 +2739,7 @@
     "user/tool_result": {
       "classification": "transcript",
       "first_seen_version": "2.1.128",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.336",
       "entrypoints": [
         "claude-desktop",
         "cli",
@@ -2763,6 +2768,7 @@
         "timestamp",
         "toolDenialKind",
         "toolEndsTurn",
+        "toolResultScreened",
         "toolUseResult",
         "type",
         "userFeedback",

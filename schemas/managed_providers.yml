@@ -3418,10 +3418,11 @@ providers:
     omp_command_submit:
       feature: slash commands sent from the app to an OMP Helm session
       needs: an extension API that submits composer text as if typed (for example ctx.ui.composer.submit), so OMP runs its own command handling
-      # What OMP 19.4.0 exposes (probed 2026-11-30): composer hooks that cannot submit, and send paths that skip
-      # command expansion (pi.sendUserMessage). Any change here may be the API slash commands need.
+      # What OMP 19.4.3 exposes (probed 2026-12-04): composer hooks that cannot submit, and send paths that skip
+      # command expansion (pi.sendUserMessage). Any change here may be the API slash commands need. 19.4.3 added
+      # composer.onVimChange and vimState, read-only observers of the Vim mode (types.ts ExtensionComposerHooks): reviewed, no submit.
       surface:
-        composer: [addDecorator, addKeyHandler, setShape, setSubmitTransform]
+        composer: [addDecorator, addKeyHandler, onVimChange, setShape, setSubmitTransform, vimState]
         ui: []
         context: [getSystemPrompt, runEphemeralTurn]
         extension_api: [exec, getCommands, registerCommand, sendMessage, sendUserMessage]

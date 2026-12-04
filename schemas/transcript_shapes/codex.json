@@ -828,12 +828,13 @@
   "token_usage_record": {
    "classification": "state:token usage record",
    "first_seen_version": "0.162.1",
-   "last_seen_version": "0.163.0-alpha.5",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex_exec",
     "longhouse_console"
    ],
    "keys": [
+    "model",
     "response_id",
     "root_turn_id",
     "session_id",
