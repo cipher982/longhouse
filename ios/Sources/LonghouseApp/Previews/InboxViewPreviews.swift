@@ -42,19 +42,22 @@ private func previewStateFacts(
         ? (isApproval ? "needs_approval" : "needs_answer")
         : (ended ? "ended" : statusTone)
     let primaryLabel = answerableInteraction ? (isApproval ? "Needs approval" : "Needs your answer") : statusLabel
+    let isConsole = unread
     let workingSet = overrideWorkingSet
-        ?? ((!(closed || ended) && (pendingInteractionKind != nil || activity == "thinking" || activity == "executing"))
+        ?? (isConsole
             ? "open"
-            : "history")
+            : ((!(closed || ended) && (pendingInteractionKind != nil || activity == "thinking" || activity == "executing"))
+                ? "open"
+                : "history"))
 
     return SessionStateFacts(
         contractVersion: 2,
         presentationPolicyVersion: 1,
-        mode: unread ? "console" : (isManaged ? "helm" : "shadow"),
+        mode: isConsole ? "console" : (isManaged ? "helm" : "shadow"),
         dispositionState: closed ? "closed" : "open",
         dispositionCloseReason: closed ? "user_closed" : nil,
         launchState: nil,
-        runLifecycle: (closed || ended) ? "ended" : "running",
+        runLifecycle: (closed || ended || (isConsole && activity != "thinking" && activity != "executing")) ? "ended" : "running",
         activityState: activity,
         activityRawKind: nil,
         activityTool: activityTool,
@@ -177,7 +180,6 @@ private func mockSession(
         deviceId: machine,
         matchSnippet: matchSnippet,
         summaryTitle: summaryTitle,
-        userState: "active",
         status: nil,
         displayPhase: statusLabel,
         presenceTool: nil,

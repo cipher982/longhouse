@@ -1189,7 +1189,7 @@ def _widget_active_set_hash(db: Session, *, now: datetime) -> str:
     sessions = (
         db.query(AgentSession)
         .filter(
-            AgentSession.user_state == "active",
+            AgentSession.user_hidden_from_timeline == 0,
             AgentSession.started_at >= since,
         )
         .order_by(AgentSession.last_activity_at.desc(), AgentSession.started_at.desc())

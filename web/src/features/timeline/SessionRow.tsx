@@ -10,6 +10,8 @@ import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, typ
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
 import { setSessionTimelineVisibility } from "@/shared/api/agents";
+import { canMarkSessionDone, isOnShelf, isUnread } from "./timelineInboxModel";
+import { useMarkSessionDone } from "./useMarkSessionDone";
 import type { DraggableAttributes } from "@dnd-kit/core";
 import type { SyntheticListenerMap } from "@dnd-kit/core/dist/hooks/utilities";
 import { getTimelineSessionAnchor, type SessionStateFacts, type TimelineSessionCard } from "@/shared/api/agents";
@@ -42,8 +44,10 @@ export interface SessionRowProps {
   highlightQuery?: string;
   relativeNowMs: number;
   closed?: boolean;
-  /** Unread band row: unacknowledged Console result (email semantics). */
+  /** Unread Console result indicator (defaults to server-derived unread on Open rows). */
   unread?: boolean;
+  /** Optional custom Done handler (e.g. shared with drag-to-History). */
+  onMarkDone?: (thread: TimelineSessionCard) => void;
   /** True when this row is currently being dragged (visual hint). */
   dragging?: boolean;
   /** dnd-kit `setNodeRef`. */
@@ -64,7 +68,8 @@ export const SessionRow = memo(function SessionRow({
   relativeNowMs,
   highlightQuery,
   closed = false,
-  unread = false,
+  unread,
+  onMarkDone,
   dragging = false,
   forwardedRef,
   style,
@@ -73,6 +78,8 @@ export const SessionRow = memo(function SessionRow({
 }: SessionRowProps) {
   const session = thread.head;
   const isClosed = closed || isCardClosed(thread);
+  const effectiveUnread = unread ?? (isOnShelf(thread) && isUnread(thread));
+  const showDoneButton = canMarkSessionDone(thread);
   const text = getSessionCardText(session, { titleMaxChars: 96, subheadingMaxChars: 200 });
   const branch = getBranchLabel(session.git_branch);
   const provider = session.provider;
@@ -84,17 +91,16 @@ export const SessionRow = memo(function SessionRow({
   // reattach / observe only / search only) used for the chip's a11y title.
   const modeChipLabel = getModeChipLabel(session.session_state.mode);
   const startedAtIso = session.started_at;
-  // Unread rows label by result completion, not generic activity: the band is
-  // "results waiting for you" and the row says what landed and when.
+  // Unread rows label by result completion while resting in Open.
   const unreadOutcome = session.session_state.last_result_outcome;
   const unreadOutcomeLabel = unreadOutcome === "failed" ? "Failed" : unreadOutcome === "cancelled" ? "Cancelled" : "Finished";
-  const seenAtForTime = unread ? (session.session_state.last_result_at ?? null) : getTimelineSessionAnchor(session);
+  const seenAtForTime = effectiveUnread ? (session.session_state.last_result_at ?? null) : getTimelineSessionAnchor(session);
   // Full "Updated 3m ago" / "Failed 40m ago" string — the verb prefix lives
   // in the title/aria-label; the activity column already names the verb, so
   // the visible age cell (an 84px-wide column) shows the bare relative time.
   const timeLabel = getRowTimeLabel({
     seenAt: seenAtForTime,
-    seenAtPrefix: unread ? unreadOutcomeLabel : "Updated",
+    seenAtPrefix: effectiveUnread ? unreadOutcomeLabel : "Updated",
     startedAt: startedAtIso,
     relativeNowMs,
   });
@@ -104,7 +110,7 @@ export const SessionRow = memo(function SessionRow({
     thread,
     relativeNowMs,
     closed: isClosed,
-    unread,
+    unread: effectiveUnread,
   });
   const hearthSnapshot = hearthSnapshotFromSession(session, hearthModeForLamp(lampState), relativeNowMs);
 
@@ -142,7 +148,21 @@ export const SessionRow = memo(function SessionRow({
     }, HOVER_PREFETCH_DELAY_MS);
   }, [allowHoverPrefetch, clearHover, onPrefetch]);
   const queryClient = useQueryClient();
+  const { markDone } = useMarkSessionDone();
   const [hiding, setHiding] = useState(false);
+
+  const handleMarkDone = useCallback(
+    async (e: React.MouseEvent) => {
+      e.stopPropagation();
+      e.preventDefault();
+      if (onMarkDone) {
+        onMarkDone(thread);
+        return;
+      }
+      await markDone(session.id, session.session_state.last_result_at ?? null);
+    },
+    [markDone, onMarkDone, session.id, session.session_state.last_result_at, thread],
+  );
 
   const isUserHidden = session.user_hidden_from_timeline === true;
   const isSystemHidden = session.hidden_from_default_timeline === true;
@@ -205,7 +225,7 @@ export const SessionRow = memo(function SessionRow({
       data-state-commit-seq={session.session_state.commit_seq ?? undefined}
       data-closed={isClosed || signal === "closed" ? "true" : "false"}
       data-user-hidden={isHidden ? "true" : undefined}
-      data-unread={unread ? "true" : undefined}
+      data-unread={effectiveUnread ? "true" : undefined}
       data-dragging={dragging ? "true" : undefined}
       style={style}
       {...(sortableAttributes ?? { role: "button", tabIndex: 0 })}
@@ -247,6 +267,15 @@ export const SessionRow = memo(function SessionRow({
           className="inbox-row-title"
           {...{ elementtiming: "longhouse-session-row" }}
         >
+          {effectiveUnread ? (
+            <span
+              className="inbox-row-unread-dot"
+              data-outcome={unreadOutcome ?? "completed"}
+              data-testid="session-row-unread-dot"
+              title="Unread result"
+              aria-label="Unread result"
+            />
+          ) : null}
           {isHidden && <span className="inbox-row-hidden-badge">{isUserHidden ? "hidden" : "auto"}</span>}
           {text.title}
         </div>
@@ -292,12 +321,28 @@ export const SessionRow = memo(function SessionRow({
       </span>
       <span className="inbox-row-time">
         <span className="inbox-row-time-text" title={timeLabel}>{ageText}</span>
+        {showDoneButton ? (
+          <button
+            type="button"
+            className="inbox-row-done-btn"
+            title="Mark Done (move to History)"
+            aria-label="Mark Done (move to History)"
+            data-testid="session-row-done-button"
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={handleMarkDone}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+          </button>
+        ) : null}
         <button
           type="button"
           className="inbox-row-hide-btn"
           title={isHidden ? "Restore to timeline" : "Hide from timeline"}
           aria-label={isHidden ? "Restore to timeline" : "Hide from timeline"}
           data-testid="session-row-hide-button"
+          onPointerDown={(event) => event.stopPropagation()}
           onClick={handleToggleVisibility}
         >
           {isHidden ? (
@@ -337,20 +382,24 @@ export function getRowStatus({
   const isClosed = closed ?? isCardClosed(thread);
   const unreadOutcome = session.session_state.last_result_outcome;
   const unreadOutcomeLabel = unreadOutcome === "failed" ? "Failed" : unreadOutcome === "cancelled" ? "Cancelled" : "Finished";
+  // Live work and active user prompts always take precedence over the unread
+  // result label when a new turn is already running or blocked.
+  const rawSignal: TimelineSignal = resolveTimelineSignal(session, { nowMs: relativeNowMs });
+  const unreadOverridesPrimary = unread && !isClosed && rawSignal !== "working" && rawSignal !== "attention";
   // The same freshness gate as the session header: a work claim whose
   // `valid_until` has passed on this clock may no longer speak, so a cached
   // row can never keep saying "Using Bash".
-  const claimExpired = !unread && !isClosed && workClaimExpired(session.session_state, relativeNowMs);
-  const statusTone = unread
+  const claimExpired = !unreadOverridesPrimary && !isClosed && workClaimExpired(session.session_state, relativeNowMs);
+  const statusTone = unreadOverridesPrimary
     ? (unreadOutcome === "failed" ? "blocked" : "idle")
     : isClosed ? "closed" : claimExpired ? "unknown" : (timelineStatus?.tone ?? "inactive");
-  const statusLabel = unread
+  const statusLabel = unreadOverridesPrimary
     ? unreadOutcomeLabel
     : isClosed ? "Closed" : claimExpired ? ACTIVITY_UNCERTAIN_LABEL : (timelineStatus?.label ?? "");
   // Attention signal shared with iOS (waiting / working / quiet / unknown /
   // closed). Drives the row's one status instrument.
-  const signal: TimelineSignal = claimExpired ? "unknown" : resolveTimelineSignal(session, { nowMs: relativeNowMs });
-  const lampState = getRowLampState({ signal, isClosed, unread, unreadOutcome });
+  const signal: TimelineSignal = claimExpired ? "unknown" : rawSignal;
+  const lampState = getRowLampState({ signal, isClosed, unread: unreadOverridesPrimary, unreadOutcome });
   return { statusTone, statusLabel, signal, lampState };
 }
 

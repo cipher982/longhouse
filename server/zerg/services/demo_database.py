@@ -564,8 +564,6 @@ def _seed_live_catalog(live_path: Path, sessions: list[_DemoSession], *, anchor:
                     last_assistant_message_preview=storage["last_visible_text_preview"],
                     transcript_revision=storage["transcript_revision"],
                     summary_revision=1,
-                    user_state="active",
-                    user_state_at=anchor,
                     primary_thread_id=thread_id,
                     notification_muted=False,
                     origin_kind=config["origin_kind"],

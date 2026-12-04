@@ -75,12 +75,11 @@ struct PushNotificationsTests {
     }
 
     @Test
-    func widgetOrderingPutsAttentionBeforeRecentActive() throws {
+    func widgetOrderingPutsAttentionBeforeRecent() throws {
         let sessions = [
             makeSession(id: "idle", presenceState: "idle"),
             makeSession(id: "needs", presenceState: "needs_user"),
             makeSession(id: "blocked", presenceState: "blocked"),
-            makeSession(id: "archived-blocked", presenceState: "blocked", userState: "archived"),
             makeSession(id: "running", presenceState: "running"),
         ]
 
@@ -90,13 +89,12 @@ struct PushNotificationsTests {
     }
 
     @Test
-    func widgetSnapshotPersistsActiveSessionsOnly() throws {
+    func widgetSnapshotPersistsSessions() throws {
         let suiteName = "LonghouseWidgetSnapshotTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let sessions = [
             makeSession(id: "needs", presenceState: "needs_user"),
-            makeSession(id: "archived", presenceState: "running", userState: "archived"),
             makeSession(id: "running", presenceState: "running"),
         ]
 
@@ -120,8 +118,7 @@ struct PushNotificationsTests {
 
     private func makeSession(
         id: String,
-        presenceState: String,
-        userState: String? = "active"
+        presenceState: String
     ) -> SessionSummary {
         let needsAttention = presenceState == "blocked"
         let display = SessionRuntimeDisplay(
@@ -153,7 +150,6 @@ struct PushNotificationsTests {
             provider: "codex",
             project: "zerg",
             lastActivityAt: nil,
-            userState: userState,
             status: nil,
             runtimeDisplay: display,
             stateFacts: makeSessionStateFacts(

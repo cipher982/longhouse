@@ -156,7 +156,6 @@ class StorageMixin:
                 update(sessions)
                 .where(sessions.c.session_id == session_key)
                 .values(
-                    user_state="deleted",
                     ended_at=func.coalesce(sessions.c.ended_at, deleted_at),
                     updated_at=deleted_at,
                     commit_seq=commit_seq,
@@ -1693,7 +1692,6 @@ class StorageMixin:
         statement = select(table).where(
             table.c.owner_id == owner_id,
             table.c.user_hidden_from_timeline == 0,
-            table.c.user_state.notin_(("archived", "snoozed", "deleted")),
             ~select(tombstone.c.session_id).where(tombstone.c.session_id == table.c.session_id).exists(),
         )
         if project is not None:
@@ -1743,7 +1741,6 @@ class StorageMixin:
         observed_at = datetime.now(UTC)
         visible = and_(
             sessions.c.owner_id == owner_id,
-            sessions.c.user_state != "deleted",
             ~select(tombstones.c.session_id).where(tombstones.c.session_id == sessions.c.session_id).exists(),
         )
         with _read_snapshot(self.engine) as connection:
@@ -1783,7 +1780,6 @@ class StorageMixin:
         tokens = LiveDeviceToken.__table__
         visible = and_(
             sessions.c.owner_id == owner_id,
-            sessions.c.user_state != "deleted",
             ~select(tombstones.c.session_id).where(tombstones.c.session_id == sessions.c.session_id).exists(),
             ~effective_system_hidden_clause(
                 sessions,

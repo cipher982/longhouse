@@ -237,9 +237,9 @@ def test_a_terminal_lost_in_transit_keeps_the_console_check_red(tmp_path, monkey
             assert applied.status_code == 200, applied.text
 
             settled, observed = _settled(client, session_id, run_id)
-            # A completed Console turn leaves a reusable session: Idle, not Ended.
+            # A completed Console turn leaves a reusable Open session: Idle, not Ended, until Done.
             assert observed["display_phase"] == "Idle", observed
-            assert observed["working_set"] == "history", observed
+            assert observed["working_set"] == "open", observed
             assert settled, f"{provider}: a delivered terminal must settle the served state, got {observed}"
     finally:
         api_app.dependency_overrides.clear()

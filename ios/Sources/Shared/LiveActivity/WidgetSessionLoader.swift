@@ -16,7 +16,7 @@ struct WidgetLoadResult: Sendable {
     ) -> WidgetLoadResult {
         WidgetLoadResult(
             sessions: SessionSummary.attentionWidgetOrder(sessions, limit: 3),
-            totalActive: totalActive ?? sessions.filter(\.isUserActive).count,
+            totalActive: totalActive ?? sessions.count,
             isSignedIn: true,
             statusTitle: nil,
             statusMessage: nil,
@@ -61,10 +61,9 @@ enum WidgetSessionSnapshotStore {
     private static let snapshotKey = "longhouse.widget.sessions.snapshot.v2"
 
     static func save(sessions: [SessionSummary], defaults: UserDefaults? = sharedDefaults) {
-        let active = sessions.filter(\.isUserActive)
         let snapshot = WidgetSessionSnapshot(
-            sessions: active,
-            totalActive: active.count,
+            sessions: sessions,
+            totalActive: sessions.count,
             savedAt: Date()
         )
         guard let data = try? JSONEncoder().encode(snapshot) else { return }

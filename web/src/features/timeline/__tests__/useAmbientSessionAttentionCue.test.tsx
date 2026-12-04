@@ -50,7 +50,7 @@ function setDocumentHidden(hidden: boolean) {
 function card(
   id: string,
   needsAttention: boolean,
-  options: { closed?: boolean; userState?: string } = {},
+  options: { closed?: boolean; launchState?: "failed" | "abandoned" } = {},
 ): TimelineSessionCard {
   return {
     thread_id: id,
@@ -67,8 +67,11 @@ function card(
       user_messages: 1,
       assistant_messages: 1,
       tool_calls: 0,
-      user_state: options.userState,
-      session_state: makeSessionStateFacts({ pendingInteraction: needsAttention, closed: options.closed }),
+      session_state: makeSessionStateFacts({
+        pendingInteraction: needsAttention,
+        closed: options.closed,
+        launchState: options.launchState,
+      }),
     } as unknown as AgentSession,
   } as TimelineSessionCard;
 }
@@ -156,10 +159,10 @@ describe("AmbientSessionAttentionCue", () => {
       expect(setAppBadge).toHaveBeenLastCalledWith(2);
     });
 
-    // A closed session and a parked one no longer need the user.
+    // A closed session and a failed launch no longer need the user.
     act(() => {
       stream!.emit("session_upsert", { session: card("a", true, { closed: true }) });
-      stream!.emit("session_upsert", { session: card("b", true, { userState: "parked" }) });
+      stream!.emit("session_upsert", { session: card("b", true, { launchState: "failed" }) });
     });
     await waitFor(() => {
       expect(document.title).toBe("Session b · Longhouse");

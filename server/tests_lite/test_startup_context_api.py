@@ -44,7 +44,6 @@ def _seed_session(
     last_activity_at: datetime | None = None,
     user_messages: int = 1,
     is_sidechain: int = 0,
-    user_state: str = "active",
     thread_root_session_id=None,
     is_writable_head: int = 1,
 ):
@@ -66,7 +65,6 @@ def _seed_session(
         tool_calls=0,
         summary=summary,
         summary_title=summary_title,
-        user_state=user_state,
     )
     db.add(session)
     db.commit()

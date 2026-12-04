@@ -227,7 +227,6 @@ struct TimelineCacheStoreTests {
             summary: "Cached timeline row",
             summaryStatus: "ready",
             firstUserMessage: "Start work",
-            userState: "active",
             status: "idle",
             displayPhase: "Idle",
             presenceTool: nil,

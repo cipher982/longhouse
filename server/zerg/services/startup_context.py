@@ -84,7 +84,7 @@ def load_startup_context_items(
             AgentSession.summary.isnot(None),
             AgentSession.started_at >= cutoff,
             AgentSession.user_messages > 0,
-            AgentSession.user_state != "archived",
+            AgentSession.user_hidden_from_timeline == 0,
         )
         .order_by(
             func.coalesce(AgentSession.last_activity_at, AgentSession.started_at).desc(),

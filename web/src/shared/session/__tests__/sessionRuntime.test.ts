@@ -171,13 +171,13 @@ describe("resolveSessionRuntimeState", () => {
   });
 
   it.each([
-    { closed: true, userState: "active" },
-    { closed: false, userState: "parked" },
-  ])("does not request attention from stale pending interactions when closed=$closed and user=$userState", ({ closed, userState }) => {
+    { closed: true, launchState: undefined },
+    { closed: false, launchState: "failed" as const },
+  ])("does not request attention from stale pending interactions when closed=$closed and launchState=$launchState", ({ closed, launchState }) => {
     const runtime = resolveSessionRuntimeState(makeSession({
-      user_state: userState,
       session_state: makeSessionStateFacts({
         closed,
+        launchState,
         pendingInteraction: true,
         activity: "quiescent",
         observedAt: "2026-07-20T12:00:00Z",
@@ -201,7 +201,7 @@ describe("resolveSessionRuntimeState", () => {
       observed_at: null,
     };
     session_state.presentation.signal = mirrorServedSignal(session_state.presentation.primary);
-    const session = makeSession({ session_state, user_state: "active" });
+    const session = makeSession({ session_state });
 
     expect(resolveSessionRuntimeState(session).needsAttention).toBe(false);
     expect(needsSessionAttention(session)).toBe(false);
@@ -217,7 +217,7 @@ describe("resolveSessionRuntimeState", () => {
       tone: "blocked",
       observed_at: null,
     };
-    const session = makeSession({ session_state, user_state: "active" });
+    const session = makeSession({ session_state });
 
     expect(sessionHasFailedRun(session)).toBe(false);
   });
@@ -235,7 +235,7 @@ describe("resolveSessionRuntimeState", () => {
       observed_at: null,
     };
     session_state.presentation.signal = mirrorServedSignal(session_state.presentation.primary);
-    const session = makeSession({ session_state, user_state: "active" });
+    const session = makeSession({ session_state });
 
     expect(resolveSessionRuntimeState(session).needsAttention).toBe(false);
     expect(needsSessionAttention(session)).toBe(false);
@@ -313,7 +313,7 @@ describe("resolveTimelineSignal", () => {
       observed_at: null,
     };
     session_state.presentation.signal = mirrorServedSignal(session_state.presentation.primary);
-    const session = makeSession({ session_state, user_state: "active" });
+    const session = makeSession({ session_state });
     expect(needsSessionAttention(session)).toBe(false);
     expect(sessionHasFailedRun(session)).toBe(true);
     expect(resolveTimelineSignal(session)).toBe("attention");
@@ -322,7 +322,6 @@ describe("resolveTimelineSignal", () => {
   it("idle is quiet", () => {
     expect(resolveTimelineSignal({
       session_state: makeSessionStateFacts({ activity: "quiescent" }),
-      user_state: "active",
     })).toBe("quiet");
   });
 
@@ -339,30 +338,16 @@ describe("resolveTimelineSignal", () => {
     const session_state = makeSessionStateFacts({ activity: "unknown" });
     session_state.presentation.primary = { key: "idle", label: "Idle", tone: "idle", observed_at: null };
     session_state.presentation.signal = mirrorServedSignal(session_state.presentation.primary);
-    expect(resolveTimelineSignal({ session_state, user_state: "active" })).toBe("quiet");
+    expect(resolveTimelineSignal({ session_state })).toBe("quiet");
   });
 
   it("an ordinary stale activity observation (no server override) still reads unknown", () => {
     expect(resolveTimelineSignal({
       session_state: makeSessionStateFacts({ activity: "unknown" }),
-      user_state: "active",
     })).toBe("unknown");
   });
 
   it("a global connectivity banner suppresses attention", () => {
     expect(sig({ needs_attention: true }, { connectivityHealthy: false })).toBe("quiet");
-  });
-
-  it("does not shout amber for a parked session (matches iOS isUserActive gate)", () => {
-    const parked = resolveTimelineSignal({
-      session_state: makeSessionStateFacts({ pendingInteraction: true }),
-      user_state: "parked",
-    });
-    expect(parked).toBe("quiet");
-    const active = resolveTimelineSignal({
-      session_state: makeSessionStateFacts({ pendingInteraction: true }),
-      user_state: "active",
-    });
-    expect(active).toBe("attention");
   });
 });

@@ -52,7 +52,7 @@ def test_timeline_router_exposes_browser_archive_routes():
         "/timeline/sessions/{session_id}/workspace",
         "/timeline/sessions/{session_id}/events",
         "/timeline/sessions/{session_id}/preview",
-        "/timeline/sessions/{session_id}/action",
+        "/timeline/sessions/{session_id}/preferences",
         "/timeline/sessions/{session_id}/resume-intent",
         "/timeline/filters",
         "/timeline/recall",
@@ -103,9 +103,9 @@ def test_browser_mutation_does_not_fallback_from_invalid_bearer_to_cookie():
     request = Request(
         {
             "type": "http",
-            "method": "POST",
+            "method": "PATCH",
             "scheme": "https",
-            "path": "/api/timeline/sessions/1/action",
+            "path": "/api/timeline/sessions/1/preferences",
             "query_string": b"",
             "headers": [
                 (b"authorization", b"Bearer invalid"),
@@ -145,9 +145,9 @@ def test_browser_mutation_with_explicit_bearer_skips_cookie_csrf_guard():
     request = Request(
         {
             "type": "http",
-            "method": "POST",
+            "method": "PATCH",
             "scheme": "http",
-            "path": "/api/timeline/sessions/1/action",
+            "path": "/api/timeline/sessions/1/preferences",
             "query_string": b"",
             "headers": [
                 (b"authorization", b"Bearer zdt_device"),

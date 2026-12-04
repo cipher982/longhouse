@@ -28,9 +28,9 @@ from zerg.routers.agents_sessions import DirectedInputCreate
 from zerg.routers.agents_sessions import DirectedInputReply
 from zerg.routers.agents_sessions import _attempt_directed_input_delivery
 from zerg.routers.agents_sessions import create_directed_input
-from zerg.routers.agents_sessions import set_session_notification_watch
+from zerg.routers.agents_sessions import patch_session_preferences
 from zerg.routers.agents_sessions import wall_query
-from zerg.services.session_views import SessionNotificationWatchRequest
+from zerg.services.session_views import SessionPreferencesUpdateRequest
 from zerg.services.write_serializer import get_catalog_write_serializer
 from zerg.services.write_serializer import get_live_write_serializer
 
@@ -108,16 +108,24 @@ def test_session_preference_mutation_uses_catalog_rpc_without_sqlite(monkeypatch
 
     monkeypatch.setattr("zerg.services.session_preferences.update_session_preferences", update_preferences)
     response = asyncio.run(
-        set_session_notification_watch(
+        patch_session_preferences(
             session_id=session_id,
-            body=SessionNotificationWatchRequest(notification_muted=True),
+            body=SessionPreferencesUpdateRequest(notification_muted=True),
             db=None,
             owner_id=7,
             _single=None,
         )
     )
     assert response.notification_muted is True
-    assert observed == {"session_id": session_id, "owner_id": 7, "notification_muted": True}
+    assert observed == {
+        "session_id": session_id,
+        "owner_id": 7,
+        "done": None,
+        "done_through": None,
+        "last_read_at": None,
+        "user_hidden_from_timeline": None,
+        "notification_muted": True,
+    }
 
 
 def _request_with_headers(**headers: str) -> Request:

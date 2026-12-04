@@ -19,6 +19,7 @@ import os
 from collections import Counter
 from datetime import UTC
 from datetime import datetime
+from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -127,14 +128,13 @@ def _old_machine_frames(*, owner_id: int, session_ids: list[str], fanout: dict) 
     return frames
 
 
-def _set_preferences(live_catalog, *, owner_id: int, session_id: str, user_state=None, hidden=None) -> None:  # noqa: F811
+def _set_preferences(live_catalog, *, owner_id: int, session_id: str, notification_muted=None, hidden=None) -> None:  # noqa: F811
     live_catalog.rpc(
         "session.preferences.update.v2",
         {
             "session_id": session_id,
             "owner_id": owner_id,
-            "user_state": user_state,
-            "notification_muted": None,
+            "notification_muted": notification_muted,
             "user_hidden_from_timeline": hidden,
             "last_read_at": None,
             "observed_at": datetime.now(UTC).isoformat(),
@@ -144,7 +144,10 @@ def _set_preferences(live_catalog, *, owner_id: int, session_id: str, user_state
 
 def test_n_subscribers_share_one_catalog_read_per_burst_per_filter_set(live_catalog, monkeypatch):  # noqa: F811
     owner = live_catalog.create_user("hub-owner@example.test")
-    first = live_catalog.commit_session(owner_id=owner, texts=("first session",), device_id="cinder").session_id
+    first_generation = uuid4()
+    first = live_catalog.commit_session(
+        owner_id=owner, texts=("first session",), device_id="cinder", generation_id=first_generation
+    ).session_id
     second = live_catalog.commit_session(owner_id=owner, texts=("second session",), device_id="wisp").session_id
     first_id, second_id = str(first), str(second)
 
@@ -180,7 +183,14 @@ def test_n_subscribers_share_one_catalog_read_per_burst_per_filter_set(live_cata
 
             # One session changes and the other leaves every timeline, then
             # one burst of wakes names both.
-            _set_preferences(live_catalog, owner_id=owner, session_id=first_id, user_state="parked")
+            live_catalog.commit_session(
+                owner_id=owner,
+                session_id=first,
+                generation_id=first_generation,
+                texts=("first session updated",),
+                device_id="cinder",
+                now=datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=5),
+            )
             _set_preferences(live_catalog, owner_id=owner, session_id=second_id, hidden=True)
             fanout = {"kind": "ingest", "server_fanout_at_ms": 1234}
             for session_id in (first_id, second_id):

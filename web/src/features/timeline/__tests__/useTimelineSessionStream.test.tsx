@@ -74,11 +74,11 @@ describe("useTimelineSessionStream", () => {
     expect(MockEventSource.instances[0].close).not.toHaveBeenCalled();
   });
 
-  it("keeps older unread sessions pinned above the history limit on SSE upserts", () => {
+  it("keeps older open sessions pinned above the history limit on SSE upserts", () => {
     const filters = { limit: 2 };
     const { queryClient } = renderStream(filters, { enabled: true });
 
-    const makeCard = (id: string, anchor: string, unread: boolean): TimelineSessionCard =>
+    const makeCard = (id: string, anchor: string, open: boolean): TimelineSessionCard =>
       ({
         thread_id: id,
         head: {
@@ -87,8 +87,8 @@ describe("useTimelineSessionStream", () => {
           last_activity_at: anchor,
           ended_at: anchor,
           session_state: {
-            working_set: "history",
-            unread,
+            working_set: open ? "open" : "history",
+            unread: open,
             disposition: { state: "open", reason: null },
             activity: { state: "quiescent" },
             presentation: { primary: null, signal: "idle" },
@@ -98,7 +98,7 @@ describe("useTimelineSessionStream", () => {
 
     queryClient.setQueryData<TimelineSessionsListResponse>(["agent-sessions", filters], {
       sessions: [
-        makeCard("older-unread", "2026-11-20T10:00:00Z", true),
+        makeCard("older-open", "2026-11-20T10:00:00Z", true),
         makeCard("recent-1", "2026-11-25T10:00:00Z", false),
       ],
       total: 2,
@@ -120,7 +120,7 @@ describe("useTimelineSessionStream", () => {
     );
 
     const updated = queryClient.getQueryData<TimelineSessionsListResponse>(["agent-sessions", filters]);
-    expect(updated?.sessions.map((s) => s.thread_id)).toEqual(["older-unread", "recent-2"]);
+    expect(updated?.sessions.map((s) => s.thread_id)).toEqual(["older-open", "recent-2"]);
   });
 
   it("notes a paint arrival only for a frame that changed the cached list", () => {

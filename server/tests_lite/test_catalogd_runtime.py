@@ -73,9 +73,7 @@ async def test_runtime_apply_promotes_an_observed_delegation_registry(daemon_pat
     run_id = str(uuid4())
     with engine.begin() as connection:
         connection.execute(
-            LiveSessionCatalog.__table__.insert().values(
-                session_id=session_id, provider="claude", environment="dev", started_at=now, user_state="active"
-            )
+            LiveSessionCatalog.__table__.insert().values(session_id=session_id, provider="claude", environment="dev", started_at=now)
         )
         connection.execute(
             LiveSessionThread.__table__.insert().values(
@@ -169,7 +167,6 @@ async def test_runtime_apply_owns_state_resume_preview_and_commit_sequence(daemo
                 provider="codex",
                 environment="dev",
                 started_at=now,
-                user_state="snoozed",
             )
         )
     engine.dispose()
@@ -260,10 +257,6 @@ async def test_runtime_apply_owns_state_resume_preview_and_commit_sequence(daemo
         )
         assert state["phase"] == "running"
         assert state["active_tool"] == "Shell"
-        catalog = (
-            connection.execute(LiveSessionCatalog.__table__.select().where(LiveSessionCatalog.session_id == session_id)).mappings().one()
-        )
-        assert catalog["user_state"] == "active"
         assert connection.execute(LiveArchiveOutbox.__table__.select()).first() is None
         live_preview = (
             connection.execute(LiveSessionLivePreview.__table__.select().where(LiveSessionLivePreview.session_id == preview_session_id))
@@ -472,9 +465,7 @@ async def test_a_stop_hook_idle_that_lands_after_the_helm_closing_preview_still_
     runtime_key = f"claude:{session_id}"
     with engine.begin() as connection:
         connection.execute(
-            LiveSessionCatalog.__table__.insert().values(
-                session_id=session_id, provider="claude", environment="dev", started_at=prompt_at, user_state="active"
-            )
+            LiveSessionCatalog.__table__.insert().values(session_id=session_id, provider="claude", environment="dev", started_at=prompt_at)
         )
         connection.execute(
             LiveSessionThread.__table__.insert().values(
@@ -613,9 +604,7 @@ async def test_a_helm_exit_older_than_the_closing_preview_still_ends_the_run(
     runtime_key = f"claude:{session_id}"
     with engine.begin() as connection:
         connection.execute(
-            LiveSessionCatalog.__table__.insert().values(
-                session_id=session_id, provider="claude", environment="dev", started_at=prompt_at, user_state="active"
-            )
+            LiveSessionCatalog.__table__.insert().values(session_id=session_id, provider="claude", environment="dev", started_at=prompt_at)
         )
         connection.execute(
             LiveSessionThread.__table__.insert().values(

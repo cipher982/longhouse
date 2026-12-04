@@ -225,7 +225,7 @@ def settlement_state(workspace: dict, run_id: str) -> tuple[bool, dict]:
         and observed["activity_state"] not in WORKING_ACTIVITY
         and observed["presentation_key"] is not None
         and observed["presentation_key"] not in WORKING_PRESENTATION_KEYS
-        and observed["working_set"] == "history"
+        and observed["working_set"] == "open"
     )
     return settled, observed
 

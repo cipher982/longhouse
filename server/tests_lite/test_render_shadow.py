@@ -892,7 +892,6 @@ def test_incremental_render_shadow_candidates_tracks_new_ingests_and_completions
                     owner_id=1,
                     provider=provider,
                     machine_id="dev-host",
-                    user_state="active",
                     raw_state="ready",
                     render_state="ready",
                     media_state="none",

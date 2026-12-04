@@ -56,6 +56,7 @@ protocol SessionWorkspaceClient: Sendable {
         message: String?
     ) async throws -> PauseRequestResponse
     func markSessionRead(id: String, readThrough: String) async throws
+    func setSessionDone(id: String, done: Bool, doneThrough: String?) async throws
     func interruptConsoleTurn(id: String) async throws
     func sessionResumeIntent(id: String) async throws -> SessionResumeIntent
     func createSessionBranch(id: String, message: String, clientRequestId: String) async throws -> SessionBranch
@@ -131,6 +132,7 @@ extension SessionWorkspaceClient {
 
     // Mocks/fixtures that never exercise acknowledgement inherit a no-op.
     func markSessionRead(id: String, readThrough: String) async throws {}
+    func setSessionDone(id: String, done: Bool, doneThrough: String?) async throws {}
 
     func postClientDiagnostics(_ payload: ClientDiagnosticsPayload) async {}
 

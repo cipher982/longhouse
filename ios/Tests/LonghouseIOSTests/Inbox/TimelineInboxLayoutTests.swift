@@ -4,72 +4,74 @@ import Testing
 
 struct TimelineInboxLayoutTests {
     @Test
-    func partitionsCanonicalFactsWithoutDuplication() {
+    func partitionsCanonicalFactsIntoOpenAndHistoryWithoutDuplication() {
         let needs = session(
             id: "needs",
             facts: makeSessionStateFacts(
                 activity: "blocked",
                 pendingInteractionKind: "permission",
                 workingSet: "open"
-            )
+            ),
+            startedAt: "2026-08-01T12:00:00Z"
         )
         let quietOpen = session(
             id: "quiet-open",
-            facts: makeSessionStateFacts(activity: "quiescent", workingSet: "open")
+            facts: makeSessionStateFacts(activity: "quiescent", workingSet: "open"),
+            startedAt: "2026-08-01T10:00:00Z"
         )
-        let openWithOldUnread = session(
+        let unreadConsole = session(
             id: "open-unread",
             facts: makeSessionStateFacts(
-                activity: "thinking",
+                activity: "quiescent",
+                mode: "console",
+                runLifecycle: "ended",
                 workingSet: "open",
                 unread: true,
-                lastResultAt: "2026-08-01T12:00:00Z",
+                lastResultAt: "2026-08-01T11:30:00Z",
                 lastResultOutcome: "completed"
-            )
+            ),
+            startedAt: "2026-08-01T11:00:00Z"
         )
-        let resultOlder = session(
-            id: "result-older",
+        let doneConsole = session(
+            id: "done-console",
             facts: makeSessionStateFacts(
                 activity: "quiescent",
+                mode: "console",
+                runLifecycle: "ended",
                 workingSet: "history",
-                unread: true,
+                unread: false,
                 lastResultAt: "2026-08-01T10:00:00Z",
-                lastResultOutcome: "completed"
-            )
-        )
-        let resultNewer = session(
-            id: "result-newer",
-            facts: makeSessionStateFacts(
-                activity: "quiescent",
-                workingSet: "history",
-                unread: true,
-                lastResultAt: "2026-08-01T11:00:00Z",
-                lastResultOutcome: "failed"
-            )
+                lastResultOutcome: "completed",
+                doneAt: "2026-08-01T12:30:00Z"
+            ),
+            startedAt: "2026-08-01T08:00:00Z"
         )
         let recent = session(
             id: "recent",
-            facts: makeSessionStateFacts(activity: "quiescent", workingSet: "history")
+            facts: makeSessionStateFacts(activity: "quiescent", workingSet: "history"),
+            startedAt: "2026-08-01T11:00:00Z"
         )
 
         let layout = buildTimelineInboxLayout([
-            recent, resultOlder, openWithOldUnread, needs, resultNewer, quietOpen,
+            recent, doneConsole, unreadConsole, needs, quietOpen,
         ])
 
-        #expect(layout.needsYou.map(\.id) == ["needs"])
-        #expect(layout.newResults.map(\.id) == ["result-newer", "result-older"])
-        #expect(layout.open.map(\.id) == ["open-unread", "quiet-open"])
-        #expect(layout.recent.map(\.id) == ["recent"])
+        #expect(layout.open.map(\.id) == ["needs", "open-unread", "quiet-open"])
+        #expect(layout.history.map(\.id) == ["done-console", "recent"])
+        #expect(unreadConsole.canMarkDone == true)
+        #expect(needs.canMarkDone == false)
+        #expect(doneConsole.canMarkDone == false)
+        #expect(doneConsole.stateFacts.canReopenConsole == true)
 
-        let allIDs = layout.needsYou + layout.newResults + layout.open + layout.recent
+        let allIDs = layout.open + layout.history
         #expect(allIDs.count == Set(allIDs.map(\.id)).count)
         #expect(Set(allIDs.map(\.id)) == Set([
-            "needs", "quiet-open", "open-unread", "result-older", "result-newer", "recent",
+            "needs", "quiet-open", "open-unread", "done-console", "recent",
         ]))
     }
 
     @Test
-    func stalledWithoutExplicitInteractionStaysOutOfNeedsYou() {
+    func stalledWithoutExplicitInteractionStaysOpenWithoutAttentionFlag() {
         let stalled = session(
             id: "stalled",
             facts: makeSessionStateFacts(activity: "stalled", workingSet: "open")
@@ -77,12 +79,12 @@ struct TimelineInboxLayoutTests {
 
         let layout = buildTimelineInboxLayout([stalled])
 
-        #expect(layout.needsYou.isEmpty)
+        #expect(stalled.needsAttention == false)
         #expect(layout.open.map(\.id) == ["stalled"])
     }
 
     @Test
-    func needsYouIncludesOnlyAnswerableInteractions() {
+    func needsAttentionIncludesOnlyAnswerableInteractionsInPlace() {
         let answerableEnded = session(
             id: "answerable-ended",
             facts: makeSessionStateFacts(
@@ -105,8 +107,9 @@ struct TimelineInboxLayoutTests {
 
         let layout = buildTimelineInboxLayout([answerableEnded, providerLocal])
 
-        #expect(layout.needsYou.map(\.id) == ["answerable-ended"])
-        #expect(layout.open.map(\.id) == ["provider-local"])
+        #expect(layout.open.map(\.id) == ["answerable-ended", "provider-local"])
+        #expect(answerableEnded.needsAttention == true)
+        #expect(providerLocal.needsAttention == false)
         #expect(TimelineSignal.resolve(for: answerableEnded) == .attention)
         #expect(TimelineSignal.resolve(for: providerLocal) == .quiet)
     }
@@ -218,7 +221,7 @@ struct TimelineInboxLayoutTests {
 
         let layout = buildTimelineInboxLayout([newer, console, openOld, openNew])
 
-        #expect(layout.recent.map(\.id) == ["console", "newer"])
+        #expect(layout.history.map(\.id) == ["console", "newer"])
         #expect(layout.open.map(\.id) == ["open-new", "open-old"])
     }
 
@@ -275,7 +278,7 @@ struct TimelineInboxLayoutTests {
         #expect(HearthSnapshot(session: exitedHelm, suppressed: false, now: now).mode == .ended)
 
         let layout = buildTimelineInboxLayout([olderRecent, exitedHelm])
-        #expect(layout.recent.map(\.id) == ["exited-helm", "older-recent"])
+        #expect(layout.history.map(\.id) == ["exited-helm", "older-recent"])
     }
 
     @Test
@@ -321,15 +324,16 @@ struct TimelineInboxLayoutTests {
     }
 
     @Test
-    func residentCapKeepsAnOlderUnreadResult() {
-        // The server admits unread results by predicate as it does open rows,
-        // and the web stream cap keeps both. A burst of newer history must not
-        // push a "New results" row off the phone's list.
-        let olderUnread = session(
-            id: "older-unread",
+    func residentCapKeepsAnOlderOpenConsoleSession() {
+        // The server admits open Console sessions by predicate, so a burst of
+        // newer history must not push an open Console row off the phone's list.
+        let olderOpenConsole = session(
+            id: "older-open-console",
             facts: makeSessionStateFacts(
                 activity: "quiescent",
-                workingSet: "history",
+                mode: "console",
+                runLifecycle: "ended",
+                workingSet: "open",
                 unread: true,
                 lastResultAt: "2026-08-01T10:00:00Z",
                 lastResultOutcome: "completed"
@@ -339,10 +343,10 @@ struct TimelineInboxLayoutTests {
             session(id: "history-\($0)", facts: makeSessionStateFacts(activity: "quiescent", workingSet: "history"))
         }
 
-        let capped = SessionSummary.residentCap(history + [olderUnread], limit: 3)
+        let capped = SessionSummary.residentCap(history + [olderOpenConsole], limit: 3)
 
         #expect(capped.count == 3)
-        #expect(capped.map(\.id).contains("older-unread"))
+        #expect(capped.map(\.id).contains("older-open-console"))
     }
 
     @Test

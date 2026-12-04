@@ -493,6 +493,7 @@ struct APISessionStateFacts: Codable, Hashable, Sendable {
     let unread: Bool?
     let lastResultAt: String?
     let lastResultOutcome: String?
+    let doneAt: String?
     let lastUserInputAt: String?
     let presentation: APISessionPresentation
     let commitSeq: Int?
@@ -652,7 +653,6 @@ struct APISessionResponse: Codable, Hashable, Sendable {
     let sessionCrons: [APISessionCronResponse]?
     let pendingBackgroundAgentCount: Int?
     let timelineCard: APITimelineCardPresentationResponse
-    let userState: String?
     let userHiddenFromTimeline: Bool?
     let executionLifetime: String?
 }

@@ -37,6 +37,21 @@ extension SessionStateFacts {
         }
         return primary.label
     }
+
+    var canMarkConsoleDone: Bool {
+        guard workingSet == "open", mode == "console" else { return false }
+        guard pendingInteractionKind == nil else { return false }
+        if activityState == "thinking" || activityState == "executing" { return false }
+        let evidenceExpired = activityState == "unknown" && activityRawKind != nil
+        if (runLifecycle == "starting" || runLifecycle == "running") && !evidenceExpired {
+            return false
+        }
+        return true
+    }
+
+    var canReopenConsole: Bool {
+        mode == "console" && workingSet == "history" && dispositionState != "closed" && doneAt != nil
+    }
     /// Is the served activity evidence still inside its window?
     ///
     /// Mirrors `web/src/shared/session/activityEvidence.ts`. Expired evidence becomes
@@ -386,13 +401,14 @@ struct SessionStateFacts: Hashable, Codable, Sendable {
     let controlConnection: String
     /// Which timeline tier this session belongs to, decided server-side.
     /// "open" is what the user would say they have going right now.
-    let workingSet: String
+    var workingSet: String
     /// Console unread acknowledgement, derived server-side: a Console turn
-    /// settled and no human has opened the session since. Overlay on the
-    /// tiers, not a tier (console-unread-acknowledgement spec).
-    let unread: Bool
+    /// settled while the session is Open and no human has opened it since.
+    var unread: Bool
     let lastResultAt: String?
     let lastResultOutcome: String?
+    /// When the owner explicitly marked this Console session Done (moved to History).
+    var doneAt: String? = nil
     let startTurn: SessionStateAction?
     let sendInput: SessionStateAction
     let interrupt: SessionStateAction

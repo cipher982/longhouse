@@ -7,20 +7,21 @@ struct TimelineSessionCardRow: View {
     let role: TimelineRowRole
     var connectivityBanner: TimelineConnectivityBanner = .none
     var revalidating: Bool = false
+    var reserveTrailingDoneSpace: Bool = false
 
     var body: some View {
         let signal = TimelineSignal.resolve(for: session, suppressed: connectivityBanner != .none)
-        let isNewResult = role == .newResult
-        let isReceded = !isNewResult && (signal == .closed || session.isReceded)
-        let dotColor = isNewResult ? newResultStatusColor(for: session) : signal.dotColor
-        // Only the rows that want you carry an edge; everything else is a
-        // quiet char card and lets the dot and status line speak. A new result
-        // is marked by its bold title and outcome dot, never by gold, which
-        // stays the brand and the primary action.
-        let edgeColor: Color? = role == .needsYou ? signal.dotColor : nil
-        let dotPulses = !isNewResult && signal.pulses
-        let titleWeight: Font.Weight = isNewResult ? .bold : (isReceded ? .medium : .semibold)
-        let titleLineLimit = role == .needsYou || isNewResult ? 2 : 1
+        let isAttention = role == .open && session.needsAttention && connectivityBanner == .none
+        let isUnread = role == .open && session.stateFacts.unread
+        let showUnreadOutcome = isUnread && signal != .working && !isAttention
+        let isReceded = role == .history && (signal == .closed || session.isReceded)
+        let dotColor = showUnreadOutcome ? newResultStatusColor(for: session) : signal.dotColor
+        // Only rows needing the user carry an amber edge; unread Open rows use
+        // an email-style bold title and outcome dot in place without jumping bands.
+        let edgeColor: Color? = isAttention ? signal.dotColor : nil
+        let dotPulses = !showUnreadOutcome && signal.pulses
+        let titleWeight: Font.Weight = isUnread ? .bold : (isReceded ? .medium : .semibold)
+        let titleLineLimit = isAttention || isUnread ? 2 : 1
 
         // Three-line row built for glanceability:
         //  - kicker: project · machine · branch ............... when
@@ -57,7 +58,7 @@ struct TimelineSessionCardRow: View {
                             .layoutPriority(-1)
                     }
                     Spacer(minLength: 6)
-                    if !isNewResult, let duration = stateDurationLabel(for: session) {
+                    if !showUnreadOutcome, let duration = stateDurationLabel(for: session) {
                         Text(duration)
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(Ember.textMuted)
@@ -81,7 +82,7 @@ struct TimelineSessionCardRow: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel(rowAccessibilityLabel(session: session, role: role))
 
-                if isNewResult {
+                if showUnreadOutcome {
                     NewResultLine(session: session)
                 } else {
                     CompactRuntimeLine(session: session, signal: signal)
@@ -108,7 +109,8 @@ struct TimelineSessionCardRow: View {
                 .frame(maxHeight: .infinity, alignment: .center)
         }
         .padding(.vertical, 11)
-        .padding(.horizontal, 12)
+        .padding(.leading, 12)
+        .padding(.trailing, reserveTrailingDoneSpace ? 44 : 12)
         .background(
             Ember.card.opacity(isReceded ? 0.5 : 1.0),
             in: RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -395,11 +397,11 @@ private func rowAccessibilityLabel(
     session: SessionSummary,
     role: TimelineRowRole
 ) -> String {
-    if role == .newResult {
-        return "\(session.title), new result, \(newResultStatusText(for: session))"
-    }
-    if role == .needsYou {
+    if role == .open && session.needsAttention {
         return "\(session.title), needs you, \(session.spokenStatusLabel())"
+    }
+    if role == .open && session.stateFacts.unread {
+        return "\(session.title), unread, \(newResultStatusText(for: session))"
     }
     return "\(session.title), \(session.spokenStatusLabel())"
 }

@@ -251,8 +251,8 @@ def _workspace(events, *, lifecycle="ended", convergence="current", run_id="run-
             "session_state": {
                 "run": {"id": run_id, "lifecycle": lifecycle},
                 "activity": {"state": "thinking" if working else "idle"},
-                "presentation": {"primary": {"key": "thinking" if working else "done"}},
-                "working_set": "active" if working else "history",
+                "presentation": {"primary": {"key": "thinking" if working else "idle"}},
+                "working_set": "open",
                 "transcript": {"convergence": convergence},
             },
         },

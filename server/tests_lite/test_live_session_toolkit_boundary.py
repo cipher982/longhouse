@@ -222,7 +222,6 @@ def test_qualification_session_retirement_paginates_served_inventory(monkeypatch
     responses = iter(
         [
             {"hidden": True},
-            {"user_state": "archived"},
             {"sessions": [{"id": "other-1"}, {"id": "other-2"}], "total": 3},
             {"sessions": [{"id": "other-3"}], "total": 3},
         ]
@@ -263,16 +262,16 @@ def test_qualification_session_retirement_paginates_served_inventory(monkeypatch
     assert receipt["present_in_served_inventory"] is False
     assert receipt["served_inventory_total"] == 3
     assert requests[0][0] == "PATCH"
-    assert requests[1][0] == "POST"
-    assert "offset=0" in requests[2][1]
-    assert "offset=2" in requests[3][1]
+    assert requests[0][1].endswith("/api/agents/sessions/session-1/preferences")
+    assert "offset=0" in requests[1][1]
+    assert "offset=2" in requests[2][1]
 
 
 def test_qualification_session_retirement_retries_transient_action_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, str, dict[str, object]]] = []
     responses = iter(
         [
-            RuntimeError("PATCH /api/agents/sessions/session-1/timeline-visibility returned HTTP 503: busy"),
+            RuntimeError("PATCH /api/agents/sessions/session-1/preferences returned HTTP 503: busy"),
             {"hidden": True},
         ]
     )
@@ -289,7 +288,7 @@ def test_qualification_session_retirement_retries_transient_action_failure(monke
     hidden, retries = live_session_toolkit._retirement_action_request(
         request,
         "PATCH",
-        "/api/agents/sessions/session-1/timeline-visibility",
+        "/api/agents/sessions/session-1/preferences",
         {"hidden": True},
         retry_count=0,
         transient_errors=[],
@@ -313,7 +312,6 @@ def test_qualification_session_retirement_retries_transient_inventory_failure(
     responses = iter(
         [
             {"hidden": True},
-            {"user_state": "archived"},
             transient,
             {"sessions": [], "total": 0},
         ]
@@ -354,8 +352,8 @@ def test_qualification_session_retirement_retries_transient_inventory_failure(
     assert receipt["status"] == "pass"
     assert receipt["served_inventory_retry_count"] == 1
     assert receipt["served_inventory_transient_errors"] == ["HTTP 503"]
+    assert requests[1][0] == "GET"
     assert requests[2][0] == "GET"
-    assert requests[3][0] == "GET"
 
 
 def test_qualification_secrets_include_provider_specific_live_keys() -> None:

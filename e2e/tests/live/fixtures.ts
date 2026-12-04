@@ -341,7 +341,7 @@ async function cleanupHostedQaSession(
   if (!state.attempted) return;
 
   const visibilityResponse = await request.patch(
-    `/api/agents/sessions/${state.sessionId}/timeline-visibility`,
+    `/api/agents/sessions/${state.sessionId}/preferences`,
     { data: { hidden: true } },
   );
   if (visibilityResponse.status() === 404) {
@@ -363,23 +363,6 @@ async function cleanupHostedQaSession(
   if (visibility.hidden !== true) {
     throw new Error(
       `Hosted QA fixture visibility retirement was not confirmed: ${JSON.stringify(visibility)}`,
-    );
-  }
-
-  const archiveResponse = await request.post(
-    `/api/agents/sessions/${state.sessionId}/action`,
-    { data: { action: "archive" } },
-  );
-  if (!archiveResponse.ok()) {
-    throw new Error(
-      `Hosted QA fixture archive retirement failed: ${archiveResponse.status()} ${await archiveResponse.text()}`,
-    );
-  }
-
-  const archive = await archiveResponse.json();
-  if (archive.user_state !== "archived") {
-    throw new Error(
-      `Hosted QA fixture archive retirement was not confirmed: ${JSON.stringify(archive)}`,
     );
   }
   await waitForHostedQaSessionGone(request, state);

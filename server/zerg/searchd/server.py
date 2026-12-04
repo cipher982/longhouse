@@ -455,7 +455,6 @@ class SearchDaemon:
                         "system_hidden",
                         "test_scope_visible",
                         "user_hidden_from_timeline",
-                        "user_state",
                         "source_commit_seq",
                     },
                 )
@@ -463,7 +462,6 @@ class SearchDaemon:
                     raise ValueError("system_hidden must be a boolean")
                 if type(params["user_hidden_from_timeline"]) is not bool:
                     raise ValueError("user_hidden_from_timeline must be a boolean")
-                params["user_state"] = _text(params["user_state"], "user_state", 32)
                 if type(params["source_commit_seq"]) is not int or params["source_commit_seq"] < 0:
                     raise ValueError("source_commit_seq is invalid")
                 return self._result(
@@ -474,7 +472,6 @@ class SearchDaemon:
                         system_hidden=params["system_hidden"],
                         test_scope_visible=params["test_scope_visible"],
                         user_hidden_from_timeline=params["user_hidden_from_timeline"],
-                        user_state=params["user_state"],
                         source_commit_seq=params["source_commit_seq"],
                     ),
                 )
@@ -963,14 +960,13 @@ def _publish_params(value: dict) -> dict:
         "hidden_from_default_timeline",
         "origin_kind",
     }
-    optional = {"device_id", "test_scope_visible", "user_hidden_from_timeline", "user_state", "source_commit_seq", "tombstoned"}
+    optional = {"device_id", "test_scope_visible", "user_hidden_from_timeline", "source_commit_seq", "tombstoned"}
     if not required.issubset(value) or not set(value).issubset(required | optional):
         raise ValueError("request fields do not match the searchd contract")
     value = {
         "device_id": None,
         "test_scope_visible": False,
         "user_hidden_from_timeline": False,
-        "user_state": "active",
         "source_commit_seq": 0,
         "tombstoned": False,
         **value,
@@ -1009,7 +1005,6 @@ def _publish_params(value: dict) -> dict:
         "test_scope_visible": value["test_scope_visible"],
         "origin_kind": _text(value["origin_kind"], "origin_kind", 64, optional=True),
         "user_hidden_from_timeline": value["user_hidden_from_timeline"],
-        "user_state": _text(value["user_state"], "user_state", 32),
         "source_commit_seq": value["source_commit_seq"],
         "tombstoned": value["tombstoned"],
     }

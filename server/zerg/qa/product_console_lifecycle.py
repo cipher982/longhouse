@@ -312,7 +312,7 @@ def _exercise_console_lifecycle(run: Run, catalog: CatalogdHandle) -> None:
                 terminal.run is not None
                 and terminal.run.lifecycle == "ended"
                 and terminal.presentation.primary is not None
-                and terminal.presentation.primary.key == "ended"
+                and terminal.presentation.primary.key == "idle"
                 and terminal.presentation.access.key == "live_control"
                 and terminal.control is not None
                 and terminal.control.actions.start_turn.state == "available"

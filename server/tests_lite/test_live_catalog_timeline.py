@@ -1926,7 +1926,6 @@ def test_user_hide_updates_legacy_live_timeline_card_projection(tmp_path):
     hidden = store.update_session_preferences(
         session_id=str(session_id),
         owner_id=1,
-        user_state=None,
         notification_muted=None,
         user_hidden_from_timeline=True,
         observed_at=now,
@@ -1938,7 +1937,6 @@ def test_user_hide_updates_legacy_live_timeline_card_projection(tmp_path):
     restored = store.update_session_preferences(
         session_id=str(session_id),
         owner_id=1,
-        user_state=None,
         notification_muted=None,
         user_hidden_from_timeline=False,
         observed_at=now + timedelta(seconds=1),
@@ -2096,9 +2094,8 @@ def test_storage_only_session_can_be_archived_and_restored_by_its_owner(tmp_path
     refused = store.update_session_preferences(
         session_id=str(session_id),
         owner_id=2,
-        user_state="archived",
         notification_muted=True,
-        user_hidden_from_timeline=None,
+        user_hidden_from_timeline=True,
         observed_at=now,
     )
     assert refused["found"] is False
@@ -2109,9 +2106,8 @@ def test_storage_only_session_can_be_archived_and_restored_by_its_owner(tmp_path
     store.update_session_preferences(
         session_id=str(session_id),
         owner_id=1,
-        user_state="archived",
         notification_muted=True,
-        user_hidden_from_timeline=None,
+        user_hidden_from_timeline=True,
         observed_at=now,
     )
     with LiveSession() as db:
@@ -2121,9 +2117,8 @@ def test_storage_only_session_can_be_archived_and_restored_by_its_owner(tmp_path
     store.update_session_preferences(
         session_id=str(session_id),
         owner_id=1,
-        user_state="active",
         notification_muted=None,
-        user_hidden_from_timeline=None,
+        user_hidden_from_timeline=False,
         observed_at=now + timedelta(seconds=1),
     )
     with LiveSession() as db:
@@ -2199,45 +2194,42 @@ def test_dual_live_and_storage_preferences_are_owner_scoped_and_atomic(tmp_path)
     refused = store.update_session_preferences(
         session_id=str(session_id),
         owner_id=2,
-        user_state="archived",
         notification_muted=True,
-        user_hidden_from_timeline=None,
+        user_hidden_from_timeline=True,
         observed_at=now,
     )
     assert refused["found"] is False
     with LiveSession() as db:
         live = db.get(LiveSessionCatalog, str(session_id))
         storage = db.get(StorageSession, str(session_id))
-        assert live.user_state == "active"
+        assert bool(live.user_hidden_from_timeline) is False
         assert live.notification_muted is False
-        assert storage.user_state == "active"
+        assert storage.user_hidden_from_timeline == 0
         assert storage.notification_muted == 0
 
-    archived = store.update_session_preferences(
+    hidden_update = store.update_session_preferences(
         session_id=str(session_id),
         owner_id=1,
-        user_state="archived",
         notification_muted=True,
-        user_hidden_from_timeline=None,
+        user_hidden_from_timeline=True,
         observed_at=now,
     )
-    assert archived["found"] is True
+    assert hidden_update["found"] is True
     with LiveSession() as db:
         hidden = project_catalog_timeline_snapshot(_snapshot(db, _params()))
         assert hidden.sessions == []
         live = db.get(LiveSessionCatalog, str(session_id))
         storage = db.get(StorageSession, str(session_id))
-        assert live.user_state == "archived"
-        assert storage.user_state == "archived"
+        assert bool(live.user_hidden_from_timeline) is True
+        assert storage.user_hidden_from_timeline == 1
         assert live.notification_muted is True
         assert storage.notification_muted == 1
 
     restored = store.update_session_preferences(
         session_id=str(session_id),
         owner_id=1,
-        user_state="active",
         notification_muted=None,
-        user_hidden_from_timeline=None,
+        user_hidden_from_timeline=False,
         observed_at=now + timedelta(seconds=1),
     )
     assert restored["found"] is True
@@ -2246,8 +2238,8 @@ def test_dual_live_and_storage_preferences_are_owner_scoped_and_atomic(tmp_path)
         assert [card.head.id for card in visible.sessions] == [str(session_id)]
         live = db.get(LiveSessionCatalog, str(session_id))
         storage = db.get(StorageSession, str(session_id))
-        assert live.user_state == "active"
-        assert storage.user_state == "active"
+        assert bool(live.user_hidden_from_timeline) is False
+        assert storage.user_hidden_from_timeline == 0
         assert live.notification_muted is True
         assert storage.notification_muted == 1
 
@@ -2741,8 +2733,6 @@ def test_session_title_search_scopes_canonical_device_before_limit(tmp_path):
     [
         {"owner_id": "2"},
         {"user_hidden_from_timeline": 1},
-        {"user_state": "archived"},
-        {"user_state": "deleted"},
         {"environment": "test"},
         {"environment": "automation", "launch_actor": "automation", "launch_surface": "ci"},
     ],

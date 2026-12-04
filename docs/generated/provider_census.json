@@ -1406,6 +1406,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_catalogd_upgrade_path.py",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_catalogd_writer_hoisted_statements.py",
       "providers": [
         "codex",

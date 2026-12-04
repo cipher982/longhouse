@@ -856,7 +856,7 @@ class FakeRuntimeHost:
 
     def _register(self, state: dict[str, Any]) -> None:
         with self.lock:
-            session = self.sessions.setdefault(state["session_id"], {"files": [], "queue": [], "hidden": False, "archived": False})
+            session = self.sessions.setdefault(state["session_id"], {"files": [], "queue": [], "hidden": False})
             session["owner"] = state
             if state["session_file"] not in session["files"]:
                 session["files"].append(state["session_file"])
@@ -917,7 +917,7 @@ class FakeRuntimeHost:
             return 200, {"machine_id": "fake-machine"}
         if path == "/api/agents/sessions":
             with self.lock:
-                listed = [{"id": session_id} for session_id, session in self.sessions.items() if not session["archived"]]
+                listed = [{"id": session_id} for session_id, session in self.sessions.items() if not session["hidden"]]
             return 200, {"sessions": listed, "total": len(listed)}
         found = re.fullmatch(r"/api/agents/sessions/([^/]+)(?:/([a-z-]+))?", path)
         with self.lock:
@@ -958,12 +958,16 @@ class FakeRuntimeHost:
             # The label the host judges a steer by: a running fake provider is serving a turn (zerg.routers.session_chat).
             explain = {"presentation_keys": {"primary": "idle" if stopped else "executing"}}
             return 200, {"session_id": session_id, "served_path": "canonical_session_detail", "shadow": shadow, "explain": explain}
-        if action == "timeline-visibility":
-            session["hidden"] = body.get("hidden") is True and not self.never_hides
-            return 200, {"hidden": session["hidden"]}
-        if action == "action":
-            session["archived"] = body.get("action") == "archive"
-            return 200, {"user_state": "archived" if session["archived"] else "active"}
+        if action == "preferences":
+            if "hidden" in body and body["hidden"] is not None:
+                session["hidden"] = body.get("hidden") is True and not self.never_hides
+            return 200, {
+                "session_id": session_id,
+                "done_at": None,
+                "last_read_at": None,
+                "hidden": session["hidden"],
+                "notification_muted": False,
+            }
         if action in {"input", "send-live", "interrupt-live", "terminate-live"} and self.reconnecting > 0:
             # What the Runtime Host answers while the Machine Agent's control channel re-registers
             # (zerg.qa.pi_family_helm: _control_channel_reconnecting).

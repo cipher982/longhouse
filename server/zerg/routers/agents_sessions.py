@@ -75,19 +75,13 @@ from zerg.services.session_views import MachineSearchCoverage
 from zerg.services.session_views import MachineSearchLaneFailure
 from zerg.services.session_views import MachineSessionResponse
 from zerg.services.session_views import MachineSessionsListResponse
-from zerg.services.session_views import SessionActionRequest
-from zerg.services.session_views import SessionActionResponse
 from zerg.services.session_views import SessionEventBodiesResponse
-from zerg.services.session_views import SessionNotificationWatchRequest
-from zerg.services.session_views import SessionNotificationWatchResponse
+from zerg.services.session_views import SessionPreferencesResponse
+from zerg.services.session_views import SessionPreferencesUpdateRequest
 from zerg.services.session_views import SessionProjectionResponse
-from zerg.services.session_views import SessionReadRequest
-from zerg.services.session_views import SessionReadResponse
 from zerg.services.session_views import SessionResponse
 from zerg.services.session_views import SessionsListResponse
 from zerg.services.session_views import SessionThreadResponse
-from zerg.services.session_views import SessionTimelineVisibilityRequest
-from zerg.services.session_views import SessionTimelineVisibilityResponse
 from zerg.services.session_views import SessionTurnIndexResponse
 from zerg.services.session_views import SessionWorkspaceResponse
 from zerg.services.session_views import StartupContextItemResponse
@@ -987,57 +981,49 @@ async def create_console_turn(
     )
 
 
-@router.post("/sessions/{session_id}/action", response_model=SessionActionResponse)
-async def set_session_action(
+@router.patch("/sessions/{session_id}/preferences", response_model=SessionPreferencesResponse)
+async def patch_session_preferences(
     session_id: UUID,
-    body: SessionActionRequest,
+    body: SessionPreferencesUpdateRequest,
     db: Session | None = Depends(no_request_db),
     owner_id: int = Depends(_session_preferences_owner_id),
     _single: None = Depends(require_single_tenant),
-) -> SessionActionResponse:
-    """Set user-driven bucket state for a session (park/snooze/archive/resume)."""
-    action_to_state = {"park": "parked", "snooze": "snoozed", "archive": "archived", "resume": "active"}
-    if body.action not in action_to_state:
+) -> SessionPreferencesResponse:
+    """Update user-owned session preferences (done, read_through, hidden, notification_muted)."""
+    if body.done is None and body.read_through is None and body.hidden is None and body.notification_muted is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid action '{body.action}'. Must be one of: {', '.join(sorted(action_to_state))}",
+            detail="At least one preference field must be provided",
+        )
+    if body.done_through is not None and body.done is not True:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="done_through requires done=true",
         )
 
-    new_state = action_to_state[body.action]
-    from zerg.services.session_preferences import update_session_preferences
+    read_through = None
+    if body.read_through is not None:
+        read_through = normalize_utc_datetime(body.read_through)
+        if read_through is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="read_through must be a valid timestamp")
 
-    preferences = await update_session_preferences(session_id, owner_id=owner_id, user_state=new_state)
-    if preferences is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
-    from zerg.services.session_pubsub import publish_session_read_update
-
-    publish_session_read_update(session_id=str(session_id), source="session_action")
-    return SessionActionResponse(session_id=str(session_id), user_state=preferences.user_state)
-
-
-@router.post("/sessions/{session_id}/read", response_model=SessionReadResponse)
-async def mark_session_read(
-    session_id: UUID,
-    body: SessionReadRequest,
-    db: Session | None = Depends(no_request_db),
-    owner_id: int = Depends(_session_preferences_owner_id),
-    _single: None = Depends(require_single_tenant),
-) -> SessionReadResponse:
-    """Acknowledge a session's Console results up to the observed read_through.
-
-    Max-write: last_read_at only moves forward, and only as far as the client
-    actually saw. Idempotent — acknowledging an already-read session is a
-    no-op, not an error.
-    """
-    from zerg.services.session_pubsub import publish_session_read_update
-
-    read_through = normalize_utc_datetime(body.read_through)
-    if read_through is None:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="read_through must be a valid timestamp")
+    done_through = None
+    if body.done_through is not None:
+        done_through = normalize_utc_datetime(body.done_through)
+        if done_through is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="done_through must be a valid timestamp")
 
     from zerg.services.session_preferences import update_session_preferences
 
-    preferences = await update_session_preferences(session_id, owner_id=owner_id, last_read_at=read_through)
+    preferences = await update_session_preferences(
+        session_id,
+        owner_id=owner_id,
+        done=body.done,
+        done_through=done_through,
+        last_read_at=read_through,
+        user_hidden_from_timeline=body.hidden,
+        notification_muted=body.notification_muted,
+    )
     if preferences is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
     if preferences.read_through_rejected:
@@ -1045,52 +1031,18 @@ async def mark_session_read(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="read_through must not be newer than the latest observed Console result",
         )
-    publish_session_read_update(session_id=str(session_id))
-    return SessionReadResponse(session_id=str(session_id), last_read_at=preferences.last_read_at)
+    if body.done is not None or body.read_through is not None or body.hidden is not None:
+        from zerg.services.session_pubsub import publish_session_read_update
 
-
-@router.patch("/sessions/{session_id}/notification-watch", response_model=SessionNotificationWatchResponse)
-async def set_session_notification_watch(
-    session_id: UUID,
-    body: SessionNotificationWatchRequest,
-    db: Session | None = Depends(no_request_db),
-    owner_id: int = Depends(_session_preferences_owner_id),
-    _single: None = Depends(require_single_tenant),
-) -> SessionNotificationWatchResponse:
-    """Mute or unmute session attention notifications."""
-    from zerg.services.session_preferences import update_session_preferences
-
-    preferences = await update_session_preferences(
-        session_id,
-        owner_id=owner_id,
-        notification_muted=bool(body.notification_muted),
-    )
-    if preferences is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
-    return SessionNotificationWatchResponse(
+        source = "session_done" if body.done is not None else "timeline_visibility" if body.hidden is not None else "session_read"
+        publish_session_read_update(session_id=str(session_id), source=source)
+    return SessionPreferencesResponse(
         session_id=str(session_id),
+        done_at=preferences.done_at,
+        last_read_at=preferences.last_read_at,
+        hidden=preferences.user_hidden_from_timeline,
         notification_muted=preferences.notification_muted,
     )
-
-
-@router.patch("/sessions/{session_id}/timeline-visibility", response_model=SessionTimelineVisibilityResponse)
-async def set_session_timeline_visibility(
-    session_id: UUID,
-    body: SessionTimelineVisibilityRequest,
-    db: Session | None = Depends(no_request_db),
-    owner_id: int = Depends(_session_preferences_owner_id),
-    _single: None = Depends(require_single_tenant),
-) -> SessionTimelineVisibilityResponse:
-    """Hide or restore one session in the owner's default timeline."""
-    from zerg.services.session_preferences import update_session_preferences
-
-    preferences = await update_session_preferences(session_id, owner_id=owner_id, user_hidden_from_timeline=bool(body.hidden))
-    if preferences is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
-    from zerg.services.session_pubsub import publish_session_read_update
-
-    publish_session_read_update(session_id=str(session_id), source="timeline_visibility")
-    return SessionTimelineVisibilityResponse(session_id=str(session_id), hidden=preferences.user_hidden_from_timeline)
 
 
 @router.get("/sessions/{session_id}", response_model=MachineSessionResponse)

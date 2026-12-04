@@ -214,9 +214,6 @@ def default_visible_clause(
     user_hidden = _column(columns, "user_hidden_from_timeline")
     if user_hidden is not None:
         clauses.append(func.coalesce(user_hidden, 0) == 0)
-    user_state = _column(columns, "user_state")
-    if user_state is not None:
-        clauses.append(func.lower(func.coalesce(user_state, "active")).in_(ACTIVE_USER_STATES))
     return and_(*clauses) if clauses else ~false()
 
 

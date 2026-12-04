@@ -3183,42 +3183,40 @@ class CatalogDaemon:
         return CatalogRpcResponse(id=request.id, result=result)
 
     async def _update_session_preferences(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
-        expected = {
-            "session_id",
-            "owner_id",
-            "user_state",
+        required = {"session_id", "owner_id", "observed_at"}
+        optional = {
+            "done",
+            "done_through",
             "notification_muted",
             "user_hidden_from_timeline",
             "last_read_at",
             "last_user_input_at",
-            "observed_at",
         }
-        # last_user_input_at is optional so older callers keep their exact shape.
-        if not expected - {"last_user_input_at"} <= set(request.params) <= expected:
+        if not required <= set(request.params) <= (required | optional):
             return self._error(request, "invalid_request", "session.preferences.update.v2 has invalid parameters")
-        params = {"last_user_input_at": None, **request.params}
+        params = {key: None for key in optional}
+        params.update(request.params)
         if not _is_canonical_uuid(params["session_id"]):
             return self._error(request, "invalid_request", "session_id must be a canonical UUID")
         if type(params["owner_id"]) is not int or params["owner_id"] <= 0:
             return self._error(request, "invalid_request", "owner_id must be a positive integer")
-        if params["user_state"] is not None and params["user_state"] not in {
-            "active",
-            "parked",
-            "snoozed",
-            "archived",
-        }:
-            return self._error(request, "invalid_request", "user_state is not recognized")
+        if params["done"] is not None and type(params["done"]) is not bool:
+            return self._error(request, "invalid_request", "done must be a boolean or null")
+        if params["done_through"] is not None and params["done"] is not True:
+            return self._error(request, "invalid_request", "done_through requires done=true")
         if params["notification_muted"] is not None and type(params["notification_muted"]) is not bool:
             return self._error(request, "invalid_request", "notification_muted must be a boolean or null")
         if params["user_hidden_from_timeline"] is not None and type(params["user_hidden_from_timeline"]) is not bool:
             return self._error(request, "invalid_request", "user_hidden_from_timeline must be a boolean or null")
         if all(
             params[field] is None
-            for field in ("user_state", "notification_muted", "user_hidden_from_timeline", "last_read_at", "last_user_input_at")
+            for field in ("done", "notification_muted", "user_hidden_from_timeline", "last_read_at", "last_user_input_at")
         ):
             return self._error(request, "invalid_request", "at least one preference must be provided")
         try:
             params["observed_at"] = _parse_datetime(params["observed_at"], "observed_at")
+            if params["done_through"] is not None:
+                params["done_through"] = _parse_datetime(params["done_through"], "done_through")
             if params["last_read_at"] is not None:
                 params["last_read_at"] = _parse_datetime(params["last_read_at"], "last_read_at")
             if params["last_user_input_at"] is not None:

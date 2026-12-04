@@ -53,13 +53,11 @@
   }
 
   .inbox-live-divider,
-  .inbox-unread-divider,
   .inbox-history-divider {
     position: relative;
   }
 
   .inbox-live-divider::after,
-  .inbox-unread-divider::after,
   .inbox-history-divider::after {
     content: "";
     flex: 1;
@@ -142,41 +140,50 @@
     opacity: 1;
   }
 
-  /* ---------- Unread band ----------
-   * Email semantics: unacknowledged Console results sit between live work and
-   * the History tier. Bold title + accent dot; clears read-on-open.
+  /* ---------- Inline unread indicator & History drop zone ----------
+   * Email semantics: unread Console results stay in their stable slot inside
+   * Open, marked with a crisp leading dot and bold title. Clears read-on-open.
    */
-  .inbox-unread-divider {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    padding: 22px 0 6px;
-    margin-top: var(--space-2);
-  }
-
-  .inbox-unread-divider-label {
-    margin: 0;
-    font-family: var(--font-family-serif);
-    font-size: 22px;
-    font-weight: 600;
-    line-height: 1.1;
-    color: var(--color-text-primary);
-  }
-
-  .inbox-unread-divider-count {
-    font-family: var(--font-family-base);
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--text-secondary);
-    font-variant-numeric: tabular-nums;
-    vertical-align: 2px;
-  }
-
-  /* Unread rows are already called out by their result lamp; the title
-   * carries a touch more weight so it still reads on a quick scan, without a
-   * second (redundant) marker dot. */
   .inbox-row[data-unread="true"] .inbox-row-title {
     font-weight: 600;
+  }
+
+  .inbox-row-unread-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 7px;
+    border-radius: 999px;
+    vertical-align: 1px;
+    flex-shrink: 0;
+    background: var(--color-status-success, #7aa874);
+  }
+
+  .inbox-row-unread-dot[data-outcome="failed"] {
+    background: var(--color-status-warning, #e08d4f);
+  }
+
+  .inbox-row-unread-dot[data-outcome="cancelled"] {
+    background: var(--text-secondary);
+  }
+
+  .inbox-history-dropzone {
+    margin: 8px 0 6px;
+    padding: 10px 14px;
+    border: 1.5px dashed color-mix(in srgb, var(--color-brand-primary) 55%, transparent);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--color-brand-primary) 8%, transparent);
+    color: var(--color-text-secondary);
+    font-size: 12.5px;
+    font-weight: 500;
+    text-align: center;
+    transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+  }
+
+  .inbox-history-dropzone.is-over {
+    border-color: var(--color-brand-primary);
+    background: color-mix(in srgb, var(--color-brand-primary) 16%, transparent);
+    color: var(--color-text-primary);
   }
 
   /* Closed cards remain in History; their row-level state supplies the dimming. */
@@ -443,6 +450,7 @@
     white-space: nowrap;
   }
 
+  .inbox-row-done-btn,
   .inbox-row-hide-btn {
     display: none;
     align-items: center;
@@ -459,10 +467,24 @@
     flex-shrink: 0;
   }
 
+  .inbox-row:hover .inbox-row-done-btn,
+  .inbox-row:focus-within .inbox-row-done-btn,
   .inbox-row:hover .inbox-row-hide-btn,
   .inbox-row:focus-within .inbox-row-hide-btn,
   .inbox-row[data-user-hidden="true"] .inbox-row-hide-btn {
     display: inline-flex;
+  }
+
+  @media (hover: none) {
+    .inbox-row-done-btn {
+      display: inline-flex;
+    }
+  }
+
+  .inbox-row-done-btn:hover {
+    background: color-mix(in srgb, var(--color-status-success, #7aa874) 16%, transparent);
+    color: var(--color-status-success, #7aa874);
+    border-color: color-mix(in srgb, var(--color-status-success, #7aa874) 40%, transparent);
   }
 
   .inbox-row-hide-btn:hover {

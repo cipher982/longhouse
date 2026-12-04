@@ -177,6 +177,7 @@ async def test_rust_runtime_matches_python_catalog_projection(daemon_paths):
             algorithm="HS256",
         )
 
+        runtime_env = {key: value for key, value in os.environ.items() if key != "AUTH_DISABLED" and not key.startswith("LONGHOUSE_")}
         proc = subprocess.Popen(
             [
                 str(binary),
@@ -187,6 +188,7 @@ async def test_rust_runtime_matches_python_catalog_projection(daemon_paths):
                 "--jwt-secret",
                 test_jwt_secret,
             ],
+            env=runtime_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )

@@ -65,14 +65,14 @@ describe("TimelineInbox search results", () => {
     card("weak", { minutesAgo: 5, project: "gamma" }),
   ];
 
-  it("keeps the server's ranking instead of tiering results into Live now and project groups", () => {
+  it("keeps the server's ranking instead of tiering results into Open and project groups", () => {
     renderInbox(ranked, "deploy");
     const results = screen.getByTestId("timeline-search-results");
     const ids = within(results)
       .getAllByTestId("session-row")
       .map((row) => row.getAttribute("data-session-id"));
     expect(ids).toEqual(["best", "live", "weak"]);
-    expect(screen.queryByText("Live now")).toBeNull();
+    expect(screen.queryByText("Open")).toBeNull();
     expect(screen.queryByText("History")).toBeNull();
   });
 

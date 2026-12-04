@@ -27,6 +27,7 @@ pub struct SessionStateFacts {
     pub last_user_input_at: Option<String>,
     pub last_result_at: Option<String>,
     pub last_result_outcome: Option<String>,
+    pub done_at: Option<String>,
     pub unread: bool,
     pub working_set: String,
     pub presentation: SessionPresentation,

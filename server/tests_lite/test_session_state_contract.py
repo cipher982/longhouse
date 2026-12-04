@@ -637,7 +637,8 @@ def test_no_reply_turn_convergence_is_independent_of_run_outcome(end_reason, ren
     assert (facts.presentation.transcript is not None) == (expected_convergence == "lagging")
     if end_reason is not None:
         assert facts.presentation.primary is not None
-        assert facts.presentation.primary.key == "ended"
+        expected_key = "idle" if end_reason == "cancelled" else "ended"
+        assert facts.presentation.primary.key == expected_key
         assert (facts.presentation.primary.tone == "blocked") == (end_reason in {"failed", "provider_launch_failed"})
 
 
@@ -1486,7 +1487,82 @@ def test_console_run_stops_claiming_work_once_its_activity_evidence_expires():
     assert facts.presentation.primary is not None
     assert facts.presentation.primary.key == "no_recent_activity"
     assert facts.presentation.primary.label == "Last observed running a tool"
-    assert facts.working_set == "history"
+    # An unclosed Console session stays on the desk (Open) until explicitly marked Done,
+    # even after stale work evidence expires. Once marked Done, stale running evidence
+    # must not keep it open.
+    assert facts.working_set == "open"
+
+    done_facts = _facts(
+        runtime=_runtime(phase="running", confidence="stale", tool="Bash"),
+        session=_session(origin_kind="console", done_at=NOW),
+        capabilities=capabilities,
+        execution_lifetime="one_shot",
+    )
+    assert done_facts.working_set == "history"
+
+
+def test_console_done_at_and_unread_working_set_precedence():
+    """Console desk membership follows explicit done_at precedence and keeps unread inside Open."""
+    result_t1 = NOW - timedelta(minutes=5)
+    result_t2 = NOW - timedelta(minutes=1)
+
+    # Unclosed Console session with a settled result stays Open and Unread.
+    settled_open = _facts(
+        session=_session(
+            origin_kind="console",
+            last_console_result_at=result_t1,
+            last_console_result_outcome="completed",
+            done_at=None,
+            last_read_at=None,
+        ),
+        execution_lifetime="one_shot",
+    )
+    assert settled_open.working_set == "open"
+    assert settled_open.unread is True
+
+    # Reading clears unread in place while keeping the Console session Open.
+    settled_read = _facts(
+        session=_session(
+            origin_kind="console",
+            last_console_result_at=result_t1,
+            last_console_result_outcome="completed",
+            done_at=None,
+            last_read_at=result_t1,
+        ),
+        execution_lifetime="one_shot",
+    )
+    assert settled_read.working_set == "open"
+    assert settled_read.unread is False
+
+    # Marking Done moves it to History and suppresses unread, even if background delegation lingers.
+    settled_done = _facts(
+        session=_session(
+            origin_kind="console",
+            last_console_result_at=result_t1,
+            last_console_result_outcome="completed",
+            done_at=result_t1,
+            last_read_at=None,
+        ),
+        execution_lifetime="one_shot",
+        delegation=SessionDelegationFacts(state="pending", count=1, kinds={"monitor": 1}),
+    )
+    assert settled_done.working_set == "history"
+    assert settled_done.unread is False
+    assert settled_done.done_at == result_t1
+
+    # A newer result after done_at re-opens the Console session automatically as Open + Unread.
+    reopened = _facts(
+        session=_session(
+            origin_kind="console",
+            last_console_result_at=result_t2,
+            last_console_result_outcome="completed",
+            done_at=result_t1,
+            last_read_at=result_t1,
+        ),
+        execution_lifetime="one_shot",
+    )
+    assert reopened.working_set == "open"
+    assert reopened.unread is True
 
 
 def _primary_for_helm_idle(*, connection, terminal_attached):

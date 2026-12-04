@@ -187,13 +187,14 @@ curl -H "X-Agents-Token: $LONGHOUSE_DEVICE_TOKEN" \\
 # Sends message to an actively running session (if connected)`}
       </CodeBlock>
 
-      <h3>Set session action</h3>
-      <CodeBlock title="POST /api/agents/sessions/:id/action">
-        {`curl -X POST http://localhost:8080/api/agents/sessions/SESSION_ID/action \\
+      <h3>Update session preferences</h3>
+      <CodeBlock title="PATCH /api/agents/sessions/:id/preferences">
+        {`curl -X PATCH http://localhost:8080/api/agents/sessions/SESSION_ID/preferences \\
+  -H "X-Agents-Token: $LONGHOUSE_DEVICE_TOKEN" \\
   -H "Content-Type: application/json" \\
-  -d '{"action": "park"}'
+  -d '{"done": true}'
 
-# Actions: park|snooze|archive|resume`}
+# Fields: done (bool), done_through (ISO), read_through (ISO), hidden (bool), notification_muted (bool)`}
       </CodeBlock>
 
 

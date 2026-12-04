@@ -250,12 +250,11 @@ class LiveSessionCatalog(LiveBase):
     last_assistant_message_preview = Column(Text, nullable=True)
     transcript_revision = Column(Integer, nullable=False, server_default=text("0"))
     summary_revision = Column(Integer, nullable=False, server_default=text("0"))
-    user_state = Column(String(20), nullable=False, server_default=text("'active'"), index=True)
-    user_state_at = Column(DateTime(timezone=True), nullable=True)
-    # Console unread acknowledgement — see docs/specs/console-unread-acknowledgement.md
+    # Console unread acknowledgement + explicit desk-close (done_at).
     last_console_result_at = Column(DateTime(timezone=True), nullable=True)
     last_console_result_outcome = Column(String(20), nullable=True)
     last_read_at = Column(DateTime(timezone=True), nullable=True)
+    done_at = Column(DateTime(timezone=True), nullable=True)
     # When the owner last sent input from a composer. Max-write.
     last_user_input_at = Column(DateTime(timezone=True), nullable=True)
     primary_thread_id = Column(String(36), nullable=True, index=True)
@@ -282,6 +281,7 @@ class LiveSessionCatalog(LiveBase):
     __table_args__ = (
         Index("ix_live_session_catalog_project_started", "project", "started_at"),
         Index("ix_live_session_catalog_provider_started", "provider", "started_at"),
+        Index("ix_live_session_catalog_console_open", "origin_kind", "done_at"),
     )
 
 

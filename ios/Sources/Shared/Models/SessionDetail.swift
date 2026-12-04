@@ -26,7 +26,6 @@ struct SessionDetail: Codable, Identifiable, Sendable {
     let summaryTitle: String?
     let presenceState: String?
     let presenceTool: String?
-    let userState: String
     let status: String?
     let lastActivityAt: String?
     let displayPhase: String?

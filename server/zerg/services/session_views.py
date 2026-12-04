@@ -1025,7 +1025,6 @@ class SessionResponse(UTCBaseModel):
         ...,
         description="Server-derived timeline-card presentation",
     )
-    user_state: str = Field("active", description="User classification: active|parked|snoozed|archived")
     user_hidden_from_timeline: bool = Field(False, description="User has hidden this session from default timeline and search views")
     #: Launch lifecycle lives on `session_state.launch`, which is what web and
     #: iOS read. The top-level aliases spelled the same readiness row a second
@@ -1303,7 +1302,6 @@ class ActiveSessionResponse(UTCBaseModel):
     display_phase: Optional[str] = Field(None, description="User-facing runtime phase label")
     active_tool: Optional[str] = Field(None, description="Active tool label for runtime display")
     confidence: Optional[str] = Field(None, description="Runtime confidence: live|stale")
-    user_state: str = Field("active", description="User classification: active|parked|snoozed|archived")
     home_label: Optional[str] = Field(None, description="User-facing home label, e.g. On this Mac|Hosted|Moved to cloud")
     control: Optional[SessionControlResponse] = Field(None, description="Host-control and managed-launch debugging detail")
     capabilities: SessionCapabilitiesResponse = Field(..., description="Canonical session capability flags")
@@ -1785,43 +1783,35 @@ class FiltersResponse(BaseModel):
     machines: List[str] = []
 
 
-class SessionActionRequest(BaseModel):
-    action: str = Field(..., description="park | snooze | archive | resume")
+class SessionPreferencesUpdateRequest(BaseModel):
+    done: bool | None = Field(
+        None,
+        description="Move a Console session to History (true) or reopen it into Open (false).",
+    )
+    done_through: datetime | None = Field(
+        None,
+        description="Optional Console result timestamp observed by the client when marking Done.",
+    )
+    read_through: datetime | None = Field(
+        None,
+        description="Result timestamp the client observed; max-writes last_read_at.",
+    )
+    hidden: bool | None = Field(
+        None,
+        description="Hide or restore the session in default timeline and search.",
+    )
+    notification_muted: bool | None = Field(
+        None,
+        description="When true, suppress Tier 1/2 pushes for this session.",
+    )
 
 
-class SessionActionResponse(BaseModel):
+class SessionPreferencesResponse(UTCBaseModel):
     session_id: str
-    user_state: str
-
-
-class SessionReadRequest(BaseModel):
-    # The result timestamp the client actually rendered (last_result_at from
-    # the facts it displayed). Acknowledgement is bounded to what was seen:
-    # the server writes max(existing, read_through), never now().
-    read_through: datetime = Field(..., description="Result timestamp the client observed")
-
-
-class SessionReadResponse(BaseModel):
-    session_id: str
-    last_read_at: datetime | None
-
-
-class SessionNotificationWatchRequest(BaseModel):
-    notification_muted: bool = Field(..., description="When true, suppress Tier 1/2 pushes for this session.")
-
-
-class SessionNotificationWatchResponse(BaseModel):
-    session_id: str
-    notification_muted: bool
-
-
-class SessionTimelineVisibilityRequest(BaseModel):
-    hidden: bool
-
-
-class SessionTimelineVisibilityResponse(BaseModel):
-    session_id: str
-    hidden: bool
+    done_at: datetime | None = None
+    last_read_at: datetime | None = None
+    hidden: bool = False
+    notification_muted: bool = False
 
 
 class BackfillSummariesResponse(BaseModel):
@@ -2369,7 +2359,6 @@ def build_live_launch_placeholder_response(
     capability_label = "Launching"
     capability_detail = f"Setting up {provider_label} on {machine_label}."
     composer_disabled_reason = f"Setting up {provider_label}."
-    user_state = "active"
     if launch_readiness.launch_state == "live":
         capability_detail = f"Connecting to {provider_label} on {machine_label}."
         composer_disabled_reason = f"Connecting to {provider_label}."
@@ -2377,7 +2366,6 @@ def build_live_launch_placeholder_response(
         capability_label = "Launch failed"
         capability_detail = launch_readiness.launch_error_message or "The session did not start."
         composer_disabled_reason = "Launch failed."
-        user_state = "archived"
     capabilities = SessionCapabilitiesResponse(
         live_control_available=False,
         host_reattach_available=False,
@@ -2513,7 +2501,6 @@ def build_live_launch_placeholder_response(
         runtime_display=runtime_display,
         transcript_preview=transcript_preview_response,
         timeline_card=build_session_timeline_card_response(session_state=session_state),
-        user_state=user_state,
         execution_lifetime=launch_readiness.execution_lifetime,
     )
 

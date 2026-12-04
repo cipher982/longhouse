@@ -198,6 +198,57 @@
   height: 14px;
 }
 
+.session-rail__item {
+  position: relative;
+}
+
+.session-rail__row.is-unread .session-rail__title {
+  font-weight: 600;
+}
+
+.session-rail__unread-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 999px;
+  vertical-align: 1px;
+  background: var(--color-status-success, #7aa874);
+}
+
+.session-rail__done-btn {
+  display: none;
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: var(--color-surface-elevated);
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.session-rail__item:hover .session-rail__done-btn,
+.session-rail__item:focus-within .session-rail__done-btn {
+  display: inline-flex;
+}
+
+.session-rail__item:hover .session-rail__done-btn ~ .session-rail__status,
+.session-rail__item:has(.session-rail__done-btn):hover .session-rail__status {
+  opacity: 0;
+}
+
+.session-rail__done-btn:hover {
+  color: var(--color-status-success, #7aa874);
+  border-color: color-mix(in srgb, var(--color-status-success, #7aa874) 40%, transparent);
+}
+
 .session-rail__title {
   grid-column: 2;
   min-width: 0;

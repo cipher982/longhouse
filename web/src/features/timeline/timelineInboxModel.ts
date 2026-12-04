@@ -18,8 +18,7 @@ export interface InboxRepoGroup {
 
 export interface InboxLayout {
   shelf: TimelineSessionCard[];
-  unread: TimelineSessionCard[];
-  /** Visible history: all non-shelf sessions, grouped by project. */
+  /** Visible history: all non-open sessions, grouped by project. */
   history: InboxRepoGroup[];
   historyCount: number;
   shelfCount?: number;
@@ -53,14 +52,18 @@ function isCardClosed(card: TimelineSessionCard): boolean {
 }
 
 /**
- * History (Recent) order: the later of the owner's last composer input and the
- * start time (close time once closed). Rows move only when the owner acts, so
- * a session they keep talking to stays near the top without agent activity
- * reshuffling the list.
+ * History order: the latest of the owner's last composer input, Console Done
+ * time, and the start time (close time once closed). Rows move only when the
+ * owner acts, so a just-closed Helm or just-Done Console session lands on top
+ * without agent activity reshuffling the list.
  */
 export function historySortKey(card: TimelineSessionCard): number {
   const base = isCardClosed(card) ? closedAtMs(card) : startedAtMs(card);
-  return Math.max(base, parseMs(card.head?.session_state?.last_user_input_at));
+  return Math.max(
+    base,
+    parseMs(card.head?.session_state?.last_user_input_at),
+    parseMs(card.head?.session_state?.done_at),
+  );
 }
 
 function explicitAutomationClassification(
@@ -149,29 +152,45 @@ export function isOnShelf(card: TimelineSessionCard, _nowMs?: number): boolean {
 /**
  * Is this card carrying an unacknowledged Console result?
  *
- * Server-derived (session_state.unread): a Console turn settled and no human
- * has opened the session since. Unread is an overlay on the tiers, not a tier —
- * a running unread session stays on the shelf; everything else moves into the
- * unread band until read-on-open clears it. See
- * control-plane/docs/specs/console-unread-acknowledgement.md.
+ * Server-derived (session_state.unread): a Console turn settled while the
+ * session is Open and no human has opened it since. Rendered inline on the
+ * Open row (bold title + dot) instead of moving the row into a separate band.
  */
 export function isUnread(card: TimelineSessionCard): boolean {
   return card.head?.session_state.unread === true;
 }
 
-/** Completion time of the unread result, for band sort and the row label. */
+/**
+ * Can the owner explicitly mark this Open Console session Done (move to History)?
+ * Disabled while a turn is actively running or an answerable interaction is
+ * pending (use Stop or answer first).
+ */
+export function canMarkSessionDone(card: TimelineSessionCard): boolean {
+  if (!isOnShelf(card)) return false;
+  const facts = card.head?.session_state;
+  if (!facts || facts.mode !== "console") return false;
+  if (facts.pending_interaction != null) return false;
+  const activity = facts.activity.state;
+  if (activity === "thinking" || activity === "executing") return false;
+  const runLifecycle = facts.run?.lifecycle;
+  const evidenceExpired = activity === "unknown" && facts.activity.raw_kind != null;
+  if ((runLifecycle === "starting" || runLifecycle === "running") && !evidenceExpired) {
+    return false;
+  }
+  return true;
+}
+
+/** Completion time of the unread result, for row labels. */
 export function unreadResultAtMs(card: TimelineSessionCard): number {
   return parseMs(card.head?.session_state.last_result_at);
 }
 
 /**
  * Build the visible inbox layout:
- *   - Shelf: flat list of sessions the server says are open now.
- *   - Unread: a result-attention overlay between live work and history.
+ *   - Open (shelf): flat list of sessions the server says are open now
+ *     (attached Helm/Shadow terminals, active work, and Console sessions not
+ *     yet marked Done). Unread renders inline on the row.
  *   - History: every other session, grouped by project.
- *
- * Every non-shelf, non-unread session enters History; liveness only controls
- * the row's closed styling and its ordering key.
  */
 export function buildInboxLayout(
   cards: TimelineSessionCard[],
@@ -181,25 +200,17 @@ export function buildInboxLayout(
   const now = nowMs ?? Date.now();
 
   const shelfCards: TimelineSessionCard[] = [];
-  const unreadCards: TimelineSessionCard[] = [];
   const historyByRepo = new Map<string, TimelineSessionCard[]>();
 
   for (const card of cards) {
-    // The unread band carves the card out of the history bucket — never
-    // duplicates it. A running unread session stays on the shelf; its band
-    // membership re-derives when the new turn settles.
     if (isOnShelf(card, now)) {
       shelfCards.push(card);
-    } else if (isUnread(card)) {
-      unreadCards.push(card);
     } else {
       addToRepoMap(historyByRepo, getProjectLabel(card.head), card);
     }
   }
 
   shelfCards.sort((a, b) => startedAtMs(b) - startedAtMs(a));
-  // The result that just landed goes on top (matches the closed-sort rationale).
-  unreadCards.sort((a, b) => unreadResultAtMs(b) - unreadResultAtMs(a));
 
   const makeGroup = (repo: string, sessions: TimelineSessionCard[]): InboxRepoGroup => ({
     repo,
@@ -256,7 +267,6 @@ export function buildInboxLayout(
 
   return {
     shelf: shelfOrdered,
-    unread: unreadCards,
     history,
     historyCount,
     shelfCount: shelfCards.length,

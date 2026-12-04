@@ -20,8 +20,7 @@ from zerg.models.live_store import LiveSession
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveUser
 from zerg.routers import agents_sessions
-from zerg.services.session_views import SessionActionRequest
-from zerg.services.session_views import SessionNotificationWatchRequest
+from zerg.services.session_views import SessionPreferencesUpdateRequest
 
 
 @pytest.fixture
@@ -60,8 +59,8 @@ async def test_session_preference_routes_are_catalog_owned_without_db(daemon_pat
                 session_id=session_id,
                 provider="codex",
                 environment="dev",
+                origin_kind="console",
                 started_at=now,
-                user_state="active",
                 notification_muted=0,
             )
         )
@@ -72,26 +71,26 @@ async def test_session_preference_routes_are_catalog_owned_without_db(daemon_pat
     client = CatalogClient(socket_path)
     monkeypatch.setattr("zerg.services.catalogd_supervisor.get_catalogd_client", lambda: client)
     try:
-        action = await agents_sessions.set_session_action(
+        done_resp = await agents_sessions.patch_session_preferences(
             session_id=UUID(session_id),
-            body=SessionActionRequest(action="snooze"),
+            body=SessionPreferencesUpdateRequest(done=True, done_through=now),
             db=None,
             owner_id=1,
             _single=None,
         )
-        watch = await agents_sessions.set_session_notification_watch(
+        watch_resp = await agents_sessions.patch_session_preferences(
             session_id=UUID(session_id),
-            body=SessionNotificationWatchRequest(notification_muted=True),
+            body=SessionPreferencesUpdateRequest(notification_muted=True),
             db=None,
             owner_id=1,
             _single=None,
         )
-        assert action.user_state == "snoozed"
-        assert watch.notification_muted is True
+        assert done_resp.done_at == now
+        assert watch_resp.notification_muted is True
 
         snapshot = await client.call("session.read.v2", {"session_id": session_id})
         catalog = snapshot["facts"]["catalog"]
-        assert catalog["user_state"] == "snoozed"
+        assert catalog["done_at"] is not None
         assert catalog["notification_muted"] is True
         assert snapshot["commit_seq"] == "2"
         replay = await client.call(
@@ -99,10 +98,7 @@ async def test_session_preference_routes_are_catalog_owned_without_db(daemon_pat
             {
                 "session_id": session_id,
                 "owner_id": 1,
-                "user_state": None,
                 "notification_muted": True,
-                "user_hidden_from_timeline": None,
-                "last_read_at": None,
                 "observed_at": now.isoformat(),
             },
         )

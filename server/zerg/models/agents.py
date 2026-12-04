@@ -116,19 +116,14 @@ class AgentSession(AgentsBase):
     # instead of rebuilding expensive projections on the hot shipping path.
     needs_projection = Column(Integer, nullable=False, server_default=text("0"))
 
-    # User-driven bucket classification (set via POST /sessions/{id}/action)
-    # active (default) | parked | snoozed | archived
-    user_state = Column(String(20), nullable=False, server_default=text("'active'"))
-    user_state_at = Column(DateTime(timezone=True), nullable=True)
-
-    # Console unread acknowledgement (docs/specs/console-unread-acknowledgement.md).
+    # Console unread acknowledgement + explicit desk-close (done_at).
     # Result columns are stamped only when a Console turn reaches a terminal
-    # state (completed|failed|cancelled); last_read_at is written only by the
-    # mark-read endpoint with the client's observed read_through timestamp.
-    # unread is always derived (last_console_result_at > last_read_at), never stored.
+    # state (completed|failed|cancelled); last_read_at is written by preferences
+    # updates with read_through; done_at marks a Console session moved to History.
     last_console_result_at = Column(DateTime(timezone=True), nullable=True)
     last_console_result_outcome = Column(String(20), nullable=True)
     last_read_at = Column(DateTime(timezone=True), nullable=True)
+    done_at = Column(DateTime(timezone=True), nullable=True)
 
     # Session identity kernel — primary thread pointer.
     # Kept nullable for now: legacy ingest paths and a number of tests

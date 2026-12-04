@@ -1785,6 +1785,30 @@ final class SessionViewModel: ObservableObject {
         try? await api.markSessionRead(id: sessionId, readThrough: readThrough)
     }
 
+    func setSessionDone(
+        _ done: Bool,
+        sessionId: String,
+        appState: AppState
+    ) async -> Bool {
+        guard let api = apiFactory(appState.serverURL) else { return false }
+        let doneThrough = done ? detail?.stateFacts.lastResultAt : nil
+        do {
+            try await api.setSessionDone(id: sessionId, done: done, doneThrough: doneThrough)
+            if var updated = detail {
+                updated.stateFacts.workingSet = done ? "history" : "open"
+                updated.stateFacts.doneAt = done ? ISO8601DateFormatter().string(from: Date()) : nil
+                if done {
+                    updated.stateFacts.unread = false
+                }
+                detail = updated
+            }
+            return true
+        } catch {
+            logger.error("setSessionDone(\(done)) failed session=\(sessionId, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
     /// The answer error for this request, or nil when the error belongs to an
     /// earlier one.
     func pauseResponseError(for requestId: String) -> String? {

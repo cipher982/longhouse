@@ -15,10 +15,10 @@ _stamp_tasks: set[asyncio.Task[None]] = set()
 
 @dataclass(frozen=True)
 class SessionPreferences:
-    user_state: str = "active"
     notification_muted: bool = False
     user_hidden_from_timeline: bool = False
     last_read_at: datetime | None = None
+    done_at: datetime | None = None
     last_user_input_at: datetime | None = None
     read_through_rejected: bool = False
 
@@ -40,18 +40,20 @@ def load_session_preferences(
 
     if not database_module.live_store_configured():
         return SessionPreferences(
-            user_state=str(getattr(standalone_session, "user_state", None) or "active"),
             notification_muted=bool(getattr(standalone_session, "notification_muted", False)),
             user_hidden_from_timeline=bool(getattr(standalone_session, "user_hidden_from_timeline", False)),
+            last_read_at=getattr(standalone_session, "last_read_at", None),
+            done_at=getattr(standalone_session, "done_at", None),
         )
 
     facts = getattr(standalone_session, "catalog_facts", None)
     catalog = facts.get("catalog") if isinstance(facts, dict) else None
     if isinstance(catalog, dict):
         return SessionPreferences(
-            user_state=str(catalog.get("user_state") or "active"),
             notification_muted=catalog.get("notification_muted") is True,
             user_hidden_from_timeline=bool(catalog.get("user_hidden_from_timeline")),
+            last_read_at=_parse_optional_datetime(catalog.get("last_read_at")),
+            done_at=_parse_optional_datetime(catalog.get("done_at")),
         )
     if owner_id is None:
         return SessionPreferences()
@@ -63,9 +65,10 @@ def load_session_preferences(
     if not isinstance(catalog, dict):
         return SessionPreferences()
     return SessionPreferences(
-        user_state=str(catalog.get("user_state") or "active"),
         notification_muted=catalog.get("notification_muted") is True,
         user_hidden_from_timeline=bool(catalog.get("user_hidden_from_timeline")),
+        last_read_at=_parse_optional_datetime(catalog.get("last_read_at")),
+        done_at=_parse_optional_datetime(catalog.get("done_at")),
     )
 
 
@@ -73,7 +76,8 @@ async def update_session_preferences(
     session_id: UUID | str,
     *,
     owner_id: int,
-    user_state: str | None = None,
+    done: bool | None = None,
+    done_through: datetime | None = None,
     notification_muted: bool | None = None,
     user_hidden_from_timeline: bool | None = None,
     last_read_at: datetime | None = None,
@@ -96,7 +100,8 @@ async def update_session_preferences(
         {
             "session_id": str(session_id),
             "owner_id": int(owner_id),
-            "user_state": user_state,
+            "done": done,
+            "done_through": done_through.isoformat() if done_through is not None else None,
             "notification_muted": notification_muted,
             "user_hidden_from_timeline": user_hidden_from_timeline,
             "last_read_at": last_read_at.isoformat() if last_read_at is not None else None,
@@ -113,10 +118,10 @@ async def update_session_preferences(
     if not isinstance(preferences, dict):
         raise RuntimeError("Live session catalog returned invalid preferences")
     return SessionPreferences(
-        user_state=str(preferences.get("user_state") or "active"),
         notification_muted=preferences.get("notification_muted") is True,
         user_hidden_from_timeline=preferences.get("user_hidden_from_timeline") is True,
         last_read_at=_parse_optional_datetime(preferences.get("last_read_at")),
+        done_at=_parse_optional_datetime(preferences.get("done_at")),
         last_user_input_at=_parse_optional_datetime(preferences.get("last_user_input_at")),
     )
 

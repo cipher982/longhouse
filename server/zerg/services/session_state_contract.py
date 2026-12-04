@@ -398,16 +398,16 @@ class SessionStateFacts(_FrozenModel):
     transcript: SessionTranscriptFacts
     host: SessionHostFacts
     working_set: WorkingSet = "history"
-    # Console unread acknowledgement (docs/specs/console-unread-acknowledgement.md).
+    # Console unread acknowledgement + explicit desk-close (done_at).
     # last_result_at/outcome mirror the session row's terminal Console-turn
-    # stamp; unread is derived here (result newer than last_read_at), never
-    # stored. Shadow/Helm sessions never stamp a result, so they are never
-    # unread. Orthogonal to working_set by design: "finished but unseen" is an
-    # overlay, not a liveness tier.
+    # stamp; unread is derived here (result newer than last_read_at while open),
+    # never stored. Shadow/Helm sessions never stamp a result, so they are never
+    # unread. done_at records when the owner moved a Console session to History.
     unread: bool = False
     last_result_at: datetime | None = None
     last_result_outcome: str | None = None
-    # When the owner last sent input from a composer; Recent sorts by it.
+    done_at: datetime | None = None
+    # When the owner last sent input from a composer; History sorts by it.
     # Unknown is null, never inferred.
     last_user_input_at: datetime | None = None
     presentation: SessionPresentation
@@ -868,6 +868,7 @@ def build_archive_session_state_facts(
         last_console_result_at=getattr(session, "last_console_result_at", None),
         last_console_result_outcome=getattr(session, "last_console_result_outcome", None),
         last_read_at=getattr(session, "last_read_at", None),
+        done_at=getattr(session, "done_at", None),
         last_user_input_at=getattr(session, "last_user_input_at", None),
     )
 
@@ -888,6 +889,7 @@ def assemble_session_state_facts(
     last_console_result_at: datetime | None = None,
     last_console_result_outcome: str | None = None,
     last_read_at: datetime | None = None,
+    done_at: datetime | None = None,
     last_user_input_at: datetime | None = None,
     turn: SessionTurnFacts | None = None,
 ) -> SessionStateFacts:
@@ -917,6 +919,19 @@ def assemble_session_state_facts(
         if transcript.convergence == "lagging"
         else None
     )
+    normalized_result_at = normalize_utc(last_console_result_at)
+    normalized_done_at = normalize_utc(done_at)
+    working_set = _working_set(
+        mode=mode,
+        run=run,
+        disposition=disposition,
+        activity=activity,
+        delegation=delegation,
+        control=control,
+        interaction=pending_interaction,
+        last_console_result_at=normalized_result_at,
+        done_at=normalized_done_at,
+    )
     return SessionStateFacts(
         mode=mode,
         disposition=disposition,
@@ -929,18 +944,16 @@ def assemble_session_state_facts(
         pending_interaction=pending_interaction,
         transcript=transcript,
         host=host,
-        working_set=_working_set(
-            mode=mode,
-            run=run,
-            disposition=disposition,
-            activity=activity,
-            delegation=delegation,
-            control=control,
-            interaction=pending_interaction,
+        working_set=working_set,
+        unread=_unread(
+            working_set=working_set,
+            last_console_result_at=normalized_result_at,
+            last_read_at=last_read_at,
+            done_at=normalized_done_at,
         ),
-        unread=_unread(last_console_result_at=last_console_result_at, last_read_at=last_read_at),
-        last_result_at=normalize_utc(last_console_result_at),
+        last_result_at=normalized_result_at,
         last_result_outcome=_clean(last_console_result_outcome),
+        done_at=normalized_done_at,
         last_user_input_at=normalize_utc(last_user_input_at),
         presentation=SessionPresentation(
             primary=primary,
@@ -952,17 +965,30 @@ def assemble_session_state_facts(
     )
 
 
-def _unread(*, last_console_result_at: datetime | None, last_read_at: datetime | None) -> bool:
-    """Has a human seen this session's latest Console result?
+def _unread(
+    *,
+    working_set: WorkingSet = "open",
+    last_console_result_at: datetime | None,
+    last_read_at: datetime | None,
+    done_at: datetime | None = None,
+) -> bool:
+    """Has a human seen this open session's latest Console result?
 
     Derived, never stored: the settle path stamps ``last_console_result_at``
-    on terminal Console turns and the mark-read endpoint writes
-    ``last_read_at`` from the client's observed read_through. Sessions with
-    no Console result (Shadow, Helm) are vacuously read.
+    on terminal Console turns and the preferences endpoint writes
+    ``last_read_at`` / ``done_at``. Unread is strictly a sub-state of ``open``:
+    a session moved to History (``done_at >= last_console_result_at``) is never
+    unread, and Shadow/Helm sessions have no Console result so they are never
+    unread.
     """
 
+    if working_set != "open":
+        return False
     result_at = normalize_utc(last_console_result_at)
     if result_at is None:
+        return False
+    normalized_done = normalize_utc(done_at)
+    if normalized_done is not None and result_at <= normalized_done:
         return False
     read_at = normalize_utc(last_read_at)
     return read_at is None or result_at > read_at
@@ -994,30 +1020,25 @@ def _working_set(
     delegation: SessionDelegationFacts | None = None,
     mode: SessionMode = "unknown",
     run: SessionRunFacts | None = None,
+    last_console_result_at: datetime | None = None,
+    done_at: datetime | None = None,
 ) -> WorkingSet:
-    """Is this session part of what the user is currently carrying?
+    """Is this session part of what the user is currently carrying (Open vs History)?
 
-    The timeline's top tier must equal what a person would say they have
-    going right now. That is *not* "sessions Longhouse could steer": control
-    capability never expires while terminals close constantly, so ranking on
-    capability grows without bound and buries the handful that matter.
+    For Helm and Shadow, the terminal process is the tab: attached terminal,
+    active work, pending interaction, or pending delegation keeps it in Open;
+    exiting moves it to History.
 
-    Three positive conditions, each an observation rather than an inference:
-
-    - a terminal is attached (the user has it open)
-    - the agent is mid-flight (thinking or executing)
-    - the agent is blocked on the user (nothing moves until they act)
-
-    Absence of all three means history. Note that idle-with-no-terminal is
-    history even when a control path still answers, which is the whole point.
-
-    Not yet represented: a headless Console turn that finished while nobody
-    was watching. For a terminal session the user consumed the output at the
-    terminal, so there is nothing to acknowledge; for Console the result is
-    produced in an empty room, and the working set can only shrink once a
-    human has seen it. That needs a durable "acknowledged" fact this contract
-    does not carry yet, so such sessions currently fall to history as soon as
-    the turn ends.
+    For Console, there is no terminal tab, so Longhouse holds explicit desk
+    membership via ``done_at``:
+    1. Closed disposition -> History.
+    2. Console turn starting/running (with fresh evidence), answerable
+       interaction, or live thinking/executing -> Open.
+    3. Console with ``done_at`` covering the latest result (``last_console_result_at
+       is None or last_console_result_at <= done_at``) -> History (even if
+       background delegation still lingers).
+    4. Any other Console session -> Open (stays in place until the owner marks
+       it Done, or re-opens automatically when a newer turn/result lands).
     """
 
     if disposition.state == "closed":
@@ -1033,8 +1054,14 @@ def _working_set(
         return "open"
     if activity.state in {"thinking", "executing"}:
         return "open"
-    # Delegated work is the fourth positive condition: the session is idle, but
-    # something it started is still running, so it is not history yet.
+    if mode == "console":
+        normalized_done = normalize_utc(done_at)
+        normalized_result = normalize_utc(last_console_result_at)
+        if normalized_done is not None and (normalized_result is None or normalized_result <= normalized_done):
+            return "history"
+        return "open"
+    # Delegated work keeps an idle Helm/Shadow session in Open while workers
+    # it started are still running.
     if delegation is not None and delegation.state == "pending" and delegation.count > 0:
         return "open"
     if control.terminal_attached is True:
@@ -1276,7 +1303,7 @@ def _primary(
         )
     if activity.state == "quiescent":
         return SessionPresentationLabel(key="idle", label="Idle", tone="idle", observed_at=activity.observed_at)
-    if mode == "console" and run is not None and run.lifecycle == "ended" and run.end_reason in {"run_completed", "exit_0"}:
+    if mode == "console" and run is not None and run.lifecycle == "ended":
         return SessionPresentationLabel(key="idle", label="Idle", tone="idle", observed_at=run.ended_at)
     if run is not None and run.lifecycle == "ended":
         return SessionPresentationLabel(
@@ -1613,6 +1640,7 @@ def build_session_state_facts(
         last_console_result_at=getattr(session, "last_console_result_at", None),
         last_console_result_outcome=getattr(session, "last_console_result_outcome", None),
         last_read_at=getattr(session, "last_read_at", None),
+        done_at=getattr(session, "done_at", None),
         last_user_input_at=getattr(session, "last_user_input_at", None),
     )
 

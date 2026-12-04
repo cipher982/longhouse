@@ -33,7 +33,6 @@ struct SessionSummary: Identifiable, Hashable, Codable, Sendable {
     // Live, drifting summary title — used for the subordinate "now:" drift line,
     // NOT the headline. The stable headline is `title` (server timeline_title).
     let summaryTitle: String?
-    let userState: String?
     let status: String?
     let displayPhase: String?
     let presenceTool: String?
@@ -64,7 +63,6 @@ struct SessionSummary: Identifiable, Hashable, Codable, Sendable {
         deviceId: String? = nil,
         matchSnippet: String? = nil,
         summaryTitle: String? = nil,
-        userState: String? = nil,
         status: String? = nil,
         displayPhase: String? = nil,
         presenceTool: String? = nil,
@@ -94,7 +92,6 @@ struct SessionSummary: Identifiable, Hashable, Codable, Sendable {
         self.deviceId = deviceId
         self.matchSnippet = matchSnippet
         self.summaryTitle = summaryTitle
-        self.userState = userState
         self.status = status
         self.displayPhase = displayPhase
         self.presenceTool = presenceTool
@@ -129,9 +126,11 @@ struct SessionSummary: Identifiable, Hashable, Codable, Sendable {
     var isOpen: Bool { stateFacts.workingSet == "open" }
 
     var isBlocked: Bool { isBlocked(asOf: Date()) }
-    var isUserActive: Bool { userState == nil || userState == "active" }
+    var canMarkDone: Bool { stateFacts.canMarkConsoleDone }
     var needsAttention: Bool {
-        if isClosed || !isUserActive { return false }
+        if isClosed || stateFacts.launchState == "failed" || stateFacts.launchState == "abandoned" {
+            return false
+        }
         return stateFacts.hasAnswerablePendingInteraction
     }
     var isExecuting: Bool { isExecuting(asOf: Date()) }
@@ -282,24 +281,21 @@ struct SessionSummary: Identifiable, Hashable, Codable, Sendable {
     }
 
     static func attentionWidgetOrder(_ sessions: [SessionSummary], limit: Int) -> [SessionSummary] {
-        let active = sessions.filter(\.isUserActive)
-        let attention = active.filter(\.needsAttention)
-        let recent = active.filter { !$0.needsAttention }
+        let attention = sessions.filter(\.needsAttention)
+        let recent = sessions.filter { !$0.needsAttention }
         return Array((attention + recent).prefix(limit))
     }
 
-    /// Cap a resident timeline list to `limit` rows without cutting the shelf.
+    /// Cap a resident timeline list to `limit` rows without cutting Open.
     ///
     /// The limit belongs to history. The server admits every open session by
     /// predicate, so dropping whichever row has the oldest anchor drops exactly
-    /// the quiet-but-open session that admission exists to protect: a Helm
-    /// session with a terminal attached and no transcript write for a day.
-    /// Unread results are admitted the same way, so they are kept too, as the
-    /// web stream cap (`useTimelineSessionStream.ts`) keeps them.
+    /// the quiet-but-open session that admission exists to protect (an attached
+    /// Helm terminal or an open Console session).
     static func residentCap(_ sessions: [SessionSummary], limit: Int) -> [SessionSummary] {
         guard sessions.count > limit else { return sessions }
-        let pinned = sessions.filter { $0.isOpen || $0.stateFacts.unread }
-        let history = sessions.filter { !$0.isOpen && !$0.stateFacts.unread }
+        let pinned = sessions.filter(\.isOpen)
+        let history = sessions.filter { !$0.isOpen }
         return pinned + history.prefix(max(0, limit - pinned.count))
     }
 }

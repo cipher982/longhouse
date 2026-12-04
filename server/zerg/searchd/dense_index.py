@@ -62,7 +62,6 @@ _TAIL_DEFAULTS = {
     "hidden_from_default_timeline": False,
     "test_scope_visible": False,
     "user_hidden_from_timeline": False,
-    "user_states": "active",
     "tombstoned": False,
     "started_ats": "",
     "content_hashes": None,
@@ -90,7 +89,6 @@ class _Snapshot:
     hidden_from_default_timeline: np.ndarray  # (N,) bool
     test_scope_visible: np.ndarray  # (N,) bool
     user_hidden_from_timeline: np.ndarray  # (N,) bool
-    user_states: np.ndarray  # (N,) object
     tombstoned: np.ndarray  # (N,) bool
     started_ats: np.ndarray  # (N,) object
     content_hashes: np.ndarray  # (N,) object
@@ -169,7 +167,6 @@ _EMPTY = _Snapshot(
             ("hidden_from_default_timeline", bool),
             ("test_scope_visible", bool),
             ("user_hidden_from_timeline", bool),
-            ("user_states", object),
             ("tombstoned", bool),
             ("started_ats", object),
             ("content_hashes", object),
@@ -305,7 +302,7 @@ class ResidentEpisodeIndex:
                    )) AS device_id,
                    e.content_hash, s.project, s.provider, s.environment, s.started_at,
                    s.hidden_from_default_timeline, s.test_scope_visible, s.user_hidden_from_timeline,
-                   s.user_state, s.tombstoned
+                   s.tombstoned
             FROM episode_embeddings e
             JOIN session_index s
               ON s.session_id = e.session_id
@@ -355,7 +352,7 @@ class ResidentEpisodeIndex:
                    )) AS device_id,
                    e.content_hash, s.project, s.provider, s.environment, s.started_at,
                    s.hidden_from_default_timeline, s.test_scope_visible, s.user_hidden_from_timeline,
-                   s.user_state, s.tombstoned
+                   s.tombstoned
             FROM episode_embeddings e JOIN session_index s
               ON s.session_id = e.session_id
              AND s.generation_id = e.generation_id AND s.indexed_through = e.revision
@@ -476,7 +473,6 @@ class ResidentEpisodeIndex:
             ("hidden_from_default_timeline", "hidden_from_default_timeline", False),
             ("test_scope_visible", "test_scope_visible", False),
             ("user_hidden_from_timeline", "user_hidden_from_timeline", False),
-            ("user_states", "user_state", "active"),
             ("tombstoned", "tombstoned", False),
             ("started_ats", "started_at", ""),
             ("content_hashes", "content_hash", None),
@@ -586,7 +582,6 @@ class ResidentEpisodeIndex:
             hidden_from_default_timeline=column("hidden_from_default_timeline", bool, False),
             test_scope_visible=column("test_scope_visible", bool, False),
             user_hidden_from_timeline=column("user_hidden_from_timeline", bool, False),
-            user_states=column("user_state", object, "active"),
             tombstoned=column("tombstoned", bool, False),
             started_ats=column("started_at", object, ""),
             content_hashes=column("content_hash", object),
@@ -626,7 +621,6 @@ class ResidentEpisodeIndex:
                 keep &= ~snapshot.hidden_from_default_timeline | (include_test & snapshot.test_scope_visible)
             keep &= ~snapshot.user_hidden_from_timeline
             keep &= ~snapshot.tombstoned
-            keep &= ~np.isin(snapshot.user_states, ("archived", "snoozed", "deleted"))
             if project:
                 keep &= snapshot.projects == project
             if provider:

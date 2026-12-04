@@ -21,7 +21,13 @@ export interface RailActiveSession {
 /** One rail row: the session, its Timeline tier, and the Timeline's lamp. */
 export type RailRow = RailActiveSession & {
   lamp: StatusLampState;
-  group: "live" | "attention" | "recent";
+  group: "open" | "history";
+  /** True when an Open Console session carries an unread result. */
+  unread?: boolean;
+  /** True when the owner can mark this Open Console session Done. */
+  canDone?: boolean;
+  /** Result timestamp to pass as done_through when marking Done. */
+  lastResultAt?: string | null;
   /** The row's fire, from the listed session's own counters; absent for an
    * open session the list does not carry, which keeps the plain dot. */
   hearth?: HearthSnapshot;

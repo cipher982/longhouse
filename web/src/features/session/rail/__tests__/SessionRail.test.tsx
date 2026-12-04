@@ -517,23 +517,25 @@ describe("rail rows follow the Timeline's tiers", () => {
     } as unknown as TimelineSessionsListResponse["sessions"][number];
   }
 
-  it("puts live work first, results next, then recent, and leaves automation runs on the Timeline", () => {
+  it("puts open sessions (working and unread Console) first, then history, and leaves automation runs on the Timeline", () => {
     const rows = buildRailRows(
       [
         card("idle", { started_at: "2026-10-06T10:00:00Z" }, { activity: "quiescent", access: "live_control" }),
         card("canary", { launch_actor: "automation", started_at: "2026-10-06T12:00:00Z" }, { activity: "quiescent" }),
         card("working", { started_at: "2026-10-06T09:00:00Z" }, { activity: "thinking", access: "live_control" }),
-        card("result", {}, { activity: "quiescent", unread: true, lastResultAt: "2026-10-06T11:00:00Z" }),
+        card("result", { started_at: "2026-10-06T11:00:00Z" }, { mode: "console", activity: "quiescent", unread: true, lastResultAt: "2026-10-06T11:00:00Z" }),
       ],
       Date.parse("2026-10-06T12:30:00Z"),
       null,
     );
     expect(rows.map((row) => [row.id, row.group])).toEqual([
-      ["working", "live"],
-      ["result", "attention"],
-      ["idle", "recent"],
+      ["result", "open"],
+      ["working", "open"],
+      ["idle", "history"],
     ]);
-    expect(rows[0].lamp).toBe("working");
+    expect(rows[0].unread).toBe(true);
+    expect(rows[0].canDone).toBe(true);
+    expect(rows[1].lamp).toBe("working");
   });
 
   it("lists automation runs only when asked, for the switcher", () => {
@@ -555,7 +557,7 @@ describe("rail rows follow the Timeline's tiers", () => {
       { id: "auto", title: "Run echo hello in bash", provider: "omp", host: "cinder", stateText: "Idle", tone: "cool" },
     );
     expect(rows.map((row) => row.id)).toEqual(["auto", "a"]);
-    expect(rows[0]).toMatchObject({ stateText: "Idle", lamp: "idle", group: "recent" });
+    expect(rows[0]).toMatchObject({ stateText: "Idle", lamp: "idle", group: "history" });
   });
 
   it("keeps failed and unread outcomes distinct from answer requests", () => {
@@ -632,7 +634,7 @@ describe("rail rows follow the Timeline's tiers", () => {
     })[0];
 
     expect(opened).toEqual(closed);
-    expect(opened.group).toBe("live");
+    expect(opened.group).toBe("open");
   });
 
   it("preserves explicit status when the active page replaces its list row", () => {
@@ -815,7 +817,7 @@ describe("rail live list", () => {
     vi.unstubAllGlobals();
   });
 
-  it("moves a session out of Live now when the stream says its run ended, without a poll", async () => {
+  it("moves a session out of Open when the stream says its run ended, without a poll", async () => {
     const live = list(["a", "b"]);
     live.sessions[0].head.session_state = makeSessionStateFacts({ access: "live_control", activity: "thinking" });
     fetchAgentSessionsMock.mockReset();
@@ -823,7 +825,7 @@ describe("rail live list", () => {
     fetchWorkspaceMock.mockResolvedValue({ session: session("b", "Session b"), timeline: { events: [] } });
 
     renderRail("b");
-    expect(await screen.findByText("Live now")).toBeTruthy();
+    expect(await screen.findByText("Open")).toBeTruthy();
 
     const stream = MockEventSource.instances.find((source) => source.url.includes("/timeline/sessions/stream"));
     expect(stream?.url).toContain("skip_initial_replay=true");
@@ -833,7 +835,7 @@ describe("rail live list", () => {
       stream!.emit("session_upsert", { session: ended });
     });
 
-    await waitFor(() => expect(screen.queryByText("Live now")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("Open")).toBeNull());
     expect(fetchAgentSessionsMock).toHaveBeenCalledTimes(1);
   });
 });

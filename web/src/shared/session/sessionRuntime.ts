@@ -26,7 +26,7 @@ type TimelineRuntimeOverlay = {
 
 export type TimelineRuntimeSession = Pick<
   AgentSession,
-  "ended_at" | "last_activity_at" | "timeline_anchor_at" | "capabilities" | "runtime_display" | "session_state" | "user_state"
+  "ended_at" | "last_activity_at" | "timeline_anchor_at" | "capabilities" | "runtime_display" | "session_state"
 > &
   Partial<Omit<TimelineRuntimeOverlay, "runtime_display">>;
 
@@ -36,18 +36,19 @@ export function isSessionClosed(
   return session?.session_state.disposition.state === "closed";
 }
 
-function isUserActive(session: Pick<AgentSession, "user_state">): boolean {
-  return session.user_state == null || session.user_state === "active";
+function isLaunchFailed(session: Pick<AgentSession, "session_state">): boolean {
+  const state = session.session_state.launch?.state;
+  return state === "failed" || state === "abandoned";
 }
 
 /** True only for an active, answerable question or approval. */
 export function needsSessionAttention(
-  session: Pick<AgentSession, "session_state" | "user_state">,
+  session: Pick<AgentSession, "session_state">,
 ): boolean {
   const facts = session.session_state;
   const primaryKey = facts.presentation.primary?.key;
   return !isSessionClosed(session)
-    && (session.user_state == null || session.user_state === "active")
+    && !isLaunchFailed(session)
     && facts.pending_interaction?.can_respond === true
     && (primaryKey === "needs_answer" || primaryKey === "needs_approval");
 }
@@ -77,14 +78,12 @@ export function sessionHasFailedRun(
 export type TimelineSignal = SessionSignal;
 
 export function resolveTimelineSignal(
-  session: Pick<AgentSession, "session_state" | "user_state">,
+  session: Pick<AgentSession, "session_state">,
   options: { connectivityHealthy?: boolean; nowMs?: number } = {},
 ): TimelineSignal {
   const signal = servedSignal(session.session_state, options.nowMs ?? Date.now());
   if (signal === "closed") return "closed";
   if (options.connectivityHealthy === false) return "quiet";
-  // A parked or muted session's attention rests quiet.
-  if (signal === "attention" && !isUserActive(session)) return "quiet";
   return signal;
 }
 

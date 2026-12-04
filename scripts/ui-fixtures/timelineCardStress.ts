@@ -18,6 +18,10 @@ type SessionStateFacts = {
   };
   pending_interaction: { id: string; kind: "approval"; opened_at: string; can_respond: boolean } | null;
   working_set?: "open" | "history";
+  unread?: boolean;
+  last_result_at?: string | null;
+  last_result_outcome?: string | null;
+  done_at?: string | null;
   transcript: { convergence: "current"; searchable: boolean; live_observation: boolean };
   host: { state: string; observed_at?: string | null };
   presentation: {
@@ -134,7 +138,6 @@ type AgentSession = {
   session_state: SessionStateFacts;
   runtime_display: Record<string, unknown>;
   timeline_card: Record<string, unknown>;
-  user_state?: string;
 };
 
 type TimelineSessionCard = {
@@ -301,6 +304,7 @@ function canonicalState(session: Omit<AgentSession, "session_state" | "runtime_d
       },
     },
     pending_interaction: null,
+    working_set: !closed && (activity === "executing" || activity === "thinking") ? "open" : "history",
     transcript: { convergence: "current", searchable: true, live_observation: !owned && activity !== "unknown" },
     host: { state: session.runtime_facts?.host.state ?? "unknown", observed_at: session.runtime_facts?.host.last_seen_at },
     presentation: { primary, access, transcript: null },
@@ -947,17 +951,26 @@ export function buildTimelineCardStressFixture(): {
     },
   );
 
-  // Console unread acknowledgement: a finished Console session whose result
-  // nobody has opened. Renders in the unread band between shelf and archive.
+  // Open Console sessions with unread results stay in Open with an inline
+  // unread indicator and a Done checkmark until the user marks them Done.
   const stampUnread = (session: AgentSession, outcome: string, resultAt: string): AgentSession => ({
     ...session,
-    session_state: {
+    session_state: withServedSignal({
       ...session.session_state,
       mode: "console",
+      working_set: "open",
       unread: true,
       last_result_at: resultAt,
       last_result_outcome: outcome,
-    },
+      done_at: null,
+      presentation: {
+        ...session.session_state.presentation,
+        primary:
+          outcome === "failed"
+            ? { key: "ended", label: "Run failed", tone: "blocked", observed_at: resultAt }
+            : { key: "idle", label: "Idle", tone: "idle", observed_at: resultAt },
+      },
+    }),
   });
   const unreadBase = makeTimelineCard(
     {

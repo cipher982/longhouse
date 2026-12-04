@@ -2839,8 +2839,8 @@ class UniversalProviderAdapter:
             else:
                 stamp = _catalog_timestamp(now - timedelta(minutes=5))
                 handle.execute(
-                    "INSERT INTO live_session_catalog (session_id, provider, environment, started_at, user_state) VALUES (?, ?, ?, ?, ?)",
-                    (session_id, self.config.provider, "test", stamp, "active"),
+                    "INSERT INTO live_session_catalog (session_id, provider, environment, started_at) VALUES (?, ?, ?, ?)",
+                    (session_id, self.config.provider, "test", stamp),
                 )
                 # The owner binding the served session lookup requires.
                 handle.execute(
@@ -3269,8 +3269,8 @@ class UniversalProviderAdapter:
         ]
         with run_catalogd(server_root=default_repo_root() / "server") as catalog:
             catalog.execute(
-                "INSERT INTO live_session_catalog (session_id, provider, environment, started_at, user_state) VALUES (?, ?, ?, ?, ?)",
-                (session_id, self.config.provider, "test", stamp, "active"),
+                "INSERT INTO live_session_catalog (session_id, provider, environment, started_at) VALUES (?, ?, ?, ?)",
+                (session_id, self.config.provider, "test", stamp),
             )
             result = catalog.rpc("session.runtime.apply.v2", {"events": events})
             rows = catalog.query(
@@ -4610,8 +4610,8 @@ def delegation_projection(
             run_id = uuid4()
             stamp = _catalog_timestamp(started_at)
             catalog.execute(
-                "INSERT INTO live_session_catalog (session_id, provider, environment, started_at, user_state) VALUES (?, ?, ?, ?, ?)",
-                (str(session_id), provider, "harness", stamp, "active"),
+                "INSERT INTO live_session_catalog (session_id, provider, environment, started_at) VALUES (?, ?, ?, ?)",
+                (str(session_id), provider, "harness", stamp),
             )
             # The owner binding the served session read requires.
             catalog.execute(

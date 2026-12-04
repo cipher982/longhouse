@@ -73,22 +73,16 @@ from zerg.services.session_views import RecallContextResponse
 from zerg.services.session_views import RecallMatch
 from zerg.services.session_views import RecallResponse
 from zerg.services.session_views import SemanticSearchResponse
-from zerg.services.session_views import SessionActionRequest
-from zerg.services.session_views import SessionActionResponse
 from zerg.services.session_views import SessionEventBodiesResponse
 from zerg.services.session_views import SessionMobileTailResponse
-from zerg.services.session_views import SessionNotificationWatchRequest
-from zerg.services.session_views import SessionNotificationWatchResponse
+from zerg.services.session_views import SessionPreferencesResponse
+from zerg.services.session_views import SessionPreferencesUpdateRequest
 from zerg.services.session_views import SessionPreviewMessage
 from zerg.services.session_views import SessionPreviewResponse
-from zerg.services.session_views import SessionReadRequest
-from zerg.services.session_views import SessionReadResponse
 from zerg.services.session_views import SessionResponse
 from zerg.services.session_views import SessionsSummaryResponse
 from zerg.services.session_views import SessionSummaryResponse
 from zerg.services.session_views import SessionThreadResponse
-from zerg.services.session_views import SessionTimelineVisibilityRequest
-from zerg.services.session_views import SessionTimelineVisibilityResponse
 from zerg.services.session_views import SessionTurnIndexResponse
 from zerg.services.session_workspace_revision import load_session_workspace_revision
 from zerg.services.storage_v2_export import build_storage_v2_raw_export
@@ -815,62 +809,14 @@ async def get_timeline_filters(
     )
 
 
-@router.post("/sessions/{session_id}/action", response_model=SessionActionResponse)
-async def set_timeline_session_action(
+@router.patch("/sessions/{session_id}/preferences", response_model=SessionPreferencesResponse)
+async def patch_timeline_session_preferences(
     session_id: UUID,
-    body: SessionActionRequest,
+    body: SessionPreferencesUpdateRequest,
     db: Session | None = Depends(no_request_db),
     current_user=Depends(get_current_browser_caller),
 ):
-    return await _sessions_router.set_session_action(
-        session_id=session_id,
-        body=body,
-        db=db,
-        owner_id=int(current_user.owner_id),
-        _single=None,
-    )
-
-
-@router.post("/sessions/{session_id}/read", response_model=SessionReadResponse)
-async def mark_timeline_session_read(
-    session_id: UUID,
-    body: SessionReadRequest,
-    db: Session | None = Depends(no_request_db),
-    current_user=Depends(get_current_browser_caller),
-):
-    return await _sessions_router.mark_session_read(
-        session_id=session_id,
-        body=body,
-        db=db,
-        owner_id=int(current_user.owner_id),
-        _single=None,
-    )
-
-
-@router.patch("/sessions/{session_id}/notification-watch", response_model=SessionNotificationWatchResponse)
-async def set_timeline_session_notification_watch(
-    session_id: UUID,
-    body: SessionNotificationWatchRequest,
-    db: Session | None = Depends(no_request_db),
-    current_user=Depends(get_current_browser_caller),
-):
-    return await _sessions_router.set_session_notification_watch(
-        session_id=session_id,
-        body=body,
-        db=db,
-        owner_id=int(current_user.owner_id),
-        _single=None,
-    )
-
-
-@router.patch("/sessions/{session_id}/timeline-visibility", response_model=SessionTimelineVisibilityResponse)
-async def set_timeline_session_visibility(
-    session_id: UUID,
-    body: SessionTimelineVisibilityRequest,
-    db: Session | None = Depends(no_request_db),
-    current_user=Depends(get_current_browser_caller),
-):
-    return await _sessions_router.set_session_timeline_visibility(
+    return await _sessions_router.patch_session_preferences(
         session_id=session_id,
         body=body,
         db=db,

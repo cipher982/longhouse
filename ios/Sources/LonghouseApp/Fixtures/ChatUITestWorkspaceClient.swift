@@ -649,7 +649,6 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             summaryTitle: title,
             presenceState: isEndedCodexHelm ? "ended" : (isWorkingSession ? "thinking" : "idle"),
             presenceTool: nil,
-            userState: "active",
             status: isEndedCodexHelm ? "ended" : (isWorkingSession ? "thinking" : "idle"),
             lastActivityAt: events.last?.timestamp,
             displayPhase: isEndedCodexHelm ? "Ended" : (isWorkingSession ? "Thinking" : "Idle"),

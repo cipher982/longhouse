@@ -207,11 +207,6 @@ class StorageSession(CatalogBase):
     render_state = Column(String(16), nullable=False, server_default=text("'pending'"), index=True)
     media_state = Column(String(16), nullable=False, server_default=text("'complete'"), index=True)
     missing_media_hashes_json = Column(Text, nullable=False, server_default=text("'[]'"))
-    user_state = Column(String(20), nullable=False, server_default=text("'active'"), index=True)
-    # Console unread acknowledgement — see docs/specs/console-unread-acknowledgement.md
-    last_console_result_at = Column(DateTime(timezone=True), nullable=True)
-    last_console_result_outcome = Column(String(20), nullable=True)
-    last_read_at = Column(DateTime(timezone=True), nullable=True)
     # When the owner last sent input from a composer. Max-write.
     last_user_input_at = Column(DateTime(timezone=True), nullable=True)
     notification_muted = Column(Integer, nullable=False, server_default=text("0"))
@@ -239,12 +234,12 @@ class StorageSession(CatalogBase):
     updated_at = Column(DateTime(timezone=True), nullable=False, index=True)
 
     __table_args__ = (
-        Index("ix_sessions_timeline", "user_state", "last_activity_at", "started_at", "session_id"),
+        Index("ix_sessions_timeline", "last_activity_at", "started_at", "session_id"),
         Index(
             "ix_sessions_owner_timeline",
             "owner_id",
             "hidden_from_default_timeline",
-            "user_state",
+            "user_hidden_from_timeline",
             "last_activity_at",
             "session_id",
         ),

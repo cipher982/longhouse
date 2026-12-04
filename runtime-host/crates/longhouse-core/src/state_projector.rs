@@ -1859,13 +1859,10 @@ pub fn project_catalog_session_facts(
         latest_console_turn,
     );
 
-    // 17. Timestamps, unread, working_set
+    // 17. Timestamps, done_at, working_set, unread
     let last_result_dt = opt_wire_dt(catalog.and_then(|c| c.get("last_console_result_at")));
     let last_read_dt = opt_wire_dt(catalog.and_then(|c| c.get("last_read_at")));
-    let unread = match last_result_dt {
-        None => false,
-        Some(res) => last_read_dt.map_or(true, |rd| res > rd),
-    };
+    let done_dt = opt_wire_dt(catalog.and_then(|c| c.get("done_at")));
     let last_result_outcome = str_field(catalog, "last_console_result_outcome");
     let last_user_input_dt = opt_wire_dt(catalog.and_then(|c| c.get("last_user_input_at")));
 
@@ -1882,7 +1879,15 @@ pub fn project_catalog_session_facts(
         "open"
     } else if pending_interaction.is_some()
         || matches!(activity.state.as_str(), "thinking" | "executing")
-        || (delegation.state == "pending" && delegation.count > 0)
+    {
+        "open"
+    } else if mode == "console" {
+        if done_dt.is_some_and(|d| last_result_dt.is_none_or(|res| res <= d)) {
+            "history"
+        } else {
+            "open"
+        }
+    } else if (delegation.state == "pending" && delegation.count > 0)
         || served_control.terminal_attached == Some(true)
     {
         "open"
@@ -1890,6 +1895,18 @@ pub fn project_catalog_session_facts(
         "history"
     }
     .to_string();
+
+    let unread = if working_set != "open" {
+        false
+    } else {
+        match last_result_dt {
+            None => false,
+            Some(res) => {
+                let covered_by_done = done_dt.is_some_and(|d| res <= d);
+                !covered_by_done && last_read_dt.map_or(true, |rd| res > rd)
+            }
+        }
+    };
 
     // 18. Presentation (Policy v9)
     let presentation = assemble_presentation(
@@ -1928,6 +1945,7 @@ pub fn project_catalog_session_facts(
         last_user_input_at: last_user_input_dt.map(format_utc),
         last_result_at: last_result_dt.map(format_utc),
         last_result_outcome,
+        done_at: done_dt.map(format_utc),
         unread,
         working_set,
         presentation,
@@ -2325,12 +2343,7 @@ fn assemble_presentation(
             "idle",
             activity.observed_at.clone(),
         ))
-    } else if mode == "console"
-        && run.is_some_and(|r| {
-            r.lifecycle == "ended"
-                && matches!(r.end_reason.as_deref(), Some("run_completed" | "exit_0"))
-        })
-    {
+    } else if mode == "console" && run.is_some_and(|r| r.lifecycle == "ended") {
         Some(badge(
             "idle",
             "Idle".to_string(),

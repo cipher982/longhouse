@@ -902,7 +902,7 @@ test.describe("Sessions Page", () => {
 
     const readsBeforeHide = listReads.length;
     const hidden = await request.patch(
-      `/api/agents/sessions/${otherId}/timeline-visibility`,
+      `/api/agents/sessions/${otherId}/preferences`,
       { data: { hidden: true } },
     );
     expect(hidden.ok()).toBe(true);

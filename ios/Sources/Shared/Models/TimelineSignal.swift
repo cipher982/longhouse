@@ -82,7 +82,6 @@ enum TimelineSignal {
         let signal = session.stateFacts.servedSignal(asOf: now)
         if signal == .closed || session.isClosed { return .closed }
         if suppressed { return .quiet }
-        if signal == .attention && !session.isUserActive { return .quiet }
         return signal
     }
 }

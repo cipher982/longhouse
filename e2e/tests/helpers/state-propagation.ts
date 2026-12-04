@@ -258,7 +258,7 @@ async function frameWhenLive(
       const row = document.querySelector(
         `[data-testid="session-rail-row"][data-session-id="${id}"]`,
       );
-      const isLive = row?.getAttribute("data-group") === "live";
+      const isLive = row?.getAttribute("data-group") === "open";
       return isLive === wantLive ? Date.now() : false;
     },
     { id: sessionId, wantLive: live },
@@ -399,7 +399,7 @@ export async function proveFlameStaysLit(
       );
       const group = row?.getAttribute("data-group") ?? "removed";
       const lamp = row?.querySelector(".session-rail__status")?.getAttribute("data-state") ?? "none";
-      if (group !== "live" || lamp !== "working") {
+      if (group !== "open" || lamp !== "working") {
         sampler.dark.push({ t: Date.now() - started, state: `${group}/${lamp}` });
       }
     };
@@ -457,21 +457,15 @@ export async function proveFlameStaysLit(
   return measurement;
 }
 
-/** Hide and archive a session this gate created (a 404 means it never
- * materialized); never touches any other session. */
+/** Hide a session this gate created (a 404 means it never materialized);
+ * never touches any other session. */
 export async function retireSession(machine: APIRequestContext, sessionId: string): Promise<void> {
-  const hidden = await machine.patch(`/api/agents/sessions/${sessionId}/timeline-visibility`, {
+  const hidden = await machine.patch(`/api/agents/sessions/${sessionId}/preferences`, {
     data: { hidden: true },
   });
   if (hidden.status() === 404) return;
   if (!hidden.ok() || (await hidden.json()).hidden !== true) {
     throw new Error(`hide ${sessionId}: ${hidden.status()} ${await hidden.text()}`);
-  }
-  const archived = await machine.post(`/api/agents/sessions/${sessionId}/action`, {
-    data: { action: "archive" },
-  });
-  if (!archived.ok() || (await archived.json()).user_state !== "archived") {
-    throw new Error(`archive ${sessionId}: ${archived.status()} ${await archived.text()}`);
   }
 }
 

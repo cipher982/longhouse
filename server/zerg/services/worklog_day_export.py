@@ -77,7 +77,6 @@ FROM active_sessions active
 JOIN sessions s ON s.id = active.session_id
 WHERE (:include_test = 1 OR s.environment NOT IN ('test', 'e2e'))
   AND COALESCE(s.user_hidden_from_timeline, 0) = 0
-  AND COALESCE(s.user_state, 'active') NOT IN ('archived', 'snoozed', 'deleted')
 ORDER BY COALESCE(active.first_message_at, active.first_event_at), s.started_at, s.id
 """
 
@@ -103,7 +102,6 @@ WHERE e.timestamp >= :window_start_utc AND e.timestamp < :window_end_utc
   AND e.content_text IS NOT NULL
   AND (:include_test = 1 OR s.environment NOT IN ('test', 'e2e'))
   AND COALESCE(s.user_hidden_from_timeline, 0) = 0
-  AND COALESCE(s.user_state, 'active') NOT IN ('archived', 'snoozed', 'deleted')
 ORDER BY e.session_id, e.timestamp, e.id
 """
 
@@ -130,7 +128,6 @@ WHERE e.session_id = :session_id
   AND e.content_text IS NOT NULL
   AND (:include_test = 1 OR s.environment NOT IN ('test', 'e2e'))
   AND COALESCE(s.user_hidden_from_timeline, 0) = 0
-  AND COALESCE(s.user_state, 'active') NOT IN ('archived', 'snoozed', 'deleted')
 ORDER BY e.timestamp DESC, e.id DESC
 LIMIT {_WORKLOG_BOUNDARY_CONTEXT_ROWS}
 """
@@ -256,7 +253,7 @@ def _worklog_visible_session_ids(db: Session, session_ids: set[str], *, include_
         reasons = set(decision.reason_keys)
         if include_test:
             reasons -= TEST_SCOPE_REASON_KEYS
-        if not reasons and not bool(session.user_hidden_from_timeline) and (session.user_state or "active") in {"active", "parked"}:
+        if not reasons and not bool(session.user_hidden_from_timeline):
             visible.add(str(session.id))
     return visible
 

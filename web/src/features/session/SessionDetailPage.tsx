@@ -76,10 +76,10 @@ import { config } from "@/shared/lib/config";
 import { useReadinessFlag } from "@/shared/lib/readiness-contract";
 import { getSessionCardText } from "@/shared/session/sessionLabels";
 import { useMarkSessionRead } from "./useMarkSessionRead";
+import { useMarkSessionDone } from "@/features/timeline/useMarkSessionDone";
 import {
   createSessionResumeIntent,
   respondToPauseRequest,
-  setSessionAction,
   setSessionTimelineVisibility,
   type AgentEventId,
   type PauseRequestResponseRequest,
@@ -265,31 +265,60 @@ function SessionDetailWorkspaceRoute({
     navigate(returnTo);
   }, [navigate, returnTo]);
   const queryClient = useQueryClient();
-  const [confirmingArchive, setConfirmingArchive] = useState(false);
+  const { markDone, reopenSession } = useMarkSessionDone();
   const [hidingSession, setHidingSession] = useState(false);
+  const [markingDone, setMarkingDone] = useState(false);
   const [resumeLoading, setResumeLoading] = useState(false);
   const [resumeIntent, setResumeIntent] = useState<SessionResumeIntent | null>(
     null,
   );
 
-  const handleArchiveConfirm = useCallback(async () => {
-    if (!session) return;
-    setConfirmingArchive(false);
+  const isConsoleSession = session?.session_state.mode === "console";
+  const isConsoleOpen =
+    isConsoleSession &&
+    session?.session_state.disposition.state !== "closed" &&
+    session?.session_state.working_set === "open";
+  const consoleBusyReason = (() => {
+    if (!session || !isConsoleOpen) return null;
+    const facts = session.session_state;
+    if (facts.pending_interaction != null) return "Answer the pending prompt first";
+    const act = facts.activity.state;
+    if (act === "thinking" || act === "executing") return "Wait for the current turn to finish";
+    const evidenceExpired = act === "unknown" && facts.activity.raw_kind != null;
+    if ((facts.run?.lifecycle === "starting" || facts.run?.lifecycle === "running") && !evidenceExpired) {
+      return "Wait for the current turn to finish";
+    }
+    return null;
+  })();
+
+  const handleMarkDone = useCallback(async () => {
+    if (!session || markingDone || consoleBusyReason) return;
     if (config.demoMode) {
       toast(DEMO_READ_ONLY_MESSAGE);
       return;
     }
+    setMarkingDone(true);
     try {
-      await setSessionAction(session.id, "archive");
-      queryClient.invalidateQueries({ queryKey: ["agent-sessions"] });
-      queryClient.invalidateQueries({
-        queryKey: ["agent-session-workspace", session.id],
-      });
-      handleBack();
-    } catch {
-      toast.error("Failed to archive session");
+      const ok = await markDone(session.id, session.session_state.last_result_at ?? null);
+      if (ok) handleBack();
+    } finally {
+      setMarkingDone(false);
     }
-  }, [session, queryClient, handleBack]);
+  }, [consoleBusyReason, handleBack, markDone, markingDone, session]);
+
+  const handleReopenSession = useCallback(async () => {
+    if (!session || markingDone) return;
+    if (config.demoMode) {
+      toast(DEMO_READ_ONLY_MESSAGE);
+      return;
+    }
+    setMarkingDone(true);
+    try {
+      await reopenSession(session.id);
+    } finally {
+      setMarkingDone(false);
+    }
+  }, [markingDone, reopenSession, session]);
 
   const handleTimelineVisibility = useCallback(async () => {
     if (!session || hidingSession) return;
@@ -920,63 +949,53 @@ function SessionDetailWorkspaceRoute({
       >
         <GaugeIcon width={14} height={14} />
       </button>
-      {confirmingArchive ? (
-        <div className="session-detail-archive-confirm">
-          <span className="session-detail-archive-confirm-label">Archive?</span>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setConfirmingArchive(false)}
-          >
-            Cancel
-          </Button>
-          <Button
-            variant="danger"
-            size="sm"
-            onClick={() => void handleArchiveConfirm()}
-          >
-            Archive
-          </Button>
-        </div>
-      ) : (
-        <SessionOverflowMenu
-          label="Session actions"
-          testId="session-overflow-menu"
-          items={[
-            {
-              key: "details",
-              label: "Session details",
-              testId: "session-info-button",
-              opensDialog: true,
-              onSelect: () => setDrawerOpen(true),
-            },
-            {
-              key: "visibility",
-              label: hidingSession
-                ? "Saving…"
-                : session.user_hidden_from_timeline
-                  ? "Restore to timeline"
-                  : "Hide from timeline",
-              disabled: hidingSession,
-              testId: "session-visibility-button",
-              onSelect: () => void handleTimelineVisibility(),
-            },
-            {
-              key: "archive",
-              label: "Archive session…",
-              danger: true,
-              testId: "session-archive-button",
-              onSelect: () => {
-                if (config.demoMode) {
-                  toast(DEMO_READ_ONLY_MESSAGE);
-                  return;
-                }
-                setConfirmingArchive(true);
-              },
-            },
-          ]}
-        />
-      )}
+      {isConsoleOpen ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={markingDone || consoleBusyReason != null}
+          title={consoleBusyReason ?? "Mark Done and move to History"}
+          data-testid="session-done-button"
+          onClick={() => void handleMarkDone()}
+        >
+          {markingDone ? "Closing…" : "Done"}
+        </Button>
+      ) : null}
+      <SessionOverflowMenu
+        label="Session actions"
+        testId="session-overflow-menu"
+        items={[
+          {
+            key: "details",
+            label: "Session details",
+            testId: "session-info-button",
+            opensDialog: true,
+            onSelect: () => setDrawerOpen(true),
+          },
+          ...(isConsoleSession && !isConsoleOpen && session.session_state.disposition.state !== "closed"
+            ? [
+                {
+                  key: "reopen",
+                  label: markingDone ? "Moving…" : "Move back to Open",
+                  disabled: markingDone,
+                  testId: "session-reopen-button",
+                  onSelect: () => void handleReopenSession(),
+                },
+              ]
+            : []),
+          {
+            key: "visibility",
+            label: hidingSession
+              ? "Saving…"
+              : session.user_hidden_from_timeline
+                ? "Restore to timeline"
+                : "Hide from timeline",
+            disabled: hidingSession,
+            testId: "session-visibility-button",
+            onSelect: () => void handleTimelineVisibility(),
+          },
+        ]}
+      />
     </div>
   );
 

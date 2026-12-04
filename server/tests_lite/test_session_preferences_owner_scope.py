@@ -43,20 +43,20 @@ OWNER_B_EMAIL = "owner-b@preferences-scope.test"
 # suite is asserting the owner predicate, never the max-write rule.
 READ_THROUGH = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
 
-# (label, http method, path suffix, body). One entry per route under test; the
-# browser twin shares the suffix and body and differs only in prefix and
-# credential.
+# (label, http method, path suffix, body). Every preference write now flows
+# through PATCH /sessions/{id}/preferences on both the machine and browser
+# surfaces.
 PREFERENCE_ROUTES: list[tuple[str, str, str, dict[str, Any]]] = [
-    ("action", "post", "action", {"action": "park"}),
-    ("read", "post", "read", {"read_through": READ_THROUGH}),
-    ("notification-watch", "patch", "notification-watch", {"notification_muted": True}),
-    ("timeline-visibility", "patch", "timeline-visibility", {"hidden": True}),
+    ("done", "patch", "preferences", {"done": True}),
+    ("read", "patch", "preferences", {"read_through": READ_THROUGH}),
+    ("notification-watch", "patch", "preferences", {"notification_muted": True}),
+    ("timeline-visibility", "patch", "preferences", {"hidden": True}),
 ]
 
 # What owner A's freshly seeded session holds before anybody writes to it. A
 # cross-owner write is only proven blocked if these are still true afterwards.
 UNTOUCHED_CATALOG_STATE = {
-    "user_state": "active",
+    "done_at": None,
     "notification_muted": False,
     "user_hidden_from_timeline": False,
     "last_read_at": None,
@@ -239,7 +239,7 @@ def test_catalog_rpc_refuses_a_preferences_write_with_no_owner(live_catalog):  #
     session_id = _console_session(live_catalog, owner_id=owner)
     params = {
         "session_id": session_id,
-        "user_state": "parked",
+        "done": True,
         "notification_muted": None,
         "user_hidden_from_timeline": None,
         "last_read_at": None,
@@ -256,7 +256,7 @@ def test_catalog_rpc_refuses_a_preferences_write_with_no_owner(live_catalog):  #
 
     accepted = live_catalog.rpc("session.preferences.update.v2", {**params, "owner_id": owner})
     assert accepted["found"] is True, accepted
-    assert accepted["preferences"]["user_state"] == "parked"
+    assert accepted["preferences"]["done_at"] is not None
 
 
 def test_preferences_load_never_reads_the_catalog_without_an_owner(live_catalog):  # noqa: F811
@@ -277,25 +277,26 @@ def test_preferences_load_never_reads_the_catalog_without_an_owner(live_catalog)
         {
             "session_id": session_id,
             "owner_id": owner,
-            "user_state": "archived",
+            "done": True,
             "notification_muted": True,
-            "user_hidden_from_timeline": None,
+            "user_hidden_from_timeline": True,
             "last_read_at": None,
             "observed_at": datetime.now(UTC).isoformat(),
         },
     )
 
-    assert load_session_preferences(UUID(session_id), owner_id=owner).user_state == "archived"
-    assert load_session_preferences(UUID(session_id), owner_id=stranger).user_state == "active"
-    assert load_session_preferences(UUID(session_id), owner_id=None).user_state == "active"
+    assert load_session_preferences(UUID(session_id), owner_id=owner).user_hidden_from_timeline is True
+    assert load_session_preferences(UUID(session_id), owner_id=owner).done_at is not None
+    assert load_session_preferences(UUID(session_id), owner_id=stranger).user_hidden_from_timeline is False
+    assert load_session_preferences(UUID(session_id), owner_id=None).user_hidden_from_timeline is False
 
 
 @pytest.mark.parametrize(
     "suffix,method,body,source",
     [
-        ("action", "post", {"action": "archive"}, "session_action"),
-        ("timeline-visibility", "patch", {"hidden": True}, "timeline_visibility"),
-        ("read", "post", {"read_through": READ_THROUGH}, "mark_read"),
+        ("preferences", "patch", {"done": True}, "session_done"),
+        ("preferences", "patch", {"hidden": True}, "timeline_visibility"),
+        ("preferences", "patch", {"read_through": READ_THROUGH}, "session_read"),
     ],
 )
 def test_card_moving_preference_writes_wake_timeline_subscribers(

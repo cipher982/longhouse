@@ -57,7 +57,6 @@ def _stamp(live: LiveCatalog, *, session_id: str, owner_id: int, at: datetime) -
         {
             "session_id": session_id,
             "owner_id": owner_id,
-            "user_state": None,
             "notification_muted": None,
             "user_hidden_from_timeline": None,
             "last_read_at": None,
@@ -99,7 +98,7 @@ def test_reading_preferences_without_input_leaves_it_unknown(live_catalog):  # n
         {
             "session_id": session_id,
             "owner_id": owner,
-            "user_state": "parked",
+            "done": True,
             "notification_muted": None,
             "user_hidden_from_timeline": None,
             "last_read_at": None,

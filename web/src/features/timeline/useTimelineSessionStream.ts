@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { isOnShelf, isUnread } from "./timelineInboxModel";
+import { isOnShelf } from "./timelineInboxModel";
 import {
   connectTimelineSessionsStream,
   type AgentSessionFilters,
@@ -52,12 +52,11 @@ function upsertTimelineSession(
     event.session,
     ...current.sessions.filter((session) => session.thread_id !== event.session.thread_id),
   ]);
-  // The cap is history's, never the shelf's or unread band's. The server
-  // admits every open and unread session by predicate, so dropping whichever
-  // row has the oldest anchor drops exactly the quiet-but-open or older-unread
-  // session that admission exists to protect.
-  const pinned = sessions.filter((session) => isOnShelf(session) || isUnread(session));
-  const rest = sessions.filter((session) => !isOnShelf(session) && !isUnread(session));
+  // The cap is history's, never the Open section's. The server admits every
+  // open session (including Console sessions not yet marked Done) by predicate,
+  // so dropping whichever row has the oldest anchor would drop quiet open work.
+  const pinned = sessions.filter((session) => isOnShelf(session));
+  const rest = sessions.filter((session) => !isOnShelf(session));
 
   return {
     sessions: [...pinned, ...(typeof limit === "number" ? rest.slice(0, Math.max(0, limit - pinned.length)) : rest)],

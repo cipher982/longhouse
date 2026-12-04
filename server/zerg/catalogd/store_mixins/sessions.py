@@ -214,30 +214,12 @@ def _timeline_statements(shape: _TimelineShape, v: _TimelineValues) -> _Timeline
     catalog = LiveSessionCatalog.__table__
     storage = StorageSession.__table__
     tombstones = LiveSessionTombstone.__table__
-    # Unread sessions must survive the recency window and pagination:
-    # a Console result nobody has acknowledged stays listed until it is
-    # read or archived (docs/specs/console-unread-acknowledgement.md).
-    legacy_unread = and_(
-        catalog.c.last_console_result_at.isnot(None),
-        or_(
-            catalog.c.last_read_at.is_(None),
-            catalog.c.last_console_result_at > catalog.c.last_read_at,
-        ),
-    )
-    storage_unread = and_(
-        storage.c.last_console_result_at.isnot(None),
-        or_(
-            storage.c.last_read_at.is_(None),
-            storage.c.last_console_result_at > storage.c.last_read_at,
-        ),
-    )
     legacy_activity_at = func.coalesce(card.c.last_activity_at, card.c.started_at)
     storage_activity_at = func.coalesce(storage.c.last_activity_at, storage.c.started_at)
     # Current work is admitted by predicate, not by rank: a session the
-    # served state calls open must survive the recency window and the
-    # page cut no matter how quiet its transcript is.
-    # The caller read the possibly-open ids once in this snapshot; the open
-    # predicate appears four times in the candidate statement below.
+    # served state calls open (including Console sessions not yet marked Done)
+    # must survive the recency window and the page cut no matter how quiet its
+    # transcript is.
     legacy_open = _timeline_current_work_is_open(
         session_id=card.c.session_id,
         thread_id=catalog.c.primary_thread_id,
@@ -253,13 +235,11 @@ def _timeline_statements(shape: _TimelineShape, v: _TimelineValues) -> _Timeline
         console_fresh_after=v.console_fresh_after,
     )
     legacy_where = [
-        or_(legacy_activity_at >= v.since, legacy_unread, legacy_open) if shape.windowed else True,
-        catalog.c.user_state.notin_(("archived", "snoozed", "deleted")),
+        or_(legacy_activity_at >= v.since, legacy_open) if shape.windowed else True,
         ~select(storage.c.session_id).where(storage.c.session_id == card.c.session_id).exists(),
     ]
     storage_where = [
-        or_(storage_activity_at >= v.since, storage_unread, storage_open) if shape.windowed else True,
-        storage.c.user_state.notin_(("archived", "snoozed", "deleted")),
+        or_(storage_activity_at >= v.since, storage_open) if shape.windowed else True,
         ~select(tombstones.c.session_id).where(tombstones.c.session_id == storage.c.session_id).exists(),
     ]
     if not shape.include_hidden:
@@ -440,7 +420,6 @@ def _timeline_statements(shape: _TimelineShape, v: _TimelineValues) -> _Timeline
             card.c.environment.label("environment"),
             card.c.started_at.label("started_at"),
             card.c.user_messages.label("user_messages"),
-            case((legacy_unread, 1), else_=0).label("unread"),
             case((legacy_open, 1), else_=0).label("open_now"),
         )
         .select_from(joined)
@@ -455,7 +434,6 @@ def _timeline_statements(shape: _TimelineShape, v: _TimelineValues) -> _Timeline
             storage_environment.label("environment"),
             storage.c.started_at.label("started_at"),
             storage.c.user_messages.label("user_messages"),
-            case((storage_unread, 1), else_=0).label("unread"),
             case((storage_open, 1), else_=0).label("open_now"),
         )
         .select_from(storage_joined)
@@ -476,16 +454,14 @@ def _timeline_statements(shape: _TimelineShape, v: _TimelineValues) -> _Timeline
                 candidates.c.project,
                 candidates.c.provider,
                 candidates.c.started_at,
-                candidates.c.unread,
                 candidates.c.open_now,
             ).where(candidates.c.device_id.isnot(None), candidates.c.device_id != "")
         )
-    # Unread first, then current work, then transcript recency. A session the
-    # served state calls open, or whose Console result nobody has read, must
-    # never be paged out of the first window. Nothing here may rank on when
-    # the reducer last wrote a head: that clock moves while the session does
-    # not, which is what made the page rotate under a watcher. Clients keep
-    # doing their own visual sort.
+    # Current work first, then transcript recency. Every open session (including
+    # Console sessions not yet marked Done) must never be paged out of the first
+    # window. Nothing here may rank on when the reducer last wrote a head: that
+    # clock moves while the session does not, which is what made the page rotate
+    # under a watcher. Clients keep doing their own visual sort.
     # The total rides on the page query as a window over the whole candidate
     # set. Counting separately evaluated every candidate's correlated
     # predicates a second time: half the statement's cost on a real catalog.
@@ -493,7 +469,6 @@ def _timeline_statements(shape: _TimelineShape, v: _TimelineValues) -> _Timeline
     return _TimelineStatements(
         page=select(candidates.c.session_id, func.count().over().label("total"))
         .order_by(
-            candidates.c.unread.desc(),
             candidates.c.open_now.desc(),
             candidates.c.order_at.desc(),
             candidates.c.session_id.desc(),
@@ -1524,18 +1499,16 @@ class SessionsMixin:
                 final_hidden = system_hidden
                 preferences = catalog_row if catalog_present else storage_row if storage_present else card_row
                 user_hidden = bool(preferences.get("user_hidden_from_timeline"))
-                user_state = str(preferences.get("user_state") or "active")
                 # A reveal is just as important as a hide.  Include every
                 # changed row so search/worklog projections can clear stale
                 # flags; non-default rows are included for idempotent repair.
-                if session_id in targets or final_hidden or user_hidden or user_state not in {"active", "parked"}:
+                if session_id in targets or final_hidden or user_hidden:
                     mirror_rows.append(
                         {
                             "session_id": session_id,
                             "system_hidden": final_hidden,
                             "test_scope_visible": visible_in_test_scope(decision),
                             "user_hidden_from_timeline": user_hidden,
-                            "user_state": user_state,
                         }
                     )
 
@@ -1594,9 +1567,10 @@ class SessionsMixin:
         *,
         session_id: str,
         owner_id: int,
-        user_state: str | None,
-        notification_muted: bool | None,
-        user_hidden_from_timeline: bool | None,
+        done: bool | None = None,
+        done_through: datetime | None = None,
+        notification_muted: bool | None = None,
+        user_hidden_from_timeline: bool | None = None,
         observed_at: datetime,
         last_read_at: datetime | None = None,
         last_user_input_at: datetime | None = None,
@@ -1620,12 +1594,12 @@ class SessionsMixin:
             current = (
                 connection.execute(
                     select(
-                        table.c.user_state,
-                        table.c.user_state_at,
                         table.c.notification_muted,
                         table.c.user_hidden_from_timeline,
                         table.c.user_hidden_at,
+                        table.c.last_console_result_at,
                         table.c.last_read_at,
+                        table.c.done_at,
                         table.c.last_user_input_at,
                     ).where(table.c.session_id == session_id)
                 )
@@ -1636,10 +1610,8 @@ class SessionsMixin:
                 storage_current = (
                     connection.execute(
                         select(
-                            StorageSession.__table__.c.user_state,
                             StorageSession.__table__.c.notification_muted,
                             StorageSession.__table__.c.user_hidden_from_timeline,
-                            StorageSession.__table__.c.last_read_at,
                             StorageSession.__table__.c.last_user_input_at,
                         ).where(StorageSession.__table__.c.session_id == session_id)
                     )
@@ -1648,21 +1620,14 @@ class SessionsMixin:
                 )
                 if storage_current is not None:
                     storage_values: dict[str, Any] = {"updated_at": observed_at}
-                    if user_state is not None:
-                        storage_values["user_state"] = user_state
                     if notification_muted is not None:
                         storage_values["notification_muted"] = int(notification_muted)
                     if user_hidden_from_timeline is not None:
                         storage_values["user_hidden_from_timeline"] = int(user_hidden_from_timeline)
                         storage_values["user_hidden_at"] = observed_at if user_hidden_from_timeline else None
-                    storage_read_at = _as_aware_utc(storage_current["last_read_at"])
-                    if last_read_at is not None and (storage_read_at is None or last_read_at > storage_read_at):
-                        storage_values["last_read_at"] = last_read_at
                     storage_input_at = _as_aware_utc(storage_current["last_user_input_at"])
                     if last_user_input_at is not None and (storage_input_at is None or last_user_input_at > storage_input_at):
                         storage_values["last_user_input_at"] = last_user_input_at
-                    # A replayed (equal or older) max-write changes nothing; don't
-                    # write or advance the commit sequence for it.
                     changed = set(storage_values) != {"updated_at"}
                     if changed:
                         connection.execute(
@@ -1674,14 +1639,14 @@ class SessionsMixin:
                     return {
                         "found": True,
                         "preferences": {
-                            "user_state": str(storage_values.get("user_state", storage_current["user_state"]) or "active"),
                             "notification_muted": bool(storage_values.get("notification_muted", storage_current["notification_muted"])),
                             "user_hidden_from_timeline": (
                                 user_hidden_from_timeline
                                 if user_hidden_from_timeline is not None
                                 else bool(storage_current["user_hidden_from_timeline"])
                             ),
-                            "last_read_at": _encode_datetime(storage_values.get("last_read_at") or storage_read_at),
+                            "last_read_at": None,
+                            "done_at": None,
                             "last_user_input_at": _encode_datetime(storage_values.get("last_user_input_at") or storage_input_at),
                         },
                         "updated": changed,
@@ -1692,33 +1657,65 @@ class SessionsMixin:
                     "preferences": None,
                     "commit_seq": str(_current_commit_seq(connection)),
                 }
+
+            current_result_at = _as_aware_utc(current["last_console_result_at"])
+            if last_read_at is not None and current_result_at is not None and last_read_at > current_result_at:
+                return {
+                    "found": True,
+                    "read_through_rejected": True,
+                    "preferences": None,
+                    "commit_seq": str(_current_commit_seq(connection)),
+                }
+
             values: dict[str, Any] = {}
-            if user_state is not None and user_state != str(current["user_state"] or "active"):
-                values["user_state"] = user_state
-                values["user_state_at"] = observed_at
             if notification_muted is not None and notification_muted != bool(current["notification_muted"]):
                 values["notification_muted"] = int(notification_muted)
             if user_hidden_from_timeline is not None and user_hidden_from_timeline != bool(current["user_hidden_from_timeline"]):
                 values["user_hidden_from_timeline"] = int(user_hidden_from_timeline)
                 values["user_hidden_at"] = observed_at if user_hidden_from_timeline else None
+
             current_read_at = _as_aware_utc(current["last_read_at"])
-            # Mark-read is a max-write: read_through never moves last_read_at
-            # backwards, and an already-read session is a true no-op.
-            if last_read_at is not None and (current_read_at is None or last_read_at > current_read_at):
+            current_done_at = _as_aware_utc(current["done_at"])
+            effective_read_at = current_read_at
+            effective_done_at = current_done_at
+
+            if last_read_at is not None and (effective_read_at is None or last_read_at > effective_read_at):
                 values["last_read_at"] = last_read_at
-            # Same max-write for the owner's last composer input.
+                effective_read_at = last_read_at
+
+            if done is True:
+                # Done is bounded to what the client observed when `done_through`
+                # is provided so a newer Console result that landed milliseconds
+                # earlier stays Open and Unread.
+                target_done_at = (
+                    done_through
+                    if done_through is not None
+                    else (max(observed_at, current_result_at) if current_result_at is not None else observed_at)
+                )
+                if effective_done_at is None or target_done_at > effective_done_at:
+                    values["done_at"] = target_done_at
+                    effective_done_at = target_done_at
+                # Marking Done also acknowledges unread through what was seen.
+                ack_through = done_through if done_through is not None else current_result_at
+                if ack_through is not None and (effective_read_at is None or ack_through > effective_read_at):
+                    values["last_read_at"] = ack_through
+                    effective_read_at = ack_through
+            elif done is False:
+                if current_done_at is not None:
+                    values["done_at"] = None
+                    effective_done_at = None
+
+            # Max-write for the owner's last composer input.
             current_input_at = _as_aware_utc(current["last_user_input_at"])
             if last_user_input_at is not None and (current_input_at is None or last_user_input_at > current_input_at):
                 values["last_user_input_at"] = last_user_input_at
             if values:
                 values["updated_at"] = observed_at
                 connection.execute(update(table).where(table.c.session_id == session_id).values(**values))
-            # Reconcile the durable preferences even when the live value is
-            # already correct: a repeated action must repair an older divergent
-            # storage projection rather than remain a false no-op.
+            # Reconcile durable storage preferences (StorageSession carries
+            # notification_muted, user_hidden_from_timeline, user_hidden_at, last_user_input_at).
             storage_values = {
-                key: values.get(key, current[key])
-                for key in ("user_state", "notification_muted", "user_hidden_from_timeline", "user_hidden_at", "last_read_at")
+                key: values.get(key, current[key]) for key in ("notification_muted", "user_hidden_from_timeline", "user_hidden_at")
             }
             storage_table = StorageSession.__table__
             storage_changed = connection.execute(
@@ -1730,7 +1727,6 @@ class SessionsMixin:
                 .values(**storage_values, updated_at=observed_at)
             ).rowcount
             if last_user_input_at is not None:
-                # Max-write, not reconcile: never move the archived stamp backwards.
                 storage_changed += connection.execute(
                     update(storage_table)
                     .where(
@@ -1754,13 +1750,12 @@ class SessionsMixin:
             return {
                 "found": True,
                 "preferences": {
-                    "user_state": user_state if user_state is not None else str(current["user_state"] or "active"),
-                    "user_state_at": _encode_datetime(observed_at if "user_state" in values else current["user_state_at"]),
                     "notification_muted": (notification_muted if notification_muted is not None else bool(current["notification_muted"])),
                     "user_hidden_from_timeline": (
                         user_hidden_from_timeline if user_hidden_from_timeline is not None else bool(current["user_hidden_from_timeline"])
                     ),
-                    "last_read_at": _encode_datetime(values.get("last_read_at") or current_read_at),
+                    "last_read_at": _encode_datetime(effective_read_at),
+                    "done_at": _encode_datetime(effective_done_at),
                     "last_user_input_at": _encode_datetime(values.get("last_user_input_at") or current_input_at),
                 },
                 "updated": changed,

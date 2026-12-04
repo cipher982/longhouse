@@ -172,7 +172,6 @@ private struct TimelineOpenFixtureSession: Identifiable {
             summary: "Fixture transcript",
             summaryStatus: nil,
             summaryTitle: nil,
-            userState: "active",
             status: nil,
             displayPhase: statusLabel,
             presenceTool: nil,

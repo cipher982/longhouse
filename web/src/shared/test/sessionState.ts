@@ -15,6 +15,7 @@ type SessionStateOptions = {
   unread?: boolean;
   lastResultAt?: string | null;
   lastResultOutcome?: string | null;
+  doneAt?: string | null;
   activityValidUntil?: string | null;
   hostState?: NonNullable<SessionStateFacts["host"]>["state"];
   launchState?: NonNullable<SessionStateFacts["launch"]>["state"] | null;
@@ -94,14 +95,21 @@ export function makeSessionStateFacts(options: SessionStateOptions = {}): Sessio
 
   // Mirror the server's _working_set rule so fixtures cannot drift from it.
   const terminalAttached = options.terminalAttached ?? null;
+  const doneAt = options.doneAt ?? null;
+  const lastResultAt = options.lastResultAt ?? null;
+  const consoleDoneCoversResult =
+    doneAt != null && (lastResultAt == null || Date.parse(lastResultAt) <= Date.parse(doneAt));
   const workingSet: SessionStateFacts["working_set"] = options.closed
     ? "history"
-    : options.pendingInteraction
-      || activity === "thinking"
-      || activity === "executing"
-      || terminalAttached === true
+    : options.pendingInteraction || activity === "thinking" || activity === "executing"
       ? "open"
-      : "history";
+      : mode === "console"
+        ? consoleDoneCoversResult
+          ? "history"
+          : "open"
+        : terminalAttached === true
+          ? "open"
+          : "history";
 
   // Mirror the server's `_project_run`: a launch that has not landed yet has no
   // run row, and the projector reports its run as `starting` rather than
@@ -126,7 +134,7 @@ export function makeSessionStateFacts(options: SessionStateOptions = {}): Sessio
       : null,
     run: launchInFlight
       ? { lifecycle: "starting" }
-      : options.closed
+      : options.closed || (mode === "console" && activity !== "thinking" && activity !== "executing")
         ? { lifecycle: "ended" }
         : { lifecycle: "running" },
     activity: {
@@ -136,9 +144,10 @@ export function makeSessionStateFacts(options: SessionStateOptions = {}): Sessio
       valid_until: options.activityValidUntil ?? null,
     },
     working_set: workingSet,
-    unread: options.unread ?? false,
-    last_result_at: options.lastResultAt ?? null,
+    unread: workingSet === "open" && (options.unread ?? false),
+    last_result_at: lastResultAt,
     last_result_outcome: options.lastResultOutcome ?? null,
+    done_at: doneAt,
     control: {
       ownership: access === "live_control" || access === "reattach" ? "owned" : "unowned",
       terminal_attached: terminalAttached,

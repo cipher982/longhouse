@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildInboxLayout, isOnShelf } from "../timelineInboxModel";
+import { buildInboxLayout, canMarkSessionDone, isOnShelf } from "../timelineInboxModel";
 import type {
   AgentSession,
   SessionCapabilities,
@@ -704,24 +704,22 @@ describe("buildInboxLayout", () => {
   });
 });
 
-describe("unread band", () => {
+describe("console desk lifecycle (Open + inline unread + Done)", () => {
   const fixedNow = Date.parse("2026-05-18T12:00:00Z");
 
-  it("carves unread cards out of History, never the shelf", () => {
+  it("keeps finished open Console sessions in Open with inline unread instead of a separate band", () => {
     const cards = [
-      // Running unread session stays on the shelf, not the band.
       makeCard({
         id: "unread-running",
         repo: "zerg",
         startedAt: "2026-05-18T11:00:00Z",
         state: makeSessionStateFacts({
+          mode: "console",
           activity: "executing",
           unread: true,
           lastResultAt: "2026-05-18T10:30:00Z",
         }),
       }),
-      // Open-disposition finished Console session: would land in History
-      // without the carve-out (the ghost the review flagged).
       makeCard({
         id: "unread-open",
         repo: "zerg",
@@ -733,50 +731,88 @@ describe("unread band", () => {
           lastResultOutcome: "completed",
         }),
       }),
-      // Closed unread sessions move out of History into the band.
       makeCard({
-        id: "unread-closed",
+        id: "done-console",
         repo: "alpha",
         startedAt: "2026-05-18T08:00:00Z",
-        closed: true,
         state: makeSessionStateFacts({
           mode: "console",
-          closed: true,
-          unread: true,
-          lastResultAt: "2026-05-18T11:30:00Z",
-          lastResultOutcome: "failed",
-        }),
-      }),
-      makeCard({ id: "plain-active", repo: "zerg", startedAt: "2026-05-18T07:00:00Z" }),
-    ];
-    const layout = buildInboxLayout(cards, undefined, fixedNow);
-
-    expect(layout.shelf.map((s) => s.thread_id)).toEqual(["unread-running"]);
-    // Sorted by result completion desc — the just-finished lands on top.
-    expect(layout.unread.map((s) => s.thread_id)).toEqual(["unread-closed", "unread-open"]);
-    // Never duplicated into History.
-    const historyIds = layout.history.flatMap((g) => g.sessions.map((s) => s.thread_id));
-    expect(historyIds).toEqual(["plain-active"]);
-  });
-
-  it("read sessions remain in History", () => {
-    const cards = [
-      makeCard({
-        id: "read-closed",
-        repo: "alpha",
-        startedAt: "2026-05-18T08:00:00Z",
-        closed: true,
-        state: makeSessionStateFacts({
-          mode: "console",
-          closed: true,
-          unread: false,
-          lastResultAt: "2026-05-18T09:00:00Z",
+          doneAt: "2026-05-18T11:30:00Z",
+          lastResultAt: "2026-05-18T11:00:00Z",
           lastResultOutcome: "completed",
         }),
       }),
+      makeCard({ id: "plain-history", repo: "zerg", startedAt: "2026-05-18T07:00:00Z" }),
     ];
     const layout = buildInboxLayout(cards, undefined, fixedNow);
-    expect(layout.unread).toEqual([]);
-    expect(layout.history.flatMap((g) => g.sessions.map((s) => s.thread_id))).toEqual(["read-closed"]);
+
+    expect(layout.shelf.map((s) => s.thread_id)).toEqual(["unread-running", "unread-open"]);
+    expect(layout.shelf[1].head.session_state.unread).toBe(true);
+    const historyIds = layout.history.flatMap((g) => g.sessions.map((s) => s.thread_id));
+    expect(historyIds).toEqual(["done-console", "plain-history"]);
+  });
+
+  it("sorts just-done Console sessions by done_at desc in History", () => {
+    const cards = [
+      makeCard({
+        id: "older-start-just-done",
+        repo: "zerg",
+        startedAt: "2026-05-10T08:00:00Z",
+        state: makeSessionStateFacts({
+          mode: "console",
+          doneAt: "2026-05-18T11:45:00Z",
+          lastResultAt: "2026-05-18T11:00:00Z",
+        }),
+      }),
+      makeCard({
+        id: "newer-start-not-done",
+        repo: "zerg",
+        startedAt: "2026-05-18T10:00:00Z",
+      }),
+    ];
+    const layout = buildInboxLayout(cards, undefined, fixedNow);
+    expect(layout.history[0].sessions.map((s) => s.thread_id)).toEqual([
+      "older-start-just-done",
+      "newer-start-not-done",
+    ]);
+  });
+
+  it("only allows marking Done on idle open Console sessions", () => {
+    const idleOpenConsole = makeCard({
+      id: "c-idle",
+      repo: "zerg",
+      startedAt: "2026-05-18T10:00:00Z",
+      state: makeSessionStateFacts({ mode: "console", activity: "quiescent" }),
+    });
+    const busyConsole = makeCard({
+      id: "c-busy",
+      repo: "zerg",
+      startedAt: "2026-05-18T10:00:00Z",
+      state: makeSessionStateFacts({ mode: "console", activity: "executing" }),
+    });
+    const blockedConsole = makeCard({
+      id: "c-blocked",
+      repo: "zerg",
+      startedAt: "2026-05-18T10:00:00Z",
+      state: makeSessionStateFacts({ mode: "console", activity: "quiescent", pendingInteraction: true }),
+    });
+    const doneConsole = makeCard({
+      id: "c-done",
+      repo: "zerg",
+      startedAt: "2026-05-18T10:00:00Z",
+      state: makeSessionStateFacts({ mode: "console", doneAt: "2026-05-18T11:00:00Z" }),
+    });
+    const openHelm = makeCard({
+      id: "h-open",
+      repo: "zerg",
+      startedAt: "2026-05-18T10:00:00Z",
+      state: makeSessionStateFacts({ mode: "helm", terminalAttached: true, activity: "quiescent" }),
+    });
+
+    expect(canMarkSessionDone(idleOpenConsole)).toBe(true);
+    expect(canMarkSessionDone(busyConsole)).toBe(false);
+    expect(canMarkSessionDone(blockedConsole)).toBe(false);
+    expect(canMarkSessionDone(doneConsole)).toBe(false);
+    expect(canMarkSessionDone(openHelm)).toBe(false);
   });
 });

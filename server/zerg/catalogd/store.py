@@ -355,6 +355,28 @@ def _empty_human_helm_is_open(
     return and_(session_id.in_(possibly_open_ids), live)
 
 
+def _console_session_is_desk_open(*, session_id, prefix: str) -> Any:
+    """Console sessions stay in Open until explicitly marked Done covering the latest result."""
+
+    catalog = LiveSessionCatalog.__table__.alias(f"{prefix}_console_desk")
+    return (
+        select(catalog.c.session_id)
+        .where(
+            catalog.c.session_id == session_id,
+            catalog.c.origin_kind == "console",
+            catalog.c.closed_at.is_(None),
+            or_(
+                catalog.c.done_at.is_(None),
+                and_(
+                    catalog.c.last_console_result_at.is_not(None),
+                    catalog.c.last_console_result_at > catalog.c.done_at,
+                ),
+            ),
+        )
+        .exists()
+    )
+
+
 def _timeline_current_work_is_open(
     *,
     session_id,
@@ -424,6 +446,10 @@ def _timeline_current_work_is_open(
                 prefix="timeline_open_console",
                 fresh_after=console_fresh_after,
             ),
+            _console_session_is_desk_open(
+                session_id=session_id,
+                prefix="timeline_open_console_desk",
+            ),
         ),
     )
 
@@ -454,6 +480,7 @@ def _timeline_possibly_open_session_ids(
     delegation = FactHead.__table__.alias("timeline_possibly_open_delegation")
     interaction = LiveInteractionRequest.__table__.alias("timeline_possibly_open_interaction")
     turn = LiveConsoleTurn.__table__.alias("timeline_possibly_open_turn")
+    console_desk = LiveSessionCatalog.__table__.alias("timeline_possibly_open_console_desk")
     control_valid_until = func.julianday(control.c.observed_at) + (
         cast(func.json_extract(control.c.value_json, "$.lease_ttl_ms"), Float) / 86_400_000.0
     )
@@ -495,6 +522,18 @@ def _timeline_possibly_open_session_ids(
             turn.c.state.in_(("queued", "starting", "active", "draining")),
             turn.c.terminal_at.is_(None),
             turn.c.updated_at > console_fresh_after,
+        ),
+        select(console_desk.c.session_id).where(
+            only(console_desk),
+            console_desk.c.origin_kind == "console",
+            console_desk.c.closed_at.is_(None),
+            or_(
+                console_desk.c.done_at.is_(None),
+                and_(
+                    console_desk.c.last_console_result_at.is_not(None),
+                    console_desk.c.last_console_result_at > console_desk.c.done_at,
+                ),
+            ),
         ),
     )
 
@@ -2694,11 +2733,10 @@ def _storage_catalog_compat_row(row) -> dict[str, Any]:
         "first_user_message_preview": row["first_user_message_preview"],
         "transcript_revision": int(row["transcript_revision"]),
         "summary_revision": 0,
-        "user_state": str(row["user_state"]),
-        "user_state_at": row["updated_at"],
-        "last_console_result_at": row["last_console_result_at"],
-        "last_console_result_outcome": row["last_console_result_outcome"],
-        "last_read_at": row["last_read_at"],
+        "last_console_result_at": None,
+        "last_console_result_outcome": None,
+        "last_read_at": None,
+        "done_at": None,
         "last_user_input_at": row["last_user_input_at"],
         "turn_state": row.get("turn_state"),
         "primary_thread_id": None,
@@ -3412,11 +3450,10 @@ _CATALOG_FIELDS = frozenset(
         "first_user_message_preview",
         "transcript_revision",
         "summary_revision",
-        "user_state",
-        "user_state_at",
         "last_console_result_at",
         "last_console_result_outcome",
         "last_read_at",
+        "done_at",
         "last_user_input_at",
         "turn_state",
         "primary_thread_id",
@@ -4327,7 +4364,6 @@ def _storage_session_dto(row) -> dict[str, Any]:
         "render_state": str(row["render_state"]),
         "media_state": str(row["media_state"]),
         "missing_media_hashes": list(json.loads(str(row["missing_media_hashes_json"] or "[]"))),
-        "user_state": str(row["user_state"]),
         "notification_muted": bool(row["notification_muted"]),
         "origin_kind": row["origin_kind"],
         "hidden_from_default_timeline": bool(row["hidden_from_default_timeline"]),
@@ -5070,7 +5106,6 @@ def _active_session_ids(connection, *, limit: int, days_back: int, observed_at: 
         .join(catalog, catalog.c.session_id == live.c.session_id)
         .where(
             live.c.state.notin_(("missing", "ended")),
-            catalog.c.user_state.notin_(("archived", "snoozed")),
             catalog.c.user_hidden_from_timeline == 0,
             live.c.last_seen_at >= cutoff,
         )
@@ -7646,8 +7681,9 @@ def _projector_repair_predicates() -> SimpleNamespace:
 
     sessions = StorageSession.__table__
     states = ProjectorState.__table__
+    tombstones = LiveSessionTombstone.__table__
     eligible = (
-        sessions.c.user_state != "deleted",
+        ~select(tombstones.c.session_id).where(tombstones.c.session_id == sessions.c.session_id).exists(),
         sessions.c.current_render_generation.is_not(None),
         sessions.c.render_state == "ready",
     )

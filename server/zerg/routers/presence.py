@@ -55,7 +55,6 @@ from zerg.database import live_store_configured
 from zerg.dependencies.agents_auth import verify_agents_caller
 from zerg.dependencies.request_db import no_request_db
 from zerg.managed_phase_contract import managed_phase_definitions
-from zerg.models.agents import AgentSession
 from zerg.services.apns_sender import NOTIFICATION_CHANNEL_APNS_IOS
 from zerg.services.apns_sender import clear_live_activity_push_stamp
 from zerg.services.apns_sender import clear_session_attention_resolution_stamp
@@ -96,9 +95,6 @@ router = APIRouter(prefix="/agents", tags=["agents"])
 # is local-health-only and never posted as presence.
 VALID_STATES = frozenset(item.normalized_raw_phase for item in managed_phase_definitions() if not item.local_health_only)
 _HOT_PRESENCE_QUEUE_TIMEOUT_SECONDS = 2.0
-
-# States that trigger auto-resume of snoozed sessions (genuine work restart)
-_AUTO_RESUME_STATES = {"thinking", "running"}
 
 
 _settings = get_settings()
@@ -311,7 +307,6 @@ async def upsert_presence(
             )
         )
 
-    auto_resume = payload.state in _AUTO_RESUME_STATES
     _now = now
     session_uuid: UUID | None
     try:
@@ -345,19 +340,6 @@ async def upsert_presence(
         canonical_presence_state = (
             current_presence_state_for_session(write_db, session_uuid, now=_now) if session_uuid is not None else None
         )
-        if (
-            auto_resume
-            and runtime_key in ingest_result.updated_runtime_keys
-            and canonical_presence_state in _AUTO_RESUME_STATES
-            and session_uuid is not None
-        ):
-            write_db.query(AgentSession).filter(
-                AgentSession.id == session_uuid,
-                AgentSession.user_state == "snoozed",
-            ).update(
-                {"user_state": "active", "user_state_at": _now},
-                synchronize_session=False,
-            )
         attention_push = prepare_session_attention_push(
             write_db,
             owner_id=owner_id,

@@ -89,13 +89,13 @@ def _one(connection: sqlite3.Connection, query: str, parameters: tuple = ()) -> 
 def _session(connection: sqlite3.Connection, session_id: str) -> dict[str, Any]:
     session = _one(
         connection,
-        "SELECT current_render_generation, render_state, user_state FROM sessions WHERE session_id = ?",
+        "SELECT current_render_generation, render_state FROM sessions WHERE session_id = ?",
         (session_id,),
     )
     tombstone = _one(connection, "SELECT deletion_revision FROM session_tombstones WHERE session_id = ?", (session_id,))
     lifecycle = (
         "tombstoned"
-        if tombstone is not None or (session is not None and session["user_state"] == "deleted")
+        if tombstone is not None
         else "missing"
         if session is None
         else "retired"

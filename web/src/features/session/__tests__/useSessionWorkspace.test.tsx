@@ -314,9 +314,9 @@ describe("useSessionWorkspace", () => {
   });
 
   it.each([
-    { closed: true, userState: "active" },
-    { closed: false, userState: "parked" },
-  ])("stops workspace and transcript polling for stale pending interactions when closed=$closed and user=$userState", ({ closed, userState }) => {
+    { closed: true, launchState: undefined },
+    { closed: false, launchState: "failed" as const },
+  ])("stops workspace and transcript polling for stale pending interactions when closed=$closed and launchState=$launchState", ({ closed, launchState }) => {
     let handlers: { onConnected?: () => void } | undefined;
     streamMocks.connectSessionWorkspaceStream.mockImplementation((_sessionId, nextHandlers) => {
       handlers = nextHandlers;
@@ -324,7 +324,6 @@ describe("useSessionWorkspace", () => {
     });
     const activeSession = {
       ...baseSession,
-      user_state: "active",
       session_state: makeSessionStateFacts({
         mode: "console",
         pendingInteraction: true,
@@ -339,11 +338,14 @@ describe("useSessionWorkspace", () => {
 
     const inactiveSession = {
       ...activeSession,
-      user_state: userState,
-      session_state: {
-        ...activeSession.session_state,
-        disposition: { state: closed ? "closed" : "open" },
-      },
+      session_state: makeSessionStateFacts({
+        mode: "console",
+        closed,
+        launchState,
+        pendingInteraction: true,
+        activity: "quiescent",
+        observedAt: "2026-07-20T12:00:00Z",
+      }),
     };
     seedHookMocks(0, inactiveSession);
     rerender();

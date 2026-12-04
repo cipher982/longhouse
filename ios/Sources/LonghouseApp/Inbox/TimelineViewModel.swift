@@ -11,9 +11,19 @@ protocol TimelineSessionsClient: Sendable {
         limit: Int,
         deviceId: String?
     ) async throws -> [SessionSummary]
+    func setSessionDone(id: String, done: Bool, doneThrough: String?) async throws
+}
+
+extension TimelineSessionsClient {
+    func setSessionDone(id: String, done: Bool, doneThrough: String?) async throws {}
 }
 
 extension LonghouseAPI: TimelineSessionsClient {}
+
+struct TimelineDoneToast: Equatable, Sendable {
+    let sessionId: String
+    let title: String
+}
 
 struct TimelineSessionsStreamSource: Sendable {
     let start: @Sendable () async -> AsyncStream<TimelineSessionsStream.Event>
@@ -59,6 +69,11 @@ final class TimelineViewModel: ObservableObject {
     /// True while a foreground or stale-cache refresh is in flight so Hearth
     /// suppresses pre-background working flames until fresh server truth lands.
     @Published private(set) var isRevalidatingAfterBackground = false
+    /// Undo toast shown briefly after the owner marks an Open Console session Done.
+    @Published private(set) var doneToast: TimelineDoneToast?
+
+    private var doneToastDismissTask: Task<Void, Never>?
+    private var previousDoneSnapshots: [String: SessionSummary] = [:]
 
     private var backgroundedAt: Date?
     private var revalidationGeneration: UInt64 = 0
@@ -641,6 +656,124 @@ final class TimelineViewModel: ObservableObject {
         if deviceId == nil {
             schedulePersist(sessions: current, appState: appState)
             reloadWidgetTimelineIfNeeded()
+        }
+    }
+
+    func markSessionDone(_ session: SessionSummary, using appState: AppState) {
+        guard let api = apiFactory(appState.serverURL) else { return }
+        let previous = currentSessions().first(where: { $0.id == session.id }) ?? session
+        previousDoneSnapshots[session.id] = previous
+        let nowIso = ISO8601DateFormatter().string(from: Date())
+        applyOptimisticDone(sessionId: session.id, done: true, doneAt: nowIso, appState: appState)
+        showDoneToast(TimelineDoneToast(sessionId: session.id, title: session.title))
+        Task { [weak self] in
+            do {
+                try await api.setSessionDone(
+                    id: session.id,
+                    done: true,
+                    doneThrough: session.stateFacts.lastResultAt
+                )
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.logger.error("mark done failed session=\(session.id, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    if let snapshot = self.previousDoneSnapshots.removeValue(forKey: session.id) {
+                        self.replaceResidentSession(snapshot, appState: appState)
+                    }
+                    if self.doneToast?.sessionId == session.id {
+                        self.doneToast = nil
+                    }
+                }
+            }
+        }
+    }
+
+    func undoMarkDone(using appState: AppState) {
+        guard let toast = doneToast else { return }
+        doneToastDismissTask?.cancel()
+        doneToast = nil
+        let sessionId = toast.sessionId
+        if let snapshot = previousDoneSnapshots.removeValue(forKey: sessionId) {
+            replaceResidentSession(snapshot, appState: appState)
+        } else {
+            applyOptimisticDone(sessionId: sessionId, done: false, doneAt: nil, appState: appState)
+        }
+        guard let api = apiFactory(appState.serverURL) else { return }
+        Task { [weak self] in
+            do {
+                try await api.setSessionDone(id: sessionId, done: false, doneThrough: nil)
+            } catch {
+                await MainActor.run {
+                    self?.logger.error("undo done failed session=\(sessionId, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                }
+            }
+        }
+    }
+
+    func reopenSession(_ session: SessionSummary, using appState: AppState) {
+        guard let api = apiFactory(appState.serverURL) else { return }
+        let previous = currentSessions().first(where: { $0.id == session.id }) ?? session
+        applyOptimisticDone(sessionId: session.id, done: false, doneAt: nil, appState: appState)
+        Task { [weak self] in
+            do {
+                try await api.setSessionDone(id: session.id, done: false, doneThrough: nil)
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.logger.error("reopen failed session=\(session.id, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    self.replaceResidentSession(previous, appState: appState)
+                }
+            }
+        }
+    }
+
+    func dismissDoneToast() {
+        doneToastDismissTask?.cancel()
+        doneToast = nil
+    }
+
+    private func showDoneToast(_ toast: TimelineDoneToast) {
+        doneToastDismissTask?.cancel()
+        doneToast = toast
+        doneToastDismissTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if self?.doneToast == toast {
+                    self?.doneToast = nil
+                }
+            }
+        }
+    }
+
+    private func applyOptimisticDone(sessionId: String, done: Bool, doneAt: String?, appState: AppState) {
+        var current = currentSessions()
+        guard let idx = current.firstIndex(where: { $0.id == sessionId }) else { return }
+        var updated = current[idx]
+        updated.stateFacts.workingSet = done ? "history" : "open"
+        updated.stateFacts.doneAt = done ? doneAt : nil
+        if done {
+            updated.stateFacts.unread = false
+        }
+        current[idx] = updated
+        current = timelineDisplayOrder(current)
+        applySessions(current, source: "optimistic_done")
+        if deviceId == nil {
+            schedulePersist(sessions: current, appState: appState)
+        }
+    }
+
+    private func replaceResidentSession(_ session: SessionSummary, appState: AppState) {
+        var current = currentSessions()
+        if let idx = current.firstIndex(where: { $0.id == session.id }) {
+            current[idx] = session
+        } else {
+            current.append(session)
+        }
+        current = timelineDisplayOrder(current)
+        applySessions(current, source: "optimistic_revert")
+        if deviceId == nil {
+            schedulePersist(sessions: current, appState: appState)
         }
     }
 

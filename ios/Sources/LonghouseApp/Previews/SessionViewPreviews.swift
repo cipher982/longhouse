@@ -101,7 +101,6 @@ private extension SessionDetail {
           "title": "Backup Architecture Restore",
           "summaryTitle": "Backup Architecture Restore",
           "presenceState": "\(executing ? "running" : "idle")",
-          "userState": "active",
           "homeLabel": "\(homeLabel)",
           "capabilities": {
             "canFollowUp": \(canFollowUp),

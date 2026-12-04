@@ -16,6 +16,7 @@ struct SessionView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
+    @Environment(\.dismiss) private var dismiss
     @StateObject private var viewModel = SessionViewModel()
     @StateObject private var liveActivityManager = SessionLiveActivityManager()
     @State private var composerText: String = ""
@@ -399,6 +400,33 @@ struct SessionView: View {
     // the blurred ghost controls seen in the cold-open transition.
     private var overflowMenu: some View {
         Menu {
+            if let detail = viewModel.detail, detail.stateFacts.mode == "console" {
+                if detail.stateFacts.workingSet == "open" {
+                    Button {
+                        Task {
+                            let ok = await viewModel.setSessionDone(true, sessionId: detail.id, appState: appState)
+                            if ok {
+                                dismiss()
+                            }
+                        }
+                    } label: {
+                        Label("Mark Done", systemImage: "checkmark.circle")
+                    }
+                    .disabled(!detail.stateFacts.canMarkConsoleDone)
+                    .accessibilityIdentifier("session-done-button")
+                    Divider()
+                } else if detail.stateFacts.canReopenConsole {
+                    Button {
+                        Task {
+                            _ = await viewModel.setSessionDone(false, sessionId: detail.id, appState: appState)
+                        }
+                    } label: {
+                        Label("Move back to Open", systemImage: "arrow.uturn.backward.circle")
+                    }
+                    .accessibilityIdentifier("session-reopen-button")
+                    Divider()
+                }
+            }
             Button {
                 bugReportSavedPending = false
                 bugReportSessionToOpen = nil

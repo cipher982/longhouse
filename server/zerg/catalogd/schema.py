@@ -16,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
+from datetime import timedelta
 from pathlib import Path
 
 from sqlalchemy import BigInteger
@@ -59,6 +60,7 @@ SESSION_RENDER_STATE_GENERATION = "session-render-state-v1"
 SUBAGENT_PARENT_GENERATION = "subagent-parent-retired-v1"
 HUMAN_ROOT_WORKER_FLAG_GENERATION = "human-root-worker-flag-v1"
 VOCABULARY_GENERATION = "turn-step-follow-up-v1"
+CONSOLE_DONE_GENERATION = "console-done-v1"
 
 
 class CatalogSchemaError(RuntimeError):
@@ -123,6 +125,8 @@ catalog_meta = Table(
     Column("human_root_worker_flag_generation", Text, nullable=True),
     # One-shot rename of stored vocabulary (step.* facts, follow_up intent); additive.
     Column("vocabulary_generation", Text, nullable=True),
+    # One-shot Console done_at backfill + user_state/storage-unread retirement; additive.
+    Column("console_done_generation", Text, nullable=True),
     # JSON {table: ISO time} of each table's last statistics refresh.
     # Additive; startup refreshes only tables whose entry is old (server.py).
     Column("planner_statistics_json", Text, nullable=True),
@@ -884,6 +888,168 @@ def _rename_vocabulary_rows(connection: Connection) -> None:
         connection.exec_driver_sql("UPDATE live_session_input_receipts SET intent = 'follow_up' WHERE intent = 'queue'")
 
 
+def _drop_indexes_using_columns(connection: Connection, table_name: str, dropped_columns: set[str]) -> None:
+    """Drop SQLite indexes referencing columns we are about to drop."""
+
+    index_rows = connection.exec_driver_sql(f'PRAGMA index_list("{table_name}")').all()
+    for row in index_rows:
+        index_name = str(row[1])
+        origin = str(row[3] or "")
+        # Skip SQLite internal autoindexes (primary key / unique constraints).
+        if origin != "c":
+            continue
+        info_rows = connection.exec_driver_sql(f'PRAGMA index_info("{index_name}")').all()
+        index_cols = {str(info[2]) for info in info_rows if info[2] is not None}
+        if index_cols & dropped_columns:
+            connection.exec_driver_sql(f'DROP INDEX IF EXISTS "{index_name}"')
+
+
+def _reconcile_console_done_and_drop_user_state(engine: Engine) -> None:
+    """One-shot migration: Console done_at backfill + retire user_state and dead storage unread columns.
+
+    Gated by ``catalog_meta.console_done_generation`` so ``CATALOG_SCHEMA_VERSION``
+    stays at 5 (see comment at top of file). Runs after additive columns exist and
+    before ``_create_declared_indexes`` so dropped indexes are rebuilt cleanly.
+    """
+
+    with engine.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            meta_row = connection.execute(select(catalog_meta.c.console_done_generation).where(catalog_meta.c.singleton == 1)).first()
+            if meta_row is None or meta_row[0] == CONSOLE_DONE_GENERATION:
+                connection.rollback()
+                return
+
+            now = datetime.now(UTC)
+            now_iso = now.isoformat()
+            unread_cutoff_iso = (now - timedelta(days=30)).isoformat()
+            inspector = inspect(connection)
+            tables = set(inspector.get_table_names())
+
+            if "live_session_catalog" in tables:
+                cat_cols = {col["name"] for col in inspector.get_columns("live_session_catalog")}
+                # 1. Migrate archived/snoozed rows to user_hidden_from_timeline=1 before dropping user_state.
+                if "user_state" in cat_cols:
+                    connection.exec_driver_sql(
+                        "UPDATE live_session_catalog "
+                        "SET user_hidden_from_timeline = 1, "
+                        "    user_hidden_at = COALESCE(user_hidden_at, updated_at, ?) "
+                        "WHERE user_state IN ('archived', 'snoozed') "
+                        "  AND COALESCE(user_hidden_from_timeline, 0) = 0",
+                        (now_iso,),
+                    )
+                    if "live_timeline_cards" in tables:
+                        connection.exec_driver_sql(
+                            "UPDATE live_timeline_cards "
+                            "SET user_hidden_from_timeline = 1, "
+                            "    user_hidden_at = COALESCE(user_hidden_at, ?) "
+                            "WHERE session_id IN ("
+                            "    SELECT session_id FROM live_session_catalog "
+                            "    WHERE user_state IN ('archived', 'snoozed')"
+                            ") AND COALESCE(user_hidden_from_timeline, 0) = 0",
+                            (now_iso,),
+                        )
+
+                # 2. Unify Console origin_kind so SQL and Python/Rust agree on mode == "console".
+                if "live_session_launch_attempts" in tables:
+                    connection.exec_driver_sql(
+                        "UPDATE live_session_catalog "
+                        "SET origin_kind = 'console' "
+                        "WHERE origin_kind IS NULL "
+                        "  AND ("
+                        "    EXISTS ("
+                        "      SELECT 1 FROM live_session_launch_attempts la "
+                        "      WHERE la.session_id = live_session_catalog.session_id "
+                        "        AND la.execution_lifetime = 'one_shot'"
+                        "    ) OR ("
+                        "      launch_surface IN ('web', 'ios', 'api') "
+                        "      AND NOT EXISTS ("
+                        "        SELECT 1 FROM live_session_launch_attempts la "
+                        "        WHERE la.session_id = live_session_catalog.session_id "
+                        "          AND la.execution_lifetime = 'live_control'"
+                        "      )"
+                        "    )"
+                        "  )"
+                    )
+                else:
+                    connection.exec_driver_sql(
+                        "UPDATE live_session_catalog "
+                        "SET origin_kind = 'console' "
+                        "WHERE origin_kind IS NULL AND launch_surface IN ('web', 'ios', 'api')"
+                    )
+
+                # 3. Backfill done_at: mark historical rows done, leaving only active/pending
+                #    or recently unread non-hidden human Console sessions open.
+                active_turn_clause = (
+                    "EXISTS (SELECT 1 FROM live_console_turns t "
+                    "WHERE t.session_id = live_session_catalog.session_id "
+                    "AND t.state IN ('queued', 'starting', 'active', 'draining'))"
+                    if "live_console_turns" in tables
+                    else "0"
+                )
+                pending_interaction_clause = (
+                    "EXISTS (SELECT 1 FROM live_interaction_requests ir "
+                    "WHERE ir.session_id = live_session_catalog.session_id "
+                    "AND ir.status = 'pending')"
+                    if "live_interaction_requests" in tables
+                    else "0"
+                )
+                connection.exec_driver_sql(
+                    "UPDATE live_session_catalog "
+                    "SET done_at = COALESCE(last_console_result_at, last_activity_at, started_at, ?) "
+                    "WHERE done_at IS NULL "
+                    "  AND NOT ("
+                    "    COALESCE(origin_kind, '') = 'console' "
+                    "    AND closed_at IS NULL "
+                    f"    AND ({active_turn_clause} OR {pending_interaction_clause} OR ("
+                    "      COALESCE(hidden_from_default_timeline, 0) = 0 "
+                    "      AND COALESCE(user_hidden_from_timeline, 0) = 0 "
+                    "      AND last_console_result_at IS NOT NULL "
+                    "      AND (last_read_at IS NULL OR last_console_result_at > last_read_at) "
+                    "      AND last_console_result_at >= ?"
+                    "    ))"
+                    "  )",
+                    (now_iso, unread_cutoff_iso),
+                )
+
+                # 4. Drop legacy user_state columns + their indexes from live_session_catalog.
+                cat_drops = {"user_state", "user_state_at"} & cat_cols
+                if cat_drops:
+                    _drop_indexes_using_columns(connection, "live_session_catalog", cat_drops)
+                    for col_name in sorted(cat_drops):
+                        connection.exec_driver_sql(f'ALTER TABLE "live_session_catalog" DROP COLUMN "{col_name}"')
+
+            if "sessions" in tables:
+                st_cols = {col["name"] for col in inspector.get_columns("sessions")}
+                if "user_state" in st_cols:
+                    connection.exec_driver_sql(
+                        "UPDATE sessions "
+                        "SET user_hidden_from_timeline = 1, "
+                        "    user_hidden_at = COALESCE(user_hidden_at, updated_at, ?) "
+                        "WHERE user_state IN ('archived', 'snoozed') "
+                        "  AND COALESCE(user_hidden_from_timeline, 0) = 0",
+                        (now_iso,),
+                    )
+                st_drops = {
+                    "user_state",
+                    "last_console_result_at",
+                    "last_console_result_outcome",
+                    "last_read_at",
+                } & st_cols
+                if st_drops:
+                    _drop_indexes_using_columns(connection, "sessions", st_drops)
+                    for col_name in sorted(st_drops):
+                        connection.exec_driver_sql(f'ALTER TABLE "sessions" DROP COLUMN "{col_name}"')
+
+            connection.execute(
+                catalog_meta.update().where(catalog_meta.c.singleton == 1).values(console_done_generation=CONSOLE_DONE_GENERATION)
+            )
+        except BaseException:
+            connection.rollback()
+            raise
+        connection.commit()
+
+
 def _reconcile_session_render_state(engine: Engine) -> None:
     """Once per catalog, re-derive ``sessions.render_state`` that raw-only commits demoted.
 
@@ -1249,6 +1415,8 @@ def initialize_catalog_schema(engine: Engine) -> CatalogMeta:
         _safe_additive_columns(engine, LiveBase.metadata)
         _safe_additive_columns(engine, CatalogBase.metadata)
         _safe_additive_columns(engine, _catalog_metadata)
+        if has_meta_table:
+            _reconcile_console_done_and_drop_user_state(engine)
         _create_declared_indexes(engine, LiveBase.metadata)
         _create_declared_indexes(engine, CatalogBase.metadata)
         _create_declared_indexes(engine, _catalog_metadata)
@@ -1269,6 +1437,7 @@ def initialize_catalog_schema(engine: Engine) -> CatalogMeta:
                     created_at=now.isoformat(),
                     updated_at=now.isoformat(),
                     fact_reducer_generation=FACT_REDUCER_GENERATION,
+                    console_done_generation=CONSOLE_DONE_GENERATION,
                 )
             )
             connection.exec_driver_sql(f"PRAGMA user_version={CATALOG_SCHEMA_VERSION}")

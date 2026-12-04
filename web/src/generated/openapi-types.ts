@@ -1546,41 +1546,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/timeline/sessions/{session_id}/action": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Set Timeline Session Action */
-        post: operations["set_timeline_session_action_timeline_sessions__session_id__action_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/read": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Mark Timeline Session Read */
-        post: operations["mark_timeline_session_read_timeline_sessions__session_id__read_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/notification-watch": {
+    "/api/timeline/sessions/{session_id}/preferences": {
         parameters: {
             query?: never;
             header?: never;
@@ -1593,25 +1559,8 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Set Timeline Session Notification Watch */
-        patch: operations["set_timeline_session_notification_watch_timeline_sessions__session_id__notification_watch_patch"];
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/timeline-visibility": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** Set Timeline Session Visibility */
-        patch: operations["set_timeline_session_visibility_timeline_sessions__session_id__timeline_visibility_patch"];
+        /** Patch Timeline Session Preferences */
+        patch: operations["patch_timeline_session_preferences_timeline_sessions__session_id__preferences_patch"];
         trace?: never;
     };
     "/api/timeline/sessions/{session_id}": {
@@ -2297,51 +2246,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/agents/sessions/{session_id}/action": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Set Session Action
-         * @description Set user-driven bucket state for a session (park/snooze/archive/resume).
-         */
-        post: operations["set_session_action_agents_sessions__session_id__action_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/read": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Mark Session Read
-         * @description Acknowledge a session's Console results up to the observed read_through.
-         *
-         *     Max-write: last_read_at only moves forward, and only as far as the client
-         *     actually saw. Idempotent — acknowledging an already-read session is a
-         *     no-op, not an error.
-         */
-        post: operations["mark_session_read_agents_sessions__session_id__read_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/notification-watch": {
+    "/api/agents/sessions/{session_id}/preferences": {
         parameters: {
             query?: never;
             header?: never;
@@ -2355,30 +2260,10 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Set Session Notification Watch
-         * @description Mute or unmute session attention notifications.
+         * Patch Session Preferences
+         * @description Update user-owned session preferences (done, read_through, hidden, notification_muted).
          */
-        patch: operations["set_session_notification_watch_agents_sessions__session_id__notification_watch_patch"];
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/timeline-visibility": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /**
-         * Set Session Timeline Visibility
-         * @description Hide or restore one session in the owner's default timeline.
-         */
-        patch: operations["set_session_timeline_visibility_agents_sessions__session_id__timeline_visibility_patch"];
+        patch: operations["patch_session_preferences_agents_sessions__session_id__preferences_patch"];
         trace?: never;
     };
     "/api/agents/sessions/{session_id}": {
@@ -6273,21 +6158,6 @@ export interface components {
             /** Reason */
             reason?: string | null;
         };
-        /** SessionActionRequest */
-        SessionActionRequest: {
-            /**
-             * Action
-             * @description park | snooze | archive | resume
-             */
-            action: string;
-        };
-        /** SessionActionResponse */
-        SessionActionResponse: {
-            /** Session Id */
-            session_id: string;
-            /** User State */
-            user_state: string;
-        };
         /** SessionActivityFacts */
         SessionActivityFacts: {
             /**
@@ -7412,21 +7282,6 @@ export interface components {
              */
             page_anchor?: string | null;
         };
-        /** SessionNotificationWatchRequest */
-        SessionNotificationWatchRequest: {
-            /**
-             * Notification Muted
-             * @description When true, suppress Tier 1/2 pushes for this session.
-             */
-            notification_muted: boolean;
-        };
-        /** SessionNotificationWatchResponse */
-        SessionNotificationWatchResponse: {
-            /** Session Id */
-            session_id: string;
-            /** Notification Muted */
-            notification_muted: boolean;
-        };
         /** SessionPauseQuestionOptionResponse */
         SessionPauseQuestionOptionResponse: {
             /**
@@ -7574,6 +7429,53 @@ export interface components {
              * @default false
              */
             can_respond: boolean;
+        };
+        /** SessionPreferencesResponse */
+        SessionPreferencesResponse: {
+            /** Session Id */
+            session_id: string;
+            /** Done At */
+            done_at?: string | null;
+            /** Last Read At */
+            last_read_at?: string | null;
+            /**
+             * Hidden
+             * @default false
+             */
+            hidden: boolean;
+            /**
+             * Notification Muted
+             * @default false
+             */
+            notification_muted: boolean;
+        };
+        /** SessionPreferencesUpdateRequest */
+        SessionPreferencesUpdateRequest: {
+            /**
+             * Done
+             * @description Move a Console session to History (true) or reopen it into Open (false).
+             */
+            done?: boolean | null;
+            /**
+             * Done Through
+             * @description Optional Console result timestamp observed by the client when marking Done.
+             */
+            done_through?: string | null;
+            /**
+             * Read Through
+             * @description Result timestamp the client observed; max-writes last_read_at.
+             */
+            read_through?: string | null;
+            /**
+             * Hidden
+             * @description Hide or restore the session in default timeline and search.
+             */
+            hidden?: boolean | null;
+            /**
+             * Notification Muted
+             * @description When true, suppress Tier 1/2 pushes for this session.
+             */
+            notification_muted?: boolean | null;
         };
         /** SessionPresentation */
         SessionPresentation: {
@@ -7782,22 +7684,6 @@ export interface components {
              * @description ISO-8601 quota reset timestamp when reported
              */
             resets_at?: string | null;
-        };
-        /** SessionReadRequest */
-        SessionReadRequest: {
-            /**
-             * Read Through
-             * Format: date-time
-             * @description Result timestamp the client observed
-             */
-            read_through: string;
-        };
-        /** SessionReadResponse */
-        SessionReadResponse: {
-            /** Session Id */
-            session_id: string;
-            /** Last Read At */
-            last_read_at: string | null;
         };
         /**
          * SessionRecapResponse
@@ -8168,12 +8054,6 @@ export interface components {
             /** @description Server-derived timeline-card presentation */
             timeline_card: components["schemas"]["TimelineCardPresentationResponse"];
             /**
-             * User State
-             * @description User classification: active|parked|snoozed|archived
-             * @default active
-             */
-            user_state: string;
-            /**
              * User Hidden From Timeline
              * @description User has hidden this session from default timeline and search views
              * @default false
@@ -8503,6 +8383,8 @@ export interface components {
             last_result_at?: string | null;
             /** Last Result Outcome */
             last_result_outcome?: string | null;
+            /** Done At */
+            done_at?: string | null;
             /** Last User Input At */
             last_user_input_at?: string | null;
             presentation: components["schemas"]["SessionPresentation"];
@@ -8860,18 +8742,6 @@ export interface components {
             head_session_id: string;
             /** Sessions */
             sessions: components["schemas"]["SessionResponse"][];
-        };
-        /** SessionTimelineVisibilityRequest */
-        SessionTimelineVisibilityRequest: {
-            /** Hidden */
-            hidden: boolean;
-        };
-        /** SessionTimelineVisibilityResponse */
-        SessionTimelineVisibilityResponse: {
-            /** Session Id */
-            session_id: string;
-            /** Hidden */
-            hidden: boolean;
         };
         /**
          * SessionToolCall
@@ -13334,7 +13204,7 @@ export interface operations {
             };
         };
     };
-    set_timeline_session_action_timeline_sessions__session_id__action_post: {
+    patch_timeline_session_preferences_timeline_sessions__session_id__preferences_patch: {
         parameters: {
             query?: never;
             header?: never;
@@ -13345,7 +13215,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SessionActionRequest"];
+                "application/json": components["schemas"]["SessionPreferencesUpdateRequest"];
             };
         };
         responses: {
@@ -13355,112 +13225,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionActionResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    mark_timeline_session_read_timeline_sessions__session_id__read_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionReadRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionReadResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    set_timeline_session_notification_watch_timeline_sessions__session_id__notification_watch_patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionNotificationWatchRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionNotificationWatchResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    set_timeline_session_visibility_timeline_sessions__session_id__timeline_visibility_patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionTimelineVisibilityRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionTimelineVisibilityResponse"];
+                    "application/json": components["schemas"]["SessionPreferencesResponse"];
                 };
             };
             /** @description Validation Error */
@@ -14790,7 +14555,7 @@ export interface operations {
             };
         };
     };
-    set_session_action_agents_sessions__session_id__action_post: {
+    patch_session_preferences_agents_sessions__session_id__preferences_patch: {
         parameters: {
             query?: never;
             header?: never;
@@ -14801,7 +14566,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SessionActionRequest"];
+                "application/json": components["schemas"]["SessionPreferencesUpdateRequest"];
             };
         };
         responses: {
@@ -14811,112 +14576,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionActionResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    mark_session_read_agents_sessions__session_id__read_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionReadRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionReadResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    set_session_notification_watch_agents_sessions__session_id__notification_watch_patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionNotificationWatchRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionNotificationWatchResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    set_session_timeline_visibility_agents_sessions__session_id__timeline_visibility_patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionTimelineVisibilityRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionTimelineVisibilityResponse"];
+                    "application/json": components["schemas"]["SessionPreferencesResponse"];
                 };
             };
             /** @description Validation Error */

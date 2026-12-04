@@ -144,7 +144,7 @@ def test_set_automation_machine_mirrors_reclassified_rows_to_searchd(monkeypatch
                 "tokens_updated": 1,
                 "commit_seq": "9",
                 "reclassified": ["s1"],
-                "sessions": [{"session_id": "s1", "user_hidden_from_timeline": False, "user_state": "active"}],
+                "sessions": [{"session_id": "s1", "user_hidden_from_timeline": False}],
             }
         return {}
 
@@ -164,7 +164,6 @@ def test_set_automation_machine_mirrors_reclassified_rows_to_searchd(monkeypatch
             "system_hidden": True,
             "test_scope_visible": False,
             "user_hidden_from_timeline": False,
-            "user_state": "active",
             "source_commit_seq": 9,
         },
     )
@@ -198,7 +197,6 @@ def test_live_only_history_is_backfilled_and_live_rows_take_the_credential(live_
                         environment="production",
                         device_id=SAURON,
                         started_at=now,
-                        user_state="active",
                         notification_muted=0,
                     )
                 )
@@ -267,7 +265,6 @@ def test_a_live_only_recorded_actor_is_sticky(live_catalog, live_catalog_client)
                         environment="production",
                         device_id=SAURON,
                         started_at=now,
-                        user_state="active",
                         notification_muted=0,
                         launch_actor=actor,
                     )
@@ -314,7 +311,6 @@ def test_a_restored_archived_actor_reaches_actorless_live_rows(live_catalog, liv
                     environment="production",
                     device_id=SAURON,
                     started_at=now,
-                    user_state="active",
                     notification_muted=0,
                     launch_actor=None,
                 )

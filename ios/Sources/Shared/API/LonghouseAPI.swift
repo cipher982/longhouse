@@ -64,7 +64,7 @@ struct LonghouseAPI: Sendable {
     }
 
     func recentActiveSessions(limit: Int = 30) async throws -> [SessionSummary] {
-        try await timelineSessions(limit: limit).filter(\.isUserActive)
+        try await timelineSessions(limit: limit)
     }
 
     /// Search sessions on exactly one lane. See ``TimelineSearchLane``.
@@ -1111,13 +1111,25 @@ struct LonghouseAPI: Sendable {
         }
     }
 
-    /// Console unread acknowledgement: mark results seen up to the timestamp
-    /// this client actually rendered. Server writes max(existing, read_through).
-    func markSessionRead(id: String, readThrough: String) async throws {
-        var request = URLRequest(url: baseURL.appendingPathComponent("/api/timeline/sessions/\(id)/read"))
-        request.httpMethod = "POST"
+    /// Unified session preference update (Done, read acknowledgement, hide, mute).
+    func updateSessionPreferences(
+        id: String,
+        done: Bool? = nil,
+        doneThrough: String? = nil,
+        readThrough: String? = nil,
+        hidden: Bool? = nil,
+        notificationMuted: Bool? = nil
+    ) async throws {
+        var request = URLRequest(url: baseURL.appendingPathComponent("/api/timeline/sessions/\(id)/preferences"))
+        request.httpMethod = "PATCH"
         request.addValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["read_through": readThrough])
+        var body: [String: Any] = [:]
+        if let done { body["done"] = done }
+        if let doneThrough { body["done_through"] = doneThrough }
+        if let readThrough { body["read_through"] = readThrough }
+        if let hidden { body["hidden"] = hidden }
+        if let notificationMuted { body["notification_muted"] = notificationMuted }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (_, httpResponse) = try await data(for: request)
         guard (200..<300).contains(httpResponse.statusCode) else {
@@ -1125,16 +1137,15 @@ struct LonghouseAPI: Sendable {
         }
     }
 
-    func sessionAction(id: String, action: String) async throws {
-        var request = URLRequest(url: baseURL.appendingPathComponent("/api/timeline/sessions/\(id)/action"))
-        request.httpMethod = "POST"
-        request.addValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["action": action])
+    /// Console unread acknowledgement: mark results seen up to the timestamp
+    /// this client actually rendered. Server writes max(existing, read_through).
+    func markSessionRead(id: String, readThrough: String) async throws {
+        try await updateSessionPreferences(id: id, readThrough: readThrough)
+    }
 
-        let (_, httpResponse) = try await data(for: request)
-        guard (200..<300).contains(httpResponse.statusCode) else {
-            throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
-        }
+    /// Mark an open Console session Done (moves it to History) or reopen it.
+    func setSessionDone(id: String, done: Bool, doneThrough: String?) async throws {
+        try await updateSessionPreferences(id: id, done: done, doneThrough: doneThrough)
     }
 
     func interruptConsoleTurn(id: String) async throws {

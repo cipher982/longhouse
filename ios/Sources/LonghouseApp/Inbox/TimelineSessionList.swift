@@ -10,10 +10,10 @@ struct TimelineSessionList: View {
     /// this a search view; the list itself, its order, and its sections do not
     /// change, because the resident rows are the filter's corpus.
     var search: TimelineSearchPresentation?
+    var onMarkDone: ((SessionSummary) -> Void)? = nil
+    var onReopen: ((SessionSummary) -> Void)? = nil
 
     var body: some View {
-        // Once per render: as a computed property it was rebuilt, and its
-        // new-results section re-sorted, for each of the four sections.
         let layout = buildTimelineInboxLayout(sessions)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
@@ -23,10 +23,8 @@ struct TimelineSessionList: View {
                     searchCountLine(search)
                 }
 
-                section(title: "Needs you", sessions: layout.needsYou, role: .needsYou)
-                section(title: "New results", sessions: layout.newResults, role: .newResult)
                 section(title: "Open", sessions: layout.open, role: .open)
-                section(title: "Recent", sessions: layout.recent, role: .recent)
+                section(title: "History", sessions: layout.history, role: .history)
 
                 if let search {
                     searchFooter(search)
@@ -200,9 +198,11 @@ struct TimelineSessionList: View {
     private func section(title: String, sessions: [SessionSummary], role: TimelineRowRole) -> some View {
         if !sessions.isEmpty {
             EmberSectionHeader(title: title, count: sessions.count)
-                .padding(.top, role == .needsYou ? 0 : 8)
+                .padding(.top, role == .open ? 0 : 8)
 
             ForEach(sessions) { session in
+                let showDone = role == .open && onMarkDone != nil && session.canMarkDone
+                let showReopen = role == .history && onReopen != nil && session.stateFacts.canReopenConsole
                 NavigationLink(value: SessionRoute(
                     sessionId: session.id,
                     fallbackTitle: session.title,
@@ -212,11 +212,46 @@ struct TimelineSessionList: View {
                         session: session,
                         role: role,
                         connectivityBanner: connectivityBanner,
-                        revalidating: revalidating
+                        revalidating: revalidating,
+                        reserveTrailingDoneSpace: showDone
                     )
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("timeline-session-row")
+                .overlay(alignment: .trailing) {
+                    if showDone, let onMarkDone {
+                        Button {
+                            onMarkDone(session)
+                        } label: {
+                            Image(systemName: "checkmark.circle")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(Ember.textSecondary)
+                                .frame(width: 34, height: 34)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, 8)
+                        .accessibilityLabel("Mark done")
+                        .accessibilityHint("Move this session to History")
+                        .accessibilityIdentifier("timeline-row-done-button")
+                    }
+                }
+                .contextMenu {
+                    if showDone, let onMarkDone {
+                        Button {
+                            onMarkDone(session)
+                        } label: {
+                            Label("Mark Done", systemImage: "checkmark.circle")
+                        }
+                    }
+                    if showReopen, let onReopen {
+                        Button {
+                            onReopen(session)
+                        } label: {
+                            Label("Move back to Open", systemImage: "arrow.uturn.backward.circle")
+                        }
+                    }
+                }
             }
         }
     }

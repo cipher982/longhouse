@@ -160,7 +160,6 @@ export interface AgentSession {
   is_writable_head: boolean;
   control?: SessionControl | null;
   capabilities?: SessionCapabilities | null;
-  user_state?: string;
   user_hidden_from_timeline?: boolean;
   hidden_from_default_timeline?: boolean;
   execution_lifetime?: "one_shot" | "live_control" | null;
@@ -494,7 +493,21 @@ export type AgentSessionStatus =
 
 export type PresenceState = components["schemas"]["PresenceState"];
 
-export type UserStateAction = "park" | "snooze" | "archive" | "resume";
+export interface SessionPreferencesUpdate {
+  done?: boolean;
+  done_through?: string;
+  read_through?: string;
+  hidden?: boolean;
+  notification_muted?: boolean;
+}
+
+export interface SessionPreferencesResponse {
+  session_id: string;
+  done_at: string | null;
+  last_read_at: string | null;
+  hidden: boolean;
+  notification_muted: boolean;
+}
 export type SessionRateLimit = components["schemas"]["SessionRateLimitResponse"];
 export type SessionWorktree = components["schemas"]["SessionWorktreeResponse"];
 export type SessionCron = components["schemas"]["SessionCronResponse"];
@@ -1512,44 +1525,44 @@ export async function fetchRecallContext(
   );
 }
 
-/**
- * Set user-driven bucket state for a session (park/snooze/archive/resume).
- */
 // ---------------------------------------------------------------------------
-// Session actions
+// Session preferences (done, read, hidden, notifications)
 // ---------------------------------------------------------------------------
 
-export async function setSessionAction(
+export async function updateSessionPreferences(
   sessionId: string,
-  action: UserStateAction,
-): Promise<{ session_id: string; user_state: string }> {
-  return request(`${TIMELINE_SESSIONS_PREFIX}/${sessionId}/action`, {
-    method: "POST",
-    body: JSON.stringify({ action }),
+  body: SessionPreferencesUpdate,
+): Promise<SessionPreferencesResponse> {
+  return request(`${TIMELINE_SESSIONS_PREFIX}/${sessionId}/preferences`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
   });
+}
+
+export async function setSessionDone(
+  sessionId: string,
+  done: boolean,
+  doneThrough?: string | null,
+): Promise<SessionPreferencesResponse> {
+  const payload: SessionPreferencesUpdate = { done };
+  if (done && doneThrough) {
+    payload.done_through = doneThrough;
+  }
+  return updateSessionPreferences(sessionId, payload);
 }
 
 export async function markSessionRead(
   sessionId: string,
   readThrough: string,
-): Promise<{ session_id: string; last_read_at: string | null }> {
-  return request(`${TIMELINE_SESSIONS_PREFIX}/${sessionId}/read`, {
-    method: "POST",
-    body: JSON.stringify({ read_through: readThrough }),
-  });
+): Promise<SessionPreferencesResponse> {
+  return updateSessionPreferences(sessionId, { read_through: readThrough });
 }
 
 export async function setSessionTimelineVisibility(
   sessionId: string,
   hidden: boolean,
-): Promise<{ session_id: string; hidden: boolean }> {
-  return request(
-    `${TIMELINE_SESSIONS_PREFIX}/${sessionId}/timeline-visibility`,
-    {
-      method: "PATCH",
-      body: JSON.stringify({ hidden }),
-    },
-  );
+): Promise<SessionPreferencesResponse> {
+  return updateSessionPreferences(sessionId, { hidden });
 }
 
 export interface SessionBranchRequest {

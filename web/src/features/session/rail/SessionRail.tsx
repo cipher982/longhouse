@@ -41,7 +41,8 @@ import { NEW_SESSION_PATH } from "@/features/launch/newSessionPath";
 import { delegatedWorkLabel, pendingInteractionLabel, workingStatusLabel } from "@/shared/session/sessionStatus";
 import { getRowStatus } from "@/features/timeline/SessionRow";
 import { needsSessionAttention, sessionHasFailedRun } from "@/shared/session/sessionRuntime";
-import { buildInboxLayout, historySortKey, isAutomationSession } from "@/features/timeline/timelineInboxModel";
+import { buildInboxLayout, canMarkSessionDone, historySortKey, isAutomationSession, isUnread } from "@/features/timeline/timelineInboxModel";
+import { useMarkSessionDone } from "@/features/timeline/useMarkSessionDone";
 import { useTimelineSessionStream } from "@/features/timeline/useTimelineSessionStream";
 import { useTimelinePaintCommit } from "@/features/timeline/timelinePaintBeacon";
 import { getProjectLabel, getSessionCardText } from "@/shared/session/sessionLabels";
@@ -133,9 +134,8 @@ export function isSwitcherHotkey(
 type RailGroup = RailRow["group"];
 
 const GROUP_LABEL: Record<RailGroup, string> = {
-  live: "Live now",
-  attention: "Unread",
-  recent: "Recent",
+  open: "Open",
+  history: "History",
 };
 
 const LAMP_FOR_TONE: Record<RailActiveSession["tone"], StatusLampState> = {
@@ -182,7 +182,8 @@ function rowFromCard(
   nowMs: number,
 ): RailRow {
   const session = card.head;
-  const status = getRowStatus({ thread: card, relativeNowMs: nowMs, unread: group === "attention" });
+  const unread = group === "open" && isUnread(card);
+  const status = getRowStatus({ thread: card, relativeNowMs: nowMs, unread });
   const primary = session.session_state.presentation.primary;
   const failed = sessionHasFailedRun(session);
   const needsUser = needsSessionAttention(session);
@@ -198,6 +199,9 @@ function rowFromCard(
     failed,
     needsUser,
     group,
+    unread,
+    canDone: canMarkSessionDone(card),
+    lastResultAt: session.session_state.last_result_at ?? null,
     hearth: hearthSnapshotFromSession(session, hearthModeForLamp(status.lampState), nowMs),
     detail: needsUser
       ? pendingInteractionLabel(session.session_state)
@@ -208,10 +212,10 @@ function rowFromCard(
 
 /**
  * The Timeline's own tiers, read with its own layout function so the rail and
- * the Timeline never disagree about what is live: Live now, results waiting
- * (Unread), then Recent. Automation runs (canaries, Hatch workers,
- * test launches), by the Timeline's own classifier, stay on the Timeline: the
- * rail is for sessions a person is steering.
+ * the Timeline never disagree about what is open: Open, then History.
+ * Automation runs (canaries, Hatch workers, test launches), by the Timeline's
+ * own classifier, stay on the Timeline: the rail is for sessions a person is
+ * steering.
  */
 export function buildRailRows(
   cards: readonly TimelineSessionCard[],
@@ -223,13 +227,12 @@ export function buildRailRows(
     ? [...cards]
     : cards.filter((card) => !isAutomationSession(card.head, getProjectLabel(card.head)));
   const layout = buildInboxLayout(people, undefined, nowMs);
-  const recent = layout.history
+  const history = layout.history
     .flatMap((group) => group.sessions)
     .sort((a, b) => historySortKey(b) - historySortKey(a));
   const rows = [
-    ...layout.shelf.map((card) => rowFromCard(card, "live", nowMs)),
-    ...layout.unread.map((card) => rowFromCard(card, "attention", nowMs)),
-    ...recent.map((card) => rowFromCard(card, "recent", nowMs)),
+    ...layout.shelf.map((card) => rowFromCard(card, "open", nowMs)),
+    ...history.map((card) => rowFromCard(card, "history", nowMs)),
   ];
   // A listed session reads from its pushed card like every other row, so
   // opening it never changes how it looks. Only a session outside the list
@@ -243,7 +246,7 @@ export function buildRailRows(
       lamp,
       statusKey: active.statusKey ?? null,
       needsUser,
-      group: "recent",
+      group: "history",
       hearth: undefined,
       detail:
         lamp === "working" || needsUser || active.statusKey === "delegated_work"
@@ -383,8 +386,9 @@ function SessionRail({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [mac, openNewSession, openSession, rows, setSwitcherOpen, switcherOpen]);
 
+  const { markDone } = useMarkSessionDone();
   const strip = layout === "strip";
-  const groups: RailGroup[] = ["live", "attention", "recent"];
+  const groups: RailGroup[] = ["open", "history"];
 
   const renderRow = (row: RailRow, index: number) => {
     const active = row.id === activeSessionId;
@@ -394,16 +398,17 @@ function SessionRail({
     const fullStatus = row.stateText || "status unknown";
     const detail = strip ? null : row.detail?.trim() || null;
     return (
-      <li key={row.id}>
+      <li key={row.id} className="session-rail__item">
         <button
           type="button"
-          className={`session-rail__row${active ? " is-active" : ""}${detail ? " has-detail" : ""}`}
+          className={`session-rail__row${active ? " is-active" : ""}${detail ? " has-detail" : ""}${row.unread ? " is-unread" : ""}`}
           aria-current={active ? "page" : undefined}
           aria-keyshortcuts={hotkey ? (mac ? `Control+${index + 1}` : `Alt+${index + 1}`) : undefined}
           aria-label={[row.title, row.host, fullStatus].filter(Boolean).join(", ")}
           data-testid="session-rail-row"
           data-session-id={row.id}
           data-group={row.group}
+          data-unread={row.unread ? "true" : undefined}
           onClick={() => {
             openSession(row.id);
             if (layout === "overlay") onExpandedChange?.(false);
@@ -418,7 +423,10 @@ function SessionRail({
           </span>
           {strip ? null : (
             <>
-              <span className="session-rail__title">{row.title}</span>
+              <span className="session-rail__title">
+                {row.unread ? <span className="session-rail__unread-dot" aria-hidden="true" /> : null}
+                {row.title}
+              </span>
               <span className="session-rail__status" data-state={dotState} aria-hidden="true">
                 {flag ? <span className="session-rail__flag">{flag}</span> : null}
                 {row.hearth ? (
@@ -435,6 +443,23 @@ function SessionRail({
             </>
           )}
         </button>
+        {!strip && row.canDone ? (
+          <button
+            type="button"
+            className="session-rail__done-btn"
+            title="Mark Done (move to History)"
+            aria-label={`Mark ${row.title} Done`}
+            data-testid="session-rail-done-button"
+            onClick={(event) => {
+              event.stopPropagation();
+              void markDone(row.id, row.lastResultAt ?? null);
+            }}
+          >
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <polyline points="20 6 9 17 4 12" />
+            </svg>
+          </button>
+        ) : null}
       </li>
     );
   };

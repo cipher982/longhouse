@@ -93,7 +93,6 @@ def _seed_large_storage_session(database_path, *, session_id: UUID, generation_i
                 render_state="ready",
                 media_state="complete",
                 missing_media_hashes_json="[]",
-                user_state="active",
                 commit_seq=1,
                 created_at=now,
                 updated_at=now,

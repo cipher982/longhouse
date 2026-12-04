@@ -333,7 +333,6 @@ function makeSession(overrides: Partial<AgentSession> = {}): AgentSession {
       reply_to_live_session_available: false,
       attach_images: true,
     },
-    user_state: undefined,
     ...overrides,
   };
   // A real server always serves timeline_title; clients render it verbatim.

@@ -47,17 +47,13 @@ extension SessionSummary {
 }
 
 enum TimelineRowRole: Equatable {
-    case needsYou
-    case newResult
     case open
-    case recent
+    case history
 }
 
 struct TimelineInboxLayout: Equatable {
-    let needsYou: [SessionSummary]
-    let newResults: [SessionSummary]
     let open: [SessionSummary]
-    let recent: [SessionSummary]
+    let history: [SessionSummary]
 }
 
 /// Order one timeline section by a key that does not move while you watch it.
@@ -66,8 +62,9 @@ struct TimelineInboxLayout: Equatable {
 /// a session's heads continuously — including idle Helm sessions — so ordering
 /// on it made rows swap places every few seconds ("popcorn"). Mirrors the web's
 /// `startedAtMs`/`historySortKey`: open work lays out by launch, history by the
-/// later of its close time and the owner's last composer input, so only the
-/// owner's own actions move a history row. Equal keys keep input order.
+/// latest of its close time, Console Done time, and the owner's last composer
+/// input, so only the owner's own actions move a history row. Equal keys keep
+/// input order.
 func timelineDisplayOrder(_ sessions: [SessionSummary]) -> [SessionSummary] {
     sessions
         .enumerated()
@@ -80,55 +77,36 @@ private func timelineDisplayTime(for session: SessionSummary) -> Date {
     let raw = session.isReceded ? (session.lastActivityAt ?? session.startedAt) : session.startedAt
     let base = raw.flatMap(LonghouseDateParser.parse) ?? .distantPast
     // Open work keeps launch order: live sessions take input constantly.
-    guard !session.isOpen,
-          let input = session.stateFacts.lastUserInputAt.flatMap(LonghouseDateParser.parse)
-    else { return base }
-    return max(base, input)
+    guard !session.isOpen else { return base }
+    var latest = base
+    if let input = session.stateFacts.lastUserInputAt.flatMap(LonghouseDateParser.parse) {
+        latest = max(latest, input)
+    }
+    if let done = session.stateFacts.doneAt.flatMap(LonghouseDateParser.parse) {
+        latest = max(latest, done)
+    }
+    return latest
 }
 
-/// Obligation-ranked presentation over canonical server facts. This does not
-/// create another state model: `working_set`, explicit interaction facts, and
-/// `unread` remain authoritative.
+/// Two-section presentation over canonical server facts: Open and History.
+/// Sessions stay in place until exited (Helm) or marked Done (Console);
+/// unread and needs-attention render inline on the Open row.
 func buildTimelineInboxLayout(_ sessions: [SessionSummary]) -> TimelineInboxLayout {
-    var needsYou: [SessionSummary] = []
-    var newResults: [SessionSummary] = []
     var open: [SessionSummary] = []
-    var recent: [SessionSummary] = []
+    var history: [SessionSummary] = []
 
     for session in sessions {
         if session.isOpen {
-            if session.needsAttention {
-                needsYou.append(session)
-            } else {
-                open.append(session)
-            }
-        } else if session.stateFacts.unread {
-            newResults.append(session)
+            open.append(session)
         } else {
-            recent.append(session)
+            history.append(session)
         }
     }
 
-    // Keys first, as in applyUpsert: parsing inside the comparator re-parses
-    // each row's date O(log n) times. Equal dates keep server order.
-    newResults = newResults
-        .enumerated()
-        .map { (date: resultDate(for: $0.element), index: $0.offset, session: $0.element) }
-        .sorted { $0.date != $1.date ? $0.date > $1.date : $0.index < $1.index }
-        .map(\.session)
     return TimelineInboxLayout(
-        needsYou: timelineDisplayOrder(needsYou),
-        newResults: newResults,
         open: timelineDisplayOrder(open),
-        recent: timelineDisplayOrder(recent)
+        history: timelineDisplayOrder(history)
     )
-}
-
-private func resultDate(for session: SessionSummary) -> Date {
-    guard let value = session.stateFacts.lastResultAt else {
-        return .distantPast
-    }
-    return LonghouseDateParser.parse(value) ?? .distantPast
 }
 
 @MainActor
@@ -365,6 +343,32 @@ struct TimelineView: View {
                     .padding(.bottom, 16)
                     .safeAreaPadding(.bottom, 8)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else if viewModel.doneToast != nil {
+                    HStack(spacing: 12) {
+                        Text("Moved to History")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Ember.text)
+                        Spacer(minLength: 8)
+                        Button("Undo") {
+                            viewModel.undoMarkDone(using: appState)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Ember.gold)
+                        .accessibilityIdentifier("timeline-done-undo-button")
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(Ember.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Ember.hairline, lineWidth: 0.9)
+                    }
+                    .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+                    .safeAreaPadding(.bottom, 8)
+                    .accessibilityIdentifier("timeline-done-undo-toast")
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .refreshable {
@@ -465,7 +469,13 @@ struct TimelineView: View {
         TimelineSessionList(
             sessions: sessions,
             connectivityBanner: effectiveConnectionBanner,
-            revalidating: viewModel.isRevalidatingAfterBackground
+            revalidating: viewModel.isRevalidatingAfterBackground,
+            onMarkDone: { session in
+                viewModel.markSessionDone(session, using: appState)
+            },
+            onReopen: { session in
+                viewModel.reopenSession(session, using: appState)
+            }
         )
     }
 

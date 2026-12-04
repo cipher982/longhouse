@@ -127,19 +127,13 @@ def reconcile_legacy_session_visibility(db: Session, *, apply: bool) -> Visibili
                     card.hidden_from_default_timeline = target
         # Changed visible rows must be mirrored too; otherwise searchd retains
         # the stale hidden bit even though the source store was repaired.
-        if (
-            str(session.id) in actionable
-            or decision.system_hidden
-            or bool(session.user_hidden_from_timeline)
-            or session.user_state not in {"active", "parked"}
-        ):
+        if str(session.id) in actionable or decision.system_hidden or bool(session.user_hidden_from_timeline):
             derived_visibility_rows.append(
                 {
                     "session_id": str(session.id),
                     "system_hidden": decision.system_hidden,
                     "test_scope_visible": visible_in_test_scope(decision),
                     "user_hidden_from_timeline": bool(session.user_hidden_from_timeline),
-                    "user_state": str(session.user_state or "active"),
                 }
             )
     if apply:
@@ -597,7 +591,6 @@ def reconcile_derived_visibility(
                         "system_hidden": effective_system_hidden,
                         "test_scope_visible": bool(row.get("test_scope_visible", False)),
                         "user_hidden_from_timeline": bool(row["user_hidden_from_timeline"]),
-                        "user_state": str(row["user_state"]),
                         "source_commit_seq": int(catalog_result.get("commit_seq") or 0),
                     },
                     timeout_seconds=timeout_seconds,
@@ -646,7 +639,6 @@ def reconcile_catalogd_all_visibility(
                         "system_hidden": bool(row["system_hidden"]),
                         "test_scope_visible": bool(row.get("test_scope_visible", False)),
                         "user_hidden_from_timeline": bool(row["user_hidden_from_timeline"]),
-                        "user_state": str(row["user_state"]),
                         "source_commit_seq": source_commit_seq,
                     },
                     timeout_seconds=30.0,
@@ -713,7 +705,6 @@ def set_automation_machine(
                         "system_hidden": True,
                         "test_scope_visible": False,
                         "user_hidden_from_timeline": bool(row["user_hidden_from_timeline"]),
-                        "user_state": str(row["user_state"]),
                         "source_commit_seq": source_commit_seq,
                     },
                     timeout_seconds=30.0,

@@ -156,11 +156,13 @@ function shouldRefreshWorkspaceSession(
     return false;
   }
 
-  // Closed and inactive sessions cannot keep polling because of a stale
+  // Closed and failed-launch sessions cannot keep polling because of a stale
   // pending interaction or activity signal.
+  const launchState = session.session_state.launch?.state;
   return (
     !isSessionClosed(session) &&
-    (session.user_state == null || session.user_state === "active")
+    launchState !== "failed" &&
+    launchState !== "abandoned"
   );
 }
 

@@ -113,7 +113,6 @@ _ARCHIVE_SEARCH_SQL = f"""
       AND (? = 1 OR COALESCE(s.hidden_from_default_timeline, 0) = 0
            OR (? = 1 AND COALESCE(s.test_scope_visible, 0) = 1))
       AND COALESCE(s.user_hidden_from_timeline, 0) = 0
-      AND COALESCE(s.user_state, 'active') NOT IN ('archived', 'snoozed', 'deleted')
       AND COALESCE(s.tombstoned, 0) = 0
       AND (? IS NULL OR s.project = ?)
       AND (? IS NULL OR s.provider = ?)
@@ -153,7 +152,6 @@ _ARCHIVE_BOUNDED_SEARCH_WITHOUT_SNIPPETS_SQL = f"""
           AND (? = 1 OR COALESCE(s.hidden_from_default_timeline, 0) = 0
                OR (? = 1 AND COALESCE(s.test_scope_visible, 0) = 1))
           AND COALESCE(s.user_hidden_from_timeline, 0) = 0
-          AND COALESCE(s.user_state, 'active') NOT IN ('archived', 'snoozed', 'deleted')
           AND COALESCE(s.tombstoned, 0) = 0
           AND (? IS NULL OR s.project = ?)
           AND (? IS NULL OR s.provider = ?)
@@ -223,7 +221,6 @@ _SEARCHABLE_SEARCH_SQL = f"""
           AND (? = 1 OR COALESCE(e.hidden_from_default_timeline, 0) = 0
                OR (? = 1 AND COALESCE(e.test_scope_visible, 0) = 1))
           AND COALESCE(e.user_hidden_from_timeline, 0) = 0
-          AND COALESCE(e.user_state, 'active') NOT IN ('archived', 'snoozed', 'deleted')
           AND COALESCE(e.tombstoned, 0) = 0
           AND (? IS NULL OR e.project = ?)
           AND (? IS NULL OR e.provider = ?)
@@ -604,7 +601,6 @@ def _add_missing_visibility_columns(connection: sqlite3.Connection) -> None:
         "hidden_from_default_timeline": "INTEGER",
         "test_scope_visible": "INTEGER NOT NULL DEFAULT 0",
         "user_hidden_from_timeline": "INTEGER NOT NULL DEFAULT 0",
-        "user_state": "TEXT NOT NULL DEFAULT 'active'",
         "source_commit_seq": "INTEGER NOT NULL DEFAULT 0",
         "tombstoned": "INTEGER NOT NULL DEFAULT 0",
     }
@@ -613,6 +609,13 @@ def _add_missing_visibility_columns(connection: sqlite3.Connection) -> None:
         for name, declaration in additive.items():
             if name not in columns:
                 connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
+        if "user_state" in columns:
+            connection.execute(
+                f"UPDATE {table} SET user_hidden_from_timeline = 1 "
+                "WHERE user_state IN ('archived', 'snoozed') AND COALESCE(user_hidden_from_timeline, 0) = 0"
+            )
+            connection.execute(f"UPDATE {table} SET tombstoned = 1 WHERE user_state = 'deleted' AND COALESCE(tombstoned, 0) = 0")
+            connection.execute(f"ALTER TABLE {table} DROP COLUMN user_state")
     columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(session_index)").fetchall()}
     if "origin_kind" not in columns:
         connection.execute("ALTER TABLE session_index ADD COLUMN origin_kind TEXT")
@@ -742,7 +745,6 @@ def _initialize_schema(connection: sqlite3.Connection) -> None:
             hidden_from_default_timeline INTEGER,
             test_scope_visible INTEGER NOT NULL DEFAULT 0,
             user_hidden_from_timeline INTEGER NOT NULL DEFAULT 0,
-            user_state TEXT NOT NULL DEFAULT 'active',
             source_commit_seq INTEGER NOT NULL DEFAULT 0,
             tombstoned INTEGER NOT NULL DEFAULT 0
         );
@@ -766,7 +768,6 @@ def _initialize_schema(connection: sqlite3.Connection) -> None:
             hidden_from_default_timeline INTEGER,
             test_scope_visible INTEGER NOT NULL DEFAULT 0,
             user_hidden_from_timeline INTEGER NOT NULL DEFAULT 0,
-            user_state TEXT NOT NULL DEFAULT 'active',
             source_commit_seq INTEGER NOT NULL DEFAULT 0,
             tombstoned INTEGER NOT NULL DEFAULT 0,
             project TEXT,
@@ -1665,7 +1666,6 @@ class SearchStore:
         test_scope_visible: bool = False,
         origin_kind: str | None = None,
         user_hidden_from_timeline: bool = False,
-        user_state: str = "active",
         source_commit_seq: int = 0,
         tombstoned: bool = False,
     ) -> dict[str, object]:
@@ -1709,9 +1709,9 @@ class SearchStore:
                     object_count, object_set_hash, event_count,
                     user_messages, assistant_messages, tool_calls, is_sidechain,
                     hidden_from_default_timeline, test_scope_visible, origin_kind,
-                    user_hidden_from_timeline, user_state, source_commit_seq, tombstoned,
+                    user_hidden_from_timeline, source_commit_seq, tombstoned,
                     project, provider, environment, cwd, git_repo, started_at, published_at, device_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_id) DO UPDATE SET
                     generation_id=excluded.generation_id,
                     owner_id=excluded.owner_id,
@@ -1740,10 +1740,6 @@ class SearchStore:
                         WHEN excluded.source_commit_seq >= session_index.source_commit_seq
                         THEN excluded.user_hidden_from_timeline
                         ELSE session_index.user_hidden_from_timeline END,
-                    user_state=CASE
-                        WHEN excluded.source_commit_seq >= session_index.source_commit_seq
-                        THEN excluded.user_state
-                        ELSE session_index.user_state END,
                     source_commit_seq=MAX(session_index.source_commit_seq, excluded.source_commit_seq),
                     tombstoned=CASE
                         WHEN excluded.source_commit_seq >= session_index.source_commit_seq
@@ -1775,7 +1771,6 @@ class SearchStore:
                     1 if test_scope_visible else 0,
                     origin_kind,
                     1 if user_hidden_from_timeline else 0,
-                    user_state,
                     source_commit_seq,
                     1 if tombstoned else 0,
                     project,
@@ -1818,7 +1813,7 @@ class SearchStore:
             effective_visibility = self.connection.execute(
                 """
                 SELECT hidden_from_default_timeline, test_scope_visible,
-                       user_hidden_from_timeline, user_state, source_commit_seq, tombstoned
+                       user_hidden_from_timeline, source_commit_seq, tombstoned
                 FROM session_index WHERE session_id = ?
                 """,
                 (session_id,),
@@ -1835,7 +1830,6 @@ class SearchStore:
                 hidden_from_default_timeline=bool(effective_visibility["hidden_from_default_timeline"]),
                 test_scope_visible=bool(effective_visibility["test_scope_visible"]),
                 user_hidden_from_timeline=bool(effective_visibility["user_hidden_from_timeline"]),
-                user_state=str(effective_visibility["user_state"]),
                 source_commit_seq=int(effective_visibility["source_commit_seq"]),
                 tombstoned=bool(effective_visibility["tombstoned"]),
             )
@@ -1866,7 +1860,6 @@ class SearchStore:
         hidden_from_default_timeline: bool = False,
         test_scope_visible: bool = False,
         user_hidden_from_timeline: bool = False,
-        user_state: str = "active",
         source_commit_seq: int = 0,
         tombstoned: bool = False,
     ) -> None:
@@ -1893,7 +1886,7 @@ class SearchStore:
         for row in rows:
             fast_key = self._allocate_fast_key(int(row["order_time_us"]))
             self.connection.execute(
-                "INSERT INTO searchable_events(source_event_id, fast_key, owner_id, project, provider, environment, order_time_us, session_id, generation_id, source_object_id, record_ordinal, event_id, role, tool_name, interaction_kind, title_eligible, indexed_through, event_count, hidden_from_default_timeline, test_scope_visible, user_hidden_from_timeline, user_state, source_commit_seq, tombstoned) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO searchable_events(source_event_id, fast_key, owner_id, project, provider, environment, order_time_us, session_id, generation_id, source_object_id, record_ordinal, event_id, role, tool_name, interaction_kind, title_eligible, indexed_through, event_count, hidden_from_default_timeline, test_scope_visible, user_hidden_from_timeline, source_commit_seq, tombstoned) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     row["source_event_id"],
                     fast_key,
@@ -1916,7 +1909,6 @@ class SearchStore:
                     1 if hidden_from_default_timeline else 0,
                     1 if test_scope_visible else 0,
                     1 if user_hidden_from_timeline else 0,
-                    user_state,
                     source_commit_seq,
                     1 if tombstoned else 0,
                 ),
@@ -2313,7 +2305,6 @@ class SearchStore:
                   AND (COALESCE(s.hidden_from_default_timeline, 0) = 0
                        OR (? = 1 AND COALESCE(s.test_scope_visible, 0) = 1))
                   AND COALESCE(s.user_hidden_from_timeline, 0) = 0
-                  AND COALESCE(s.user_state, 'active') NOT IN ('archived', 'snoozed', 'deleted')
                   AND COALESCE(s.tombstoned, 0) = 0
                 GROUP BY e.session_id
             )
@@ -2376,7 +2367,6 @@ class SearchStore:
               AND (COALESCE(s.hidden_from_default_timeline, 0) = 0
                    OR (? = 1 AND COALESCE(s.test_scope_visible, 0) = 1))
               AND COALESCE(s.user_hidden_from_timeline, 0) = 0
-              AND COALESCE(s.user_state, 'active') NOT IN ('archived', 'snoozed', 'deleted')
               AND COALESCE(s.tombstoned, 0) = 0
               AND (? IS NULL OR
                    (e.session_id, e.order_time_us, e.machine_id, e.provider,
@@ -2540,7 +2530,6 @@ class SearchStore:
         system_hidden: bool,
         test_scope_visible: bool,
         user_hidden_from_timeline: bool,
-        user_state: str,
         source_commit_seq: int,
     ) -> dict[str, object]:
         """Converge visibility metadata in the disposable search mirror."""
@@ -2554,27 +2543,24 @@ class SearchStore:
                     f"""
                     UPDATE {table}
                     SET hidden_from_default_timeline = ?, test_scope_visible = ?, user_hidden_from_timeline = ?,
-                        user_state = ?, source_commit_seq = ?
+                        source_commit_seq = ?
                     WHERE session_id = ?
                       AND source_commit_seq <= ?
                       AND (COALESCE(hidden_from_default_timeline, 0) != ?
                            OR COALESCE(test_scope_visible, 0) != ?
                            OR COALESCE(user_hidden_from_timeline, 0) != ?
-                           OR COALESCE(user_state, 'active') != ?
                            OR source_commit_seq < ?)
                     """,
                     (
                         target,
                         int(test_scope_visible),
                         int(user_hidden_from_timeline),
-                        user_state,
                         source_commit_seq,
                         session_id,
                         source_commit_seq,
                         target,
                         int(test_scope_visible),
                         int(user_hidden_from_timeline),
-                        user_state,
                         source_commit_seq,
                     ),
                 )

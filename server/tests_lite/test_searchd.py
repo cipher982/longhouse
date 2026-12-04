@@ -3329,7 +3329,6 @@ def test_visibility_reconcile_ignores_stale_source_commit_sequence(tmp_path):
             system_hidden=True,
             test_scope_visible=False,
             user_hidden_from_timeline=False,
-            user_state="active",
             source_commit_seq=10,
         )
         stale = store.reconcile_session_visibility(
@@ -3337,7 +3336,6 @@ def test_visibility_reconcile_ignores_stale_source_commit_sequence(tmp_path):
             system_hidden=False,
             test_scope_visible=False,
             user_hidden_from_timeline=False,
-            user_state="active",
             source_commit_seq=9,
         )
         row = connection.execute(
@@ -3352,7 +3350,6 @@ def test_visibility_reconcile_ignores_stale_source_commit_sequence(tmp_path):
             system_hidden=False,
             test_scope_visible=False,
             user_hidden_from_timeline=False,
-            user_state="active",
             source_commit_seq=11,
         )
         row = connection.execute(
@@ -3385,7 +3382,6 @@ def test_delayed_publish_preserves_newer_reconciled_visibility(tmp_path):
             system_hidden=True,
             test_scope_visible=False,
             user_hidden_from_timeline=False,
-            user_state="active",
             source_commit_seq=10,
         )
         row = connection.execute("SELECT * FROM session_index WHERE session_id = ?", (session_id,)).fetchone()
@@ -3602,3 +3598,72 @@ def test_searchd_excludes_compaction_boundary_from_search_worklog_and_user_count
         assert [row["content_text"] for row in snapshot.events] == ["Investigate distinct needle alpha prompt"]
     finally:
         connection.close()
+
+
+def test_searchd_startup_migrates_legacy_user_state_in_place(tmp_path):
+    """Startup migrates archived/snoozed/deleted user_state and drops the column in place."""
+    db_path = tmp_path / "search-legacy-user-state.db"
+    now_us = int(datetime.now(UTC).timestamp() * 1_000_000)
+    sessions = {
+        "active": str(uuid4()),
+        "archived": str(uuid4()),
+        "snoozed": str(uuid4()),
+        "deleted": str(uuid4()),
+    }
+
+    connection = open_search_database(db_path)
+    try:
+        store = SearchStore(connection)
+        for index, (state, sid) in enumerate(sessions.items()):
+            _publish_visibility_fixture(
+                store,
+                session_id=sid,
+                environment="local",
+                hidden=False,
+                test_scope_visible=False,
+                order_time_us=now_us + index * 10,
+                source_commit_seq=index + 1,
+            )
+        original_store_id = connection.execute("SELECT store_id FROM search_meta WHERE singleton = 1").fetchone()[0]
+        # Simulate pre-migration schema carrying the legacy user_state column.
+        for table in ("session_index", "searchable_events"):
+            connection.execute(f"ALTER TABLE {table} ADD COLUMN user_state TEXT NOT NULL DEFAULT 'active'")
+            for state, sid in sessions.items():
+                connection.execute(
+                    f"UPDATE {table} SET user_state = ?, user_hidden_from_timeline = 0, tombstoned = 0 WHERE session_id = ?",
+                    (state, sid),
+                )
+    finally:
+        connection.close()
+
+    migrated = open_search_database(db_path)
+    try:
+        store = SearchStore(migrated)
+        # In-place migration preserves the store identity and all rows.
+        assert migrated.execute("SELECT store_id FROM search_meta WHERE singleton = 1").fetchone()[0] == original_store_id
+        for table in ("session_index", "searchable_events"):
+            columns = {str(row["name"]) for row in migrated.execute(f"PRAGMA table_info({table})").fetchall()}
+            assert "user_state" not in columns
+            rows = {
+                str(row["session_id"]): (int(row["user_hidden_from_timeline"]), int(row["tombstoned"]))
+                for row in migrated.execute(f"SELECT session_id, user_hidden_from_timeline, tombstoned FROM {table}").fetchall()
+            }
+            assert set(rows) == set(sessions.values())
+            assert rows[sessions["active"]] == (0, 0)
+            assert rows[sessions["archived"]] == (1, 0)
+            assert rows[sessions["snoozed"]] == (1, 0)
+            assert rows[sessions["deleted"]] == (0, 1)
+
+        hits = store.search(
+            owner_id="42",
+            query="scope needle",
+            project=None,
+            provider=None,
+            environment=None,
+            window_start_us=None,
+            window_end_us=None,
+            limit=10,
+        )
+        assert [row["session_id"] for row in hits["results"]] == [sessions["active"]]
+    finally:
+        migrated.close()

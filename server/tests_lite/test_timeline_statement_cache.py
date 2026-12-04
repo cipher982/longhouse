@@ -262,8 +262,8 @@ def _seed(engine) -> list[str]:
         add(_legacy(connection, activity_at=T0, owner=OTHER_OWNER))
         add(_legacy(connection, activity_at=T0, owner=None))  # nobody's
         # Viewer state.
-        add(_legacy(connection, activity_at=T0, user_state="archived"))
-        add(_legacy(connection, activity_at=T0, user_state="snoozed"))
+        add(_legacy(connection, activity_at=T0, done_at=T0, origin_kind="console", last_console_result_at=T0))
+        add(_legacy(connection, activity_at=T0, done_at=old, origin_kind="console", last_console_result_at=T0))
         add(_legacy(connection, activity_at=T0, user_hidden_from_timeline=1))
         # Unread Console result outside the window, and one already read.
         add(_legacy(connection, activity_at=ancient, last_console_result_at=ancient, origin_kind="console"))
@@ -372,7 +372,6 @@ def _seed(engine) -> list[str]:
         add(_storage(connection, activity_at=T0, owner=str(OWNER), user_messages=0, launch_surface="web"))
         add(_storage(connection, activity_at=T0, owner=str(OWNER), user_messages=0))
         add(_storage(connection, activity_at=T0, owner=str(OWNER), is_subagent=1))
-        add(_storage(connection, activity_at=T0, owner=str(OWNER), user_state="snoozed"))
         add(_storage(connection, activity_at=T0, owner=str(OWNER), user_hidden_from_timeline=1))
         tombstoned = _storage(connection, activity_at=T0, owner=str(OWNER))
         connection.execute(

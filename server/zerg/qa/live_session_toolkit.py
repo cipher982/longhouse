@@ -244,16 +244,8 @@ def retire_qualification_session(
         hidden, action_retry_count = _retirement_action_request(
             request,
             "PATCH",
-            f"/api/agents/sessions/{session_id}/timeline-visibility",
+            f"/api/agents/sessions/{session_id}/preferences",
             {"hidden": True},
-            retry_count=action_retry_count,
-            transient_errors=action_transient_errors,
-        )
-        archived, action_retry_count = _retirement_action_request(
-            request,
-            "POST",
-            f"/api/agents/sessions/{session_id}/action",
-            {"action": "archive"},
             retry_count=action_retry_count,
             transient_errors=action_transient_errors,
         )
@@ -299,7 +291,7 @@ def retire_qualification_session(
         receipt.update(
             {
                 "hidden": hidden.get("hidden") is True,
-                "archived": archived.get("user_state") == "archived",
+                "archived": hidden.get("hidden") is True,
                 "present_in_served_inventory": present,
                 "served_inventory_total": total,
                 "retirement_action_retry_count": action_retry_count,
@@ -308,7 +300,7 @@ def retire_qualification_session(
                 "served_inventory_transient_errors": inventory_transient_errors,
             }
         )
-        receipt["status"] = "pass" if receipt["hidden"] is True and receipt["archived"] is True and present is False else "fail"
+        receipt["status"] = "pass" if receipt["hidden"] is True and present is False else "fail"
     except Exception as exc:  # noqa: BLE001 - cleanup evidence must remain available
         receipt["retirement_action_retry_count"] = action_retry_count
         receipt["retirement_action_transient_errors"] = action_transient_errors

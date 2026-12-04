@@ -317,23 +317,6 @@ class MachinesMixin:
             orm = Session(bind=connection, join_transaction_mode="create_savepoint", expire_on_commit=False)
             try:
                 result = ingest_live_runtime_events(orm, events)
-                updated_keys = set(result.updated_runtime_keys)
-                resume_session_ids = {
-                    str(event.session_id)
-                    for event in events
-                    if event.session_id is not None
-                    and event.runtime_key in updated_keys
-                    and event.kind == "phase_signal"
-                    and event.phase in {"thinking", "running"}
-                }
-                if resume_session_ids:
-                    orm.query(LiveSessionCatalog).filter(
-                        LiveSessionCatalog.session_id.in_(resume_session_ids),
-                        LiveSessionCatalog.user_state == "snoozed",
-                    ).update(
-                        {"user_state": "active", "user_state_at": observed_at},
-                        synchronize_session=False,
-                    )
                 for event in events:
                     # Binding aliases are an idempotent graph side effect, not a
                     # runtime-state mutation. A valid binding can leave the
@@ -599,7 +582,7 @@ class MachinesMixin:
             # fills, so a rerun re-mirrors searchd after a partial failure.
             mirror = (
                 connection.execute(
-                    select(storage.c.session_id, storage.c.user_hidden_from_timeline, storage.c.user_state).where(
+                    select(storage.c.session_id, storage.c.user_hidden_from_timeline).where(
                         storage.c.machine_id == device_id,
                         storage.c.owner_id == str(owner_id),
                         storage.c.launch_actor == "automation",
@@ -616,7 +599,6 @@ class MachinesMixin:
                 {
                     "session_id": str(row["session_id"]),
                     "user_hidden_from_timeline": bool(row["user_hidden_from_timeline"]),
-                    "user_state": str(row["user_state"] or "active"),
                 }
                 for row in mirror
             ],

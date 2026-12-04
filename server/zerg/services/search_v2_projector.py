@@ -321,7 +321,6 @@ class SearchV2Projector:
                 "test_scope_visible": visible_in_test_scope(visibility),
                 "origin_kind": session.get("origin_kind"),
                 "user_hidden_from_timeline": bool(session.get("user_hidden_from_timeline", False)),
-                "user_state": str(session.get("user_state") or "active"),
                 "source_commit_seq": int(session.get("commit_seq") or 0),
                 "tombstoned": False,
             },
