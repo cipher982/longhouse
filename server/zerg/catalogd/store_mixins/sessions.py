@@ -1232,12 +1232,14 @@ class SessionsMixin:
                     catalog_meta.c.singleton == 1
                 )
             ).one()
+            probe_session = _served_read_probe_session(connection)
         return {
             "catalog_id": str(meta.catalog_id),
             "schema_version": meta.schema_version,
             "commit_seq": str(meta.commit_seq),
             "active_session_ids": active_ids,
             "queued_session_ids": [str(session_id) for session_id in queued_ids],
+            "probe_session": probe_session,
         }
 
     def reclassify_session_origin(
@@ -2204,3 +2206,30 @@ class SessionsMixin:
                 "has_more": has_more,
                 "commit_seq": str(_current_commit_seq(connection)),
             }
+
+
+def _served_read_probe_session(connection: Any) -> dict[str, str] | None:
+    """The newest stored, timeline-visible session with an owner: what the cutover probe reads the way a page does.
+
+    Stored sessions, not timeline cards: the card projection runs after commit, and every session with a
+    transcript has a stored row. Its owner follows the detail read's rule (the live-session owner, else the
+    stored one), so the reads that follow ask as the user who sees it. None on a tenant with no owned session.
+    """
+
+    storage = StorageSession.__table__
+    live = LiveSession.__table__
+    owner = func.coalesce(live.c.owner_id, storage.c.owner_id)
+    row = connection.execute(
+        select(storage.c.session_id, owner.label("owner_id"))
+        .select_from(storage.outerjoin(live, live.c.session_id == storage.c.session_id))
+        .where(
+            storage.c.user_hidden_from_timeline == 0,
+            storage.c.hidden_from_default_timeline == 0,
+            owner.is_not(None),
+        )
+        .order_by(storage.c.last_activity_at.desc(), storage.c.session_id.desc())
+        .limit(1)
+    ).first()
+    if row is None or not str(row.owner_id).strip().isdecimal():
+        return None
+    return {"session_id": str(row.session_id), "owner_id": str(row.owner_id).strip()}

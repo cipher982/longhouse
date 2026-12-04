@@ -708,6 +708,64 @@ async def _catalog_consistency_read(catalog_socket) -> dict[str, Any]:
         return result
 
 
+class ServedReadFailed(RuntimeError):
+    """A read a page serves found nothing where the catalog says something is."""
+
+
+async def _served_reads(probe_session: Any) -> str:
+    """Read what the timeline and a session page read, as the user who sees them.
+
+    The catalog check above proves the schema version and a commit coordinate; it
+    never runs the queries a page runs. A schema change that breaks those (a renamed
+    column, a missing pass, a projection that raises on old rows) passed it and
+    reached users. These are the route functions themselves, called in-process with
+    the session's owner: the first timeline page, that session's detail, and its
+    newest transcript page. Any exception fails the probe; the deployer polls a
+    failing probe until its deadline and then rolls the image back.
+    """
+
+    if not isinstance(probe_session, dict) or not probe_session.get("session_id"):
+        return "served reads skipped: no owned session yet"
+    from uuid import UUID
+
+    from zerg.services.live_catalog_timeline import list_live_catalog_timeline
+    from zerg.services.live_catalog_timeline import read_live_catalog_session
+    from zerg.services.session_listing_types import resolve_search_days_back
+    from zerg.services.storage_v2_workspace import build_storage_v2_workspace
+    from zerg.services.timeline_session_listing import TimelineSessionListParams
+
+    owner_id = int(probe_session["owner_id"])
+    session_id = UUID(str(probe_session["session_id"]))
+    started = time.monotonic()
+    params = TimelineSessionListParams(
+        project=None,
+        provider=None,
+        environment=None,
+        include_test=False,
+        hide_autonomous=True,
+        device_id=None,
+        days_back=resolve_search_days_back(None, has_query=False),
+        query=None,
+        limit=20,
+        offset=0,
+        sort=None,
+        mode="lexical",
+        context_mode="forensic",
+    )
+    page = await asyncio.to_thread(list_live_catalog_timeline, params=params, owner_id=owner_id)
+    session, _alias, _commit_seq = await asyncio.to_thread(read_live_catalog_session, session_id, owner_id=owner_id)
+    if session is None:
+        raise ServedReadFailed(f"session detail found no session {session_id}")
+    workspace = await build_storage_v2_workspace(session_id=session_id, owner_id=owner_id, branch_mode="head", limit=20, detail="lite")
+    if workspace is None:
+        raise ServedReadFailed(f"transcript read found no session {session_id}")
+    items = (workspace.get("projection") or {}).get("items") or []
+    elapsed_ms = round((time.monotonic() - started) * 1000)
+    return (
+        f"served reads passed in {elapsed_ms} ms: timeline {len(page.sessions)} cards, detail {session_id}, transcript {len(items)} items"
+    )
+
+
 @router.get("/{attempt_id}/read-consistency", response_model=ReadConsistencyResponse)
 async def read_consistency(
     attempt_id: str,
@@ -779,6 +837,24 @@ async def read_consistency(
                 sort_keys=True,
             ).encode()
         ).hexdigest()
+        served_reads: str | None = None
+        if compatible and catalog_revision.isdecimal():
+            with _timed_stage("served_reads"):
+                try:
+                    served_reads = await _served_reads(snapshot.get("probe_session"))
+                except Exception as exc:  # noqa: BLE001 - any failure is the evidence
+                    base.update(
+                        {
+                            "outcome": "fail",
+                            "snapshot_id": snapshot_id,
+                            "catalog_revision": catalog_revision,
+                            "served_session_revision": served_revision,
+                            "machine_read_revision": machine_revision,
+                            "build_identity": build_identity,
+                            "detail": f"served read failed: {type(exc).__name__}: {exc}"[:500],
+                        }
+                    )
+                    return JSONResponse(status_code=503, content=base)
         if not compatible or not catalog_revision.isdecimal():
             base.update(
                 {
@@ -800,6 +876,7 @@ async def read_consistency(
                 "served_session_revision": served_revision,
                 "machine_read_revision": machine_revision,
                 "build_identity": build_identity,
+                "detail": served_reads,
             }
         )
         try:
