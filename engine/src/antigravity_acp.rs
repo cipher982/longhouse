@@ -57,6 +57,18 @@ const PROMPTS_SIDECAR: &str = "acp-prompts.jsonl";
 /// Present once a monitor has decided the turn is over; a steer arriving after
 /// it is refused instead of being written to a process about to be killed.
 const CLOSING_MARKER: &str = "acp-closing";
+/// The ids of agy's `elicitation/create` requests Longhouse has answered, one
+/// JSON line each, written under the prompt-sidecar lock so a question is
+/// answered at most once.
+const ANSWERS_SIDECAR: &str = "acp-answers.jsonl";
+/// How agy asks its `ask_question` tool once the client declares
+/// `elicitation.form`.
+const ELICITATION_METHOD: &str = "elicitation/create";
+/// Matches `REPLY_TRANSPORT_CONSOLE_PUSH` in the server's pause requests: the
+/// answer is pushed to the Console turn's Machine Agent, which writes it to the
+/// provider's stdin.
+const REPLY_TRANSPORT_CONSOLE_PUSH: &str = "console_push";
+const ELICITATION_KEY_PREFIX: &str = "antigravity-acp";
 
 const INITIALIZE_ID: i64 = 1;
 const SESSION_ID_REQUEST: i64 = 2;
@@ -430,7 +442,15 @@ async fn handshake(
         "initialize",
         json!({
             "protocolVersion": 1,
-            "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+            // `elicitation.form` makes agy ask its `ask_question` tool as an
+            // `elicitation/create` request Longhouse holds and answers; without it
+            // agy cancels the tool and prints the question as chat text that
+            // never reaches its transcript.
+            "clientCapabilities": {
+                "fs": {"readTextFile": false, "writeTextFile": false},
+                "terminal": false,
+                "elicitation": {"form": {}},
+            },
         }),
         HANDSHAKE_DEADLINE,
     )
@@ -666,6 +686,345 @@ pub async fn interrupt_antigravity_acp_turn(
     Ok(())
 }
 
+/// A JSON-RPC id as text: a string id as-is, a number in decimal.
+fn jsonrpc_id_text(id: &Value) -> Option<String> {
+    match id {
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// `antigravity-acp:<run id>:<rpc id>`: names the run whose agy holds the
+/// question, so an answer reaches that process and no other.
+fn elicitation_request_key(run_id: &str, rpc_id: &str) -> String {
+    format!("{ELICITATION_KEY_PREFIX}:{run_id}:{rpc_id}")
+}
+
+fn parse_elicitation_request_key(key: &str) -> Option<(&str, &str)> {
+    let rest = key
+        .strip_prefix(ELICITATION_KEY_PREFIX)?
+        .strip_prefix(':')?;
+    let (run_id, rpc_id) = rest.split_once(':')?;
+    (!run_id.is_empty() && !rpc_id.is_empty()).then_some((run_id, rpc_id))
+}
+
+/// The form's question fields in order. agy writes one `qN` per question, each
+/// with a free-text companion `qN_other`; the companion is folded into its
+/// question rather than asked on its own. Go serialises the map in key order,
+/// so `q10` sorts before `q2` until the number is compared.
+fn elicitation_question_keys(properties: &serde_json::Map<String, Value>) -> Vec<String> {
+    let mut keys: Vec<String> = properties
+        .keys()
+        .filter(|key| {
+            key.strip_suffix("_other")
+                .is_none_or(|base| !properties.contains_key(base))
+        })
+        .cloned()
+        .collect();
+    keys.sort_by_key(|key| {
+        let digits: String = key.chars().skip_while(|c| !c.is_ascii_digit()).collect();
+        (digits.parse::<u64>().unwrap_or(u64::MAX), key.clone())
+    });
+    keys
+}
+
+/// A form field's choices as `(value, label)`: `oneOf`/`anyOf` entries with
+/// `const` and `title`, or a plain `enum`, on the field or on its `items`.
+fn elicitation_field_options(field: &Value) -> Vec<(String, String)> {
+    let mut options = Vec::new();
+    for holder in [field, field.get("items").unwrap_or(&Value::Null)] {
+        for key in ["oneOf", "anyOf"] {
+            for entry in holder
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let Some(value) = entry.get("const").and_then(|value| match value {
+                    Value::String(text) => Some(text.clone()),
+                    Value::Null => None,
+                    other => Some(other.to_string()),
+                }) else {
+                    continue;
+                };
+                let label = entry
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .filter(|title| !title.trim().is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| value.clone());
+                options.push((value, label));
+            }
+        }
+        for entry in holder
+            .get("enum")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(value) = entry.as_str() {
+                options.push((value.to_string(), value.to_string()));
+            }
+        }
+        if !options.is_empty() {
+            break;
+        }
+    }
+    options
+}
+
+fn elicitation_field_is_multi(field: &Value) -> bool {
+    field.get("type").and_then(Value::as_str) == Some("array")
+}
+
+/// The pause request's questions, in the shape the app renders: one per form
+/// field, its options carrying agy's own values.
+fn elicitation_questions(params: &Value) -> Vec<Value> {
+    let Some(properties) = params
+        .pointer("/requestedSchema/properties")
+        .and_then(Value::as_object)
+    else {
+        return Vec::new();
+    };
+    let message = params
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    elicitation_question_keys(properties)
+        .into_iter()
+        .map(|key| {
+            let field = &properties[&key];
+            let text = ["title", "description"]
+                .iter()
+                .find_map(|name| {
+                    field
+                        .get(*name)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                })
+                .or(message)
+                .unwrap_or("Answer required");
+            let options: Vec<Value> = elicitation_field_options(field)
+                .into_iter()
+                .map(|(value, label)| json!({"label": label, "value": value}))
+                .collect();
+            json!({
+                "id": key,
+                "question": text,
+                "multi_select": elicitation_field_is_multi(field),
+                "options": options,
+            })
+        })
+        .collect()
+}
+
+fn answer_values(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::String(text)) => vec![text.clone()],
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+    .into_iter()
+    .map(|text| text.trim().to_string())
+    .filter(|text| !text.is_empty())
+    .collect()
+}
+
+/// The form `content` for an app answer. A value that is one of the field's
+/// choices fills the field; any other text goes to the field's `_other`
+/// companion, or to the field itself when it has none. With no per-question
+/// answers, free text answers the only question.
+fn elicitation_content(params: &Value, answers: Option<&Value>, free_text: Option<&str>) -> Value {
+    let Some(properties) = params
+        .pointer("/requestedSchema/properties")
+        .and_then(Value::as_object)
+    else {
+        return json!({});
+    };
+    let keys = elicitation_question_keys(properties);
+    let mut content = serde_json::Map::new();
+    for key in &keys {
+        let field = &properties[key];
+        let mut values = answer_values(answers.and_then(|answers| answers.get(key)));
+        if values.is_empty() && keys.len() == 1 {
+            values = answer_values(free_text.map(|text| json!(text)).as_ref());
+        }
+        if values.is_empty() {
+            continue;
+        }
+        let choices: Vec<String> = elicitation_field_options(field)
+            .into_iter()
+            .map(|(value, _)| value)
+            .collect();
+        let other_key = format!("{key}_other");
+        let has_other = properties.contains_key(&other_key);
+        let (chosen, typed): (Vec<String>, Vec<String>) = values
+            .into_iter()
+            .partition(|value| choices.is_empty() || choices.contains(value));
+        let typed = (!typed.is_empty()).then(|| typed.join("\n"));
+        if elicitation_field_is_multi(field) {
+            if !chosen.is_empty() {
+                content.insert(key.clone(), json!(chosen));
+            }
+        } else if let Some(first) = chosen.into_iter().next() {
+            content.insert(key.clone(), json!(first));
+        }
+        if let Some(typed) = typed {
+            if has_other {
+                content.insert(other_key, json!(typed));
+            } else if !content.contains_key(key) {
+                content.insert(key.clone(), json!(typed));
+            }
+        }
+    }
+    Value::Object(content)
+}
+
+/// Why an app answer did not reach agy: the question is gone (`not_answerable`)
+/// or the write failed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ElicitationAnswerError {
+    NotAnswerable(String),
+    Failed(String),
+}
+
+/// Answer a question agy holds open in a running Console turn: find its
+/// `elicitation/create` in the run's stdout, map the app's answer onto the
+/// form, and write the JSON-RPC reply to agy's stdin. Returns the
+/// `pause_response` the server records.
+pub async fn answer_antigravity_acp_elicitation(
+    session_id: &str,
+    request_key: &str,
+    provider_request_id: Option<&str>,
+    decision: &str,
+    answers: Option<&Value>,
+    content: Option<&Value>,
+    message: Option<&str>,
+) -> std::result::Result<Value, ElicitationAnswerError> {
+    let gone = || {
+        ElicitationAnswerError::NotAnswerable(
+            "Antigravity is no longer asking that question.".to_string(),
+        )
+    };
+    let (run_id, rpc_id) = parse_elicitation_request_key(request_key).ok_or_else(gone)?;
+    if provider_request_id.is_some_and(|asked| asked != rpc_id) {
+        return Err(gone());
+    }
+    let registry = crate::turn_claims::default_registry()
+        .map_err(|error| ElicitationAnswerError::Failed(error.to_string()))?;
+    let claim = registry.read(run_id).map_err(|_| gone())?;
+    if claim.session_id != session_id
+        || !is_antigravity_acp_claim(&claim)
+        || claim.state != "spawned"
+        || claim.cancel_requested_at.is_some()
+        || claim_process_liveness(&claim) != ClaimLiveness::Live
+    {
+        return Err(gone());
+    }
+    let stdout_path = PathBuf::from(claim.stdout_path.clone().ok_or_else(gone)?);
+    let run_dir = run_dir_of(&stdout_path);
+    let fifo = fifo_of(&stdout_path);
+    let frame = std::fs::read_to_string(&stdout_path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .find(|frame| {
+            frame.get("method").and_then(Value::as_str) == Some(ELICITATION_METHOD)
+                && frame.get("id").and_then(jsonrpc_id_text).as_deref() == Some(rpc_id)
+        })
+        .ok_or_else(gone)?;
+    let params = frame.get("params").cloned().unwrap_or(Value::Null);
+    let free_text = message
+        .or_else(|| content.and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let (result, status) = match decision {
+        "answer" => {
+            let form = match content {
+                Some(Value::Object(_)) if answers.is_none() => content.cloned().unwrap(),
+                _ => elicitation_content(&params, answers, free_text),
+            };
+            if form.as_object().is_none_or(|form| form.is_empty()) {
+                return Err(ElicitationAnswerError::Failed(
+                    "the answer fills none of Antigravity's questions".to_string(),
+                ));
+            }
+            (json!({"action": "accept", "content": form}), "resolved")
+        }
+        "reject" => (json!({"action": "decline"}), "rejected"),
+        "cancel" => (json!({"action": "cancel"}), "rejected"),
+        other => {
+            return Err(ElicitationAnswerError::Failed(format!(
+                "unknown pause decision {other:?}"
+            )))
+        }
+    };
+    // One answer per question, and none once the turn is closing.
+    let admitted = with_sidecar_lock(&run_dir, |_| {
+        if run_dir.join(CLOSING_MARKER).exists() {
+            return Ok(false);
+        }
+        let answers_path = run_dir.join(ANSWERS_SIDECAR);
+        let answered = std::fs::read_to_string(&answers_path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|entry| entry.get("id").and_then(Value::as_str) == Some(rpc_id));
+        if answered {
+            return Ok(false);
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&answers_path)?;
+        let mut line = serde_json::to_vec(&json!({"id": rpc_id, "decision": decision}))?;
+        line.push(b'\n');
+        file.write_all(&line)?;
+        Ok(true)
+    })
+    .map_err(|error| ElicitationAnswerError::Failed(error.to_string()))?;
+    if !admitted {
+        return Err(gone());
+    }
+    crate::console_rpc::write_command(
+        &fifo,
+        &json!({"jsonrpc": "2.0", "id": frame["id"], "result": result}),
+    )
+    .await
+    .map_err(|error| ElicitationAnswerError::Failed(format!("{error:#}")))?;
+    let response_text = match result.get("content") {
+        Some(Value::Object(form)) => {
+            let text: Vec<String> = form
+                .values()
+                .map(|value| match value {
+                    Value::String(text) => text.clone(),
+                    Value::Array(items) => items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    other => other.to_string(),
+                })
+                .collect();
+            Some(text.join("; "))
+        }
+        _ => message.map(str::to_string),
+    };
+    Ok(json!({
+        "status": status,
+        "response_text": response_text,
+        "response_payload": result,
+    }))
+}
+
 /// Settle or re-adopt Console turns that outlived the engine that spawned them.
 ///
 /// Without this an engine restart strands every in-flight claim non-terminal:
@@ -806,6 +1165,8 @@ struct AcpStream {
     /// The text of an error agy reported as an ordinary agent message.
     executor_error: Option<String>,
     session_id: Option<String>,
+    /// `elicitation/create` requests read since the monitor last drained them.
+    elicitations: Vec<Value>,
 }
 
 impl AcpStream {
@@ -842,9 +1203,16 @@ impl AcpStream {
             }
             return;
         }
+        if frame.get("method").and_then(Value::as_str) == Some(ELICITATION_METHOD)
+            && frame.get("id").is_some()
+        {
+            self.elicitations.push(frame.clone());
+            return;
+        }
         if frame.get("method").is_some() {
-            // A request from the provider (permission, fs). Console runs in
-            // bypass and declares no client capabilities, so none are expected.
+            // Any other request from the provider (permission, fs). Console
+            // runs in bypass and declares no fs or terminal capability, so none
+            // are expected.
             return;
         }
         let Some(id) = frame.get("id").and_then(Value::as_i64) else {
@@ -1245,8 +1613,16 @@ async fn monitor_acp_turn(
                     }
                     sink.post_event(&sink.live_event(&signal));
                 }
+                for frame in std::mem::take(&mut stream.elicitations) {
+                    if let Some(event) = sink.pause_request_event(&frame) {
+                        sink.post_event(&event);
+                    }
+                }
             }
-            Ok(_) => {}
+            Ok(_) => {
+                // Replayed questions were published by the first monitor.
+                stream.elicitations.clear();
+            }
             Err(error) => {
                 tracing::warn!(run_id = %sink.run_id, %error, "Antigravity live stream read failed");
             }
@@ -1980,6 +2356,48 @@ impl AntigravityAcpSink {
             "antigravity-acp",
             snapshot,
         ));
+    }
+
+    /// A held `elicitation/create` as a pause request the app can answer. The
+    /// answer comes back as `session.answer_pause` and is written to agy's
+    /// stdin by [`answer_antigravity_acp_elicitation`].
+    fn pause_request_event(&self, frame: &Value) -> Option<Value> {
+        let rpc_id = jsonrpc_id_text(frame.get("id")?)?;
+        let params = frame.get("params").cloned().unwrap_or(Value::Null);
+        let summary = params
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or("Antigravity needs your answer before it can continue.");
+        Some(self.run_event(
+            "pause_request",
+            &format!("pause_request:{rpc_id}"),
+            json!({
+                "managed_transport": ANTIGRAVITY_ACP_ADAPTER,
+                "request_key": elicitation_request_key(&self.run_id, &rpc_id),
+                "provider_request_id": rpc_id,
+                "provider_ref": {
+                    "method": ELICITATION_METHOD,
+                    "request_id": frame.get("id"),
+                    "reply_transport": REPLY_TRANSPORT_CONSOLE_PUSH,
+                    "run_id": self.run_id,
+                    "tool_call_id": params.get("toolCallId"),
+                },
+                "kind": "structured_question",
+                "title": "Antigravity has a question",
+                "summary": summary,
+                "tool_name": "ask_question",
+                "request_payload": {
+                    "questions": elicitation_questions(&params),
+                    "message": params.get("message"),
+                    "mode": params.get("mode"),
+                    "requestedSchema": params.get("requestedSchema"),
+                },
+                "can_respond": true,
+                "single_active": true,
+            }),
+        ))
     }
 
     fn live_event(&self, signal: &LiveSignal) -> Value {
@@ -3191,6 +3609,17 @@ while True:
             continue
         elif scenario == "exit":
             os._exit(3)
+        elif scenario == "ask":
+            out({"jsonrpc": "2.0", "id": "elicit-1", "method": "elicitation/create", "params": {
+                "sessionId": sid, "mode": "form", "message": "Which way?",
+                "requestedSchema": {"type": "object", "properties": {
+                    "q1": {"type": "string", "title": "Which path?", "oneOf": [{"const": "a", "title": "Path A"}, {"const": "b", "title": "Path B"}]},
+                    "q1_other": {"type": "string", "title": "Other"}}}}})
+            while True:
+                follow = incoming.get()
+                log(follow)
+                if follow.get("id") == "elicit-1" and "result" in follow:
+                    break
         chunk(sid, "DONE")
         transcript(sid, "DONE")
         finish(mid)
@@ -3491,6 +3920,149 @@ while True:
             wait_group_exit(summary.process_group_id).await;
             crate::console_lifecycle::stop_test_monitor(&summary.launch_id).await;
         });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ask_question_is_held_as_a_pause_and_the_app_answer_reaches_agy() {
+        with_fake_agy(|root, _db, fake| async move {
+            let summary = start_fake_turn(&root, &fake, "ask", None, vec![], None)
+                .await
+                .unwrap();
+            let initialize = &requests_with_method(&root, "initialize")[0];
+            assert_eq!(
+                initialize["params"]["clientCapabilities"]["elicitation"],
+                json!({"form": {}})
+            );
+            let outbox = crate::config::get_agent_runtime_events_outbox_dir().unwrap();
+            let pause_request = || {
+                read_outbox_events(&outbox)
+                    .into_iter()
+                    .find(|event| event["kind"] == "pause_request")
+            };
+            wait_until("the pause request", || pause_request().is_some()).await;
+            let event = pause_request().unwrap();
+            let payload = &event["payload"];
+            assert_eq!(payload["provider_ref"]["reply_transport"], "console_push");
+            assert_eq!(payload["provider_request_id"], "elicit-1");
+            assert_eq!(payload["can_respond"], true);
+            assert_eq!(
+                payload["request_payload"]["questions"],
+                json!([{
+                    "id": "q1",
+                    "question": "Which path?",
+                    "multi_select": false,
+                    "options": [
+                        {"label": "Path A", "value": "a"},
+                        {"label": "Path B", "value": "b"},
+                    ],
+                }])
+            );
+            let request_key = payload["request_key"].as_str().unwrap().to_string();
+            // The question is open: the turn waits on it.
+            assert_eq!(
+                crate::turn_claims::default_registry()
+                    .unwrap()
+                    .read(&summary.run_id)
+                    .unwrap()
+                    .state,
+                "spawned"
+            );
+            let response = answer_antigravity_acp_elicitation(
+                &summary.session_id,
+                &request_key,
+                Some("elicit-1"),
+                "answer",
+                Some(&json!({"q1": ["b"]})),
+                None,
+                Some("Which path?: b"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response["status"], "resolved");
+            let claim = wait_terminal(&summary.run_id).await;
+            assert_eq!(
+                claim.result.as_ref().unwrap()["terminal_state"],
+                "run_completed"
+            );
+            let reply = acp_requests(&root)
+                .into_iter()
+                .find(|message| message["id"] == "elicit-1")
+                .unwrap();
+            assert_eq!(
+                reply["result"],
+                json!({"action": "accept", "content": {"q1": "b"}})
+            );
+            // Answered once; the turn is over.
+            assert!(matches!(
+                answer_antigravity_acp_elicitation(
+                    &summary.session_id,
+                    &request_key,
+                    Some("elicit-1"),
+                    "answer",
+                    Some(&json!({"q1": ["a"]})),
+                    None,
+                    None,
+                )
+                .await,
+                Err(ElicitationAnswerError::NotAnswerable(_))
+            ));
+            wait_group_exit(summary.process_group_id).await;
+            crate::console_lifecycle::stop_test_monitor(&summary.launch_id).await;
+        });
+    }
+
+    #[test]
+    fn an_agy_question_form_maps_to_app_questions_and_back() {
+        let params = json!({
+            "message": "Two questions",
+            "requestedSchema": {"type": "object", "properties": {
+                "q10": {"type": "string", "title": "Tenth?"},
+                "q2": {"type": "array", "title": "Which files?", "items": {"anyOf": [
+                    {"const": "x.rs", "title": "x.rs"}, {"const": "y.rs", "title": "y.rs"}]}},
+                "q2_other": {"type": "string", "title": "Other"},
+                "q1": {"type": "string", "title": "Which path?", "oneOf": [
+                    {"const": "a", "title": "Path A"}, {"const": "b", "title": "Path B"}]},
+                "q1_other": {"type": "string", "title": "Other"},
+            }},
+        });
+        let questions = elicitation_questions(&params);
+        let ids: Vec<&str> = questions
+            .iter()
+            .map(|q| q["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["q1", "q2", "q10"]);
+        assert_eq!(questions[1]["multi_select"], true);
+        assert_eq!(
+            questions[1]["options"][1],
+            json!({"label": "y.rs", "value": "y.rs"})
+        );
+        assert_eq!(questions[2]["options"], json!([]));
+        // A choice fills the field; typed text goes to its `_other` companion,
+        // or to the field itself when it has none.
+        let content = elicitation_content(
+            &params,
+            Some(&json!({"q1": ["something else"], "q2": ["x.rs", "z.rs"], "q10": "ten"})),
+            None,
+        );
+        assert_eq!(
+            content,
+            json!({"q1_other": "something else", "q2": ["x.rs"], "q2_other": "z.rs", "q10": "ten"})
+        );
+        // Free text answers a lone question.
+        let single = json!({"requestedSchema": {"properties": {
+            "q1": {"type": "string", "oneOf": [{"const": "a", "title": "A"}]},
+            "q1_other": {"type": "string"}}}});
+        assert_eq!(
+            elicitation_content(&single, None, Some("neither")),
+            json!({"q1_other": "neither"})
+        );
+        assert_eq!(jsonrpc_id_text(&json!(7)).as_deref(), Some("7"));
+        assert_eq!(
+            parse_elicitation_request_key(&elicitation_request_key("run-1", "7")),
+            Some(("run-1", "7"))
+        );
+        assert_eq!(parse_elicitation_request_key("codex:run-1:7"), None);
     }
 
     #[cfg(unix)]

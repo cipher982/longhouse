@@ -110,6 +110,7 @@ from zerg.services.session_kernel_projection import session_lock_scope_id
 from zerg.services.session_locks import session_lock_manager
 from zerg.services.session_pause_requests import PENDING_STATUS as PAUSE_PENDING_STATUS
 from zerg.services.session_pause_requests import REPLY_TRANSPORT_CLAUDE_PULL
+from zerg.services.session_pause_requests import REPLY_TRANSPORT_CONSOLE_PUSH
 from zerg.services.session_pause_requests import REPLY_TRANSPORT_CURSOR_POLL
 from zerg.services.session_preferences import stamp_owner_input_soon
 from zerg.services.session_views import SessionPauseRequestProjectionResponse
@@ -903,20 +904,41 @@ async def _respond_to_live_pause_request(
         )
         return PauseRequestResponseResponse(status=status_value, pause_request=_interaction_projection(resolved))
 
-    result = await answer_pause_request_on_managed_local_session(
-        db=db,
-        owner_id=owner_id,
-        session=source_session,
-        request_key=request_key,
-        decision=decision,
-        answers=answers,
-        content=body.content,
-        message=message,
-        # The provider's own id for the wait (OpenCode's permission id, Claude's
-        # tool_use_id), so an answer can never land on a newer question.
-        provider_request_id=str(interaction.get("provider_request_id") or "").strip() or None,
-        request_id=f"pause-{pause_request_id}",
-    )
+    if interaction.get("reply_transport") == REPLY_TRANSPORT_CONSOLE_PUSH:
+        from zerg.services.console_turns import answer_console_pause_request
+
+        console_answer = await answer_console_pause_request(
+            owner_id=owner_id,
+            session_id=source_session.id,
+            run_id=str(interaction.get("run_id") or "").strip() or None,
+            request_key=request_key,
+            provider_request_id=str(interaction.get("provider_request_id") or "").strip() or None,
+            decision=decision,
+            answers=answers,
+            content=body.content,
+            message=message,
+            command_id=f"pause-{pause_request_id}",
+        )
+        if console_answer.failure is None:
+            result = ManagedLocalSendResult(ok=True, exit_code=0, response_data=console_answer.pause_response)
+        else:
+            code, error = console_answer.failure
+            result = ManagedLocalSendResult(ok=False, error=error, failure_reason=code)
+    else:
+        result = await answer_pause_request_on_managed_local_session(
+            db=db,
+            owner_id=owner_id,
+            session=source_session,
+            request_key=request_key,
+            decision=decision,
+            answers=answers,
+            content=body.content,
+            message=message,
+            # The provider's own id for the wait (OpenCode's permission id, Claude's
+            # tool_use_id), so an answer can never land on a newer question.
+            provider_request_id=str(interaction.get("provider_request_id") or "").strip() or None,
+            request_id=f"pause-{pause_request_id}",
+        )
     if not result.ok and result.failure_reason == "question_not_answerable":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

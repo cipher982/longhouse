@@ -2252,7 +2252,6 @@ mod tests {
             ("opencode", "run_once"),
             ("opencode", "resume_run_once"),
             ("opencode", "launch"),
-            ("antigravity", "answer_pause"),
             ("antigravity", "launch"),
             ("claude", "run_once"),
             ("claude", "resume_run_once"),

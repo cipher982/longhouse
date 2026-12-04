@@ -1055,3 +1055,80 @@ def test_a_steer_receipt_carries_a_turn_only_when_the_steer_started_one():
     assert _steer_receipt_turn("steered", target) is None
     started = _steer_receipt_turn("started_new_turn", target)
     assert (started.turn_id, started.run_id, started.state) == ("turn-1", "run-1", "active")
+
+
+@pytest.mark.asyncio
+async def test_console_pause_answer_goes_to_the_machine_running_the_turn(monkeypatch):
+    from zerg.services.console_turns import answer_console_pause_request
+
+    turn = _running_turn(provider="antigravity")
+    monkeypatch.setattr("zerg.services.catalogd_supervisor.get_catalogd_client", lambda: _steer_catalog(turn))
+    pause_response = {"status": "resolved", "response_text": "b", "response_payload": {"action": "accept", "content": {"q1": "b"}}}
+
+    class Registry:
+        command = None
+
+        def supports(self, *, capability, **_kwargs):
+            return capability == "antigravity.answer_pause"
+
+        async def send_command(self, **kwargs):
+            self.command = kwargs
+            return SimpleNamespace(transport_ok=True, message={"ok": True, "result": {"pause_response": pause_response}}, error=None)
+
+    registry = Registry()
+    answered = await answer_console_pause_request(
+        owner_id=1,
+        session_id=uuid4(),
+        run_id=turn["run_id"],
+        request_key=f"antigravity-acp:{turn['run_id']}:7",
+        provider_request_id="7",
+        decision="answer",
+        answers={"q1": ["b"]},
+        content=None,
+        message="Which path?: b",
+        command_id="pause-1",
+        registry=registry,
+    )
+
+    assert answered.failure is None
+    assert answered.pause_response == pause_response
+    assert registry.command["device_id"] == "cinder"
+    assert registry.command["command_type"] == "session.answer_pause"
+    assert registry.command["payload"] == {
+        "provider": "antigravity",
+        "run_id": turn["run_id"],
+        "request_key": f"antigravity-acp:{turn['run_id']}:7",
+        "decision": "answer",
+        "answers": {"q1": ["b"]},
+        "message": "Which path?: b",
+        "provider_request_id": "7",
+    }
+
+
+@pytest.mark.asyncio
+async def test_console_pause_answer_is_refused_once_the_asking_turn_is_gone(monkeypatch):
+    from zerg.services.console_turns import answer_console_pause_request
+
+    turn = _running_turn(provider="antigravity")
+    monkeypatch.setattr("zerg.services.catalogd_supervisor.get_catalogd_client", lambda: _steer_catalog(turn))
+
+    class Registry:
+        def supports(self, **_kwargs):
+            raise AssertionError("no command for an ended turn")
+
+    answered = await answer_console_pause_request(
+        owner_id=1,
+        session_id=uuid4(),
+        run_id=str(uuid4()),  # a newer turn is running; the asker is gone
+        request_key="antigravity-acp:old:7",
+        provider_request_id="7",
+        decision="answer",
+        answers={"q1": ["b"]},
+        content=None,
+        message=None,
+        command_id="pause-1",
+        registry=Registry(),
+    )
+
+    assert answered.failure is not None
+    assert answered.failure[0] == "question_not_answerable"

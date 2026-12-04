@@ -36,6 +36,11 @@ QUESTION_PAYLOAD_KEYS = ("questions", "question", "prompt", "input", "schema", "
 REPLY_TRANSPORT_CLAUDE_PULL = "claude_pretooluse_pull"
 REPLY_TRANSPORT_CURSOR_POLL = "cursor_permission_poll"
 REPLY_TRANSPORT_MANAGED_PUSH = "managed_push"
+# A Console turn's question: the answer goes to the Machine Agent running the
+# turn, which writes it to the provider's stdin (Antigravity's ACP
+# elicitation/create). Console runs hold no control connection, so this does
+# not go through the managed-local gate.
+REPLY_TRANSPORT_CONSOLE_PUSH = "console_push"
 REPLY_TRANSPORT_TERMINAL = "terminal"
 PULL_REPLY_TRANSPORTS = {REPLY_TRANSPORT_CLAUDE_PULL, REPLY_TRANSPORT_CURSOR_POLL}
 
@@ -49,7 +54,7 @@ PULL_REPLY_TRANSPORTS = {REPLY_TRANSPORT_CLAUDE_PULL, REPLY_TRANSPORT_CURSOR_POL
 # wait would otherwise be immortal, because nothing else would ever retire it.
 # The provider continuing or its run ending is the positive evidence that the
 # dialog is gone.
-EXECUTION_OWNED_REPLY_TRANSPORTS = {REPLY_TRANSPORT_MANAGED_PUSH, REPLY_TRANSPORT_TERMINAL}
+EXECUTION_OWNED_REPLY_TRANSPORTS = {REPLY_TRANSPORT_MANAGED_PUSH, REPLY_TRANSPORT_CONSOLE_PUSH, REPLY_TRANSPORT_TERMINAL}
 EXECUTION_TERMINAL_STATES = {"session_ended", "process_gone", "run_completed", "run_failed", "run_cancelled", "user_closed"}
 
 

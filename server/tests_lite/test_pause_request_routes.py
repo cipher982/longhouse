@@ -525,3 +525,83 @@ def test_claude_question_the_mod_races_is_answered_through_the_machine(monkeypat
     # The tool_use_id goes with the answer, so it can never land on a newer question.
     assert calls[0]["provider_request_id"] == "toolu_01abc"
     assert calls[0]["answers"] == {"question_1": ["SQLite"]}
+
+
+def test_console_question_is_answered_through_the_console_turn(monkeypatch, live_catalog, live_catalog_client):  # noqa: F811
+    """An Antigravity Console question holds no control connection, so its
+    answer goes to the machine running the turn, not through managed-local."""
+
+    from zerg.services import console_turns
+
+    owner_id = live_catalog.create_user(OWNER_EMAIL)
+    seeded = live_catalog.commit_session(owner_id=owner_id, device_id=DEVICE_ID)
+    run_id = str(uuid4())
+    request_key = f"antigravity-acp:{run_id}:7"
+    live_catalog.rpc(
+        "session.runtime.apply.v2",
+        {
+            "events": [
+                {
+                    "runtime_key": f"antigravity:{seeded.session_id}",
+                    "session_id": str(seeded.session_id),
+                    "provider": "antigravity",
+                    "device_id": DEVICE_ID,
+                    "source": "antigravity_acp",
+                    "kind": "pause_request",
+                    "occurred_at": datetime.now(UTC).replace(microsecond=0).isoformat(),
+                    "dedupe_key": f"antigravity-acp:{seeded.session_id}:{run_id}:pause_request:7",
+                    "payload": {
+                        "request_key": request_key,
+                        "provider_request_id": "7",
+                        "kind": "structured_question",
+                        "can_respond": True,
+                        "title": "Antigravity has a question",
+                        "provider_ref": {"method": "elicitation/create", "reply_transport": "console_push", "run_id": run_id},
+                        "request_payload": {
+                            "questions": [
+                                {
+                                    "id": "q1",
+                                    "question": "Which path?",
+                                    "multi_select": False,
+                                    "options": [{"label": "Path A", "value": "a"}, {"label": "Path B", "value": "b"}],
+                                }
+                            ]
+                        },
+                    },
+                }
+            ]
+        },
+    )
+    listed = live_catalog.rpc("interaction.list.v2", {"session_id": str(seeded.session_id), "status": "pending", "limit": 20})
+    assert listed["total"] == 1, listed
+    pause = _SeededPause(owner_id=owner_id, email=OWNER_EMAIL, session_id=seeded.session_id, interaction=listed["interactions"][0])
+    assert pause.interaction["reply_transport"] == "console_push"
+    calls: list[dict[str, object]] = []
+
+    async def fake_console_answer(**kwargs):
+        calls.append(kwargs)
+        return console_turns.ConsolePauseAnswer(
+            pause_response={"status": "resolved", "response_text": "b", "response_payload": {"action": "accept", "content": {"q1": "b"}}}
+        )
+
+    async def no_managed_local(**_kwargs):
+        raise AssertionError("a Console question must not use the managed-local gate")
+
+    monkeypatch.setattr(console_turns, "answer_console_pause_request", fake_console_answer)
+    monkeypatch.setattr(session_chat, "answer_pause_request_on_managed_local_session", no_managed_local)
+
+    response = live_catalog_client.post(
+        f"/sessions/{pause.session_id}/pause-requests/{pause.interaction_id}/response",
+        json={"decision": "answer", "answers": {"q1": ["b"]}},
+        cookies=_browser_cookies(live_catalog, pause),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["pause_request"]["status"] == "resolved"
+    assert len(calls) == 1
+    assert calls[0]["request_key"] == request_key
+    assert calls[0]["provider_request_id"] == "7"
+    assert calls[0]["answers"] == {"q1": ["b"]}
+    stored = _read_interaction(live_catalog, pause)
+    assert stored["status"] == "resolved"
+    assert stored["response_payload"] == {"action": "accept", "content": {"q1": "b"}}

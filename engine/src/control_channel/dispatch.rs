@@ -1206,6 +1206,42 @@ pub(super) async fn execute_command(
                     },
                 }));
             }
+            if provider == "antigravity" {
+                use crate::antigravity_acp::ElicitationAnswerError;
+                let request_key = payload_required_string(&payload, "request_key")?;
+                let decision = payload_optional_string(&payload, "decision")
+                    .unwrap_or_else(|| "answer".to_string());
+                let provider_request_id = payload_optional_string(&payload, "provider_request_id");
+                let message = payload_optional_string(&payload, "message");
+                let pause_response = crate::antigravity_acp::answer_antigravity_acp_elicitation(
+                    &session_id,
+                    &request_key,
+                    provider_request_id.as_deref(),
+                    &decision,
+                    payload.get("answers").filter(|value| !value.is_null()),
+                    payload.get("content").filter(|value| !value.is_null()),
+                    message.as_deref(),
+                )
+                .await
+                .map_err(|error| match error {
+                    ElicitationAnswerError::NotAnswerable(message) => CommandError {
+                        code: "question_not_answerable".to_string(),
+                        message,
+                    },
+                    ElicitationAnswerError::Failed(message) => CommandError {
+                        code: "command_failed".to_string(),
+                        message,
+                    },
+                })?;
+                return Ok(json!({
+                    "exit_code": 0,
+                    "stdout": "",
+                    "stderr": "",
+                    "provider": "antigravity",
+                    "transport": ANTIGRAVITY_ACP_ADAPTER,
+                    "pause_response": pause_response,
+                }));
+            }
             if provider == "claude" {
                 let open = crate::claude_channel_control::open_question(&session_id, None)
                     .map_err(claude_channel_error_to_command_error)?

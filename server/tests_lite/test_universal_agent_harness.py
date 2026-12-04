@@ -2083,7 +2083,7 @@ def test_resume_reattach_uses_claude_command_shape_and_types_antigravity_as_work
     assert antigravity["data"]["disposition"] == "not_implemented"
 
 
-def test_antigravity_separates_unfinished_work_from_absent_pause_answer(tmp_path: Path) -> None:
+def test_antigravity_separates_unfinished_work_from_an_answerable_pause(tmp_path: Path) -> None:
     payload = uah.run_harness(
         uah.HarnessOptions(
             providers=("antigravity",),
@@ -2112,12 +2112,11 @@ def test_antigravity_separates_unfinished_work_from_absent_pause_answer(tmp_path
     assert resume["failure_code"] == "resume_reattach_unsupported"
     assert resume["data"]["disposition"] == "not_implemented"
 
-    # Answering a pause is the genuine upstream absence: headless Antigravity
-    # settles the choice itself rather than pausing, so there is nothing to
-    # answer and no amount of Longhouse work creates one.
+    # Answering a pause is implemented: a Console agy that declares no
+    # elicitation support cancels ask_question and prints it as chat, so the
+    # engine declares `elicitation.form` and answers the held request.
     pause = by_scenario["answer_pause_request"]
-    assert pause["status"] == "not_applicable"
-    assert pause["data"]["disposition"] == "upstream_absent"
+    assert pause["status"] == "pass"
 
 
 def test_claude_managed_session_e2e_uses_provider_live_contract_canary(tmp_path: Path) -> None:
@@ -2563,7 +2562,7 @@ def test_claude_steer_active_turn_uses_channel_control_canary(tmp_path: Path, mo
     assert session["operation_statuses"]["steer_active_turn"]["level"] == "live_no_token"
 
 
-def test_answer_pause_request_types_antigravity_as_an_upstream_absence(tmp_path: Path) -> None:
+def test_answer_pause_request_answers_an_antigravity_question(tmp_path: Path) -> None:
     payload = uah.run_harness(
         uah.HarnessOptions(
             providers=("antigravity",),
@@ -2573,14 +2572,11 @@ def test_answer_pause_request_types_antigravity_as_an_upstream_absence(tmp_path:
         )
     )
 
-    # Headless Antigravity settles a permission or question itself rather than
-    # pausing, so there is no pause to answer and no Longhouse work that would
-    # create one. That is a settled fact, not a gap, and must not hold Yellow.
+    # agy asks ask_question as an ACP elicitation/create the engine holds, so a
+    # question is answerable from the app like Codex's and OpenCode's.
     assert payload["verdict"] == "green"
     for result in payload["results"]:
-        assert result["status"] == "not_applicable"
-        assert result["data"]["disposition"] == "upstream_absent"
-        assert result["data"]["observed_provider_version"]
+        assert result["status"] == "pass"
 
 
 def test_terminate_cleanup_respects_provider_contract(tmp_path: Path) -> None:

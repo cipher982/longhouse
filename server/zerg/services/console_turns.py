@@ -397,6 +397,100 @@ async def console_steer_target(*, owner_id: int, session_id: UUID, registry=None
     )
 
 
+CONSOLE_ANSWER_PAUSE_COMMAND = "session.answer_pause"
+
+
+@dataclass(frozen=True)
+class ConsolePauseAnswer:
+    """What the Machine Agent did with an answer to a Console turn's question.
+
+    A failure is (code, message); `question_not_answerable` means the provider
+    is no longer asking it.
+    """
+
+    pause_response: dict[str, object] | None = None
+    failure: tuple[str, str] | None = None
+
+
+async def answer_console_pause_request(
+    *,
+    owner_id: int,
+    session_id: UUID,
+    run_id: str | None,
+    request_key: str,
+    provider_request_id: str | None,
+    decision: str,
+    answers: dict[str, object] | None,
+    content: object | None,
+    message: str | None,
+    command_id: str,
+    registry=None,
+) -> ConsolePauseAnswer:
+    """Send an answer to the Machine Agent running the Console turn that asked."""
+
+    from zerg.services.catalogd_supervisor import get_catalogd_client
+    from zerg.services.machine_control_channel import get_machine_control_channel_registry
+
+    client = get_catalogd_client()
+    if client is None:
+        return ConsolePauseAnswer(failure=("catalog_unavailable", "Console turn catalog is unavailable"))
+    result = await client.call(
+        "session.console.turn.current.v2",
+        {"session_id": str(session_id), "owner_id": owner_id},
+    )
+    turn = result.get("turn") if result.get("found") is True and isinstance(result.get("turn"), dict) else None
+    if (
+        turn is None
+        or turn.get("state") not in {"active", "draining"}
+        or not turn.get("run_id")
+        or (run_id is not None and str(turn.get("run_id")) != str(run_id))
+    ):
+        return ConsolePauseAnswer(failure=("question_not_answerable", "The turn that asked this question has ended."))
+    provider = str(turn.get("provider") or "").strip()
+    device_id = str(turn.get("device_id") or "").strip()
+    control = registry or get_machine_control_channel_registry()
+    capability = f"{provider}.answer_pause"
+    if not control.supports(owner_id=owner_id, device_id=device_id, capability=capability):
+        return ConsolePauseAnswer(failure=("adapter_unavailable", f"Machine Agent does not advertise {capability}"))
+    payload: dict[str, object] = {
+        "provider": provider,
+        "run_id": str(turn["run_id"]),
+        "request_key": request_key,
+        "decision": decision,
+    }
+    if answers:
+        payload["answers"] = dict(answers)
+    if content is not None:
+        payload["content"] = content
+    if message:
+        payload["message"] = message
+    if provider_request_id:
+        payload["provider_request_id"] = provider_request_id
+    response = await control.send_command(
+        owner_id=owner_id,
+        device_id=device_id,
+        session_id=str(session_id),
+        command_type=CONSOLE_ANSWER_PAUSE_COMMAND,
+        payload=payload,
+        command_id=command_id,
+        timeout_secs=CONSOLE_CONTROL_REPLY_TIMEOUT_SECONDS + 10,
+    )
+    if not response.transport_ok:
+        return ConsolePauseAnswer(failure=("delivery_unknown", str(response.error or "Console answer outcome is unknown")))
+    reply = dict(response.message or {})
+    if reply.get("ok") is True:
+        data = reply.get("result") if isinstance(reply.get("result"), dict) else {}
+        pause_response = data.get("pause_response")
+        return ConsolePauseAnswer(pause_response=dict(pause_response) if isinstance(pause_response, dict) else {})
+    detail = reply.get("error") if isinstance(reply.get("error"), dict) else {}
+    return ConsolePauseAnswer(
+        failure=(
+            str(detail.get("code") or "command_failed"),
+            str(detail.get("message") or response.error or "Console answer failed"),
+        )
+    )
+
+
 STEER_OUTCOME_STEERED = "steered"
 STEER_OUTCOME_STARTED_NEW_TURN = "started_new_turn"
 

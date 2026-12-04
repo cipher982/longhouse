@@ -1452,6 +1452,7 @@
     {
       "path": "server/tests_lite/test_console_turns.py",
       "providers": [
+        "antigravity",
         "claude",
         "codex",
         "cursor",
@@ -1772,6 +1773,7 @@
     {
       "path": "server/tests_lite/test_pause_request_routes.py",
       "providers": [
+        "antigravity",
         "claude",
         "codex"
       ]

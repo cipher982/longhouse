@@ -435,7 +435,7 @@ def test_launch_tier_providers_advertise_remote_pause_answering():
     assert "codex.answer_pause" in supports_by_provider["codex"]
     assert "claude.answer_pause" in supports_by_provider["claude"]
     assert "opencode.answer_pause" in supports_by_provider["opencode"]
-    assert "antigravity.answer_pause" not in supports_by_provider["antigravity"]
+    assert "antigravity.answer_pause" in supports_by_provider["antigravity"]
 
 
 def test_claude_contract_is_first_class_channel_control_provider():
@@ -520,7 +520,9 @@ def test_antigravity_contract_serves_hook_send_and_acp_console_turns():
     # can_interrupt below stays 0.
     assert contract.interrupt is True
     assert contract.steer_active_turn is True
-    assert contract.answer_pause is False
+    # Console agy asks ask_question as an ACP elicitation the engine answers.
+    assert contract.answer_pause is True
+    assert contract.operation_evidence_for("answer_pause")["disposition"] == "implemented"
     assert contract.tail_output is True
     assert contract.runtime_phase is True
     assert contract.transcript_binding is True
@@ -548,6 +550,7 @@ def test_antigravity_contract_serves_hook_send_and_acp_console_turns():
         "antigravity.turn_start",
         "antigravity.turn_steer",
         "antigravity.turn_interrupt",
+        "antigravity.answer_pause",
     )
     assert contract.connection_capabilities == {
         "can_send_input": 1,
@@ -620,12 +623,12 @@ def test_codex_exec_is_direct_one_shot_control_not_a_steer_alias():
         ("omp", "session.turn.start", "omp.turn_start"),
         ("omp", "session.turn.interrupt", "omp.turn_interrupt"),
         # Antigravity grants send, steer, interrupt and terminate (steps 3 and 4
-        # of antigravity-parity.md). answer_pause stays unmapped: agy runs in
-        # bypass and exposes no structured pause to answer.
+        # of antigravity-parity.md), and answer_pause: a Console agy asks its
+        # questions as ACP elicitation/create requests the engine answers.
         ("antigravity", "session.send_text", "antigravity.send"),
         ("antigravity", "session.interrupt", "antigravity.interrupt"),
         ("antigravity", "session.steer_text", "antigravity.steer"),
-        ("antigravity", "session.answer_pause", None),
+        ("antigravity", "session.answer_pause", "antigravity.answer_pause"),
         ("antigravity", "session.terminate", "antigravity.terminate"),
         ("antigravity", "session.turn.interrupt", "antigravity.turn_interrupt"),
         ("antigravity", "session.turn.steer", "antigravity.turn_steer"),
@@ -882,8 +885,8 @@ def test_operation_disposition_rejects_a_flag_that_contradicts_it() -> None:
     from zerg.provider_contract.managed_provider_contract_manifest import validate_generated_contract_manifest
 
     payload = copy.deepcopy(_manifest_copy())
-    # answer_pause is false for Antigravity (upstream absent); claiming it is implemented must fail.
-    _provider_entry(payload, "antigravity")["operation_evidence"]["answer_pause"]["disposition"] = "implemented"
+    # answer_pause is false for Pi (upstream absent); claiming it is implemented must fail.
+    _provider_entry(payload, "pi")["operation_evidence"]["answer_pause"]["disposition"] = "implemented"
     with pytest.raises(ValueError, match="contradicts the answer_pause support flag"):
         validate_generated_contract_manifest(payload)
 
@@ -898,7 +901,7 @@ def test_upstream_absent_requires_a_reason_and_an_observed_version() -> None:
 
     for missing in ("reason", "observed_provider_version"):
         payload = copy.deepcopy(_manifest_copy())
-        _provider_entry(payload, "antigravity")["operation_evidence"]["answer_pause"].pop(missing)
+        _provider_entry(payload, "pi")["operation_evidence"]["answer_pause"].pop(missing)
         with pytest.raises(ValueError, match=missing):
             validate_generated_contract_manifest(payload)
 

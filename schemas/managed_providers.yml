@@ -1927,7 +1927,7 @@ providers:
   send_input: true
   interrupt: true
   steer_active_turn: true
-  answer_pause: false
+  answer_pause: true
   terminate: true
   tail_output: true
   runtime_phase: true
@@ -2207,17 +2207,19 @@ providers:
       observed_provider_version: "1.5.9"
       owner_action: "the factory's Helm lifecycle producer (antigravity.helm_lifecycle.v1) drives the real TUI under a PTY"
     answer_pause:
-      level: none
-      source: no headless pause exists upstream
-      disposition: "upstream_absent"
-      reason: "With `--dangerously-skip-permissions` agy reports permission_mode
-        always-proceed in print mode and sends zero permission requests in ACP.
-        Without it, headless mode auto-denies tools rather than pausing. Longhouse
-        runs Console in bypass, so there is no pause to answer. The Helm TUI does
-        prompt but exposes no structured surface, so answering would mean
-        scraping and driving a PTY. Answering `ask_question` and permission
-        prompts is a non-goal of antigravity-parity.md."
-      observed_provider_version: "1.5.9"
+      level: hermetic
+      source: engine antigravity_acp elicitation tests against a scripted agy acp
+      disposition: "implemented"
+      reason: "Console: Longhouse declares ACP `elicitation.form`, so agy asks its
+        `ask_question` tool as an `elicitation/create` request (agy docs: clients
+        that support ACP elicitation forms show a native form; others get the
+        question in chat). The turn monitor posts it as a structured pause; the
+        app's answer reaches the engine as `session.answer_pause` and is written
+        to agy's stdin as the JSON-RPC reply (accept with the form's `qN` and
+        `qN_other` fields, decline or cancel). Helm still asks in the TUI, which
+        exposes no structured surface."
+      observed_provider_version: "1.5.24"
+      owner_action: "a real-provider Console cell that answers an ask_question from the app"
     terminate:
       disposition: "implemented"
       reason: "Helm: the launcher records agy's pid, process group and start time in the session state file; terminate verifies that identity (a recycled pid is never signalled) and stops the whole group with SIGTERM then SIGKILL, because a tool's child outlived a plain kill of agy on 1.5.9. Live on 1.5.9: the group was gone in 28 ms. The launcher owns agy's PTY, sees the exit and queues the terminal event, so the served run ends too (asserted by the cell). Console turns are stopped through turn interrupt and close their own group."
@@ -2265,7 +2267,7 @@ providers:
   # hook scanner emits a real control fact and authorization has something to
   # bind. Shadow sessions have no launcher, therefore no identity, therefore no
   # control fact -- observe-only by construction rather than by special case.
-  machine_control_supports: ["antigravity.send", "antigravity.steer", "antigravity.interrupt", "antigravity.terminate", "antigravity.turn_start", "antigravity.turn_steer", "antigravity.turn_interrupt"]
+  machine_control_supports: ["antigravity.send", "antigravity.steer", "antigravity.interrupt", "antigravity.terminate", "antigravity.turn_start", "antigravity.turn_steer", "antigravity.turn_interrupt", "antigravity.answer_pause"]
   # Unsurveyed provider: every signal starts as work, and the census lane is
   # the canary that characterises which lines this provider writes at all.
   live_stream_signals:
