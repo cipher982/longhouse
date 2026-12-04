@@ -18,7 +18,7 @@ which surface and how to read the result. The CLI release procedure is
 | QA (not a ring) | `hosted-qa-a` | Release runs Hosted Live QA there when the range touches a dogfood-sensitive path |
 | Dogfood | the maintainer's own tenant | after the canary (and QA when sensitive), automatically |
 | Production | `longhouse.ai` | dark: no deploy target. Added to `release.yml` when it launches |
-| Laptops | Mac app, CLI, engine | only from `make release VERSION=vX.Y.Z` |
+| Laptops | Mac app, CLI, engine | only from a CLI release: `make release` starts the Cut Release workflow |
 
 The Release workflow (`.github/workflows/release.yml`) starts when `CI` completes
 green on `main` and runs plan, image, canary, QA (ranges matching
@@ -33,7 +33,7 @@ dogfood cutover.
 | Change touches | Lane | What moves it |
 |---|---|---|
 | `server/`, `web/`, `engine/`, `config/`, runtime Dockerfile | Hosted runtime | Green CI on `main` starts Release by itself. |
-| `longhouse` CLI, hooks, installer, `longhouse machine repair`, engine, Desktop App | CLI/package release | `make release VERSION=vX.Y.Z`. A hosted deploy does not reach users' machines. Say so; do not report "deployed". |
+| `longhouse` CLI, hooks, installer, `longhouse machine repair`, engine, Desktop App | CLI/package release | `make release` (Cut Release in Actions). A hosted deploy does not reach users' machines. Say so; do not report "deployed". |
 | `ios/` (including the generated `ios/Resources/Transcript/transcript.html`) | David's phone | `make phone-deploy` (below). Never a hosted deploy. |
 | Control plane | Not this repo | `~/git/zerg/control-plane`, its README ("Production activation and rollback"). |
 
@@ -138,11 +138,17 @@ full SHA and the commits it sweeps in.
 
 ## CLI release
 
-`make release VERSION=vX.Y.Z` (RELEASE.md). Before cutting one, check `origin/main`
-still equals the candidate SHA; `python3 scripts/ops/ring_lock.py status` shows
-who holds the ring lock. `make launch-readiness SHA=<full-sha>` is the stricter
-exact-SHA check after the hosted and release lanes ran; the demo is retired, so
-pass `ARGS=--skip-demo`.
+`make release` dispatches `.github/workflows/cut-release.yml` and returns; the
+whole release (gates, tag, PyPI, binaries, notarized DMG, verification, the
+"Record released version" commit on main) runs in GitHub Actions. Default
+version: next patch after the newest tag; default commit: main's head. Pass
+`VERSION=`, `SHA=`, `DRY_RUN=1`, or `WATCH=1` to follow it (once a minute, never
+`gh run watch`). Never run the ceremony by hand and never bump manifests on
+main: release builds take the version from the tag. A failed Cut Release run
+goes to Sauron's ship watch (one rerun, then a release fixer). Report the run
+URL and, once green, the release URL. RELEASE.md has the steps and resume rules.
+`make launch-readiness SHA=<full-sha>` is the stricter exact-SHA check after the
+hosted and release lanes ran; the demo is retired, so pass `ARGS=--skip-demo`.
 
 ## iOS: David's phone
 

@@ -233,7 +233,7 @@ def covering_run(repo: str, sha: str, workflow: str) -> Check | None:
     else:
         proc = run(
             [
-                # Any main run, push or workflow_dispatch: release.sh dispatches the path-filtered gates.
+                # Any main run, push or workflow_dispatch: Cut Release dispatches the path-filtered gates.
                 "gh", "run", "list", "-R", repo, "--workflow", workflow, "--branch", "main",
                 "--limit", "30", "--json", "databaseId,headSha,status,conclusion,url",
             ],

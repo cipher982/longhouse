@@ -1,0 +1,527 @@
+#!/usr/bin/env python3
+"""Steps of the Cut Release workflow (.github/workflows/cut-release.yml), and `make release`.
+
+A CLI release (PyPI wheel, `longhouse` and `longhouse-engine` binaries, the notarized DMG) runs in
+GitHub Actions from start to finish; nobody keeps a laptop open for it. RELEASE.md has the overview.
+
+  cut_release.py plan [--version vX.Y.Z] [--sha SHA] [--auto-title TITLE --auto-event EVENT]
+  cut_release.py launch-gate --sha SHA --ref BRANCH
+  cut_release.py publish --version vX.Y.Z --sha SHA [--prev-tag vA.B.C] [--rerun-failed]
+  cut_release.py verify --version vX.Y.Z
+  cut_release.py release-check --version vX.Y.Z [--rerun-failed]
+  cut_release.py record-version --version vX.Y.Z [--dry-run]
+  cut_release.py dispatch [--version vX.Y.Z] [--sha SHA] [--dry-run] [--watch]     (make release)
+
+The version comes from the tag. Main's manifests are not bumped before a release: that bump commit
+had to pass CI again on a busy main and failed releases on races (a superseded CI, a skipped
+Release). Release builds stamp the tag's version into their own checkout
+(scripts/build/stamp_release_version.py), and after a release ships, `record-version` pushes
+"Record released version X" to main so development builds report it. That commit is pushed with the
+workflow's token, which starts no workflow, so `plan` never picks it as a candidate.
+
+Every step is safe to rerun: an existing tag at the same commit, an existing release and an
+existing publish run are reused, never duplicated.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+ROOT = Path(__file__).resolve().parents[2]
+REPO = "cipher982/longhouse"
+WORKFLOW = "cut-release.yml"
+STABLE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+FULL_SHA = re.compile(r"\b[0-9a-f]{40}\b")
+RECORD_SUBJECT = "Record released version "
+BOT = "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+# The commit that taught release builds to take their version from the tag; older commits cannot be released here.
+STAMP_SCRIPT = "scripts/build/stamp_release_version.py"
+# What ships in a CLI release (the wheel, its bundled web UI and configs, the engine pair, the desktop app, the
+# installer). Only the automatic trigger reads this: a release by hand is always allowed.
+RELEASE_INPUTS = (
+    "engine/", "server/zerg/", "server/pyproject.toml", "server/hatch_build.py", "server/uv.lock",
+    "web/src/", "web/public/", "web/index.html", "web/package.json", "bun.lock",
+    "desktop/", "config/", "schemas/transcript_shapes/", "scripts/qa/transcript_census.py", "scripts/install.sh",
+)
+NOT_RELEASE_INPUTS = ("engine/tests/", "server/zerg/qa/")
+# (workflow, timeout, dispatch inputs) for the runs that build and publish a tag.
+PUBLISH_WORKFLOWS = (
+    ("publish.yml", 90 * 60, ("tag_name={v}",)),
+    ("local-runtime-release.yml", 8 * 3600, ("tag_name={v}",)),
+)
+# Installs the published release (and upgrades to it from the previous one) on Linux and wisp. It runs only after
+# the artifacts exist: started by the `release` event it gave up waiting while notarization ran (v0.1.87).
+# Its other lanes already ran for the candidate commit before the tag.
+RELEASE_CHECK = ("launch-gate.yml", 90 * 60,
+                 ("release_tag={v}", "run_extended_hosted_matrix=false", "run_ci_self_hosted=false"))
+REQUIRED_ASSETS = (
+    "longhouse-{v}-py3-none-any.whl",
+    "longhouse-engine-darwin-arm64",
+    "longhouse-engine-linux-x64",
+    "Longhouse-macos-arm64.dmg",
+    "local-runtime-macos-packaging.json",
+)
+POLL_SECONDS = 60  # every personal token shares one 5000/h budget (zerg-ship: "Waiting on GitHub")
+
+
+class Refused(Exception):
+    """The request cannot be released as asked; the message says why."""
+
+
+def run(cmd: list[str], *, cwd: Path = ROOT, check: bool = True, env: dict[str, str] | None = None) -> str:
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env)
+    if check and proc.returncode != 0:
+        raise RuntimeError(f"{' '.join(cmd)} failed ({proc.returncode}): {(proc.stderr or proc.stdout).strip()}")
+    return proc.stdout.strip()
+
+
+def git(*args: str, cwd: Path = ROOT, check: bool = True) -> str:
+    return run(["git", *args], cwd=cwd, check=check)
+
+
+def gh(*args: str, check: bool = True) -> str:
+    return run(["gh", *args], check=check)
+
+
+def gh_retry(*args: str, attempts: int = 5) -> str:
+    """A gh call that survives a dropped connection (one ended v0.1.87's release, 2026-12-03)."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return gh(*args)
+        except RuntimeError as error:
+            if attempt == attempts:
+                raise
+            print(f"gh {args[0]} {args[1] if len(args) > 1 else ''} failed ({attempt}/{attempts}): {error}; retrying",
+                  file=sys.stderr)
+            time.sleep(min(60, 5 * attempt))
+    raise AssertionError("unreachable")
+
+
+# --- plan --------------------------------------------------------------------------------------------------------
+
+
+def version_key(tag: str) -> tuple[int, int, int]:
+    match = STABLE_TAG.match(tag)
+    if not match:
+        raise Refused(f"{tag!r} is not a stable release version (vX.Y.Z)")
+    return int(match[1]), int(match[2]), int(match[3])
+
+
+def latest_tag(cwd: Path = ROOT) -> str | None:
+    tags = [t for t in git("tag", "--list", "v*", cwd=cwd).splitlines() if STABLE_TAG.match(t)]
+    return max(tags, key=version_key, default=None)
+
+
+def next_patch(tag: str | None) -> str:
+    if tag is None:
+        return "v0.1.0"
+    major, minor, patch = version_key(tag)
+    return f"v{major}.{minor}.{patch + 1}"
+
+
+def is_release_input(path: str) -> bool:
+    return path.startswith(RELEASE_INPUTS) and not path.startswith(NOT_RELEASE_INPUTS)
+
+
+def candidate_head(commit: str, cwd: Path = ROOT) -> str:
+    """`commit`, or the newest commit under it that is not a "Record released version" commit. Those are pushed by
+    the workflow's token, which starts no CI, so no gate could ever pass on one; they change only version strings."""
+    while git("log", "-1", "--format=%s", commit, cwd=cwd).startswith(RECORD_SUBJECT):
+        commit = git("rev-parse", f"{commit}^", cwd=cwd)
+    return commit
+
+
+def is_ancestor(ancestor: str, commit: str, cwd: Path = ROOT) -> bool:
+    return subprocess.run(["git", "merge-base", "--is-ancestor", ancestor, commit], cwd=cwd).returncode == 0
+
+
+def plan(
+    *,
+    version: str = "",
+    sha: str = "",
+    auto_title: str | None = None,
+    auto_event: str = "",
+    cwd: Path = ROOT,
+) -> dict[str, str]:
+    """Decide what to release. `go` is "false" with a `reason` when the automatic trigger has nothing to do;
+    a request that cannot be honoured raises Refused."""
+    out = {"go": "false", "version": "", "sha": "", "prev_tag": "", "resume": "false", "reason": ""}
+    main = git("rev-parse", "origin/main", cwd=cwd)
+    prev = latest_tag(cwd)
+    out["prev_tag"] = prev or ""
+    auto = auto_title is not None
+    sha_given = bool(sha)
+
+    if auto:
+        if auto_event != "workflow_run":
+            out["reason"] = f"the Release run was started by {auto_event or 'hand'}, not by CI on main (a rollback or a by-hand canary run)"
+            return out
+        found = FULL_SHA.search(auto_title or "")
+        if not found:
+            out["reason"] = f"no commit in the Release run title {auto_title!r}"
+            return out
+        sha = found.group(0)
+    elif sha:
+        sha = git("rev-parse", "--verify", f"{sha}^{{commit}}", cwd=cwd)
+    else:
+        sha = candidate_head(main, cwd)
+    if not is_ancestor(sha, main, cwd):
+        raise Refused(f"{sha[:12]} is not on origin/main")
+
+    if version:
+        version = version if version.startswith("v") else f"v{version}"
+        version_key(version)
+        existing = git("rev-parse", "--verify", "--quiet", f"refs/tags/{version}^{{commit}}", cwd=cwd, check=False)
+        if existing:
+            # A tag an earlier attempt created: finish that release, never move the tag.
+            if sha_given and sha != existing:
+                raise Refused(f"{version} already exists at {existing[:12]}, not {sha[:12]}; tags never move")
+            out.update(go="true", version=version, sha=existing, resume="true",
+                       reason=f"{version} exists at {existing[:12]}; finishing that release")
+            return out
+        if prev and version_key(version) <= version_key(prev):
+            raise Refused(f"{version} is not newer than the latest release {prev}")
+    else:
+        version = next_patch(prev)
+
+    if prev:
+        prev_commit = git("rev-parse", f"{prev}^{{commit}}", cwd=cwd)
+        if sha == prev_commit or not is_ancestor(prev_commit, sha, cwd):
+            message = f"{sha[:12]} adds nothing to {prev} ({prev_commit[:12]})"
+            if auto:
+                out["reason"] = message
+                return out
+            raise Refused(message)
+        if auto:
+            changed = git("diff", "--name-only", prev_commit, sha, cwd=cwd).splitlines()
+            shipped = [path for path in changed if is_release_input(path)]
+            if not shipped:
+                out["reason"] = f"nothing that ships in a CLI release changed since {prev}"
+                return out
+    if subprocess.run(["git", "cat-file", "-e", f"{sha}:{STAMP_SCRIPT}"], cwd=cwd).returncode != 0:
+        raise Refused(f"{sha[:12]} predates {STAMP_SCRIPT}; its release builds would not take the tag's version")
+
+    out.update(go="true", version=version, sha=sha, reason=f"release {version} at {sha[:12]} (after {prev or 'nothing'})")
+    return out
+
+
+def write_outputs(values: dict[str, str]) -> None:
+    lines = "".join(f"{key}={value}\n" for key, value in values.items())
+    target = os.environ.get("GITHUB_OUTPUT")
+    if target:
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write(lines)
+    print(json.dumps(values, indent=2))
+
+
+# --- launch gate ---------------------------------------------------------------------------------------------------
+
+
+def launch_gate(sha: str, ref: str) -> None:
+    """Launch Gate is path-filtered on push, so a candidate often has no run of its own. Dispatch one on `ref` (a
+    branch at exactly `sha`) when none exists; launch-readiness then waits for it like any other gate."""
+    runs = json.loads(gh_retry("run", "list", "-R", REPO, "--workflow", "launch-gate.yml", "--commit", sha,
+                               "--limit", "5", "--json", "databaseId,status,conclusion"))
+    if runs:
+        print(f"Launch Gate already ran for {sha[:12]}: run {runs[0]['databaseId']} {runs[0]['status']}/{runs[0].get('conclusion') or '-'}")
+        return
+    gh_retry("workflow", "run", "launch-gate.yml", "-R", REPO, "--ref", ref)
+    print(f"Dispatched Launch Gate on {ref} ({sha[:12]})")
+
+
+# --- publish -------------------------------------------------------------------------------------------------------
+
+
+def tag_runs(workflow: str, version: str) -> list[dict[str, Any]]:
+    """Runs of `workflow` for the tag, newest first: release-event and dispatched runs both carry the tag as their
+    head branch."""
+    return json.loads(gh_retry("run", "list", "-R", REPO, "--workflow", workflow, "--branch", version, "--limit", "10",
+                               "--json", "databaseId,status,conclusion,event,url,attempt,createdAt"))
+
+
+def ensure_release(version: str, sha: str, prev_tag: str, run_url: str) -> None:
+    if git("ls-remote", "--tags", "origin", f"refs/tags/{version}"):
+        git("fetch", "--quiet", "--force", "origin", f"refs/tags/{version}:refs/tags/{version}")
+        tagged = git("rev-parse", f"{version}^{{commit}}")
+        if tagged != sha:
+            raise Refused(f"{version} already exists at {tagged[:12]}, not {sha[:12]}; tags never move")
+        print(f"Tag {version} exists at {sha[:12]}; reusing it")
+    else:
+        git("push", "origin", f"{sha}:refs/tags/{version}")
+        print(f"Tagged {sha[:12]} as {version}")
+    if gh("release", "view", version, "-R", REPO, "--json", "tagName", check=False):
+        print(f"Release {version} exists; reusing it")
+        return
+    notes = f"Cut by {run_url}"
+    if prev_tag:
+        notes = f"**Full Changelog**: https://github.com/{REPO}/compare/{prev_tag}...{version}\n\n{notes}"
+    gh_retry("release", "create", version, "-R", REPO, "--verify-tag", "--title", version, "--notes", notes)
+    print(f"Created release https://github.com/{REPO}/releases/tag/{version}")
+
+
+def wait_for_run(
+    workflow: str,
+    version: str,
+    timeout: int,
+    fields: tuple[str, ...],
+    *,
+    rerun_failed: bool,
+    poll: int = POLL_SECONDS,
+    runs_for: Callable[[str, str], list[dict[str, Any]]] = tag_runs,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Wait for `workflow`'s run for the tag, dispatching it once when none exists. A release made with the
+    workflow's own token fires no `release` event, so the dispatch is the normal path, not a fallback. With
+    `rerun_failed` (a rerun of Cut Release) a failed run is rerun once instead of failing again."""
+    deadline = clock() + timeout
+    dispatched = rerun = False
+    last = ""
+    while True:
+        runs = runs_for(workflow, version)
+        newest = runs[0] if runs else None
+        if newest is None and not dispatched:
+            inputs = [arg for field in fields for arg in ("-f", field.format(v=version))]
+            gh_retry("workflow", "run", workflow, "-R", REPO, "--ref", version, *inputs)
+            dispatched = True
+            print(f"{workflow}: dispatched for {version}")
+        elif newest is not None and newest["status"] == "completed":
+            if newest.get("conclusion") == "success":
+                print(f"{workflow}: run {newest['databaseId']} succeeded {newest['url']}")
+                return newest
+            if rerun_failed and not rerun:
+                gh_retry("run", "rerun", str(newest["databaseId"]), "-R", REPO, "--failed")
+                rerun = True
+                print(f"{workflow}: run {newest['databaseId']} was {newest.get('conclusion')}; reran its failed jobs")
+            elif not rerun or newest.get("attempt", 1) > 1:
+                raise Refused(f"{workflow} run {newest['databaseId']} for {version} concluded {newest.get('conclusion')}: "
+                              f"{newest['url']} (read it with gh run view {newest['databaseId']} --log-failed)")
+        elif newest is not None:
+            state = f"{workflow}: run {newest['databaseId']} {newest['status']} {newest['url']}"
+            if state != last:
+                print(state)
+                last = state
+        if clock() >= deadline:
+            raise Refused(f"{workflow} for {version} did not finish within {timeout // 60} min")
+        sleep(poll)
+
+
+def publish(version: str, sha: str, prev_tag: str, *, rerun_failed: bool) -> None:
+    run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{REPO}/actions/runs/{os.environ.get('GITHUB_RUN_ID', 'local')}"
+    ensure_release(version, sha, prev_tag, run_url)
+    for workflow, timeout, fields in PUBLISH_WORKFLOWS:
+        wait_for_run(workflow, version, timeout, fields, rerun_failed=rerun_failed)
+
+
+def release_check(version: str, *, rerun_failed: bool) -> None:
+    workflow, timeout, fields = RELEASE_CHECK
+    wait_for_run(workflow, version, timeout, fields, rerun_failed=rerun_failed)
+
+
+# --- verify --------------------------------------------------------------------------------------------------------
+
+
+def missing_assets(version: str, assets: list[str]) -> list[str]:
+    bare = version.removeprefix("v")
+    return [name.format(v=bare) for name in REQUIRED_ASSETS if name.format(v=bare) not in assets]
+
+
+def notarization_problems(manifest: dict[str, Any]) -> list[str]:
+    return [
+        f"{field}={manifest.get(field)!r}"
+        for field in ("notarization_status", "public_download_notarization_status")
+        if manifest.get(field) != "notarized"
+    ]
+
+
+def verify(version: str) -> None:
+    assets = json.loads(gh_retry("release", "view", version, "-R", REPO, "--json", "assets"))["assets"]
+    names = sorted(asset["name"] for asset in assets)
+    print("\n".join(names))
+    missing = missing_assets(version, names)
+    if missing:
+        raise Refused(f"release {version} is missing {', '.join(missing)}")
+    with tempfile.TemporaryDirectory(prefix="cut-release-verify-") as scratch:
+        gh_retry("release", "download", version, "-R", REPO, "--pattern", "local-runtime-macos-packaging.json", "--dir", scratch)
+        manifest = json.loads((Path(scratch) / "local-runtime-macos-packaging.json").read_text(encoding="utf-8"))
+    problems = notarization_problems(manifest)
+    if problems:
+        raise Refused(f"release {version} is not notarized: {', '.join(problems)}")
+    print(f"{version}: every asset present; the app and the DMG are notarized")
+
+
+# --- record-version ------------------------------------------------------------------------------------------------
+
+
+def record_version(version: str, *, dry_run: bool, attempts: int = 5, cwd: Path = ROOT) -> str:
+    """Write `version` into main's manifests and push it, replaying on a fresh main when another push wins the race.
+    Returns the pushed commit, or "" when main already declares the version (or in a dry run)."""
+    bare = version.removeprefix("v")
+    with tempfile.TemporaryDirectory(prefix="cut-release-record-") as scratch:
+        tree = Path(scratch) / "main"
+        try:
+            for attempt in range(1, attempts + 1):
+                git("fetch", "--quiet", "origin", "main", cwd=cwd)
+                if tree.exists():
+                    git("worktree", "remove", "--force", str(tree), cwd=cwd)
+                git("worktree", "add", "--quiet", "--detach", str(tree), "origin/main", cwd=cwd)
+                changed = run([sys.executable, str(tree / STAMP_SCRIPT), version, "--root", str(tree)], cwd=tree)
+                if not changed:
+                    print(f"main already declares {bare}")
+                    return ""
+                print(changed)
+                if dry_run:
+                    print(git("diff", "--stat", cwd=tree))
+                    print(f"dry run: would push {RECORD_SUBJECT}{bare} onto {git('rev-parse', 'HEAD', cwd=tree)[:12]}")
+                    return ""
+                name, email = BOT[: BOT.index(" <")], BOT[BOT.index("<") + 1 : -1]
+                git("-c", f"user.name={name}", "-c", f"user.email={email}", "commit", "--quiet", "-a",
+                    "-m", f"{RECORD_SUBJECT}{bare}", "-m",
+                    f"{version} shipped. Release builds take their version from the tag; this keeps development "
+                    "builds, the hosted runtime and the iOS app on the released version.", cwd=tree)
+                pushed = subprocess.run(["git", "push", "--quiet", "origin", "HEAD:refs/heads/main"], cwd=tree,
+                                        capture_output=True, text=True)
+                if pushed.returncode == 0:
+                    commit = git("rev-parse", "HEAD", cwd=tree)
+                    print(f"Pushed {RECORD_SUBJECT}{bare}: {commit}")
+                    return commit
+                print(f"push lost a race ({attempt}/{attempts}): {pushed.stderr.strip()}; replaying on the new main",
+                      file=sys.stderr)
+                time.sleep(5 * attempt)
+            raise Refused(f"could not push {RECORD_SUBJECT}{bare} after {attempts} attempts")
+        finally:
+            if tree.exists():
+                git("worktree", "remove", "--force", str(tree), cwd=cwd, check=False)
+
+
+# --- dispatch (make release) ---------------------------------------------------------------------------------------
+
+
+def dispatch(version: str, sha: str, dry_run: bool, watch: bool) -> int:
+    started = time.time()
+    args = ["workflow", "run", WORKFLOW, "-R", REPO, "--ref", "main", "-f", f"dry_run={'true' if dry_run else 'false'}"]
+    if version:
+        args += ["-f", f"version={version}"]
+    if sha:
+        args += ["-f", f"sha={sha}"]
+    gh(*args)
+    run_info = None
+    for _ in range(12):
+        time.sleep(5)
+        runs = json.loads(gh("run", "list", "-R", REPO, "--workflow", WORKFLOW, "--event", "workflow_dispatch",
+                             "--limit", "5", "--json", "databaseId,url,createdAt,status"))
+        fresh = [r for r in runs if _epoch(r["createdAt"]) >= started - 30]
+        if fresh:
+            run_info = fresh[0]
+            break
+    if run_info is None:
+        print(f"Dispatched {WORKFLOW}; find the run at https://github.com/{REPO}/actions/workflows/{WORKFLOW}")
+        return 0 if not watch else 1
+    print(f"Cut Release: {run_info['url']}")
+    if not watch:
+        print("It runs unattended; Sauron's ship watch hands a failure to the release fixer. Follow it with "
+              "`make release-watch RUN=" + str(run_info["databaseId"]) + "`.")
+        return 0
+    return watch_run(str(run_info["databaseId"]))
+
+
+def _epoch(stamp: str) -> float:
+    from datetime import datetime
+
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+
+
+def watch_run(run_id: str) -> int:
+    """Follow a Cut Release run once a minute (not `gh run watch`: it polls every 3 s and the token budget is
+    shared) and print each step as it changes."""
+    seen: dict[str, str] = {}
+    while True:
+        try:
+            view = json.loads(gh("run", "view", run_id, "-R", REPO, "--json", "status,conclusion,url,jobs"))
+        except RuntimeError as error:
+            print(f"(could not read run {run_id}: {error}; retrying)", file=sys.stderr)
+            time.sleep(POLL_SECONDS)
+            continue
+        for job in view.get("jobs") or []:
+            for step in job.get("steps") or []:
+                key = f"{job['name']} / {step['name']}"
+                state = step.get("conclusion") or step.get("status") or ""
+                if seen.get(key) != state and state not in ("pending", "queued"):
+                    seen[key] = state
+                    print(f"{time.strftime('%H:%M:%S')} {key}: {state}")
+        if view["status"] == "completed":
+            print(f"Cut Release {view['conclusion']}: {view['url']}")
+            return 0 if view["conclusion"] == "success" else 1
+        time.sleep(POLL_SECONDS)
+
+
+# --- cli -----------------------------------------------------------------------------------------------------------
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("plan")
+    p.add_argument("--version", default="")
+    p.add_argument("--sha", default="")
+    p.add_argument("--auto-title", default=None, help="the completed Release run's title (automatic trigger)")
+    p.add_argument("--auto-event", default="", help="the event that started that Release run")
+    p = sub.add_parser("launch-gate")
+    p.add_argument("--sha", required=True)
+    p.add_argument("--ref", required=True)
+    p = sub.add_parser("publish")
+    p.add_argument("--version", required=True)
+    p.add_argument("--sha", required=True)
+    p.add_argument("--prev-tag", default="")
+    p.add_argument("--rerun-failed", action="store_true")
+    p = sub.add_parser("release-check")
+    p.add_argument("--version", required=True)
+    p.add_argument("--rerun-failed", action="store_true")
+    p = sub.add_parser("verify")
+    p.add_argument("--version", required=True)
+    p = sub.add_parser("record-version")
+    p.add_argument("--version", required=True)
+    p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("dispatch")
+    p.add_argument("--version", default="")
+    p.add_argument("--sha", default="")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--watch", action="store_true")
+    p = sub.add_parser("watch")
+    p.add_argument("run_id")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "plan":
+            write_outputs(plan(version=args.version.strip(), sha=args.sha.strip(),
+                               auto_title=args.auto_title, auto_event=args.auto_event))
+        elif args.command == "launch-gate":
+            launch_gate(args.sha, args.ref)
+        elif args.command == "publish":
+            publish(args.version, args.sha, args.prev_tag, rerun_failed=args.rerun_failed)
+        elif args.command == "release-check":
+            release_check(args.version, rerun_failed=args.rerun_failed)
+        elif args.command == "verify":
+            verify(args.version)
+        elif args.command == "record-version":
+            record_version(args.version, dry_run=args.dry_run)
+        elif args.command == "dispatch":
+            return dispatch(args.version.strip(), args.sha.strip(), args.dry_run, args.watch)
+        elif args.command == "watch":
+            return watch_run(args.run_id)
+    except Refused as refused:
+        print(f"cut_release: {refused}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

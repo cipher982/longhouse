@@ -1,8 +1,9 @@
 self-hosted-runner:
+  # ARC scale sets on the `ci` VM (cube) and the wisp Mac.
   labels:
-    - cube
-    - cube-deploy
-    - cube-fast
-    - cube-browser
-    - cube-maint
-    - cube-gate
+    - ci-fast
+    - ci-browser
+    - ci-gate
+    - ci-deploy
+    - ci-maint
+    - wisp

@@ -262,7 +262,7 @@ def release_provenance(server_build: object) -> dict:
 
     Installed and dogfood builds pass the same stages, so a green run says
     nothing on its own about the binaries a person can actually download.
-    `channel` is "release" only for a build cut by scripts/ops/release.sh; a
+    `channel` is "release" only for a build of a release tag (Cut Release); a
     dirty tree disqualifies one regardless of channel.
     """
 

@@ -1,0 +1,217 @@
+name: Cut Release
+
+# A CLI release (PyPI wheel, `longhouse` and `longhouse-engine` binaries, the signed and notarized DMG), start to
+# finish in Actions: nobody keeps a laptop open for it. RELEASE.md is the procedure; scripts/ops/cut_release.py
+# holds each step and its reasons.
+#
+#   plan ──> release: pin the candidate ─> CI, Release, Launch Gate and the canary for that exact commit
+#                     ─> tag + GitHub release ─> publish.yml and local-runtime-release.yml (dispatched: a release
+#                        made with this run's token fires no `release` event) ─> assets and notarization
+#                     ─> Launch Gate install check of the published release ─> launch readiness
+#                     ─> "Record released version X" on main
+#
+# The version comes from the tag (default: the next patch after the newest vX.Y.Z tag). Main's manifests are not
+# bumped first; release builds stamp the tag's version (scripts/build/stamp_release_version.py).
+#
+# dry_run does every step except the tag, the release, the publish runs and the push to main. It waits on the same
+# gates for the same commit, dispatches a missing Launch Gate, verifies an existing release's assets and
+# notarization (verify_tag, default the newest) and prints the version commit it would push.
+#
+# One release at a time, never cancelled. A failed run reaches Sauron's longhouse-ship-watch, which reruns its
+# failed jobs once and then hands it to a fixer session; a rerun reuses the plan and resumes (an existing tag,
+# release or publish run is reused, never duplicated).
+#
+# By hand: make release [VERSION=vX.Y.Z] [SHA=<full sha>] [DRY_RUN=1] [WATCH=1]
+
+run-name: >-
+  ${{ github.event_name == 'workflow_run'
+      && format('Cut Release after {0}', github.event.workflow_run.display_title)
+      || format('Cut Release {0}{1}', inputs.version || 'next', inputs.dry_run && ' (dry run)' || '') }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "vX.Y.Z to cut (default: the next patch after the newest vX.Y.Z tag)"
+        required: false
+        default: ""
+        type: string
+      sha:
+        description: "Full main commit to release (default: main's head)"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Everything except the tag, the release, the publish runs and the push to main"
+        required: false
+        default: false
+        type: boolean
+      verify_tag:
+        description: "Dry run only: the existing release to verify (default: the newest vX.Y.Z)"
+        required: false
+        default: ""
+        type: string
+  # Automatic release after every green Release on main whose range since the last tag changed what a CLI release
+  # ships (cut_release.py RELEASE_INPUTS). Off: to turn it on, uncomment the next line.
+  # workflow_run: {workflows: [Release], types: [completed], branches: [main]}
+
+permissions:
+  actions: write # dispatch Launch Gate and the publish workflows; rerun a superseded gate
+  contents: write # the tag, the GitHub release, the candidate branch and the version commit on main
+
+concurrency:
+  group: cut-release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ci-gate
+    if: >-
+      github.repository == 'cipher982/longhouse' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    timeout-minutes: 10
+    outputs:
+      go: ${{ steps.plan.outputs.go }}
+      version: ${{ steps.plan.outputs.version }}
+      sha: ${{ steps.plan.outputs.sha }}
+      prev_tag: ${{ steps.plan.outputs.prev_tag }}
+      resume: ${{ steps.plan.outputs.resume }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          show-progress: false
+      - uses: ./.github/actions/setup-gh
+      - name: Decide
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ inputs.sha }}
+          AUTO: ${{ github.event_name == 'workflow_run' }}
+          AUTO_TITLE: ${{ github.event.workflow_run.display_title }}
+          AUTO_EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet --force --tags origin main
+          args=(plan --version "$VERSION" --sha "$SHA")
+          [[ "$AUTO" != true ]] || args+=(--auto-title "$AUTO_TITLE" --auto-event "$AUTO_EVENT")
+          python3 scripts/ops/cut_release.py "${args[@]}" | tee "$RUNNER_TEMP/plan.json"
+          {
+            echo "## Cut Release plan"
+            echo '```json'
+            cat "$RUNNER_TEMP/plan.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Release ${{ needs.plan.outputs.version }}
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    runs-on: ci-gate
+    # Gates wait up to 2 h, Apple notarization up to 5.5 h.
+    timeout-minutes: 720
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      SHA: ${{ needs.plan.outputs.sha }}
+      PREV_TAG: ${{ needs.plan.outputs.prev_tag }}
+      DRY_RUN: ${{ inputs.dry_run == true }}
+      CANDIDATE_REF: cut-release/${{ needs.plan.outputs.version }}
+      CANARY_HEALTH_URL: https://${{ vars.HOSTED_CANARY_SUBDOMAIN || 'release-canary-a' }}.longhouse.ai/api/health
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          show-progress: false
+      - uses: ./.github/actions/setup-gh
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+
+      # A branch at exactly the candidate: Launch Gate is dispatched on it when the candidate has no run of its own
+      # (its push trigger is path-filtered). Pushed with this run's token, so it starts nothing by itself.
+      - name: Pin the candidate
+        run: |
+          set -euo pipefail
+          git fetch --quiet --force --tags origin main
+          git push --force origin "$SHA:refs/heads/$CANDIDATE_REF"
+          echo "Candidate $SHA pinned at $CANDIDATE_REF"
+
+      - name: Dispatch Launch Gate when the candidate has none
+        run: python3 scripts/ops/cut_release.py launch-gate --sha "$SHA" --ref "$CANDIDATE_REF"
+
+      # On a busy main a newer push cancels the candidate's queued runs; --accept-covering takes coverage by a
+      # descendant main run, and an uncovered cancelled run is rerun for the exact commit, at most twice.
+      - name: Wait for CI, Release, Launch Gate and the canary
+        run: |
+          python3 scripts/ops/launch-readiness.py \
+            --sha "$SHA" \
+            --canary-url "$CANARY_HEALTH_URL" \
+            --required-workflow "CI" \
+            --required-workflow "Release" \
+            --required-workflow "Launch Gate" \
+            --skip-release \
+            --skip-public-package \
+            --skip-runtime-artifacts \
+            --skip-demo \
+            --accept-covering --redispatch-superseded 2 \
+            --wait --timeout 7200 --discovery-grace 3600 --poll 60
+
+      - name: Tag, release and publish
+        if: env.DRY_RUN != 'true'
+        run: |
+          set -euo pipefail
+          args=(publish --version "$VERSION" --sha "$SHA" --prev-tag "$PREV_TAG")
+          # A rerun of this job reruns a failed publish run once instead of failing on it again.
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || args+=(--rerun-failed)
+          python3 scripts/ops/cut_release.py "${args[@]}"
+
+      - name: Verify assets and notarization
+        env:
+          VERIFY_TAG: ${{ inputs.dry_run == true && (inputs.verify_tag || needs.plan.outputs.prev_tag) || needs.plan.outputs.version }}
+        run: python3 scripts/ops/cut_release.py verify --version "$VERIFY_TAG"
+
+      # Launch Gate's install and upgrade check against the published release, started only now that every
+      # artifact exists (on the `release` event it gave up while notarization ran, v0.1.87).
+      - name: Install the published release (Launch Gate)
+        if: env.DRY_RUN != 'true'
+        run: |
+          set -euo pipefail
+          args=(release-check --version "$VERSION")
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || args+=(--rerun-failed)
+          python3 scripts/ops/cut_release.py "${args[@]}"
+
+      - name: Launch readiness of the published release
+        if: env.DRY_RUN != 'true'
+        run: |
+          python3 scripts/ops/launch-readiness.py \
+            --sha "$SHA" \
+            --canary-url "$CANARY_HEALTH_URL" \
+            --skip-demo \
+            --accept-covering --redispatch-superseded 2 \
+            --wait --timeout 1800 --poll 60
+
+      - name: Record the released version on main
+        run: |
+          set -euo pipefail
+          args=(record-version --version "$VERSION")
+          [[ "$DRY_RUN" != true ]] || args+=(--dry-run)
+          python3 scripts/ops/cut_release.py "${args[@]}"
+
+      - name: Unpin the candidate
+        if: always()
+        run: git push --quiet origin --delete "$CANDIDATE_REF" || true
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            if [[ "$DRY_RUN" == true ]]; then
+              echo "Dry run for $VERSION at $SHA: ${{ job.status }}. Nothing was tagged, released or pushed."
+            else
+              echo "Release $VERSION at $SHA: ${{ job.status }}."
+              echo "https://github.com/${{ github.repository }}/releases/tag/$VERSION"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

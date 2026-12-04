@@ -36,6 +36,11 @@ jobs:
       - name: Generate build identity
         run: env -u GITHUB_SHA GITHUB_REF="refs/tags/${RELEASE_TAG}" python3 scripts/build/generate_build_identity.py
 
+      # The tag is the release version; main's manifests are not bumped first (RELEASE.md).
+      # After the identity, so the identity of the tagged commit stays clean.
+      - name: Stamp the release version
+        run: python3 scripts/build/stamp_release_version.py "$RELEASE_TAG"
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable branch head 2026-08-05
 
@@ -86,6 +91,11 @@ jobs:
       - name: Generate build identity
         run: env -u GITHUB_SHA GITHUB_REF="refs/tags/${RELEASE_TAG}" python3 scripts/build/generate_build_identity.py
 
+      # The tag is the release version; main's manifests are not bumped first (RELEASE.md).
+      # After the identity, so the identity of the tagged commit stays clean.
+      - name: Stamp the release version
+        run: python3 scripts/build/stamp_release_version.py "$RELEASE_TAG"
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable branch head 2026-08-05
         with:
@@ -135,6 +145,11 @@ jobs:
 
       - name: Generate build identity
         run: env -u GITHUB_SHA GITHUB_REF="refs/tags/${RELEASE_TAG}" python3 scripts/build/generate_build_identity.py
+
+      # The tag is the release version; main's manifests are not bumped first (RELEASE.md).
+      # After the identity, so the identity of the tagged commit stays clean.
+      - name: Stamp the release version
+        run: python3 scripts/build/stamp_release_version.py "$RELEASE_TAG"
 
       - name: Classify release tier
         id: release_tier

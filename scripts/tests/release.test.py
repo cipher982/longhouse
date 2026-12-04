@@ -1,281 +1,350 @@
 #!/usr/bin/env python3
-"""Regression contracts for the single-command release ceremony."""
+"""Contracts for the CLI release (scripts/ops/cut_release.py, .github/workflows/cut-release.yml).
+
+Runs against fixture git repositories and fake GitHub answers; nothing here talks to GitHub.
+"""
 
 from __future__ import annotations
 
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = (ROOT / "scripts" / "ops" / "release.sh").read_text(encoding="utf-8")
+_SPEC = importlib.util.spec_from_file_location("cut_release", ROOT / "scripts" / "ops" / "cut_release.py")
+assert _SPEC is not None and _SPEC.loader is not None
+cr = importlib.util.module_from_spec(_SPEC)
+sys.modules["cut_release"] = cr
+_SPEC.loader.exec_module(cr)
 
-
-def test_the_release_runs_no_tests_of_its_own() -> None:
-    # CI on the candidate's exact SHA is the gate (below). A local `make test-ci`
-    # repeated it and failed v0.1.87 four times on a timeout CI did not have.
-    assert "make test" not in SOURCE
-    assert "heavy-build-lock" not in SOURCE
-    commit = SOURCE.index('git -C "$ROOT" commit')
-    push = SOURCE.index('git -C "$ROOT" push')
-    gates = SOURCE.index('echo "Waiting for pre-release exact-SHA gates')
-    release_create = SOURCE.index("gh release create")
-    assert commit < push < gates < release_create
-
-
-def test_pre_release_gate_precedes_github_release_and_skips_only_release_evidence() -> None:
-    gate_start = SOURCE.index('echo "Waiting for pre-release exact-SHA gates')
-    release_create = SOURCE.index("gh release create")
-    gate = SOURCE[gate_start:release_create]
-
-    for workflow in (
-        '"CI"',
-        '"Release"',
-        '"Launch Gate"',
-    ):
-        assert f"--required-workflow {workflow}" in gate
-    assert '--required-workflow "Deploy and Verify"' not in gate
-    assert "--timeout 7200" in gate
-    for skipped_check in ("--skip-release", "--skip-public-package", "--skip-runtime-artifacts", "--skip-demo"):
-        assert skipped_check in gate
-    assert "--skip-live" not in gate
-
-
-def test_final_launch_readiness_also_skips_only_the_demo() -> None:
-    readiness = SOURCE.index('echo "Verifying launch readiness for $BUMP_SHA')
-    shipped = SOURCE.index('echo ""\necho "Release $VERSION shipped')
-    final_check = SOURCE[readiness:shipped]
-
-    assert "--skip-demo" in final_check
-    assert "--skip-live" not in final_check
-
-
-def test_release_dispatches_only_path_filtered_gates_missing_for_exact_sha() -> None:
-    push = SOURCE.index('git -C "$ROOT" push')
-    readiness = SOURCE.index('echo "Waiting for pre-release exact-SHA gates')
-    dispatch = SOURCE[push:readiness]
-
-    assert "for workflow in launch-gate.yml; do" in dispatch  # Release starts itself when CI completes
-    assert "test-install.yml" not in dispatch
-    assert '--commit "$BUMP_SHA"' in dispatch
-    assert 'if [[ "$run_count" == "0" ]]' in dispatch
-    assert 'gh workflow run "$workflow"' in dispatch
-
-
-def test_a_concurrent_push_cannot_kill_the_release_but_a_real_failure_still_does() -> None:
-    gate_start = SOURCE.index('echo "Waiting for pre-release exact-SHA gates')
-    release_create = SOURCE.index("gh release create")
-    readiness = SOURCE.index('echo "Verifying launch readiness for $BUMP_SHA')
-    shipped = SOURCE.index('echo ""\necho "Release $VERSION shipped')
-
-    # Both waits take coverage for identity and rerun an uncovered superseded run, bounded.
-    for gate in (SOURCE[gate_start:release_create], SOURCE[readiness:shipped]):
-        assert "--accept-covering --redispatch-superseded 2" in gate
-    readiness_source = (ROOT / "scripts" / "ops" / "launch-readiness.py").read_text(encoding="utf-8")
-    assert 'conclusion == "cancelled"' in readiness_source  # only a cancellation is ever covered or rerun
-
-
-def test_same_version_resumes_a_pushed_candidate() -> None:
-    assert 'if [[ "$CURRENT_VERSION" == "$PYVER" ]]; then' in SOURCE
-    assert "reusing the current candidate" in SOURCE
-    assert 'git -C "$ROOT" merge-base --is-ancestor "$REMOTE_HEAD" "$LOCAL_HEAD"' in SOURCE
-    assert "VERSION_MARKERS=(" in SOURCE
-
-
-def test_release_fetches_remote_branch_before_building_changelog() -> None:
-    fetch = SOURCE.index("fetch --quiet origin main")
-    previous_tag = SOURCE.index("PREV_TAG=")
-
-    assert fetch < previous_tag
-
-
-# --- the whole ceremony against a fixture origin: real release.sh, ring lock and exact checkout ---
-
-VERSION_FILES = {
-    "server/pyproject.toml": '[project]\nname = "fixture"\nversion = "{v}"\n',
-    "engine/Cargo.toml": '[package]\nname = "fixture"\nversion = "{v}"\n',
+WORKFLOW = (ROOT / ".github" / "workflows" / "cut-release.yml").read_text(encoding="utf-8")
+MANIFESTS = {
+    "server/pyproject.toml": '[project]\nname = "longhouse"\nversion = "{v}"\n',
+    "server/uv.lock": '[[package]]\nname = "longhouse"\nversion = "{v}"\n',
+    "engine/Cargo.toml": '[package]\nname = "longhouse-engine"\nversion = "{v}"\n',
+    "engine/Cargo.lock": '[[package]]\nname = "longhouse-engine"\nversion = "{v}"\n',
     "ios/XcodeHarness/Configs/Version.xcconfig": "MARKETING_VERSION = {v}\n",
-    ".bumpversion.toml": '[tool.bumpversion]\ncurrent_version = "{v}"\n',
-    "server/uv.lock": "lock {v}\n",
-    "engine/Cargo.lock": "lock {v}\n",
-}
-
-STUB = r"""#!/usr/bin/env python3
-import json, os, pathlib, re, subprocess, sys
-name, args = pathlib.Path(sys.argv[0]).name, sys.argv[1:]
-root = pathlib.Path(os.environ["FIXTURE_ROOT"])
-with open(root / "calls", "a") as log:
-    log.write(json.dumps([name, *args]) + "\n")
-if name == "bump-my-version":
-    new = args[args.index("--new-version") + 1]
-    for path in os.environ["FIXTURE_VERSION_FILES"].split(":"):
-        text = pathlib.Path(path).read_text()
-        pathlib.Path(path).write_text(re.sub(r"0\.1\.1", new, text))
-elif name == "gh":
-    if args[:2] == ["run", "list"] and "--jq" in args and args[args.index("--jq") + 1] == "length":
-        print(1)
-    elif args[:2] == ["run", "list"]:
-        print(json.dumps({"databaseId": 7, "status": "completed", "conclusion": "success"}))
-    elif args[:2] == ["release", "view"]:
-        v = args[2].lstrip("v")
-        for asset in (f"longhouse-{v}-py3-none-any.whl", "longhouse-engine-darwin-arm64", "longhouse-engine-linux-x64",
-                      "Longhouse-macos-arm64.dmg", "local-runtime-macos-packaging.json"):
-            print(asset)
-    elif args[:2] == ["release", "download"]:
-        print(json.dumps({"notarization_status": "notarized", "public_download_notarization_status": "notarized"}))
-elif name == "docker":
-    sys.exit(1)
-"""
-
-LANE_STUBS = {
-    # The lane runs whatever the fixture origin holds: the real release.sh and libraries, stubs for the rest.
-    # The gate wait records the SHA it waits on, the checkout it runs in and the release lock while it holds it.
-    "scripts/ops/launch-readiness.py": "#!/usr/bin/env python3\nimport os, subprocess, sys\n"
-                                       "root = os.environ['FIXTURE_ROOT']\n"
-                                       "open(root + '/readiness', 'a').write(' '.join(sys.argv[1:3]) + '\\n')\n"
-                                       "open(root + '/readiness_in', 'a').write(os.getcwd() + '\\n')\n"
-                                       "lock = subprocess.run([sys.executable, 'scripts/ops/ring_lock.py', 'status', 'release'],\n"
-                                       "                      capture_output=True, text=True).stdout\n"
-                                       "open(root + '/lock_during', 'a').write(lock)\n",
 }
 
 
-class ReleaseFixture:
-    def __init__(self):
-        import tempfile
-        self.tmp = tempfile.TemporaryDirectory(prefix="longhouse-release-fixture-")
-        self.root = Path(self.tmp.name)
-        self.origin, self.work, self.lanes, self.bin = (self.root / n for n in ("origin.git", "work", "lanes", "bin"))
-        self.git(self.root, "init", "-q", "--bare", "-b", "main", str(self.origin))
-        self.git(self.root, "clone", "-q", str(self.origin), str(self.work))
-        self.git(self.work, "config", "user.email", "t@example.com")
-        self.git(self.work, "config", "user.name", "t")
-        files = {path: body.format(v="0.1.1") for path, body in VERSION_FILES.items()}
-        files.update(LANE_STUBS)
-        for rel in ("scripts/ops/release.sh", "scripts/ops/ring_lock.py", "scripts/lib/ring-lock.sh",
-                    "scripts/lib/exact-checkout.sh"):
-            files[rel] = (ROOT / rel).read_text()
-        for rel, body in files.items():
-            path = self.work / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(body)
-            if rel.endswith((".py", ".sh")):
-                path.chmod(0o755)
-        self.git(self.work, "add", "-A")
-        self.git(self.work, "commit", "-q", "-m", "fixture")
-        self.git(self.work, "push", "-q", "origin", "main")
-        # Pushes fail while this file exists.
-        self.reject_pushes = self.root / "reject-pushes"
-        hook = self.origin / "hooks" / "pre-receive"
-        hook.write_text(f"#!/bin/sh\ntest ! -e '{self.reject_pushes}'\n")
-        hook.chmod(0o755)
-        self.bin.mkdir()
-        for name in ("bump-my-version", "gh", "docker", "uv", "cargo"):
-            (self.bin / name).write_text(STUB)
-            (self.bin / name).chmod(0o755)
+def sh(cwd: Path, *args: str) -> str:
+    return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
-    @staticmethod
-    def git(cwd, *args) -> str:
-        import subprocess
-        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
-    def release(self, version="v0.1.2", **env):
-        import os, subprocess
-        environment = {k: v for k, v in os.environ.items() if not k.startswith(("LH_RING_LOCK", "LONGHOUSE_RELEASE"))}
-        environment.update({
-            "PATH": f"{self.bin}:{os.environ['PATH']}",
-            "FIXTURE_ROOT": str(self.root),
-            # bump-my-version runs in the release checkout, whatever its path: it rewrites relative paths.
-            "FIXTURE_VERSION_FILES": ":".join(VERSION_FILES),
-            "LONGHOUSE_EXACT_CHECKOUT_PARENT": str(self.lanes),
-            "RELEASE_SETTLE_SECONDS": "0",
-            **env,
-        })
-        return subprocess.run(["bash", str(self.work / "scripts/ops/release.sh"), version], cwd=self.work,
-                              env=environment, capture_output=True, text=True, timeout=120)
+class Repo:
+    """A bare origin and a clone of it, with main at v0.1.1 and the stamp script present."""
 
-    def read(self, name) -> list[str]:
-        path = self.root / name
-        return path.read_text().splitlines() if path.exists() else []
+    def __init__(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="cut-release-test-")
+        root = Path(self.tmp.name)
+        self.origin, self.work = root / "origin.git", root / "work"
+        sh(root, "git", "init", "-q", "--bare", "-b", "main", str(self.origin))
+        sh(root, "git", "clone", "-q", str(self.origin), str(self.work))
+        for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            sh(self.work, "git", "config", key, value)
+        for name, text in MANIFESTS.items():
+            self.write(name, text.format(v="0.1.1"))
+        self.write(cr.STAMP_SCRIPT, (ROOT / cr.STAMP_SCRIPT).read_text())
+        self.tag_commit = self.commit("v0.1.1 content")
+        sh(self.work, "git", "tag", "v0.1.1")
+        sh(self.work, "git", "push", "-q", "origin", "main", "--tags")
 
-    def gh_calls(self) -> list[list[str]]:
-        import json
-        return [call[1:] for call in map(json.loads, self.read("calls")) if call[0] == "gh"]
+    def write(self, name: str, text: str) -> None:
+        path = self.work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
 
-    def assert_nothing_left(self):
-        worktrees = self.git(self.work, "worktree", "list", "--porcelain")
-        assert worktrees.count("worktree ") == 1, worktrees  # only the checkout the release was started from
-        assert not any(self.lanes.iterdir()) if self.lanes.exists() else True, list(self.lanes.iterdir())
-        locks = Path(self.git(self.work, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "ring-locks"
-        assert not (locks / "release.json").exists(), (locks / "release.json").read_text()
+    def commit(self, subject: str, name: str | None = None) -> str:
+        if name:
+            self.write(name, subject + "\n")
+        sh(self.work, "git", "add", "-A")
+        sh(self.work, "git", "commit", "-q", "--allow-empty", "-m", subject)
+        return sh(self.work, "git", "rev-parse", "HEAD")
 
-    def close(self):
+    def push(self) -> None:
+        sh(self.work, "git", "push", "-q", "origin", "HEAD:main", "--tags")
+        sh(self.work, "git", "fetch", "-q", "origin")
+
+    def plan(self, **kwargs: object) -> dict[str, str]:
+        return cr.plan(cwd=self.work, **kwargs)
+
+    def close(self) -> None:
         self.tmp.cleanup()
 
 
-def test_release_runs_from_a_disposable_checkout_pushes_the_bump_and_tags_that_exact_sha() -> None:
-    f = ReleaseFixture()
+def refused(call) -> str:
     try:
-        # The checkout it starts from is on another branch with uncommitted work: neither matters, and both survive.
-        f.git(f.work, "checkout", "-q", "-b", "someone-elses-topic")
-        (f.work / "server/pyproject.toml").write_text("edited by another agent\n")
-        result = f.release()
-        assert result.returncode == 0, result.stdout + result.stderr
-        bump = f.git(f.origin, "rev-parse", "main")
-        assert f.git(f.origin, "log", "-1", "--format=%s", "main") == "Bump version to 0.1.2"
-        assert 'version = "0.1.2"' in f.git(f.origin, "show", "main:server/pyproject.toml")
-        assert ["release", "create", "v0.1.2", "--target", bump] == f.gh_calls()[[c[:2] for c in f.gh_calls()].index(["release", "create"])][:5]
-        assert f.read("readiness")[0] == f"--sha {bump}"  # the gates waited on the exact candidate
-        lane = f.read("readiness_in")[0]
-        assert Path(lane).parent == f.lanes and lane != str(f.work), lane
-        lock = "\n".join(f.read("lock_during"))
-        assert "release held by" in lock and "make release v0.1.2" in lock and bump[:12] in lock, lock
-        assert f.git(f.work, "rev-parse", "--abbrev-ref", "HEAD") == "someone-elses-topic"
-        assert (f.work / "server/pyproject.toml").read_text() == "edited by another agent\n"
-        assert not f.git(f.work, "for-each-ref", "refs/longhouse/release-candidates/")
-        f.assert_nothing_left()
-    finally:
-        f.close()
+        call()
+    except cr.Refused as error:
+        return str(error)
+    raise AssertionError("expected Refused")
 
 
-def test_a_failed_push_keeps_the_candidate_and_a_rerun_resumes_it() -> None:
-    f = ReleaseFixture()
+# --- plan ------------------------------------------------------------------------------------------------------------
+
+
+def test_default_is_the_next_patch_at_mains_head() -> None:
+    repo = Repo()
     try:
-        f.reject_pushes.touch()
-        failed = f.release()
-        assert failed.returncode != 0
-        assert "Push failed" in failed.stderr, failed.stdout + failed.stderr
-        before = f.git(f.origin, "rev-parse", "main")
-        assert f.git(f.origin, "log", "-1", "--format=%s", "main") == "fixture"  # nothing pushed
-        assert f.read("readiness") == []  # no gate waited on an unpushed commit
-        candidate = f.git(f.work, "rev-parse", "refs/longhouse/release-candidates/v0.1.2")
-        f.assert_nothing_left()
-
-        f.reject_pushes.unlink()
-        resumed = f.release()
-        assert resumed.returncode == 0, resumed.stdout + resumed.stderr
-        assert f"Resuming v0.1.2 from its unpushed candidate {candidate[:10]}" in resumed.stdout
-        assert f.git(f.origin, "rev-parse", "main") == candidate != before
-        assert not f.git(f.work, "for-each-ref", "refs/longhouse/release-candidates/")
-        f.assert_nothing_left()
+        head = repo.commit("engine change", "engine/src/lib.rs")
+        repo.push()
+        out = repo.plan()
+        assert out["go"] == "true" and out["version"] == "v0.1.2" and out["sha"] == head, out
+        assert out["prev_tag"] == "v0.1.1" and out["resume"] == "false"
     finally:
-        f.close()
+        repo.close()
 
 
-def test_a_second_release_refuses_while_one_is_in_flight() -> None:
-    import os, subprocess, sys
-    f = ReleaseFixture()
+def test_a_record_released_version_commit_is_never_the_candidate() -> None:
+    # It is pushed with the workflow's token, which starts no CI: no gate could ever pass on it.
+    repo = Repo()
     try:
-        held = subprocess.run([sys.executable, str(ROOT / "scripts/ops/ring_lock.py"), "--repo", str(f.work), "acquire", "release",
-                               "--sha", "a" * 40, "--ttl", "600", "--pid", str(os.getpid()), "--op", "make release v0.1.9"],
-                              capture_output=True, text=True)
-        assert held.returncode == 0, held.stderr
-        result = f.release()
-        assert result.returncode == 1
-        assert "ring-lock: REFUSED: release held by" in result.stderr and "make release v0.1.9" in result.stderr
-        assert f.read("readiness") == [] and not (f.lanes.exists() and any(f.lanes.iterdir()))
-        assert f.git(f.origin, "log", "-1", "--format=%s", "main") == "fixture"
+        real = repo.commit("engine change", "engine/src/lib.rs")
+        repo.commit(f"{cr.RECORD_SUBJECT}0.1.1", "server/pyproject.toml")
+        repo.push()
+        assert repo.plan()["sha"] == real
     finally:
-        f.close()
+        repo.close()
+
+
+def test_an_explicit_version_must_be_newer_and_an_existing_tag_is_finished_not_moved() -> None:
+    repo = Repo()
+    try:
+        head = repo.commit("change", "server/zerg/a.py")
+        repo.push()
+        assert "not newer" in refused(lambda: repo.plan(version="0.1.0"))
+        assert repo.plan(version="v0.1.1")["resume"] == "true"  # an existing tag is finished (idempotent), not recut
+        assert repo.plan(version="0.2.0")["version"] == "v0.2.0"
+
+        sh(repo.work, "git", "tag", "v0.1.2", head)
+        later = repo.commit("later", "server/zerg/b.py")
+        repo.push()
+        resumed = repo.plan(version="v0.1.2")
+        assert resumed["resume"] == "true" and resumed["sha"] == head, resumed
+        assert "tags never move" in refused(lambda: repo.plan(version="v0.1.2", sha=later))
+        assert repo.plan()["version"] == "v0.1.3"
+    finally:
+        repo.close()
+
+
+def test_refuses_what_is_not_new_on_main() -> None:
+    repo = Repo()
+    try:
+        assert "adds nothing to v0.1.1" in refused(lambda: repo.plan())
+        sh(repo.work, "git", "checkout", "-q", "-b", "topic")
+        topic = repo.commit("topic", "server/zerg/t.py")
+        assert "not on origin/main" in refused(lambda: repo.plan(sha=topic))
+    finally:
+        repo.close()
+
+
+def test_refuses_a_commit_whose_builds_would_not_take_the_tags_version() -> None:
+    repo = Repo()
+    try:
+        sh(repo.work, "git", "rm", "-q", cr.STAMP_SCRIPT)
+        repo.commit("drop the stamp script")
+        repo.push()
+        assert "predates" in refused(lambda: repo.plan())
+    finally:
+        repo.close()
+
+
+def test_the_automatic_trigger_releases_only_ci_releases_that_change_what_ships() -> None:
+    repo = Repo()
+    try:
+        docs = repo.commit("docs", "docs/readme.md")
+        tests = repo.commit("engine tests", "engine/tests/t.rs")
+        repo.push()
+        title = f"Release {tests}"
+        assert repo.plan(auto_title=title, auto_event="workflow_dispatch")["go"] == "false"  # a rollback or by hand
+        quiet = repo.plan(auto_title=title, auto_event="workflow_run")
+        assert quiet["go"] == "false" and "nothing that ships" in quiet["reason"], quiet
+        assert repo.plan(auto_title=f"Release {docs}", auto_event="workflow_run")["go"] == "false"
+
+        shipped = repo.commit("cli change", "server/zerg/cli/x.py")
+        repo.push()
+        go = repo.plan(auto_title=f"Release {shipped}", auto_event="workflow_run")
+        assert go["go"] == "true" and go["sha"] == shipped and go["version"] == "v0.1.2", go
+        old = repo.plan(auto_title=f"Release {repo.tag_commit}", auto_event="workflow_run")
+        assert old["go"] == "false" and "adds nothing" in old["reason"], old
+    finally:
+        repo.close()
+
+
+def test_release_inputs() -> None:
+    for path in ("engine/src/main.rs", "server/zerg/cli/main.py", "web/src/App.tsx", "desktop/x.swift",
+                 "scripts/install.sh", "server/pyproject.toml", "config/models.json"):
+        assert cr.is_release_input(path), path
+    for path in ("engine/tests/a.rs", "server/zerg/qa/x.py", "server/tests_lite/t.py", "docs/a.md", "ios/App.swift",
+                 ".github/workflows/ci.yml"):
+        assert not cr.is_release_input(path), path
+
+
+# --- waiting on the publish workflows --------------------------------------------------------------------------------
+
+
+class FakeGitHub:
+    def __init__(self, answers: list[list[dict]]) -> None:
+        self.answers, self.calls = answers, []
+
+    def runs_for(self, workflow: str, version: str) -> list[dict]:
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+    def gh(self, *args: str, **_: object) -> str:
+        self.calls.append(list(args))
+        return ""
+
+
+def run_info(status: str, conclusion: str | None = None, attempt: int = 1) -> dict:
+    return {"databaseId": 7, "status": status, "conclusion": conclusion, "url": "https://example/7", "attempt": attempt}
+
+
+def wait(fake: FakeGitHub, *, rerun_failed: bool = False, fields: tuple[str, ...] = ("tag_name={v}",)) -> dict:
+    original = cr.gh_retry
+    cr.gh_retry = fake.gh
+    try:
+        clock = iter(range(0, 10_000, 60))
+        return cr.wait_for_run("publish.yml", "v0.1.2", 3600, fields, rerun_failed=rerun_failed,
+                               runs_for=fake.runs_for, clock=lambda: next(clock), sleep=lambda _: None)
+    finally:
+        cr.gh_retry = original
+
+
+def test_a_missing_publish_run_is_dispatched_once_on_the_tag() -> None:
+    # A release made with the workflow's own token fires no `release` event: the dispatch is the normal path.
+    fake = FakeGitHub([[], [], [run_info("in_progress")], [run_info("completed", "success")]])
+    assert wait(fake)["conclusion"] == "success"
+    assert fake.calls == [["workflow", "run", "publish.yml", "-R", cr.REPO, "--ref", "v0.1.2", "-f", "tag_name=v0.1.2"]]
+
+
+def test_an_existing_publish_run_is_reused_and_a_failure_stops_the_release() -> None:
+    fake = FakeGitHub([[run_info("completed", "success")]])
+    wait(fake)
+    assert fake.calls == []
+    fake = FakeGitHub([[run_info("completed", "failure")]])
+    message = str(_raises(lambda: wait(fake)))
+    assert "concluded failure" in message and "https://example/7" in message and fake.calls == []
+
+
+def test_a_rerun_of_cut_release_reruns_a_failed_publish_run_once() -> None:
+    fake = FakeGitHub([[run_info("completed", "failure")], [run_info("in_progress", attempt=2)],
+                       [run_info("completed", "success", attempt=2)]])
+    assert wait(fake, rerun_failed=True)["conclusion"] == "success"
+    assert fake.calls == [["run", "rerun", "7", "-R", cr.REPO, "--failed"]]
+    fake = FakeGitHub([[run_info("completed", "failure")], [run_info("completed", "failure", attempt=2)]])
+    _raises(lambda: wait(fake, rerun_failed=True))
+    assert len(fake.calls) == 1
+
+
+def test_the_launch_gate_release_check_runs_only_after_the_artifacts_exist() -> None:
+    # On the `release` event it gave up waiting while notarization ran (v0.1.87).
+    workflow, _, fields = cr.RELEASE_CHECK
+    assert workflow == "launch-gate.yml" and "release_tag={v}" in fields
+    fake = FakeGitHub([[], [run_info("completed", "success")]])
+    wait(fake, fields=fields)
+    assert fake.calls[0][-6:] == ["-f", "release_tag=v0.1.2", "-f", "run_extended_hosted_matrix=false",
+                                  "-f", "run_ci_self_hosted=false"]
+    order = [WORKFLOW.index(step) for step in ("Tag, release and publish", "Verify assets and notarization",
+                                               "Install the published release (Launch Gate)")]
+    assert order == sorted(order)
+    gate = (ROOT / ".github" / "workflows" / "launch-gate.yml").read_text()
+    assert not re.search(r"(?m)^  release:", gate)
+    assert "github.event.release" not in gate
+
+
+def _raises(call):
+    try:
+        call()
+    except cr.Refused as error:
+        return error
+    raise AssertionError("expected Refused")
+
+
+# --- verification ----------------------------------------------------------------------------------------------------
+
+
+def test_verification_names_missing_assets_and_unnotarized_builds() -> None:
+    assets = ["longhouse-0.1.2-py3-none-any.whl", "longhouse-engine-darwin-arm64", "longhouse-engine-linux-x64",
+              "Longhouse-macos-arm64.dmg", "local-runtime-macos-packaging.json"]
+    assert cr.missing_assets("v0.1.2", assets) == []
+    assert cr.missing_assets("v0.1.3", assets) == ["longhouse-0.1.3-py3-none-any.whl"]
+    assert cr.notarization_problems({"notarization_status": "notarized", "public_download_notarization_status": "notarized"}) == []
+    assert cr.notarization_problems({"notarization_status": "notarized"}) == ["public_download_notarization_status=None"]
+
+
+# --- recording the released version on main ----------------------------------------------------------------------------
+
+
+def test_record_version_pushes_one_commit_and_survives_a_lost_race() -> None:
+    repo = Repo()
+    try:
+        repo.commit("work", "server/zerg/a.py")
+        repo.push()
+        assert cr.record_version("v0.1.2", dry_run=True, cwd=repo.work) == ""
+        assert sh(repo.origin, "git", "log", "-1", "--format=%s", "main") == "work"
+
+        # Another push won the race: the origin rejects the first attempt once.
+        hook = repo.origin / "hooks" / "pre-receive"
+        hook.write_text(
+            "#!/bin/sh\n"
+            f"if [ ! -e {repo.tmp.name}/raced ]; then touch {repo.tmp.name}/raced; exit 1; fi\n"
+        )
+        hook.chmod(0o755)
+        original_sleep = cr.time.sleep
+        cr.time.sleep = lambda _: None
+        try:
+            pushed = cr.record_version("v0.1.2", dry_run=False, cwd=repo.work)
+        finally:
+            cr.time.sleep = original_sleep
+        assert pushed and sh(repo.origin, "git", "rev-parse", "main") == pushed
+        assert sh(repo.origin, "git", "log", "-1", "--format=%s%n%an", "main") == f"{cr.RECORD_SUBJECT}0.1.2\ngithub-actions[bot]"
+        changed = sh(repo.origin, "git", "diff", "--name-only", "main^", "main").splitlines()
+        assert sorted(changed) == sorted(MANIFESTS), changed
+        assert cr.record_version("v0.1.2", dry_run=False, cwd=repo.work) == ""  # main already declares it
+        assert sh(repo.work, "git", "worktree", "list", "--porcelain").count("worktree ") == 1  # scratch removed
+    finally:
+        repo.close()
+
+
+# --- the workflow ------------------------------------------------------------------------------------------------------
+
+
+def test_the_workflow_runs_one_release_at_a_time_and_the_automatic_trigger_is_one_commented_line() -> None:
+    assert "cancel-in-progress: false" in WORKFLOW
+    trigger = [line for line in WORKFLOW.splitlines() if "workflow_run: {workflows: [Release]" in line]
+    assert trigger == ["  # workflow_run: {workflows: [Release], types: [completed], branches: [main]}"], trigger
+    for step in ("Tag, release and publish", "Install the published release (Launch Gate)",
+                 "Launch readiness of the published release"):
+        block = WORKFLOW[WORKFLOW.index(f"- name: {step}"):]
+        assert block.splitlines()[1].strip() == "if: env.DRY_RUN != 'true'", step
+    record = WORKFLOW[WORKFLOW.index("- name: Record the released version on main"):]
+    assert "--dry-run" in record.split("- name:")[1]
+
+
+def test_the_pre_release_gate_is_the_one_the_laptop_release_used() -> None:
+    gate = WORKFLOW[WORKFLOW.index("- name: Wait for CI, Release, Launch Gate and the canary"):]
+    gate = gate[: gate.index("- name: Tag, release and publish")]
+    for workflow in ('"CI"', '"Release"', '"Launch Gate"'):
+        assert f"--required-workflow {workflow}" in gate
+    for flag in ("--skip-release", "--skip-public-package", "--skip-runtime-artifacts", "--skip-demo",
+                 "--accept-covering --redispatch-superseded 2", "--timeout 7200"):
+        assert flag in gate, flag
+    assert "--skip-live" not in gate
+
+
+def test_release_builds_stamp_the_tags_version_after_the_identity() -> None:
+    for name, count in (("publish.yml", 1), ("local-runtime-release.yml", 3)):
+        text = (ROOT / ".github" / "workflows" / name).read_text()
+        assert text.count('stamp_release_version.py "$RELEASE_TAG"') == count, name
+        for identity, stamp in zip(re.finditer("generate_build_identity.py", text), re.finditer("stamp_release_version.py", text)):
+            assert identity.start() < stamp.start(), name
+        assert 'GITHUB_REF="refs/tags/${RELEASE_TAG}" python3 scripts/build/generate_build_identity.py' in text, name
 
 
 def test_heavy_build_lock_reports_holder_and_times_out() -> None:
@@ -325,15 +394,7 @@ def test_heavy_build_lock_reports_holder_and_times_out() -> None:
 
 
 if __name__ == "__main__":
-    test_the_release_runs_no_tests_of_its_own()
-    test_pre_release_gate_precedes_github_release_and_skips_only_release_evidence()
-    test_final_launch_readiness_also_skips_only_the_demo()
-    test_release_dispatches_only_path_filtered_gates_missing_for_exact_sha()
-    test_a_concurrent_push_cannot_kill_the_release_but_a_real_failure_still_does()
-    test_same_version_resumes_a_pushed_candidate()
-    test_release_fetches_remote_branch_before_building_changelog()
-    test_release_runs_from_a_disposable_checkout_pushes_the_bump_and_tags_that_exact_sha()
-    test_a_failed_push_keeps_the_candidate_and_a_rerun_resumes_it()
-    test_a_second_release_refuses_while_one_is_in_flight()
-    test_heavy_build_lock_reports_holder_and_times_out()
-    print("release tests passed")
+    tests = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
+    for test in tests:
+        test()
+    print(f"release tests passed ({len(tests)})")

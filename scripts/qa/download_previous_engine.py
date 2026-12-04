@@ -5,7 +5,7 @@ Backs the engine/server compatibility smoke (release-rings.md change 5): CI
 proves the candidate server still accepts the engine that is actually running
 on users' laptops right now, which is the newest published GitHub release
 that is *not* the candidate's own version -- the candidate's own version tag
-usually already exists (release.sh bumps and tags main directly), so "newest
+may already exist (Cut Release records the released version on main), so "newest
 release" alone would just download the candidate again.
 
 Exit codes:
@@ -36,7 +36,7 @@ STABLE_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")
 SKIP = 3
 
 # Release asset names, from .github/workflows/local-runtime-release.yml /
-# scripts/ops/release.sh. Only the platforms that release.sh actually ships.
+# scripts/ops/cut_release.py. Only the platforms a release actually ships.
 PLATFORM_ASSETS = {
     "darwin-arm64": "longhouse-engine-darwin-arm64",
     "linux-arm64": "longhouse-engine-linux-arm64",

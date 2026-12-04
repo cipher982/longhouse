@@ -31,15 +31,13 @@ paths = [
   # Billing, provisioning, deploy, promotion, and release controls.
   "server/zerg/routers/internal_deployments.py",
   "scripts/lib/hosted-instance.sh",
-  "scripts/ops/ring_lock.py",
   "scripts/ops/release_plan.py",
   "scripts/qa/hosted-qa-verdict.py",
   "scripts/qa/run-hosted-target.sh",
-  "scripts/lib/ring-lock.sh",
   "scripts/lib/exact-checkout.sh",
   "scripts/lib/heavy-build-lock.sh",
   "scripts/ops/runtime-deploy.sh",
-  "scripts/ops/release.sh",
+  "scripts/ops/cut_release.py",
   "scripts/ops/release-artifacts.py",
   "docker/runtime.dockerfile",
   # Host render shadow: reads every stored epoch in the background.

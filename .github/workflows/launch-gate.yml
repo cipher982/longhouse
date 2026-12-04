@@ -9,8 +9,8 @@ on:
   # The fresh-clone onboarding funnel (5.4 minutes median on crunch, the one pool
   # where jobs queue) ran on 45% of pushes to main on 2026-11-11/12, because this
   # filter named all of engine/, e2e/, the Makefile and the README, and its jobs
-  # waited up to 34 minutes behind CI. Nothing reads a push run's result (a
-  # release dispatches its own run, scripts/ops/release.sh). A push now runs
+  # waited up to 34 minutes behind CI. Nothing reads a push run's result (Cut
+  # Release dispatches its own run for the candidate, scripts/ops/cut_release.py). A push now runs
   # it only for the install and onboarding files below; the schedule runs it once
   # a day for everything else, so an engine change that breaks a fresh install is
   # found within a day, and CI's own onboarding smoke still runs on every push.
@@ -61,10 +61,16 @@ on:
       - "scripts/qa/qa-oss.sh"
       - "scripts/qa/test-local-runtime-packaging.sh"
       - "scripts/build/resolve-swift-product-path.sh"
-  release:
-    types: [published]
+  # No `release` trigger: that run started with the release, waited 15 min for artifacts that notarization can
+  # hold back for hours, and failed v0.1.87's verification while everything published fine. Cut Release
+  # dispatches the release check (release_tag) after local-runtime-release.yml and publish.yml have succeeded.
   workflow_dispatch:
     inputs:
+      release_tag:
+        description: "Install this published vX.Y.Z (and upgrade to it from the previous release) instead of building the candidate"
+        required: false
+        default: ""
+        type: string
       run_public_canary:
         description: "Also run the published installer canary against the default branch"
         required: false
@@ -102,7 +108,7 @@ jobs:
     # Native installer + upgrade proof on hosted Linux and on the wisp runner (a Mac of David's):
     # release candidates and by hand only. The proof runs in a disposable HOME and keeps wisp's
     # own launchd and Applications untouched.
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && github.event.release.prerelease == false) }}
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     strategy:
       fail-fast: false
       matrix:
@@ -121,7 +127,7 @@ jobs:
           # The triggering commit, not the branch tip at checkout time: another
           # push landing between trigger and checkout built a different commit
           # than the one build identity was stamped for (2026-09-25).
-          ref: ${{ github.event.release.tag_name || github.sha }}
+          ref: ${{ inputs.release_tag || github.sha }}
           fetch-depth: 1
 
       - name: Set up Python
@@ -149,10 +155,10 @@ jobs:
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable branch head 2026-08-05
 
       - name: Wait for released runtime artifacts
-        if: ${{ github.event_name == 'release' }}
+        if: ${{ inputs.release_tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
           MATRIX_OS: ${{ matrix.os }}
         run: |
           deadline=$((SECONDS + 900))
@@ -196,9 +202,9 @@ jobs:
           exit 1
 
       - name: Wait for released CLI wheel on PyPI
-        if: ${{ github.event_name == 'release' }}
+        if: ${{ inputs.release_tag != '' }}
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           release_version="${RELEASE_TAG#v}"
           deadline=$((SECONDS + 900))
@@ -224,11 +230,11 @@ jobs:
           LONGHOUSE_NATIVE_SMOKE_ARTIFACT_DIR: artifacts/native-installer
         run: |
           chmod +x scripts/ci/native-installer-smoke.sh
-          if [[ "${{ github.event_name }}" == "release" ]]; then
+          if [[ -n "${{ inputs.release_tag }}" ]]; then
             export LONGHOUSE_NATIVE_SMOKE_REMOTE=1
             expected_commit="$(git rev-parse HEAD)"
             export LONGHOUSE_NATIVE_SMOKE_EXPECTED_COMMIT="$expected_commit"
-            release_version="${{ github.event.release.tag_name }}"
+            release_version="${{ inputs.release_tag }}"
             export LONGHOUSE_NATIVE_SMOKE_EXPECTED_VERSION="${release_version#v}"
             previous_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate |
               jq -sr --arg target "$release_version" '
@@ -317,7 +323,7 @@ jobs:
           scripts/ci/with-bench-lock.sh ./scripts/ci/native-installer-smoke.sh
 
   runtime-packaging-macos:
-    if: ${{ (github.event_name == 'release' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: wisp
     timeout-minutes: 30
     name: "launch-gate--runtime-packaging--macos"
@@ -417,7 +423,7 @@ jobs:
           # The triggering commit, not the branch tip at checkout time: another
           # push landing between trigger and checkout built a different commit
           # than the one build identity was stamped for (2026-09-25).
-          ref: ${{ github.event.release.tag_name || github.sha }}
+          ref: ${{ inputs.release_tag || github.sha }}
           fetch-depth: 1
 
       - name: Run fresh-clone onboarding funnel in the portable isolation boundary

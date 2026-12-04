@@ -178,6 +178,30 @@ class TestBuildIdentity:
         assert identity["built_at"] == "2026-04-21T18:03:12Z"
         assert identity["channel"] == "release"
 
+    def test_release_version_comes_from_the_tag_not_the_manifest(self, tmp_path: Path) -> None:
+        # Main's manifests are not bumped before a release; the tag is the version.
+        repo = _init_repo(tmp_path)
+        pyproject = _write_pyproject(repo, "0.1.88")
+
+        identity = gbi.build_identity(
+            repo_root=repo,
+            pyproject_path=pyproject,
+            env={"GITHUB_REF": "refs/tags/v0.1.90"},
+        )
+
+        assert identity["version"] == "0.1.90"
+        assert identity["channel"] == "release"
+        assert identity["dirty"] is False
+
+    def test_dev_build_reads_the_manifest(self, tmp_path: Path) -> None:
+        repo = _init_repo(tmp_path)
+        pyproject = _write_pyproject(repo, "0.1.88")
+
+        identity = gbi.build_identity(repo_root=repo, pyproject_path=pyproject, env={"GITHUB_REF": "refs/heads/main"})
+
+        assert identity["version"] == "0.1.88"
+        assert identity["channel"] == "dev"
+
     def test_dirty_local_build(self, tmp_path: Path) -> None:
         repo = _init_repo(tmp_path)
         pyproject = _write_pyproject(repo, "0.2.0")

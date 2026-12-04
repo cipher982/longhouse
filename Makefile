@@ -879,7 +879,6 @@ validate-ship-register: ## @internal make ship pushes, registers the watch ref, 
 
 validate-dogfood-runtime: ## @internal Dogfood runtime helper regression tests
 	@bash scripts/tests/dogfood-runtime.test.sh
-	@python3 scripts/tests/ring-lock.test.py
 	@python3 scripts/tests/dogfood-refresh-exact.test.py
 	@python3 scripts/tests/dogfood-server-cli-install.test.py
 	@python3 scripts/tests/ci-receipts.test.py
@@ -901,7 +900,7 @@ validate-build-identity: ## @internal Build identity freshness check
 validate-build-scripts: ## @internal Unit tests for the Rust build wrapper and build-identity generator
 	@# The server venv already has pytest; `--no-project --with pytest` built a
 	@# throwaway environment first (~5s on cube) to run the same pytest.
-	@cd server && uv run --extra dev pytest -q ../scripts/build/test_cargo.py ../scripts/build/test_generate_build_identity.py
+	@cd server && uv run --extra dev pytest -q ../scripts/build/test_cargo.py ../scripts/build/test_generate_build_identity.py ../scripts/build/test_stamp_release_version.py
 
 validate-managed-codex-contract: ## @internal Guard against reintroducing packaged managed Codex runtimes
 	@bash scripts/qa/check-managed-codex-contract.sh
@@ -1314,9 +1313,12 @@ ship: ## Push the SHA and return; a watcher messages this session only on failur
 prove: ## Run named live cells against any commit on the Linux proof host (cube-proof): make prove CELLS="claude/helm:tool pi_helm_steer_active" [SHA=<commit>] [FAULT=pi_send_noop: run one producer cell as a blind negative control] (one PASS/FAIL line per cell, exit 1 on any failure)
 	@python3 scripts/ops/prove.py --cells "$(CELLS)" --sha "$(or $(SHA),HEAD)" $(if $(TARGET),--target $(TARGET),) $(ARGS)
 
-release: ## Cut a stable release (usage: make release VERSION=v0.1.13)
-	@test -n "$(VERSION)" || (echo "Usage: make release VERSION=vX.Y.Z" >&2; exit 2)
-	@./scripts/ops/release.sh $(VERSION)
+release: ## Start a CLI release in GitHub Actions (Cut Release) and return (VERSION=vX.Y.Z, default next patch; SHA=; DRY_RUN=1; WATCH=1 follows it)
+	@python3 scripts/ops/cut_release.py dispatch $(if $(VERSION),--version $(VERSION),) $(if $(SHA),--sha $(SHA),) $(if $(DRY_RUN),--dry-run,) $(if $(WATCH),--watch,)
+
+release-watch: ## Follow a Cut Release run once a minute until it ends (RUN=<run id>)
+	@test -n "$(RUN)" || (echo "Usage: make release-watch RUN=<run id>" >&2; exit 2)
+	@python3 scripts/ops/cut_release.py watch $(RUN)
 
 # ---------------------------------------------------------------------------
 # Tools

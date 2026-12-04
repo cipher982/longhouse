@@ -1,5 +1,5 @@
-// Shared iOS release version. Edited by `bump-my-version bump`; see
-// .bumpversion.toml at the repo root. Not the same as build identity —
+// Shared release version: the latest CLI release, written after it ships by
+// scripts/build/stamp_release_version.py (Cut Release). Not the same as build identity —
 // build identity is per-commit and lives in .build/build-identity.json.
 // Do not hand-edit unless you're cutting a release outside the normal flow.
 MARKETING_VERSION = 0.1.88

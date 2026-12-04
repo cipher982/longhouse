@@ -12,40 +12,70 @@ separately to TestFlight with `make testflight`.
 
 | Tag | Workflow | Ships |
 |---|---|---|
-| `vX.Y.Z` | `publish.yml` and `local-runtime-release.yml`, on the GitHub release | PyPI wheel, `longhouse` and `longhouse-engine` binaries, signed macOS DMG |
+| `vX.Y.Z` | `cut-release.yml`, which dispatches `publish.yml`, `local-runtime-release.yml` and Launch Gate's install check | PyPI wheel, `longhouse` and `longhouse-engine` binaries, signed macOS DMG |
 
-`vX.Y.Z` is what ships to users.
+`vX.Y.Z` is what ships to users. The tag is the release version: main's
+manifests are not bumped before a release.
 
 ## Cutting a `vX.Y.Z` release
 
 ```bash
-make release VERSION=vX.Y.Z
+make release                      # next patch after the newest vX.Y.Z tag, at main's head
+make release VERSION=vX.Y.Z SHA=<full main sha>
+make release DRY_RUN=1            # every step except the tag, the release, the publish runs and the push
+make release WATCH=1              # follow it once a minute until it ends (or: make release-watch RUN=<id>)
 ```
 
-That is the whole procedure. `scripts/ops/release.sh` runs end to end and fails
-the release instead of leaving a gap to find later, so there are no manual
-verification steps after it. It is shipped when the script prints
-`Release vX.Y.Z shipped and verified.`; anything short of that is a failed
-release, not a partial one.
+`make release` dispatches the Cut Release workflow
+(`.github/workflows/cut-release.yml`) and returns. The release runs in GitHub
+Actions from start to finish; nothing runs on a laptop. It is shipped when the
+run is green; anything short of that is a failed release, not a partial one.
+A failed run reaches Sauron's `longhouse-ship-watch`, which reruns its failed
+jobs once and then hands it to a release fixer session.
 
-Run it from any checkout, on any branch, clean or not. It takes the `release`
-ring lock (`scripts/ops/ring_lock.py`; a second release is refused and told who
-holds it, and the lock frees itself if the holder dies). It then makes a
-disposable worktree of the exact `origin/main` commit under `/tmp/agents`, runs
-every step there, and removes it on exit. A release therefore never sweeps
-another checkout's unpushed work into the tag.
+What the run does (steps and reasons in `scripts/ops/cut_release.py`):
 
-What it does, in order (each step's details and reasons are in the script):
-bump every manifest in `.bumpversion.toml` and commit; push the candidate to
-`main` by exact SHA (no local tests: CI on that SHA is the gate); wait on `CI`, `Release` and
-`Launch Gate` for that SHA plus a matching build on the canary
-(`scripts/ops/launch-readiness.py --skip-demo`); `gh release create`, which fires
-`publish.yml` (PyPI wheel) and `local-runtime-release.yml` (engine and CLI
-binaries, signed and notarized DMG); then verify the release assets and that
-both notarization fields read `notarized`. A failed release is safe to rerun
-with the same `VERSION`: the script resumes from the unpushed bump kept at
-`refs/longhouse/release-candidates/<version>`. It refuses when the tag already
-exists.
+1. **Plan.** The version (default: next patch after the newest tag) and the
+   commit (default: main's head, skipping "Record released version" commits,
+   which have no CI). It refuses a commit that is not on main, adds nothing to
+   the last release, or predates build-time version stamping.
+2. **Gates.** Pins the commit as branch `cut-release/vX.Y.Z`, dispatches Launch
+   Gate on it when the commit has no run of its own, then waits for `CI`,
+   `Release`, `Launch Gate` and the canary for that exact commit
+   (`scripts/ops/launch-readiness.py --accept-covering`: on a busy main a
+   cancelled run counts when a descendant's run covers it, an uncovered one is
+   rerun at most twice, and a skipped Release behind a superseded CI waits for
+   its cover).
+3. **Tag and release.** Pushes the tag, creates the GitHub release, and
+   dispatches `publish.yml` (PyPI wheel) and `local-runtime-release.yml` (engine
+   and CLI binaries, signed and notarized DMG; notarization runs on `wisp`) on
+   the tag. A release made with the workflow's own token fires no `release`
+   event, so the dispatch is the normal path. It waits for both.
+4. **Verify.** Every expected asset is on the release and both notarization
+   fields read `notarized`; then Launch Gate installs the published release
+   (and upgrades to it from the previous one) on Linux and `wisp`, started only
+   now that the artifacts exist; then launch readiness of the published
+   release (PyPI package and runtime artifacts carry this version and commit).
+5. **Record the version.** Pushes "Record released version X.Y.Z" to main,
+   replaying it when another push wins the race, so development builds, the
+   hosted runtime and the iOS app report the released version.
+
+One release runs at a time (a concurrency group, never cancelled). Rerunning a
+failed run, or dispatching again with the same `VERSION`, finishes that release:
+an existing tag at the same commit, the release and any publish run are reused,
+never duplicated. A tag never moves.
+
+**Version stamping.** Release builds take their version from the tag:
+`generate_build_identity.py` reads it from the tag ref, and
+`scripts/build/stamp_release_version.py` writes it into `server/pyproject.toml`,
+`engine/Cargo.toml`, both lockfiles and `Version.xcconfig` in the build's own
+checkout, after the identity, so the identity stays clean. The tagged commit's
+own manifests hold the previous release's version.
+
+**Automatic releases** are off. To cut one after every green Release on main
+whose range since the last tag changed what a CLI release ships, uncomment the
+`# workflow_run: {workflows: [Release], types: [completed], branches: [main]}`
+line in `cut-release.yml`.
 
 ## Verify an install
 

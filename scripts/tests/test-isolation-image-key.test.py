@@ -37,7 +37,7 @@ def stage(root: Path, edit=None) -> Path:
 
 
 def bump(name: str, data: bytes) -> bytes:
-    """What bump-my-version does: every own-version line moves, nothing else."""
+    """What a version stamp does (scripts/build/stamp_release_version.py): every own-version line moves, nothing else."""
     if name in ("server/pyproject.toml", "engine/Cargo.toml"):
         return data.replace(b'\nversion = "', b'\nversion = "9.', 1)
     if name == "server/uv.lock":

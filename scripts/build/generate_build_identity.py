@@ -7,7 +7,10 @@ for the same semantic identity does not rewrite the file or change its build
 timestamp.
 
 Fields:
-- version:      release semver (from server/pyproject.toml)
+- version:      release semver. A release build (channel "release") takes it from
+                its tag, which is the release version's only authority: main's
+                manifests are not bumped before a release (RELEASE.md). Every
+                other build reads server/pyproject.toml.
 - commit:       full git SHA (LONGHOUSE_BUILD_COMMIT, else GITHUB_SHA in CI, else
                 `git rev-parse HEAD`). Actions ignores a step's attempt to set
                 GITHUB_SHA, so a build of any commit other than the run's own
@@ -107,6 +110,14 @@ def resolve_channel(env: dict[str, str]) -> str:
     return "dev"
 
 
+def release_version(env: dict[str, str]) -> str | None:
+    """The version a release tag names (refs/tags/v1.2.3 -> 1.2.3), else None."""
+    ref = env.get("GITHUB_REF", "")
+    if not TAG_REF_RE.match(ref):
+        return None
+    return ref.removeprefix("refs/tags/v")
+
+
 def build_identity(
     *,
     repo_root: Path = REPO_ROOT,
@@ -117,7 +128,7 @@ def build_identity(
     env = env if env is not None else os.environ.copy()
     now = now or datetime.now(timezone.utc)
 
-    version = read_version(pyproject_path)
+    version = release_version(env) or read_version(pyproject_path)
     commit = resolve_commit(repo_root, env)
     if len(commit) < 8:
         raise RuntimeError(f"commit sha too short: {commit!r}")
