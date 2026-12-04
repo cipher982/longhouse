@@ -343,6 +343,14 @@ def release_passed(repo: str, commit: str) -> str | None:
     return None
 
 
+def runtime_changed(base: str, head: str) -> bool:
+    """Whether base..head touches an input of the runtime image (release_plan.py, path-filters.yml runtime_image)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import release_plan  # noqa: PLC0415 - only the covering canary check needs it
+
+    return release_plan.runtime_changed(base, head)
+
+
 def check_live_surface(name: str, url: str, sha: str, *, accept_covering: bool = False, repo: str | None = None) -> Check:
     try:
         payload = fetch_json_url(url)
@@ -359,6 +367,15 @@ def check_live_surface(name: str, url: str, sha: str, *, accept_covering: bool =
         if deploy:
             return Check(f"live:{name}", "succeeded", f"status={status} serves descendant {commit} of {sha[:12]}, "
                                                       f"whose Release passed ({deploy}) url={url}")
+    if (not ok and accept_covering and repo and status in {"ok", "healthy", "degraded"} and descends_from(commit, sha)
+            and not runtime_changed(commit, sha)):
+        # A candidate whose range changes nothing the runtime image is built from is never deployed (its Release ends
+        # after Plan), so the canary keeps serving an ancestor with the same runtime inputs (the first Cut Release
+        # dry run, 2026-12-04). That ancestor already qualifies it once the candidate's own Release passed.
+        own = release_passed(repo, sha)
+        if own:
+            return Check(f"live:{name}", "succeeded", f"status={status} serves ancestor {commit} of {sha[:12]} with the "
+                                                      f"same runtime inputs; {sha[:12]}'s Release passed ({own}) url={url}")
     return Check(
         f"live:{name}",
         "succeeded" if ok else "pending",

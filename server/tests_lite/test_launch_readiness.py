@@ -699,6 +699,26 @@ def test_the_canary_on_a_descendant_without_a_passed_release_or_on_an_unrelated_
         assert check.state == "pending"
 
 
+def test_the_canary_may_serve_an_ancestor_with_the_same_runtime_once_the_candidates_release_passed(monkeypatch):
+    # A candidate that changes no runtime input is never deployed; the canary keeps an equivalent ancestor.
+    mod = _load_module()
+    monkeypatch.setattr(mod, "fetch_json_url", lambda url: {"status": "ok", "build": {"commit": "a" * 40}})
+    monkeypatch.setattr(mod, "descends_from", lambda ancestor, commit: ancestor == "a" * 40 and commit == CANDIDATE)
+    passed = {"value": "https://example.test/release"}
+    monkeypatch.setattr(mod, "release_passed", lambda repo, commit: passed["value"] if commit == CANDIDATE else None)
+    changed = {"value": False}
+    monkeypatch.setattr(mod, "runtime_changed", lambda base, head: changed["value"])
+
+    check = mod.check_live_surface("canary", "https://c.test/api/health", CANDIDATE, accept_covering=True, repo="r")
+    assert check.ok and "same runtime inputs" in check.detail
+    assert not mod.check_live_surface("canary", "https://c.test/api/health", CANDIDATE).ok  # identity without the flag
+
+    changed["value"] = True  # the runtime changed: only a deploy of it qualifies it
+    assert mod.check_live_surface("canary", "https://c.test/api/health", CANDIDATE, accept_covering=True, repo="r").state == "pending"
+    changed["value"], passed["value"] = False, None  # its own Release has not passed
+    assert mod.check_live_surface("canary", "https://c.test/api/health", CANDIDATE, accept_covering=True, repo="r").state == "pending"
+
+
 def test_wait_mode_reruns_an_uncovered_superseded_run_a_bounded_number_of_times(monkeypatch, capsys):
     mod = _load_module()
     reruns: list[str] = []
