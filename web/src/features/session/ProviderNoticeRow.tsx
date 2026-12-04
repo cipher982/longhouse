@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useInRouterContext } from "react-router";
 import {
   formatTime,
   summarizeApiError,
   summarizeProviderNotice,
   summarizeTaskNotification,
+  summarizeTaskStream,
 } from "@/shared/session/model";
 import type { AgentEvent } from "@/shared/api/agents";
 
@@ -17,11 +18,153 @@ export function ProviderNoticeRow({
   isSelected,
   recovered = false,
   subagentSessionId = null,
+  stream,
 }: {
   event: AgentEvent;
   isSelected: boolean;
   recovered?: boolean;
   subagentSessionId?: string | null;
+  /** Every notice of one background task, when there is more than one. */
+  stream?: readonly AgentEvent[];
+}) {
+  if (stream && stream.length > 1) {
+    return <TaskStreamRow members={stream} isSelected={isSelected} subagentSessionId={subagentSessionId} />;
+  }
+  return (
+    <SingleNoticeRow event={event} isSelected={isSelected} recovered={recovered} subagentSessionId={subagentSessionId} />
+  );
+}
+
+function timeRange(first: string, last: string): string {
+  const from = formatTime(first);
+  const to = formatTime(last);
+  return from === to ? from : `${from}–${to}`;
+}
+
+/**
+ * One background task's notices as one row: a Monitor that fired 33 times
+ * reads "Monitor · name · 33 events · 17:48–18:01" with its newest line
+ * under it, and opens to every event. A link to any of its events opens it.
+ */
+function TaskStreamRow({
+  members,
+  isSelected,
+  subagentSessionId,
+}: {
+  members: readonly AgentEvent[];
+  isSelected: boolean;
+  subagentSessionId: string | null;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [openEntries, setOpenEntries] = useState<ReadonlySet<string>>(new Set());
+  const inRouter = useInRouterContext();
+  useEffect(() => {
+    if (isSelected) setExpanded(true);
+  }, [isSelected]);
+  const first = members[0];
+  const stream = summarizeTaskStream(members);
+  const bodyId = `task-stream-body-${first.id}`;
+  const statusClass = stream.status ? ` is-status-${stream.status}` : "";
+  const countLabel = `${stream.count} ${stream.count === 1 ? "event" : "events"}`;
+  const toggleEntry = (id: string) =>
+    setOpenEntries((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  return (
+    <div
+      id={`event-${first.id}`}
+      className={`tl-reasoning tl-reasoning--notice tl-task-notice tl-task-stream${statusClass}${isSelected ? " is-selected" : ""}${expanded ? " is-expanded" : ""}`}
+      data-testid="session-task-stream"
+      data-row-kind="provider-notification"
+    >
+      <div className="tl-task-notice__row">
+        <button
+          type="button"
+          className="tl-reasoning__head"
+          aria-expanded={expanded}
+          aria-controls={bodyId}
+          aria-label={`${expanded ? "Collapse" : "Expand"} ${stream.label}, ${countLabel}`}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          <span className={`tl-reasoning__chev${expanded ? " is-open" : ""}`} aria-hidden="true">›</span>
+          <span className="tl-task-notice__dot" aria-hidden="true" />
+          {stream.kind ? <span className="tl-task-stream__kind">{stream.kind}</span> : null}
+          <span className="tl-reasoning__label">{stream.label}</span>
+          <span className="tl-task-notice__meta">{countLabel}</span>
+          <span className="tl-reasoning__time" title={`${formatTime(stream.firstAt)} to ${formatTime(stream.lastAt)}`}>
+            {timeRange(stream.firstAt, stream.lastAt)}
+          </span>
+        </button>
+        {subagentSessionId ? (
+          inRouter ? (
+            <Link
+              className="tl-task-notice__open-link"
+              to={`/timeline/${subagentSessionId}`}
+              title="Open subagent session"
+              aria-label="Open subagent session"
+            >
+              ↗
+            </Link>
+          ) : (
+            <a
+              className="tl-task-notice__open-link"
+              href={`/timeline/${subagentSessionId}`}
+              title="Open subagent session"
+              aria-label="Open subagent session"
+            >
+              ↗
+            </a>
+          )
+        ) : null}
+      </div>
+      {stream.latest ? (
+        <div className="tl-task-stream__latest" data-testid="session-task-stream-latest">
+          {stream.latest}
+        </div>
+      ) : null}
+      {expanded ? (
+        <ol id={bodyId} className="tl-task-stream__events" data-testid="session-task-stream-events">
+          {stream.entries.map((entry) => {
+            const open = openEntries.has(entry.id);
+            return (
+              <li key={entry.id} id={`task-stream-entry-${entry.id}`} className="tl-task-stream__event">
+                <span className="tl-task-stream__time">{formatTime(entry.timestamp)}</span>
+                {entry.body ? (
+                  <button
+                    type="button"
+                    className="tl-task-stream__line tl-task-stream__line--more"
+                    aria-expanded={open}
+                    onClick={() => toggleEntry(entry.id)}
+                  >
+                    {entry.line}
+                  </button>
+                ) : (
+                  <span className="tl-task-stream__line">{entry.line}</span>
+                )}
+                {entry.repeat > 1 ? <span className="tl-task-stream__repeat">×{entry.repeat}</span> : null}
+                {entry.body && open ? <pre className="tl-task-stream__body">{entry.body}</pre> : null}
+              </li>
+            );
+          })}
+        </ol>
+      ) : null}
+    </div>
+  );
+}
+
+function SingleNoticeRow({
+  event,
+  isSelected,
+  recovered,
+  subagentSessionId,
+}: {
+  event: AgentEvent;
+  isSelected: boolean;
+  recovered: boolean;
+  subagentSessionId: string | null;
 }) {
   const [expanded, setExpanded] = useState(false);
   const inRouter = useInRouterContext();

@@ -698,8 +698,13 @@ def _page_items(
         projected_with_ts.sort(key=lambda entry: (entry[0], entry[1]))
     items = [entry[2] for entry in projected_with_ts]
 
+    # A Monitor's events share a task id and carry no status: the event text
+    # is what tells one copy of an event from a different event.
+    def _notice_key(entry: Mapping[str, Any]) -> tuple[str, str, str]:
+        return (str(entry["task_id"]), str(entry.get("status") or ""), str(entry.get("event") or ""))
+
     rich_user_keys = {
-        (str(entry["task_id"]), str(entry.get("status") or ""))
+        _notice_key(entry)
         for item in items
         for entry in task_notification_entries((item.get("event") or {}).get("task_notification"))
         if entry.get("source") in {"user", "user_message"} and entry.get("task_id")
@@ -711,9 +716,7 @@ def _page_items(
             tn = ev.get("task_notification") if isinstance(ev, Mapping) else None
             if isinstance(tn, Mapping) and tn.get("source") == "queue_operation":
                 entries = task_notification_entries(tn)
-                if entries and all(
-                    entry.get("task_id") and (str(entry["task_id"]), str(entry.get("status") or "")) in rich_user_keys for entry in entries
-                ):
+                if entries and all(entry.get("task_id") and _notice_key(entry) in rich_user_keys for entry in entries):
                     continue
             deduped_items.append(item)
         items = deduped_items

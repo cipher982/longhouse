@@ -1645,6 +1645,60 @@ export function buildSessionBackgroundNoticesFixture(): SessionDetailFixture {
 }
 
 
+/**
+ * A Claude session after its last reply: two Monitors started by a subagent
+ * report in (session 724880a0, 2026-12-04, showed 23 identical rows here),
+ * then a background command ends. Each task is one row.
+ */
+export function buildSessionTaskStreamsFixture(): SessionDetailFixture {
+  const fixture = buildSessionDetailStressFixture();
+  const sessionId = SESSION_DETAIL_STRESS_SESSION_ID;
+  const h100 = "[colab_lane] GPU H100 unavailable (rc=1); trying next candidate...";
+  const a100 = "[colab_lane] GPU A100 unavailable (rc=1); trying next candidate...";
+  const traceback = "Traceback (most recent call last)\n  File \"lane.py\", line 170, in allocate\nColabRequestError: Failed to issue request POST";
+  const monitor = (id: number, timestamp: string, taskId: string, label: string, text: string) =>
+    makeEvent(id, "system", timestamp, {
+      interaction_kind: "provider_notification",
+      content_text: `Monitor event: "${label}"`,
+      task_notification: {
+        task_id: taskId,
+        summary: `Monitor event: "${label}"`,
+        source: "queue_operation",
+        stream_kind: "monitor",
+        stream_label: label,
+        event: text,
+      },
+    });
+  const lane = "lane.py alpasim pilot progress";
+  const laneTexts = [h100, h100, h100, traceback, a100, a100, h100, h100, h100, h100, a100, traceback, h100, h100, h100, h100, a100, h100, h100, h100, h100, h100, h100];
+  const events: AgentEvent[] = [
+    makeEvent(4001, "user", "2026-04-15T15:40:00Z", { content_text: "Pilot AlpaSim on a Colab GPU and tell me when a lane is up." }),
+    makeEvent(4002, "assistant", "2026-04-15T15:47:28Z", {
+      content_text: "The pilot is running in a background agent. I'll watch its Monitors and report when a lane allocates.",
+    }),
+    monitor(4003, "2026-04-15T15:48:20Z", "a100", "A100 AlpaSim pilot progress", "__RX_RC__"),
+    ...laneTexts.map((text, index) =>
+      monitor(4010 + index, `2026-04-15T15:${String(48 + Math.floor(index / 2)).padStart(2, "0")}:${index % 2 === 0 ? "27" : "51"}Z`, "bhpflwe8p", lane, text),
+    ),
+    monitor(4004, "2026-04-15T15:48:40Z", "a100", "A100 AlpaSim pilot progress", "__RX_RC__"),
+    makeEvent(4040, "system", "2026-04-15T16:05:02Z", {
+      interaction_kind: "provider_notification",
+      content_text: 'Background command "Wait for lane allocation or failure" completed (exit code 0)',
+      task_notification: {
+        task_id: "bxnjwu5rd",
+        status: "completed",
+        summary: 'Background command "Wait for lane allocation or failure" completed (exit code 0)',
+        source: "queue_operation",
+        stream_kind: "shell",
+        stream_label: "Wait for lane allocation or failure",
+      },
+    }),
+  ];
+  events.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+  fixture.projection.items = events.map((event) => projectionEvent(event, sessionId));
+  return fixture;
+}
+
 /** Parked Console state with the persistent Longhouse close receipt at tail. */
 export function buildSessionParkedCloseFixture(): SessionDetailFixture {
   const fixture = buildSessionDetailStressFixture();

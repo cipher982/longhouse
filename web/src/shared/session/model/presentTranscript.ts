@@ -29,8 +29,10 @@ import type {
   Subagent as EmbedSubagent,
   ToolCall,
   TranscriptItem,
+  TranscriptTaskStream,
   TurnEnd,
 } from "@/embeds/ios-transcript/types";
+import { summarizeTaskStream } from "./providerNotice";
 import { collapseUnchanged, lineDiff } from "./diff";
 import { stripLegacyReasoningPrefix } from "./thoughtProse";
 import { getEditStat, formatEditStat } from "./editSummary";
@@ -397,6 +399,40 @@ function messageRow(
   return row;
 }
 
+/** How many of a task's events the iOS document carries; each update re-sends the row. */
+const TASK_STREAM_ENTRY_LIMIT = 100;
+
+function clockTime(timestamp: string, clock: ClockOptions): string {
+  const when = new Date(timestamp);
+  if (Number.isNaN(when.getTime())) return "";
+  const zone = clock.timeZone ? { timeZone: clock.timeZone } : {};
+  return when.toLocaleTimeString(clock.locale, { hour: "numeric", minute: "2-digit", ...zone });
+}
+
+function taskStreamRow(members: readonly AgentEvent[], clock: ClockOptions): TranscriptTaskStream {
+  const stream = summarizeTaskStream(members);
+  const from = clockTime(stream.firstAt, clock);
+  const to = clockTime(stream.lastAt, clock);
+  const entries = stream.entries.slice(-TASK_STREAM_ENTRY_LIMIT);
+  return {
+    kind: stream.kind,
+    label: stream.label,
+    count: stream.count,
+    range: from === to ? from : `${from}–${to}`,
+    latest: stream.latest,
+    status: stream.status,
+    failed: stream.failed,
+    omitted: stream.entries.length - entries.length,
+    entries: entries.map((entry) => ({
+      id: entry.id,
+      time: clockTime(entry.timestamp, clock),
+      line: entry.line,
+      body: entry.body,
+      repeat: entry.repeat,
+    })),
+  };
+}
+
 function notificationRow(
   id: string,
   text: string,
@@ -677,8 +713,11 @@ function mapItem(
       row = baseRow(id, "compaction");
       row.body = item.event.content_text ?? "";
       return row;
-    case "provider_notification":
-      return notificationRow(id, item.event.content_text ?? "", { event: item.event });
+    case "provider_notification": {
+      row = notificationRow(id, item.event.content_text ?? "", { event: item.event });
+      if (item.stream && item.stream.length > 1) row.taskStream = taskStreamRow(item.stream, clock);
+      return row;
+    }
     case "reasoning": {
       const text = item.event.content_text ?? "";
       row = baseRow(id, "reasoning");

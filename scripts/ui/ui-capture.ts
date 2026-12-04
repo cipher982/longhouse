@@ -75,6 +75,7 @@ import { sweepPopovers, type PopoverFailure } from "./popover-sweep";
 import { ensureFrontend, REPO_ROOT } from "./frontend";
 import {
   buildSessionBackgroundNoticesFixture,
+  buildSessionTaskStreamsFixture,
   buildSessionClaudeFidelityFixture,
   buildSessionDetailStressFixture,
   buildSessionParkedCloseFixture,
@@ -187,6 +188,7 @@ const SCENES = [
   "session-stale-observation",
   "session-tones",
   "session-background-notices",
+  "session-task-streams",
   "session-claude-fidelity",
   "session-parked-close",
   "session-antigravity-background",
@@ -281,6 +283,7 @@ const SESSION_DETAIL_SCENES: readonly SceneName[] = [
   "session-parked-close",
   "session-antigravity-background",
   "session-background-notices",
+  "session-task-streams",
   "session-claude-fidelity",
   "session-demo-shell",
 ];
@@ -473,6 +476,7 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === "session-parked-close" ||
     scene === "session-antigravity-background" ||
     scene === "session-background-notices" ||
+    scene === "session-task-streams" ||
     scene === "session-claude-fidelity" ||
     scene === DEMO_SHELL_SCENE ||
     scene === FIRST_RUN_SCENE ||
@@ -661,6 +665,8 @@ export async function installSceneMocks(
             ? buildSessionToneFixture(tone)
             : scene === "session-background-notices"
               ? buildSessionBackgroundNoticesFixture()
+              : scene === "session-task-streams"
+              ? buildSessionTaskStreamsFixture()
               : scene === "session-claude-fidelity"
                 ? buildSessionClaudeFidelityFixture()
               : scene === "session-parked-close"
@@ -1778,6 +1784,13 @@ async function captureBundle(
     }
   }
 
+  // The task-streams scene opens the Monitor row and its first traceback.
+  if (scene === "session-task-streams" && frameName.endsWith("-expanded")) {
+    await page.locator("[data-testid='session-task-stream'] button.tl-reasoning__head").last().click();
+    await page.waitForSelector("[data-testid='session-task-stream-events']", { timeout: 5000 });
+    await page.locator("[data-testid='session-task-stream-events'] button.tl-task-stream__line--more").first().click();
+  }
+
   // The second frame of the notices scene: every expandable notice open but
   // the first, so the frame shows an open and a collapsed long one together.
   if (scene === "session-background-notices" && frameName.endsWith("-expanded")) {
@@ -2030,7 +2043,9 @@ async function main() {
     const frames: Array<{ pageName: PageName; frameName: string; tone: SessionTone }> =
       opts.scene === "session-tones"
         ? SESSION_TONES.map((tone) => ({ pageName: "session-detail" as const, frameName: `session-detail-${tone}`, tone }))
-        : opts.scene === "session-background-notices" || opts.scene === "session-claude-fidelity"
+        : opts.scene === "session-background-notices" ||
+            opts.scene === "session-task-streams" ||
+            opts.scene === "session-claude-fidelity"
           ? ["collapsed", "expanded"].map((state) => ({
               pageName: "session-detail" as const,
               frameName: `session-detail-${state}`,

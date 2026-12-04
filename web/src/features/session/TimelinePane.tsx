@@ -2417,6 +2417,7 @@ export const TimelinePane = memo(function TimelinePane({
           isSelected={timelineItemContainsSelection(item, selectedKey)}
           recovered={apiErrorRecovered}
           subagentSessionId={subagentSessionId}
+          stream={item.stream}
         />
       );
     }

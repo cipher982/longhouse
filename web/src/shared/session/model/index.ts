@@ -112,11 +112,15 @@ export {
   summarizeCompactionNotice,
   summarizeProviderNotice,
   summarizeTaskNotification,
+  summarizeTaskStream,
   type ApiErrorSummary,
   type CompactionNoticeSummary,
   type ProviderNoticeSummary,
   type TaskNotificationEntrySummary,
   type TaskNotificationSummary,
+  type TaskStreamEntry,
+  type TaskStreamMember,
+  type TaskStreamSummary,
 } from "./providerNotice";
 
 export { foldWork, stretchCalls } from "./workStretch";

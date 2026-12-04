@@ -66,9 +66,9 @@ export function foldWork(items: readonly TimelineItem[], options: FoldOptions = 
         thoughts: run.filter((item) => item.kind === "reasoning").length,
         failed: calls.filter(isToolInteractionFailed),
         running: calls.filter(isToolInteractionRunning),
-        failedTasks: run.filter(
-          (item) => item.kind === "provider_notification" && item.event.task_notification?.status === "failed",
-        ).length,
+        failedTasks: run
+          .flatMap((item) => (item.kind === "provider_notification" ? (item.stream ?? [item.event]) : []))
+          .filter((event) => event.task_notification?.status === "failed").length,
       },
     });
     run = [];

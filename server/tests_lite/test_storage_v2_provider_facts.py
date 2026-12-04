@@ -1283,6 +1283,58 @@ def test_workspace_envelope_projects_claude_fidelity_fields_and_dedups_task_noti
     assert "529 Overloaded" in error_notices[0]["event"]["api_error"]["error"]
 
 
+def test_a_monitor_event_delivered_as_a_user_row_hides_only_its_own_queue_copy():
+    """A Monitor's events share a task id and have no status; only the copy of the same event is a duplicate."""
+    session_id = uuid4()
+    session = SimpleNamespace(
+        provider="claude",
+        origin_kind=None,
+        runtime_display=SimpleNamespace(lifecycle="open"),
+        capabilities=SimpleNamespace(live_control_available=True, can_start_turn=True),
+        model_dump=lambda mode: {"id": str(session_id)},
+    )
+    t0 = datetime(2026, 12, 4, 17, 48, tzinfo=UTC)
+    events, facts = [], []
+    rows = [
+        ("q-tick-1", "system", "queue_operation", "tick 1"),
+        ("q-tick-2", "system", "queue_operation", "tick 2"),
+        ("u-tick-2", "user", "user_message", "tick 2"),
+    ]
+    for position, (event_id, role, source, text) in enumerate(rows):
+        at = t0 + timedelta(seconds=position)
+        events.append(
+            {
+                **_event(event_id, role, at),
+                "interaction_kind": "provider_notification",
+                "content_text": 'Monitor event: "lane.py alpasim pilot progress"',
+                "raw_locator": {"source_position": position, "event_subordinal": 0},
+            }
+        )
+        facts.append(
+            {
+                "kind": "delegation.task_notification",
+                "at": at,
+                "source_position": position,
+                "payload": {"task_id": "bhpflwe8p", "source": source, "event": text},
+            }
+        )
+    envelope = _workspace_envelope(
+        owner_id=7,
+        session_id=session_id,
+        session=session,
+        session_commit_seq="3",
+        branch_mode="head",
+        anchor="tail",
+        cursor=None,
+        storage={"commit_seq": "3", "session": {"updated_at": (t0 + timedelta(seconds=3)).isoformat()}},
+        page={"events": events, "total": len(events), "generation_id": "g1", "next_cursor": None},
+        receipts=[],
+        facts=facts,
+    )
+    ids = [item["event"]["id"] for item in envelope["projection"]["items"] if item.get("event")]
+    assert ids == ["q-tick-1", "u-tick-2"]
+
+
 @pytest.mark.asyncio
 async def test_engine_wire_fact_shapes_project_worktree_cron_waiting_and_dedup(monkeypatch):
     """Engine parser.rs fact keys validate through catalogd and project onto HUD and workspace items."""

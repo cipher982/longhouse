@@ -99,6 +99,8 @@ export interface TranscriptItem {
   reasoningWithheld?: boolean | null;
   /** Structured task notification completion payload. */
   taskNotification?: Record<string, unknown> | null;
+  /** Every notice of one background task, as one row (shared/session/model summarizeTaskStream). */
+  taskStream?: TranscriptTaskStream | null;
   /** Count from "Waiting for N background agents to finish". */
   waitingBackgroundAgents?: number | null;
   /** Provider API error / retry banner metadata. */
@@ -161,4 +163,19 @@ export interface RenderMetrics {
 export interface FrameMetrics {
   raf_ms: number;
   total_ms: number;
+}
+
+/** One background task's notices, times already formatted for the reader's clock. */
+export interface TranscriptTaskStream {
+  kind: string | null;
+  label: string;
+  count: number;
+  /** "17:48" or "17:48–18:01". */
+  range: string;
+  latest: string | null;
+  status: string | null;
+  failed: number;
+  /** Older entries left out of a very long stream; every event stays on the web. */
+  omitted: number;
+  entries: { id: string; time: string; line: string; body: string | null; repeat: number }[];
 }

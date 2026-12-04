@@ -870,6 +870,8 @@ struct ParsedTaskNotification {
     subagent_tokens: Option<u64>,
     tool_uses: Option<u64>,
     note: Option<String>,
+    /// What a Monitor event said: the `<event>` body, newlines kept.
+    event: Option<String>,
 }
 
 fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
@@ -3154,6 +3156,9 @@ fn parse_claude_task_notifications(content: &str) -> Vec<ParsedTaskNotification>
             note: claude_task_tag_slice(body, "note")
                 .filter(|s| !s.is_empty())
                 .map(|s| bounded_text(s, 1_000)),
+            event: claude_task_tag_slice(body, "event")
+                .filter(|s| !s.is_empty())
+                .map(|s| bounded_text(s, 2_000)),
         });
         remaining = &after_open[close + "</task-notification>".len()..];
     }
@@ -3172,11 +3177,16 @@ fn parse_claude_task_notifications(content: &str) -> Vec<ParsedTaskNotification>
     out
 }
 
-fn claude_task_notification_dedupe_key(notif: &ParsedTaskNotification) -> Option<(String, String)> {
+/// One notice per task, status and event text: a Monitor's events share a
+/// task id and carry no status, so the event text keeps them apart.
+fn claude_task_notification_dedupe_key(
+    notif: &ParsedTaskNotification,
+) -> Option<(String, String, String)> {
     let task_id = non_empty_trimmed(notif.task_id.as_deref())?;
     Some((
         task_id.to_string(),
         notif.status.as_deref().unwrap_or("").trim().to_string(),
+        notif.event.as_deref().unwrap_or("").to_string(),
     ))
 }
 
@@ -3254,8 +3264,44 @@ fn claude_task_notification_payload(
     if let Some(ref note) = notif.note {
         map.insert("note".to_string(), Value::from(note.clone()));
     }
+    if let Some(ref event) = notif.event {
+        map.insert("event".to_string(), Value::from(event.clone()));
+    }
+    if let Some((kind, label)) = notif.summary.as_deref().and_then(claude_task_stream) {
+        map.insert("stream_kind".to_string(), Value::from(kind));
+        map.insert("stream_label".to_string(), Value::from(label));
+        let expired = kind == "monitor"
+            && notif
+                .event
+                .as_deref()
+                .is_some_and(|event| event.trim_start().starts_with("[Monitor expired"));
+        if expired && notif.status.is_none() {
+            map.insert("status".to_string(), Value::from("expired"));
+        }
+    }
     map.insert("source".to_string(), Value::from(source));
     Value::Object(map)
+}
+
+/// Which background task a Claude notice is about, from Claude Code's fixed
+/// summary phrasing: `Monitor event: "X"`, `Monitor "X" stream ended`,
+/// `Background command "X" completed`, `Agent "X" finished`. Clients group a
+/// task's notices into one row by it, so none of them parses provider text.
+fn claude_task_stream(summary: &str) -> Option<(&'static str, String)> {
+    let summary = summary.trim();
+    let kind = if summary.starts_with("Monitor event: \"") || summary.starts_with("Monitor \"") {
+        "monitor"
+    } else if summary.starts_with("Background command \"") {
+        "shell"
+    } else if summary.starts_with("Agent \"") {
+        "agent"
+    } else {
+        return None;
+    };
+    let start = summary.find('"')? + 1;
+    let end = summary.rfind('"')?;
+    let label = summary.get(start..end)?.trim();
+    (!label.is_empty()).then(|| (kind, bounded_text(label, 255)))
 }
 
 fn claude_native_meta_record(obj: &RawLine) -> bool {
@@ -4158,7 +4204,9 @@ fn extract_claude_provider_facts(
                     Value::Object(payload),
                 );
             }
-            if has_task_notif {
+            // `remove` repeats an `enqueue` it absorbed: only the records that
+            // become rows (enqueue, popAll) carry the notice's facts.
+            if has_task_notif && matches!(op, "enqueue" | "popAll") {
                 if let Some(text) = content_str {
                     emit_claude_task_notification_facts(
                         text,
@@ -9681,6 +9729,139 @@ mod tests {
             .is_some_and(
                 |text| text.contains("first tick") && !text.contains("SYSTEM NOTIFICATION")
             ));
+    }
+
+    #[test]
+    fn test_claude_monitor_events_keep_their_text_and_name_their_task() {
+        // Shapes from a Claude Code 2.1 session (2026-12-04): a Monitor event
+        // absorbed mid-turn is an `enqueue` then a `remove` queue-operation; a
+        // stream end, an expiry and a background command end are task notices.
+        let dir = tempfile::tempdir().unwrap();
+        let queue = |op: &str, at: &str, content: &str| {
+            let mut line = json!({
+                "type": "queue-operation",
+                "operation": op,
+                "timestamp": at,
+                "sessionId": "1130d09a-44a6-4738-a845-b51c9aa6a196",
+                "content": content,
+            });
+            if op == "remove" {
+                line["reason"] = json!("absorbed_mid_turn");
+            }
+            line.to_string()
+        };
+        let tick = "<task-notification>\n<task-id>bhpflwe8p</task-id>\n<summary>Monitor event: \"lane.py alpasim pilot progress\"</summary>\n<event>[colab_lane] GPU H100 unavailable (rc=1); trying next candidate...</event>\n</task-notification>";
+        let traceback = "<task-notification>\n<task-id>bhpflwe8p</task-id>\n<summary>Monitor event: \"lane.py alpasim pilot progress\"</summary>\n<event>Traceback (most recent call last)\nColabRequestError: Failed to issue request POST</event>\n</task-notification>";
+        let expired = "<task-notification>\n<task-id>bhpflwe8p</task-id>\n<summary>Monitor event: \"lane.py alpasim pilot progress\"</summary>\n<event>[Monitor expired after 30m with 33 events delivered]</event>\n</task-notification>";
+        let ended = "<task-notification>\n<task-id>b7sxvzn6s</task-id>\n<status>completed</status>\n<summary>Monitor \"lane pilot key events\" stream ended</summary>\n</task-notification>";
+        let shell = "<task-notification>\n<task-id>bxnjwu5rd</task-id>\n<tool-use-id>toolu_015PVjKRyo6itLMcji3hK6xr</tool-use-id>\n<status>completed</status>\n<summary>Background command \"Wait for lane allocation or failure\" completed (exit code 0)</summary>\n</task-notification>";
+        let lines = [
+            queue("enqueue", "2026-12-04T17:48:27.000Z", tick),
+            queue("remove", "2026-12-04T17:48:27.100Z", tick),
+            queue("enqueue", "2026-12-04T17:48:31.000Z", traceback),
+            queue("remove", "2026-12-04T17:48:31.100Z", traceback),
+            queue("enqueue", "2026-12-04T18:11:47.000Z", expired),
+            queue("enqueue", "2026-12-04T18:16:31.000Z", ended),
+            queue("enqueue", "2026-12-04T18:05:02.000Z", shell),
+        ];
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let path = make_jsonl_file(dir.path(), "claude-monitor-stream.jsonl", &refs);
+        let result = parse_session_file(&path, 0).unwrap();
+
+        // One row per event: the `remove` copies stay out.
+        let rows = result
+            .events
+            .iter()
+            .filter(|event| event.raw_type == "claude_task_notification")
+            .count();
+        assert_eq!(rows, 5);
+
+        let payloads: Vec<&Value> = result
+            .provider_facts
+            .iter()
+            .filter(|fact| {
+                fact.kind == "delegation.task_notification"
+                    && fact.payload["source"] == "queue_operation"
+            })
+            .map(|fact| &fact.payload)
+            .collect();
+        // One fact per row too: the `remove` copies add none.
+        assert_eq!(payloads.len(), 5);
+        let field = |payload: &Value, key: &str| payload[key].as_str().map(str::to_string);
+        let first = payloads[0];
+        assert_eq!(field(first, "task_id").as_deref(), Some("bhpflwe8p"));
+        assert_eq!(field(first, "stream_kind").as_deref(), Some("monitor"));
+        assert_eq!(
+            field(first, "stream_label").as_deref(),
+            Some("lane.py alpasim pilot progress")
+        );
+        assert_eq!(
+            field(first, "event").as_deref(),
+            Some("[colab_lane] GPU H100 unavailable (rc=1); trying next candidate...")
+        );
+        assert!(first.get("status").is_none());
+        let multi_line = payloads
+            .iter()
+            .find(|payload| {
+                field(payload, "event").is_some_and(|e| e.contains("ColabRequestError"))
+            })
+            .expect("traceback event");
+        assert!(field(multi_line, "event").unwrap().contains('\n'));
+        let expiry = payloads
+            .iter()
+            .find(|payload| {
+                field(payload, "event").is_some_and(|e| e.starts_with("[Monitor expired"))
+            })
+            .expect("expiry event");
+        assert_eq!(field(expiry, "status").as_deref(), Some("expired"));
+        let stream_end = payloads
+            .iter()
+            .find(|payload| field(payload, "task_id").as_deref() == Some("b7sxvzn6s"))
+            .expect("stream end");
+        assert_eq!(field(stream_end, "stream_kind").as_deref(), Some("monitor"));
+        assert_eq!(
+            field(stream_end, "stream_label").as_deref(),
+            Some("lane pilot key events")
+        );
+        assert_eq!(field(stream_end, "status").as_deref(), Some("completed"));
+        let command = payloads
+            .iter()
+            .find(|payload| field(payload, "task_id").as_deref() == Some("bxnjwu5rd"))
+            .expect("background command");
+        assert_eq!(field(command, "stream_kind").as_deref(), Some("shell"));
+        assert_eq!(
+            field(command, "stream_label").as_deref(),
+            Some("Wait for lane allocation or failure")
+        );
+    }
+
+    #[test]
+    fn test_claude_batched_monitor_events_of_one_task_are_all_kept() {
+        // A popAll can carry several events of one Monitor: same task id, no
+        // status. Each is its own notice, not a duplicate of the first.
+        let dir = tempfile::tempdir().unwrap();
+        let one = |text: &str| {
+            format!("<task-notification>\n<task-id>bhpflwe8p</task-id>\n<summary>Monitor event: \"lane.py alpasim pilot progress\"</summary>\n<event>{text}</event>\n</task-notification>")
+        };
+        let line = json!({
+            "type": "queue-operation",
+            "operation": "popAll",
+            "timestamp": "2026-12-04T17:50:00.000Z",
+            "content": format!("{}\n{}", one("round 1 failed"), one("round 2 failed")),
+        })
+        .to_string();
+        let path = make_jsonl_file(dir.path(), "claude-monitor-batch.jsonl", &[line.as_str()]);
+        let result = parse_session_file(&path, 0).unwrap();
+        let fact = result
+            .provider_facts
+            .iter()
+            .find(|fact| fact.kind == "delegation.task_notification")
+            .expect("task notification fact");
+        assert_eq!(fact.payload["event"], "round 1 failed");
+        assert_eq!(
+            fact.payload["additional_items"][0]["event"],
+            "round 2 failed"
+        );
     }
 
     #[test]

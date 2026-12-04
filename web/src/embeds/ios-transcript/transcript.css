@@ -1066,6 +1066,59 @@ summary:has(> .run-dot) {
   color: var(--secondary);
 }
 
+/* One background task's notices as one row (a Monitor's events). */
+.task-stream-kind {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--secondary);
+}
+.task-stream-latest {
+  padding: 0 0 4px 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--secondary);
+}
+.task-stream-events {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+.task-stream-event,
+.task-stream-event summary {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+.task-stream-time,
+.task-stream-repeat,
+.task-stream-omitted {
+  flex-shrink: 0;
+  color: var(--secondary);
+}
+.task-stream-line {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-stream-event pre {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .task-notice-note {
   color: var(--secondary);
   font-size: 11px;

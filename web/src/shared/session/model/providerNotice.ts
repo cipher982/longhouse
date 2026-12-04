@@ -207,7 +207,11 @@ function buildTaskNotificationEntrySummary(
         rawFallback ||
         (status ? `Background task ${status}` : "Background task update");
   const note = typeof entry.note === "string" && cleanText(entry.note) ? cleanText(entry.note) : null;
-  const result = typeof entry.result === "string" && entry.result.trim() ? entry.result.trim() : null;
+  // A Monitor event's text is its output: what expanding the row shows.
+  const result =
+    typeof entry.result === "string" && entry.result.trim()
+      ? entry.result.trim()
+      : taskEventText(entry);
 
   const metaParts: string[] = [];
   if (typeof entry.duration_ms === "number" && Number.isFinite(entry.duration_ms) && entry.duration_ms >= 0) {
@@ -319,5 +323,96 @@ export function summarizeApiError(
     title: ellipsize(cleanText(rawError), TITLE_MAX_CHARS),
     badge,
     detail,
+  };
+}
+
+/** A Monitor event's own text (`<event>`), trailing space trimmed; null when it has none. */
+function taskEventText(entry: Record<string, unknown>): string | null {
+  return typeof entry.event === "string" && entry.event.trim() ? entry.event.replace(/\s+$/, "") : null;
+}
+
+function lastLine(text: string): string {
+  const lines = text.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+  return lines[lines.length - 1] ?? "";
+}
+
+/** The fields of a served event a task stream reads. */
+export interface TaskStreamMember {
+  id: string | number;
+  timestamp: string;
+  task_notification?: { [key: string]: unknown } | null;
+  content_text?: string | null;
+}
+
+export interface TaskStreamEntry {
+  /** The first event of a run of identical ones. */
+  id: string;
+  timestamp: string;
+  /** One line: an event's last line (a traceback's error), else the notice's title. */
+  line: string;
+  /** The whole text when it runs past one line; null otherwise. */
+  body: string | null;
+  /** How many identical events in a row this entry stands for. */
+  repeat: number;
+}
+
+export interface TaskStreamSummary {
+  /** "Monitor", "Command", "Agent", or null when the parser named no kind. */
+  kind: string | null;
+  label: string;
+  count: number;
+  firstAt: string;
+  lastAt: string;
+  /** The newest event's line, shown under the label. */
+  latest: string | null;
+  /** The task's end, when one arrived: completed, failed, killed, expired. */
+  status: string | null;
+  failed: number;
+  entries: TaskStreamEntry[];
+}
+
+const STREAM_KINDS: Record<string, string> = { monitor: "Monitor", shell: "Command", agent: "Agent" };
+
+/**
+ * One background task's notices as one row: its name, how many events, when,
+ * and the newest line, with every event behind a tap. Identical events in a
+ * row read as one entry with a count. The web row and the iOS transcript both
+ * call this.
+ */
+export function summarizeTaskStream(members: readonly TaskStreamMember[]): TaskStreamSummary {
+  const notices = members.map((member) => member.task_notification ?? {});
+  const named = notices.find((notice) => typeof notice.stream_label === "string" && notice.stream_label.trim());
+  const first = buildTaskNotificationEntrySummary(notices[0] ?? {}, members[0]?.content_text);
+  const kind = typeof named?.stream_kind === "string" ? (STREAM_KINDS[named.stream_kind] ?? null) : null;
+  const label = typeof named?.stream_label === "string" ? named.stream_label.trim() : first.summary;
+
+  const entries: TaskStreamEntry[] = [];
+  let status: string | null = null;
+  let failed = 0;
+  members.forEach((member, index) => {
+    const notice = notices[index];
+    const noticeStatus = typeof notice.status === "string" && notice.status.trim() ? notice.status.trim() : null;
+    if (noticeStatus) status = noticeStatus;
+    if (noticeStatus === "failed") failed += 1;
+    const text = taskEventText(notice) ?? buildTaskNotificationEntrySummary(notice, member.content_text).summary;
+    const line = lastLine(text) || text;
+    const body = text.includes("\n") ? text : null;
+    const previous = entries[entries.length - 1];
+    if (previous && previous.line === line && previous.body === body) {
+      previous.repeat += 1;
+      return;
+    }
+    entries.push({ id: String(member.id), timestamp: member.timestamp, line, body, repeat: 1 });
+  });
+  return {
+    kind,
+    label,
+    count: members.length,
+    firstAt: members[0]?.timestamp ?? "",
+    lastAt: members[members.length - 1]?.timestamp ?? "",
+    latest: entries.length > 0 ? entries[entries.length - 1].line : null,
+    status,
+    failed,
+    entries,
   };
 }

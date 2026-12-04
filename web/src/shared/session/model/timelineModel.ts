@@ -819,6 +819,47 @@ export function dropSupersededToolStarts(
   });
 }
 
+/** The background task a notice reports on, when its notices can share one row. */
+function taskStreamKey(event: AgentEvent): string | null {
+  const notice = event.task_notification as Record<string, unknown> | null | undefined;
+  if (!notice) return null;
+  if (Array.isArray(notice.additional_items) && notice.additional_items.length > 0) return null;
+  const taskId = typeof notice.task_id === "string" ? notice.task_id.trim() : "";
+  // `*` is Antigravity's "every task stopped"; orphan ids name a restart, not a task.
+  if (!taskId || taskId === "*" || taskId.startsWith("__orphan_summary__")) return null;
+  return taskId;
+}
+
+/**
+ * One row per background task: a Monitor that fires 33 times between two
+ * pieces of work is one row, not 33. Notices of other tasks may sit between a
+ * task's notices; any other row (a message, a call, a thought) ends every
+ * group, so no notice moves past work that came after it. The row stays at
+ * the task's first notice, and each member's selection opens it.
+ */
+function groupTaskStreams(items: TimelineItem[], eventIdToSelectionKey: Map<AgentEventId, string>): TimelineItem[] {
+  const out: TimelineItem[] = [];
+  let open = new Map<string, number>();
+  for (const item of items) {
+    if (item.kind !== "provider_notification") {
+      open = new Map();
+      out.push(item);
+      continue;
+    }
+    const key = taskStreamKey(item.event);
+    const at = key === null ? undefined : open.get(key);
+    if (key === null || at === undefined) {
+      if (key !== null) open.set(key, out.length);
+      out.push(item);
+      continue;
+    }
+    const head = out[at] as Extract<TimelineItem, { kind: "provider_notification" }>;
+    out[at] = { ...head, stream: [...(head.stream ?? [head.event]), item.event] };
+    eventIdToSelectionKey.set(item.event.id, `provider_notification:${head.event.id}`);
+  }
+  return out;
+}
+
 export function buildTimelineModel(
   rawProjectionItems: AgentSessionProjectionItem[],
   subagents: readonly SubagentChild[] = [],
@@ -1101,19 +1142,20 @@ export function buildTimelineModel(
     groupedItems.push(item);
   }
   flush();
+  const streamedItems = groupTaskStreams(groupedItems, eventIdToSelectionKey);
 
   // Pass 4: selection map.
   const selectionMap = new Map<string, TimelineSelection>();
   const eventIdToRowId = new Map<AgentEventId, string>();
 
-  for (const item of groupedItems) {
+  for (const item of streamedItems) {
     if (item.kind === "seam" || item.kind === "action" || item.kind === "compaction") continue;
 
     if (item.kind === "provider_notification") {
       const key = `provider_notification:${item.event.id}`;
       const rowId = `event-${item.event.id}`;
       selectionMap.set(key, { kind: "provider_notification", key, rowId, event: item.event });
-      eventIdToRowId.set(item.event.id, rowId);
+      for (const member of item.stream ?? [item.event]) eventIdToRowId.set(member.id, rowId);
       continue;
     }
 
@@ -1184,7 +1226,7 @@ export function buildTimelineModel(
 
   return {
     events,
-    items: groupedItems,
+    items: streamedItems,
     toolItems,
     activityGroups,
     selectionMap,

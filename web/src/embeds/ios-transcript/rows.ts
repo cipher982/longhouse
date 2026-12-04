@@ -172,7 +172,39 @@ export function compaction(item: TranscriptItem): string {
 /// Longhouse's own notice (origin "longhouse", e.g. a Stop's close receipt) is
 /// short server-authored prose whose last sentence may be the point, so it is
 /// shown whole, as the web timeline shows it.
+/// One background task's notices as one row: "Monitor · name · 33 events ·
+/// 17:48–18:01" with its newest line, opening to every event. Each multi-line
+/// event opens on its own; both keep their open state as new events arrive.
+function taskStreamRow(item: TranscriptItem): string {
+  const stream = item.taskStream!;
+  const status = stream.status ? ` status-${escapeHtml(stream.status)}` : "";
+  const kind = stream.kind ? `<span class="task-stream-kind">${escapeHtml(stream.kind)}</span>` : "";
+  const count = `${stream.count} ${stream.count === 1 ? "event" : "events"}`;
+  const latest = stream.latest ? `<div class="task-stream-latest">${escapeHtml(stream.latest)}</div>` : "";
+  const omitted = stream.omitted > 0
+    ? `<li class="task-stream-omitted">${stream.omitted} earlier ${stream.omitted === 1 ? "entry" : "entries"} on the web</li>`
+    : "";
+  const entries = stream.entries
+    .map((entry) => {
+      const repeat = entry.repeat > 1 ? `<span class="task-stream-repeat">×${entry.repeat}</span>` : "";
+      const time = `<span class="task-stream-time">${escapeHtml(entry.time)}</span>`;
+      if (!entry.body) {
+        return `<li class="task-stream-event">${time}<span class="task-stream-line">${escapeHtml(entry.line)}</span>${repeat}</li>`;
+      }
+      return `<li class="task-stream-event"><details data-open-key="${escapeHtml(`${item.id}:${entry.id}`)}"><summary>${time}<span class="task-stream-line">${escapeHtml(entry.line)}</span>${repeat}</summary><pre><code>${escapeHtml(entry.body)}</code></pre></details></li>`;
+    })
+    .join("");
+  return `
+        <details class="tool row notice task-notice task-stream" data-testid="session-task-stream" data-open-key="${escapeHtml(item.id)}">
+          <summary><span class="task-notice-dot${status}" aria-hidden="true"></span>${kind}<span class="tool-title">${escapeHtml(stream.label)}</span><span class="tool-subtitle">${escapeHtml(count)} · ${escapeHtml(stream.range)}</span></summary>
+          ${latest}
+          <div class="details-body"><ol class="task-stream-events">${omitted}${entries}</ol></div>
+        </details>
+      `;
+}
+
 export function providerNotification(item: TranscriptItem, recovered = false): string {
+  if (item.taskStream) return taskStreamRow(item);
   if (item.taskNotification) {
     const summary = summarizeTaskNotification(item.taskNotification, item.body);
     const statusDot = summary.status

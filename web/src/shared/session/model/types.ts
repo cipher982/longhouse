@@ -81,7 +81,16 @@ export type TimelineItem =
   | { kind: "seam"; seam: TimelineSeam }
   | { kind: "action"; action: TimelineAction }
   | { kind: "compaction"; event: AgentEvent }
-  | { kind: "provider_notification"; event: AgentEvent }
+  | {
+      kind: "provider_notification";
+      event: AgentEvent;
+      /**
+       * Every notice of one background task (a Monitor's events) between two
+       * pieces of work, first to last; `event` is the first. Absent for a
+       * notice that stands alone.
+       */
+      stream?: AgentEvent[];
+    }
   | { kind: "reasoning"; event: AgentEvent }
   | { kind: "message"; event: AgentEvent }
   | { kind: "tool"; interaction: ToolInteraction }

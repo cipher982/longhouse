@@ -37,7 +37,14 @@ function stack(id: string, rows: TranscriptItem[]): TranscriptItem {
   const calls = rows.reduce((sum, row) => sum + callCount(row), 0);
   const count = calls || rows.length;
   const noun = calls ? "action" : "thought";
-  const failed = rows.filter((row) => row.failurePreview || row.status === "failed" || row.status?.startsWith("exit ")).length;
+  const failed = rows.filter(
+    (row) =>
+      row.failurePreview ||
+      row.status === "failed" ||
+      row.status?.startsWith("exit ") ||
+      (row.taskStream?.failed ?? 0) > 0 ||
+      row.taskNotification?.status === "failed",
+  ).length;
   const item: TranscriptItem = {
     id,
     kind: "steps",

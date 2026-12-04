@@ -131,6 +131,8 @@
         "result": "Found 3 fidelity gaps",
         "source": "queue_operation",
         "status": "completed",
+        "stream_kind": "agent",
+        "stream_label": "Audit backend signals",
         "subagent_tokens": 24500,
         "summary": "Agent \"Audit backend signals\" completed",
         "task_id": "a1b2c3d",
@@ -148,6 +150,8 @@
         "result": "Found 3 fidelity gaps",
         "source": "user_message",
         "status": "completed",
+        "stream_kind": "agent",
+        "stream_label": "Audit backend signals",
         "subagent_tokens": 24500,
         "summary": "Agent \"Audit backend signals\" completed",
         "task_id": "a1b2c3d",
@@ -163,6 +167,8 @@
         "note": "This agent stopped with no live background children.",
         "source": "user_message",
         "status": "stopped",
+        "stream_kind": "agent",
+        "stream_label": "Background monitor",
         "summary": "Agent \"Background monitor\" stopped",
         "task_id": "b2c3d4e"
       }
