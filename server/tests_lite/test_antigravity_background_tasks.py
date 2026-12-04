@@ -483,3 +483,67 @@ def test_live_preview_serves_a_command_only_for_command_tools():
 
     read = preview_payload_from_runtime_event(_live_tool_event("read_file", "/work/docs/b.md"), observation_id="o1")
     assert read is not None and read["tool_input_json"] == {"summary": "/work/docs/b.md"}
+
+
+def test_compact_timeline_facts_include_open_background_tasks_matching_detail(tmp_path):
+    """Open sessions on compact timeline reads keep delegation background facts so row == detail."""
+    from zerg.catalogd.models import SessionProviderFact
+    from zerg.catalogd.schema import create_catalog_engine
+    from zerg.catalogd.schema import initialize_catalog_schema
+    from zerg.catalogd.store import _assemble_session_facts
+    from zerg.models.live_store import LiveSessionCatalog
+
+    engine = create_catalog_engine(tmp_path / "catalog.db")
+    initialize_catalog_schema(engine)
+    now = datetime(2026, 12, 3, 22, 0, tzinfo=UTC)
+    sid = str(uuid4())
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                LiveSessionCatalog.__table__.insert().values(
+                    session_id=sid,
+                    provider="antigravity",
+                    environment="development",
+                    started_at=now,
+                    ended_at=None,
+                    last_activity_at=now,
+                    user_messages=1,
+                    assistant_messages=1,
+                    tool_calls=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            conn.execute(
+                SessionProviderFact.__table__.insert().values(
+                    session_id=sid,
+                    kind="delegation.background",
+                    at=now,
+                    source_epoch=str(uuid4()),
+                    source_position=21,
+                    payload_json=json.dumps(
+                        {
+                            "task_id": "task-21",
+                            "tool_use_id": "antigravity-20-0",
+                            "status": "running",
+                            "summary": "Launch the training run",
+                            "tool_name": "run_command",
+                            "source": "antigravity_task_started",
+                        }
+                    ),
+                    commit_seq=1,
+                    created_at=now,
+                )
+            )
+
+        with engine.connect() as conn:
+            compact_rows = _assemble_session_facts(conn, session_ids=[sid], compact=True, observed_at=now)
+            detail_rows = _assemble_session_facts(conn, session_ids=[sid], compact=False, observed_at=now)
+
+        assert len(compact_rows) == 1 and len(detail_rows) == 1
+        compact_kinds = {f["kind"] for f in compact_rows[0].get("provider_facts", [])}
+        detail_kinds = {f["kind"] for f in detail_rows[0].get("provider_facts", [])}
+        assert "delegation.background" in compact_kinds
+        assert compact_kinds == detail_kinds
+    finally:
+        engine.dispose()

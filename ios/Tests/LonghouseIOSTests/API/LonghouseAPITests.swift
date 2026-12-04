@@ -214,6 +214,7 @@ struct LonghouseAPITests {
         #expect(components.path == "/api/timeline/sessions/session-1/workspace/stream")
         #expect(components.queryItems == [
             URLQueryItem(name: "skip_initial", value: "true"),
+            URLQueryItem(name: "include_state", value: "true"),
         ])
     }
 
@@ -231,6 +232,7 @@ struct LonghouseAPITests {
         #expect(components.path == "/api/timeline/sessions/session-1/workspace/stream")
         #expect(components.queryItems == [
             URLQueryItem(name: "skip_initial", value: "true"),
+            URLQueryItem(name: "include_state", value: "true"),
             URLQueryItem(name: "known_workspace_fingerprint", value: "sha256:cached"),
         ])
     }

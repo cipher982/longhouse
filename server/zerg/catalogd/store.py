@@ -1893,6 +1893,14 @@ _LATEST_PROVIDER_FACT_LIMITS = (
     ("delegation.background", TASK_START_READ_LIMIT),
     ("delegation.task_notification", TASK_NOTICE_READ_LIMIT),
 )
+# Compact timeline rows still need transcript-backed background task and waiting
+# facts for open sessions so the timeline row agrees with the detail view.
+_COMPACT_DELEGATION_PROVIDER_FACT_LIMITS = (
+    ("delegation.waiting", 1),
+    ("turn.duration", 1),
+    ("delegation.background", TASK_START_READ_LIMIT),
+    ("delegation.task_notification", TASK_NOTICE_READ_LIMIT),
+)
 # The busiest real session carries a few hundred screenshots; past that the
 # session read stops being a bounded payload. The workspace joins what is here
 # and simply has no ref for anything beyond it.
@@ -2007,8 +2015,13 @@ _LATEST_PROVIDER_FACTS_SEEK = text(
 ).columns(*SessionProviderFact.__table__.c)
 
 
-def _latest_provider_facts_by_session(connection: Connection, *, session_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
-    """Newest HUD provider facts per session for catalog detail reads."""
+def _latest_provider_facts_by_session(
+    connection: Connection,
+    *,
+    session_ids: list[str],
+    limits: tuple[tuple[str, int], ...] = _LATEST_PROVIDER_FACT_LIMITS,
+) -> dict[str, list[dict[str, Any]]]:
+    """Newest HUD provider facts per session for catalog reads."""
     if not session_ids:
         return {}
     # One newest-first seek per (session, kind) on ix_session_provider_facts_session_kind_at.
@@ -2019,7 +2032,7 @@ def _latest_provider_facts_by_session(connection: Connection, *, session_ids: li
     # ix_session_provider_facts_kind_at and walks every session's facts of the kind.
     by_session: dict[str, list[dict[str, Any]]] = {}
     for session_id in dict.fromkeys(session_ids):
-        for kind, limit in _LATEST_PROVIDER_FACT_LIMITS:
+        for kind, limit in limits:
             for row in connection.execute(
                 _LATEST_PROVIDER_FACTS_SEEK,
                 {"session_id": session_id, "kind": kind, "limit": limit},
@@ -3219,7 +3232,29 @@ def _assemble_session_facts(
         if isinstance(decoded, dict):
             runtime_meta_by_session[str(row["session_id"])] = decoded
 
-    provider_facts_by_session = _latest_provider_facts_by_session(connection, session_ids=session_ids) if not compact else {}
+    if not compact:
+        provider_facts_by_session = _latest_provider_facts_by_session(connection, session_ids=session_ids)
+    else:
+        open_compact_session_ids = []
+        for sid in session_ids:
+            catalog_row = catalogs.get(sid)
+            if catalog_row is None:
+                continue
+            primary_thread = primary_by_session.get(sid)
+            tid = str(primary_thread["id"]) if primary_thread is not None else None
+            latest_run = latest_run_by_thread.get(tid) if tid is not None else None
+            rid = str(latest_run["id"]) if latest_run is not None else None
+            if (
+                catalog_row.get("ended_at") is None
+                or (latest_run is not None and latest_run.get("ended_at") is None)
+                or bool(connections_by_run.get(rid))
+            ):
+                open_compact_session_ids.append(sid)
+        provider_facts_by_session = _latest_provider_facts_by_session(
+            connection,
+            session_ids=open_compact_session_ids,
+            limits=_COMPACT_DELEGATION_PROVIDER_FACT_LIMITS,
+        )
 
     result: list[dict[str, Any]] = []
     for session_id in session_ids:
@@ -3294,7 +3329,7 @@ def _assemble_session_facts(
                         "provider_facts": provider_facts_by_session.get(session_id, []),
                     }
                     if not compact
-                    else {}
+                    else ({"provider_facts": provider_facts_by_session[session_id]} if session_id in provider_facts_by_session else {})
                 ),
                 "provider_alias": (
                     _truncate_utf8(str(provider_alias_by_thread[thread_id]["alias_value"]), 512)

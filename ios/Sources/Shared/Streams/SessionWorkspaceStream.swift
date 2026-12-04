@@ -115,6 +115,22 @@ actor SessionWorkspaceStream {
         /// stamp is how long this client was away, not a live change.
         var replayed: Bool? = nil
         let transcript_preview: TranscriptPreview?
+        /// "follows" when the server is pushing an inline `state_delta` frame
+        /// right after this wake, so the client can skip an HTTP detail refetch.
+        var state_delta: String? = nil
+    }
+
+    struct StateDeltaFrame: Decodable, Sendable {
+        struct StatePayload: Decodable, Sendable {
+            let session: APISessionResponse
+            let transcriptRevision: Int?
+            let workspaceRevision: String?
+        }
+
+        let sessionId: String
+        let pubsubSeq: Int?
+        let serverNowMs: Int64?
+        let state: StatePayload
     }
 
     struct ReplayGap: Decodable, Sendable {
@@ -129,6 +145,7 @@ actor SessionWorkspaceStream {
     enum Event: Sendable {
         case connected(Connected)
         case changed(WorkspaceChanged)
+        case stateDelta(StateDeltaFrame)
         case replayGap(ReplayGap)
         case hostLifecycle(HostLifecycle)
         case heartbeat
@@ -194,7 +211,8 @@ actor SessionWorkspaceStream {
         sessionId: String,
         skipInitial: Bool = true,
         knownWorkspaceFingerprint: String? = nil,
-        streamEpoch: String? = nil
+        streamEpoch: String? = nil,
+        includeState: Bool = true
     ) -> URL {
         var components = URLComponents(
             url: baseURL.appendingPathComponent("/api/timeline/sessions/\(sessionId)/workspace/stream"),
@@ -203,6 +221,9 @@ actor SessionWorkspaceStream {
         var queryItems: [URLQueryItem] = []
         if skipInitial {
             queryItems.append(URLQueryItem(name: "skip_initial", value: "true"))
+        }
+        if includeState {
+            queryItems.append(URLQueryItem(name: "include_state", value: "true"))
         }
         if let knownWorkspaceFingerprint, !knownWorkspaceFingerprint.isEmpty {
             queryItems.append(URLQueryItem(name: "known_workspace_fingerprint", value: knownWorkspaceFingerprint))
@@ -472,6 +493,16 @@ actor SessionWorkspaceStream {
                     "workspace stream decode failed session=\(self.sessionId, privacy: .public) error=\(error.localizedDescription, privacy: .public) payload=\(payload, privacy: .private(mask: .hash))"
                 )
                 emit(.decodeFailed(detail: "event=workspace_changed bytes=\(payload.utf8.count) error=\(error)"))
+            }
+        case "state_delta":
+            do {
+                let frame = try JSONDecoder.snakeCase.decode(StateDeltaFrame.self, from: data)
+                emit(.stateDelta(frame))
+            } catch {
+                logger.error(
+                    "workspace stream state_delta decode failed session=\(self.sessionId, privacy: .public) error=\(error.localizedDescription, privacy: .public)"
+                )
+                emit(.decodeFailed(detail: "event=state_delta bytes=\(payload.utf8.count) error=\(error)"))
             }
         case "replay_gap":
             if let gap = try? JSONDecoder().decode(ReplayGap.self, from: data) {

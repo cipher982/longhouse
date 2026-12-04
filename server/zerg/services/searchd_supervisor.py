@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 SEARCHD_QUERY_RPC_TIMEOUT_SECONDS = 5.0
 SEARCHD_PROJECTOR_RPC_TIMEOUT_SECONDS = 240.0
 SEARCHD_HEALTHY_PING_INTERVAL_SECONDS = 5.0
+SEARCHD_UNHEALTHY_PING_INTERVAL_SECONDS = 0.25
 SEARCHD_STATUS_REWRITE_INTERVAL_SECONDS = 30.0
 # A crashing searchd (e.g. a schema DDL the host's sqlite3 build rejects)
 # prints its traceback to its own stdout/stderr, which the supervisor never
@@ -243,9 +244,11 @@ class SearchdSupervisor:
 
     async def _monitor_owned_process(self, process: asyncio.subprocess.Process) -> int:
         while process.returncode is None and not self._stopping:
+            healthy = False
             try:
                 ping = await self.health_client.call("search.ping.v2")
                 if self._is_compatible(ping):
+                    healthy = True
                     self._write_status(
                         "running",
                         ping=ping,
@@ -261,8 +264,9 @@ class SearchdSupervisor:
                     error=f"{type(exc).__name__}: {exc}",
                     restart_count=self._restart_count,
                 )
+            wait_timeout = SEARCHD_HEALTHY_PING_INTERVAL_SECONDS if healthy else SEARCHD_UNHEALTHY_PING_INTERVAL_SECONDS
             try:
-                return await asyncio.wait_for(process.wait(), timeout=SEARCHD_HEALTHY_PING_INTERVAL_SECONDS)
+                return await asyncio.wait_for(process.wait(), timeout=wait_timeout)
             except asyncio.TimeoutError:
                 continue
         return await process.wait()

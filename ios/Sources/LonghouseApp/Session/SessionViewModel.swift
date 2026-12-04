@@ -142,6 +142,7 @@ final class SessionViewModel: ObservableObject {
     private var prefetchTask: Task<Void, Never>?
     private var realtimeRefreshRetryTask: Task<Void, Never>?
     private var primaryDetailTask: Task<Void, Never>?
+    private var stateDeltaFallbackTask: Task<Void, Never>?
     /// A native-chrome wake that arrives while the primary request is in
     /// flight gets one coalesced follow-up instead of being lost.
     private var primaryDetailRefreshPending = false
@@ -670,6 +671,8 @@ final class SessionViewModel: ObservableObject {
         openWaterfall = nil
         primaryDetailTask?.cancel()
         primaryDetailTask = nil
+        stateDeltaFallbackTask?.cancel()
+        stateDeltaFallbackTask = nil
         detailWasLoadedFromTail = false
         ClientDiagnosticsReporter.shared.flush()
         pauseRealtime()
@@ -756,6 +759,42 @@ final class SessionViewModel: ObservableObject {
         primaryDetailRefreshPending = false
         primaryDetailTask?.cancel()
         primaryDetailTask = nil
+        stateDeltaFallbackTask?.cancel()
+        stateDeltaFallbackTask = nil
+    }
+
+    private func applyPrimaryDetail(_ loaded: SessionDetail) {
+        guard shouldAcceptPrimaryDetail(loaded) else {
+            openWaterfall?.mark("detail_discarded", "reason=older_primary")
+            return
+        }
+        if detailWasLoadedFromTail, let existing = detail {
+            // The compact lane serves no input receipts (only the
+            // workspace tail does); its empty list must not erase
+            // the queue line the tail last read.
+            var compact = loaded
+            compact.inputReceipts = nil
+            detail = compact.preservingOptionalEnrichment(from: existing)
+        } else {
+            detail = loaded
+        }
+        detailWasLoadedFromPrimary = true
+    }
+
+    private func scheduleStateDeltaFallback(api: SessionWorkspaceClient, sessionId: String) {
+        stateDeltaFallbackTask?.cancel()
+        stateDeltaFallbackTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self,
+                      self.activeSessionId == sessionId,
+                      !self.realtimePaused
+                else { return }
+                self.stateDeltaFallbackTask = nil
+                self.loadPrimaryDetail(api: api, sessionId: sessionId)
+            }
+        }
     }
 
     private func loadPrimaryDetail(api: SessionWorkspaceClient, sessionId: String) {
@@ -783,17 +822,7 @@ final class SessionViewModel: ObservableObject {
                         self.openWaterfall?.mark("detail_discarded", "reason=older_primary")
                         return
                     }
-                    if self.detailWasLoadedFromTail, let existing = self.detail {
-                        // The compact lane serves no input receipts (only the
-                        // workspace tail does); its empty list must not erase
-                        // the queue line the tail last read.
-                        var compact = loaded
-                        compact.inputReceipts = nil
-                        self.detail = compact.preservingOptionalEnrichment(from: existing)
-                    } else {
-                        self.detail = loaded
-                    }
-                    self.detailWasLoadedFromPrimary = true
+                    self.applyPrimaryDetail(loaded)
                     self.openWaterfall?.mark(
                         "detail_loaded",
                         "title_chars=\(loaded.displayTitle.count)"
@@ -2273,6 +2302,23 @@ final class SessionViewModel: ObservableObject {
             requestRealtimeRefresh(api: api, sessionId: sessionId)
         case .heartbeat:
             break
+        case .stateDelta(let frame):
+            guard activeSessionId == sessionId,
+                  !realtimePaused,
+                  !Task.isCancelled,
+                  frame.sessionId == sessionId
+            else { return }
+            stateDeltaFallbackTask?.cancel()
+            stateDeltaFallbackTask = nil
+            if let seq = frame.pubsubSeq {
+                lastPubsubSeq = max(lastPubsubSeq ?? 0, seq)
+            }
+            let loaded = frame.state.session.sessionDetail
+            applyPrimaryDetail(loaded)
+            openWaterfall?.mark(
+                "stream_state_delta_applied",
+                "seq=\(frame.pubsubSeq ?? 0) title_chars=\(loaded.displayTitle.count)"
+            )
         case .changed(let change):
             let epochChanged = change.stream_epoch != nil
                 && streamEpoch != nil
@@ -2346,9 +2392,13 @@ final class SessionViewModel: ObservableObject {
             switch change.change_kind {
             case "runtime", "title_update", "read_update":
                 // These wakes change native chrome, not transcript rows.
-                // Refresh the compact detail lane and leave the expensive
-                // mobile-tail/timeline/WebKit path untouched.
-                loadPrimaryDetail(api: api, sessionId: sessionId)
+                // When the server promises an inline `state_delta`, wait briefly
+                // for it before falling back to an HTTP detail roundtrip.
+                if change.state_delta == "follows" {
+                    scheduleStateDeltaFallback(api: api, sessionId: sessionId)
+                } else {
+                    loadPrimaryDetail(api: api, sessionId: sessionId)
+                }
             default:
                 // The initial snapshot on connect has no pubsub wake behind it.
                 let isInitialSnapshot = change.change_kind == nil && (change.pubsub_seq ?? 0) == 0

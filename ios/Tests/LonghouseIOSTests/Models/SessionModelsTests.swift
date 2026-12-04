@@ -684,6 +684,31 @@ struct SessionModelsTests {
     }
 
     @Test
+    func workspaceStreamStateDeltaDecodesSessionDetailInline() throws {
+        let sessionJSON = apiSessionJSON()
+        let frameJSON = """
+        {
+          "session_id": "session-1",
+          "pubsub_seq": 42,
+          "server_now_ms": 1764810000000,
+          "state": {
+            "session": \(sessionJSON),
+            "transcript_revision": 7,
+            "workspace_revision": "rev-7"
+          }
+        }
+        """
+        let frame = try JSONDecoder.snakeCase.decode(
+            SessionWorkspaceStream.StateDeltaFrame.self,
+            from: Data(frameJSON.utf8)
+        )
+        #expect(frame.sessionId == "session-1")
+        #expect(frame.pubsubSeq == 42)
+        #expect(frame.state.transcriptRevision == 7)
+        #expect(frame.state.session.sessionDetail.id == frame.state.session.id)
+    }
+
+    @Test
     func sessionDetailDisplayTitleUsesTimelineTitle() throws {
         let json = apiSessionJSON()
             .replacingOccurrences(

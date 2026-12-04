@@ -51,6 +51,7 @@ CATALOG_READER_UNUSABLE_KILL_SECONDS = 10.0
 # Healthy child processes already wake `process.wait()` immediately on exit;
 # periodic pings only catch wedged processes or schema drift.
 SUPERVISOR_HEALTHY_PING_INTERVAL_SECONDS = 5.0
+SUPERVISOR_UNHEALTHY_PING_INTERVAL_SECONDS = 0.25
 SUPERVISOR_STATUS_REWRITE_INTERVAL_SECONDS = 30.0
 # An owned reader that never becomes ready within this long is killed too.
 CATALOG_READER_START_KILL_SECONDS = 60.0
@@ -218,25 +219,37 @@ class CatalogdSupervisor:
                 loop = asyncio.get_running_loop()
                 started_at = loop.time()
                 last_usable_at: float | None = None
+                last_ping_usable = False
                 while process.returncode is None and not self._stopping:
+                    poll_timeout = self._reader_ping_interval() if last_ping_usable else SUPERVISOR_UNHEALTHY_PING_INTERVAL_SECONDS
                     try:
-                        await asyncio.wait_for(process.wait(), timeout=self._reader_ping_interval())
+                        await asyncio.wait_for(process.wait(), timeout=poll_timeout)
                     except asyncio.TimeoutError:
                         ping = await self._reader_ping()
                         now = loop.time()
-                        if ping is not None and catalog_reader_ping_is_compatible(ping):
+                        usable = ping is not None and catalog_reader_ping_is_compatible(ping)
+                        last_ping_usable = usable
+                        if usable:
                             self._note_reader_usable(ping)
                         seen = self._reader_seen_usable
                         if seen is not None and seen[0] == process.pid:
                             last_usable_at = seen[1]
-                        if ping is not None and catalog_reader_ping_is_compatible(ping):
+                        if usable:
                             backoff = 0.1
                             self._write_reader_status("running", ping=ping, ownership="owned", restart_count=self._reader_restart_count)
-                        elif (last_usable_at is not None and now - last_usable_at > CATALOG_READER_UNUSABLE_KILL_SECONDS) or (
-                            last_usable_at is None and now - started_at > CATALOG_READER_START_KILL_SECONDS
-                        ):
-                            logger.warning("catalog reader pid %s stopped answering usably; killing it", process.pid)
-                            await self._terminate_reader_process()
+                        else:
+                            if ping is not None and ping.get("error") == "schema_incompatible":
+                                # Release pooled keep-alive sockets so a fenced
+                                # reader can drain and exit without waiting out
+                                # the kill timer.
+                                await self.client.close()
+                                await self.projector_client.close()
+                                await self.reader_health_client.close()
+                            if (last_usable_at is not None and now - last_usable_at > CATALOG_READER_UNUSABLE_KILL_SECONDS) or (
+                                last_usable_at is None and now - started_at > CATALOG_READER_START_KILL_SECONDS
+                            ):
+                                logger.warning("catalog reader pid %s stopped answering usably; killing it", process.pid)
+                                await self._terminate_reader_process()
                 if self._stopping:
                     return
                 self._reader_restart_count += 1
@@ -375,9 +388,11 @@ class CatalogdSupervisor:
                     return await asyncio.wait_for(process.wait(), timeout=0.5)
                 except asyncio.TimeoutError:
                     continue
+            healthy = False
             try:
                 ping = await self.client.call("ping.v2")
                 if self._accepts(ping):
+                    healthy = True
                     self._write_status(
                         "running",
                         ping=ping,
@@ -393,8 +408,9 @@ class CatalogdSupervisor:
                     error=f"{type(exc).__name__}: {exc}",
                     restart_count=self._restart_count,
                 )
+            wait_timeout = SUPERVISOR_HEALTHY_PING_INTERVAL_SECONDS if healthy else SUPERVISOR_UNHEALTHY_PING_INTERVAL_SECONDS
             try:
-                return await asyncio.wait_for(process.wait(), timeout=SUPERVISOR_HEALTHY_PING_INTERVAL_SECONDS)
+                return await asyncio.wait_for(process.wait(), timeout=wait_timeout)
             except asyncio.TimeoutError:
                 continue
         return await process.wait()
