@@ -30,6 +30,15 @@ SHA_REQUEST=""
 HERE=0
 FORWARD_ARGS=()
 
+# Unattended refresh (autorefresh on|off|status): a LaunchAgent runs `auto-run`
+# every AUTO_INTERVAL_SECS from its own worktree of origin/main.
+AUTO_DIR="${LONGHOUSE_DOGFOOD_AUTO_DIR:-$HOME/.longhouse/dogfood-autorefresh}"
+AUTO_LABEL=ai.longhouse.dogfood-autorefresh
+AUTO_PLIST="$HOME/Library/LaunchAgents/$AUTO_LABEL.plist"
+AUTO_INTERVAL_SECS="${LONGHOUSE_DOGFOOD_AUTO_INTERVAL_SECS:-900}"
+AUTO_RETRY_SECS="${LONGHOUSE_DOGFOOD_AUTO_RETRY_SECS:-7200}"
+AUTO_TOOLS=(git uv cargo bun swift curl python3)
+
 cleanup_dogfood_scratch() {
   if [[ -n "$SWIFT_BUILD_DIR" && -d "$SWIFT_BUILD_DIR" ]]; then
     rm -rf "$SWIFT_BUILD_DIR"
@@ -58,6 +67,7 @@ usage() {
 Usage:
   scripts/dev/dogfood-runtime.sh refresh [--sha <rev>] [--force] [--here] [--no-menubar] [--skip-engine] [--claude-dir <path>]
   scripts/dev/dogfood-runtime.sh check [--claude-dir <path>]
+  scripts/dev/dogfood-runtime.sh autorefresh on|off|status
 
 Purpose:
   Refresh installs the real local Longhouse runtime from one exact commit: the
@@ -73,6 +83,12 @@ Purpose:
   (LONGHOUSE_DOGFOOD_READY_TIMEOUT_SECS, default 120) for the new Machine Agent
   to connect and get a heartbeat verdict before it prints the readiness summary.
   Check shows the installed runtime state and local health.
+  Autorefresh on installs a LaunchAgent that refreshes this Mac by itself: every
+  15 min it moves its own worktree ($AUTO_DIR/checkout) to origin/main and
+  refreshes to the commit the Runtime Host serves. It skips while on battery,
+  does nothing when that commit is installed, and retries a commit that failed
+  once per 2 h. Each attempt is logged to $AUTO_DIR/autorefresh.log and its
+  outcome to $AUTO_DIR/status. Off removes the LaunchAgent.
 
 Notes:
   - DMG/drag-install is release transport only. Daily dogfooding should use this script.
@@ -303,6 +319,7 @@ wait_for_machine_agent() {
 run_check() {
   local snapshot_file=""
   log "==> Installed runtime status"
+  [[ "$(uname -s)" != "Darwin" ]] || auto_status
   if command -v longhouse >/dev/null 2>&1; then
     log "CLI: $(command -v longhouse) ($(longhouse build-identity))"
   else
@@ -451,6 +468,145 @@ install_desktop_app_service(ui_url=sys.argv[1], claude_dir=sys.argv[2])
   run_check
 }
 
+on_ac_power() {
+  pmset -g batt 2>/dev/null | grep -q "AC Power"
+}
+
+# auto_should_try SHA NOW: 0 unless the last unattended refresh of SHA failed
+# less than AUTO_RETRY_SECS ago. $AUTO_DIR/status is "<epoch> <ok|failed> <sha>".
+auto_should_try() {
+  local sha="$1" now="$2" at="" outcome="" last=""
+  [[ -f "$AUTO_DIR/status" ]] || return 0
+  read -r at outcome last <"$AUTO_DIR/status" || true
+  [[ "$outcome" == failed && "$last" == "$sha" && "$at" =~ ^[0-9]+$ ]] || return 0
+  (( now - at >= AUTO_RETRY_SECS ))
+}
+
+# Keep the LaunchAgent's log bounded: past 5 MB keep its last 1 MB. launchd
+# appends (O_APPEND), so rewriting the file in place is safe.
+auto_trim_log() {
+  local path="$AUTO_DIR/autorefresh.log" tail_file
+  [[ -f "$path" ]] || return 0
+  (( $(wc -c <"$path") > 5242880 )) || return 0
+  tail_file="$(mktemp "$AUTO_DIR/log.XXXXXX")"
+  tail -c 1048576 "$path" >"$tail_file" && cat "$tail_file" >"$path"
+  rm -f "$tail_file"
+}
+
+run_auto() {
+  local url sha now rc=0 stamp
+  mkdir -p "$AUTO_DIR"
+  auto_trim_log
+  stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  on_ac_power || { log "$stamp on battery; not building"; return 0; }
+  url="$(resolve_url)"
+  sha="$(served_commit "$url")" || true
+  [[ -n "$sha" ]] || fail "$stamp could not read the build commit from $url/api/health"
+  [[ -n "$(installed_mismatch "$sha" app)" ]] || return 0
+  now="$(date +%s)"
+  if ! auto_should_try "$sha" "$now"; then
+    log "$stamp ${sha:0:10} failed less than $((AUTO_RETRY_SECS / 60)) min ago; waiting"
+    return 0
+  fi
+  log "$stamp $url serves ${sha:0:10}; refreshing"
+  # --force skips the gh CI lookup (no gh credentials needed under launchd): a
+  # served commit is green by construction, and the install check ran above.
+  LONGHOUSE_DOGFOOD_DETACHED=1 caffeinate -is bash "$ROOT_DIR/scripts/dev/dogfood-runtime.sh" refresh --sha "$sha" --force \
+    ${FORWARD_ARGS[@]+"${FORWARD_ARGS[@]}"} </dev/null || rc=$?
+  if (( rc == 0 )); then
+    printf '%s ok %s\n' "$(date +%s)" "$sha" >"$AUTO_DIR/status"
+  else
+    printf '%s failed %s\n' "$(date +%s)" "$sha" >"$AUTO_DIR/status"
+    log "$(date -u +%Y-%m-%dT%H:%M:%SZ) refresh to ${sha:0:10} failed ($rc)"
+  fi
+  return "$rc"
+}
+
+xml_escape() {
+  local value="$1"
+  value="${value//&/&amp;}"; value="${value//</&lt;}"; value="${value//>/&gt;}"
+  printf '%s' "$value"
+}
+
+# The LaunchAgent: a fresh origin/main worktree each run, so the script that runs
+# is never the primary checkout's, which may be days behind or mid-edit.
+auto_plist() {
+  local root="$1" path="$2" bootstrap
+  bootstrap="set -eu
+root=$(printf %q "$root"); wt=$(printf %q "$AUTO_DIR/checkout")
+git -C \"\$root\" fetch --quiet origin main
+[ -e \"\$wt/.git\" ] || git -C \"\$root\" worktree add --quiet --detach \"\$wt\" origin/main
+git -C \"\$wt\" checkout --quiet --detach --force origin/main
+exec /bin/bash \"\$wt/scripts/dev/dogfood-runtime.sh\" auto-run"
+  cat <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$AUTO_LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>$(xml_escape "$bootstrap")</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>$(xml_escape "$path")</string></dict>
+  <key>StartInterval</key><integer>$AUTO_INTERVAL_SECS</integer>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>$(xml_escape "$AUTO_DIR/autorefresh.log")</string>
+  <key>StandardErrorPath</key><string>$(xml_escape "$AUTO_DIR/autorefresh.log")</string>
+</dict>
+</plist>
+PLIST
+}
+
+run_autorefresh() {
+  local action="${ARGS[0]:-status}" tool missing=() domain="gui/$(id -u)"
+  [[ "$(uname -s)" == "Darwin" ]] || fail "autorefresh is a macOS LaunchAgent"
+  case "$action" in
+    on)
+      for tool in "${AUTO_TOOLS[@]}"; do command -v "$tool" >/dev/null 2>&1 || missing+=("$tool"); done
+      (( ${#missing[@]} == 0 )) || fail "Not on PATH, and the LaunchAgent copies this PATH: ${missing[*]}. Run from a login shell."
+      resolve_url >/dev/null
+      mkdir -p "$AUTO_DIR" "$(dirname "$AUTO_PLIST")"
+      auto_plist "$ROOT_DIR" "$PATH" >"$AUTO_PLIST"
+      plutil -lint -s "$AUTO_PLIST" || fail "Generated an invalid plist: $AUTO_PLIST"
+      launchctl bootout "$domain/$AUTO_LABEL" 2>/dev/null || true
+      launchctl bootstrap "$domain" "$AUTO_PLIST"
+      log "==> Autorefresh on: every $((AUTO_INTERVAL_SECS / 60)) min ($AUTO_PLIST). Log: $AUTO_DIR/autorefresh.log"
+      ;;
+    off)
+      launchctl bootout "$domain/$AUTO_LABEL" 2>/dev/null || true
+      rm -f "$AUTO_PLIST"
+      log "==> Autorefresh off"
+      ;;
+    status)
+      auto_status
+      ;;
+    *)
+      fail "Usage: autorefresh on|off|status"
+      ;;
+  esac
+}
+
+auto_status() {
+  local at="" outcome="" sha=""
+  if [[ ! -f "$AUTO_PLIST" ]]; then
+    log "autorefresh: off (make dogfood-autorefresh turns it on)"
+    return 0
+  fi
+  if launchctl print "gui/$(id -u)/$AUTO_LABEL" >/dev/null 2>&1; then
+    log "autorefresh: on, every $((AUTO_INTERVAL_SECS / 60)) min"
+  else
+    log "autorefresh: plist present but not loaded ($AUTO_PLIST)"
+  fi
+  if [[ -f "$AUTO_DIR/status" ]] && read -r at outcome sha <"$AUTO_DIR/status"; then
+    log "autorefresh last attempt: $outcome ${sha:0:10} at $(date -r "$at" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "$at")"
+  fi
+}
+
 # Replacing the runtime must not stop halfway because the SSH session dropped, the
 # terminal closed or the Mac slept: run the refresh in the background, immune to
 # hangup and Ctrl-C, kept awake by caffeinate, and follow its log. The exit code
@@ -488,6 +644,10 @@ follow_log() {
 
 if [[ "${LONGHOUSE_DOGFOOD_RUNTIME_SOURCE_ONLY:-0}" == "1" ]]; then
   return 0 2>/dev/null || exit 0
+fi
+
+if [[ "$COMMAND" == autorefresh ]]; then
+  set --
 fi
 
 while [[ $# -gt 0 ]]; do
@@ -546,6 +706,12 @@ case "$COMMAND" in
     ;;
   check)
     run_check
+    ;;
+  auto-run)
+    run_auto
+    ;;
+  autorefresh)
+    run_autorefresh
     ;;
   ""|-h|--help|help)
     usage
