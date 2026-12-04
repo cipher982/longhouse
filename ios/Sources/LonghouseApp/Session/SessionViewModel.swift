@@ -1804,7 +1804,6 @@ final class SessionViewModel: ObservableObject {
             }
             return true
         } catch {
-            logger.error("setSessionDone(\(done)) failed session=\(sessionId, privacy: .public): \(error.localizedDescription, privacy: .public)")
             return false
         }
     }

@@ -336,7 +336,7 @@ private func mockSession(
     return ScrollView {
         VStack(spacing: 12) {
             ForEach(sessions) { session in
-                TimelineSessionCardRow(session: session, role: .recent, connectivityBanner: .none)
+                TimelineSessionCardRow(session: session, role: .history, connectivityBanner: .none)
             }
         }
         .padding(16)
@@ -379,7 +379,7 @@ private func firstRunImportedSessions() -> [SessionSummary] {
     ScrollView {
         VStack(spacing: 12) {
             ForEach(firstRunImportedSessions()) { session in
-                TimelineSessionCardRow(session: session, role: .recent, connectivityBanner: .none)
+                TimelineSessionCardRow(session: session, role: .history, connectivityBanner: .none)
             }
         }
         .padding(16)
@@ -451,7 +451,7 @@ private func firstRunImportedSessions() -> [SessionSummary] {
     return ScrollView {
         VStack(spacing: 12) {
             ForEach(sessions) { session in
-                TimelineSessionCardRow(session: session, role: .recent, connectivityBanner: .none)
+                TimelineSessionCardRow(session: session, role: .history, connectivityBanner: .none)
             }
         }
         .padding(16)
@@ -517,7 +517,7 @@ private func firstRunImportedSessions() -> [SessionSummary] {
     return ScrollView {
         VStack(spacing: 12) {
             ForEach(sessions) { session in
-                TimelineSessionCardRow(session: session, role: .recent, connectivityBanner: .none)
+                TimelineSessionCardRow(session: session, role: .history, connectivityBanner: .none)
             }
         }
         .padding(16)

@@ -30,7 +30,7 @@ struct TimelineOpenUITestFixtureView: View {
                             id: session.id,
                             title: session.title
                         )) {
-                            TimelineSessionCardRow(session: session.summary, role: .recent)
+                            TimelineSessionCardRow(session: session.summary, role: .history)
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("timeline-open-session-\(session.index)")
