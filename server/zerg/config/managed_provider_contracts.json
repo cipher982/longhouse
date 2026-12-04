@@ -1508,7 +1508,7 @@
                 "live_no_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "138a9e04b758d5c1324ec1727a39d169d85b20ce88f5ba1d8499ce6eb355d058"
+              "oracle_digest": "8130a0b62057da86bb925201b551e02b5eb59b855e3d6412140488a90209d146"
             },
             {
               "id": "claude_helm_launch_registration",
@@ -1651,7 +1651,7 @@
                 "live_token"
               ],
               "max_age_seconds": 86400,
-              "oracle_digest": "138a9e04b758d5c1324ec1727a39d169d85b20ce88f5ba1d8499ce6eb355d058"
+              "oracle_digest": "8130a0b62057da86bb925201b551e02b5eb59b855e3d6412140488a90209d146"
             }
           ]
         },
@@ -2691,7 +2691,7 @@
                 "live_no_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "138a9e04b758d5c1324ec1727a39d169d85b20ce88f5ba1d8499ce6eb355d058"
+              "oracle_digest": "8130a0b62057da86bb925201b551e02b5eb59b855e3d6412140488a90209d146"
             },
             {
               "id": "opencode_helm_launch_registration",
@@ -2773,7 +2773,7 @@
                 "live_no_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "138a9e04b758d5c1324ec1727a39d169d85b20ce88f5ba1d8499ce6eb355d058"
+              "oracle_digest": "8130a0b62057da86bb925201b551e02b5eb59b855e3d6412140488a90209d146"
             }
           ]
         }
@@ -2825,7 +2825,7 @@
                 "live_no_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "138a9e04b758d5c1324ec1727a39d169d85b20ce88f5ba1d8499ce6eb355d058"
+              "oracle_digest": "8130a0b62057da86bb925201b551e02b5eb59b855e3d6412140488a90209d146"
             }
           ],
           "level": "live_no_token",
@@ -3432,7 +3432,7 @@
                 "live_no_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "138a9e04b758d5c1324ec1727a39d169d85b20ce88f5ba1d8499ce6eb355d058"
+              "oracle_digest": "8130a0b62057da86bb925201b551e02b5eb59b855e3d6412140488a90209d146"
             },
             {
               "id": "antigravity_helm_launch_registration",
@@ -3562,7 +3562,7 @@
               ],
               "max_age_seconds": 86400,
               "assurance_priority": "sampled",
-              "oracle_digest": "138a9e04b758d5c1324ec1727a39d169d85b20ce88f5ba1d8499ce6eb355d058"
+              "oracle_digest": "8130a0b62057da86bb925201b551e02b5eb59b855e3d6412140488a90209d146"
             }
           ]
         }
@@ -3589,7 +3589,7 @@
                 "live_no_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "138a9e04b758d5c1324ec1727a39d169d85b20ce88f5ba1d8499ce6eb355d058"
+              "oracle_digest": "8130a0b62057da86bb925201b551e02b5eb59b855e3d6412140488a90209d146"
             },
             {
               "id": "antigravity_helm_launch_registration",
@@ -4948,7 +4948,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             },
             {
               "id": "pi_helm_native_tool_taxonomy",
@@ -4968,7 +4968,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             },
             {
               "id": "pi_helm_send_idle",
@@ -4988,7 +4988,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             },
             {
               "id": "pi_helm_steer_active",
@@ -5008,7 +5008,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             },
             {
               "id": "pi_helm_follow_up_native",
@@ -5028,7 +5028,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             },
             {
               "id": "pi_helm_abort_native",
@@ -5048,7 +5048,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             },
             {
               "id": "pi_helm_terminate_owned",
@@ -5068,7 +5068,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             },
             {
               "id": "pi_helm_reload_rebind",
@@ -5088,7 +5088,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             },
             {
               "id": "pi_helm_session_replacement_rebind",
@@ -5108,7 +5108,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             }
           ]
         },
@@ -5144,7 +5144,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             },
             {
               "id": "pi_helm_stale_owner_refused",
@@ -5164,7 +5164,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             }
           ]
         },
@@ -5281,7 +5281,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             }
           ],
           "level": "live_token",
@@ -5315,7 +5315,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             }
           ],
           "level": "live_token",
@@ -5342,7 +5342,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             }
           ],
           "level": "live_token",
@@ -5369,7 +5369,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             }
           ],
           "level": "live_token",
@@ -5396,7 +5396,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             }
           ],
           "level": "live_token",
@@ -5430,7 +5430,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "06ffed97b2c76eea66f02190c2f786c1efe40944e5f61bd490548a64ff2f1c29"
+              "oracle_digest": "009615b6c34dc62eb2d859e968cf25c58aa0d238ea4c4e99e0d9838255fae1a9"
             }
           ],
           "level": "live_token",
@@ -5897,7 +5897,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "61488354d05277249554a97eaad00a427872af0f9b062da0555cfeffdc21ca20"
+              "oracle_digest": "8f817001a41d9da81723a38f618efa6c0e19edce5ec7eeb8b98827a83a34eb99"
             }
           ],
           "level": "live_token",
@@ -5931,7 +5931,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "61488354d05277249554a97eaad00a427872af0f9b062da0555cfeffdc21ca20"
+              "oracle_digest": "8f817001a41d9da81723a38f618efa6c0e19edce5ec7eeb8b98827a83a34eb99"
             }
           ],
           "level": "live_token",
@@ -5958,7 +5958,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "61488354d05277249554a97eaad00a427872af0f9b062da0555cfeffdc21ca20"
+              "oracle_digest": "8f817001a41d9da81723a38f618efa6c0e19edce5ec7eeb8b98827a83a34eb99"
             }
           ],
           "level": "live_token",
@@ -5985,7 +5985,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "61488354d05277249554a97eaad00a427872af0f9b062da0555cfeffdc21ca20"
+              "oracle_digest": "8f817001a41d9da81723a38f618efa6c0e19edce5ec7eeb8b98827a83a34eb99"
             }
           ],
           "level": "live_token",
@@ -6012,7 +6012,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "61488354d05277249554a97eaad00a427872af0f9b062da0555cfeffdc21ca20"
+              "oracle_digest": "8f817001a41d9da81723a38f618efa6c0e19edce5ec7eeb8b98827a83a34eb99"
             }
           ],
           "level": "live_token",
@@ -6047,7 +6047,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "61488354d05277249554a97eaad00a427872af0f9b062da0555cfeffdc21ca20"
+              "oracle_digest": "8f817001a41d9da81723a38f618efa6c0e19edce5ec7eeb8b98827a83a34eb99"
             }
           ],
           "level": "live_token",
@@ -6142,7 +6142,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "61488354d05277249554a97eaad00a427872af0f9b062da0555cfeffdc21ca20"
+              "oracle_digest": "8f817001a41d9da81723a38f618efa6c0e19edce5ec7eeb8b98827a83a34eb99"
             },
             {
               "id": "omp_helm_send_idle",
@@ -6162,7 +6162,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "61488354d05277249554a97eaad00a427872af0f9b062da0555cfeffdc21ca20"
+              "oracle_digest": "8f817001a41d9da81723a38f618efa6c0e19edce5ec7eeb8b98827a83a34eb99"
             },
             {
               "id": "omp_helm_follow_up_native",
@@ -6182,7 +6182,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "61488354d05277249554a97eaad00a427872af0f9b062da0555cfeffdc21ca20"
+              "oracle_digest": "8f817001a41d9da81723a38f618efa6c0e19edce5ec7eeb8b98827a83a34eb99"
             },
             {
               "id": "omp_helm_steer_active",
@@ -6202,7 +6202,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "61488354d05277249554a97eaad00a427872af0f9b062da0555cfeffdc21ca20"
+              "oracle_digest": "8f817001a41d9da81723a38f618efa6c0e19edce5ec7eeb8b98827a83a34eb99"
             },
             {
               "id": "omp_helm_abort_native",
@@ -6222,7 +6222,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "61488354d05277249554a97eaad00a427872af0f9b062da0555cfeffdc21ca20"
+              "oracle_digest": "8f817001a41d9da81723a38f618efa6c0e19edce5ec7eeb8b98827a83a34eb99"
             },
             {
               "id": "omp_helm_terminate_owned",
@@ -6242,7 +6242,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "61488354d05277249554a97eaad00a427872af0f9b062da0555cfeffdc21ca20"
+              "oracle_digest": "8f817001a41d9da81723a38f618efa6c0e19edce5ec7eeb8b98827a83a34eb99"
             },
             {
               "id": "omp_helm_native_replacement_bound",
@@ -6262,7 +6262,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "61488354d05277249554a97eaad00a427872af0f9b062da0555cfeffdc21ca20"
+              "oracle_digest": "8f817001a41d9da81723a38f618efa6c0e19edce5ec7eeb8b98827a83a34eb99"
             }
           ]
         },
@@ -6298,7 +6298,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "61488354d05277249554a97eaad00a427872af0f9b062da0555cfeffdc21ca20"
+              "oracle_digest": "8f817001a41d9da81723a38f618efa6c0e19edce5ec7eeb8b98827a83a34eb99"
             },
             {
               "id": "omp_helm_stale_owner_refused",
@@ -6318,7 +6318,7 @@
                 "live_token": 604800,
                 "scripted_model": 1800
               },
-              "oracle_digest": "61488354d05277249554a97eaad00a427872af0f9b062da0555cfeffdc21ca20"
+              "oracle_digest": "8f817001a41d9da81723a38f618efa6c0e19edce5ec7eeb8b98827a83a34eb99"
             }
           ]
         },

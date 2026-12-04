@@ -72,7 +72,7 @@ PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 .PHONY: test-engine-single test-engine-omp-helm build-health build-clean
 .PHONY: test-engine-projection-failure test-engine-focused
 .PHONY: provider-interaction-probe
-.PHONY: test-cursor-console-product-e2e cursor-observed-install-qualification
+.PHONY: test-cursor-console-product-e2e
 .PHONY: ios-project ios-project-check ios-package-update ios-unit ios-release-check testflight testflight-status
 
 .PHONY: profile-ios-live-console
@@ -546,19 +546,6 @@ terminal-truth-mutations: ## Reintroduce each 2026-11-11 live-text defect and re
 
 test-cursor-helm-gate0: ## @internal Real stock-Cursor Helm identity/hook proof (release-gated)
 	@uv run --project server python scripts/qa/cursor-helm-gate0.py $(ARGS)
-
-cursor-observed-install-qualification: ## Exact installed Cursor full-column snapshot (requires explicit paths/version)
-	@test -n "$(CURSOR_BIN)" || (echo "CURSOR_BIN is required" >&2; exit 2)
-	@test -n "$(CURSOR_ROOT)" || (echo "CURSOR_ROOT is required" >&2; exit 2)
-	@test -n "$(CURSOR_GATE0_ARTIFACT)" || (echo "CURSOR_GATE0_ARTIFACT is required" >&2; exit 2)
-	@test -n "$(CURSOR_VERSION)" || (echo "CURSOR_VERSION is required" >&2; exit 2)
-	@test -n "$(OUTPUT_ROOT)" || (echo "OUTPUT_ROOT is required" >&2; exit 2)
-	@uv run --project server python scripts/qa/cursor-observed-install-qualification.py \
-		--provider-bin "$(CURSOR_BIN)" \
-		--provider-root "$(CURSOR_ROOT)" \
-		--gate0-artifact "$(CURSOR_GATE0_ARTIFACT)" \
-		--expected-version "$(CURSOR_VERSION)" \
-		--output-root "$(OUTPUT_ROOT)"
 
 test-cursor-helm-product-e2e: ## @internal Real Longhouse↔Cursor launch/control/archive canary (release-gated)
 	@uv run --project server python scripts/qa/cursor-helm-product-e2e.py $(ARGS)

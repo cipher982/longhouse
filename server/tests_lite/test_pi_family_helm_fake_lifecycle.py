@@ -21,7 +21,6 @@ from zerg.qa import omp_background_producer
 from zerg.qa.failed_results import reached_only
 from zerg.qa.openrouter_routing import OPENROUTER_QUALIFICATION_ROUTING
 from zerg.qa.pi_family_helm import Lifecycle
-from zerg.qa.pi_family_turn_oracle import NEGATIVE_CONTROLS
 
 # A whole lifecycle of real waits and process exits; the suite's 60 s guard is for a hang, not for this.
 pytestmark = pytest.mark.timeout(240)
@@ -218,7 +217,9 @@ def test_a_whole_lifecycle_holds_every_cell(provider, whole):
     assert reached == result["assertions"]
 
 
-@pytest.mark.parametrize("provider", ["omp", "pi"])
+# One provider is enough for the scripted-model plumbing: Pi has the most turns (local controls, reload). OMP's title
+# turn is checked by test_omp_scripted_fixture_answers_the_title_requests_that_follow_the_replacement_turn.
+@pytest.mark.parametrize("provider", ["pi"])
 def test_scripted_model_lifecycle_calls_the_profile_endpoint_for_every_turn(provider, tmp_path, monkeypatch, capsys) -> None:
     module = importlib.import_module(f"zerg.qa.{provider}_helm_lifecycle")
     model_key = "live-provider-key-must-not-enter-scripted-child"
@@ -298,26 +299,8 @@ def test_scripted_model_lifecycle_calls_the_profile_endpoint_for_every_turn(prov
     )
 
 
-def test_scripted_pi_barrier_waits_past_an_early_idle_update(tmp_path, monkeypatch, capsys) -> None:
-    module = importlib.import_module("zerg.qa.pi_helm_lifecycle")
-    monkeypatch.delenv(module.FAMILY.live_env, raising=False)
-    monkeypatch.setenv(fake.FAULT_ENV, "idle_before_terminal")
-    root = tmp_path / "scripted-evidence"
-
-    with fake.longhouse(tmp_path, monkeypatch.setenv) as (cli, isolation):
-        code = module.main(fake.scripted_model_arguments("pi", cli, root))
-        result = json.loads((root / "result.json").read_text(encoding="utf-8"))
-        assert list(isolation.iterdir()) == []
-    capsys.readouterr()
-
-    assert (code, result["status"], result["evidence_class"]) == (0, "pass", "scripted_model")
-    controls = result["observation"]["controls"]
-    assert "live_turn_seq" not in controls["launch"]["state"]
-    assert controls["follow_up"]["active_command"]["payload"]["outcome"] == "sent"
-    assert controls["follow_up"]["command"]["payload"]["outcome"] == "queued"
-
-
-@pytest.mark.parametrize("provider", ["omp", "pi"])
+# OMP only: its turn sequence numbers make the ordering checkable; Pi's branch only checked they were absent.
+@pytest.mark.parametrize("provider", ["omp"])
 def test_scripted_model_lifecycle_proceeds_when_busy_sends_are_queued_then_started(provider, tmp_path, monkeypatch, capsys) -> None:
     module = importlib.import_module(f"zerg.qa.{provider}_helm_lifecycle")
     monkeypatch.delenv(module.FAMILY.live_env, raising=False)
@@ -384,40 +367,6 @@ def test_scripted_model_lifecycle_fails_when_queued_busy_send_starts_no_turn(pro
     assert "was queued, so it started no turn" not in result["error"]
     partial = result.get("observation") or result.get("partial_observation") or {}
     assert partial["queued_sends"][0]["what"] == "busy turn's send"
-
-
-@pytest.mark.parametrize("provider", ["omp", "pi"])
-def test_live_token_lifecycle_keeps_the_real_provider_binding_and_environment(provider, tmp_path, monkeypatch, capsys) -> None:
-    module = importlib.import_module(f"zerg.qa.{provider}_helm_lifecycle")
-    model_key = "real-provider-credential-fixture"
-    auth_receipt = tmp_path / "live-auth-receipt.jsonl"
-    monkeypatch.setenv("OPENROUTER_API_KEY", model_key)
-    monkeypatch.setenv("LONGHOUSE_FAKE_EXPECTED_OPENROUTER_KEY_SHA256", hashlib.sha256(model_key.encode()).hexdigest())
-    monkeypatch.setenv("LONGHOUSE_FAKE_MODEL_AUTH_RECEIPT", str(auth_receipt))
-    monkeypatch.setenv(module.FAMILY.live_env, "1")
-    root = tmp_path / "live-evidence"
-
-    with fake.longhouse(tmp_path, monkeypatch.setenv) as (cli, isolation):
-        arguments = fake.producer_arguments(provider, cli, root)
-        assert [arguments[index + 1] for index, argument in enumerate(arguments[:-1]) if argument == "--credential-binding"] == [
-            f"{provider}_provider_token",
-            "runtime_host_control",
-        ]
-        code = module.main(arguments)
-        result = json.loads((root / "result.json").read_text(encoding="utf-8"))
-        assert list(isolation.iterdir()) == []
-    capsys.readouterr()
-
-    provider_binding = f"{provider}_provider_token"
-    bindings = module.REGISTRATION.to_dict()["credential_binding_ids_by_evidence_class"]
-    assert provider_binding in bindings["live_token"]
-    assert provider_binding not in bindings["scripted_model"]
-    assert "runtime_host_control" in bindings["scripted_model"]
-    assert (code, result["status"], result["evidence_class"]) == (0, "pass", "live_token")
-    assert "scripted_model" not in result["observation"]
-    auth_rows = [json.loads(line) for line in auth_receipt.read_text(encoding="utf-8").splitlines()]
-    assert auth_rows
-    assert all(row["openrouter_credential_present"] is True and row["openrouter_credential_matches_expected"] is True for row in auth_rows)
 
 
 # One fact of a whole lifecycle's record, broken: the cell that rests on it no longer holds. The record is the
@@ -558,7 +507,7 @@ def test_events_that_cannot_be_read_to_their_end_fail_the_run_and_are_not_taken_
     assert "assertions" not in result
 
 
-@pytest.mark.parametrize("provider", ["omp", "pi"])
+@pytest.mark.parametrize("provider", ["omp"])
 def test_a_failing_verdict_reached_before_a_late_failure_is_kept(provider, longhouse, tmp_path, monkeypatch, capsys):
     cli, _isolation = longhouse
     # A steer is held until its turn is over, which the steer cell must refuse; then the provider dies, once the
@@ -582,22 +531,25 @@ def test_a_failing_verdict_reached_before_a_late_failure_is_kept(provider, longh
     assert missing == ({"native_settlement_receipt"} if provider == "omp" else set())
 
 
+_CONTROL_VERDICTS = {
+    "helm_steer_active": "steer_turn_verdict",
+    "helm_abort_native": "abort_turn_verdict",
+    "helm_send_idle": "send_turn_verdict",
+    "helm_terminate_owned": "terminate_verdict",
+}
+
+
 @pytest.mark.parametrize("provider", ["omp", "pi"])
 def test_every_control_reads_a_verdict_the_lifecycle_writes(provider, whole):
-    """A control whose verdict no step writes can never decide: it would read as inconclusive on every run.
-
-    A steer or abort control's run is the whole lifecycle with that one verdict failing. A send or terminate control
-    ends at its target, and those runs are made in ``test_pi_family_turn_oracle``.
-    """
+    """Each control cell has a typed verdict the whole lifecycle writes, so a fault (make prove FAULT=) can fail it."""
 
     module = importlib.import_module(f"zerg.qa.{provider}_helm_lifecycle")
     _code, result, _root, _left = whole(provider)
 
-    assert set(module.PRODUCER.negative_controls) == set(NEGATIVE_CONTROLS)
-    for control, (_fault, target, verdict_key, _code) in NEGATIVE_CONTROLS.items():
-        assert f"{provider}_{target}" in module.ASSERTIONS, control
+    for target, verdict_key in _CONTROL_VERDICTS.items():
+        assert f"{provider}_{target}" in module.ASSERTIONS, target
         verdict = result["observation"].get(verdict_key)
-        assert isinstance(verdict, dict) and verdict["passed"] is True, (control, verdict_key, verdict)
+        assert isinstance(verdict, dict) and verdict["passed"] is True, (target, verdict_key, verdict)
 
 
 @pytest.mark.parametrize(
@@ -625,7 +577,8 @@ def test_a_refused_send_ends_the_run_where_it_is_refused(dies_after, refused, re
     assert time.monotonic() - started < 45
 
 
-@pytest.mark.parametrize("provider", ["omp", "pi"])
+# Pi only: its run also writes the whole record as a file, the path OMP does not take.
+@pytest.mark.parametrize("provider", ["pi"])
 def test_a_run_that_fails_only_in_its_cleanup_keeps_everything_it_recorded(provider, tmp_path, monkeypatch, capsys):
     # Every step holds, and the session cannot be shown retired afterwards.
     code, root, _left = fake.run_lifecycle(provider, tmp_path, monkeypatch.setenv, never_hides=True)

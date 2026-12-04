@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 
-from zerg.qa import antigravity_resume_policy
 from zerg.qa import cursor_native_resume
 from zerg.qa import ios_workspace_selection_source_producer
 from zerg.qa import live_session_toolkit
@@ -68,68 +67,6 @@ class _FakePty:
 
     def kill_group(self, _signal: object) -> None:
         return None
-
-
-class _FakeCursorSession:
-    def __init__(self, session_id: str, provider_cwd: Path) -> None:
-        self.session_id = session_id
-        self.provider_thread_id = f"thread-{session_id}"
-        self.home = provider_cwd
-        self.environment = {"HOME": str(provider_cwd)}
-        self.process = _FakePty()
-        self.provider_cwd = provider_cwd
-        self.state = {
-            "session_id": session_id,
-            "provider_session_id": self.provider_thread_id,
-            "run_id": f"run-{session_id}",
-            "connection_id": f"connection-{session_id}",
-        }
-
-
-def test_antigravity_resume_policy_persists_contract_failure_without_spawn(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    repo = tmp_path / "repo"
-    manifest = repo / "server/zerg/config/managed_provider_contracts.json"
-    manifest.parent.mkdir(parents=True)
-    manifest.write_text(
-        json.dumps(
-            {
-                "providers": [
-                    {
-                        "provider": "antigravity",
-                        "reattach": True,
-                        "capabilities": {"session.resume.helm": {"disposition": "policy_disabled"}},
-                    }
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
-    evidence = tmp_path / "evidence"
-
-    exit_code = antigravity_resume_policy.main(
-        [
-            "--variant",
-            "policy_disabled",
-            "--evidence-root",
-            str(evidence),
-            "--repo-root",
-            str(repo),
-            "--engine",
-            str(tmp_path / "engine"),
-            "--longhouse-cli",
-            str(tmp_path / "longhouse"),
-        ]
-    )
-
-    printed = json.loads(capsys.readouterr().out)
-    # A contract that still reattaches has not disabled resume: the assertion is what fails,
-    # so the status and the assertion map agree, and the exit status follows the verdict.
-    assert exit_code == 1
-    assert printed["status"] == "fail"
-    assert printed["assertions"]["unsupported_resume_is_typed_and_side_effect_free"] is False
-    assert printed["observation"]["provider_spawn_count"] == 0
-    assert json.loads((evidence / "cleanup-receipt.json").read_text())["orphan_count"] == 0
-    assert json.loads((evidence / "result.json").read_text()) == printed
 
 
 @pytest.mark.parametrize(

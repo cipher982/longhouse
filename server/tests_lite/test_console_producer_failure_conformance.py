@@ -12,7 +12,6 @@ from zerg.qa import omp_console_producer
 from zerg.qa import pi_console_tool_producer
 from zerg.qa import product_console_lifecycle
 from zerg.qa import provider_console_lifecycle
-from zerg.qa import provider_generic_resume
 from zerg.qa import workspace_suggestions_live_producer
 from zerg.qa.producer_shell import Run
 
@@ -401,46 +400,6 @@ def test_product_console_lifecycle_entrypoint_retains_prior_assertion_on_late_re
     assert result["observation"]["terminal_settled_live_control"] is False
     assert result["assertions"][product_console_lifecycle.ASSERTION_ID] is False
     assert _json(root / "cleanup-receipt.json")["status"] == "pass"
-    _assert_result(root, result)
-
-
-def test_provider_generic_resume_run_preserves_factory_failure_observation(monkeypatch, tmp_path):
-    from zerg.qa import provider_resume_factory
-
-    root = tmp_path / "generic"
-    scenario_id = provider_generic_resume.GENERIC_SCENARIOS[0]
-    partial = {
-        "status": "fail",
-        "failure_code": "late_resume_boundary",
-        "observation": {"dispatch_started": True, "resume_boundary": "provider output failed"},
-        "assertions": {"resume_contract": False},
-    }
-    monkeypatch.setattr(provider_resume_factory, "run_provider_resume_scenario", lambda *_args: partial)
-    result = provider_generic_resume.run_generic_resume(provider="codex", scenario_id=scenario_id, root=root)
-    assert result["status"] == "fail"
-    assert result["failure_code"] == "late_resume_boundary"
-    assert result["scenario_revision"] == provider_generic_resume.REGISTRATION.scenario_revision
-    assert result["observation"]["dispatch_started"] is True
-    assert result["observation"]["generic_cleanup_verified"] is True
-    assert _json(root / "generic-observation.json")["resume_boundary"] == "provider output failed"
-    assert _json(root / "cleanup-receipt.json")["status"] == "pass"
-    _assert_result(root, result)
-
-
-def _failing_title_oracle(*, evidence_root: Path, **_kwargs):
-    evidence_root.mkdir(parents=True, exist_ok=True)
-    (evidence_root / "cleanup-receipt.json").write_text(
-        json.dumps({"status": "fail", "owned_process_count": 1, "temporary_runtime_removed": False}) + "\n", encoding="utf-8"
-    )
-    return {"passed": False, "observation": {"runtime_started": True, "late_boundary": "title request failed"}}
-
-
-def _assert_title_failure(result, root):
-    assert result["status"] == "fail"
-    assert result["observation"]["runtime_started"] is True
-    assert result["observation"]["late_boundary"] == "title request failed"
-    assert result["assertions"] == {next(iter(result["assertions"])): False}
-    assert _json(root / "cleanup-receipt.json")["status"] == "fail"
     _assert_result(root, result)
 
 

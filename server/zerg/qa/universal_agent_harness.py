@@ -207,6 +207,33 @@ COMPOSITE_PROFILES = {
     "interaction_semantics": ("interaction_semantics",),
     "drift_compare": ("baseline_compare", "old_new_release_diff"),
 }
+# The full-column harness scenario set (weekly provider proofs).
+DEFAULT_HARNESS_SCENARIOS: tuple[str, ...] = (
+    "probe_identity",
+    "adapter_conformance",
+    "collect_raw_evidence",
+    "action_matrix",
+    "control_surface",
+    "baseline_compare",
+    "old_new_release_diff",
+    "full_action_suite",
+    "parse_ingest_project",
+    "interaction_semantics",
+    "session_projection",
+    "timeline_projection",
+    "run_prompt_once",
+    "launch_managed_session",
+    "send_receive",
+    "pause_request_detect",
+    "tail_output",
+    "runtime_phase",
+    "transcript_binding",
+    "multi_turn_continuity",
+    "crash_timeout_cleanup",
+    "managed_session_e2e",
+    *PROVIDER_RESUME_SCENARIOS,
+)
+LIVE_TOKEN_HARNESS_SCENARIO = "live_token_streaming"
 FULL_ACTION_SUITE_SCENARIOS = (
     "probe_identity",
     "adapter_conformance",

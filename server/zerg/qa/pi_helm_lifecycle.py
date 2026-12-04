@@ -23,7 +23,6 @@ from zerg.qa import provider_semantic_qualification as semantic
 from zerg.qa.openrouter_routing import prepare_pi_openrouter_routing
 from zerg.qa.pi_family_helm import Family
 from zerg.qa.pi_family_helm import Lifecycle
-from zerg.qa.pi_family_turn_oracle import NEGATIVE_CONTROLS
 from zerg.qa.producer_shell import Producer
 from zerg.qa.producer_shell import Run
 from zerg.qa.producer_shell import write_json as _write_json
@@ -454,7 +453,6 @@ FAMILY = Family(
     records_misses=True,
     refused_command_ends_run=True,
     strict_resume_state=True,
-    control_outlives_failure=True,
 )
 
 
@@ -560,7 +558,6 @@ PRODUCER = Producer(
     reached=REACHED_MARKERS,
     decided_false=DECIDED_FALSE,
     model_env="LONGHOUSE_PI_QUALIFICATION_MODEL",
-    negative_controls=tuple(NEGATIVE_CONTROLS),
 )
 
 

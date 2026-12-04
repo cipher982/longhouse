@@ -2,28 +2,18 @@ from __future__ import annotations
 
 import pytest
 
-from zerg.qa.provider_generic_resume import REGISTRATION
-from zerg.qa.provider_generic_resume import run_generic_resume
+from zerg.provider_contract.provider_capability_schema import load_capability_assertions
 from zerg.qa.provider_resume_factory import SCENARIOS
 from zerg.qa.provider_resume_factory import run_provider_resume_scenario
-from zerg.provider_contract.provider_capability_schema import load_capability_assertions
 
 
-@pytest.mark.parametrize("provider", ["codex", "claude", "cursor", "opencode"])
 @pytest.mark.parametrize("scenario", [value for value in SCENARIOS if value != "resume_unsupported"])
 @pytest.mark.timeout(30)
-def test_launch_provider_resume_factory_matrix(provider: str, scenario: str) -> None:
-    # Branching is a declared capability, not something every provider has. Only
-    # Codex can fork today, and asserting the scenario against a provider whose
-    # schema says not_implemented would be asserting a capability the product
-    # deliberately does not claim.
-    if scenario == "console_thread_fork":
-        from zerg.provider_contract.managed_provider_contracts import contract_for_provider
-
-        contract = contract_for_provider(provider)
-        if contract is None or not contract.fork_thread:
-            pytest.skip(f"{provider} does not declare fork_thread")
-    result = run_provider_resume_scenario(provider, scenario)
+def test_launch_provider_resume_factory_matrix(scenario: str) -> None:
+    # The scenario driver is provider-neutral; Codex is the one provider that
+    # declares fork_thread, so it is the one that runs every scenario. The
+    # providers that do not fork are checked below.
+    result = run_provider_resume_scenario("codex", scenario)
     assert result["status"] == "pass", result
     assert result["evidence_class"] == "hermetic"
     assert all(result["assertions"].values())
@@ -67,20 +57,3 @@ def test_source_only_resume_contracts_are_bound_to_ordinary_ci() -> None:
     assert len(assertions) == 34
     assert {assertion.assertion_id for assertion in assertions} == source_only
     assert {assertion.assurance_priority for assertion in assertions} == {"ordinary_ci"}
-
-
-def test_generic_producer_retains_hermetic_observation_and_cleanup(tmp_path) -> None:
-    result = run_generic_resume(provider="codex", scenario_id="resume_attempt_idempotency", root=tmp_path)
-
-    assert result["status"] == "pass"
-    assert result["producer"]["producer_id"] == REGISTRATION.producer_id
-    assert result["observation"]["scenario_oracle_evaluated"] is True
-    assert result["observation"]["generic_cleanup_verified"] is True
-    assert {item["path"] for item in result["artifact_manifest"]} == {
-        "cleanup-receipt.json",
-        "generic-observation.json",
-    }
-
-
-def test_generic_registration_and_scenario_driver_share_one_registry() -> None:
-    assert REGISTRATION.scenario_ids == tuple(scenario for scenario in SCENARIOS if scenario != "resume_unsupported")

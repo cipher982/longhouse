@@ -22,26 +22,20 @@ from typing import Any
 SERVER_PATH = Path(__file__).resolve().parents[2] / "server"
 sys.path.insert(0, str(SERVER_PATH))
 
-from zerg.qa.provider_build_store import materialize_generated_fake_builds
 from zerg.qa.conversation_reset import produce_live_reset_artifact
 from zerg.qa.conversation_reset import reset_artifact_env
-from zerg.qa.provider_harness_qualification import DEFAULT_HARNESS_SCENARIOS as DEFAULT_SCENARIOS
-from zerg.qa.provider_harness_qualification import LIVE_TOKEN_HARNESS_SCENARIO as LIVE_TOKEN_SCENARIO
-
-TOKEN_SPENDING_SCENARIOS = frozenset(
-    {LIVE_TOKEN_SCENARIO, "conversation_reset"}
-)
+from zerg.qa.provider_build_store import materialize_generated_fake_builds
+from zerg.qa.universal_agent_harness import DEFAULT_HARNESS_SCENARIOS as DEFAULT_SCENARIOS
+from zerg.qa.universal_agent_harness import LIVE_TOKEN_HARNESS_SCENARIO as LIVE_TOKEN_SCENARIO
 from zerg.qa.universal_agent_harness import SUPPORTED_PROVIDERS
 from zerg.qa.universal_agent_harness import HarnessOptions
 from zerg.qa.universal_agent_harness import provider_configs
 from zerg.qa.universal_agent_harness import run_harness
 
-# DEFAULT_SCENARIOS and LIVE_TOKEN_SCENARIO now live in provider_factory_model.py
-# (retired provider-factory-coherence spec, Phase 2 "assign the smoke
-# wrapper's fate") -- this used to be the sole declaration, and the planning
-# model AST-parsed it out of this file's source at runtime. That was backwards:
-# a value the model needs to reason about should be authoritative in the
-# model, not scraped from whichever script happened to declare it first.
+TOKEN_SPENDING_SCENARIOS = frozenset(
+    {LIVE_TOKEN_SCENARIO, "conversation_reset"}
+)
+
 # Each fake version must satisfy the provider's real version_line grammar, so a
 # provider that does not use semver needs its own shape here.
 FAKE_VERSION_BY_PROVIDER = {

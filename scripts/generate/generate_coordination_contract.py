@@ -6,14 +6,11 @@ descriptions, JSON schemas, instructions, the session-start awareness note,
 peers line vectors, pending and delivery wording). This writes:
 
 - engine/src/coordination_contract.generated.json   (engine MCP server, include_str!)
-- server/zerg/config/coordination_contract.json      (delivery facts)
+- server/zerg/config/coordination_contract.json      (delivery facts and the
+  session-start note the Claude hook script embeds)
 - the generated blocks in engine/assets/longhouse-omp-helm.ts and
   engine/assets/longhouse-pi-helm.ts (each extension ships as one file, so it
   cannot import JSON)
-- the generated block in server/zerg/provider_contract/hook_scripts.py. It is
-  inline because the provider factory, retired 2026-11-21, pinned that module
-  into a verifier bundle that could never gain a file. Nothing needs that now:
-  the module could read server/zerg/config/coordination_contract.json instead.
 `--check` exits non-zero when any rendered copy differs from the schema.
 """
 
@@ -37,9 +34,6 @@ RUNTIME_BEGIN = "// BEGIN GENERATED COORDINATION RUNTIME (scripts/generate/gener
 RUNTIME_END = "// END GENERATED COORDINATION RUNTIME"
 OMP_BEGIN = "// BEGIN GENERATED COORDINATION CONTRACT (scripts/generate/generate_coordination_contract.py)"
 OMP_END = "// END GENERATED COORDINATION CONTRACT"
-SHIPPER_HOOKS = ROOT / "server" / "zerg" / "provider_contract" / "hook_scripts.py"
-PY_BEGIN = "# BEGIN GENERATED COORDINATION CONTRACT (scripts/generate/generate_coordination_contract.py)"
-PY_END = "# END GENERATED COORDINATION CONTRACT"
 
 TOOL_NAMES = ("search_sessions", "recall", "recall_context", "peers", "tail", "send", "inbox", "reply")
 DELIVERY_STATES = ("stored", "queued", "delivering", "delivered", "steered", "expired", "failed", "cancelled", "unknown")
@@ -124,24 +118,6 @@ def render_extension(contract: dict, current: str, path: Path) -> str:
     return _replace_block(rendered, RUNTIME_BEGIN, RUNTIME_END, runtime_block, path)
 
 
-def _python_literal(value: object) -> str:
-    """A raw triple-quoted JSON literal the module parses at import, no file read."""
-
-    # json.dumps escapes every quote and backslash, so the text can never close the
-    # raw string or end it with a backslash.
-    text = json.dumps(value, indent=2, ensure_ascii=False)
-    return f'json.loads(\n    r"""\n{text}\n"""\n)'
-
-
-def render_python_block(path: Path, current: str, assignment: str) -> str:
-    begin = current.find(PY_BEGIN)
-    end = current.find(PY_END)
-    if begin < 0 or end < begin:
-        raise SystemExit(f"{path.relative_to(ROOT)} lacks the generated coordination contract markers")
-    block = f"{PY_BEGIN}\n# Do not edit: run the generator. Source: schemas/coordination_contract.yml\n{assignment}\n"
-    return current[:begin] + block + current[end:]
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -157,11 +133,6 @@ def main() -> int:
         SERVER_JSON: rendered,
         OMP_EXTENSION: render_extension(contract, omp_current, OMP_EXTENSION),
         PI_EXTENSION: render_extension(contract, PI_EXTENSION.read_text(encoding="utf-8"), PI_EXTENSION),
-        SHIPPER_HOOKS: render_python_block(
-            SHIPPER_HOOKS,
-            SHIPPER_HOOKS.read_text(encoding="utf-8"),
-            f"COORDINATION_BOOTSTRAP: str = {_python_literal(contract['session_start'])}",
-        ),
     }
     drifted = [path for path, text in targets.items() if not path.exists() or path.read_text(encoding="utf-8") != text]
     if args.check:

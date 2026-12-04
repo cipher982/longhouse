@@ -11,8 +11,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from zerg.provider_contract.managed_provider_contract_manifest import managed_provider_contract_entry_digest
-from zerg.qa import antigravity_resume_policy
 from zerg.qa import live_session_toolkit
 from zerg.qa import provider_native_resume
 from zerg.qa.live_session_toolkit import RuntimeHostRegistrationTransient
@@ -3737,96 +3735,3 @@ def test_run_native_resume_refreshes_failure_manifest_after_finally_cleanup(
     assert json.loads(ship_receipt.read_text())["stop_generation"] == 2
     assert manifest["transcript-shipper-receipt.json"]["sha256"] == ("sha256:" + hashlib.sha256(ship_receipt.read_bytes()).hexdigest())
     assert result == written
-
-
-def test_antigravity_policy_proof_has_no_registration_or_spawn(tmp_path: Path) -> None:
-    evidence = tmp_path / "evidence"
-    # The producer must read the generated, digest-pinned contract that the
-    # factory mounts as --repo-root; a synthetic tmp_path would bypass that seam.
-    repo_root = Path(__file__).resolve().parents[2]
-    exit_code = antigravity_resume_policy.main(
-        [
-            "--variant",
-            "policy_disabled",
-            "--evidence-root",
-            str(evidence),
-            "--repo-root",
-            str(repo_root),
-            "--engine",
-            str(tmp_path / "engine"),
-            "--longhouse-cli",
-            str(tmp_path / "longhouse"),
-        ]
-    )
-
-    result = json.loads((evidence / "result.json").read_text())
-    assert exit_code == 0
-    assert result["status"] == "pass"
-    assert result["observation"] == {
-        "disposition": "policy_disabled",
-        "provider_spawn_count": 0,
-        "registration_count": 0,
-    }
-    source = json.loads((evidence / "policy-source-receipt.json").read_text())
-    assert source["reattach"] is False
-    assert source["resume_capability"]["disposition"] == "policy_disabled"
-    assert source["scenario_result"]["status"] == "pass"
-    assert source["scenario_result"]["scenario_revision"] == result["scenario_revision"]
-    assert json.loads((evidence / "cleanup-receipt.json").read_text())["orphan_count"] == 0
-
-
-def test_antigravity_policy_contract_digest_matches_canonical_authority() -> None:
-    repo_root = Path(__file__).resolve().parents[2]
-
-    _contract, digest = antigravity_resume_policy._policy_contract(repo_root)
-
-    assert digest == managed_provider_contract_entry_digest("antigravity")
-
-
-@pytest.mark.parametrize(
-    ("reattach", "disposition"),
-    ((True, "policy_disabled"), (False, "implemented")),
-)
-def test_antigravity_policy_proof_fails_closed_when_contract_enables_resume(
-    tmp_path: Path,
-    reattach: bool,
-    disposition: str,
-) -> None:
-    manifest_path = tmp_path / "server/zerg/config/managed_provider_contracts.json"
-    manifest_path.parent.mkdir(parents=True)
-    manifest_path.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "providers": [
-                    {
-                        "provider": "antigravity",
-                        "reattach": reattach,
-                        "capabilities": {"session.resume.helm": {"disposition": disposition}},
-                    }
-                ],
-            }
-        )
-    )
-    evidence = tmp_path / "evidence"
-
-    exit_code = antigravity_resume_policy.main(
-        [
-            "--variant",
-            "policy_disabled",
-            "--evidence-root",
-            str(evidence),
-            "--repo-root",
-            str(tmp_path),
-            "--engine",
-            str(tmp_path / "engine"),
-            "--longhouse-cli",
-            str(tmp_path / "longhouse"),
-        ]
-    )
-
-    result = json.loads((evidence / "result.json").read_text())
-    assert exit_code == 1
-    assert result["status"] == "fail" and not any(result["assertions"].values())
-    source = json.loads((evidence / "policy-source-receipt.json").read_text())
-    assert source["scenario_result"]["failure_code"] == "resume_unsupported_oracle_failed"

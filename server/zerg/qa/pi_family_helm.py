@@ -67,14 +67,9 @@ from zerg.qa.live_session_toolkit import retire_qualification_session
 from zerg.qa.live_session_toolkit import start_transcript_shipper
 from zerg.qa.model_compliance import attach
 from zerg.qa.pi_family_turn_oracle import abort_then_send_verdict
-from zerg.qa.pi_family_turn_oracle import control_made_its_observation
-from zerg.qa.pi_family_turn_oracle import control_run_assertions
-from zerg.qa.pi_family_turn_oracle import fault_name
 from zerg.qa.pi_family_turn_oracle import is_aborted_assistant_message
-from zerg.qa.pi_family_turn_oracle import negative_control_verdict
 from zerg.qa.pi_family_turn_oracle import pi_family_steer_noncompliance
 from zerg.qa.pi_family_turn_oracle import provider_holds_prompt
-from zerg.qa.pi_family_turn_oracle import read_fault_receipts
 from zerg.qa.pi_family_turn_oracle import read_session_entries
 from zerg.qa.pi_family_turn_oracle import send_turn_verdict
 from zerg.qa.pi_family_turn_oracle import steer_turn_verdict
@@ -153,7 +148,6 @@ class Family:
     refused_command_ends_run: bool = False  # a host input or a final terminate that is not accepted ends the run
     strict_resume_state: bool = False  # the resumed owner must name the same session and file before the turn is read
     evidence_must_be_final: bool = False  # the result says whether the evidence tree was still changing; the provider's module judges it
-    control_outlives_failure: bool = False  # a negative control's verdict is reported even when the run failed
 
 
 SCRIPTED_CONTEXT_PHRASE = "sable-harbor-729"
@@ -2210,7 +2204,6 @@ class Lifecycle:
         self.provider_home = self.isolation / family.homes[0]
         self.home = self.isolation / family.homes[1]
         self.workspace = self.isolation / "workspace"
-        self.negative_control = getattr(args, "negative_control", None)
         self.background = bool(getattr(args, "background_prompt", None))
         try:
             self.provider_home.mkdir(mode=0o700, parents=True)
@@ -2232,9 +2225,6 @@ class Lifecycle:
                     **family.environment(self.provider_home, args),
                 }
             )
-            if self.negative_control:
-                self.env["LONGHOUSE_QA_FAULT"] = fault_name(family.provider, self.negative_control)
-                self.env["LONGHOUSE_QA_FAULT_RECEIPT"] = str(self.root / "qa-fault-receipt.jsonl")
             family.prepare(self)
             if self.scripted_model:
                 self._start_scripted_model()
@@ -3133,11 +3123,10 @@ class Lifecycle:
         self.controls["terminate"] = {"action_label": "terminate", "state": state, "command": command, "stopped_state": stopped}
         if not owned:
             self.target_failure("terminate", "terminate_left_owners_alive" if command.get("accepted") is True else "terminate_not_accepted")
-        if f.refused_command_ends_run and not owned and self.negative_control != "terminate":
+        if f.refused_command_ends_run and not owned:
             raise RuntimeError(f"{f.name} Helm terminate was not proven after the recorded execution owners exited")
         # Retirement is the cleanup proof, not the terminate assertion, so it is
-        # recorded after the verdict: under the terminate control the run stays
-        # `running` by design and the claim never reaches retired.
+        # recorded after the verdict.
         if f.retirement_claims:
             _record_retirement_claim_terminal(
                 self.api_url, self.token, self.retirement_claims, session_id=self.session_id, run_id=str(state.get("run_id") or "")
@@ -3280,16 +3269,6 @@ class Lifecycle:
                 "last_runtime_observation": exc.last_runtime_observation,
             }
         self.write_partial(exc)
-        if control_made_its_observation(self.negative_control, self.observation):
-            # A no-op send or terminate was injected, so the turn never comes or
-            # the owners stay alive by design, and every later step runs against
-            # that. Once the typed verdict is recorded the control has made its
-            # whole observation: the failure is kept as evidence and the verdict
-            # is still ruled on. Aborting here left the factory with no result to
-            # judge. A failure before the verdict, or under another control, is
-            # still the run's failure.
-            self.observation["failure_after_control_verdict"] = f"{type(exc).__name__}: {exc}"
-            return
         self.failure = exc
 
     def write_partial(self, exc: BaseException) -> None:
@@ -3535,19 +3514,6 @@ class Lifecycle:
             )
             # A run that failed only in its cleanup had recorded everything: keep it, as a failed step does.
             self.write_partial(failure)
-        if self.negative_control and (failure is None or f.control_outlives_failure):
-            verdict = negative_control_verdict(
-                self.negative_control,
-                provider=f.provider,
-                assertions=assertions,
-                observation=observation,
-                fault_receipts=read_fault_receipts(root / "qa-fault-receipt.jsonl"),
-                session_id=self.session_id,
-            )
-            run.observation, run.assertions = observation, control_run_assertions(self.negative_control, f.provider, assertions)
-            cleaned_up = f.evidence_must_be_final or cleanup.get("status") == "pass"
-            run.control(verdict, status="pass" if verdict["status"] == "pass" and cleaned_up else "fail")
-            return
         if failure is not None:
             # A run that failed vouches for nothing, model compliance included.
             observation.pop("model_noncompliance", None)

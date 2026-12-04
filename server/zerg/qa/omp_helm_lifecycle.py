@@ -24,7 +24,6 @@ from zerg.qa.failed_results import reached_only
 from zerg.qa.omp_console_producer import omp_native_model_evidence
 from zerg.qa.pi_family_helm import Family
 from zerg.qa.pi_family_helm import Lifecycle
-from zerg.qa.pi_family_turn_oracle import NEGATIVE_CONTROLS
 from zerg.qa.producer_shell import Producer
 from zerg.qa.producer_shell import ProducerFailure
 from zerg.qa.producer_shell import Run
@@ -506,7 +505,6 @@ PRODUCER = Producer(
     artifact_kind="omp_helm_lifecycle_result",
     failure_code="omp_helm_lifecycle_failed",
     variants=_VARIANTS,
-    negative_controls=tuple(NEGATIVE_CONTROLS),
     # A run that raised reports verdicts only for the steps it reached.
     reached=REACHED_MARKERS,
     decided_false=DECIDED_FALSE,

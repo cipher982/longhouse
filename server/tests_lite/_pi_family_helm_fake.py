@@ -41,10 +41,9 @@ BUSY_SECONDS = 2.0
 # No fake process outlives this, whatever happened to the test that started it.
 MAX_LIFETIME_SECONDS = 600
 # Faults, comma separated: ``exit_after:<n>`` kills the launcher and its provider once the n-th turn has ended;
-# ``steer_as_follow_up`` holds a steer until the turn it was sent into is over (the engine's own negative control,
-# zerg.qa.pi_family_turn_oracle: NEGATIVE_CONTROLS). That one, and the engine's two faults that end a run at their
-# target (a send and a terminate that do nothing), a launcher also takes from the engine's own variable, as
-# ``--negative-control`` sets it, and then leaves the engine's receipt.
+# ``steer_as_follow_up`` holds a steer until the turn it was sent into is over (as the engine's qa_fault seam does).
+# That one, and the engine's faults that end a run at their target (a send and a terminate that do nothing), a
+# launcher also takes from the engine's own LONGHOUSE_QA_FAULT, and then leaves the engine's receipt.
 FAULT_ENV = "LONGHOUSE_FAKE_HELM_FAULT"
 _REPLY = re.compile(r"reply (?:only )?with (?:exactly )?([A-Za-z0-9_]+)", re.IGNORECASE)
 _RECALL = re.compile(r"context phrase that starts with ([A-Z_]+_)\..*then ([A-Za-z0-9_]+), and nothing else", re.DOTALL)
@@ -1088,14 +1087,9 @@ def run_lifecycle(
     provider: str,
     directory: Path,
     setenv: Callable[[str, str], object] = os.environ.__setitem__,
-    *,
-    arguments: tuple[str, ...] = (),
     **host_faults: Any,
 ) -> tuple[int, Path, list[Path]]:
-    """One lifecycle through the provider's real ``main``: its exit code, its evidence root, what it left isolated.
-
-    ``arguments`` follow the factory's own, as ``--negative-control`` does.
-    """
+    """One lifecycle through the provider's real ``main``: its exit code, its evidence root, what it left isolated."""
 
     import importlib
 
@@ -1103,7 +1097,7 @@ def run_lifecycle(
     root = directory / "evidence"
     with longhouse(directory, setenv, **host_faults) as (cli, isolation):
         setenv(module.FAMILY.live_env, "1")
-        code = module.main([*producer_arguments(provider, cli, root), *arguments])
+        code = module.main(producer_arguments(provider, cli, root))
         return code, root, list(isolation.iterdir())
 
 

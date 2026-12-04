@@ -22,7 +22,6 @@ server/zerg/qa/provider_adapters/claude.py -> server/zerg/routers/permission_gat
 server/zerg/qa/provider_adapters/claude.py -> server/zerg/routers/session_chat.py  # drives subject runtime internals in-process; replace with the served API or CLI
 server/zerg/qa/provider_adapters/claude.py -> server/zerg/services/claude_channel_bridge.py  # drives subject runtime internals in-process; replace with the served API or CLI
 server/zerg/qa/provider_adapters/codex.py -> server/zerg/services/managed_local_transport.py  # drives subject runtime internals in-process; replace with the served API or CLI
-server/zerg/qa/title_dependency_oracles.py -> server/zerg/services/factory_assurance_title_binding.py  # drives subject runtime internals in-process; replace with the served API or CLI
 server/zerg/qa/terminal_truth_mutations.py -> server/zerg/routers/heartbeat.py  # a mutation target: the mutant harness names the subject file it breaks on purpose; becomes a manifest the engine fault switches read (3.3 slice 3)
 server/zerg/qa/terminal_truth_mutations.py -> server/zerg/routers/runtime.py  # a mutation target: the mutant harness names the subject file it breaks on purpose; becomes a manifest the engine fault switches read (3.3 slice 3)
 server/zerg/qa/terminal_truth_mutations.py -> server/zerg/services/session_live_previews.py  # a mutation target: the mutant harness names the subject file it breaks on purpose; becomes a manifest the engine fault switches read (3.3 slice 3)

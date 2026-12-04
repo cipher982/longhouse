@@ -10,31 +10,12 @@ from zerg.qa import provider_release_identity as identity
 PROFILE = "cursor_release_identity_v1"
 SCENARIO_ID = "cursor_release_identity"
 ASSERTIONS = identity.ASSERTIONS
-OBSERVED_INSTALL_PROFILE = "cursor_observed_install_v1"
-OBSERVED_INSTALL_SCENARIO_ID = "cursor_observed_install"
-# Revision 2: Gate 0 fails an identity scenario whose launch turn the provider
-# did not complete, and the input it binds to the universal column is an
-# instruction with one right reply instead of a bare phrase.
-OBSERVED_INSTALL_SCENARIO_REVISION = 2
-OBSERVED_INSTALL_ASSERTIONS = ("cursor_observed_install_contract_preserved",)
 # cursor-agent prints a bare calendar build such as 2026.07.23-e383d2b.
 VERSION_LINE = identity.CALENDAR_BUILD
 _PROFILE = identity.IdentityProfile(
     provider="cursor",
     profile=PROFILE,
     scenario_id=SCENARIO_ID,
-    version_line=VERSION_LINE,
-    oracle_source=Path(__file__),
-    version_grammar=identity.CALENDAR_BUILD,
-)
-# The observed-install profiles are qualified only by the harness bridge
-# (provider_harness_qualification), which runs Gate 0's evidence, the universal
-# column and the live probes. There is no identity-only runner for them: a
-# bundle of two version passes says nothing about an installation.
-OBSERVED_INSTALL_IDENTITY = identity.IdentityProfile(
-    provider="cursor",
-    profile=OBSERVED_INSTALL_PROFILE,
-    scenario_id=OBSERVED_INSTALL_SCENARIO_ID,
     version_line=VERSION_LINE,
     oracle_source=Path(__file__),
     version_grammar=identity.CALENDAR_BUILD,

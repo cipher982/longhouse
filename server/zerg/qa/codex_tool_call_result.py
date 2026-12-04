@@ -372,11 +372,8 @@ def emit_proof_bundle(
 ) -> dict[str, Any]:
     """Serialize outcomes into the standard proof-bundle.json shape.
 
-    Public (was `_emit`) so both this module's own `run()` (the release-lane
-    legacy path) and the harness-backed bridge script
-    (scripts/qa/provider-harness-qualification.py, Phase 2's "bridge/dispatcher
-    design" — retired provider-factory-coherence spec) produce byte-identical
-    proof records from the same inputs. The caller is responsible for
+    Public (was `_emit`) so callers other than this module's own `run()`
+    produce byte-identical proof records from the same inputs. The caller is responsible for
     obtaining and validating identity/version/build provenance before calling
     this — that acquisition logic legitimately differs between staged-release
     qualification and harness-backed qualification and is not shared.

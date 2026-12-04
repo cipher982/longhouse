@@ -1740,7 +1740,6 @@
     {
       "path": "server/tests_lite/test_other_provider_failure_conformance.py",
       "providers": [
-        "antigravity",
         "cursor",
         "opencode"
       ]
@@ -1771,13 +1770,6 @@
     },
     {
       "path": "server/tests_lite/test_pi_family_helm_fake_lifecycle.py",
-      "providers": [
-        "omp",
-        "pi"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_pi_family_turn_oracle.py",
       "providers": [
         "omp",
         "pi"
@@ -1820,18 +1812,6 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_provider_harness_qualification.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp",
-        "opencode",
-        "pi"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_provider_interaction_probe.py",
       "providers": [
         "antigravity",
@@ -1865,7 +1845,6 @@
     {
       "path": "server/tests_lite/test_provider_native_resume.py",
       "providers": [
-        "antigravity",
         "claude",
         "codex",
         "cursor",
@@ -2558,35 +2537,7 @@
       ]
     },
     {
-      "path": "server/zerg/qa/pi_family_turn_oracle.py",
-      "providers": [
-        "omp",
-        "pi"
-      ]
-    },
-    {
       "path": "server/zerg/qa/provider_console_lifecycle.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp",
-        "opencode",
-        "pi"
-      ]
-    },
-    {
-      "path": "server/zerg/qa/provider_generic_resume.py",
-      "providers": [
-        "claude",
-        "codex",
-        "cursor",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/zerg/qa/provider_harness_qualification.py",
       "providers": [
         "antigravity",
         "claude",
@@ -2743,13 +2694,6 @@
       "providers": [
         "antigravity",
         "claude"
-      ]
-    },
-    {
-      "path": "server/zerg/qa/title_dependency_oracles.py",
-      "providers": [
-        "claude",
-        "opencode"
       ]
     },
     {

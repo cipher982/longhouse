@@ -780,34 +780,6 @@ def test_pi_native_thinking_plus_text_fixture_preserves_both_blocks(tmp_path) ->
     assert taxonomy["shadow_classes"]["transcript:assistant_reasoning"] == 1
 
 
-def test_pi_helm_negative_control_requires_fired_fault_and_expected_rejection() -> None:
-    from zerg.qa.pi_family_turn_oracle import negative_control_verdict
-
-    assertions = {"pi_helm_launch_registration": True, "pi_helm_send_idle": True, "pi_helm_steer_active": False}
-    observation = {"steer_turn_verdict": {"passed": False, "code": "steer_delivered_as_queued_follow_up"}}
-    fired = [{"fault": "pi_steer_as_follow_up", "session_id": "s1"}]
-
-    passed = negative_control_verdict(
-        "steer", provider="pi", assertions=assertions, observation=observation, fault_receipts=fired, session_id="s1"
-    )
-    assert passed["status"] == "pass"
-    # No receipt: the failure could be unrelated, so it is inconclusive.
-    assert (
-        negative_control_verdict(
-            "steer", provider="pi", assertions=assertions, observation=observation, fault_receipts=[], session_id="s1"
-        )["status"]
-        == "inconclusive"
-    )
-    # Wrong failure reason: also inconclusive.
-    timeout = {"steer_turn_verdict": {"passed": False, "code": "steer_prompt_not_unique"}}
-    assert (
-        negative_control_verdict("steer", provider="pi", assertions=assertions, observation=timeout, fault_receipts=fired, session_id="s1")[
-            "status"
-        ]
-        == "inconclusive"
-    )
-
-
 def test_pi_accounting_includes_tool_rounds_but_never_hides_a_failed_tail(tmp_path) -> None:
     transcript = tmp_path / "native.jsonl"
     events = [
