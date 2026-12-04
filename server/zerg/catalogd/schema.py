@@ -904,6 +904,102 @@ def _drop_indexes_using_columns(connection: Connection, table_name: str, dropped
             connection.exec_driver_sql(f'DROP INDEX IF EXISTS "{index_name}"')
 
 
+# A Console turn nobody has advanced for this long belongs to a run that died
+# without reporting its end. Nothing else ever ends it.
+CONSOLE_TURN_ABANDONED_AFTER = timedelta(hours=24)
+_IN_FLIGHT_TURN_STATES = "('queued', 'starting', 'active', 'draining')"
+
+
+def retire_abandoned_console_turns(engine: Engine, *, now: datetime | None = None) -> int:
+    """End Console turns whose runs died without reporting, at every startup.
+
+    A turn left in flight kept its session reading as Working, kept its run open,
+    blocked every later message on its thread, and (since Open/History moved to
+    done_at) kept the session in Open. On 2026-12-04 the dogfood catalog held
+    120, from 2026-07-17 to 2026-09-14.
+
+    Each turn ends as ``failed`` with its receipt, run and connections, and its
+    session is marked Done as of its last activity. This writes no Console
+    result, so nothing turns unread, and claims no queued turn, so a stale
+    message is never sent now. Returns the number of turns retired.
+    """
+
+    current = now or datetime.now(UTC)
+    stamp = current.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
+    cutoff = (current - CONSOLE_TURN_ABANDONED_AFTER).astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
+    with engine.connect() as connection:
+        tables = set(inspect(connection).get_table_names())
+        if not {"live_console_turns", "live_session_catalog"} <= tables:
+            return 0
+        abandoned = (
+            "SELECT id FROM live_console_turns "
+            f"WHERE state IN {_IN_FLIGHT_TURN_STATES} AND terminal_at IS NULL "
+            "AND COALESCE(updated_at, created_at) < :cutoff"
+        )
+        found = connection.execute(text(f"SELECT EXISTS ({abandoned})"), {"cutoff": cutoff}).scalar()
+        connection.rollback()
+        if not found:
+            return 0
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            params = {"cutoff": cutoff, "now": stamp}
+            connection.execute(text(f"CREATE TEMP TABLE abandoned_turns AS {abandoned}"), params)
+            connection.execute(
+                text(
+                    "UPDATE live_session_catalog "
+                    "SET done_at = COALESCE(last_console_result_at, last_activity_at, started_at, :now), "
+                    "    updated_at = :now "
+                    "WHERE done_at IS NULL AND session_id IN ("
+                    "  SELECT session_id FROM live_console_turns WHERE id IN (SELECT id FROM abandoned_turns))"
+                ),
+                params,
+            )
+            if "live_session_input_receipts" in tables:
+                connection.execute(
+                    text(
+                        "UPDATE live_session_input_receipts SET status = 'failed', updated_at = :now "
+                        "WHERE status IN ('queued', 'delivering') AND id IN ("
+                        "  SELECT receipt_id FROM live_console_turns WHERE id IN (SELECT id FROM abandoned_turns))"
+                    ),
+                    params,
+                )
+            if "live_session_connections" in tables:
+                connection.execute(
+                    text(
+                        "UPDATE live_session_connections SET state = 'ended', released_at = :now, "
+                        "    can_send_input = 0, can_interrupt = 0, can_terminate = 0, "
+                        "    can_tail_output = 0, can_resume = 0 "
+                        "WHERE released_at IS NULL AND run_id IN ("
+                        "  SELECT run_id FROM live_console_turns WHERE id IN (SELECT id FROM abandoned_turns))"
+                    ),
+                    params,
+                )
+            if "live_session_runs" in tables:
+                connection.execute(
+                    text(
+                        "UPDATE live_session_runs SET ended_at = :now, "
+                        "    exit_status = COALESCE(exit_status, 'console_turn_abandoned') "
+                        "WHERE ended_at IS NULL AND id IN ("
+                        "  SELECT run_id FROM live_console_turns WHERE id IN (SELECT id FROM abandoned_turns))"
+                    ),
+                    params,
+                )
+            retired = connection.execute(
+                text(
+                    "UPDATE live_console_turns SET state = 'failed', terminal_at = :now, updated_at = :now, "
+                    "    error = COALESCE(error, 'The run stopped reporting and never ended; Longhouse ended the turn.') "
+                    "WHERE id IN (SELECT id FROM abandoned_turns)"
+                ),
+                params,
+            ).rowcount
+            connection.exec_driver_sql("DROP TABLE abandoned_turns")
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+    return int(retired or 0)
+
+
 def _reconcile_console_done_and_drop_user_state(engine: Engine) -> None:
     """One-shot migration: Console done_at backfill + retire user_state and dead storage unread columns.
 
@@ -1417,6 +1513,7 @@ def initialize_catalog_schema(engine: Engine) -> CatalogMeta:
         _safe_additive_columns(engine, _catalog_metadata)
         if has_meta_table:
             _reconcile_console_done_and_drop_user_state(engine)
+        retire_abandoned_console_turns(engine)
         _create_declared_indexes(engine, LiveBase.metadata)
         _create_declared_indexes(engine, CatalogBase.metadata)
         _create_declared_indexes(engine, _catalog_metadata)

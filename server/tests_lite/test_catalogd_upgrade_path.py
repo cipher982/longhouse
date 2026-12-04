@@ -290,7 +290,8 @@ def test_console_done_and_user_state_drop_migration(tmp_path: Path) -> None:
                 id, session_id, thread_id, receipt_id, state, provider, device_id, cwd, created_at, updated_at
             ) VALUES (?, ?, ?, ?, 'active', 'codex', 'cinder', '/workspace', ?, ?)
             """,
-            (str(uuid4()), ids["active_turn_console"], str(uuid4()), str(uuid4()), recent_at, recent_at),
+            # Advanced just now: a turn untouched for a day is retired at startup.
+            (str(uuid4()), ids["active_turn_console"], str(uuid4()), str(uuid4()), now.isoformat(), now.isoformat()),
         )
         # 9. Historical non-Console row -> gets done_at.
         insert_catalog(
