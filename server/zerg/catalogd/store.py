@@ -157,10 +157,14 @@ _MAX_PARITY_DELTAS = 2_048
 
 
 def _has_durable_timeline_content(row) -> Any:
-    """SQL predicate for content that may enter default history."""
+    """SQL predicate for content that may enter default history: a message or a call.
+
+    A stored transcript alone is not enough. On 2026-12-04, 1,392 sessions in
+    the dogfood History had none: empty files, and Claude's summary-only stubs
+    whose one record is a compaction summary of a conversation stored elsewhere.
+    """
 
     return or_(
-        row.c.transcript_revision > 0,
         row.c.user_messages > 0,
         row.c.assistant_messages > 0,
         row.c.tool_calls > 0,

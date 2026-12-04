@@ -2461,7 +2461,8 @@
       "path": "server/zerg/catalogd/store_mixins/ingest.py",
       "providers": [
         "antigravity",
-        "claude"
+        "claude",
+        "cursor"
       ]
     },
     {

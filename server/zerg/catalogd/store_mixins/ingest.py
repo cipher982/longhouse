@@ -66,6 +66,7 @@ from zerg.catalogd.store import _storage_title_candidate_clause
 from zerg.catalogd.store import _u64_key
 from zerg.catalogd.store import _write_transaction
 from zerg.catalogd.store_mixins.inputs import link_input_receipts_in_transaction
+from zerg.catalogd.store_mixins.storage import retire_cursor_transcript_twin
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionLivePreview
 from zerg.models.live_store import LiveSessionThread
@@ -1404,6 +1405,11 @@ class IngestMixin:
                     ),
                 )
             ).system_hidden
+            if existing_session is not None and existing_session["render_state"] == "retired" and render_manifest is None:
+                # A retired copy (a Cursor transcript twin) keeps receiving its
+                # source's raw bytes; a raw-only commit does not bring it back.
+                session_values.pop("render_state", None)
+                canonical_hidden = True
             session_values["hidden_from_default_timeline"] = int(canonical_hidden)
             for policy_table in (live_session_catalog, live_timeline_card):
                 connection.execute(
@@ -1420,6 +1426,17 @@ class IngestMixin:
                 .values(hidden_from_default_timeline=int(canonical_hidden), updated_at=commit_time)
             )
             if existing_session is None:
+                # The owner may have hidden or muted the session while it lived
+                # only in the live catalog; the first durable row keeps that.
+                owner_choices = (
+                    {
+                        "user_hidden_from_timeline": int(live_catalog_session["user_hidden_from_timeline"] or 0),
+                        "user_hidden_at": live_catalog_session["user_hidden_at"],
+                        "notification_muted": int(live_catalog_session["notification_muted"] or 0),
+                    }
+                    if live_catalog_session is not None
+                    else {}
+                )
                 connection.execute(
                     insert(storage_session).values(
                         session_id=session_key,
@@ -1429,6 +1446,7 @@ class IngestMixin:
                         started_at=session_facts["started_at"],
                         last_activity_at=session_facts["last_activity_at"],
                         created_at=commit_time,
+                        **owner_choices,
                         **session_values,
                     )
                 )
@@ -1474,6 +1492,13 @@ class IngestMixin:
                     session_facts["last_activity_at"],
                 )
                 connection.execute(update(storage_session).where(storage_session.c.session_id == session_key).values(**session_values))
+            if provider == "cursor":
+                retire_cursor_transcript_twin(
+                    connection,
+                    session_key=session_key,
+                    provider_session_id=session_values.get("provider_session_id"),
+                    observed_at=commit_time,
+                )
             timer.mark("project_session")
             alias_values: list[str] = list(source_native_ids)
             # Rotation capture (spec group C): a conversation_reset boundary

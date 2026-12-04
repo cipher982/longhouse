@@ -2056,6 +2056,43 @@ def test_storage_v2_untitled_session_uses_first_prompt_as_pending_fallback(tmp_p
     assert card.head.title_source == "prompt"
 
 
+def test_a_stored_transcript_with_no_message_or_call_stays_out_of_history(tmp_path):
+    # 2026-12-04: 1,392 dogfood History rows were empty files and Claude's
+    # summary-only stubs, admitted because a transcript was stored at all.
+    engine = make_live_engine(f"sqlite:///{tmp_path / 'empty-history.db'}")
+    initialize_catalog_schema(engine)
+    LiveSession = make_sessionmaker(engine)
+    now = datetime.now(timezone.utc)
+    rows = {"empty": {}, "said": {"user_messages": 1}, "worked": {"tool_calls": 2}}
+    with LiveSession() as db:
+        for name, counts in rows.items():
+            db.add(
+                StorageSession(
+                    session_id=f"00000000-0000-4000-8000-00000000000{len(name)}",
+                    tenant_id="tenant-a",
+                    owner_id="1",
+                    provider="claude",
+                    environment="production",
+                    machine_id="cinder",
+                    started_at=now,
+                    last_activity_at=now,
+                    transcript_revision=3,
+                    raw_state="durable",
+                    render_state="ready",
+                    commit_seq=1,
+                    created_at=now,
+                    updated_at=now,
+                    **counts,
+                )
+            )
+        db.commit()
+        shown = project_catalog_timeline_snapshot(_snapshot(db, _params(hide_autonomous=False)))
+    assert sorted(card.head.id for card in shown.sessions) == [
+        "00000000-0000-4000-8000-000000000004",
+        "00000000-0000-4000-8000-000000000006",
+    ]
+
+
 def test_storage_only_session_can_be_archived_and_restored_by_its_owner(tmp_path):
     engine = make_live_engine(f"sqlite:///{tmp_path / 'storage-preferences.db'}")
     initialize_catalog_schema(engine)

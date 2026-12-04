@@ -11,6 +11,7 @@ from uuid import UUID
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from zerg.catalogd.client import CatalogClient
@@ -1377,6 +1378,180 @@ async def test_storage_commit_preserves_registered_launch_provenance_and_test_po
 
 
 @pytest.mark.asyncio
+async def test_first_durable_row_keeps_a_hide_made_on_the_live_catalog(daemon_paths):
+    """Hidden while it lived only in the live catalog: its first durable row is hidden too."""
+    database_path, socket_path = daemon_paths
+    now = datetime.now(UTC).replace(microsecond=0)
+    epoch = UUID("018f0c3a-7b2d-7f10-8a11-123456789abd")
+    session_id = uuid4()
+    engine = create_catalog_engine(database_path)
+    initialize_catalog_schema(engine)
+    with Session(engine) as db:
+        db.add(
+            LiveSessionCatalog(
+                session_id=str(session_id),
+                provider="codex",
+                environment="development",
+                device_id="cinder",
+                started_at=now,
+                last_activity_at=now,
+                user_hidden_from_timeline=1,
+                user_hidden_at=now,
+                notification_muted=1,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.commit()
+    engine.dispose()
+
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = CatalogClient(socket_path)
+    try:
+        raw = _raw_params(epoch=epoch, session_id=session_id, start=0, end=6, records=(b"hello\n",), sealed_at=now)
+        await client.call("storage.raw_object.commit.v2", raw)
+    finally:
+        await client.close()
+        await daemon.close()
+
+    engine = create_catalog_engine(database_path)
+    with Session(engine) as db:
+        durable = db.get(StorageSession, str(session_id))
+        assert durable.user_hidden_from_timeline == 1
+        assert durable.user_hidden_at is not None
+        assert durable.notification_muted == 1
+    engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_transcript_file_copy_is_retired_once_its_store_copy_renders(daemon_paths):
+    """One Cursor conversation, two sources: the store renders, the lossy file copy leaves the timeline."""
+    from zerg.catalogd.store_mixins.storage import cursor_store_session_id
+
+    database_path, socket_path = daemon_paths
+    now = datetime.now(UTC).replace(microsecond=0)
+    conversation = uuid4()
+    store_id = UUID(cursor_store_session_id(str(conversation)))
+    store_epoch, file_epoch = uuid4(), uuid4()
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = CatalogClient(socket_path)
+    try:
+        # The transcript file ships first, raw only, under the bare conversation id.
+        await client.call(
+            "storage.source_epoch.open.v2",
+            {**_epoch_params(epoch=file_epoch, opened_at=now, provider="cursor"), "opaque_source_id": "transcript.jsonl"},
+        )
+        first = _raw_params(
+            epoch=file_epoch,
+            session_id=conversation,
+            start=0,
+            end=6,
+            records=(b"hello\n",),
+            sealed_at=now,
+            opaque_source_id="transcript.jsonl",
+            provider="cursor",
+            provider_session_id=str(conversation),
+        )
+        await client.call("storage.raw_object.commit.v2", first)
+        # The store renders under its own session id; that retires the file copy.
+        await client.call(
+            "storage.source_epoch.open.v2",
+            {**_epoch_params(epoch=store_epoch, opened_at=now, provider="cursor"), "opaque_source_id": "store.db"},
+        )
+        stored = _raw_params(
+            epoch=store_epoch,
+            session_id=store_id,
+            start=0,
+            end=6,
+            records=(b"store\n",),
+            sealed_at=now,
+            opaque_source_id="store.db",
+            provider="cursor",
+            provider_session_id=str(conversation),
+        )
+        manifest = _render_manifest(uuid4(), source_epoch=store_epoch, provider="cursor")
+        manifest.update(user_messages=1, first_user_message_preview="hello", last_visible_text_preview="hi")
+        stored.update(render_state="ready", render_manifest=manifest)
+        await client.call("storage.raw_object.commit.v2", stored)
+        # The file keeps growing; its raw bytes land and it stays retired.
+        more = _raw_params(
+            epoch=file_epoch,
+            session_id=conversation,
+            start=6,
+            end=12,
+            records=(b"again\n",),
+            sealed_at=now,
+            opaque_source_id="transcript.jsonl",
+            provider="cursor",
+            provider_session_id=str(conversation),
+        )
+        await client.call("storage.raw_object.commit.v2", more)
+    finally:
+        await client.close()
+        await daemon.close()
+
+    engine = create_catalog_engine(database_path)
+    with Session(engine) as db:
+        transcript = db.get(StorageSession, str(conversation))
+        store = db.get(StorageSession, str(store_id))
+        assert (transcript.render_state, transcript.hidden_from_default_timeline) == ("retired", 1)
+        assert (store.render_state, store.hidden_from_default_timeline) == ("ready", 0)
+        kept = db.execute(
+            text("SELECT count(*) FROM raw_objects WHERE session_id = :id AND retired_at IS NULL"), {"id": str(conversation)}
+        ).scalar()
+        assert kept == 2
+    engine.dispose()
+
+
+def test_startup_retires_cursor_transcript_twins_already_stored(tmp_path):
+    from zerg.catalogd.schema import retire_cursor_transcript_twins
+    from zerg.catalogd.store_mixins.storage import cursor_store_session_id
+
+    engine = create_catalog_engine(tmp_path / "twins.db")
+    initialize_catalog_schema(engine)
+    now = datetime.now(UTC).replace(microsecond=0)
+    paired, alone = str(uuid4()), str(uuid4())
+
+    def row(session_id: str, conversation: str, render_state: str) -> StorageSession:
+        return StorageSession(
+            session_id=session_id,
+            tenant_id="t",
+            owner_id="42",
+            provider="cursor",
+            machine_id="cinder",
+            provider_session_id=conversation,
+            started_at=now,
+            last_activity_at=now,
+            user_messages=1,
+            transcript_revision=1,
+            render_state=render_state,
+            commit_seq=1,
+            created_at=now,
+            updated_at=now,
+        )
+
+    with Session(engine) as db:
+        db.add_all(
+            [
+                row(paired, paired, "pending"),
+                row(cursor_store_session_id(paired), paired, "ready"),
+                # A conversation Cursor gave no store: its file is all there is.
+                row(alone, alone, "ready"),
+            ]
+        )
+        db.commit()
+    assert retire_cursor_transcript_twins(engine, now=now) == 1
+    assert retire_cursor_transcript_twins(engine, now=now) == 0
+    with Session(engine) as db:
+        assert db.get(StorageSession, paired).render_state == "retired"
+        assert db.get(StorageSession, alone).render_state == "ready"
+        assert db.get(StorageSession, cursor_store_session_id(paired)).render_state == "ready"
+    engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_reply_exact_marker_classifies_storage_ingest_as_hidden_canary(daemon_paths):
     database_path, socket_path = daemon_paths
     now = datetime.now(UTC).replace(microsecond=0)
@@ -1471,7 +1646,9 @@ async def test_hatch_execution_contract_classifies_storage_ingest_as_hidden_auto
         later_manifest.update(
             first_user_message_preview=None,
             last_visible_text_preview="later",
-            user_messages=0,
+            # The run's prompt is still in the session; History admits a
+            # session by its messages, not by a stored transcript alone.
+            user_messages=1,
             parser_revision="engine-parser-v3",
         )
         later.update(render_state="ready", render_manifest=later_manifest, projectors=["search-v2"])

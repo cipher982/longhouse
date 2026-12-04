@@ -8,8 +8,10 @@ from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from typing import Any
+from uuid import NAMESPACE_URL
 from uuid import UUID
 from uuid import uuid4
+from uuid import uuid5
 
 from sqlalchemy import and_
 from sqlalchemy import case
@@ -2880,6 +2882,51 @@ def _render_snapshot_header(
         "session": session_dto,
     }
     return header, base
+
+
+def cursor_store_session_id(conversation_id: str) -> str:
+    """The session a Cursor ``store.db`` ships under (the engine's ``longhouse_session_id_for_cursor``)."""
+
+    return str(uuid5(NAMESPACE_URL, f"cursor:{conversation_id}"))
+
+
+def retire_cursor_transcript_twin(connection, *, session_key: str, provider_session_id: str | None, observed_at: datetime) -> bool:
+    """Retire the transcript-file copy of a Cursor conversation whose store copy is its session.
+
+    An unmanaged Cursor conversation reaches the catalog twice: ``store.db``
+    under ``cursor_store_session_id(id)``, and ``agent-transcripts/<id>.jsonl``
+    under the bare conversation id. The file is a lossy projection that never
+    renders (``cursor-transcript-format.md``: one render authority), so the
+    copy sat on the timeline as an empty duplicate: 1,260 pairs on the dogfood
+    tenant on 2026-12-04. Called with either session of a pair; retires the
+    file copy (raw kept, render and timeline row gone) once the store copy
+    renders. Returns whether it retired one.
+    """
+
+    conversation = str(provider_session_id or "").strip()
+    if not conversation:
+        return False
+    store_key = cursor_store_session_id(conversation)
+    if session_key not in {conversation, store_key}:
+        return False
+    sessions = StorageSession.__table__
+    rows = {
+        row["session_id"]: row
+        for row in connection.execute(
+            select(sessions.c.session_id, sessions.c.provider, sessions.c.owner_id, sessions.c.render_state).where(
+                sessions.c.session_id.in_([conversation, store_key])
+            )
+        ).mappings()
+    }
+    store, transcript = rows.get(store_key), rows.get(conversation)
+    if store is None or transcript is None:
+        return False
+    if store["provider"] != "cursor" or transcript["provider"] != "cursor" or store["owner_id"] != transcript["owner_id"]:
+        return False
+    if store["render_state"] != "ready" or transcript["render_state"] == "retired":
+        return False
+    _retire_session_render(connection, conversation, observed_at)
+    return True
 
 
 def _retire_session_render(connection, session_key: str, observed_at: datetime) -> tuple[int, int, int]:

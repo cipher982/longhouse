@@ -1000,6 +1000,103 @@ def retire_abandoned_console_turns(engine: Engine, *, now: datetime | None = Non
     return int(retired or 0)
 
 
+def mirror_user_hides_from_catalog(engine: Engine, *, now: datetime | None = None) -> int:
+    """Copy the owner's hide from the live catalog onto its durable rows, at every startup.
+
+    The hide route writes ``live_session_catalog`` and mirrors it onto
+    ``sessions`` and ``live_timeline_cards``; the timeline filters on
+    ``sessions``. Hides made before the mirror existed, and a ``sessions`` row
+    created after its catalog row was hidden, left the two disagreeing: on
+    2026-12-04, 11 hidden sessions were back on the dogfood timeline. The
+    catalog is the owner's record, so it wins. Returns the rows changed.
+    """
+
+    stamp = (now or datetime.now(UTC)).astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
+    with engine.connect() as connection:
+        tables = set(inspect(connection).get_table_names())
+        if "live_session_catalog" not in tables:
+            return 0
+        targets = [table for table in ("sessions", "live_timeline_cards") if table in tables]
+        drift = " UNION ALL ".join(
+            f"SELECT 1 FROM {table} t JOIN live_session_catalog c ON c.session_id = t.session_id "
+            "WHERE t.user_hidden_from_timeline != c.user_hidden_from_timeline"
+            for table in targets
+        )
+        if not drift or not connection.execute(text(f"SELECT EXISTS ({drift})")).scalar():
+            connection.rollback()
+            return 0
+        connection.rollback()
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            changed = 0
+            for table in targets:
+                changed += (
+                    connection.execute(
+                        text(
+                            f"UPDATE {table} SET "
+                            "  user_hidden_from_timeline = (SELECT c.user_hidden_from_timeline FROM live_session_catalog c "
+                            f"    WHERE c.session_id = {table}.session_id), "
+                            "  user_hidden_at = (SELECT c.user_hidden_at FROM live_session_catalog c "
+                            f"    WHERE c.session_id = {table}.session_id), "
+                            "  updated_at = :now "
+                            "WHERE EXISTS (SELECT 1 FROM live_session_catalog c "
+                            f"  WHERE c.session_id = {table}.session_id "
+                            f"  AND c.user_hidden_from_timeline != {table}.user_hidden_from_timeline)"
+                        ),
+                        {"now": stamp},
+                    ).rowcount
+                    or 0
+                )
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+    return changed
+
+
+def retire_cursor_transcript_twins(engine: Engine, *, now: datetime | None = None) -> int:
+    """Retire every Cursor transcript-file session whose store copy renders, at every startup.
+
+    Ingest retires a twin when either copy commits (``retire_cursor_transcript_twin``);
+    this catches the ones already stored, 1,260 on the dogfood tenant on
+    2026-12-04, and any a missed commit leaves. Returns the number retired.
+    """
+
+    from zerg.catalogd.store_mixins.storage import cursor_store_session_id
+    from zerg.catalogd.store_mixins.storage import retire_cursor_transcript_twin
+
+    observed_at = now or datetime.now(UTC)
+    with engine.connect() as connection:
+        if "sessions" not in set(inspect(connection).get_table_names()):
+            return 0
+        candidates = [
+            str(row[0])
+            for row in connection.execute(
+                text(
+                    "SELECT session_id FROM sessions WHERE provider = 'cursor' AND session_id = provider_session_id "
+                    "AND render_state != 'retired'"
+                )
+            )
+        ]
+        twins = []
+        for conversation in candidates:
+            store_ready = connection.execute(
+                text("SELECT 1 FROM sessions WHERE session_id = :id AND provider = 'cursor' AND render_state = 'ready'"),
+                {"id": cursor_store_session_id(conversation)},
+            ).first()
+            if store_ready is not None:
+                twins.append(conversation)
+        connection.rollback()
+    retired = 0
+    for start in range(0, len(twins), 200):
+        with engine.begin() as connection:
+            for conversation in twins[start : start + 200]:
+                retired += retire_cursor_transcript_twin(
+                    connection, session_key=conversation, provider_session_id=conversation, observed_at=observed_at
+                )
+    return retired
+
+
 def _reconcile_console_done_and_drop_user_state(engine: Engine) -> None:
     """One-shot migration: Console done_at backfill + retire user_state and dead storage unread columns.
 
@@ -1514,6 +1611,8 @@ def initialize_catalog_schema(engine: Engine) -> CatalogMeta:
         if has_meta_table:
             _reconcile_console_done_and_drop_user_state(engine)
         retire_abandoned_console_turns(engine)
+        mirror_user_hides_from_catalog(engine)
+        retire_cursor_transcript_twins(engine)
         _create_declared_indexes(engine, LiveBase.metadata)
         _create_declared_indexes(engine, CatalogBase.metadata)
         _create_declared_indexes(engine, _catalog_metadata)
