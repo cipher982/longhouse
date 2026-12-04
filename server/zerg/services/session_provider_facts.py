@@ -27,6 +27,7 @@ _LIST_TIMEOUT_SECONDS = 4.25
 TURN_DURATION = "turn.duration"
 TURN_END = "turn.end"
 SESSION_RECAP = "session.recap"
+SESSION_GOAL = "session.goal"
 SESSION_TITLE = "session.title"
 STEP_USAGE = "step.usage"
 SESSION_COST = "session.cost"
@@ -259,6 +260,32 @@ def recap(facts: list[dict[str, Any]]) -> dict[str, Any] | None:
     if latest is None:
         return None
     return {"text": latest["payload"]["text"], "at": latest["at"].isoformat()}
+
+
+def goal(facts: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The goal the provider is working toward now (OMP `/goal`), from its newest goal fact.
+
+    A newer fact that leaves goal mode clears it; never synthesised.
+    """
+    latest = None
+    for fact in facts:
+        if fact.get("kind") != SESSION_GOAL:
+            continue
+        if latest is None or fact["at"] > latest["at"]:
+            latest = fact
+    if latest is None:
+        return None
+    payload = latest["payload"]
+    objective = payload.get("objective")
+    status = payload.get("status")
+    if not isinstance(objective, str) or not objective.strip() or not isinstance(status, str) or status == "cleared":
+        return None
+    projected: dict[str, Any] = {"objective": objective, "status": status, "at": latest["at"].isoformat()}
+    for key in ("tokens_used", "token_budget", "time_used_seconds"):
+        value = payload.get(key)
+        if type(value) is int:
+            projected[key] = value
+    return projected
 
 
 def _normalize_checklist_status(raw: object) -> str | None:
@@ -854,6 +881,7 @@ __all__ = [
     "DELEGATION_WAITING",
     "SESSION_CHECKLIST",
     "SESSION_COST",
+    "SESSION_GOAL",
     "SESSION_PERMISSION_MODE",
     "SESSION_RECAP",
     "SESSION_TITLE",
@@ -861,6 +889,7 @@ __all__ = [
     "TURN_DURATION",
     "STEP_USAGE",
     "checklist",
+    "goal",
     "last_turn",
     "project_session_hud",
     "provider_facts_from_rows",

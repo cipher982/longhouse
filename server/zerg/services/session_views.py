@@ -727,6 +727,17 @@ class SessionRecapResponse(BaseModel):
     at: datetime = Field(..., description="When the provider wrote the recap")
 
 
+class SessionGoalResponse(BaseModel):
+    """The goal the provider is working toward (OMP `/goal` mode), as it last recorded it."""
+
+    objective: str = Field(..., description="The goal as the user set it")
+    status: str = Field(..., description="The provider's goal status, e.g. active")
+    at: datetime = Field(..., description="When the provider last recorded the goal")
+    tokens_used: Optional[int] = Field(None, description="Tokens the provider has spent on the goal so far")
+    token_budget: Optional[int] = Field(None, description="Token budget the user set for the goal, when one was set")
+    time_used_seconds: Optional[int] = Field(None, description="Seconds the provider has spent on the goal so far")
+
+
 class SessionSyncWarningResponse(BaseModel):
     """Host machine transcript-shipping fault surfaced when output may lag live activity."""
 
@@ -959,6 +970,10 @@ class SessionResponse(UTCBaseModel):
     recap: Optional[SessionRecapResponse] = Field(
         None,
         description="The provider's latest away recap for this session, when it wrote one.",
+    )
+    goal: Optional[SessionGoalResponse] = Field(
+        None,
+        description="The goal the provider is working toward in goal mode, absent when no goal is running.",
     )
     sync_warning: Optional[SessionSyncWarningResponse] = Field(
         None,
@@ -1469,7 +1484,10 @@ class ToolPresentationResponse(UTCBaseModel):
 class ItemFactsResponse(UTCBaseModel):
     """Canonical item facts the host normalizer asserted for one row."""
 
-    kind: Optional[Literal["reasoning", "turn_end"]] = Field(None, description="reasoning or turn_end; absent for ordinary rows")
+    kind: Optional[Literal["reasoning", "turn_end", "tool_start"]] = Field(
+        None,
+        description="reasoning, turn_end, or tool_start (a provisional tool call its complete call row replaces); absent for ordinary rows",
+    )
     phase: Optional[Literal["commentary", "final"]] = Field(None, description="Assistant text: narration inside a turn, or its answer")
     phase_source: Optional[Literal["native", "derived"]] = Field(
         None, description="native when the provider labels the phase, derived from its stop reason or call structure"

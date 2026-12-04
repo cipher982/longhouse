@@ -75,6 +75,7 @@ import {
 import type { SessionActivityFeed } from "../sessionActivityFeed";
 import { BackgroundTaskRoster } from "../BackgroundTaskRoster";
 import { SessionChecklistStrip } from "../SessionChecklistStrip";
+import { SessionGoalStrip } from "../SessionGoalStrip";
 import { LiveLine, type LiveActivity } from "./LiveLine";
 import { delegatedWorkDetailFromFacts } from "../SessionRuntimeStrip";
 import ModelPicker from "@/features/launch/ModelPicker";
@@ -279,6 +280,7 @@ export type SessionChatTarget = Pick<
   | "origin_kind"
   | "pending_background_agent_count"
   | "checklist"
+  | "goal"
 >;
 function newClientRequestId(): string {
   const randomUUID = globalThis.crypto?.randomUUID?.bind(globalThis.crypto);
@@ -3362,6 +3364,7 @@ export function SessionChat({
       >
         <span ref={leafRef} className="session-chat-composer__leaf" aria-hidden="true" />
         {statusInToolbar ? null : composerStatusLine}
+        <SessionGoalStrip goal={session.goal} sessionId={session.id} />
         <SessionChecklistStrip
           checklist={session.checklist}
           sessionId={session.id}

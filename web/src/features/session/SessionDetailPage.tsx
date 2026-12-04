@@ -446,6 +446,7 @@ function SessionDetailWorkspaceRoute({
     session_state: branchSourceSession.session_state,
     pending_background_agent_count: branchSourceSession.pending_background_agent_count,
     checklist: branchSourceSession.checklist,
+    goal: branchSourceSession.goal,
   };
   const runtimeHostLabel =
     displaySession.control?.device_id?.trim() ||

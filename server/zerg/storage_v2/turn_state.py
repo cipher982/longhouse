@@ -32,6 +32,8 @@ from typing import Any
 from zerg.provider_contract.provider_interaction_semantics import INTERACTION_PROVIDER_NOTIFICATION
 from zerg.provider_contract.provider_interaction_semantics import semantic_event_included
 from zerg.services.tool_presentation import resolve_tool_intent
+from zerg.storage_v2.tool_starts import is_tool_start
+from zerg.storage_v2.tool_starts import later_batch_closes
 
 # A turn with more running calls than this is still reported as this many; the
 # count is a status line, not an inventory.
@@ -97,6 +99,13 @@ def turn_tail(provider: str, records: Iterable[Any]) -> dict[str, Any]:
                 closed.append(call_id)
         elif record.tool_name is not None and record.role != "tool":
             call_id = str(record.tool_call_id or record.event_id)[:_ID_CHARS]
+            if is_tool_start(record.item):
+                # A provisional start never gets a result row of its own while
+                # the turn runs; a later batch starting is what ends it.
+                for open_id in [open_id for open_id in open_calls if later_batch_closes(open_id, call_id)]:
+                    del open_calls[open_id]
+                    if len(closed) < MAX_OPEN_CALLS * 4:
+                        closed.append(open_id)
             intent, _ = resolve_tool_intent(
                 record.tool_name,
                 record.tool_input_json,
@@ -133,7 +142,12 @@ def fold_turn_state(state: Mapping[str, Any] | None, tail: Mapping[str, Any] | N
         open_calls = None
     else:
         closed = set(tail.get("closed") or ())
-        open_calls = [dict(call) for call in previous_open if call.get("id") not in closed] + tail_open
+        open_calls = [
+            dict(call)
+            for call in previous_open
+            if call.get("id") not in closed
+            and not any(later_batch_closes(str(call.get("id") or ""), str(new.get("id") or "")) for new in tail_open)
+        ] + tail_open
     if open_calls is not None:
         open_calls = open_calls[-MAX_OPEN_CALLS:]
     return {"turn_at_us": turn_at_us, "open": open_calls}

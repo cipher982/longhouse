@@ -45,6 +45,15 @@ export interface SessionChecklist {
   state: "active" | "complete" | "stale" | (string & {});
 }
 
+export interface SessionGoal {
+  objective: string;
+  status: string;
+  at: string;
+  tokens_used?: number | null;
+  token_budget?: number | null;
+  time_used_seconds?: number | null;
+}
+
 export interface AgentSession {
   /** Canonical source classification when the ingest path supplied one. */
   origin_kind?: string | null;
@@ -87,6 +96,8 @@ export interface AgentSession {
   anchor_title?: string | null;
   /** The provider's latest away recap, when it wrote one. */
   recap?: { text: string; at: string } | null;
+  /** The goal the provider is working toward in goal mode (OMP `/goal`); absent when none is running. */
+  goal?: SessionGoal | null;
   /** Host machine transcript sync warning when output may lag live activity. */
   sync_warning?: {
     status: string;
@@ -615,7 +626,8 @@ export interface AgentToolPresentation {
 
 /** Canonical item facts the host normalizer asserted for one row. */
 export interface AgentEventItem {
-  kind?: "reasoning" | "turn_end" | null;
+  /** `tool_start`: a tool call the provider announced as it started; the complete call row with the same tool_call_id replaces it. */
+  kind?: "reasoning" | "turn_end" | "tool_start" | null;
   phase?: "commentary" | "final" | null;
   phase_source?: "native" | "derived" | null;
   visibility?: "full" | "summary" | "withheld" | null;

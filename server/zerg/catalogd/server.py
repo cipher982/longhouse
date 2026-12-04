@@ -5161,6 +5161,7 @@ PROVIDER_FACT_KINDS = frozenset(
         "turn.end",
         "step.thinking",
         "session.recap",
+        "session.goal",
         "session.title",
         "session.cost",
         "session.permission_mode",
@@ -5328,6 +5329,8 @@ def _validate_provider_fact(item: object, *, range_start: int | None, range_end:
                 raise ValueError("session.checklist upsert items need id or title")
     if kind == "session.recap" and not (isinstance(payload.get("text"), str) and payload["text"].strip()):
         raise ValueError("session.recap facts need non-empty text")
+    if kind == "session.goal" and not (isinstance(payload.get("status"), str) and payload["status"].strip()):
+        raise ValueError("session.goal facts need a non-empty status")
     if kind == "session.title" and not (isinstance(payload.get("title"), str) and payload["title"].strip()):
         raise ValueError("session.title facts need a non-empty title")
     if kind == "step.usage" and type(payload.get("output_tokens")) is not int:

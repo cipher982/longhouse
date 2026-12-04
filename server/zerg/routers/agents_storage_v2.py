@@ -87,6 +87,7 @@ from zerg.storage_v2.render_objects import RenderObjectCorruptError
 from zerg.storage_v2.render_objects import RenderObjectSpec
 from zerg.storage_v2.render_objects import RenderObjectValidationError
 from zerg.storage_v2.render_objects import RenderRecord
+from zerg.storage_v2.tool_starts import superseded_tool_start_ids
 from zerg.utils import fast_json
 from zerg.utils.server_timing import ServerTimingRecorder
 
@@ -2370,6 +2371,10 @@ async def _read_storage_v2_session_events_page_admitted(
             wire["branch_kind"] = "abandoned"
     if branch_mode == "head":
         ordered_events = [(key, wire) for key, wire in ordered_events if wire.get("event_id") not in abandoned_ids]
+    # A provisional tool start gives way to its complete call row once both are in the read.
+    superseded_starts = superseded_tool_start_ids(wire for _, wire in ordered_events)
+    if superseded_starts:
+        ordered_events = [(key, wire) for key, wire in ordered_events if wire.get("event_id") not in superseded_starts]
 
     page = ordered_events[:limit] if anchor == "start" else ordered_events[-limit:]
     has_more = len(ordered_events) > limit or next_object_index < len(objects) or objects_truncated

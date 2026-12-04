@@ -2803,6 +2803,70 @@ export function buildSessionRunningCallFixture(expired: boolean): SessionDetailF
 }
 
 /**
+ * OMP in goal mode on a Cursor model, mid-turn: the turn's message is not
+ * written yet, so its tools are the provisional starts OMP records as each
+ * begins (`item.kind = tool_start`); the plan arrives live and the goal sits
+ * above it in the dock.
+ */
+export function buildSessionOmpGoalFixture(): SessionDetailFixture {
+  const fixture = buildSessionRunningCallFixture(false);
+  const sessionId = fixture.session.id;
+  const at = (hhmmss: string) => `2026-04-15T${hhmmss}Z`;
+  fixture.session.provider = "omp";
+  fixture.session.summary_title = "Redo and harden the report site";
+  fixture.session.timeline_title = "Redo and harden the report site";
+  fixture.session.goal = {
+    objective:
+      "Rebuild and ship v2 of the report site end to end so it runs on its own with full coverage. Done means all unit and API tests pass, the dashboard is checked in a real browser, and every change is committed.",
+    status: "active",
+    at: at("16:11:00"),
+    tokens_used: 97_761,
+    time_used_seconds: 948,
+  };
+  fixture.session.checklist = {
+    items: [
+      { title: "Calibrate the reduce prompt on the dev set", status: "completed", group: "Tasks" },
+      { title: "Score once on the sealed holdout set", status: "completed", group: "Tasks" },
+      { title: "Build the v2 codebase with one SQLite database", status: "in_progress", group: "Tasks" },
+      { title: "Build the v2 dashboard", status: "pending", group: "Tasks" },
+      { title: "Run the test suite and check the page in a browser", status: "pending", group: "Tasks" },
+    ],
+    counts: { total: 5, done: 2, in_progress: 1 },
+    current_title: "Build the v2 codebase with one SQLite database",
+    updated_at: at("16:10:51"),
+    provider_tool: "todo",
+    state: "active",
+  };
+  let nextId = 9000;
+  const start = (hhmmss: string, tool: string, callId: string, input: Record<string, unknown>, state: "running" | "completed") =>
+    makeEvent(nextId++, "assistant", at(hhmmss), {
+      tool_name: tool,
+      tool_input_json: input,
+      tool_call_id: callId,
+      tool_call_state: state,
+      item: { kind: "tool_start" },
+    });
+  const events: AgentEvent[] = [
+    makeEvent(nextId++, "user", at("15:49:18"), {
+      content_text: "Rebuild and ship v2 of the report site end to end. Done means all tests pass and the page is checked in a real browser.",
+    }),
+    start("15:49:29", "read", "0_tool_b805", { path: "/Users/example/git/report-site/questions.md" }, "completed"),
+    start("15:49:29", "read", "1_tool_b805", { path: "/Users/example/git/report-site/hub/systems.json" }, "completed"),
+    start("15:50:52", "bash", "0_tool_6668", { command: "uv run python validation/label.py score dev-v1" }, "completed"),
+    start("15:52:34", "bash", "0_tool_ccea", { command: "uv run scan.py run mr-dev-v4 --set dev-v1 --reduce-model sonnet" }, "completed"),
+    start("15:53:53", "read", "0_tool_ef9a", { path: "/Users/example/git/report-site/hub/app.py" }, "completed"),
+    start("16:11:40", "edit", "0_tool_5ed4", { path: "/Users/example/git/report-site/core/verify.py" }, "running"),
+    start("16:11:41", "bash", "1_tool_5ed4", { command: "uv run pytest -q hub/tests" }, "running"),
+  ];
+  const items = events.map((event) => projectionEvent(event, sessionId));
+  fixture.projection = { ...fixture.projection, items, total: items.length };
+  fixture.workspace = { ...fixture.workspace, session: fixture.session, projection: fixture.projection };
+  fixture.thread = { ...fixture.thread, sessions: [fixture.session] };
+  fixture.workspace.thread = fixture.thread;
+  return fixture;
+}
+
+/**
  * Full Claude Code 2.1.325 fidelity scene showcasing:
  * - 1.0M context HUD (`13% of 1.0M`), $cost, cumulative duration, git branch, worktree, permission mode
  * - Active parent turn alongside an expandable live roster (running + waiting agents, shells, monitors)

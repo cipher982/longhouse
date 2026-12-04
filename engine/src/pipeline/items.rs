@@ -16,6 +16,11 @@ pub enum ItemKind {
     Reasoning,
     /// The end of a turn; `end_reason` says why.
     TurnEnd,
+    /// A tool call the provider announced as it started, before the message
+    /// that holds the call is written (OMP records `tool_execution_start`
+    /// while a Cursor-backed turn runs). Readers drop it once a call row with
+    /// the same `tool_call_id` exists, since that row is the complete call.
+    ToolStart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

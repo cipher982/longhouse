@@ -71,6 +71,12 @@
   "golden/omp/fork-child.jsonl@start": [
     "git_info"
   ],
+  "golden/omp/goal-live-turn.jsonl@resume": [
+    "git_info"
+  ],
+  "golden/omp/goal-live-turn.jsonl@start": [
+    "git_info"
+  ],
   "golden/omp/items.jsonl@resume": [
     "git_info"
   ],

@@ -35,6 +35,7 @@ from zerg.services.session_input_links import input_origins_by_event
 from zerg.services.session_input_links import input_receipts_from_rows
 from zerg.services.session_input_links import session_input_receipts
 from zerg.services.session_provider_facts import checklist as project_checklist
+from zerg.services.session_provider_facts import goal as project_goal
 from zerg.services.session_provider_facts import last_turn
 from zerg.services.session_provider_facts import latest_user_turn_at
 from zerg.services.session_provider_facts import project_session_hud
@@ -51,6 +52,8 @@ from zerg.services.transcript_lite import DETAIL_MODES
 from zerg.services.transcript_lite import lite_workspace
 from zerg.storage_v2.contracts import decode_render_detail_cursor_token
 from zerg.storage_v2.contracts import render_detail_cursor_token
+from zerg.storage_v2.tool_starts import is_tool_start
+from zerg.storage_v2.tool_starts import running_tool_start_call_ids
 from zerg.utils.server_timing import ServerTimingRecorder
 
 _SESSION_DETAIL_CATALOG_TIMEOUT_SECONDS = 4.25
@@ -471,6 +474,7 @@ def _workspace_envelope(
     session_json["input_receipts"] = receipts
     session_json["last_turn"] = last_turn(facts, turn_ends)
     session_json["recap"] = recap(facts)
+    session_json["goal"] = project_goal(facts)
     session_json["sync_warning"] = sync_warning
     session_state_obj = getattr(session, "session_state", None)
     last_user_ts = latest_user_turn_at(
@@ -563,6 +567,14 @@ def _page_items(
     if not isinstance(events, list) or any(not isinstance(event, dict) for event in events):
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The render projection is invalid.")
     completed_tool_call_ids = {str(event["tool_call_id"]) for event in events if event.get("role") == "tool" and event.get("tool_call_id")}
+    # A provisional start has no result row until the turn ends; one an
+    # earlier batch or later activity has passed is finished.
+    running_starts = running_tool_start_call_ids(events)
+    completed_tool_call_ids |= {
+        str(event["tool_call_id"])
+        for event in events
+        if event.get("tool_call_id") and is_tool_start(event.get("item")) and str(event["tool_call_id"]) not in running_starts
+    }
     tool_outcomes = {
         str(event["tool_call_id"]): str(event["item"]["outcome"])
         for event in events

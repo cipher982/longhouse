@@ -443,8 +443,20 @@ def pi_shape(entry: dict) -> tuple[str, list[str], str | None, str | None]:
 
 
 def omp_shape(entry: dict) -> tuple[str, list[str], str | None, str | None]:
-    """OMP writes Pi's session format with more line types; its catalog is its own."""
-    return pi_shape(entry)
+    """OMP writes Pi's session format with more line types; its catalog is its own.
+
+    Extension records (`custom`, `custom_message`) are named by their
+    `customType` (`custom/tool_execution_start`), since each kind carries a
+    different signal, and OMP's version is its `runtime.version`.
+    """
+    shape, keys, version, entrypoint = pi_shape(entry)
+    runtime = entry.get("runtime")
+    if version is None and isinstance(runtime, dict) and isinstance(runtime.get("version"), str):
+        version = runtime["version"]
+    custom_type = entry.get("customType")
+    if entry.get("type") in ("custom", "custom_message") and isinstance(custom_type, str) and custom_type.strip():
+        shape = f"{entry['type']}/{custom_type.strip().replace('/', '_')}"
+    return shape, keys, version, entrypoint
 
 
 SHAPERS = {

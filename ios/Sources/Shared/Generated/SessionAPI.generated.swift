@@ -161,6 +161,15 @@ struct APISessionCronResponse: Codable, Hashable, Sendable {
     let prompt: String?
 }
 
+struct APISessionGoalResponse: Codable, Hashable, Sendable {
+    let objective: String
+    let status: String
+    let at: String
+    let tokensUsed: Int?
+    let tokenBudget: Int?
+    let timeUsedSeconds: Int?
+}
+
 struct APISessionInputReceiptResponse: Codable, Hashable, Sendable {
     let clientRequestId: String?
     let intent: String
@@ -631,6 +640,7 @@ struct APISessionResponse: Codable, Hashable, Sendable {
     let inputReceipts: [APISessionInputReceiptResponse]?
     let lastTurn: APILastTurnResponse?
     let recap: APISessionRecapResponse?
+    let goal: APISessionGoalResponse?
     let syncWarning: APISessionSyncWarningResponse?
     let checklist: APISessionChecklistResponse?
     let selectedModel: String?

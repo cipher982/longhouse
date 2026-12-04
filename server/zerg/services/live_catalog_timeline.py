@@ -38,6 +38,7 @@ from zerg.services.live_launch_readiness import LiveLaunchReadinessView
 from zerg.services.live_launch_readiness import project_live_launch_readiness
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
 from zerg.services.session_provider_facts import checklist as project_checklist
+from zerg.services.session_provider_facts import goal as project_goal
 from zerg.services.session_provider_facts import last_turn as project_last_turn
 from zerg.services.session_provider_facts import latest_user_turn_at
 from zerg.services.session_provider_facts import project_session_hud
@@ -512,6 +513,7 @@ def _pending_response_from_catalog(
             "selected_effort": _thread_config_str(_primary_thread_facts(catalog_facts), "effort"),
             "last_turn": project_last_turn(norm_provider_facts, {}) if norm_provider_facts else None,
             "recap": project_recap(norm_provider_facts) if norm_provider_facts else None,
+            "goal": project_goal(norm_provider_facts) if norm_provider_facts else None,
             "checklist": (
                 project_checklist(
                     norm_provider_facts,
@@ -675,6 +677,7 @@ def _response_from_catalog(
         selected_effort=_thread_config_str(_primary_thread_facts(catalog_facts), "effort"),
         last_turn=project_last_turn(norm_provider_facts, {}) if norm_provider_facts else None,
         recap=project_recap(norm_provider_facts) if norm_provider_facts else None,
+        goal=project_goal(norm_provider_facts) if norm_provider_facts else None,
         checklist=(
             project_checklist(
                 norm_provider_facts,

@@ -1848,11 +1848,12 @@ def _provider_fact_dto(row: Any) -> dict[str, Any]:
 _DELEGATION_FACT_KINDS = ("delegation.metadata", "delegation.spawn", "delegation.activity")
 _SESSION_READ_DELEGATION_FACT_LIMIT = 256
 _SESSION_READ_CHECKLIST_FACT_LIMIT = 256
-# One row each: the newest recap, provider title, usage, cost, permission mode,
-# worktree and waiting summary are what the session chrome shows, and a long
-# session's turn facts must never evict them.
+# One row each: the newest recap, goal, provider title, usage, cost, permission
+# mode, worktree and waiting summary are what the session chrome shows, and a
+# long session's turn facts must never evict them.
 _SESSION_READ_LATEST_FACT_KINDS = (
     "session.recap",
+    "session.goal",
     "session.title",
     "step.usage",
     "session.cost",

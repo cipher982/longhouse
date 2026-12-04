@@ -21,6 +21,7 @@ from tests_lite.test_agents_storage_v2 import _payload
 from tests_lite.test_agents_storage_v2 import _storage_v2_stack
 from zerg.config import get_settings
 from zerg.provider_contract.session_title import resolve_title_provenance
+from zerg.services.session_provider_facts import goal
 from zerg.services.session_provider_facts import last_turn
 from zerg.services.session_provider_facts import latest_user_turn_at
 from zerg.services.session_provider_facts import provider_facts_from_rows
@@ -194,6 +195,18 @@ async def test_session_read_serves_the_newest_session_facts_and_every_turn_durat
                 "payload": {"text": "newest recap"},
             },
             {"kind": "session.title", "at": t0.isoformat(), "source_position": 3, "payload": {"title": "The provider's name"}},
+            {
+                "kind": "session.goal",
+                "at": t0.isoformat(),
+                "source_position": 4,
+                "payload": {"objective": "Ship v2", "status": "active", "tokens_used": 1},
+            },
+            {
+                "kind": "session.goal",
+                "at": (t0 + timedelta(minutes=1)).isoformat(),
+                "source_position": 5,
+                "payload": {"objective": "Ship v2", "status": "active", "tokens_used": 97_761},
+            },
         ]
         for turn in range(400):
             at = t0 + timedelta(minutes=2 + turn)
@@ -213,6 +226,7 @@ async def test_session_read_serves_the_newest_session_facts_and_every_turn_durat
         assert len(by_kind["turn.duration"]) == 400, "every turn keeps its footer"
         assert [fact["payload"]["text"] for fact in by_kind["session.recap"]] == ["newest recap"]
         assert [fact["payload"]["title"] for fact in by_kind["session.title"]] == ["The provider's name"]
+        assert [fact["payload"]["tokens_used"] for fact in by_kind["session.goal"]] == [97_761]
         assert [fact["payload"]["output_tokens"] for fact in by_kind["step.usage"]] == [399]
         # The flat list RPC keeps its newest-N view for other callers.
         listed = await stack.catalog.call("session.provider_facts.list.v2", {"session_id": str(session_id)})
@@ -511,6 +525,102 @@ def test_workspace_envelope_serves_the_recap():
     )
     assert envelope["session"]["recap"] == {"text": "Next: check it in the truck.", "at": t0.isoformat()}
     assert envelope["session"]["last_turn"] is None
+
+
+def test_goal_is_the_newest_goal_fact_and_leaving_goal_mode_clears_it():
+    t0 = datetime(2026, 12, 4, 0, 49, 18, tzinfo=UTC)
+    active = {
+        "kind": "session.goal",
+        "at": t0,
+        "payload": {
+            "provider": "omp",
+            "mode": "goal",
+            "objective": "Ship v2",
+            "status": "active",
+            "tokens_used": 0,
+            "time_used_seconds": 0,
+        },
+    }
+    progress = {
+        "kind": "session.goal",
+        "at": t0 + timedelta(minutes=16),
+        "payload": {
+            "provider": "omp",
+            "mode": "goal",
+            "objective": "Ship v2",
+            "status": "active",
+            "tokens_used": 97_761,
+            "token_budget": 500_000,
+            "time_used_seconds": 948,
+        },
+    }
+    cleared = {"kind": "session.goal", "at": t0 + timedelta(hours=1), "payload": {"provider": "omp", "mode": "none", "status": "cleared"}}
+    assert goal([progress, active]) == {
+        "objective": "Ship v2",
+        "status": "active",
+        "at": (t0 + timedelta(minutes=16)).isoformat(),
+        "tokens_used": 97_761,
+        "token_budget": 500_000,
+        "time_used_seconds": 948,
+    }
+    assert goal([active, progress, cleared]) is None
+    assert goal([{"kind": "session.recap", "at": t0, "payload": {"text": "x"}}]) is None
+
+
+def _tool_event(event_id: str, role: str, at: datetime, *, call_id: str, position: int, start: bool = False) -> dict[str, object]:
+    return {
+        **_event(event_id, role, at),
+        "content_text": None if role == "assistant" else "output",
+        "tool_name": "bash",
+        "tool_call_id": call_id,
+        "item": {"kind": "tool_start"} if start else None,
+        "raw_locator": {"source_position": position, "event_subordinal": 0},
+    }
+
+
+def test_workspace_envelope_serves_the_goal_and_finishes_earlier_tool_start_batches():
+    """While a Cursor-backed OMP turn runs, only its newest batch of announced tools reads running."""
+    session_id = uuid4()
+    session = SimpleNamespace(
+        provider="omp",
+        runtime_display=SimpleNamespace(lifecycle="open"),
+        capabilities=SimpleNamespace(live_control_available=True, can_start_turn=False),
+        model_dump=lambda mode: {"id": str(session_id)},
+    )
+    t0 = datetime(2026, 12, 4, 0, 49, 18, tzinfo=UTC)
+    events = [
+        {**_event("u1", "user", t0), "raw_locator": {"source_position": 0, "event_subordinal": 0}},
+        _tool_event("s-a0", "assistant", t0 + timedelta(seconds=10), call_id="0_tool_aaa", position=1, start=True),
+        _tool_event("s-a1", "assistant", t0 + timedelta(seconds=11), call_id="1_tool_aaa", position=2, start=True),
+        _tool_event("s-b0", "assistant", t0 + timedelta(seconds=30), call_id="0_tool_bbb", position=3, start=True),
+        _tool_event("s-b1", "assistant", t0 + timedelta(seconds=31), call_id="1_tool_bbb", position=4, start=True),
+    ]
+    envelope = _workspace_envelope(
+        owner_id=7,
+        session_id=session_id,
+        session=session,
+        session_commit_seq="7",
+        branch_mode="head",
+        anchor="tail",
+        cursor=None,
+        storage={"commit_seq": "3", "session": {"updated_at": t0.isoformat()}},
+        page={"events": events, "total": len(events), "generation_id": "g1", "next_cursor": None},
+        receipts=[],
+        facts=[
+            {
+                "kind": "session.goal",
+                "at": t0,
+                "payload": {"provider": "omp", "mode": "goal", "objective": "Ship v2", "status": "active"},
+            }
+        ],
+    )
+    assert envelope["session"]["goal"] == {"objective": "Ship v2", "status": "active", "at": t0.isoformat()}
+    states = {
+        item["event"]["id"]: item["event"]["tool_call_state"]
+        for item in envelope["projection"]["items"]
+        if (item.get("event") or {}).get("tool_name")
+    }
+    assert states == {"s-a0": "completed", "s-a1": "completed", "s-b0": "running", "s-b1": "running"}
 
 
 def test_usage_latest_is_the_newest_step_usage_with_context_size():

@@ -43,8 +43,8 @@
   },
   "compaction": {
    "classification": "signal:context.compaction",
-   "first_seen_version": null,
-   "last_seen_version": null,
+   "first_seen_version": "18.18.7",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "keys": [
     "details",
@@ -71,8 +71,8 @@
   },
   "credential_pin": {
    "classification": "state:credential_pin",
-   "first_seen_version": null,
-   "last_seen_version": null,
+   "first_seen_version": "18.18.7",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "required_keys": [
     "type"
@@ -105,6 +105,110 @@
     "type"
    ]
   },
+  "custom/date-cwd-reminder": {
+   "classification": "extension:state",
+   "first_seen_version": "18.18.7",
+   "last_seen_version": "19.4.2",
+   "entrypoints": [],
+   "keys": [
+    "customType",
+    "data",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
+  "custom/session_activation": {
+   "classification": "extension:state",
+   "first_seen_version": "19.4.0",
+   "last_seen_version": "19.4.2",
+   "entrypoints": [],
+   "keys": [
+    "customType",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
+  "custom/session_exit": {
+   "classification": "extension:state (exit diagnostics)",
+   "first_seen_version": "18.18.7",
+   "last_seen_version": "19.4.2",
+   "entrypoints": [],
+   "keys": [
+    "customType",
+    "data",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
+  "custom/system-prompt-digest": {
+   "classification": "extension:state",
+   "first_seen_version": "18.18.7",
+   "last_seen_version": "19.4.2",
+   "entrypoints": [],
+   "keys": [
+    "customType",
+    "data",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
+  "custom/todo_hud_state": {
+   "classification": "extension:state (todo HUD fingerprint; the checklist comes from user_todo_edit and the todo tool)",
+   "first_seen_version": "18.18.7",
+   "last_seen_version": "19.4.2",
+   "entrypoints": [],
+   "keys": [
+    "customType",
+    "data",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
+  "custom/tool_execution_start": {
+   "classification": "transcript:tool_call_provisional (engine push_omp_tool_start_event; replaced by the final message's call)",
+   "first_seen_version": "18.18.7",
+   "last_seen_version": "19.4.2",
+   "entrypoints": [],
+   "keys": [
+    "customType",
+    "data",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
+  "custom/user_todo_edit": {
+   "classification": "fact:session.checklist (live todo snapshot, data.phases)",
+   "first_seen_version": "18.18.7",
+   "last_seen_version": "19.4.2",
+   "entrypoints": [],
+   "keys": [
+    "customType",
+    "data",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
   "custom_message": {
    "classification": "extension:message",
    "first_seen_version": "18.1.20",
@@ -128,6 +232,164 @@
     "display"
    ]
   },
+  "custom_message/async-result": {
+   "classification": "extension:message (background job result)",
+   "first_seen_version": "18.18.7",
+   "last_seen_version": "19.4.2",
+   "entrypoints": [],
+   "keys": [
+    "attribution",
+    "content",
+    "customType",
+    "details",
+    "display",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
+  "custom_message/eval-prelude-guide": {
+   "classification": "extension:message",
+   "first_seen_version": "18.22.1",
+   "last_seen_version": "18.22.1",
+   "entrypoints": [],
+   "keys": [
+    "attribution",
+    "content",
+    "customType",
+    "details",
+    "display",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
+  "custom_message/eval-state-context": {
+   "classification": "extension:message",
+   "first_seen_version": "18.20.0",
+   "last_seen_version": "18.22.0",
+   "entrypoints": [],
+   "keys": [
+    "attribution",
+    "content",
+    "customType",
+    "display",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
+  "custom_message/goal-mode-context": {
+   "classification": "extension:message (hidden goal prompt; the goal fact comes from mode_change)",
+   "first_seen_version": "18.21.0",
+   "last_seen_version": "19.4.2",
+   "entrypoints": [],
+   "keys": [
+    "attribution",
+    "content",
+    "customType",
+    "display",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
+  "custom_message/image-attachment": {
+   "classification": "extension:message",
+   "first_seen_version": "18.18.7",
+   "last_seen_version": "19.1.1",
+   "entrypoints": [],
+   "keys": [
+    "attribution",
+    "content",
+    "customType",
+    "details",
+    "display",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
+  "custom_message/launch-completion": {
+   "classification": "extension:message",
+   "first_seen_version": "18.19.0",
+   "last_seen_version": "18.20.0",
+   "entrypoints": [],
+   "keys": [
+    "attribution",
+    "content",
+    "customType",
+    "details",
+    "display",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
+  "custom_message/mid-run-todo-nudge": {
+   "classification": "extension:message",
+   "first_seen_version": "18.18.7",
+   "last_seen_version": "19.4.2",
+   "entrypoints": [],
+   "keys": [
+    "attribution",
+    "content",
+    "customType",
+    "display",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
+  "custom_message/thinking-loop-redirect": {
+   "classification": "extension:message",
+   "first_seen_version": "18.22.1",
+   "last_seen_version": "18.22.1",
+   "entrypoints": [],
+   "keys": [
+    "attribution",
+    "content",
+    "customType",
+    "display",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
+  "custom_message/todo-error-reminder": {
+   "classification": "extension:message",
+   "first_seen_version": "18.20.0",
+   "last_seen_version": "18.20.0",
+   "entrypoints": [],
+   "keys": [
+    "attribution",
+    "content",
+    "customType",
+    "details",
+    "display",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
   "label": {
    "classification": "state:label",
    "first_seen_version": null,
@@ -140,7 +402,7 @@
   "message/assistant/?": {
    "classification": "signal:step.api_error",
    "first_seen_version": "18.1.17",
-   "last_seen_version": "18.9.1",
+   "last_seen_version": "19.1.1",
    "entrypoints": [],
    "keys": [
     "id",
@@ -185,7 +447,7 @@
   "message/assistant/text": {
    "classification": "transcript:assistant",
    "first_seen_version": "18.1.16",
-   "last_seen_version": "18.9.1",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "keys": [
     "id",
@@ -237,7 +499,7 @@
   "message/assistant/text+thinking": {
    "classification": "transcript:assistant",
    "first_seen_version": "18.1.17",
-   "last_seen_version": "18.2.0",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "keys": [
     "id",
@@ -245,6 +507,7 @@
     "message.api",
     "message.completedAt",
     "message.content",
+    "message.content[].duration",
     "message.content[].itemId",
     "message.content[].summary",
     "message.content[].text",
@@ -295,7 +558,7 @@
   "message/assistant/text+thinking+toolCall": {
    "classification": "transcript:assistant_tool",
    "first_seen_version": "18.1.16",
-   "last_seen_version": "18.2.0",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "keys": [
     "id",
@@ -305,6 +568,7 @@
     "message.content",
     "message.content[].arguments",
     "message.content[].customWireName",
+    "message.content[].duration",
     "message.content[].id",
     "message.content[].intent",
     "message.content[].itemId",
@@ -366,7 +630,7 @@
   "message/assistant/text+toolCall": {
    "classification": "transcript:assistant_tool",
    "first_seen_version": "18.1.17",
-   "last_seen_version": "18.9.1",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "keys": [
     "id",
@@ -425,8 +689,8 @@
   },
   "message/assistant/thinking": {
    "classification": "transcript:thinking",
-   "first_seen_version": null,
-   "last_seen_version": null,
+   "first_seen_version": "18.19.0",
+   "last_seen_version": "18.22.1",
    "entrypoints": [],
    "keys": [
     "id",
@@ -474,7 +738,7 @@
   "message/assistant/thinking+toolCall": {
    "classification": "transcript:assistant_tool",
    "first_seen_version": "18.1.17",
-   "last_seen_version": "18.1.19",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "keys": [
     "id",
@@ -484,6 +748,7 @@
     "message.content",
     "message.content[].arguments",
     "message.content[].customWireName",
+    "message.content[].duration",
     "message.content[].id",
     "message.content[].intent",
     "message.content[].itemId",
@@ -542,7 +807,7 @@
   "message/assistant/toolCall": {
    "classification": "transcript:assistant_tool",
    "first_seen_version": "18.1.20",
-   "last_seen_version": "18.8.3",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "keys": [
     "id",
@@ -623,8 +888,8 @@
   },
   "message/custom/string": {
    "classification": "extension:message",
-   "first_seen_version": null,
-   "last_seen_version": null,
+   "first_seen_version": "18.21.0",
+   "last_seen_version": "18.22.1",
    "entrypoints": [],
    "keys": [
     "id",
@@ -643,8 +908,8 @@
   },
   "message/developer/text": {
    "classification": "provider_injection:context",
-   "first_seen_version": null,
-   "last_seen_version": null,
+   "first_seen_version": "18.19.0",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "keys": [
     "id",
@@ -682,8 +947,8 @@
   },
   "message/toolResult/image+text": {
    "classification": "provider_tool:result_image + provider_tool:result",
-   "first_seen_version": null,
-   "last_seen_version": null,
+   "first_seen_version": "18.18.7",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "keys": [
     "id",
@@ -709,7 +974,7 @@
   "message/toolResult/text": {
    "classification": "provider_tool:result",
    "first_seen_version": "18.1.16",
-   "last_seen_version": "18.9.0",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "keys": [
     "id",
@@ -740,8 +1005,8 @@
   },
   "message/user/image+text": {
    "classification": "transcript:user_image + transcript:user",
-   "first_seen_version": null,
-   "last_seen_version": null,
+   "first_seen_version": "18.18.7",
+   "last_seen_version": "19.1.1",
    "entrypoints": [],
    "keys": [
     "id",
@@ -783,7 +1048,7 @@
   "message/user/text": {
    "classification": "transcript:user",
    "first_seen_version": "18.1.16",
-   "last_seen_version": "18.9.0",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "keys": [
     "id",
@@ -792,6 +1057,7 @@
     "message.content",
     "message.content[].text",
     "message.content[].type",
+    "message.richText",
     "message.role",
     "message.steering",
     "message.timestamp",
@@ -809,9 +1075,9 @@
    ]
   },
   "mode_change": {
-   "classification": "state:mode",
-   "first_seen_version": null,
-   "last_seen_version": null,
+   "classification": "fact:session.goal (data.goal; goal, goal_paused, none, plan)",
+   "first_seen_version": "18.21.0",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "required_keys": [
     "type"
@@ -829,7 +1095,7 @@
   "model_change": {
    "classification": "state:model",
    "first_seen_version": "18.1.16",
-   "last_seen_version": "18.9.0",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "keys": [
     "id",
@@ -848,8 +1114,8 @@
   },
   "model_usage": {
    "classification": "provider_drift:unknown_record",
-   "first_seen_version": null,
-   "last_seen_version": null,
+   "first_seen_version": "18.18.7",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "keys": [
     "activeLeafId",
@@ -859,6 +1125,7 @@
     "duration",
     "errorMessage",
     "id",
+    "judgment",
     "model",
     "parentId",
     "provider",
@@ -892,7 +1159,7 @@
   "service_tier_change": {
    "classification": "state:service_tier",
    "first_seen_version": "18.1.17",
-   "last_seen_version": "18.9.0",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "keys": [
     "id",
@@ -972,7 +1239,7 @@
   "thinking_level_change": {
    "classification": "state:thinking_level",
    "first_seen_version": "18.1.16",
-   "last_seen_version": "18.9.0",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "keys": [
     "configured",
@@ -1009,7 +1276,7 @@
   "title_change": {
    "classification": "signal:session.title",
    "first_seen_version": "18.9.0",
-   "last_seen_version": "18.9.1",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "keys": [
     "id",
@@ -1029,8 +1296,8 @@
   },
   "ttsr_injection": {
    "classification": "state:ttsr_injection",
-   "first_seen_version": null,
-   "last_seen_version": null,
+   "first_seen_version": "18.19.0",
+   "last_seen_version": "19.4.2",
    "entrypoints": [],
    "required_keys": [
     "type"
@@ -1102,10 +1369,12 @@
     "message",
     "message.attribution",
     "message.content",
+    "message.richText",
     "message.role",
     "message.steering",
     "message.timestamp",
     "parentId",
+    "runtime",
     "timestamp",
     "type"
    ],
@@ -1183,27 +1452,38 @@
     "message.api",
     "message.completedAt",
     "message.content",
+    "message.content[].duration",
+    "message.content[].partialArgs",
+    "message.content[].streamIndex",
+    "message.content[].summary",
+    "message.content[].thinkingSignature",
     "message.contextSnapshot",
+    "message.credentialId",
     "message.duration",
     "message.errorId",
     "message.errorMessage",
+    "message.errorStatus",
     "message.model",
     "message.provider",
     "message.providerPayload",
     "message.responseId",
+    "message.retryRecovery",
     "message.role",
+    "message.stopDetails",
     "message.stopReason",
     "message.timestamp",
     "message.ttft",
     "message.usage",
     "message.usage.cacheRead",
     "message.usage.cacheWrite",
+    "message.usage.contextTokens",
     "message.usage.cost",
     "message.usage.input",
     "message.usage.output",
     "message.usage.reasoningTokens",
     "message.usage.totalTokens",
     "parentId",
+    "runtime",
     "timestamp",
     "type"
    ],
@@ -1256,11 +1536,14 @@
     "message.content",
     "message.details",
     "message.isError",
+    "message.prunedAt",
     "message.role",
     "message.timestamp",
     "message.toolCallId",
     "message.toolName",
+    "message.useless",
     "parentId",
+    "runtime",
     "timestamp",
     "type"
    ],
@@ -1301,6 +1584,156 @@
    "required_keys": [
     "type",
     "message.role"
+   ]
+  },
+  {
+   "parser": "engine/src/pipeline/parser.rs extract_omp_events (custom records by customType)",
+   "segments": [
+    "custom",
+    {
+     "tool_execution_start": {
+      "classification": "transcript:tool_call_provisional (engine push_omp_tool_start_event; replaced by the final message's call)",
+      "keys": []
+     },
+     "user_todo_edit": {
+      "classification": "fact:session.checklist (live todo snapshot, data.phases)",
+      "keys": []
+     },
+     "todo_hud_state": {
+      "classification": "extension:state (todo HUD fingerprint; the checklist comes from user_todo_edit and the todo tool)",
+      "keys": []
+     },
+     "session_exit": {
+      "classification": "extension:state (exit diagnostics)",
+      "keys": []
+     },
+     "session_activation": {
+      "classification": "extension:state",
+      "keys": []
+     },
+     "system-prompt-digest": {
+      "classification": "extension:state",
+      "keys": []
+     },
+     "date-cwd-reminder": {
+      "classification": "extension:state",
+      "keys": []
+     },
+     "goal-completed": {
+      "classification": "extension:state (goal end; the goal fact comes from mode_change)",
+      "keys": []
+     }
+    }
+   ],
+   "keys": [
+    "customType",
+    "data",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ],
+   "required_keys": [
+    "type",
+    "customType"
+   ]
+  },
+  {
+   "parser": "engine/src/pipeline/parser.rs extract_pi_events (custom_message by customType)",
+   "segments": [
+    "custom_message",
+    {
+     "goal-mode-context": {
+      "classification": "extension:message (hidden goal prompt; the goal fact comes from mode_change)",
+      "keys": []
+     },
+     "goal-continuation": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "async-result": {
+      "classification": "extension:message (background job result)",
+      "keys": []
+     },
+     "irc:incoming": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "launch-completion": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "mid-run-todo-nudge": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "image-attachment": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "session-brief": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "todo-error-reminder": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "tool-call-loop-redirect": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "interrupted-thinking": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "resolve-reminder": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "thinking-loop-redirect": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "lsp-late-diagnostic": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "eval-state-context": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "eval-prelude-guide": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "orchestrate-notice": {
+      "classification": "extension:message",
+      "keys": []
+     },
+     "xdev-mount-notice": {
+      "classification": "extension:message",
+      "keys": []
+     }
+    }
+   ],
+   "keys": [
+    "attribution",
+    "content",
+    "customType",
+    "details",
+    "display",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ],
+   "required_keys": [
+    "type",
+    "customType",
+    "content"
    ]
   }
  ]

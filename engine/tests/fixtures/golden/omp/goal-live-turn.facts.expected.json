@@ -1,0 +1,102 @@
+{
+  "fact_count": 7,
+  "facts": [
+    {
+      "kind": "session.title",
+      "at": "1970-01-01T00:00:00Z",
+      "source_offset": 0,
+      "payload": {
+        "provider": "omp",
+        "title": "OMP goal live turn"
+      }
+    },
+    {
+      "kind": "session.goal",
+      "at": "2026-12-04T00:49:18.324Z",
+      "source_offset": 204,
+      "payload": {
+        "goal_id": "g1",
+        "mode": "goal",
+        "objective": "Ship v2 of the report site with tests passing",
+        "provider": "omp",
+        "status": "active",
+        "time_used_seconds": 0,
+        "tokens_used": 0
+      }
+    },
+    {
+      "kind": "session.checklist",
+      "at": "2026-12-04T00:50:51.285Z",
+      "source_offset": 1239,
+      "payload": {
+        "items": [
+          {
+            "group": "Tasks",
+            "status": "in_progress",
+            "title": "Calibrate the prompt"
+          },
+          {
+            "group": "Tasks",
+            "status": "pending",
+            "title": "Build the dashboard"
+          }
+        ],
+        "op": "replace",
+        "provider_tool": "todo"
+      }
+    },
+    {
+      "kind": "step.usage",
+      "at": "2026-12-04T00:52:00Z",
+      "source_offset": 1823,
+      "payload": {
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "context_tokens": 10,
+        "input_tokens": 10,
+        "model": "gemini-4-neon",
+        "native_provider": "cursor",
+        "output_tokens": 5,
+        "provider": "omp"
+      }
+    },
+    {
+      "kind": "session.goal",
+      "at": "2026-12-04T01:05:06.436Z",
+      "source_offset": 2818,
+      "payload": {
+        "goal_id": "g1",
+        "mode": "goal",
+        "objective": "Ship v2 of the report site with tests passing",
+        "provider": "omp",
+        "status": "active",
+        "time_used_seconds": 948,
+        "tokens_used": 97761
+      }
+    },
+    {
+      "kind": "session.goal",
+      "at": "2026-12-04T01:30:00Z",
+      "source_offset": 3151,
+      "payload": {
+        "goal_id": "g1",
+        "mode": "goal_paused",
+        "objective": "Ship v2 of the report site with tests passing",
+        "provider": "omp",
+        "status": "paused",
+        "time_used_seconds": 1500,
+        "tokens_used": 120000
+      }
+    },
+    {
+      "kind": "session.goal",
+      "at": "2026-12-04T02:00:00Z",
+      "source_offset": 3495,
+      "payload": {
+        "mode": "none",
+        "provider": "omp",
+        "status": "cleared"
+      }
+    }
+  ]
+}

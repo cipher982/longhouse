@@ -559,6 +559,8 @@ TRANSCRIPT_SIGNAL_IDS = frozenset(
         # `TodoWrite`, `TaskCreate`/`TaskUpdate`, `update_plan`, `todowrite`,
         # OMP `todo`).
         "session.checklist",
+        # The goal a provider works toward across turns (OMP `/goal` mode).
+        "session.goal",
     }
 )
 _TRANSCRIPT_SIGNAL_TRIGGERS = frozenset(

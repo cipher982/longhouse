@@ -71,3 +71,19 @@ describe("heldReplies", () => {
     expect(unsavedReplies(held, [item("user", { content_text: "next", timestamp: "2026-12-02T10:01:00Z" })])).toHaveLength(0);
   });
 });
+
+describe("provisional tool starts", () => {
+  const start = (name: string, callId: string) =>
+    item("assistant", { tool_name: name, tool_call_id: callId, tool_input_json: {}, tool_call_state: "running", item: { kind: "tool_start" } });
+
+  it("shows announced tools while the turn runs", () => {
+    expect(shape([item("user", { content_text: "go" }), start("read", "0_tool_a"), start("bash", "1_tool_a")])).toEqual(["message", "work:2"]);
+  });
+
+  it("gives way to the complete call once it lands, even if the start was cached earlier", () => {
+    const items = [item("user", { content_text: "go" }), start("read", "0_tool_a"), start("bash", "1_tool_a"), thought(), ...call("read", "0_tool_a"), ...call("bash", "1_tool_a"), say("done")];
+    expect(shape(items)).toEqual(["message", "work:2", "message"]);
+    const calls = fold(items).flatMap((entry) => (entry.kind === "work" ? entry.stretch.calls : []));
+    expect(calls.every((interaction) => interaction.callEvent?.item?.kind !== "tool_start")).toBe(true);
+  });
+});

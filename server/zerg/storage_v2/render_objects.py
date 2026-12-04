@@ -20,6 +20,8 @@ import zstandard
 from zerg.provider_contract.provider_interaction_semantics import INTERACTION_PROVIDER_NOTIFICATION
 from zerg.provider_contract.provider_interaction_semantics import VALID_INTERACTION_KINDS
 from zerg.provider_contract.provider_interaction_semantics import semantic_event_included
+from zerg.storage_v2.tool_starts import TOOL_START
+from zerg.storage_v2.tool_starts import is_tool_start
 from zerg.storage_v2.turn_state import turn_tail
 
 # Version 3 adds parser-owned interaction facts to each render record. Keep
@@ -84,7 +86,7 @@ class RenderRecord:
 
 # The item facts a parser may assert and the values each may take.
 ITEM_FACT_VALUES: dict[str, frozenset[str] | None] = {
-    "kind": frozenset({"reasoning", "turn_end"}),
+    "kind": frozenset({"reasoning", "turn_end", TOOL_START}),
     "phase": frozenset({"commentary", "final"}),
     "phase_source": frozenset({"native", "derived"}),
     "visibility": frozenset({"full", "summary", "withheld"}),
@@ -408,7 +410,8 @@ def _aggregate(spec: RenderObjectSpec) -> dict[str, object]:
             record.role == "assistant" and record.tool_name is None and record.branch_kind not in {"abandoned", "reasoning"}
             for record in records
         ),
-        "tool_calls": sum(record.tool_name is not None for record in records),
+        # A provisional start is replaced by its complete call row, so it is not a second call.
+        "tool_calls": sum(record.tool_name is not None and not is_tool_start(record.item) for record in records),
         "abandoned_events": sum(record.branch_kind == "abandoned" for record in semantic_records),
         "first_user_message_preview": _preview(first_user),
         "last_visible_text_preview": _preview(last_visible),

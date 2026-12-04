@@ -792,10 +792,38 @@ function hasVisibleMessageContent(event: AgentEvent): boolean {
   );
 }
 
-export function buildTimelineModel(
+/**
+ * Drop provisional tool-start rows (`item.kind === "tool_start"`) whose
+ * complete call row is present. The server does the same within one read,
+ * but rows the client cached before a delta read can outlive it.
+ */
+export function dropSupersededToolStarts(
   projectionItems: AgentSessionProjectionItem[],
+): AgentSessionProjectionItem[] {
+  const completeCallIds = new Set<string>();
+  let hasStart = false;
+  for (const projectionItem of projectionItems) {
+    const event = projectionItem.kind === "event" ? projectionItem.event : null;
+    if (!event || event.role !== "assistant" || !event.tool_name || !event.tool_call_id) continue;
+    if (event.item?.kind === "tool_start") hasStart = true;
+    else completeCallIds.add(event.tool_call_id);
+  }
+  if (!hasStart || completeCallIds.size === 0) return projectionItems;
+  return projectionItems.filter((projectionItem) => {
+    const event = projectionItem.kind === "event" ? projectionItem.event : null;
+    return !(
+      event?.item?.kind === "tool_start" &&
+      event.tool_call_id != null &&
+      completeCallIds.has(event.tool_call_id)
+    );
+  });
+}
+
+export function buildTimelineModel(
+  rawProjectionItems: AgentSessionProjectionItem[],
   subagents: readonly SubagentChild[] = [],
 ): TimelineModel {
+  const projectionItems = dropSupersededToolStarts(rawProjectionItems);
   const byCallId = new Map<string, ToolInteraction>();
   const byCallEventId = new Map<AgentEventId, ToolInteraction>();
   const fifoQueue: ToolInteraction[] = [];

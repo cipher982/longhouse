@@ -4575,9 +4575,9 @@ export interface components {
         ItemFactsResponse: {
             /**
              * Kind
-             * @description reasoning or turn_end; absent for ordinary rows
+             * @description reasoning, turn_end, or tool_start (a provisional tool call its complete call row replaces); absent for ordinary rows
              */
-            kind?: ("reasoning" | "turn_end") | null;
+            kind?: ("reasoning" | "turn_end" | "tool_start") | null;
             /**
              * Phase
              * @description Assistant text: narration inside a turn, or its answer
@@ -7153,6 +7153,43 @@ export interface components {
          * @enum {string}
          */
         SessionExecutionHome: "unmanaged_local" | "managed_local" | "cloud_takeover";
+        /**
+         * SessionGoalResponse
+         * @description The goal the provider is working toward (OMP `/goal` mode), as it last recorded it.
+         */
+        SessionGoalResponse: {
+            /**
+             * Objective
+             * @description The goal as the user set it
+             */
+            objective: string;
+            /**
+             * Status
+             * @description The provider's goal status, e.g. active
+             */
+            status: string;
+            /**
+             * At
+             * Format: date-time
+             * @description When the provider last recorded the goal
+             */
+            at: string;
+            /**
+             * Tokens Used
+             * @description Tokens the provider has spent on the goal so far
+             */
+            tokens_used?: number | null;
+            /**
+             * Token Budget
+             * @description Token budget the user set for the goal, when one was set
+             */
+            token_budget?: number | null;
+            /**
+             * Time Used Seconds
+             * @description Seconds the provider has spent on the goal so far
+             */
+            time_used_seconds?: number | null;
+        };
         /** SessionHostFacts */
         SessionHostFacts: {
             /**
@@ -8081,6 +8118,8 @@ export interface components {
             last_turn?: components["schemas"]["LastTurnResponse"] | null;
             /** @description The provider's latest away recap for this session, when it wrote one. */
             recap?: components["schemas"]["SessionRecapResponse"] | null;
+            /** @description The goal the provider is working toward in goal mode, absent when no goal is running. */
+            goal?: components["schemas"]["SessionGoalResponse"] | null;
             /** @description Present when this session's host machine has broken or stalled transcript shipping, so output may lag behind live activity. */
             sync_warning?: components["schemas"]["SessionSyncWarningResponse"] | null;
             /** @description Current agent-maintained task checklist (steps/todos/plan) projected from transcript facts. */

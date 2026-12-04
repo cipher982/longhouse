@@ -1,0 +1,135 @@
+{
+  "event_count": 17,
+  "events": [
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "omp_mode_change"
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "omp_custom_message",
+      "content_text": "<goal_context>\nGoal mode active.\n</goal_context>"
+    },
+    {
+      "kind": "event",
+      "role": "user",
+      "raw_type": "omp_user",
+      "content_text": "Ship v2 of the report site with tests passing"
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "omp_tool_execution_start",
+      "tool_name": "read",
+      "tool_input_json": {
+        "path": "/tmp/omp/README.md"
+      },
+      "item": {
+        "kind": "tool_start"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "omp_custom"
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "omp_tool_execution_start",
+      "tool_name": "bash",
+      "tool_input_json": {
+        "command": "uv run pytest -q"
+      },
+      "item": {
+        "kind": "tool_start"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "omp_thinking",
+      "content_text": "Reading the readme first.",
+      "item": {
+        "kind": "reasoning",
+        "visibility": "full"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "omp_tool_call",
+      "tool_name": "read",
+      "tool_input_json": {
+        "path": "/tmp/omp/README.md"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "omp_thinking",
+      "content_text": "Now the tests.",
+      "item": {
+        "kind": "reasoning",
+        "visibility": "full"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "omp_tool_call",
+      "tool_name": "bash",
+      "tool_input_json": {
+        "command": "uv run pytest -q"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "omp_assistant",
+      "content_text": "Tests pass.",
+      "item": {
+        "phase": "final",
+        "phase_source": "derived"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "omp_turn_end",
+      "item": {
+        "end_reason": "completed",
+        "kind": "turn_end"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "omp_tool_result",
+      "tool_name": "read"
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "omp_tool_result",
+      "tool_name": "bash"
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "omp_mode_change"
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "omp_mode_change"
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "omp_mode_change"
+    }
+  ]
+}

@@ -719,6 +719,25 @@
   }
 }
 
+/* Goal mode: the objective the agent works toward across turns. */
+.session-goal + .session-plan {
+  margin-top: 6px;
+}
+
+.session-goal__objective {
+  margin: 10px 0 0;
+  padding: 10px 0 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  max-height: min(36dvh, 260px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--color-text-secondary, rgba(255, 255, 255, 0.78));
+}
+
 .session-plan__steps {
   list-style: none;
   margin: 10px 0 0;

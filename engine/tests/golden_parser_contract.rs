@@ -83,6 +83,10 @@ fn fixtures_dir() -> PathBuf {
 }
 
 fn parse_to_snapshot(input_path: &Path) -> Snapshot {
+    parse_to_snapshot_with_provider(input_path, None)
+}
+
+fn parse_to_snapshot_with_provider(input_path: &Path, provider: Option<&str>) -> Snapshot {
     let bin = engine_bin();
     assert!(
         bin.exists(),
@@ -90,8 +94,12 @@ fn parse_to_snapshot(input_path: &Path) -> Snapshot {
         bin.display()
     );
 
-    let output = Command::new(&bin)
-        .args(["parse", "--dump-events"])
+    let mut cmd = Command::new(&bin);
+    cmd.args(["parse", "--dump-events"]);
+    if let Some(provider) = provider {
+        cmd.args(["--provider", provider]);
+    }
+    let output = cmd
         .arg(input_path)
         .output()
         .unwrap_or_else(|e| panic!("Failed to run engine: {}", e));
@@ -154,7 +162,11 @@ fn action_kind_for_raw_type(raw_type: &str) -> Option<String> {
 }
 
 fn run_golden_test(input_path: &Path, expected_path: &Path) {
-    let actual = parse_to_snapshot(input_path);
+    run_golden_test_with_provider(input_path, expected_path, None)
+}
+
+fn run_golden_test_with_provider(input_path: &Path, expected_path: &Path, provider: Option<&str>) {
+    let actual = parse_to_snapshot_with_provider(input_path, provider);
 
     if std::env::var("UPDATE_GOLDENS").is_ok() {
         let json = serde_json::to_string_pretty(&actual).expect("serialize snapshot");
@@ -780,6 +792,44 @@ fn golden_codex_checklist_facts() {
 // Cursor's checklist facts need the store's session anchor, which this CLI
 // harness cannot supply: src/pipeline/source.rs
 // cursor_checklist_facts_order_from_the_store_anchor.
+
+/// OMP 19 goal mode with a Cursor-backed turn: the goal and its progress come
+/// from `mode_change`, leaving goal mode clears it, and the checklist arrives
+/// live from `user_todo_edit` before the turn's final message is written.
+#[test]
+fn golden_omp_goal_live_turn_facts() {
+    let base = fixtures_dir().join("golden").join("omp");
+    run_golden_test_with_provider(
+        &base.join("goal-live-turn.jsonl"),
+        &base.join("goal-live-turn.expected.json"),
+        Some("omp"),
+    );
+    // Each started tool is a provisional call row before the final message
+    // repeats it as the complete call.
+    let snapshot = parse_to_snapshot_with_provider(&base.join("goal-live-turn.jsonl"), Some("omp"));
+    let starts: Vec<_> = snapshot
+        .events
+        .iter()
+        .filter(|event| event.raw_type == "omp_tool_execution_start")
+        .collect();
+    assert_eq!(starts.len(), 2);
+    for event in starts {
+        assert_eq!(event.role, "assistant");
+        assert_eq!(event.item, Some(serde_json::json!({"kind": "tool_start"})));
+    }
+    let input_path = base.join("goal-live-turn.jsonl");
+    let expected_path = base.join("goal-live-turn.facts.expected.json");
+    let actual = parse_to_facts_snapshot_with_provider(&input_path, 0, Some("omp"));
+    if std::env::var("UPDATE_GOLDENS").is_ok() {
+        let json = serde_json::to_string_pretty(&actual).expect("serialize facts snapshot");
+        std::fs::write(&expected_path, json + "\n").expect("write golden facts file");
+        return;
+    }
+    let expected_json = std::fs::read_to_string(&expected_path).expect("read golden facts file");
+    let expected: FactsSnapshot =
+        serde_json::from_str(&expected_json).expect("parse golden facts file");
+    assert_eq!(expected, actual);
+}
 
 #[test]
 fn golden_omp_checklist_facts() {

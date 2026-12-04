@@ -68,6 +68,10 @@
     "session.checklist": {
       "disposition": "implemented",
       "surface_proof": "server/tests_lite/test_storage_v2_provider_facts.py"
+    },
+    "session.goal": {
+      "disposition": "implemented",
+      "surface_proof": "server/tests_lite/test_storage_v2_provider_facts.py"
     }
   },
   "providers": [
@@ -976,6 +980,13 @@
           "fixture": "engine/tests/fixtures/golden/codex/rollout-turn_signals.jsonl",
           "canary": "codex_transcript_signals",
           "trigger": "turn_end"
+        },
+        "session.goal": {
+          "disposition": "not_implemented",
+          "raw_source": "none",
+          "canary": "codex_transcript_signals",
+          "trigger": "census",
+          "owner_action": "Survey whether codex has a goal mode that reaches its transcript"
         },
         "session.recap": {
           "disposition": "upstream_absent",
@@ -2150,6 +2161,13 @@
           "canary": "claude_transcript_signals",
           "trigger": "turn_end"
         },
+        "session.goal": {
+          "disposition": "not_implemented",
+          "raw_source": "none",
+          "canary": "claude_transcript_signals",
+          "trigger": "census",
+          "owner_action": "Survey whether claude has a goal mode that reaches its transcript"
+        },
         "session.recap": {
           "disposition": "implemented",
           "raw_source": "system/away_summary",
@@ -3028,6 +3046,13 @@
           "trigger": "turn_end",
           "owner_action": "derive turn.duration from message.data.time.created and completed"
         },
+        "session.goal": {
+          "disposition": "not_implemented",
+          "raw_source": "none",
+          "canary": "opencode_transcript_signals",
+          "trigger": "census",
+          "owner_action": "Survey whether opencode has a goal mode that reaches its transcript"
+        },
         "session.recap": {
           "disposition": "upstream_absent",
           "raw_source": "none",
@@ -3836,6 +3861,13 @@
           "raw_source": "none in transcript_full.jsonl (records carry created_at only); duration_seconds exists on the print result and step_update stream, not the transcript",
           "canary": "antigravity_transcript_signals",
           "trigger": "census"
+        },
+        "session.goal": {
+          "disposition": "not_implemented",
+          "raw_source": "none",
+          "canary": "antigravity_transcript_signals",
+          "trigger": "census",
+          "owner_action": "Survey whether antigravity has a goal mode that reaches its transcript"
         },
         "session.recap": {
           "disposition": "upstream_absent",
@@ -4660,6 +4692,13 @@
           "raw_source": "none: no turn timing in store JSON blobs or meta across 260 stores (2026-11-15); durationMs exists only on tool results",
           "canary": "cursor_transcript_signals",
           "trigger": "census"
+        },
+        "session.goal": {
+          "disposition": "not_implemented",
+          "raw_source": "none",
+          "canary": "cursor_transcript_signals",
+          "trigger": "census",
+          "owner_action": "Survey whether cursor has a goal mode that reaches its transcript"
         },
         "session.recap": {
           "disposition": "upstream_absent",
@@ -5545,6 +5584,13 @@
           "canary": "pi_transcript_signals",
           "trigger": "turn_end",
           "owner_action": "Pi JSONL has message clocks but no authored turn duration; do not invent one"
+        },
+        "session.goal": {
+          "disposition": "not_implemented",
+          "raw_source": "none",
+          "canary": "pi_transcript_signals",
+          "trigger": "census",
+          "owner_action": "Survey whether pi has a goal mode that reaches its transcript"
         },
         "session.recap": {
           "disposition": "upstream_absent",
@@ -6522,7 +6568,7 @@
         },
         "session.checklist": {
           "disposition": "implemented",
-          "raw_source": "message/toolResult.todo.details.phases",
+          "raw_source": "message/toolResult.todo.details.phases; custom/user_todo_edit.data.phases (live, OMP 19)",
           "fixture": "engine/tests/fixtures/golden/omp/checklist.jsonl",
           "canary": "omp_transcript_signals",
           "trigger": "plan_update"
@@ -6533,6 +6579,14 @@
           "canary": "omp_transcript_signals",
           "trigger": "turn_end",
           "owner_action": "Survey OMP turn duration in Phase 2"
+        },
+        "session.goal": {
+          "disposition": "implemented",
+          "raw_source": "mode_change/data.goal",
+          "first_seen_version": "19.4.2",
+          "fixture": "engine/tests/fixtures/golden/omp/goal-live-turn.jsonl",
+          "canary": "omp_transcript_signals",
+          "trigger": "none_reliable"
         },
         "session.recap": {
           "disposition": "not_implemented",

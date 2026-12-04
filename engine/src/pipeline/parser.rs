@@ -249,6 +249,15 @@ struct RawLine {
     id: Option<String>,
     #[serde(rename = "parentSession")]
     parent_session: Option<String>,
+    /// OMP/Pi `custom` and `custom_message` records: the extension-defined kind
+    /// (`tool_execution_start`, `user_todo_edit`, `goal-mode-context`, ...).
+    #[serde(rename = "customType")]
+    custom_type: Option<String>,
+    /// OMP/Pi `custom` and `mode_change` payloads. Raw so another provider's
+    /// same-named field of a different shape never fails the line.
+    data: Option<Box<RawValue>>,
+    /// OMP `mode_change`: the session mode entered (`goal`, `plan`, `none`).
+    mode: Option<Box<RawValue>>,
     #[serde(rename = "parentUuid")]
     parent_uuid: Option<String>,
     #[serde(rename = "parentId")]
@@ -2752,6 +2761,7 @@ const MAX_CHECKLIST_ITEMS: usize = 64;
 const MAX_CHECKLIST_TITLE_CHARS: usize = 200;
 const MAX_CHECKLIST_GROUP_CHARS: usize = 120;
 const MAX_CHECKLIST_ID_CHARS: usize = 64;
+const MAX_GOAL_OBJECTIVE_CHARS: usize = 4000;
 const MAX_CHECKLIST_EXPLANATION_CHARS: usize = 240;
 const MAX_CHECKLIST_PAYLOAD_CHARS: usize = 7_800;
 
@@ -5128,7 +5138,9 @@ fn extract_omp_events(
 ) {
     let start = events.len();
     let known = is_omp_line(obj);
-    if known {
+    if known && push_omp_tool_start_event(obj, session_id, line_offset, raw_line, events) {
+        // Announced tool call; the shared rename below still applies.
+    } else if known {
         if obj.r#type.as_deref() == Some("model_change") {
             let mut first_raw_line = true;
             push_pi_event(
@@ -5194,6 +5206,75 @@ fn extract_omp_events(
             event.uuid = format!("omp-offset-{pi_id}");
         }
     }
+}
+
+/// OMP 19 writes `{type:"custom", customType:"tool_execution_start",
+/// data:{toolCallId, toolName, args, intent?, startedAt}}` the moment a tool
+/// starts. A Cursor-backed turn writes nothing else until the turn ends, so
+/// this is the only durable sign of its tools while it runs. The row is a
+/// provisional tool call (`item.kind = tool_start`); its `args` are a trimmed
+/// summary, so readers keep the complete call from the final message instead
+/// once it lands. Returns false when the record is not a usable tool start.
+fn push_omp_tool_start_event(
+    obj: &RawLine,
+    session_id: &str,
+    line_offset: u64,
+    raw_line: &str,
+    events: &mut Vec<ParsedEvent>,
+) -> bool {
+    if obj.r#type.as_deref() != Some("custom")
+        || obj.custom_type.as_deref() != Some("tool_execution_start")
+    {
+        return false;
+    }
+    let Some(data) = obj
+        .data
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok())
+    else {
+        return false;
+    };
+    let non_blank = |key: &str| {
+        data.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let (Some(tool_name), Some(call_id)) = (non_blank("toolName"), non_blank("toolCallId")) else {
+        return false;
+    };
+    let timestamp = non_blank("startedAt")
+        .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
+        .map(|at| at.with_timezone(&Utc))
+        .unwrap_or_else(|| pi_timestamp(obj));
+    let mut first_raw_line = true;
+    push_pi_event(
+        obj,
+        session_id,
+        timestamp,
+        line_offset,
+        raw_line,
+        &mut first_raw_line,
+        "",
+        Role::Assistant,
+        None,
+        Some(tool_name),
+        data.get("args")
+            .filter(|args| args.is_object())
+            .and_then(pi_raw_value),
+        None,
+        Some(call_id),
+        "pi_tool_execution_start",
+        events,
+    );
+    if let Some(event) = events.last_mut() {
+        event.item = ItemFacts {
+            kind: Some(crate::pipeline::items::ItemKind::ToolStart),
+            ..ItemFacts::intent(non_blank("intent").as_deref())
+        };
+    }
+    true
 }
 
 fn omp_type_token(event_type: Option<&str>) -> String {
@@ -5348,6 +5429,115 @@ fn extract_pi_provider_facts(obj: &RawLine, line_offset: u64, facts: &mut Vec<Pa
         _ => {}
     }
 }
+/// The checklist an OMP todo snapshot (`{phases:[{name,tasks:[...]}]}`) holds,
+/// as a replace fact payload. Both the `todo` tool result's `details` and the
+/// `user_todo_edit` record's `data` carry this shape.
+fn omp_checklist_payload(snapshot: &Value, tool_call_id: Option<&str>) -> Option<Value> {
+    let phases = snapshot.get("phases").and_then(Value::as_array)?;
+    let mut drafts = Vec::new();
+    for phase in phases {
+        let group = phase
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let Some(tasks) = phase.get("tasks").and_then(Value::as_array) else {
+            continue;
+        };
+        for task in tasks {
+            let Some(task) = task.as_object() else {
+                continue;
+            };
+            let id = task.get("id").and_then(json_string_or_number);
+            let title = task
+                .get("content")
+                .or_else(|| task.get("title"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let status = task
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            drafts.push(ChecklistItemDraft {
+                id,
+                title,
+                status,
+                active_title: None,
+                group: group.clone(),
+            });
+        }
+    }
+    build_checklist_fact_payload("replace", "todo", drafts, None, tool_call_id)
+}
+
+/// An OMP `mode_change` as a `session.goal` fact. Goal modes (`goal`,
+/// `goal_paused`) carry the goal (`data.goal`: id, objective, status
+/// active/paused/complete, tokensUsed, tokenBudget, timeUsedSeconds), rewritten
+/// as it progresses; a mode with no goal (`none`, `plan`) clears it.
+fn omp_goal_payload(obj: &RawLine) -> Option<Value> {
+    let mode = obj
+        .mode
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok())?;
+    let mode = mode.trim();
+    if mode.is_empty() {
+        return None;
+    }
+    let mut payload = serde_json::Map::new();
+    payload.insert("provider".to_string(), json!("omp"));
+    payload.insert("mode".to_string(), json!(bounded_text(mode, 32)));
+    let goal = obj
+        .data
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok())
+        .and_then(|data| data.get("goal").cloned());
+    let objective = goal.as_ref().and_then(|goal| {
+        goal.get("objective")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    });
+    // `goal_paused` still carries its goal; only a mode without one (`none`,
+    // `plan`) means no goal is set.
+    let (Some(goal), Some(objective)) = (goal, objective) else {
+        payload.insert("status".to_string(), json!("cleared"));
+        return Some(Value::Object(payload));
+    };
+    let objective = objective.as_str();
+    payload.insert(
+        "objective".to_string(),
+        json!(bounded_text(objective, MAX_GOAL_OBJECTIVE_CHARS)),
+    );
+    let status = goal
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or("active");
+    payload.insert("status".to_string(), json!(bounded_text(status, 32)));
+    if let Some(id) = goal
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+    {
+        payload.insert("goal_id".to_string(), json!(bounded_text(id, 128)));
+    }
+    for (native, canonical) in [
+        ("tokensUsed", "tokens_used"),
+        ("tokenBudget", "token_budget"),
+        ("timeUsedSeconds", "time_used_seconds"),
+    ] {
+        if let Some(value) = goal.get(native).and_then(Value::as_u64) {
+            payload.insert(canonical.to_string(), json!(value));
+        }
+    }
+    Some(Value::Object(payload))
+}
+
 fn extract_omp_provider_facts(
     obj: &RawLine,
     line_offset: u64,
@@ -5418,60 +5608,45 @@ fn extract_omp_provider_facts(
                     .as_deref()
                     .is_some_and(|name| name.eq_ignore_ascii_case("todo"))
             {
-                if let Some(raw_details) = message.details.as_deref() {
-                    if let Ok(details) = serde_json::from_str::<Value>(raw_details.get()) {
-                        if let Some(phases) = details.get("phases").and_then(Value::as_array) {
-                            let mut drafts = Vec::new();
-                            for phase in phases {
-                                let group = phase
-                                    .get("name")
-                                    .and_then(Value::as_str)
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .map(str::to_string);
-                                let Some(tasks) = phase.get("tasks").and_then(Value::as_array)
-                                else {
-                                    continue;
-                                };
-                                for task in tasks {
-                                    let Some(obj) = task.as_object() else {
-                                        continue;
-                                    };
-                                    let id = obj.get("id").and_then(json_string_or_number);
-                                    let title = obj
-                                        .get("content")
-                                        .or_else(|| obj.get("title"))
-                                        .and_then(Value::as_str)
-                                        .map(str::trim)
-                                        .filter(|s| !s.is_empty())
-                                        .map(str::to_string);
-                                    let status = obj
-                                        .get("status")
-                                        .and_then(Value::as_str)
-                                        .map(str::to_string);
-                                    drafts.push(ChecklistItemDraft {
-                                        id,
-                                        title,
-                                        status,
-                                        active_title: None,
-                                        group: group.clone(),
-                                    });
-                                }
-                            }
-                            if let Some(payload) = build_checklist_fact_payload(
-                                "replace",
-                                "todo",
-                                drafts,
-                                None,
-                                message.tool_call_id.as_deref(),
-                            ) {
-                                emit_checklist_fact(facts, pi_timestamp(obj), line_offset, payload);
-                            }
-                        }
-                    }
+                if let Some(payload) = message
+                    .details
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok())
+                    .and_then(|details| {
+                        omp_checklist_payload(&details, message.tool_call_id.as_deref())
+                    })
+                {
+                    emit_checklist_fact(facts, pi_timestamp(obj), line_offset, payload);
                 }
             }
         }
+    }
+    // OMP 19 writes the whole todo state as a `user_todo_edit` record the
+    // moment it changes. A Cursor-backed turn saves its `todo` tool result
+    // only when the turn ends, so this record is the live checklist.
+    if obj.r#type.as_deref() == Some("custom")
+        && obj.custom_type.as_deref() == Some("user_todo_edit")
+    {
+        if let Some(payload) = obj
+            .data
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok())
+            .and_then(|data| omp_checklist_payload(&data, None))
+        {
+            emit_checklist_fact(facts, pi_timestamp(obj), line_offset, payload);
+        }
+        return;
+    }
+    if obj.r#type.as_deref() == Some("mode_change") {
+        if let Some(payload) = omp_goal_payload(obj) {
+            facts.push(ParsedProviderFact {
+                kind: "session.goal".to_string(),
+                at: pi_timestamp(obj),
+                source_offset: line_offset,
+                payload,
+            });
+        }
+        return;
     }
     extract_pi_provider_facts(obj, line_offset, facts);
     for fact in &mut facts[start..] {
