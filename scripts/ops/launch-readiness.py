@@ -297,6 +297,16 @@ def check_workflows(repo: str, sha: str, required: tuple[str, ...], accept_cover
         ok = status == "completed" and conclusion in ACCEPTED_CONCLUSIONS
         terminal = status == "completed" and not ok
         detail = f"run {run_id} {status}/{conclusion or '-'} {url}"
+        if accept_covering and workflow == RELEASE and status == "completed" and conclusion == "skipped":
+            # Release starts when CI completes; when a newer push cancelled the candidate's CI, its
+            # Release concludes skipped (v0.1.87, 2026-12-03). That is the same supersession: a
+            # descendant's Release covers it, and until one does it waits, because a CI the
+            # redispatch reruns starts a new Release for this commit. A real CI failure is terminal
+            # on the CI check itself.
+            covered = covering_run(repo, sha, workflow)
+            waiting = Check(f"workflow:{workflow}", "pending", f"{detail}; skipped behind a superseded CI")
+            checks.append(replace(covered, detail=f"run {run_id} skipped (superseded CI); {covered.detail}") if covered else waiting)
+            continue
         if accept_covering and status == "completed" and conclusion == "cancelled":
             covered = covering_run(repo, sha, workflow)
             if covered is not None:

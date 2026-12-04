@@ -596,6 +596,27 @@ def test_a_release_run_is_matched_to_its_commit_by_title(monkeypatch):
     assert missing.state == "missing" and "gh workflow run release.yml" in missing.hint
 
 
+def test_a_release_skipped_behind_a_superseded_ci_is_covered_by_a_descendants_release(monkeypatch):
+    mod = _load_module()
+    skipped = _release(CANDIDATE, 5, conclusion="skipped")
+    _fake_gh(monkeypatch, mod, exact=[], main_runs=[_release(NEWER, 6), skipped])
+
+    [check] = mod.check_workflows("cipher982/longhouse", CANDIDATE, ("Release",), accept_covering=True)
+
+    assert check.ok and "skipped (superseded CI)" in check.detail and NEWER[:12] in check.detail
+
+
+def test_a_release_skipped_behind_a_superseded_ci_waits_until_something_covers_it(monkeypatch):
+    mod = _load_module()
+    _fake_gh(monkeypatch, mod, exact=[], main_runs=[_release(CANDIDATE, 5, conclusion="skipped")])
+
+    [check] = mod.check_workflows("cipher982/longhouse", CANDIDATE, ("Release",), accept_covering=True)
+    assert check.state == "pending" and not check.terminal and check.rerun_id is None
+
+    [strict] = mod.check_workflows("cipher982/longhouse", CANDIDATE, ("Release",))
+    assert strict.terminal
+
+
 def test_the_canary_may_serve_a_descendant_whose_own_release_passed(monkeypatch):
     mod = _load_module()
     _fake_gh(
