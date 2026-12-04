@@ -44,6 +44,7 @@ REUSE_BATCH_SIZE = 2_000
 # default must preserve the user-facing lane.
 PROJECTOR_WORKERS = max(1, int(os.getenv("LONGHOUSE_SEARCH_PROJECTOR_WORKERS", "1")))
 PROJECTOR_IDLE_POLL_SECONDS = 5.0
+STORE_BINDING_RECHECK_SECONDS = 60.0
 # Production has sessions with more than 1,500 immutable render objects. A
 # complete fenced pass over those objects can exceed 15 minutes under ordinary
 # catalog/search contention, so a shorter lease lets another worker reclaim the
@@ -72,6 +73,7 @@ class SearchV2Projector:
         self.render_workers = render_workers
         self.worker_id = worker_id or f"search-v2:{RUNTIME_BOOT_ID}"
         self._bound_store_id: str | None = None
+        self._bound_checked_at: datetime | None = None
 
     async def run_once(self, *, limit: int = 4, now: datetime | None = None) -> int:
         observed_at = now or datetime.now(UTC)
@@ -95,12 +97,19 @@ class SearchV2Projector:
         return len(states)
 
     async def _ensure_store_binding(self, *, observed_at: datetime) -> None:
+        if (
+            self._bound_store_id is not None
+            and self._bound_checked_at is not None
+            and 0 <= (observed_at - self._bound_checked_at).total_seconds() < STORE_BINDING_RECHECK_SECONDS
+        ):
+            return
         ping = await self.search.call("search.ping.v2")
         store_id = _uuid(ping.get("store_id"), "store_id")
         schema_generation = ping.get("schema_generation")
         if not isinstance(schema_generation, str) or not schema_generation:
             raise SearchProjectionError("invalid_search_response", "searchd omitted its schema generation")
         if store_id == self._bound_store_id:
+            self._bound_checked_at = observed_at
             return
         await self.catalog.call(
             "projector.store.bind.v2",
@@ -112,6 +121,7 @@ class SearchV2Projector:
             },
         )
         self._bound_store_id = store_id
+        self._bound_checked_at = observed_at
 
     async def _run_claim(self, state: object, *, claim_token: str) -> None:
         try:
@@ -133,6 +143,7 @@ class SearchV2Projector:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            self._bound_checked_at = None
             failure_count = int(state.get("failure_count", 0)) if isinstance(state, dict) else 0
             retry_seconds = min(300, 5 * (2 ** min(failure_count, 6)))
             if isinstance(exc, RenderObjectCorruptError):

@@ -82,7 +82,7 @@ CATALOG_WRITER_MAX_DEPTH_DEFAULT = 128
 # Derived work (render shadow records, host render commits, projector
 # bookkeeping) is admitted against this cap, never against the primary one.
 CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT = 8
-TITLE_HEALTH_CACHE_SECONDS = 10.0
+TITLE_HEALTH_CACHE_SECONDS = 120.0
 
 # Rolling window per label. Bounded so a long-lived daemon cannot grow memory,
 # large enough that a percentile over it means something.

@@ -1380,7 +1380,9 @@ class StorageMixin:
                     func.count().filter(and_(terminal, _legacy_title_dependency_failure_clause(sessions))).label("terminal_shared"),
                     func.min(sessions.c.last_activity_at).filter(pending).label("oldest_pending_at"),
                     func.min(sessions.c.last_activity_at).filter(overdue).label("oldest_overdue_at"),
-                ).select_from(sessions)
+                )
+                .select_from(sessions)
+                .where(obligation)
             ).one()
             oldest_pending_at = _as_aware_utc(counts.oldest_pending_at)
             oldest_overdue_at = _as_aware_utc(counts.oldest_overdue_at)

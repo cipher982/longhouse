@@ -8,12 +8,14 @@ import secrets
 import select
 import socket
 import struct
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
 from zerg.catalogd.protocol import HEADER_BYTES
 from zerg.catalogd.protocol import MAX_PAYLOAD_BYTES
+from zerg.catalogd.protocol import CatalogRpcMessage
 from zerg.catalogd.protocol import CatalogRpcRequest
 from zerg.catalogd.protocol import CatalogRpcResponse
 from zerg.catalogd.protocol import FrameTooLarge
@@ -522,6 +524,70 @@ class CatalogClient:
         return response.result or {}
 
 
+_SYNC_SOCKET_POOL = threading.local()
+
+
+def _get_sync_pool() -> dict[tuple[str, int], socket.socket]:
+    pool = getattr(_SYNC_SOCKET_POOL, "sockets", None)
+    if pool is None:
+        pool = {}
+        _SYNC_SOCKET_POOL.sockets = pool
+    return pool
+
+
+def close_sync_catalogd_connections() -> None:
+    """Close any thread-local idle sockets held for synchronous catalogd RPCs."""
+    pool = getattr(_SYNC_SOCKET_POOL, "sockets", None)
+    if not pool:
+        return
+    for sock in list(pool.values()):
+        try:
+            sock.close()
+        except OSError:
+            pass
+    pool.clear()
+
+
+def _take_sync_socket(socket_path: Path, timeout_seconds: float) -> tuple[socket.socket, bool]:
+    key = (str(socket_path), os.getpid())
+    pool = _get_sync_pool()
+    cached = pool.pop(key, None)
+    if cached is not None:
+        try:
+            # If an idle socket is readable, the server closed it (EOF) or left
+            # unexpected bytes; discard it before sending anything.
+            readable, _, errored = select.select([cached], [], [cached], 0.0)
+            if not readable and not errored:
+                cached.settimeout(timeout_seconds)
+                return cached, True
+        except (OSError, ValueError):
+            pass
+        try:
+            cached.close()
+        except OSError:
+            pass
+    fresh = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    fresh.settimeout(timeout_seconds)
+    try:
+        fresh.connect(str(socket_path))
+    except BaseException:
+        fresh.close()
+        raise
+    return fresh, False
+
+
+def _return_sync_socket(socket_path: Path, sock: socket.socket) -> None:
+    key = (str(socket_path), os.getpid())
+    pool = _get_sync_pool()
+    previous = pool.pop(key, None)
+    if previous is not None and previous is not sock:
+        try:
+            previous.close()
+        except OSError:
+            pass
+    pool[key] = sock
+
+
 def call_catalogd_sync(
     socket_path: Path,
     method: str,
@@ -530,7 +596,7 @@ def call_catalogd_sync(
     timeout_seconds: float | None = None,
     deadline_mono_ns: int | None = None,
 ) -> dict[str, Any]:
-    """One-shot RPC for synchronous health/readiness handlers.
+    """Deadline-bounded RPC for synchronous handlers, reusing one UDS per thread.
 
     ``timeout_seconds`` bounds this attempt's socket wait. ``deadline_mono_ns``
     is when the caller stops wanting the answer at all (its whole retry
@@ -551,16 +617,46 @@ def call_catalogd_sync(
     )
     frame = _encode_request(request)
     started = time.monotonic()
+    response: CatalogRpcMessage | None = None
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-            connection.settimeout(timeout_seconds)
-            connection.connect(str(socket_path))
-            connection.sendall(frame)
-            header = _recv_exact(connection, HEADER_BYTES)
-            payload_length = struct.unpack(">I", header[4:])[0]
-            if payload_length > MAX_PAYLOAD_BYTES:
-                raise ProtocolError("invalid_request", "catalogd response exceeds frame limit")
-            response = decode_frame(header + _recv_exact(connection, payload_length))
+        for attempt in range(2):
+            connection: socket.socket | None = None
+            reused = False
+            finished = False
+            try:
+                connection, reused = _take_sync_socket(socket_path, timeout_seconds)
+                connection.sendall(frame)
+                header = _recv_exact(connection, HEADER_BYTES)
+                payload_length = struct.unpack(">I", header[4:])[0]
+                if payload_length > MAX_PAYLOAD_BYTES:
+                    raise ProtocolError("invalid_request", "catalogd response exceeds frame limit")
+                response = decode_frame(header + _recv_exact(connection, payload_length))
+                finished = True
+                break
+            except (EOFError, OSError):
+                if (
+                    reused
+                    and attempt == 0
+                    and (
+                        method in _SAFE_RETRY_METHODS
+                        or method == "ping.v2"
+                        or ".read." in method
+                        or ".list." in method
+                        or ".get" in method
+                        or ".health." in method
+                    )
+                ):
+                    continue
+                raise
+            finally:
+                if connection is not None:
+                    if finished:
+                        _return_sync_socket(socket_path, connection)
+                    else:
+                        try:
+                            connection.close()
+                        except OSError:
+                            pass
     except (EOFError, OSError, ProtocolError) as exc:
         raise CatalogUnavailable(f"catalogd unavailable for {method}") from exc
     finally:

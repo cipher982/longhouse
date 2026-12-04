@@ -24,6 +24,8 @@ from zerg.searchd.store import SCHEMA_VERSION
 logger = logging.getLogger(__name__)
 SEARCHD_QUERY_RPC_TIMEOUT_SECONDS = 5.0
 SEARCHD_PROJECTOR_RPC_TIMEOUT_SECONDS = 240.0
+SEARCHD_HEALTHY_PING_INTERVAL_SECONDS = 5.0
+SEARCHD_STATUS_REWRITE_INTERVAL_SECONDS = 30.0
 # A crashing searchd (e.g. a schema DDL the host's sqlite3 build rejects)
 # prints its traceback to its own stdout/stderr, which the supervisor never
 # read. The only thing that reached the status file was `last_exit_code`, so
@@ -74,6 +76,7 @@ class SearchdSupervisor:
         self._stopping = False
         self._restart_count = 0
         self._last_logged_status: tuple[object, ...] | None = None
+        self._last_written_status: tuple[tuple[object, ...], float] | None = None
         self._child_output_tail = bytearray()
         self._child_output_task: asyncio.Task | None = None
 
@@ -139,7 +142,7 @@ class SearchdSupervisor:
                 ping = None
             if ping is not None and self._is_compatible(ping):
                 self._write_status("running", ping=ping, ownership=self.ownership)
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(SEARCHD_HEALTHY_PING_INTERVAL_SECONDS)
                 continue
             if ping is not None:
                 self._write_status("waiting_for_compatible_owner", ping=ping, ownership="adopted")
@@ -259,7 +262,7 @@ class SearchdSupervisor:
                     restart_count=self._restart_count,
                 )
             try:
-                return await asyncio.wait_for(process.wait(), timeout=0.5)
+                return await asyncio.wait_for(process.wait(), timeout=SEARCHD_HEALTHY_PING_INTERVAL_SECONDS)
             except asyncio.TimeoutError:
                 continue
         return await process.wait()
@@ -287,6 +290,26 @@ class SearchdSupervisor:
     def _write_status(self, status: str, *, log_transition: bool = True, **details: Any) -> None:
         if log_transition:
             self._log_status_transition(status, details)
+        ping = details.get("ping") if isinstance(details.get("ping"), dict) else None
+        status_key = (
+            status,
+            details.get("ownership"),
+            details.get("pid") or (ping.get("pid") if ping else None),
+            details.get("restart_count"),
+            details.get("last_exit_code"),
+            details.get("error"),
+            ping.get("ready") if ping else None,
+            ping.get("schema_version") if ping else None,
+            ping.get("schema_generation") if ping else None,
+        )
+        now = time.monotonic()
+        if (
+            self._last_written_status is not None
+            and self._last_written_status[0] == status_key
+            and (now - self._last_written_status[1]) < SEARCHD_STATUS_REWRITE_INTERVAL_SECONDS
+            and self.status_path.exists()
+        ):
+            return
         self.status_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "schema_version": SCHEMA_VERSION,
@@ -303,6 +326,7 @@ class SearchdSupervisor:
                 handle.write("\n")
                 handle.flush()
             os.replace(temporary, self.status_path)
+            self._last_written_status = (status_key, now)
         finally:
             try:
                 os.unlink(temporary)

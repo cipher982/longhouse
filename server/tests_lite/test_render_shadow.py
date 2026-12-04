@@ -863,3 +863,113 @@ def test_a_rebuild_may_add_rows_and_item_facts_but_not_lose_or_change_one():
     assert not lossy_difference(served, [row("a"), row("b", item={"phase": "final", "phase_source": "derived"}), row("c-turn-end")])
     assert lossy_difference(served, [row("a")])
     assert lossy_difference(served, [row("a"), row("b", text="changed")])
+
+
+def test_incremental_render_shadow_candidates_tracks_new_ingests_and_completions(monkeypatch, tmp_path):
+    from datetime import UTC
+    from datetime import datetime
+    from datetime import timedelta
+
+    from zerg.catalogd.models import RawObject
+    from zerg.catalogd.models import StorageSession
+    from zerg.catalogd.schema import create_catalog_engine
+    from zerg.catalogd.schema import initialize_catalog_schema
+    from zerg.catalogd.store import CatalogStore
+    from zerg.catalogd.store_mixins import render_shadow as rs_mixin
+
+    monkeypatch.setattr(rs_mixin, "SHADOW_CANDIDATE_INCREMENTAL_MIN_SESSIONS", 1)
+    engine = create_catalog_engine(tmp_path / "shadow-inc.db")
+    initialize_catalog_schema(engine)
+    store = CatalogStore(engine)
+    t0 = datetime(2026, 12, 4, 1, 0, 0, tzinfo=UTC)
+
+    def _insert_session_and_raw(session_id: str, envelope_id: str, provider: str, commit_seq: int, updated_at: datetime) -> None:
+        with engine.begin() as conn:
+            conn.execute(
+                StorageSession.__table__.insert().values(
+                    session_id=session_id,
+                    tenant_id="t1",
+                    owner_id=1,
+                    provider=provider,
+                    machine_id="dev-host",
+                    user_state="active",
+                    raw_state="ready",
+                    render_state="ready",
+                    media_state="none",
+                    commit_seq=commit_seq,
+                    started_at=updated_at,
+                    last_activity_at=updated_at,
+                    created_at=updated_at,
+                    updated_at=updated_at,
+                )
+            )
+            conn.execute(
+                RawObject.__table__.insert().values(
+                    envelope_id=envelope_id,
+                    session_id=session_id,
+                    tenant_id="t1",
+                    machine_id="dev-host",
+                    provider=provider,
+                    opaque_source_id=f"src-{session_id}",
+                    source_epoch=str(uuid4()),
+                    range_kind="bytes",
+                    provenance_kind="transcript",
+                    range_start=0,
+                    range_end=10,
+                    object_path=f"raw/{envelope_id}.zst",
+                    object_hash="h" * 64,
+                    payload_hash="p" * 64,
+                    record_hashes_hash="r" * 64,
+                    compressed_hash="c" * 64,
+                    uncompressed_size=10,
+                    compressed_size=10,
+                    record_count=1,
+                    render_state="ready",
+                    commit_seq=commit_seq,
+                    sealed_at=updated_at,
+                    created_at=updated_at,
+                )
+            )
+
+    try:
+        sid_a, env_a = str(uuid4()), "a" * 64
+        _insert_session_and_raw(sid_a, env_a, "codex", 10, t0)
+
+        # First call populates the incremental cache via one full scan.
+        first = store.list_render_shadow_candidates(limit=4, revision="rev-1")
+        assert [row["session_id"] for row in first["sessions"]] == [sid_a]
+        cache = getattr(store, "_shadow_candidate_cache", None)
+        assert cache is not None
+        first_scan_at = cache.last_full_scan_monotonic
+
+        # Second call uses incremental watermark path (no second full scan) and picks up sid_b.
+        sid_b, env_b = str(uuid4()), "b" * 64
+        _insert_session_and_raw(sid_b, env_b, "claude", 20, t0 + timedelta(seconds=2))
+        second = store.list_render_shadow_candidates(limit=4, revision="rev-1")
+        assert [row["session_id"] for row in second["sessions"]] == [sid_b, sid_a]
+        assert getattr(store, "_shadow_candidate_cache").last_full_scan_monotonic == first_scan_at
+
+        # Recording a shadow result removes sid_a from candidates immediately.
+        store.record_render_shadow(
+            results=(
+                {
+                    "envelope_id": env_a,
+                    "session_id": sid_a,
+                    "provider": "codex",
+                    "source_epoch": str(uuid4()),
+                    "range_start": 0,
+                    "outcome": "match",
+                    "normalizer_revision": "rev-1",
+                },
+            )
+        )
+        third = store.list_render_shadow_candidates(limit=4, revision="rev-1")
+        assert [row["session_id"] for row in third["sessions"]] == [sid_b]
+        assert getattr(store, "_shadow_candidate_cache").last_full_scan_monotonic == first_scan_at
+
+        # Bumping normalizer_revision invalidates the cache and triggers a fresh scan.
+        fourth = store.list_render_shadow_candidates(limit=4, revision="rev-2")
+        assert [row["session_id"] for row in fourth["sessions"]] == [sid_b]
+        assert getattr(store, "_shadow_candidate_cache").revision == "rev-2"
+    finally:
+        engine.dispose()

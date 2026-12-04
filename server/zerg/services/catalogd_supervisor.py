@@ -47,7 +47,11 @@ CATALOG_READER_READINESS_TIMEOUT_SECONDS = 10.0
 # An owned reader that answered and then stops answering usably for this long
 # is killed and restarted: a fenced reader should exit on its own, and one that
 # hangs instead would otherwise stall background reads until the host restarts.
-CATALOG_READER_UNUSABLE_KILL_SECONDS = 3.0
+CATALOG_READER_UNUSABLE_KILL_SECONDS = 10.0
+# Healthy child processes already wake `process.wait()` immediately on exit;
+# periodic pings only catch wedged processes or schema drift.
+SUPERVISOR_HEALTHY_PING_INTERVAL_SECONDS = 5.0
+SUPERVISOR_STATUS_REWRITE_INTERVAL_SECONDS = 30.0
 # An owned reader that never becomes ready within this long is killed too.
 CATALOG_READER_START_KILL_SECONDS = 60.0
 # How long a reader being killed gets to exit on SIGTERM before SIGKILL. A
@@ -108,6 +112,7 @@ class CatalogdSupervisor:
         self._stopping = False
         self._restart_count = 0
         self._last_logged_status: tuple[object, ...] | None = None
+        self._last_written_status_files: dict[Path, tuple[tuple[object, ...], float]] = {}
         # Warm candidate (B2): until its own catalogd is up, the shared socket
         # may still answer for the predecessor's. Spawn without adopting, and
         # count only a catalogd started by this process as ready.
@@ -186,7 +191,7 @@ class CatalogdSupervisor:
             if ping is not None and catalog_reader_ping_is_compatible(ping):
                 backoff = 0.1
                 self._write_reader_status("running", ping=ping, ownership=self.reader_ownership)
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(self._reader_ping_interval())
                 continue
             if ping is not None:
                 # Answering but not usable: a fenced reader on its way out, or
@@ -215,7 +220,7 @@ class CatalogdSupervisor:
                 last_usable_at: float | None = None
                 while process.returncode is None and not self._stopping:
                     try:
-                        await asyncio.wait_for(process.wait(), timeout=0.5)
+                        await asyncio.wait_for(process.wait(), timeout=self._reader_ping_interval())
                     except asyncio.TimeoutError:
                         ping = await self._reader_ping()
                         now = loop.time()
@@ -307,7 +312,7 @@ class CatalogdSupervisor:
                 ping = None
             if ping is not None and self._is_compatible(ping):
                 self._write_status("running", ping=ping, ownership=self.ownership)
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(SUPERVISOR_HEALTHY_PING_INTERVAL_SECONDS)
                 continue
             if ping is not None:
                 # A blue-green peer still owns the shared socket with an older
@@ -389,7 +394,7 @@ class CatalogdSupervisor:
                     restart_count=self._restart_count,
                 )
             try:
-                return await asyncio.wait_for(process.wait(), timeout=0.5)
+                return await asyncio.wait_for(process.wait(), timeout=SUPERVISOR_HEALTHY_PING_INTERVAL_SECONDS)
             except asyncio.TimeoutError:
                 continue
         return await process.wait()
@@ -443,7 +448,32 @@ class CatalogdSupervisor:
             self._log_status_transition(status, details)
         self._write_status_file(self.status_path, status, details)
 
+    @staticmethod
+    def _reader_ping_interval() -> float:
+        return max(0.1, min(SUPERVISOR_HEALTHY_PING_INTERVAL_SECONDS, CATALOG_READER_UNUSABLE_KILL_SECONDS / 2.0))
+
     def _write_status_file(self, status_path: Path, status: str, details: dict[str, Any]) -> None:
+        ping = details.get("ping") if isinstance(details.get("ping"), dict) else None
+        status_key = (
+            status,
+            details.get("ownership"),
+            details.get("pid") or (ping.get("pid") if ping else None),
+            details.get("restart_count"),
+            details.get("last_exit_code"),
+            details.get("error"),
+            ping.get("ready") if ping else None,
+            ping.get("schema_version") if ping else None,
+            ping.get("schema_generation") if ping else None,
+        )
+        now = time.monotonic()
+        previous = self._last_written_status_files.get(status_path)
+        if (
+            previous is not None
+            and previous[0] == status_key
+            and (now - previous[1]) < SUPERVISOR_STATUS_REWRITE_INTERVAL_SECONDS
+            and status_path.exists()
+        ):
+            return
         status_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "schema_version": CATALOG_SCHEMA_VERSION,
@@ -460,6 +490,7 @@ class CatalogdSupervisor:
                 handle.write("\n")
                 handle.flush()
             os.replace(temporary, status_path)
+            self._last_written_status_files[status_path] = (status_key, now)
         finally:
             try:
                 os.unlink(temporary)

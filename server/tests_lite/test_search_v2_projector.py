@@ -443,3 +443,29 @@ async def test_search_projector_indexes_stored_kinds_and_never_opens_raw():
     # call it local_control; only the write-time backfill corrects it.
     assert index_call["records"][0]["interaction_kind"] == "durable_user_message"
     assert not any(method.endswith("raw_manifest.v2") for method, _ in catalog.calls)
+
+
+@pytest.mark.asyncio
+async def test_search_projector_caches_store_binding_ping_within_ttl():
+    from datetime import timedelta
+
+    from zerg.services.search_v2_projector import STORE_BINDING_RECHECK_SECONDS
+
+    store_id = str(uuid4())
+    catalog = FakeClient(
+        {
+            "projector.store.bind.v2": {"changed": True},
+            "projector.state.claim.v2": {"claimed": []},
+        }
+    )
+    search = FakeClient({"search.ping.v2": {"store_id": store_id, "schema_generation": "searchd-test"}})
+    projector = SearchV2Projector(catalog=catalog, search=search, render_workers=SimpleNamespace())
+    t0 = datetime(2026, 12, 4, 3, 0, tzinfo=UTC)
+
+    await projector.run_once(now=t0)
+    await projector.run_once(now=t0 + timedelta(seconds=10))
+    await projector.run_once(now=t0 + timedelta(seconds=30))
+    assert sum(1 for method, _ in search.calls if method == "search.ping.v2") == 1
+
+    await projector.run_once(now=t0 + timedelta(seconds=STORE_BINDING_RECHECK_SECONDS + 1))
+    assert sum(1 for method, _ in search.calls if method == "search.ping.v2") == 2

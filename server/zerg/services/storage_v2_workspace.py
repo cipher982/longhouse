@@ -954,8 +954,11 @@ async def _build_storage_v2_workspace(
     if resolved is None:
         return None
     session_id, session, session_commit_seq, storage, storage_result = resolved
-    page = (
-        await read_storage_v2_session_events_page(
+
+    async def _maybe_read_page() -> dict[str, object] | None:
+        if storage is None or not include_projection:
+            return None
+        return await read_storage_v2_session_events_page(
             session_id=session_id,
             owner_id=str(owner_id),
             cursor=cursor,
@@ -964,10 +967,9 @@ async def _build_storage_v2_workspace(
             branch_mode=branch_mode,
             timing=timing,
         )
-        if storage is not None and include_projection
-        else None
-    )
-    (receipts, facts), sync_warning = await asyncio.gather(
+
+    page, (receipts, facts), sync_warning = await asyncio.gather(
+        _maybe_read_page(),
         _session_provenance(catalogd, session_id, storage),
         asyncio.to_thread(_session_sync_warning, owner_id=owner_id, device_id=getattr(session, "device_id", None)),
     )

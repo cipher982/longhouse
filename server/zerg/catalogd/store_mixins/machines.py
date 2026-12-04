@@ -278,9 +278,11 @@ class MachinesMixin:
 
         now = now or datetime.now(UTC)
         stamp = LiveHeartbeatStamp.__table__
-        retention_cutoff = now - timedelta(days=30)
+        retention_cutoff = now - timedelta(days=7)
         raw_cutoff = now - timedelta(hours=1)
         raw_floor = raw_cutoff - timedelta(days=1)
+        result_cutoff = now - timedelta(hours=24)
+        result_floor = result_cutoff - timedelta(days=1)
         with _write_transaction(self.engine) as connection:
             expired_ids = select(stamp.c.id).where(stamp.c.received_at < retention_cutoff).limit(batch_size)
             deleted = connection.execute(stamp.delete().where(stamp.c.id.in_(expired_ids))).rowcount or 0
@@ -290,7 +292,19 @@ class MachinesMixin:
                 .limit(batch_size)
             )
             cleared = connection.execute(update(stamp).where(stamp.c.id.in_(raw_ids)).values(raw_json=None)).rowcount or 0
-        backlog = deleted >= batch_size or cleared >= batch_size
+            result_ids = (
+                select(stamp.c.id)
+                .where(
+                    stamp.c.received_at >= result_floor,
+                    stamp.c.received_at < result_cutoff,
+                    stamp.c.catalog_result_json.is_not(None),
+                )
+                .limit(batch_size)
+            )
+            result_cleared = (
+                connection.execute(update(stamp).where(stamp.c.id.in_(result_ids)).values(catalog_result_json=None)).rowcount or 0
+            )
+        backlog = deleted >= batch_size or cleared >= batch_size or result_cleared >= batch_size
         return {"deleted": int(deleted), "raw_cleared": int(cleared), "backlog": int(backlog)}
 
     def apply_session_runtime(self, *, events: list[Any]) -> dict[str, Any]:

@@ -3202,14 +3202,12 @@ def _assemble_session_facts(
 
     provider_alias_by_thread: dict[str, Any] = {}
     source_alias_by_thread: dict[str, Any] = {}
-    if thread_ids:
+    ever_managed_threads: set[str] = set()
+    if not compact and thread_ids:
         for row in connection.execute(statements.aliases, {"thread_ids": thread_ids}).mappings():
             target = provider_alias_by_thread if row["alias_kind"] == "provider_session_id" else source_alias_by_thread
             if row["alias_kind"] in {"provider_session_id", "source_path"}:
                 target.setdefault(str(row["thread_id"]), row)
-
-    ever_managed_threads: set[str] = set()
-    if thread_ids:
         ever_managed_threads = {str(row[0]) for row in connection.execute(statements.ever_managed_threads, {"thread_ids": thread_ids})}
 
     runtime_meta_by_session: dict[str, dict[str, Any]] = {}
@@ -5334,8 +5332,20 @@ def _attach_delegation_children(connection, *, facts: list[dict[str, Any]], head
     native_id_requested: dict[str, set[str]] = {}
     by_session = {str(fact["catalog"]["session_id"]): fact for fact in facts}
     for session_id, fact in by_session.items():
-        run_id = (fact.get("latest_run") or {}).get("id")
-        if not run_id or (fact.get("latest_run") or {}).get("ended_at") is not None:
+        latest_run = fact.get("latest_run") or {}
+        run_id = latest_run.get("id")
+        if not run_id:
+            continue
+        catalog = fact.get("catalog") or {}
+        readiness = fact.get("readiness") or {}
+        is_console = (
+            catalog.get("origin_kind") == "console"
+            or readiness.get("execution_lifetime") == "one_shot"
+            or catalog.get("launch_surface") in {"web", "ios", "api"}
+        )
+        # Console processes outlive individual runs between background-task wakes;
+        # delegation still binds to the latest run during those gaps.
+        if latest_run.get("ended_at") is not None and not is_console:
             continue
         for head in heads_by_session.get(session_id, []):
             if head["family"] not in {"delegation", "delegation_lifecycle"}:

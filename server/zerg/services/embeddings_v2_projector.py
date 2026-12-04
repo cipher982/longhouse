@@ -51,6 +51,7 @@ PROJECTOR_LEASE_SECONDS = max(300, int(os.getenv("LONGHOUSE_EMBEDDING_PROJECTOR_
 # not hold semantic search back.
 IMPORT_YIELD_STATES = frozenset({"importing", "backpressured"})
 IMPORT_YIELD_RECHECK_SECONDS = 15.0
+STORE_BINDING_RECHECK_SECONDS = 60.0
 # Projects whose sessions are machine-generated load-test fixtures rather than
 # work anyone will ever recall. Matching on project name is weaker than a flag on
 # the session record would be; it is what the bench harness actually distinguishes
@@ -74,6 +75,7 @@ class EmbeddingsV2Projector:
         self.search = search
         self.worker_id = worker_id or f"embeddings-v2:{RUNTIME_BOOT_ID}"
         self._bound_store_id: str | None = None
+        self._bound_checked_at: datetime | None = None
         self._import_checked_at: datetime | None = None
         self._import_active = False
 
@@ -136,6 +138,12 @@ class EmbeddingsV2Projector:
         return active
 
     async def _ensure_store_binding(self, observed_at: datetime) -> None:
+        if (
+            self._bound_store_id is not None
+            and self._bound_checked_at is not None
+            and 0 <= (observed_at - self._bound_checked_at).total_seconds() < STORE_BINDING_RECHECK_SECONDS
+        ):
+            return
         ping = await self.search.call("search.ping.v2")
         store_id = _uuid(ping.get("store_id"))
         generation = ping.get("schema_generation")
@@ -147,6 +155,7 @@ class EmbeddingsV2Projector:
                 {"projector": PROJECTOR, "store_id": store_id, "schema_generation": generation, "observed_at": observed_at.isoformat()},
             )
             self._bound_store_id = store_id
+        self._bound_checked_at = observed_at
 
     async def _run_claim(self, state: object, claim_token: str) -> None:
         session_id = state.get("session_id") if isinstance(state, dict) else None
@@ -185,6 +194,7 @@ class EmbeddingsV2Projector:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            self._bound_checked_at = None
             # A loaded local model/output contract failure will produce the
             # identical result on every retry and is quarantined. A cold model
             # has an async initializer in flight and must release this claim

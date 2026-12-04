@@ -6,6 +6,9 @@ See control-plane `docs/specs/host-normalized-transcripts.md`, Phase 3.
 from __future__ import annotations
 
 import json
+import time
+from dataclasses import dataclass
+from dataclasses import field
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -42,6 +45,20 @@ MAX_SHADOW_RAW_OBJECTS = 20_000
 # Leaves headroom under the 8 MiB catalogd frame for the response envelope.
 MAX_REBUILD_INPUT_BYTES = 6 * 1024 * 1024
 SHADOW_SESSION_COOLDOWN = timedelta(minutes=30)
+# Full-scan resync cadence for the incremental candidate cache; tiny DBs
+# (unit tests) always run the exact full scan.
+SHADOW_CANDIDATE_FULL_RESYNC_SECONDS = 900.0
+SHADOW_CANDIDATE_INCREMENTAL_MIN_SESSIONS = 250
+SHADOW_CANDIDATE_WATERMARK_OVERLAP = timedelta(seconds=5)
+
+
+@dataclass
+class _ShadowCandidateCache:
+    revision: str | None
+    pending: dict[str, tuple[str, int]] = field(default_factory=dict)
+    watermark_updated_at: datetime | None = None
+    last_full_scan_monotonic: float = 0.0
+    session_count_at_scan: int = 0
 
 
 def _rfc3339(value: object) -> str:
@@ -459,32 +476,121 @@ class RenderShadowMixin:
         A session compared in the last `SHADOW_SESSION_COOLDOWN` waits: each
         comparison rebuilds whole epochs, so rechecking a live session on every
         new envelope would cost the square of its length.
+
+        On large catalogs (1M+ raw objects), scanning the entire raw_objects
+        table every 2 s just to return `LIMIT 4` burns hours of CPU per day.
+        After one initial full scan per normalizer revision, keep an in-memory
+        pending set and incrementally recheck only sessions whose
+        `sessions.updated_at` moved since the last watermark plus the top
+        non-cooled pending sessions.
         """
         raw = RawObject.__table__
         shadow = RenderShadowEnvelope.__table__
-        recent = select(shadow.c.session_id).where(shadow.c.checked_at > datetime.now(UTC) - SHADOW_SESSION_COOLDOWN)
+        sessions = StorageSession.__table__
+        now_utc = datetime.now(UTC)
+        now_mono = time.monotonic()
+        cooldown_cutoff = now_utc - SHADOW_SESSION_COOLDOWN
+
+        unanswered_clause = or_(
+            shadow.c.envelope_id.is_(None),
+            shadow.c.outcome == "error",
+            and_(
+                literal(revision is not None),
+                shadow.c.outcome.in_(REVISION_BOUND_OUTCOMES),
+                shadow.c.normalizer_revision != (revision or ""),
+            ),
+        )
+
+        cache: _ShadowCandidateCache | None = getattr(self, "_shadow_candidate_cache", None)
+        needs_full_scan = (
+            cache is None
+            or cache.revision != revision
+            or cache.session_count_at_scan < SHADOW_CANDIDATE_INCREMENTAL_MIN_SESSIONS
+            or (now_mono - cache.last_full_scan_monotonic) >= SHADOW_CANDIDATE_FULL_RESYNC_SECONDS
+            or cache.watermark_updated_at is None
+        )
+
         with _read_snapshot(self.engine) as connection:
-            rows = connection.execute(
-                select(raw.c.session_id, raw.c.provider, func.max(raw.c.commit_seq).label("newest"))
-                .select_from(raw.outerjoin(shadow, shadow.c.envelope_id == raw.c.envelope_id))
-                .where(
-                    raw.c.retired_at.is_(None),
-                    raw.c.session_id.not_in(recent),
-                    or_(
-                        shadow.c.envelope_id.is_(None),
-                        shadow.c.outcome == "error",
-                        and_(
-                            literal(revision is not None),
-                            shadow.c.outcome.in_(REVISION_BOUND_OUTCOMES),
-                            shadow.c.normalizer_revision != (revision or ""),
-                        ),
-                    ),
+            recent_ids = {
+                str(row[0])
+                for row in connection.execute(select(shadow.c.session_id).where(shadow.c.checked_at > cooldown_cutoff).distinct()).all()
+            }
+
+            if needs_full_scan:
+                session_count = int(connection.execute(select(func.count()).select_from(sessions)).scalar_one() or 0)
+                if session_count < SHADOW_CANDIDATE_INCREMENTAL_MIN_SESSIONS:
+                    rows = connection.execute(
+                        select(raw.c.session_id, raw.c.provider, func.max(raw.c.commit_seq).label("newest"))
+                        .select_from(raw.outerjoin(shadow, shadow.c.envelope_id == raw.c.envelope_id))
+                        .where(
+                            raw.c.retired_at.is_(None),
+                            raw.c.session_id.not_in(recent_ids) if recent_ids else literal(True),
+                            unanswered_clause,
+                        )
+                        .group_by(raw.c.session_id, raw.c.provider)
+                        .order_by(func.max(raw.c.commit_seq).desc())
+                        .limit(limit)
+                    ).all()
+                    self._shadow_candidate_cache = None
+                    return {"sessions": [{"session_id": row[0], "provider": row[1]} for row in rows]}
+
+                max_updated = connection.execute(select(func.max(sessions.c.updated_at))).scalar_one_or_none()
+                all_rows = connection.execute(
+                    select(raw.c.session_id, raw.c.provider, func.max(raw.c.commit_seq).label("newest"))
+                    .select_from(raw.outerjoin(shadow, shadow.c.envelope_id == raw.c.envelope_id))
+                    .where(raw.c.retired_at.is_(None), unanswered_clause)
+                    .group_by(raw.c.session_id, raw.c.provider)
+                ).all()
+                cache = _ShadowCandidateCache(
+                    revision=revision,
+                    pending={str(row[0]): (str(row[1]), int(row[2] or 0)) for row in all_rows},
+                    watermark_updated_at=max_updated,
+                    last_full_scan_monotonic=now_mono,
+                    session_count_at_scan=session_count,
                 )
-                .group_by(raw.c.session_id, raw.c.provider)
-                .order_by(func.max(raw.c.commit_seq).desc())
-                .limit(limit)
-            ).all()
-        return {"sessions": [{"session_id": row[0], "provider": row[1]} for row in rows]}
+                self._shadow_candidate_cache = cache
+            else:
+                assert cache is not None and cache.watermark_updated_at is not None
+                since = cache.watermark_updated_at - SHADOW_CANDIDATE_WATERMARK_OVERLAP
+                updated_rows = connection.execute(
+                    select(sessions.c.session_id, sessions.c.updated_at).where(sessions.c.updated_at >= since)
+                ).all()
+                recheck_ids = {str(row[0]) for row in updated_rows}
+                for _sid, updated_at in updated_rows:
+                    if updated_at is not None and updated_at > cache.watermark_updated_at:
+                        cache.watermark_updated_at = updated_at
+
+                # Verify the highest-priority non-cooled pending sessions so
+                # already-answered sessions drop out immediately without a full scan.
+                eligible_pending = sorted(
+                    ((sid, seq) for sid, (_prov, seq) in cache.pending.items() if sid not in recent_ids),
+                    key=lambda item: item[1],
+                    reverse=True,
+                )
+                for sid, _seq in eligible_pending[: max(limit * 4, 16)]:
+                    recheck_ids.add(sid)
+
+                if recheck_ids:
+                    verified = connection.execute(
+                        select(raw.c.session_id, raw.c.provider, func.max(raw.c.commit_seq).label("newest"))
+                        .select_from(raw.outerjoin(shadow, shadow.c.envelope_id == raw.c.envelope_id))
+                        .where(
+                            raw.c.session_id.in_(recheck_ids),
+                            raw.c.retired_at.is_(None),
+                            unanswered_clause,
+                        )
+                        .group_by(raw.c.session_id, raw.c.provider)
+                    ).all()
+                    still_pending = {str(row[0]): (str(row[1]), int(row[2] or 0)) for row in verified}
+                    for sid in recheck_ids:
+                        if sid in still_pending:
+                            cache.pending[sid] = still_pending[sid]
+                        else:
+                            cache.pending.pop(sid, None)
+
+        eligible = [(sid, prov, seq) for sid, (prov, seq) in cache.pending.items() if sid not in recent_ids]
+        eligible.sort(key=lambda item: item[2], reverse=True)
+        return {"sessions": [{"session_id": sid, "provider": prov} for sid, prov, _seq in eligible[:limit]]}
 
     def record_render_shadow(self, *, results: tuple[dict[str, Any], ...]) -> dict[str, Any]:
         if not results:

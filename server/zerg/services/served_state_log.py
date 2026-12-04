@@ -42,6 +42,9 @@ def record_served_state(response: Any, *, surface: str) -> None:
     primary = presentation.primary
     activity = state.activity
     run = state.run
+    delegation = getattr(state, "delegation", None)
+    delegation_count = getattr(delegation, "count", None) if delegation is not None else None
+    anchor_iso = _iso(getattr(response, "timeline_anchor_at", None))
     signature = (
         primary.key if primary else None,
         primary.label if primary else None,
@@ -49,6 +52,10 @@ def record_served_state(response: Any, *, surface: str) -> None:
         presentation.signal.state if presentation.signal else None,
         run.id if run else None,
         run.lifecycle if run else None,
+        delegation_count,
+        # Track anchor changes while idle/non-working so an age jump ("Idle · 2m ago" -> "Idle · 6h ago")
+        # on the same run still emits a transition without spamming every active phase tick.
+        anchor_iso if (primary is None or primary.key not in {"thinking", "executing"}) else None,
     )
     key = (str(response.id), surface)
     with _lock:
@@ -62,7 +69,7 @@ def record_served_state(response: Any, *, surface: str) -> None:
             _last.popitem(last=False)
     logger.info(
         "served_state_transition session=%s surface=%s primary=%s label=%r tone=%s signal=%s "
-        "activity=%s/%s source=%s observed_at=%s run=%s/%s anchor=%s last_activity_at=%s commit_seq=%s was=%s",
+        "activity=%s/%s source=%s observed_at=%s delegation_count=%s run=%s/%s anchor=%s last_activity_at=%s commit_seq=%s was=%s",
         response.id,
         surface,
         signature[0],
@@ -73,9 +80,10 @@ def record_served_state(response: Any, *, surface: str) -> None:
         activity.raw_kind,
         activity.source,
         _iso(activity.observed_at),
+        delegation_count,
         signature[4],
         signature[5],
-        _iso(getattr(response, "timeline_anchor_at", None)),
+        anchor_iso,
         _iso(getattr(response, "last_activity_at", None)),
         state.commit_seq,
         None if previous is None else f"{previous[0]}:{previous[1]!r}",
