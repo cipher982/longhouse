@@ -22,7 +22,6 @@ import { toast } from "react-hot-toast";
 import { parseUTC } from "@/shared/lib/dateUtils";
 import { Button, EmptyState, Spinner } from "@/shared/ui";
 import { SessionChat, type SessionChatTarget } from "./chat/SessionChat";
-import { BackgroundTaskFrontier } from "./BackgroundTaskRoster";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { SessionContextPane } from "./SessionContextPane";
 import { SessionInfoDrawer } from "./SessionInfoDrawer";
@@ -1231,16 +1230,6 @@ function SessionDetailWorkspaceRoute({
             ) : null
           }
           listRef={attachTimelineList}
-          liveTail={
-            displaySession.session_state.disposition.state !== "closed" &&
-            (displaySession.session_state.delegation?.items?.length ?? 0) > 0 ? (
-              <BackgroundTaskFrontier
-                delegation={displaySession.session_state.delegation}
-                pendingBackgroundAgentCount={displaySession.pending_background_agent_count}
-                nowMs={nowMs}
-              />
-            ) : null
-          }
           dock={
             <div
               className="session-control-dock session-control-dock--bar"
