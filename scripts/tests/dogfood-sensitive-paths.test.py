@@ -88,6 +88,17 @@ class DogfoodSensitivePathsTests(unittest.TestCase):
         self.assertEqual(classifier.newest_live_preview_commit(self.repo.path, self.base, revert), revert)
         self.assertFalse(classifier.has_sensitive_paths(self.repo.path, edit, revert))
 
+    def test_record_released_version_commits_never_need_a_verdict(self) -> None:
+        # Cut Release pushes these with the workflow's token, so Terminal Truth never runs on one (2026-12-04:
+        # dogfood waited on c7d428dea until the gate timed out).
+        change = self.repo.commit({"engine/src/pi_print.rs": "a\n"}, "pi print")
+        record = self.repo.commit({"engine/Cargo.toml": "0.1.90\n", "server/pyproject.toml": "0.1.90\n"},
+                                  "Record released version 0.1.90")
+        later = self.repo.commit({"Makefile": "x\n"}, "makefile")
+        self.assertEqual(classifier.newest_live_preview_commit(self.repo.path, self.base, later), change)
+        self.assertIsNone(classifier.newest_live_preview_commit(self.repo.path, change, later))
+        self.assertIsNone(classifier.newest_live_preview_commit(self.repo.path, change, record))
+
     def test_the_cli_prints_the_commit_or_nothing_and_exits_2_when_it_cannot_decide(self) -> None:
         touched = self.repo.commit({"engine/src/omp_helm_launcher.rs": "x\n"}, "launcher")
         script = ROOT / "scripts" / "ops" / "dogfood_sensitive_paths.py"

@@ -16,6 +16,9 @@ import tomllib
 from pathlib import Path
 
 POLICY = Path(__file__).with_name("dogfood-sensitive-paths.toml")
+# Pushed by Cut Release with the workflow's token, which starts no workflow, so Terminal Truth never runs on one;
+# they change only version strings (cut_release.py RECORD_SUBJECT).
+RECORD_SUBJECT = "Record released version "
 
 
 def git(repo: str | Path, *args: str, check: bool = True) -> str:
@@ -118,14 +121,18 @@ def newest_live_preview_commit(repo: str | Path, base: str, head: str, policy: s
 
     A passing terminal-truth run on that commit tested the tree that contains every earlier live-preview change
     in the range, so it is the one commit whose status the promotion needs. Merge commits count by their own
-    changes (``--remerge-diff``), as in changed_paths.
+    changes (``--remerge-diff``), as in changed_paths. "Record released version" commits never count: no verdict
+    can exist for one, and they change no live-preview behavior.
     """
     base_sha, head_sha = resolve(repo, base), resolve(repo, head)
     patterns = [compile_glob(path) for path in load_live_preview_paths(policy)]
-    out = git(repo, "log", "--diff-merges=off", "--no-renames", "--name-only", "--format=%x01%H%x02%P", f"{base_sha}..{head_sha}")
+    out = git(repo, "log", "--diff-merges=off", "--no-renames", "--name-only", "--format=%x01%H%x02%P%x02%s",
+              f"{base_sha}..{head_sha}")
     for chunk in out.split("\x01")[1:]:  # newest first
         header, _, names = chunk.partition("\n")
-        sha, parents = header.split("\x02", 1)
+        sha, parents, subject = header.split("\x02", 2)
+        if subject.startswith(RECORD_SUBJECT):
+            continue
         if len(parents.split()) > 1:
             if len(parents.split()) > 2:
                 raise ValueError(f"{sha[:12]} is an octopus merge; its own changes cannot be measured")
