@@ -31,7 +31,11 @@ beside it. Its gates are in `scripts/ops/release_plan.py`. A **schema range**
 (`schema_paths` in `scripts/ops/dogfood-sensitive-paths.toml`, or an added or
 removed `*_GENERATION` marker under `server/zerg/catalogd/`) waits in Plan for
 green CI, then deploys dogfood only after the canary (and QA and Terminal Truth
-when they apply), because swapping the image back does not undo a migration. The
+when they apply), because swapping the image back does not undo a migration. Its
+dogfood deploy is schema-affecting: the control plane stops the tenant, takes a
+recovery point of the databases (content-addressed object stores are referenced,
+not copied), runs migrations, and if the candidate fails before reopen it restores
+the recovery point and restarts the old image. The
 planner decides this from the diff; an agent never has to. The control plane
 rolls back an image that fails readiness. A red main after a fast deploy is fixed
 forward. One release runs at a time and is never cancelled; a newer push replaces

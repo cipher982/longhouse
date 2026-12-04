@@ -130,6 +130,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("needs.qa.outputs.verdict == 'passed'", gated)
         self.assertIn("needs.qa.result == 'skipped'", gated)
         self.assertIn("tt-commit: ${{ needs.plan.outputs.tt_commit }}", gated)
+        # Only a schema range asks for the recovery point, migration and restore path; a rollback does not.
+        self.assertIn("schema-affecting: ${{ needs.plan.outputs.schema != '' && '1' || '0' }}", gated)
+        fast = re.search(r"^  dogfood:\n((?:    .*\n)+)", WORKFLOW, re.MULTILINE).group(1)
+        self.assertNotIn("schema-affecting", fast)
+        self.assertIn("RUNTIME_SCHEMA_AFFECTING: ${{ inputs.schema-affecting }}", DEPLOY_ACTION)
         # A live-preview change waits for its Terminal Truth verdict before anything is deployed.
         names = re.findall(r"^    - name: (.+)$", DEPLOY_ACTION, re.MULTILINE)
         self.assertLess(names.index("Terminal Truth verdict"), names.index("Deploy the exact image"))

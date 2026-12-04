@@ -102,6 +102,9 @@ main() {
   export LH_DEPLOYMENT_SCHEMA_VERSION="${RUNTIME_SCHEMA_VERSION:-}"
   export LH_DEPLOYMENT_SCHEMA_MIN_READER="${RUNTIME_SCHEMA_MIN_READER:-}"
   export LH_DEPLOYMENT_SCHEMA_MAX_READER="${RUNTIME_SCHEMA_MAX_READER:-}"
+  # 1: the control plane stops the tenant, takes a recovery point and runs migrations first, and restores
+  # it if the candidate fails before reopen (control plane: rollback_restore).
+  export LH_DEPLOYMENT_SCHEMA_AFFECTING="${RUNTIME_SCHEMA_AFFECTING:-0}"
   export LH_DEPLOYMENT_BUILD_IDENTITY="${RUNTIME_BUILD_IDENTITY:-}"
   export LH_DEPLOYMENT_SOURCE_WORKFLOW="${RUNTIME_SOURCE_WORKFLOW:-}"
   export LH_DEPLOYMENT_SOURCE_ORDER="${RUNTIME_SOURCE_ORDER:-}"

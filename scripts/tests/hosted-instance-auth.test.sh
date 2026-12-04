@@ -277,4 +277,13 @@ with tempfile.TemporaryDirectory(prefix="lh-ci-authority-") as directory:
     assert ci.stdout.strip() == b"workflow-authority", ci.stdout
 PY
 
+# Only an explicit schema-affecting release asks the control plane for its recovery point and migration path.
+export LH_DEPLOYMENT_SOURCE_SHA="$(printf 'b%.0s' {1..40})" LH_DEPLOYMENT_BUILD_IDENTITY="{}" LH_DEPLOYMENT_SOURCE_WORKFLOW="Release" \
+  LH_DEPLOYMENT_SOURCE_ORDER="1" LH_DEPLOYMENT_QUALIFICATION_ID="q" LH_DEPLOYMENT_SCHEMA_VERSION="5" \
+  LH_DEPLOYMENT_SCHEMA_MIN_READER="5" LH_DEPLOYMENT_SCHEMA_MAX_READER="5"
+plain_payload="$(LH_DEPLOYMENT_SCHEMA_AFFECTING= _lh_hosted_deployment_payload "ghcr.io/x/y@sha256:$(printf 'a%.0s' {1..64})" "[7]" 0)"
+[[ "$plain_payload" == *'"schema_affecting":false'* ]] || { echo "Expected a release to be non-schema by default: $plain_payload" >&2; exit 1; }
+schema_payload="$(LH_DEPLOYMENT_SCHEMA_AFFECTING=1 _lh_hosted_deployment_payload "ghcr.io/x/y@sha256:$(printf 'a%.0s' {1..64})" "[7]" 0)"
+[[ "$schema_payload" == *'"schema_affecting":true'* ]] || { echo "Expected LH_DEPLOYMENT_SCHEMA_AFFECTING=1 to mark the release: $schema_payload" >&2; exit 1; }
+
 echo "hosted-instance auth tests passed"

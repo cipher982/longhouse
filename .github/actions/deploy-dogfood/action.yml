@@ -22,6 +22,12 @@ inputs:
   qualified-by:
     description: What qualified this deploy, for the deployment reason
     required: true
+  schema-affecting:
+    description: >-
+      "1" when the range changes what the tenant's databases hold: the control plane stops the tenant, takes a
+      recovery point and migrates first, and restores it if the candidate fails before it is reopened
+    required: false
+    default: "0"
 
 runs:
   using: composite
@@ -62,6 +68,7 @@ runs:
         RUNTIME_DEPLOYMENT_IDEMPOTENCY_KEY: release-${{ github.run_id }}-${{ github.run_attempt }}-dogfood
         RUNTIME_DEPLOYMENT_REASON: release of ${{ inputs.sha }} (${{ inputs.qualified-by }})
         RUNTIME_BUILD_IDENTITY: ${{ inputs.build-identity }}
+        RUNTIME_SCHEMA_AFFECTING: ${{ inputs.schema-affecting }}
         REGISTRY_USERNAME: ${{ github.actor }}
         REGISTRY_PASSWORD: ${{ github.token }}
       run: ./scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "${{ inputs.image-ref }}"

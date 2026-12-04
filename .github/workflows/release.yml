@@ -81,6 +81,7 @@ jobs:
       sha: ${{ steps.plan.outputs.sha }}
       deploy: ${{ steps.plan.outputs.deploy }}
       gated: ${{ steps.plan.outputs.gated }}
+      schema: ${{ steps.plan.outputs.schema }}
       sensitive: ${{ steps.plan.outputs.sensitive }}
       tt_commit: ${{ steps.plan.outputs.tt_commit }}
       served: ${{ steps.plan.outputs.served }}
@@ -417,4 +418,6 @@ jobs:
           image-ref: ${{ needs.build.outputs.ref }}
           build-identity: ${{ needs.build.outputs.identity }}
           tt-commit: ${{ needs.plan.outputs.tt_commit }}
+          # A rollback takes this lane too but changes no schema: only a schema range sends schema_affecting.
+          schema-affecting: ${{ needs.plan.outputs.schema != '' && '1' || '0' }}
           qualified-by: schema lane; green CI and canary${{ needs.qa.result == 'success' && ' and QA' || '' }}

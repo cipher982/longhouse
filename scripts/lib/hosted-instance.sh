@@ -382,11 +382,12 @@ _lh_hosted_deployment_payload() {
     "${LH_DEPLOYMENT_SCHEMA_VERSION}" \
     "${LH_DEPLOYMENT_SCHEMA_MIN_READER}" \
     "${LH_DEPLOYMENT_SCHEMA_MAX_READER}" \
-    "${LH_DEPLOYMENT_REASON:-hosted release}" <<'PY'
+    "${LH_DEPLOYMENT_REASON:-hosted release}" \
+    "${LH_DEPLOYMENT_SCHEMA_AFFECTING:-0}" <<'PY'
 import json
 import sys
 
-image, target_ids_json, production, max_parallel, failure_threshold, source_sha, build_identity, workflow, source_order, qualification_id, schema, minimum, maximum, reason = sys.argv[1:]
+image, target_ids_json, production, max_parallel, failure_threshold, source_sha, build_identity, workflow, source_order, qualification_id, schema, minimum, maximum, reason, schema_affecting = sys.argv[1:]
 payload = {
     "image": image,
     # A JSON array, possibly empty. An explicit empty list (not an omitted
@@ -402,6 +403,7 @@ payload = {
     "schema_version": int(schema),
     "schema_min_reader": int(minimum),
     "schema_max_reader": int(maximum),
+    "schema_affecting": schema_affecting == "1",
     "reason": reason,
     # Only an explicit operator promotion advances the new-tenant default image.
     "production_promotion": production == "1",
