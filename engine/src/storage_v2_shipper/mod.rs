@@ -183,7 +183,17 @@ fn wire_body(
     pending: &PendingSourceEnvelope,
     capabilities: &StorageV2Capabilities,
 ) -> Result<Vec<u8>> {
-    if capabilities.host_render || !capabilities.render_item_facts {
+    wire_body_for_provider(pending, capabilities, None)
+}
+
+pub(super) fn wire_body_for_provider(
+    pending: &PendingSourceEnvelope,
+    capabilities: &StorageV2Capabilities,
+    provider: Option<&str>,
+) -> Result<Vec<u8>> {
+    let provider_needs_host_render_strip =
+        capabilities.host_render && provider.is_none_or(|name| HOST_RENDERS_ALONE.contains(&name));
+    if provider_needs_host_render_strip || !capabilities.render_item_facts {
         let stored = decode_zstd(&pending.request_body_zstd, "storage-v2 request body")?;
         if let Some(body) = rewritten_for_host(&stored, capabilities)? {
             let body = if capabilities.accepts_text_records() {

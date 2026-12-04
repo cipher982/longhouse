@@ -160,7 +160,11 @@ pub(crate) async fn ship_prepared_envelope(
         .ship_storage_v2_body(
             &capabilities.ingest_path,
             lane,
-            wire_body(&pending, capabilities)?,
+            super::wire_body_for_provider(
+                &pending,
+                capabilities,
+                Some(prepared.envelope.provider.as_str()),
+            )?,
             capabilities.envelope_body_encoding(),
             &pending.envelope_id,
             Some(request_timeout),

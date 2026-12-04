@@ -625,8 +625,8 @@ async fn adopt_parked_turn(
     let monitor = crate::turn_claims::register_monitor(&config.run_id);
     let monitored_invocation = invocation.clone();
     tokio::spawn(async move {
-        while monitored_invocation.state() != InvocationState::Closed {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+        if monitored_invocation.state() != InvocationState::Closed {
+            monitored_invocation.wait_stopped().await;
         }
         drop(monitor);
     });
@@ -708,8 +708,13 @@ async fn bind_wake_turn(
         Ok(())
     })?;
     sink.post_phase("thinking", None).await;
-    for event in wake.buffered_events {
-        sink.post_stream_event(event.sequence, event.value).await;
+    for (seq, event) in coalesce_stream_events_for_sink(
+        wake.buffered_events
+            .into_iter()
+            .map(|event| (event.sequence, event.value))
+            .collect(),
+    ) {
+        sink.post_stream_event(seq, event).await;
     }
     if let Some((_, snapshot)) = invocation.delegation_snapshot() {
         sink.post_delegation_snapshot(snapshot).await;
@@ -741,8 +746,8 @@ async fn bind_wake_turn(
     let monitor = crate::turn_claims::register_monitor(&config.run_id);
     let monitored_invocation = invocation.clone();
     tokio::spawn(async move {
-        while monitored_invocation.state() != InvocationState::Closed {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+        if monitored_invocation.state() != InvocationState::Closed {
+            monitored_invocation.wait_stopped().await;
         }
         drop(monitor);
     });
@@ -844,8 +849,13 @@ async fn bind_retained_wake_turn(
             Ok(())
         })?;
     sink.post_phase("thinking", None).await;
-    for event in wake.buffered_events {
-        sink.post_stream_event(event.sequence, event.value).await;
+    for (seq, event) in coalesce_stream_events_for_sink(
+        wake.buffered_events
+            .into_iter()
+            .map(|event| (event.sequence, event.value))
+            .collect(),
+    ) {
+        sink.post_stream_event(seq, event).await;
     }
     if let Some((_, snapshot)) = invocation.delegation_snapshot() {
         sink.post_delegation_snapshot(snapshot).await;
@@ -859,8 +869,8 @@ async fn bind_retained_wake_turn(
     let monitor = crate::turn_claims::register_monitor(&config.run_id);
     let monitored_invocation = invocation.clone();
     tokio::spawn(async move {
-        while monitored_invocation.state() != InvocationState::Closed {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+        if monitored_invocation.state() != InvocationState::Closed {
+            monitored_invocation.wait_stopped().await;
         }
         drop(monitor);
     });
@@ -1533,12 +1543,14 @@ async fn monitor_claude_print(
             }
         };
         let had_lines = !lines.is_empty();
+        let mut batched_stream_events: Vec<(u64, TurnBinding, Value)> = Vec::new();
         for bytes in lines {
             stream.seq += 1;
             let sequence = stream.seq;
             let event = match serde_json::from_slice::<Value>(&bytes) {
                 Ok(event) => event,
                 Err(error) => {
+                    flush_batched_stream_events(&sink, &mut batched_stream_events).await;
                     let binding = invocation.latest_turn();
                     sink.for_binding(&binding)
                         .post_decode_gap(sequence, &error.to_string(), &bytes)
@@ -1547,6 +1559,7 @@ async fn monitor_claude_print(
                 }
             };
             if let Err(error) = validate_stream_identity(&event, &invocation.provider_thread_id) {
+                flush_batched_stream_events(&sink, &mut batched_stream_events).await;
                 fail_active_turn(
                     &mut child,
                     &invocation,
@@ -1560,11 +1573,13 @@ async fn monitor_claude_print(
                 return;
             }
             if invocation.latest_turn().run_id != observed_run {
+                flush_batched_stream_events(&sink, &mut batched_stream_events).await;
                 observed_run = invocation.latest_turn().run_id;
                 stream.begin_turn();
             }
             let is_auth_failure = stream.observe(&event);
             if is_auth_failure {
+                flush_batched_stream_events(&sink, &mut batched_stream_events).await;
                 fail_active_turn(
                     &mut child,
                     &invocation,
@@ -1579,9 +1594,11 @@ async fn monitor_claude_print(
                 .await;
                 return;
             }
-            let is_result = event.get("type").and_then(Value::as_str) == Some("result");
+            let is_result = !has_parent_tool_use_id(&event)
+                && event.get("type").and_then(Value::as_str) == Some("result");
 
             if is_response_start(&event) && invocation.state() == InvocationState::Parked {
+                flush_batched_stream_events(&sink, &mut batched_stream_events).await;
                 stream.begin_turn();
                 if let Some(wake) = invocation.response_started(last_trigger.clone()) {
                     let wake_sink = sink.for_binding(&invocation.latest_turn());
@@ -1612,18 +1629,21 @@ async fn monitor_claude_print(
                     };
                 if defer_completion {
                     deferred_completion = Some(update);
-                } else if apply_registry_update(&invocation, &sink, update).await {
-                    close_invocation(&mut child, &invocation, &mut conversation_lock).await;
-                    return;
+                } else {
+                    flush_batched_stream_events(&sink, &mut batched_stream_events).await;
+                    if apply_registry_update(&invocation, &sink, update).await {
+                        close_invocation(&mut child, &invocation, &mut conversation_lock).await;
+                        return;
+                    }
                 }
             }
 
             if let Some((binding, event)) = invocation.route_stream_event(sequence, event) {
-                let event_sink = sink.for_binding(&binding);
-                event_sink.post_stream_event(sequence, event).await;
+                batched_stream_events.push((sequence, binding, event));
             }
 
             if is_result && invocation.state() == InvocationState::Parked {
+                flush_batched_stream_events(&sink, &mut batched_stream_events).await;
                 if let Some(update) = deferred_completion.take() {
                     if apply_registry_update(&invocation, &sink, update).await {
                         close_invocation(&mut child, &invocation, &mut conversation_lock).await;
@@ -1635,6 +1655,7 @@ async fn monitor_claude_print(
                 }
             }
             if is_result {
+                flush_batched_stream_events(&sink, &mut batched_stream_events).await;
                 let claim = crate::turn_claims::default_registry()
                     .and_then(|claims| claims.read(&invocation.latest_turn().run_id))
                     .ok();
@@ -1663,6 +1684,7 @@ async fn monitor_claude_print(
                 }
             }
         }
+        flush_batched_stream_events(&sink, &mut batched_stream_events).await;
 
         match exit_status {
             Ok(Some(status)) => {
@@ -2052,11 +2074,126 @@ impl ClaudePrintSink {
 /// main loop sat in a ten-minute tool read "Thinking" with the subagent's
 /// command, and an idle main loop read "Running a command". Subagent work is
 /// reported on the delegation axis (`background_tasks_changed`), not here.
-fn claude_phase_from_event(event: &Value) -> Option<(&'static str, Option<String>)> {
-    if event
+fn has_parent_tool_use_id(event: &Value) -> bool {
+    event
         .get("parent_tool_use_id")
         .is_some_and(|value| !value.is_null())
-    {
+}
+
+fn stream_event_delta_kind(event: &Value) -> Option<&str> {
+    if event.get("type").and_then(Value::as_str) != Some("stream_event") {
+        return None;
+    }
+    let inner = event.get("event")?;
+    if inner.get("type").and_then(Value::as_str) != Some("content_block_delta") {
+        return None;
+    }
+    inner
+        .get("delta")
+        .and_then(|delta| delta.get("type"))
+        .and_then(Value::as_str)
+}
+
+/// Coalesce consecutive text_delta / thinking_delta stream_events within one
+/// batch and drop subagent stream_events + partial tool JSON deltas that no
+/// server preview or phase consumer reads. Keeps exact text and thinking
+/// content while turning hundreds of per-token outbox files into one per batch.
+fn coalesce_stream_events_for_sink(events: Vec<(u64, Value)>) -> Vec<(u64, Value)> {
+    let mut out: Vec<(u64, Value)> = Vec::with_capacity(events.len());
+    for (seq, event) in events {
+        if event.get("type").and_then(Value::as_str) == Some("stream_event") {
+            if has_parent_tool_use_id(&event) {
+                continue;
+            }
+            match stream_event_delta_kind(&event) {
+                Some("input_json_delta") => continue,
+                Some("text_delta") => {
+                    if let (Some((prev_seq, prev_event)), Some(next_text)) = (
+                        out.last_mut(),
+                        event.pointer("/event/delta/text").and_then(Value::as_str),
+                    ) {
+                        if stream_event_delta_kind(prev_event) == Some("text_delta") {
+                            if let Some(prev_text) = prev_event
+                                .pointer_mut("/event/delta/text")
+                                .and_then(|value| match value {
+                                    Value::String(s) => Some(s),
+                                    _ => None,
+                                })
+                            {
+                                prev_text.push_str(next_text);
+                                *prev_seq = seq;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                Some("thinking_delta") => {
+                    if let (Some((prev_seq, prev_event)), Some(next_thinking)) = (
+                        out.last_mut(),
+                        event
+                            .pointer("/event/delta/thinking")
+                            .and_then(Value::as_str),
+                    ) {
+                        if stream_event_delta_kind(prev_event) == Some("thinking_delta") {
+                            if let Some(prev_thinking) = prev_event
+                                .pointer_mut("/event/delta/thinking")
+                                .and_then(|value| match value {
+                                    Value::String(s) => Some(s),
+                                    _ => None,
+                                })
+                            {
+                                prev_thinking.push_str(next_thinking);
+                                *prev_seq = seq;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push((seq, event));
+    }
+    out
+}
+
+async fn flush_batched_stream_events(
+    sink: &ClaudePrintSink,
+    pending: &mut Vec<(u64, TurnBinding, Value)>,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let drained = std::mem::take(pending);
+    let mut group_binding: Option<TurnBinding> = None;
+    let mut group_events: Vec<(u64, Value)> = Vec::new();
+    for (seq, binding, event) in drained {
+        if group_binding
+            .as_ref()
+            .is_some_and(|current| current.run_id != binding.run_id)
+        {
+            let active = group_binding.take().expect("checked");
+            let event_sink = sink.for_binding(&active);
+            for (cseq, cevent) in coalesce_stream_events_for_sink(std::mem::take(&mut group_events))
+            {
+                event_sink.post_stream_event(cseq, cevent).await;
+            }
+        }
+        if group_binding.is_none() {
+            group_binding = Some(binding);
+        }
+        group_events.push((seq, event));
+    }
+    if let Some(active) = group_binding {
+        let event_sink = sink.for_binding(&active);
+        for (cseq, cevent) in coalesce_stream_events_for_sink(group_events) {
+            event_sink.post_stream_event(cseq, cevent).await;
+        }
+    }
+}
+
+fn claude_phase_from_event(event: &Value) -> Option<(&'static str, Option<String>)> {
+    if has_parent_tool_use_id(event) {
         return None;
     }
     match event.get("type").and_then(Value::as_str) {
@@ -2086,6 +2223,9 @@ enum RegistryUpdate {
 }
 
 fn is_response_start(event: &Value) -> bool {
+    if has_parent_tool_use_id(event) {
+        return false;
+    }
     matches!(
         (
             event.get("type").and_then(Value::as_str),
@@ -2637,6 +2777,78 @@ mod tests {
         // Deltas outside an open message are ignored.
         let mut closed = ClaudeLiveProjection::default();
         assert!(closed.apply(&text_delta(0, "stray")).is_none());
+    }
+
+    #[test]
+    fn is_response_start_ignores_subagent_assistant_events() {
+        assert!(is_response_start(&json!({
+            "type": "assistant",
+            "parent_tool_use_id": null,
+        })));
+        assert!(!is_response_start(&json!({
+            "type": "assistant",
+            "parent_tool_use_id": "toolu_subagent_1",
+        })));
+        assert!(is_response_start(&json!({
+            "type": "system",
+            "subtype": "init",
+        })));
+    }
+
+    #[test]
+    fn coalesce_stream_events_merges_text_and_thinking_and_drops_noise() {
+        let subagent_delta = json!({
+            "type": "stream_event",
+            "parent_tool_use_id": "toolu_subagent_1",
+            "event": {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": "subagent"}
+            }
+        });
+        let input_json = stream_event(json!({
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "input_json_delta", "partial_json": "{\"cmd\":"}
+        }));
+        let think_a = stream_event(json!({
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "thinking_delta", "thinking": "step 1 "}
+        }));
+        let think_b = stream_event(json!({
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "thinking_delta", "thinking": "step 2"}
+        }));
+        let out = coalesce_stream_events_for_sink(vec![
+            (1, think_a),
+            (2, think_b),
+            (3, subagent_delta),
+            (4, input_json),
+            (5, text_delta(0, "Hello")),
+            (6, text_delta(0, ", ")),
+            (7, text_delta(0, "world")),
+            (8, stream_event(json!({"type": "message_stop"}))),
+        ]);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].0, 2);
+        assert_eq!(
+            out[0]
+                .1
+                .pointer("/event/delta/thinking")
+                .and_then(Value::as_str),
+            Some("step 1 step 2")
+        );
+        assert_eq!(out[1].0, 7);
+        assert_eq!(
+            out[1]
+                .1
+                .pointer("/event/delta/text")
+                .and_then(Value::as_str),
+            Some("Hello, world")
+        );
+        assert_eq!(out[2].0, 8);
     }
 
     #[test]

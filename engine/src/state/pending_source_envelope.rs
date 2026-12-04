@@ -264,7 +264,7 @@ pub fn load_for_path(
     conn: &Connection,
     source_path: &str,
 ) -> Result<Option<PendingSourceEnvelope>> {
-    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?;
     let loaded = tx
         .query_row(
             "SELECT source_epoch, source_path, range_start, range_end, envelope_id,
@@ -282,14 +282,15 @@ pub fn load_for_path(
         )
         .optional()
         .context("loading pending storage-v2 envelope by source path")?;
-    let hydrated = loaded
-        .map(|envelope| {
-            let root = crate::state::payload_store::root_for_connection(&tx)?;
-            hydrate_media_from(&root, envelope)
-        })
-        .transpose()?;
-    tx.commit()?;
-    Ok(hydrated)
+    let root = if loaded.is_some() {
+        Some(crate::state::payload_store::root_for_connection(&tx)?)
+    } else {
+        None
+    };
+    tx.finish()?;
+    loaded
+        .map(|envelope| hydrate_media_from(root.as_ref().expect("root loaded with row"), envelope))
+        .transpose()
 }
 
 /// Whether an envelope is waiting for this epoch, blocked or not, without
@@ -322,7 +323,7 @@ pub fn load_for_source(
     provider: &str,
     opaque_source_id: &str,
 ) -> Result<Option<PendingSourceEnvelope>> {
-    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?;
     let loaded = tx
         .query_row(
             "SELECT pending.source_epoch, pending.source_path, pending.range_start,
@@ -346,21 +347,22 @@ pub fn load_for_source(
         )
         .optional()
         .context("loading pending storage-v2 envelope by source identity")?;
-    let hydrated = loaded
-        .map(|envelope| {
-            let root = crate::state::payload_store::root_for_connection(&tx)?;
-            hydrate_media_from(&root, envelope)
-        })
-        .transpose()?;
-    tx.commit()?;
-    Ok(hydrated)
+    let root = if loaded.is_some() {
+        Some(crate::state::payload_store::root_for_connection(&tx)?)
+    } else {
+        None
+    };
+    tx.finish()?;
+    loaded
+        .map(|envelope| hydrate_media_from(root.as_ref().expect("root loaded with row"), envelope))
+        .transpose()
 }
 
 pub fn load_for_epoch(
     conn: &Connection,
     source_epoch: Uuid,
 ) -> Result<Option<PendingSourceEnvelope>> {
-    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?;
     let loaded = tx
         .query_row(
             "SELECT source_epoch, source_path, range_start, range_end, envelope_id,
@@ -376,14 +378,15 @@ pub fn load_for_epoch(
         )
         .optional()
         .context("loading pending storage-v2 envelope by source epoch")?;
-    let hydrated = loaded
-        .map(|envelope| {
-            let root = crate::state::payload_store::root_for_connection(&tx)?;
-            hydrate_media_from(&root, envelope)
-        })
-        .transpose()?;
-    tx.commit()?;
-    Ok(hydrated)
+    let root = if loaded.is_some() {
+        Some(crate::state::payload_store::root_for_connection(&tx)?)
+    } else {
+        None
+    };
+    tx.finish()?;
+    loaded
+        .map(|envelope| hydrate_media_from(root.as_ref().expect("root loaded with row"), envelope))
+        .transpose()
 }
 
 /// List exact-retry work that must be rescheduled after a process restart.
@@ -3820,6 +3823,35 @@ mod tests {
         assert_eq!(audit.1, "fixture host replacement proof");
         assert_eq!(audit.2, body_digest(&pending.request_body_zstd));
         assert_eq!(audit.3, pending.request_body_zstd.len() as i64);
+    }
+
+    #[test]
+    fn load_for_reads_do_not_block_on_concurrent_writer_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("state.db");
+        let mut writer = crate::state::db::open_db(Some(&db_path)).unwrap();
+        let reader = crate::state::db::open_connection(&db_path).unwrap();
+        reader
+            .busy_timeout(std::time::Duration::from_millis(50))
+            .unwrap();
+
+        let epoch = Uuid::new_v4();
+        register_epoch(&writer, epoch, "claude");
+        let pending = candidate(epoch, "/tmp/concurrent.jsonl");
+        let _ = persist_or_load(&mut writer, &pending).unwrap();
+
+        // Hold an active SQLite write lock on `writer`. Pure reads on `reader`
+        // must succeed immediately under WAL without acquiring a write lock.
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let by_path = super::load_for_path(&reader, "/tmp/concurrent.jsonl").unwrap();
+        let by_source =
+            super::load_for_source(&reader, "claude", &format!("source-{epoch}")).unwrap();
+        let by_epoch = super::load_for_epoch(&reader, epoch).unwrap();
+        writer.execute_batch("ROLLBACK").unwrap();
+
+        assert_eq!(by_path.unwrap().source_epoch, epoch);
+        assert_eq!(by_source.unwrap().source_epoch, epoch);
+        assert_eq!(by_epoch.unwrap().source_epoch, epoch);
     }
 
     /// Register the epoch a pending row points at.
