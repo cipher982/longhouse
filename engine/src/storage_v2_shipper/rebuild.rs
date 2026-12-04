@@ -1657,6 +1657,17 @@ mod tests {
     /// Ship a store, grow it by one turn, ship again. `managed` binds it to a
     /// launch with hook receipts whose last turn failed.
     fn run_cursor_case(batch: u64, prompt_history: bool, managed: bool) -> CursorCase {
+        run_cursor_case_with_label(batch, prompt_history, managed, None)
+    }
+
+    /// `hatch_caller`, when set, writes the launch label Hatch writes for a
+    /// Cursor run it started, naming that caller.
+    fn run_cursor_case_with_label(
+        batch: u64,
+        prompt_history: bool,
+        managed: bool,
+        hatch_caller: Option<&str>,
+    ) -> CursorCase {
         let _guard = crate::console_adapter::agent_state_guard();
         let dir = tempfile::tempdir().unwrap();
         let store_dir = dir
@@ -1680,6 +1691,19 @@ mod tests {
                 store_dir.join("prompt_history.json"),
                 serde_json::to_vec(&serde_json::json!(["do work", "keep going", "unrelated"]))
                     .unwrap(),
+            )
+            .unwrap();
+        }
+        if let Some(caller) = hatch_caller {
+            let label_dir = dir
+                .path()
+                .join("longhouse/provider-session-metadata/cursor");
+            fs::create_dir_all(&label_dir).unwrap();
+            fs::write(
+                label_dir.join(format!("{CURSOR_CONVERSATION}.json")),
+                format!(
+                    r#"{{"provider":"cursor","provider_session_id":"{CURSOR_CONVERSATION}","origin_kind":"hatch_automation","launch_actor":"automation","launch_surface":"hatch","hatch_run_id":"hatch_cursor","parent_longhouse_session_id":"{caller}"}}"#
+                ),
             )
             .unwrap();
         }
@@ -1862,5 +1886,46 @@ mod tests {
                 "stripping {field} from the witness did not change the rebuild"
             );
         }
+    }
+
+    /// A `hatch grok` run lands in the Cursor store like any conversation.
+    /// Hatch's label must hide it under its caller, and the host must reach
+    /// the same answer from the witness alone.
+    #[test]
+    fn cursor_store_hatch_run_is_labelled_and_rebuilds() {
+        let caller = "135de895-2fb9-4901-b961-a20dbd3278f0";
+        let case = run_cursor_case_with_label(u64::MAX / 2, false, false, Some(caller));
+        assert!(!case.envelopes.is_empty());
+        for envelope in &case.envelopes {
+            let session = &envelope.session;
+            assert_eq!(session.origin_kind.as_deref(), Some("hatch_automation"));
+            assert_eq!(session.launch_actor.as_deref(), Some("automation"));
+            assert_eq!(session.launch_surface.as_deref(), Some("hatch"));
+            assert!(session.hidden_from_default_timeline);
+            assert_eq!(session.parent_longhouse_session_id.as_deref(), Some(caller));
+            assert_eq!(
+                envelope.facts[0].payload["cursor"]["launch_label"]["hatch_run_id"].as_str(),
+                Some("hatch_cursor")
+            );
+        }
+        assert!(cursor_rebuild_mismatches(&case.envelopes).is_empty());
+        let mut stripped = case.envelopes.clone();
+        for envelope in &mut stripped {
+            envelope.facts[0].payload["cursor"]
+                .as_object_mut()
+                .unwrap()
+                .remove("launch_label");
+        }
+        assert!(
+            !cursor_rebuild_mismatches(&stripped).is_empty(),
+            "the witness label must decide the rebuilt origin"
+        );
+
+        // Without a label the same store stays an ordinary Cursor session.
+        let plain = run_cursor_case(u64::MAX / 2, false, false);
+        assert!(plain
+            .envelopes
+            .iter()
+            .all(|envelope| envelope.session.origin_kind.as_deref() == Some("cursor_store")));
     }
 }

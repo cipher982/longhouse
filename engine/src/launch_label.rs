@@ -104,6 +104,29 @@ pub fn apply_label(metadata: &mut SessionMetadata, label: &LaunchLabel) {
     metadata.parent_thread_id = label.parent_thread_id.clone();
 }
 
+/// Apply a label to the session facts a non-file source builds itself (the
+/// Cursor store). Such a source has no transcript origin to defer to, so the
+/// label decides the origin, launch actor, surface and calling session.
+pub fn apply_label_to_facts(
+    facts: &mut crate::shipping::storage_v2::StorageV2SessionFacts,
+    label: &LaunchLabel,
+) {
+    let hatch = label.origin_kind == "hatch_automation";
+    facts.origin_kind = Some(label.origin_kind.clone());
+    facts.launch_actor = Some(
+        label
+            .launch_actor
+            .clone()
+            .unwrap_or_else(|| "automation".to_string()),
+    );
+    facts.launch_surface = label
+        .launch_surface
+        .clone()
+        .or_else(|| hatch.then(|| "hatch".to_string()));
+    facts.hidden_from_default_timeline = true;
+    facts.parent_longhouse_session_id = label.parent_longhouse_session_id.clone();
+}
+
 fn is_safe_component(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 200
