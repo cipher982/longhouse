@@ -24,6 +24,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
+import jwt
 import pytest
 from sqlalchemy.orm import Session
 
@@ -164,6 +165,18 @@ async def test_rust_runtime_matches_python_catalog_projection(daemon_paths):
             },
         )
 
+        test_jwt_secret = "rust-runtime-parity-test-secret-32bytes"
+        session_cookie = jwt.encode(
+            {
+                "sub": str(OWNER_ID),
+                "email": "owner@example.com",
+                "typ": "session",
+                "exp": int((datetime.now(UTC) + timedelta(minutes=10)).timestamp()),
+            },
+            test_jwt_secret,
+            algorithm="HS256",
+        )
+
         proc = subprocess.Popen(
             [
                 str(binary),
@@ -171,8 +184,8 @@ async def test_rust_runtime_matches_python_catalog_projection(daemon_paths):
                 f"127.0.0.1:{port}",
                 "--catalog-socket",
                 str(socket_path),
-                "--owner-id",
-                str(OWNER_ID),
+                "--jwt-secret",
+                test_jwt_secret,
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -195,8 +208,22 @@ async def test_rust_runtime_matches_python_catalog_projection(daemon_paths):
             assert health["status"] == "healthy"
             assert health["catalog"]["ready"] is True
 
+            readyz = await http.get("/api/readyz")
+            assert readyz.status_code == 200
+            assert readyz.json()["catalog_ready"] is True
+
+            # Unauthenticated request must fail closed with 401.
+            unauth = await http.get("/api/timeline/sessions")
+            assert unauth.status_code == 401
+
+            auth_headers = {"Cookie": f"__Host-lh_session={session_cookie}"}
+
             # Compare Rust GET /api/timeline/sessions against Python projection.
-            rust_timeline_resp = await http.get("/api/timeline/sessions", params={"limit": 50, "days_back": 14})
+            rust_timeline_resp = await http.get(
+                "/api/timeline/sessions",
+                params={"limit": 50, "days_back": 14},
+                headers=auth_headers,
+            )
             assert rust_timeline_resp.status_code == 200, rust_timeline_resp.text
             rust_timeline = rust_timeline_resp.json()
 
@@ -228,7 +255,7 @@ async def test_rust_runtime_matches_python_catalog_projection(daemon_paths):
             assert rust_state["activity"]["tool"] == "Bash"
 
             # Compare Rust GET /api/timeline/sessions/{id} against Python shadow read.
-            rust_detail_resp = await http.get(f"/api/timeline/sessions/{session_id}")
+            rust_detail_resp = await http.get(f"/api/timeline/sessions/{session_id}", headers=auth_headers)
             assert rust_detail_resp.status_code == 200, rust_detail_resp.text
             rust_detail = rust_detail_resp.json()
 

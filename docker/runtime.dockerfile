@@ -213,6 +213,34 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && /out/longhouse-engine build-identity --json
 
 # =============================================================================
+# Rust Runtime Host strangler front-end (`longhouse-runtime`).
+# Speaks catalogd over pooled LHR2 UDS sockets with zero SQLite ownership conflict.
+# =============================================================================
+FROM rust:1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS runtime-host-builder
+WORKDIR /src
+COPY runtime-host/Cargo.toml runtime-host/Cargo.lock runtime-host/
+COPY runtime-host/crates/longhouse-core/Cargo.toml runtime-host/crates/longhouse-core/
+COPY runtime-host/crates/longhouse-runtime/Cargo.toml runtime-host/crates/longhouse-runtime/
+COPY .cargo/config.toml .cargo/
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target-rh,sharing=locked \
+    mkdir -p runtime-host/crates/longhouse-core/src/bin runtime-host/crates/longhouse-runtime/src \
+    && printf '' > runtime-host/crates/longhouse-core/src/lib.rs \
+    && printf 'fn main() {}\n' > runtime-host/crates/longhouse-core/src/bin/golden_parity.rs \
+    && printf 'fn main() {}\n' > runtime-host/crates/longhouse-runtime/src/main.rs \
+    && CARGO_TARGET_DIR=/src/target-rh cargo build --manifest-path runtime-host/Cargo.toml \
+        --locked --profile ci --bin longhouse-runtime \
+    && rm -rf runtime-host/crates/longhouse-core/src runtime-host/crates/longhouse-runtime/src
+COPY runtime-host/crates/ runtime-host/crates/
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target-rh,sharing=locked \
+    find runtime-host -type f \( -name '*.rs' -o -name Cargo.toml \) -exec touch {} + \
+    && CARGO_TARGET_DIR=/src/target-rh cargo build --manifest-path runtime-host/Cargo.toml \
+        --locked --profile ci --bin longhouse-runtime \
+    && install -D -m 0755 /src/target-rh/ci/longhouse-runtime /out/longhouse-runtime \
+    && /out/longhouse-runtime --help > /dev/null
+
+# =============================================================================
 # Stage 4: Production Runtime
 # =============================================================================
 FROM python-base AS production
@@ -258,8 +286,10 @@ COPY --link --chown=1000:1000 server/ /app/
 # 5. The frontend dist, where the backend expects it.
 COPY --link --chown=1000:1000 --from=frontend-builder /app/web/dist /app/web/dist
 COPY --link --from=engine-builder /out/longhouse-engine /usr/local/bin/longhouse-engine
-# Prove the normalizer runs on this base image (glibc, loader), not only in the builder.
-RUN echo '{}' | /usr/local/bin/longhouse-engine normalize-worker | grep -q '"error":"bad request'
+COPY --link --from=runtime-host-builder /out/longhouse-runtime /usr/local/bin/longhouse-runtime
+# Prove both Rust binaries run on this base image (glibc, loader), not only in the builders.
+RUN echo '{}' | /usr/local/bin/longhouse-engine normalize-worker | grep -q '"error":"bad request' \
+    && /usr/local/bin/longhouse-runtime --help > /dev/null
 
 # Create the durable Runtime Host data root. User uploads live below this
 # volume; application source remains immutable and replaceable.

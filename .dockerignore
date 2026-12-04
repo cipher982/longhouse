@@ -58,6 +58,12 @@ engine/*
 !engine/assets/**
 !engine/src/
 !engine/src/**
+!runtime-host/
+runtime-host/*
+!runtime-host/Cargo.toml
+!runtime-host/Cargo.lock
+!runtime-host/crates/
+!runtime-host/crates/**
 !.cargo/
 .cargo/*
 !.cargo/config.toml

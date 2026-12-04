@@ -83,7 +83,10 @@ export function settleRunningTools(
   session: Pick<AgentSession, "provider" | "runtime_display" | "session_state"> | null,
 ): AgentSessionProjectionItem[] {
   if (!session) return items;
-  const closed = session.runtime_display?.lifecycle === "closed";
+  const closed =
+    session.session_state?.disposition?.state != null
+      ? session.session_state.disposition.state === "closed"
+      : session.runtime_display?.lifecycle === "closed";
   const cursorRunEnded =
     session.provider === "cursor" && session.session_state?.run?.lifecycle === "ended";
   if (!closed && !cursorRunEnded) return items;
@@ -934,7 +937,9 @@ export function useSessionWorkspace(
   );
 
   const settleMode =
-    session?.runtime_display?.lifecycle === "closed"
+    (session?.session_state?.disposition?.state != null
+      ? session.session_state.disposition.state === "closed"
+      : session?.runtime_display?.lifecycle === "closed")
       ? "closed"
       : session?.provider === "cursor" && session?.session_state?.run?.lifecycle === "ended"
         ? "cursor_ended"

@@ -9,7 +9,10 @@
 //!   exposes live parity + latency telemetry at `GET /_rust/metrics`
 //! - Transparent fallback reverse proxy for all unmigrated routes
 
+mod auth;
+
 use anyhow::Result;
+use auth::{authenticate_headers, AuthConfig, AuthOutcome};
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -18,6 +21,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use chrono::Utc;
 use clap::Parser;
+use futures_util::TryStreamExt;
 use longhouse_core::catalog_rpc::CatalogClient;
 use longhouse_core::state_projector::project_catalog_session_facts;
 use serde::Deserialize;
@@ -45,6 +49,12 @@ struct Cli {
     shadow_compare: bool,
     #[arg(long, env = "LONGHOUSE_OWNER_ID", default_value_t = 1)]
     owner_id: i64,
+    #[arg(long, env = "AUTH_DISABLED", default_value_t = false)]
+    auth_disabled: bool,
+    #[arg(long, env = "LONGHOUSE_ALLOW_PUBLIC_NO_AUTH", default_value_t = false)]
+    allow_public_no_auth: bool,
+    #[arg(long, env = "JWT_SECRET")]
+    jwt_secret: Option<String>,
 }
 
 struct CachedTitleHealth {
@@ -57,6 +67,7 @@ struct ShadowMetrics {
     compared_sessions: AtomicU64,
     exact_session_matches: AtomicU64,
     session_mismatches: AtomicU64,
+    skipped_console_sessions: AtomicU64,
     rust_timeline_calls: AtomicU64,
     rust_timeline_total_us: AtomicU64,
     upstream_timeline_total_us: AtomicU64,
@@ -67,7 +78,7 @@ struct AppState {
     catalog: CatalogClient,
     upstream: Option<String>,
     shadow_compare: bool,
-    owner_id: i64,
+    auth: AuthConfig,
     http: reqwest::Client,
     title_health_cache: Arc<RwLock<Option<CachedTitleHealth>>>,
     metrics: Arc<ShadowMetrics>,
@@ -99,10 +110,44 @@ async fn metrics_handler(State(state): State<AppState>) -> impl IntoResponse {
         "compared_sessions": state.metrics.compared_sessions.load(Ordering::Relaxed),
         "exact_session_matches": state.metrics.exact_session_matches.load(Ordering::Relaxed),
         "session_mismatches": state.metrics.session_mismatches.load(Ordering::Relaxed),
+        "skipped_console_sessions": state.metrics.skipped_console_sessions.load(Ordering::Relaxed),
         "rust_timeline_calls": calls,
         "rust_timeline_mean_ms": if calls > 0 { (rust_us as f64) / (calls as f64) / 1000.0 } else { 0.0 },
         "upstream_timeline_mean_ms": if calls > 0 { (py_us as f64) / (calls as f64) / 1000.0 } else { 0.0 },
     }))
+}
+
+async fn readyz_handler(State(state): State<AppState>) -> impl IntoResponse {
+    match state.catalog.call("ping.v2", json!({})).await {
+        Ok(ping_body)
+            if ping_body
+                .get("ready")
+                .and_then(Value::as_bool)
+                .unwrap_or(false) =>
+        {
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "status": "ready",
+                    "catalog_ready": true,
+                })),
+            )
+        }
+        Ok(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "status": "not_ready",
+                "catalog_ready": false,
+            })),
+        ),
+        Err(err) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "status": "not_ready",
+                "error": err.to_string(),
+            })),
+        ),
+    }
 }
 
 async fn health_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -163,6 +208,7 @@ async fn cached_title_health(state: &AppState) -> Value {
 
 async fn project_timeline_page_rust(
     state: &AppState,
+    owner_id: i64,
     params: &TimelineQuery,
 ) -> Result<(Value, u64), (StatusCode, Value)> {
     let started = Instant::now();
@@ -178,7 +224,7 @@ async fn project_timeline_page_rust(
         "days_back": params.days_back.unwrap_or(14).clamp(1, 3650),
         "limit": params.limit.unwrap_or(40).clamp(1, 200),
         "offset": params.offset.unwrap_or(0).clamp(0, 1_000_000),
-        "owner_id": state.owner_id,
+        "owner_id": owner_id,
         "include_state_heads": true,
     });
     let snapshot = state
@@ -279,25 +325,49 @@ async fn timeline_sessions_handler(
     Query(query): Query<TimelineQuery>,
     req: Request,
 ) -> Response {
+    let owner_id = match authenticate_headers(req.headers(), &state.auth) {
+        AuthOutcome::Authenticated { owner_id } => owner_id,
+        AuthOutcome::DelegateToUpstream => {
+            return proxy_fallback(State(state), req).await;
+        }
+        AuthOutcome::Unauthorized(reason) => {
+            if state.shadow_compare && state.upstream.is_some() {
+                return proxy_fallback(State(state), req).await;
+            }
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"detail": format!("Not authenticated ({reason})")})),
+            )
+                .into_response();
+        }
+    };
+
     if state.shadow_compare && state.upstream.is_some() {
         let up_started = Instant::now();
-        let (rust_res, up_res) = tokio::join!(
-            project_timeline_page_rust(&state, &query),
-            forward_to_upstream(&state, req)
-        );
+        let up_res = forward_to_upstream_buffered(&state, req).await;
         let up_us = up_started.elapsed().as_micros() as u64;
         state
             .metrics
             .upstream_timeline_total_us
             .fetch_add(up_us, Ordering::Relaxed);
 
-        if let (Ok((rust_body, rust_us)), Ok((status, headers, up_bytes))) = (rust_res, up_res) {
-            if let Ok(up_json) = serde_json::from_slice::<Value>(&up_bytes) {
-                compare_timeline_shadow(&state, &rust_body, &up_json, rust_us, up_us);
-            }
+        if let Ok((status, headers, up_bytes)) = up_res {
+            // Run shadow projection & parity comparison off the client's critical path.
+            let bg_state = state.clone();
+            let bg_bytes = up_bytes.clone();
+            tokio::spawn(async move {
+                if let (Ok((rust_body, rust_us)), Ok(up_json)) = (
+                    project_timeline_page_rust(&bg_state, owner_id, &query).await,
+                    serde_json::from_slice::<Value>(&bg_bytes),
+                ) {
+                    compare_timeline_shadow(&bg_state, &rust_body, &up_json, rust_us, up_us);
+                }
+            });
             let mut out = Response::builder().status(status);
             for (k, v) in headers.iter() {
-                out = out.header(k, v);
+                if !is_hop_by_hop(k.as_str()) {
+                    out = out.header(k, v);
+                }
             }
             return out
                 .body(Body::from(up_bytes))
@@ -310,7 +380,7 @@ async fn timeline_sessions_handler(
             .into_response();
     }
 
-    match project_timeline_page_rust(&state, &query).await {
+    match project_timeline_page_rust(&state, owner_id, &query).await {
         Ok((body, _)) => (StatusCode::OK, Json(body)).into_response(),
         Err((code, body)) => (code, Json(body)).into_response(),
     }
@@ -319,14 +389,36 @@ async fn timeline_sessions_handler(
 async fn timeline_session_detail_handler(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
+    req: Request,
 ) -> Response {
+    let owner_id = match authenticate_headers(req.headers(), &state.auth) {
+        AuthOutcome::Authenticated { owner_id } => owner_id,
+        AuthOutcome::DelegateToUpstream => {
+            return proxy_fallback(State(state), req).await;
+        }
+        AuthOutcome::Unauthorized(reason) => {
+            if state.shadow_compare && state.upstream.is_some() {
+                return proxy_fallback(State(state), req).await;
+            }
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"detail": format!("Not authenticated ({reason})")})),
+            )
+                .into_response();
+        }
+    };
+
+    if state.shadow_compare && state.upstream.is_some() {
+        return proxy_fallback(State(state), req).await;
+    }
+
     let res = state
         .catalog
         .call(
             "session.shadow_state.read.v2",
             json!({
                 "session_id": session_id,
-                "owner_id": state.owner_id,
+                "owner_id": owner_id,
             }),
         )
         .await;
@@ -409,6 +501,7 @@ fn compare_timeline_shadow(
     let mut compared = 0u64;
     let mut matched = 0u64;
     let mut mismatched = 0u64;
+    let mut skipped_console = 0u64;
     if let Some(arr) = rust_body.get("sessions").and_then(Value::as_array) {
         for r_item in arr {
             let Some(id) = r_item
@@ -421,6 +514,13 @@ fn compare_timeline_shadow(
             let Some(u_item) = up_by_id.get(id) else {
                 continue;
             };
+            // Console control action gates currently depend on Python's in-process
+            // MachineControlChannelRegistry; exclude console rows until those
+            // presence booleans are published into the catalog snapshot.
+            if r_item.pointer("/head/origin_kind").and_then(Value::as_str) == Some("console") {
+                skipped_console += 1;
+                continue;
+            }
             compared += 1;
             let r_state = r_item
                 .pointer("/head/session_state")
@@ -451,20 +551,39 @@ fn compare_timeline_shadow(
         .metrics
         .session_mismatches
         .fetch_add(mismatched, Ordering::Relaxed);
+    state
+        .metrics
+        .skipped_console_sessions
+        .fetch_add(skipped_console, Ordering::Relaxed);
     tracing::info!(
         compared,
         matched,
         mismatched,
+        skipped_console,
         rust_ms = (rust_us as f64) / 1000.0,
         python_ms = (up_us as f64) / 1000.0,
         "shadow_compare timeline batch"
     );
 }
 
-async fn forward_to_upstream(
+fn is_hop_by_hop(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailers"
+            | "transfer-encoding"
+            | "upgrade"
+    )
+}
+
+async fn send_upstream_request(
     state: &AppState,
     req: Request,
-) -> Result<(StatusCode, HeaderMap, axum::body::Bytes), String> {
+) -> Result<reqwest::Response, String> {
     let upstream = state
         .upstream
         .as_deref()
@@ -482,11 +601,18 @@ async fn forward_to_upstream(
         .map_err(|err| err.to_string())?;
     let mut builder = state.http.request(method, url).body(body_bytes);
     for (name, value) in headers.iter() {
-        if name != axum::http::header::HOST {
+        if name != axum::http::header::HOST && !is_hop_by_hop(name.as_str()) {
             builder = builder.header(name, value);
         }
     }
-    let resp = builder.send().await.map_err(|err| err.to_string())?;
+    builder.send().await.map_err(|err| err.to_string())
+}
+
+async fn forward_to_upstream_buffered(
+    state: &AppState,
+    req: Request,
+) -> Result<(StatusCode, HeaderMap, axum::body::Bytes), String> {
+    let resp = send_upstream_request(state, req).await?;
     let status = resp.status();
     let resp_headers = resp.headers().clone();
     let bytes = resp.bytes().await.map_err(|err| err.to_string())?;
@@ -501,13 +627,19 @@ async fn proxy_fallback(State(state): State<AppState>, req: Request) -> Response
         )
             .into_response();
     }
-    match forward_to_upstream(&state, req).await {
-        Ok((status, headers, bytes)) => {
+    match send_upstream_request(&state, req).await {
+        Ok(resp) => {
+            let status = resp.status();
+            let headers = resp.headers().clone();
+            let stream = resp.bytes_stream().map_err(std::io::Error::other);
             let mut out = Response::builder().status(status);
             for (k, v) in headers.iter() {
-                out = out.header(k, v);
+                if !is_hop_by_hop(k.as_str()) && !k.as_str().eq_ignore_ascii_case("content-length")
+                {
+                    out = out.header(k, v);
+                }
             }
-            out.body(Body::from(bytes))
+            out.body(Body::from_stream(stream))
                 .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
         }
         Err(err) => (
@@ -518,10 +650,36 @@ async fn proxy_fallback(State(state): State<AppState>, req: Request) -> Response
     }
 }
 
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
     let cli = Cli::parse();
+    if cli.auth_disabled && !cli.bind.ip().is_loopback() && !cli.allow_public_no_auth {
+        anyhow::bail!(
+            "refusing to bind {} with AUTH_DISABLED=true without LONGHOUSE_ALLOW_PUBLIC_NO_AUTH=1",
+            cli.bind
+        );
+    }
     let catalog = CatalogClient::new(
         &cli.catalog_socket,
         cli.reader_socket.as_deref(),
@@ -531,7 +689,11 @@ async fn main() -> Result<()> {
         catalog,
         upstream: cli.upstream,
         shadow_compare: cli.shadow_compare,
-        owner_id: cli.owner_id,
+        auth: AuthConfig {
+            auth_disabled: cli.auth_disabled,
+            jwt_secret: cli.jwt_secret,
+            default_owner_id: cli.owner_id,
+        },
         http: reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .pool_idle_timeout(Duration::from_secs(60))
@@ -541,6 +703,7 @@ async fn main() -> Result<()> {
     };
     let app = Router::new()
         .route("/api/health", get(health_handler))
+        .route("/api/readyz", get(readyz_handler))
         .route("/api/timeline/sessions", get(timeline_sessions_handler))
         .route(
             "/api/timeline/sessions/{session_id}",
@@ -552,6 +715,8 @@ async fn main() -> Result<()> {
 
     let listener = tokio::net::TcpListener::bind(cli.bind).await?;
     tracing::info!(bind = %cli.bind, "longhouse-runtime listening");
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
     Ok(())
 }

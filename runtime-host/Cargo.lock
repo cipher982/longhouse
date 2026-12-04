@@ -815,10 +815,13 @@ version = "0.1.88"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "clap",
+ "futures-util",
  "longhouse-core",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "tokio",
