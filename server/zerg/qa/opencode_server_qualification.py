@@ -52,7 +52,7 @@ def opencode_server_contract_oracle(canaries: dict[str, Any]) -> tuple[semantic.
 
     No I/O, no subprocess, no filesystem access — takes exactly the `canaries`
     shape `run_provider_live_canary` already produces. This is the Phase 2
-    step 1 extraction (docs/specs/provider-factory-coherence.md, "The
+    step 1 extraction (retired provider-factory-coherence spec, "The
     run-evidence index"): pull judgment out of the executor while preserving
     the executor's current behavior exactly. `opencode_server_qualification`
     is the profile the spec calls "already close to a pure mapping," which is

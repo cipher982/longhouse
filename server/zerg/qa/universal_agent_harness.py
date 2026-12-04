@@ -3611,7 +3611,7 @@ class UniversalProviderAdapter:
         return None, "missing"
 
 
-# Phase 3 of docs/specs/provider-factory-coherence.md ("split the adapter"):
+# Phase 3 of retired provider-factory-coherence spec ("split the adapter"):
 # Sol's actual acceptance bar was never "one file per provider" for its own
 # sake -- it was "adding a real sixth provider must not require editing this
 # shared file." A hardcoded dict literal at the bottom of the file failed
@@ -5575,7 +5575,7 @@ def codex_tool_call_result_strict(package: EvidencePackage, binary: Path) -> dic
     different things and converging them would mean weakening the
     cross-provider smoke test to match one provider's stricter contract, or
     strengthening it for providers it was never meant to be strict for. See
-    docs/specs/provider-factory-coherence.md, "Closing the observation gap"
+    retired provider-factory-coherence spec, "Closing the observation gap"
     (Hatch Sol's option (c)).
     """
     from zerg.qa.codex_tool_call_result import API_KEY_ENV
@@ -5632,7 +5632,7 @@ def codex_tool_call_result_strict(package: EvidencePackage, binary: Path) -> dic
         "status": STATUS_PASS if passed else STATUS_FAIL,
         "scenario": "codex_tool_call_result_strict",
         # Nested under strict_oracle to match interrupt_cancel's convention
-        # (docs/specs/provider-factory-coherence.md, "Closing the observation
+        # (retired provider-factory-coherence spec, "Closing the observation
         # gap") -- the bridge script reads this key uniformly across both
         # strict scenarios.
         "strict_oracle": {
@@ -6143,7 +6143,7 @@ def provider_execution_coverage_matrix(
 
 
 def run_harness(options: HarnessOptions) -> dict[str, Any]:
-    # Phase 2 step 3 (docs/specs/provider-factory-coherence.md): when staged
+    # Phase 2 step 3 (retired provider-factory-coherence spec): when staged
     # builds are declared, they are authoritative for binary selection, not
     # merely checked against a separately-supplied provider_bins. Deriving
     # provider_bins from the build's own entrypoint means an ambient/PATH

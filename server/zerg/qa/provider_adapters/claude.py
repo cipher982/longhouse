@@ -330,7 +330,7 @@ def claude_real_print_model_evidence(canary: Mapping[str, Any]) -> dict[str, Any
 class ClaudeCodeHarnessAdapter(UniversalProviderAdapter):
     """Claude Code concrete adapter for the universal Longhouse action contract.
 
-    Phase 3 of docs/specs/provider-factory-coherence.md ("split the
+    Phase 3 of retired provider-factory-coherence spec ("split the
     adapter"): third extraction slice (after Antigravity, OpenCode), per
     Hatch Sol design review 2026-07-28.
     """

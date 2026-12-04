@@ -2471,7 +2471,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "40ecb3174ef7f44664b47c92bba28d733d3b4ff2c13bdec519f357ec1b35f9e0"
+              "oracle_digest": "88f92c95015da61cbea003aad45b8793ec7fb21a8f68930a45f3fc340692c1ab"
             }
           ]
         },

@@ -266,7 +266,7 @@ def _codex_managed_bridge_credentials_gap(artifact: Mapping[str, Any]) -> list[s
 class CodexOpenAIHarnessAdapter(UniversalProviderAdapter):
     """Codex/OpenAI concrete adapter for the universal Longhouse action contract.
 
-    Phase 3 of docs/specs/provider-factory-coherence.md ("split the
+    Phase 3 of retired provider-factory-coherence spec ("split the
     adapter"): fourth and final provider extraction slice (after
     Antigravity, OpenCode, Claude), per Hatch Sol design review
     2026-07-28. Deliberately done last -- largest and most
@@ -485,7 +485,7 @@ class CodexOpenAIHarnessAdapter(UniversalProviderAdapter):
         # the post-execution artifact parse _codex_canary_credentials_gap
         # does). Missing either falls back to the existing hermetic dispatch
         # proof, exactly as before Phase 2, "closing the observation gap"
-        # (docs/specs/provider-factory-coherence.md) -- just decided earlier,
+        # (retired provider-factory-coherence spec) -- just decided earlier,
         # so the canary (and any environment isolation) is never invoked at
         # all on this path, per Hatch Sol review.
         bridge_credentials_gap = [

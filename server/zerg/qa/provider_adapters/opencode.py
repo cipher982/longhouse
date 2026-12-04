@@ -283,7 +283,7 @@ def opencode_real_print_model_evidence(artifact: Mapping[str, Any]) -> dict[str,
 class OpenCodeHarnessAdapter(UniversalProviderAdapter):
     """OpenCode concrete adapter for the universal Longhouse action contract.
 
-    Phase 3 of docs/specs/provider-factory-coherence.md ("split the
+    Phase 3 of retired provider-factory-coherence spec ("split the
     adapter"): second extraction slice (after Antigravity), per Hatch Sol
     design review 2026-07-28.
     """

@@ -1,6 +1,6 @@
 """Per-provider UniversalProviderAdapter subclasses, one module each.
 
-Phase 3 of docs/specs/provider-factory-coherence.md ("split the adapter").
+Phase 3 of retired provider-factory-coherence spec ("split the adapter").
 Importing this package is what makes registration real: each submodule
 carries a `@register_adapter(provider)` decorator (defined in
 universal_agent_harness.py) that only runs when the module is imported.

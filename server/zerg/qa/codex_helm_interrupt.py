@@ -290,7 +290,7 @@ def run_isolated_codex_operation(
     isolation and inert MCP bootstrap.
 
     Extracted from run() (Phase 2, "closing the observation gap" —
-    docs/specs/provider-factory-coherence.md) so both the release lane and
+    retired provider-factory-coherence spec) so both the release lane and
     the harness's interrupt_cancel driver can produce the same trustworthy
     observation `codex_helm_interrupt_oracle` expects, instead of the harness
     calling into a live interrupt from its own unisolated ambient process
@@ -469,7 +469,7 @@ def emit_proof_bundle(
     Public (was `_emit`) so both this module's own `run()` (the release-lane
     legacy path) and the harness-backed bridge script
     (scripts/qa/provider-harness-qualification.py, Phase 2's "bridge/dispatcher
-    design" — docs/specs/provider-factory-coherence.md) produce byte-identical
+    design" — retired provider-factory-coherence spec) produce byte-identical
     proof records from the same inputs. The caller is responsible for
     obtaining and validating identity/version/engine provenance before
     calling this — that acquisition logic legitimately differs between
@@ -568,7 +568,7 @@ def codex_helm_interrupt_oracle(
     """Pure: the managed-live-interrupt canary result + stop.json evidence ->
     typed outcomes for all three ASSERTIONS. No I/O, no subprocess.
 
-    Extracted per Phase 2 step 1 (docs/specs/provider-factory-coherence.md).
+    Extracted per Phase 2 step 1 (retired provider-factory-coherence spec).
     This profile judges exact turn identity (the interrupt must have hit the
     exact turn that was sent, not just any turn) and verified cleanup (stop.json
     must show an attempted stop, a clean subprocess exit, and post-hoc

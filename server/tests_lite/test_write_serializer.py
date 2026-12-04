@@ -656,7 +656,6 @@ def test_full_app_requires_storage_v2_in_subprocess_without_testing_flag(tmp_pat
             "DATABASE_URL": f"sqlite:///{db_path}",
             "AUTH_DISABLED": "1",
             "SKIP_DEMO_SEED": "1",
-            "JOB_QUEUE_ENABLED": "0",
             "FERNET_SECRET": base64.urlsafe_b64encode(os.urandom(32)).decode(),
             # Startup validation requires the providers in config/models.json
             # to have their keys set. This subprocess boots without TESTING=1

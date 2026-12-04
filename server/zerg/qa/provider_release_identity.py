@@ -307,7 +307,7 @@ def identity_oracle(observation: IdentityObservation) -> tuple[AssertionOutcome,
     """Pure: an IdentityObservation -> (identity_outcome, version_outcome).
 
     No I/O, no subprocess. Extracted from run_identity_profile's judgment
-    logic per Phase 2 step 1 (docs/specs/provider-factory-coherence.md, "The
+    logic per Phase 2 step 1 (retired provider-factory-coherence spec, "The
     run-evidence index"). Shared by all five *_release_identity profiles,
     which is why extracting it here covers 5 of the epic's 10 `_PROFILES` at
     once — see test_provider_release_identity_oracle_parity for the

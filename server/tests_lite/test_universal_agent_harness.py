@@ -2508,7 +2508,7 @@ def test_codex_interrupt_cancel_falls_back_to_hermetic_dispatch_when_credentials
         )
     )
 
-    # Stage 1's preflight check (docs/specs/provider-factory-coherence.md,
+    # Stage 1's preflight check (retired provider-factory-coherence spec,
     # "Closing the observation gap") must reject and fall back before ever
     # touching the environment or invoking the canary -- confirmed above by
     # the monkeypatch, and here by the ambient environment being untouched.
@@ -3567,7 +3567,7 @@ def test_codex_tool_call_result_strict_fails_on_command_mismatch(tmp_path: Path,
     # This is the exact failure mode the generic tool_call_result scenario's
     # printf/DONE test would trigger if fed straight into this oracle -- the
     # reason for a separate scenario instead of reusing that observation
-    # (docs/specs/provider-factory-coherence.md, "Closing the observation gap").
+    # (retired provider-factory-coherence spec, "Closing the observation gap").
     from zerg.qa import codex_tool_call_result
 
     monkeypatch.setenv("CODEX_API_KEY", "fixture-key")
@@ -3940,7 +3940,7 @@ def test_adapter_binary_resolution_ignores_ambient_discovery(tmp_path: Path, mon
 
 
 def test_staged_build_is_authoritative_over_a_mismatched_provider_bins(tmp_path: Path) -> None:
-    # Phase 2 step 3 (docs/specs/provider-factory-coherence.md): when a staged
+    # Phase 2 step 3 (retired provider-factory-coherence spec): when a staged
     # build is declared, it must select the executed binary by construction,
     # not merely be checked against a separately-supplied provider_bins that a
     # caller could get wrong (or an ambient/PATH binary could occupy). Prove
@@ -4533,7 +4533,7 @@ def test_universal_smoke_can_select_real_provider_live_token_mode(tmp_path: Path
 
 
 def test_sixth_provider_is_discoverable_without_editing_this_module(tmp_path: Path) -> None:
-    # docs/specs/provider-factory-coherence.md, Phase 3: Sol's actual
+    # retired provider-factory-coherence spec, Phase 3: Sol's actual
     # acceptance bar was "adding a real sixth provider must not require
     # editing universal_agent_harness.py," not "one file per provider" for
     # its own sake. This is that bar, proven directly: a toy adapter defined
@@ -4636,7 +4636,7 @@ def test_register_adapter_rejects_a_non_adapter_class(tmp_path: Path) -> None:
 
 
 def test_adapter_registry_wires_real_extracted_provider_modules(tmp_path: Path) -> None:
-    # docs/specs/provider-factory-coherence.md, Phase 3: real providers moved
+    # retired provider-factory-coherence spec, Phase 3: real providers moved
     # into server/zerg/qa/provider_adapters/ (not toy test modules) must be
     # loaded by adapter_registry(), the production entry point. This is the
     # regression guard for that wiring, distinct from

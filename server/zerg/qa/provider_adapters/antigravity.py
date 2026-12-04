@@ -243,7 +243,7 @@ def antigravity_control_operation_evidence(canary: Mapping[str, Any]) -> dict[st
 class AntigravityHarnessAdapter(UniversalProviderAdapter):
     """Antigravity concrete adapter for the universal Longhouse action contract.
 
-    Phase 3 of docs/specs/provider-factory-coherence.md ("split the
+    Phase 3 of retired provider-factory-coherence spec ("split the
     adapter"): first extraction slice, per Hatch Sol design review
     2026-07-28. Overrides live here instead of branching inside the shared
     base class; the base class no longer special-cases "antigravity" for

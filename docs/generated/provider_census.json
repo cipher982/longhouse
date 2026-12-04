@@ -2091,13 +2091,6 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_session_processing_summarize.py",
-      "providers": [
-        "claude",
-        "codex"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_session_propagation_sla_manifest.py",
       "providers": [
         "claude",

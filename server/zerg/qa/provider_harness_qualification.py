@@ -1,6 +1,6 @@
 """Bridge release qualification profiles through the universal harness.
 
-Phase 2's "bridge/dispatcher design" (docs/specs/provider-factory-coherence.md):
+Phase 2's "bridge/dispatcher design" (retired provider-factory-coherence spec):
 `codex_tool_call_result_v1` and `codex_helm_interrupt_v1` are the two
 release-lane profiles whose strict oracles can now be satisfied by a harness
 scenario instead of each profile launching its own subprocess. The tool-result
@@ -774,7 +774,7 @@ def run_codex_helm_interrupt(request_path: Path, output_root: Path) -> dict[str,
     identity_outcome = AssertionOutcome.PASS if post_execution_identity == pre_execution_identity else AssertionOutcome.INFRASTRUCTURE_ERROR
     version_outcome, reported_version = _reported_version(probe_result, request["expected_provider_version"])
     interrupt_data = interrupt_result.get("data") or {}
-    # interrupt_cancel's own two-stage preflight (docs/specs/provider-factory-coherence.md,
+    # interrupt_cancel's own two-stage preflight (retired provider-factory-coherence spec,
     # "Closing the observation gap") can legitimately end this scenario in a
     # BLOCKED status (strict-lane inputs missing) or the hermetic dispatch
     # fallback (bridge credentials missing) without ever reaching the strict

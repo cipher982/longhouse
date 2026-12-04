@@ -1412,7 +1412,7 @@ def test_antigravity_full_column_regression_remains_coverage_evidence(
 @pytest.mark.timeout(30)
 def test_tool_call_result_legacy_and_harness_paths_agree_on_the_same_binary(tmp_path: Path, monkeypatch) -> None:
     """Equivalence check for the bridge/dispatcher design's item 3
-    (docs/specs/provider-factory-coherence.md): the legacy release-lane
+    (retired provider-factory-coherence spec): the legacy release-lane
     executor (codex_tool_call_result.run(), which launches its own inline
     subprocess) and the harness-backed bridge (which launches the shared
     run_codex_real_tool_command() inside a harness scenario) are two
@@ -1849,7 +1849,7 @@ def test_helm_interrupt_blocked_fails_closed(tmp_path: Path, monkeypatch) -> Non
 
 def test_helm_interrupt_hermetic_dispatch_fallback_is_blocked_not_infrastructure_error(tmp_path: Path, monkeypatch) -> None:
     """Regression test for a real bug found while writing the bridge/dispatcher
-    design's equivalence tests (docs/specs/provider-factory-coherence.md).
+    design's equivalence tests (retired provider-factory-coherence spec).
     When bridge credentials (CODEX_API_URL/CODEX_AGENTS_TOKEN) are missing,
     interrupt_cancel's Stage 1 falls back to
     _run_codex_interrupt_dispatch_proof (universal_agent_harness.py:4237) --

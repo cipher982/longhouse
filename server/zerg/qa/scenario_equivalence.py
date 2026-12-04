@@ -1,7 +1,7 @@
 """Semantic equivalence comparison for harness scenario results.
 
 Phase 3 of the provider-factory-coherence epic
-(docs/specs/provider-factory-coherence.md): "Build the fixture corpus and
+(retired provider-factory-coherence spec): "Build the fixture corpus and
 semantic comparison: explicit outcomes, commands and arguments, transcript
 projections, capability booleans, exit status, assertion identities,
 checksums for non-JSON artifacts. Structural fingerprints stay schema-drift
@@ -205,7 +205,7 @@ def _compare_identity_digest_shape(baseline_data: Mapping[str, Any], candidate_d
 
 def compare_scenario_results(baseline: Mapping[str, Any], candidate: Mapping[str, Any]) -> EquivalenceReport:
     """Compare two `ScenarioResult.to_json()`-shaped dicts for semantic
-    equivalence across the fields docs/specs/provider-factory-coherence.md's
+    equivalence across the fields retired provider-factory-coherence spec's
     Phase 3 names. Pure, no I/O -- callers own loading fixtures from disk or
     a live run."""
     baseline_data = _data(baseline)

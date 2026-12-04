@@ -264,7 +264,7 @@ def codex_tool_call_result_command_oracle(
     No I/O, no subprocess. Judges exactly one thing: did exactly one
     command_execution item match the expected command with exact output, and
     is that output verbatim in the final agent_message after it. Extracted
-    per Phase 2 step 1 (docs/specs/provider-factory-coherence.md). The spec
+    per Phase 2 step 1 (retired provider-factory-coherence spec). The spec
     notes this profile "cannot consume the harness's current Codex
     observation" yet, because the harness's `tool_call_result` driver doesn't
     yet produce this exact shape — this function is the pure-judgment half of
@@ -375,7 +375,7 @@ def emit_proof_bundle(
     Public (was `_emit`) so both this module's own `run()` (the release-lane
     legacy path) and the harness-backed bridge script
     (scripts/qa/provider-harness-qualification.py, Phase 2's "bridge/dispatcher
-    design" — docs/specs/provider-factory-coherence.md) produce byte-identical
+    design" — retired provider-factory-coherence spec) produce byte-identical
     proof records from the same inputs. The caller is responsible for
     obtaining and validating identity/version/build provenance before calling
     this — that acquisition logic legitimately differs between staged-release

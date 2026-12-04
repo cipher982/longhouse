@@ -37,7 +37,7 @@ from zerg.qa.universal_agent_harness import provider_configs
 from zerg.qa.universal_agent_harness import run_harness
 
 # DEFAULT_SCENARIOS and LIVE_TOKEN_SCENARIO now live in provider_factory_model.py
-# (docs/specs/provider-factory-coherence.md, Phase 2 "assign the smoke
+# (retired provider-factory-coherence spec, Phase 2 "assign the smoke
 # wrapper's fate") -- this used to be the sole declaration, and the planning
 # model AST-parsed it out of this file's source at runtime. That was backwards:
 # a value the model needs to reason about should be authoritative in the
