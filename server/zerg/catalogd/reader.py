@@ -117,6 +117,7 @@ class CatalogReaderDaemon(CatalogDaemon):
                 return
             raise CatalogReaderFenced(self._fenced or "catalog reader fence stopped")
         finally:
+            self.drop_idle_connections()
             serve.cancel()
             with suppress(asyncio.CancelledError):
                 await serve

@@ -48,6 +48,7 @@ async def _run(
         if serve_task in done:
             await serve_task
     finally:
+        daemon.drop_idle_connections()
         for task in (serve_task, stop_task):
             task.cancel()
         for task in (serve_task, stop_task):

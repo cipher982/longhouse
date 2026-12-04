@@ -550,6 +550,17 @@ class CatalogDaemon:
         async with self._server:
             await self._server.serve_forever()
 
+    def drop_idle_connections(self) -> None:
+        """Close connections waiting for their next request; in-flight ones finish.
+
+        Cancelling `serve_forever` waits for every connection to close, and
+        clients keep theirs open between calls. Call this first, or shutdown
+        waits on them until the supervisor kills the process.
+        """
+        self._closing_connections = True
+        for idle in list(self._idle_connections):
+            idle.close()
+
     async def close(self) -> None:
         if self._projector_repair_task is not None:
             self._projector_repair_task.cancel()
@@ -568,9 +579,7 @@ class CatalogDaemon:
             self._checkpoint_task = None
         if self._server is not None:
             self._server.close()
-            self._closing_connections = True
-            for idle in list(self._idle_connections):
-                idle.close()
+            self.drop_idle_connections()
             await self._server.wait_closed()
             self._server = None
         self._unlink_published_socket()
