@@ -163,6 +163,20 @@ describe("task streams", () => {
     expect(summary.entries[1]).toMatchObject({ line: 'Background command "x" completed (exit code 0)', body: "all 12 green" });
   });
 
+  it("names a task from its summary when the stored notice predates stream_label", () => {
+    // Session 724880a0 as served on 2026-12-04: 23 notices, summary only.
+    const old = (id: number) => ({
+      id,
+      timestamp: "2026-12-04T17:48:00Z",
+      task_notification: { task_id: "bhpflwe8p", source: "queue_operation", summary: 'Monitor event: "lane.py alpasim pilot progress"' },
+    });
+    const summary = summarizeTaskStream([old(1), old(2), old(3)]);
+    expect([summary.kind, summary.label, summary.count]).toEqual(["Monitor", "lane.py alpasim pilot progress", 3]);
+    expect(summary.entries).toHaveLength(1);
+    expect(summary.entries[0].repeat).toBe(3);
+    expect(summary.latest).toBeNull();
+  });
+
   it("gives a lone Monitor event its text behind a tap", () => {
     const summary = summarizeTaskStream([
       { id: 1, timestamp: "2026-12-04T18:00:00Z", task_notification: { task_id: "t", event: "only one" } },

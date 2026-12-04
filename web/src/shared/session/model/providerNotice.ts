@@ -373,6 +373,24 @@ export interface TaskStreamSummary {
 
 const STREAM_KINDS: Record<string, string> = { monitor: "Monitor", shell: "Command", agent: "Agent" };
 
+// Claude's fixed summary phrasing, for notices parsed before the engine named
+// the task itself (engine-parser-v7; stored facts are never re-parsed).
+const SUMMARY_STREAMS: ReadonlyArray<[RegExp, string]> = [
+  [/^Monitor event: "(.+)"$/s, "monitor"],
+  [/^Monitor "(.+)" /s, "monitor"],
+  [/^Background command "(.+)" /s, "shell"],
+  [/^Agent "(.+)" /s, "agent"],
+];
+
+function streamFromSummary(summary: unknown): [string, string] | null {
+  if (typeof summary !== "string") return null;
+  for (const [pattern, kind] of SUMMARY_STREAMS) {
+    const match = pattern.exec(summary.trim());
+    if (match?.[1]?.trim()) return [kind, match[1].trim()];
+  }
+  return null;
+}
+
 /**
  * One background task's notices as one row: its name, how many events, when,
  * and the newest line, with every event behind a tap. Identical events in a
@@ -398,8 +416,10 @@ export function summarizeTaskStream(members: readonly TaskStreamMember[]): TaskS
   const notices = expanded.map((entry) => entry.notice);
   const named = notices.find((notice) => typeof notice.stream_label === "string" && notice.stream_label.trim());
   const first = buildTaskNotificationEntrySummary(notices[0] ?? {}, members[0]?.content_text);
-  const kind = typeof named?.stream_kind === "string" ? (STREAM_KINDS[named.stream_kind] ?? null) : null;
-  const label = typeof named?.stream_label === "string" ? named.stream_label.trim() : first.summary;
+  const parsed = named ? null : notices.map((notice) => streamFromSummary(notice.summary)).find(Boolean) ?? null;
+  const kindKey = typeof named?.stream_kind === "string" ? named.stream_kind : parsed?.[0];
+  const kind = kindKey ? (STREAM_KINDS[kindKey] ?? null) : null;
+  const label = typeof named?.stream_label === "string" ? named.stream_label.trim() : (parsed?.[1] ?? first.summary);
 
   const entries: TaskStreamEntry[] = [];
   let status: string | null = null;
@@ -436,7 +456,12 @@ export function summarizeTaskStream(members: readonly TaskStreamMember[]): TaskS
     count: expanded.length + omitted,
     firstAt: members[0]?.timestamp ?? "",
     lastAt: members[members.length - 1]?.timestamp ?? "",
-    latest: entries.length > 0 ? entries[entries.length - 1].line : null,
+    // A stored Monitor notice without its event text says only the name the
+    // head already shows; nothing new to put under it.
+    latest:
+      entries.length > 0 && !/^Monitor event: "/.test(entries[entries.length - 1].line)
+        ? entries[entries.length - 1].line
+        : null,
     status,
     failed,
     entries,
