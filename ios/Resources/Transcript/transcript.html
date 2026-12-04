@@ -1072,6 +1072,59 @@ summary:has(> .run-dot) {
   color: var(--secondary);
 }
 
+/* One background task's notices as one row (a Monitor's events). */
+.task-stream-kind {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--secondary);
+}
+.task-stream-latest {
+  padding: 0 0 4px 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--secondary);
+}
+.task-stream-events {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+.task-stream-event,
+.task-stream-event summary {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+.task-stream-time,
+.task-stream-repeat,
+.task-stream-omitted {
+  flex-shrink: 0;
+  color: var(--secondary);
+}
+.task-stream-line {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-stream-event pre {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .task-notice-note {
   color: var(--secondary);
   font-size: 11px;
@@ -2035,7 +2088,7 @@ summary:has(> .run-dot) {
 		const rawFallback = typeof fallbackText === "string" ? cleanText(fallbackText).split("\n")[0] ?? "" : "";
 		const summary = entry.source === ANTIGRAVITY_TASK_NOTICE_SOURCE ? antigravityTaskTitle(taskId, status, rawSummary) : rawSummary || rawFallback || (status ? `Background task ${status}` : "Background task update");
 		const note = typeof entry.note === "string" && cleanText(entry.note) ? cleanText(entry.note) : null;
-		const result = typeof entry.result === "string" && entry.result.trim() ? entry.result.trim() : null;
+		const result = typeof entry.result === "string" && entry.result.trim() ? entry.result.trim() : taskEventText(entry);
 		const metaParts = [];
 		if (typeof entry.duration_ms === "number" && Number.isFinite(entry.duration_ms) && entry.duration_ms >= 0) metaParts.push(formatDurationCompact(entry.duration_ms));
 		const tokenCount = typeof entry.subagent_tokens === "number" && Number.isFinite(entry.subagent_tokens) ? entry.subagent_tokens : typeof entry.total_tokens === "number" && Number.isFinite(entry.total_tokens) ? entry.total_tokens : null;
@@ -2091,6 +2144,67 @@ summary:has(> .run-dot) {
 			title: ellipsize(cleanText(rawError), TITLE_MAX_CHARS),
 			badge,
 			detail
+		};
+	}
+	/** A Monitor event's own text (`<event>`), trailing space trimmed; null when it has none. */
+	function taskEventText(entry) {
+		return typeof entry.event === "string" && entry.event.trim() ? entry.event.replace(/\s+$/, "") : null;
+	}
+	function lastLine(text) {
+		const lines = text.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+		return lines[lines.length - 1] ?? "";
+	}
+	var STREAM_KINDS = {
+		monitor: "Monitor",
+		shell: "Command",
+		agent: "Agent"
+	};
+	/**
+	* One background task's notices as one row: its name, how many events, when,
+	* and the newest line, with every event behind a tap. Identical events in a
+	* row read as one entry with a count. The web row and the iOS transcript both
+	* call this.
+	*/
+	function summarizeTaskStream(members) {
+		const notices = members.map((member) => member.task_notification ?? {});
+		const named = notices.find((notice) => typeof notice.stream_label === "string" && notice.stream_label.trim());
+		const first = buildTaskNotificationEntrySummary(notices[0] ?? {}, members[0]?.content_text);
+		const kind = typeof named?.stream_kind === "string" ? STREAM_KINDS[named.stream_kind] ?? null : null;
+		const label = typeof named?.stream_label === "string" ? named.stream_label.trim() : first.summary;
+		const entries = [];
+		let status = null;
+		let failed = 0;
+		members.forEach((member, index) => {
+			const notice = notices[index];
+			const noticeStatus = typeof notice.status === "string" && notice.status.trim() ? notice.status.trim() : null;
+			if (noticeStatus) status = noticeStatus;
+			if (noticeStatus === "failed") failed += 1;
+			const text = taskEventText(notice) ?? buildTaskNotificationEntrySummary(notice, member.content_text).summary;
+			const line = lastLine(text) || text;
+			const body = text.includes("\n") ? text : null;
+			const previous = entries[entries.length - 1];
+			if (previous && previous.line === line && previous.body === body) {
+				previous.repeat += 1;
+				return;
+			}
+			entries.push({
+				id: String(member.id),
+				timestamp: member.timestamp,
+				line,
+				body,
+				repeat: 1
+			});
+		});
+		return {
+			kind,
+			label,
+			count: members.length,
+			firstAt: members[0]?.timestamp ?? "",
+			lastAt: members[members.length - 1]?.timestamp ?? "",
+			latest: entries.length > 0 ? entries[entries.length - 1].line : null,
+			status,
+			failed,
+			entries
 		};
 	}
 	//#endregion
@@ -2523,7 +2637,29 @@ summary:has(> .run-dot) {
         </div>
       `;
 	}
+	function taskStreamRow$1(item) {
+		const stream = item.taskStream;
+		const status = stream.status ? ` status-${escapeHtml(stream.status)}` : "";
+		const kind = stream.kind ? `<span class="task-stream-kind">${escapeHtml(stream.kind)}</span>` : "";
+		const count = `${stream.count} ${stream.count === 1 ? "event" : "events"}`;
+		const latest = stream.latest ? `<div class="task-stream-latest">${escapeHtml(stream.latest)}</div>` : "";
+		const omitted = stream.omitted > 0 ? `<li class="task-stream-omitted">${stream.omitted} earlier ${stream.omitted === 1 ? "entry" : "entries"} on the web</li>` : "";
+		const entries = stream.entries.map((entry) => {
+			const repeat = entry.repeat > 1 ? `<span class="task-stream-repeat">×${entry.repeat}</span>` : "";
+			const time = `<span class="task-stream-time">${escapeHtml(entry.time)}</span>`;
+			if (!entry.body) return `<li class="task-stream-event">${time}<span class="task-stream-line">${escapeHtml(entry.line)}</span>${repeat}</li>`;
+			return `<li class="task-stream-event"><details data-open-key="${escapeHtml(`${item.id}:${entry.id}`)}"><summary>${time}<span class="task-stream-line">${escapeHtml(entry.line)}</span>${repeat}</summary><pre><code>${escapeHtml(entry.body)}</code></pre></details></li>`;
+		}).join("");
+		return `
+        <details class="tool row notice task-notice task-stream" data-testid="session-task-stream" data-open-key="${escapeHtml(item.id)}">
+          <summary><span class="task-notice-dot${status}" aria-hidden="true"></span>${kind}<span class="tool-title">${escapeHtml(stream.label)}</span><span class="tool-subtitle">${escapeHtml(count)} · ${escapeHtml(stream.range)}</span></summary>
+          ${latest}
+          <div class="details-body"><ol class="task-stream-events">${omitted}${entries}</ol></div>
+        </details>
+      `;
+	}
 	function providerNotification(item, recovered = false) {
+		if (item.taskStream) return taskStreamRow$1(item);
 		if (item.taskNotification) {
 			const summary = summarizeTaskNotification(item.taskNotification, item.body);
 			const statusDot = summary.status ? `<span class="task-notice-dot status-${escapeHtml(summary.status)}" aria-label="${escapeHtml(summary.status)}"></span>` : "";
@@ -2952,7 +3088,7 @@ summary:has(> .run-dot) {
 		const calls = rows.reduce((sum, row) => sum + callCount(row), 0);
 		const count = calls || rows.length;
 		const noun = calls ? "action" : "thought";
-		const failed = rows.filter((row) => row.failurePreview || row.status === "failed" || row.status?.startsWith("exit ")).length;
+		const failed = rows.filter((row) => row.failurePreview || row.status === "failed" || row.status?.startsWith("exit ") || (row.taskStream?.failed ?? 0) > 0 || row.taskNotification?.status === "failed").length;
 		const item = {
 			id,
 			kind: "steps",
@@ -5574,6 +5710,47 @@ summary:has(> .run-dot) {
 			return !(event?.item?.kind === "tool_start" && event.tool_call_id != null && completeCallIds.has(event.tool_call_id));
 		});
 	}
+	/** The background task a notice reports on, when its notices can share one row. */
+	function taskStreamKey(event) {
+		const notice = event.task_notification;
+		if (!notice) return null;
+		if (Array.isArray(notice.additional_items) && notice.additional_items.length > 0) return null;
+		const taskId = typeof notice.task_id === "string" ? notice.task_id.trim() : "";
+		if (!taskId || taskId === "*" || taskId.startsWith("__orphan_summary__")) return null;
+		return taskId;
+	}
+	/**
+	* One row per background task: a Monitor that fires 33 times between two
+	* pieces of work is one row, not 33. Notices of other tasks may sit between a
+	* task's notices; any other row (a message, a call, a thought) ends every
+	* group, so no notice moves past work that came after it. The row stays at
+	* the task's first notice, and each member's selection opens it.
+	*/
+	function groupTaskStreams(items, eventIdToSelectionKey) {
+		const out = [];
+		let open = /* @__PURE__ */ new Map();
+		for (const item of items) {
+			if (item.kind !== "provider_notification") {
+				open = /* @__PURE__ */ new Map();
+				out.push(item);
+				continue;
+			}
+			const key = taskStreamKey(item.event);
+			const at = key === null ? void 0 : open.get(key);
+			if (key === null || at === void 0) {
+				if (key !== null) open.set(key, out.length);
+				out.push(item);
+				continue;
+			}
+			const head = out[at];
+			out[at] = {
+				...head,
+				stream: [...head.stream ?? [head.event], item.event]
+			};
+			eventIdToSelectionKey.set(item.event.id, `provider_notification:${head.event.id}`);
+		}
+		return out;
+	}
 	function buildTimelineModel(rawProjectionItems, subagents = []) {
 		const projectionItems = dropSupersededToolStarts(rawProjectionItems);
 		const byCallId = /* @__PURE__ */ new Map();
@@ -5819,9 +5996,10 @@ summary:has(> .run-dot) {
 			groupedItems.push(item);
 		}
 		flush();
+		const streamedItems = groupTaskStreams(groupedItems, eventIdToSelectionKey);
 		const selectionMap = /* @__PURE__ */ new Map();
 		const eventIdToRowId = /* @__PURE__ */ new Map();
-		for (const item of groupedItems) {
+		for (const item of streamedItems) {
 			if (item.kind === "seam" || item.kind === "action" || item.kind === "compaction") continue;
 			if (item.kind === "provider_notification") {
 				const key = `provider_notification:${item.event.id}`;
@@ -5832,7 +6010,7 @@ summary:has(> .run-dot) {
 					rowId,
 					event: item.event
 				});
-				eventIdToRowId.set(item.event.id, rowId);
+				for (const member of item.stream ?? [item.event]) eventIdToRowId.set(member.id, rowId);
 				continue;
 			}
 			if (item.kind === "reasoning") {
@@ -5905,7 +6083,7 @@ summary:has(> .run-dot) {
 		}
 		return {
 			events,
-			items: groupedItems,
+			items: streamedItems,
 			toolItems,
 			activityGroups,
 			selectionMap,
@@ -6306,6 +6484,39 @@ summary:has(> .run-dot) {
 		}
 		return row;
 	}
+	function clockTime(timestamp, clock) {
+		const when = new Date(timestamp);
+		if (Number.isNaN(when.getTime())) return "";
+		const zone = clock.timeZone ? { timeZone: clock.timeZone } : {};
+		return when.toLocaleTimeString(clock.locale, {
+			hour: "numeric",
+			minute: "2-digit",
+			...zone
+		});
+	}
+	function taskStreamRow(members, clock) {
+		const stream = summarizeTaskStream(members);
+		const from = clockTime(stream.firstAt, clock);
+		const to = clockTime(stream.lastAt, clock);
+		const entries = stream.entries.slice(-100);
+		return {
+			kind: stream.kind,
+			label: stream.label,
+			count: stream.count,
+			range: from === to ? from : `${from}–${to}`,
+			latest: stream.latest,
+			status: stream.status,
+			failed: stream.failed,
+			omitted: stream.entries.length - entries.length,
+			entries: entries.map((entry) => ({
+				id: entry.id,
+				time: clockTime(entry.timestamp, clock),
+				line: entry.line,
+				body: entry.body,
+				repeat: entry.repeat
+			}))
+		};
+	}
 	function notificationRow(id, text, extras = {}) {
 		const row = baseRow(id, "providerNotification");
 		row.body = text;
@@ -6548,7 +6759,10 @@ summary:has(> .run-dot) {
 				row = baseRow(id, "compaction");
 				row.body = item.event.content_text ?? "";
 				return row;
-			case "provider_notification": return notificationRow(id, item.event.content_text ?? "", { event: item.event });
+			case "provider_notification":
+				row = notificationRow(id, item.event.content_text ?? "", { event: item.event });
+				if (item.stream && item.stream.length > 1) row.taskStream = taskStreamRow(item.stream, clock);
+				return row;
 			case "reasoning": {
 				const text = item.event.content_text ?? "";
 				row = baseRow(id, "reasoning");
