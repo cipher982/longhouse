@@ -776,6 +776,13 @@
       ]
     },
     {
+      "path": "ios/Tests/LonghouseIOSTests/Inbox/TimelineViewModelConnectivityTests.swift",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "ios/Tests/LonghouseIOSTests/LiveActivity/SessionLiveActivityModelsTests.swift",
       "providers": [
         "claude",

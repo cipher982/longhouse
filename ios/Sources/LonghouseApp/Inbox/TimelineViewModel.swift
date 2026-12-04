@@ -266,7 +266,7 @@ final class TimelineViewModel: ObservableObject {
         for attempt in 0..<2 {
             let generation = streamGeneration
             do {
-                let sessions = scopedSessions(try await api.recentSessions(limit: limit, deviceId: deviceId), fromScopedEndpoint: true)
+                let fetched = scopedSessions(try await api.recentSessions(limit: limit, deviceId: deviceId), fromScopedEndpoint: true)
                 let generationChanged = generation != streamGeneration && generation != 0
                 if generationChanged {
                     if attempt == 0 && (force || streamTask != nil) {
@@ -278,6 +278,7 @@ final class TimelineViewModel: ObservableObject {
                         return
                     }
                 }
+                let sessions = TimelineRowRevision.merge(snapshot: fetched, keeping: currentSessions())
                 let attentionIds = Set(sessions.filter(\.needsAttention).map(\.id))
                 applySessions(sessions, source: "network")
                 applyConnectivity(.snapshotSucceeded(hasLoadedData: !sessions.isEmpty))
@@ -593,6 +594,10 @@ final class TimelineViewModel: ObservableObject {
 
     private func applyUpsert(_ session: SessionSummary, appState: AppState) {
         var current = currentSessions()
+        if TimelineRowRevision.isOlder(session, than: current.first(where: { $0.id == session.id })) {
+            logger.info("timeline upsert dropped older revision session=\(session.id, privacy: .public) incoming=\(session.stateFacts.commitSeq ?? -1, privacy: .public)")
+            return
+        }
         let incomingThread = session.threadId
         // Match either by thread (when both sides have one) or by head id —
         // pre-stream cached rows can have threadId == nil and would otherwise
@@ -676,6 +681,43 @@ final class TimelineViewModel: ObservableObject {
         if !loggedFirstPaint {
             loggedFirstPaint = true
             logger.info("timeline first paint source=\(source, privacy: .public) sessions=\(sessions.count, privacy: .public)")
+        }
+    }
+}
+
+/// A timeline row only ever moves forward in served state.
+///
+/// Every row carries the catalog commit it was projected at
+/// (`session_state.commit_seq`). The list is fed by two lanes, REST snapshots
+/// and stream upserts, and a slow snapshot read before an upsert can land after
+/// it; replacing rows wholesale let the older one win. The detail view already
+/// refuses an older commit; the list now does too.
+enum TimelineRowRevision {
+    /// Whether `incoming` describes an older served state than `existing`.
+    /// Unknown on either side is not older: a row without a revision is replaced.
+    static func isOlder(_ incoming: SessionSummary, than existing: SessionSummary?) -> Bool {
+        guard let existingSeq = existing?.stateFacts.commitSeq, let incomingSeq = incoming.stateFacts.commitSeq else {
+            return false
+        }
+        return incomingSeq < existingSeq
+    }
+
+    /// Apply a REST snapshot, keeping any row the stream already moved past it.
+    ///
+    /// A snapshot older than *every* row held cannot be a slow read racing the
+    /// stream (the rows themselves came from earlier snapshots); it means the
+    /// catalog's commit sequence restarted, so the snapshot is taken whole
+    /// rather than freezing every row on a sequence that no longer advances.
+    static func merge(snapshot: [SessionSummary], keeping existing: [SessionSummary]) -> [SessionSummary] {
+        let existingById = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let heldSeqs = existing.compactMap(\.stateFacts.commitSeq)
+        let snapshotSeq = snapshot.compactMap(\.stateFacts.commitSeq).max()
+        if let snapshotSeq, let lowestHeld = heldSeqs.min(), snapshotSeq < lowestHeld {
+            return snapshot
+        }
+        return snapshot.map { row in
+            guard let held = existingById[row.id], isOlder(row, than: held) else { return row }
+            return held
         }
     }
 }

@@ -405,9 +405,6 @@ struct TimelineView: View {
                 guard !Task.isCancelled else { return }
                 WebTranscriptWebViewPool.prewarm()
             }
-            .onDisappear {
-                viewModel.stopStream()
-            }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     Task {
@@ -429,6 +426,15 @@ struct TimelineView: View {
                     openSession(sessionID: sessionID)
                 }
             }
+        }
+        // The stream lives as long as the whole timeline, not its root content.
+        // On the content it stopped every time a session was pushed, so the
+        // rows went stale for exactly as long as the owner was looking at a
+        // session, and came back showing whatever was true when they left.
+        // The stream task is idempotent (`startStream` guards on an open task),
+        // so the content's own `.task` restarting it on return is harmless.
+        .onDisappear {
+            viewModel.stopStream()
         }
     }
     private func finishBugReportDismissal() {

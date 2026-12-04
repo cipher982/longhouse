@@ -572,3 +572,104 @@ private final class TimelineStreamRecorder: Sendable {
         state.withLock { $0.startCount }
     }
 }
+
+@MainActor
+struct TimelineRowRevisionTests {
+    private func row(_ id: String, commitSeq: Int?, label: String) -> SessionSummary {
+        let facts0 = SessionStateFacts.unknown
+        let facts = SessionStateFacts(
+            contractVersion: facts0.contractVersion,
+            presentationPolicyVersion: facts0.presentationPolicyVersion,
+            mode: "console",
+            dispositionState: "open",
+            dispositionCloseReason: nil,
+            launchState: nil,
+            runLifecycle: "running",
+            activityState: "executing",
+            activityRawKind: "running",
+            activityTool: "Bash",
+            activitySource: "claude_print",
+            activityObservedAt: nil,
+            activityValidUntil: nil,
+            controlOwnership: "owned",
+            controlConnection: "not_applicable",
+            workingSet: "open",
+            unread: false,
+            lastResultAt: nil,
+            lastResultOutcome: nil,
+            startTurn: facts0.startTurn,
+            sendInput: facts0.sendInput,
+            interrupt: facts0.interrupt,
+            terminate: facts0.terminate,
+            reattach: facts0.reattach,
+            resume: facts0.resume,
+            branch: facts0.branch,
+            pendingInteractionKind: nil,
+            transcriptConvergence: "current",
+            primary: SessionStateLabel(key: "executing", label: label, tone: "running", observedAt: nil),
+            access: nil,
+            transcript: nil,
+            commitSeq: commitSeq
+        )
+        let display = SessionRuntimeDisplay(
+            truthTier: "live",
+            signalTier: "live",
+            state: "running",
+            tone: "running",
+            headline: label,
+            detail: nil,
+            phaseLabel: label,
+            compactToolLabel: nil,
+            isLive: true,
+            isExecuting: true,
+            needsAttention: false,
+            isIdle: false,
+            isStalled: false,
+            isManagedLocalTruth: false,
+            hasSignal: true,
+            controlPath: "managed",
+            activityRecency: "live",
+            lifecycle: "open",
+            hostState: "online",
+            terminalReason: nil
+        )
+        return SessionSummary(
+            id: id,
+            title: id,
+            presenceState: "running",
+            provider: "claude",
+            project: "driving",
+            lastActivityAt: nil,
+            runtimeDisplay: display,
+            stateFacts: facts
+        )
+    }
+
+    @Test
+    func anOlderUpsertNeverReplacesANewerRow() {
+        let held = row("s1", commitSeq: 20, label: "Running a command")
+        #expect(TimelineRowRevision.isOlder(row("s1", commitSeq: 19, label: "Idle"), than: held))
+        #expect(!TimelineRowRevision.isOlder(row("s1", commitSeq: 20, label: "Idle"), than: held))
+        #expect(!TimelineRowRevision.isOlder(row("s1", commitSeq: nil, label: "Idle"), than: held))
+        #expect(!TimelineRowRevision.isOlder(row("s1", commitSeq: 3, label: "Idle"), than: nil))
+    }
+
+    @Test
+    func aSlowSnapshotKeepsRowsTheStreamMovedPast() {
+        let held = [row("s1", commitSeq: 30, label: "Running a command"), row("s2", commitSeq: 10, label: "Idle")]
+        let snapshot = [row("s1", commitSeq: 25, label: "Idle"), row("s2", commitSeq: 25, label: "Thinking"), row("s3", commitSeq: 25, label: "Idle")]
+        let merged = TimelineRowRevision.merge(snapshot: snapshot, keeping: held)
+        #expect(merged.map(\.id) == ["s1", "s2", "s3"])
+        #expect(merged[0].stateFacts.commitSeq == 30)
+        #expect(merged[1].stateFacts.commitSeq == 25)
+        #expect(merged[2].stateFacts.commitSeq == 25)
+    }
+
+    @Test
+    func aSnapshotOlderThanEveryRowHeldIsASequenceRestartAndWins() {
+        let held = [row("s1", commitSeq: 9_000, label: "Running a command"), row("s2", commitSeq: 8_000, label: "Idle")]
+        let snapshot = [row("s1", commitSeq: 12, label: "Idle"), row("s2", commitSeq: 12, label: "Thinking")]
+        let merged = TimelineRowRevision.merge(snapshot: snapshot, keeping: held)
+        #expect(merged.map { $0.stateFacts.commitSeq } == [12, 12])
+    }
+}
