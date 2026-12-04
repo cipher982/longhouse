@@ -483,9 +483,11 @@ def test_timeline_machine_workspaces_accept_browser_session_cookie(live_catalog,
     assert scores == sorted(scores, reverse=True)
     busy = next(w for w in payload["workspaces"] if w["path"] == "/tmp/timeline-auth")
     assert busy["session_count"] == 2
-    # Git-aware label for the repo-backed cwd.
+    # The label is the directory; git context rides alongside it.
     solo_ws = next(w for w in payload["workspaces"] if w["path"] == "/tmp/solo-workspace")
-    assert solo_ws["label"] == "solo (main)"
+    assert solo_ws["label"] == "/tmp/solo-workspace"
+    assert solo_ws["git_repo"] == "git@github.com:example/solo.git"
+    assert solo_ws["git_branch"] == "main"
 
 
 def test_timeline_machine_workspaces_reject_agents_header_without_browser_session(tmp_path):
