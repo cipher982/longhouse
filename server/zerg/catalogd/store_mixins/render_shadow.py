@@ -47,7 +47,7 @@ MAX_REBUILD_INPUT_BYTES = 6 * 1024 * 1024
 SHADOW_SESSION_COOLDOWN = timedelta(minutes=30)
 # Full-scan resync cadence for the incremental candidate cache; tiny DBs
 # (unit tests) always run the exact full scan.
-SHADOW_CANDIDATE_FULL_RESYNC_SECONDS = 900.0
+SHADOW_CANDIDATE_FULL_RESYNC_SECONDS = 3600.0
 SHADOW_CANDIDATE_INCREMENTAL_MIN_SESSIONS = 250
 SHADOW_CANDIDATE_WATERMARK_OVERLAP = timedelta(seconds=5)
 
@@ -511,9 +511,12 @@ class RenderShadowMixin:
         )
 
         with _read_snapshot(self.engine) as connection:
+            # Omit DISTINCT in SQL: SQLite's planner otherwise scans the entire
+            # ix_render_shadow_envelopes_session_id index (219 ms) instead of
+            # seeking ix_render_shadow_envelopes_checked_at (3 ms). Python's
+            # set comprehension deduplicates the handful of recent rows cheaply.
             recent_ids = {
-                str(row[0])
-                for row in connection.execute(select(shadow.c.session_id).where(shadow.c.checked_at > cooldown_cutoff).distinct()).all()
+                str(row[0]) for row in connection.execute(select(shadow.c.session_id).where(shadow.c.checked_at > cooldown_cutoff)).all()
             }
 
             if needs_full_scan:

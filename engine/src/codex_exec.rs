@@ -4307,6 +4307,18 @@ fn events_are_critical(events: &[Value]) -> bool {
     })
 }
 
+fn shared_runtime_event_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .pool_idle_timeout(Duration::from_secs(60))
+            .pool_max_idle_per_host(4)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 async fn run_runtime_event_pump(
     api_url: String,
     api_token: String,
@@ -4317,7 +4329,7 @@ async fn run_runtime_event_pump(
     queued_events: Arc<AtomicUsize>,
     outbox_dir: PathBuf,
 ) {
-    let http = reqwest::Client::new();
+    let http = shared_runtime_event_http_client();
     let url = format!(
         "{}/api/agents/runtime/events/batch",
         api_url.trim_end_matches('/')
@@ -4352,6 +4364,10 @@ async fn run_runtime_event_pump(
             }
         }
         let event_count = events.len();
+        if crate::control_channel::live_previews::try_send_preview_events(&events) {
+            queued_events.fetch_sub(event_count, Ordering::Relaxed);
+            continue;
+        }
         let payload = json!({ "events": events });
         let mut delivered = false;
         for attempt in 0..EVENT_PUMP_POST_ATTEMPTS {

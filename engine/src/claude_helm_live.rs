@@ -317,8 +317,9 @@ mod relay {
         /// Agent reads it on its own beat, so the call would be overwritten
         /// before it was ever posted. Calls therefore go through the durable
         /// runtime-event outbox, which keeps every event and posts it in turn.
-        /// Text or thinking that follows a call waits (bounded) for that event
-        /// to be posted, so the host sees the call first and the text after it.
+        /// Text or thinking that follows a call waits (bounded, event-driven)
+        /// for that event to be posted, so the host sees the call first and the
+        /// text after it without 20 ms `read_dir` busy polling.
         /// Reply text and thinking stay on the slot, which coalesces a stream.
         fn publish(&self, preview: &Preview) {
             let mut pending = self
@@ -339,10 +340,7 @@ mod relay {
                 return;
             }
             if std::mem::take(&mut *pending) {
-                let deadline = std::time::Instant::now() + OUTBOX_DRAIN_WAIT;
-                while std::time::Instant::now() < deadline && outbox_has_events(&self.outbox_dir) {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
+                wait_for_outbox_drain(&self.outbox_dir, OUTBOX_DRAIN_WAIT);
             }
             self.status.publish(
                 crate::status_slot::StatusUpdate::phase(
@@ -381,6 +379,47 @@ mod relay {
                 .flatten()
                 .any(|entry| entry.file_name().to_string_lossy().ends_with(".json"))
         })
+    }
+
+    fn wait_for_outbox_drain(dir: &Path, max_wait: Duration) {
+        if !outbox_has_events(dir) {
+            return;
+        }
+        let deadline = std::time::Instant::now() + max_wait;
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let _watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(event) = res {
+                if matches!(
+                    event.kind,
+                    notify::EventKind::Remove(_) | notify::EventKind::Modify(_)
+                ) {
+                    let _ = tx.send(());
+                }
+            }
+        })
+        .ok()
+        .and_then(|mut w| {
+            use notify::Watcher;
+            w.watch(dir, notify::RecursiveMode::NonRecursive)
+                .ok()
+                .map(|()| w)
+        });
+        while outbox_has_events(dir) {
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            if remaining.is_zero() {
+                break;
+            }
+            let step = remaining.min(if _watcher.is_some() {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_millis(20)
+            });
+            let _ = rx.recv_timeout(step);
+            // Drain any coalesced notifications before re-checking the directory.
+            while rx.try_recv().is_ok() {}
+        }
     }
 
     /// Serve the mod's posts on `socket` until standard input closes, which is

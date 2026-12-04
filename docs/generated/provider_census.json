@@ -1188,6 +1188,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_agents_control.py",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_agents_media.py",
       "providers": [
         "codex",

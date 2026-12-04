@@ -1149,6 +1149,50 @@ async fn settle_recovered_dead_claude_claim(
     registry.record_invocation_state(&claim.run_id, "closed", claim.pending_count)?;
     Ok(())
 }
+/// Event-driven watcher for `stdout.jsonl` growth with a bounded fallback poll.
+/// Keeps `child.stdout` attached to the file on disk (so Machine Agent restarts
+/// never SIGPIPE a live Claude child) while eliminating the 100 ms polling lag.
+struct StdoutGrowthWatcher {
+    _watcher: Option<notify::RecommendedWatcher>,
+    wake: Arc<tokio::sync::Notify>,
+}
+
+impl StdoutGrowthWatcher {
+    fn watch(stdout_path: &Path) -> Self {
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let wake_tx = wake.clone();
+        let target = stdout_path.to_path_buf();
+        let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(event) = res {
+                let is_write = matches!(
+                    event.kind,
+                    notify::EventKind::Modify(_) | notify::EventKind::Create(_)
+                );
+                if is_write && (event.paths.is_empty() || event.paths.iter().any(|p| p == &target))
+                {
+                    wake_tx.notify_one();
+                }
+            }
+        })
+        .ok()
+        .and_then(|mut w| {
+            use notify::Watcher;
+            let watch_dir = stdout_path.parent().unwrap_or(stdout_path);
+            w.watch(watch_dir, notify::RecursiveMode::NonRecursive)
+                .ok()
+                .map(|()| w)
+        });
+        Self {
+            _watcher: watcher,
+            wake,
+        }
+    }
+
+    async fn wait_or_timeout(&self, fallback: Duration) {
+        let _ = tokio::time::timeout(fallback, self.wake.notified()).await;
+    }
+}
+
 async fn monitor_recovered_claude_claim(
     claim: crate::turn_claims::TurnClaim,
     stdout_path: PathBuf,
@@ -1157,6 +1201,7 @@ async fn monitor_recovered_claude_claim(
     invocation: Arc<ConsoleInvocation>,
     mut stream: StreamProgress,
 ) {
+    let stdout_watcher = StdoutGrowthWatcher::watch(&stdout_path);
     let mut offset = claim.projected_stdout_offset;
     let mut pending_bytes = Vec::new();
     let mut observed_run = invocation.latest_turn().run_id;
@@ -1391,7 +1436,10 @@ async fn monitor_recovered_claude_claim(
             crate::console_lifecycle::unregister(&invocation.launch_id);
             return;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::select! {
+            _ = stdout_watcher.wait_or_timeout(Duration::from_millis(100)) => {}
+            _ = invocation.wait_stopped() => {}
+        }
     }
 }
 
@@ -1508,6 +1556,7 @@ async fn monitor_claude_print(
     invocation: Arc<ConsoleInvocation>,
     lock: File,
 ) {
+    let stdout_watcher = StdoutGrowthWatcher::watch(&stdout_path);
     let mut conversation_lock = Some(lock);
     let mut offset = 0_u64;
     let mut pending_bytes = Vec::new();
@@ -1753,7 +1802,10 @@ async fn monitor_claude_print(
             let run_id = invocation.latest_turn().run_id;
             persist_projection_checkpoint(&run_id, offset, pending_bytes.len(), stream.seq);
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::select! {
+            _ = stdout_watcher.wait_or_timeout(Duration::from_millis(100)) => {}
+            _ = invocation.wait_stopped() => {}
+        }
     }
 }
 
@@ -2013,7 +2065,12 @@ impl ClaudePrintSink {
                 payload["completed"] = json!(true);
             }
         }
-        self.post_event(&self.run_event("progress_signal", &format!("stdout:{seq}"), payload));
+        let event_value = self.run_event("progress_signal", &format!("stdout:{seq}"), payload);
+        if !crate::control_channel::live_previews::try_send_preview_events(std::slice::from_ref(
+            &event_value,
+        )) {
+            self.post_event(&event_value);
+        }
     }
 
     async fn post_decode_gap(&self, seq: u64, error: &str, raw_line: &[u8]) {

@@ -7285,6 +7285,12 @@ export interface components {
             report_id?: string | null;
             /** Model */
             model?: string | null;
+            /**
+             * Async Accept
+             * @description Opt-in fast return for Console turns: return outcome=queued as soon as the durable turn row is committed and dispatch over the control channel asynchronously.
+             * @default false
+             */
+            async_accept: boolean;
         };
         /**
          * SessionInputResponse

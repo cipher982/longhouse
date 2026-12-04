@@ -431,6 +431,13 @@ class SessionInputRequest(BaseModel):
         description="Optional immutable bug report to stage before a Console turn",
     )
     model: str | None = None
+    async_accept: bool = Field(
+        False,
+        description=(
+            "Opt-in fast return for Console turns: return outcome=queued as soon as the durable turn row is committed "
+            "and dispatch over the control channel asynchronously."
+        ),
+    )
 
     @model_validator(mode="after")
     def _commands_wait_for_idle(self) -> "SessionInputRequest":
@@ -2816,6 +2823,8 @@ async def _enqueue_console_turn_input(
         enqueue_kwargs.update(attachments=stored_refs, attachments_digest=uploads.console_digest, receipt_id=group_id)
     if body.model is not None:
         enqueue_kwargs["model"] = body.model
+    if body.async_accept:
+        enqueue_kwargs["async_accept"] = True
     try:
         turn = await enqueue_catalog_console_turn(**enqueue_kwargs)
     except ConsoleTurnConflict as exc:

@@ -9,6 +9,7 @@ from typing import Any
 from typing import Mapping
 
 from fastapi import APIRouter
+from fastapi import Response
 from fastapi import WebSocket
 from fastapi import WebSocketDisconnect
 
@@ -40,6 +41,31 @@ router = APIRouter(prefix="/agents/control", tags=["agents"])
 CONTROL_HEARTBEAT_TIMEOUT_SECS = 35
 CONTROL_HELLO_TIMEOUT_SECS = 10
 CONSOLE_RECONCILE_INTERVAL_SECS = 15
+# Bounded per-connection preview queue: ephemeral `progress_signal` batches
+# drop silently on overflow so live streaming can never stall heartbeats or
+# command results on the control socket.
+CONTROL_LIVE_PREVIEW_QUEUE_MAX = 64
+CONTROL_LIVE_PREVIEW_MAX_EVENTS_PER_FRAME = 64
+
+
+async def _consume_control_live_previews(
+    *,
+    queue: asyncio.Queue[list[dict[str, Any]]],
+    token: DeviceToken | None,
+    device_id: str,
+) -> None:
+    from zerg.routers.runtime import RuntimeEventBatchIngest
+    from zerg.routers.runtime import apply_runtime_observation_batch
+
+    while True:
+        batch = await queue.get()
+        try:
+            payload = RuntimeEventBatchIngest.model_validate({"events": batch})
+            await apply_runtime_observation_batch(payload, Response(), None, token)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - ephemeral preview must never break control link
+            logger.debug("Ignoring live preview batch failure from %s", device_id, exc_info=True)
 
 
 def _command_result_outcome_is_indeterminate(message: Mapping[str, Any]) -> bool:
@@ -176,6 +202,7 @@ async def machine_control_websocket(websocket: WebSocket) -> None:
     owner_id: int | None = None
     device_id: str | None = None
     console_reconcile_task: asyncio.Task[None] | None = None
+    preview_consumer_task: asyncio.Task[None] | None = None
     runtime = None
     runtime_admission_held = False
 
@@ -253,6 +280,8 @@ async def machine_control_websocket(websocket: WebSocket) -> None:
                 registry=registry,
             )
         )
+        preview_queue: asyncio.Queue[list[dict[str, Any]]] = asyncio.Queue(maxsize=CONTROL_LIVE_PREVIEW_QUEUE_MAX)
+        preview_consumer_task = asyncio.create_task(_consume_control_live_previews(queue=preview_queue, token=token, device_id=device_id))
 
         while True:
             try:
@@ -306,11 +335,27 @@ async def machine_control_websocket(websocket: WebSocket) -> None:
                     supports=[str(item) for item in supports_raw] if isinstance(supports_raw, list) else None,
                     provider_readiness=message.get("provider_readiness"),
                 )
+            elif message_type == "runtime_events":
+                await registry.mark_seen(owner_id=owner_id, device_id=device_id)
+                raw_events = message.get("events")
+                if (
+                    isinstance(raw_events, list)
+                    and 0 < len(raw_events) <= CONTROL_LIVE_PREVIEW_MAX_EVENTS_PER_FRAME
+                    and all(isinstance(ev, dict) and ev.get("kind") == "progress_signal" for ev in raw_events)
+                ):
+                    try:
+                        preview_queue.put_nowait(raw_events)
+                    except asyncio.QueueFull:
+                        pass
             else:
                 logger.warning("Unknown machine control message type from %s: %s", device_id, message_type)
     finally:
         if runtime_admission_held and runtime is not None:
             await runtime.release()
+        if preview_consumer_task is not None and not preview_consumer_task.done():
+            preview_consumer_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await preview_consumer_task
         if console_reconcile_task is not None and not console_reconcile_task.done():
             console_reconcile_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

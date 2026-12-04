@@ -288,6 +288,9 @@ pub(super) async fn run_once(
     heartbeat.tick().await;
     let mut next_heartbeat_due = Instant::now() + heartbeat_interval;
     let (command_result_tx, mut command_result_rx) = mpsc::unbounded_channel::<(String, Value)>();
+    let (live_preview_tx, mut live_preview_rx) =
+        mpsc::channel::<String>(super::live_previews::LIVE_PREVIEW_QUEUE_CAPACITY);
+    let _live_preview_guard = super::live_previews::register_sender(live_preview_tx);
     let mut in_flight_commands: HashSet<String> = HashSet::new();
     // Hello is a snapshot; without a refresh, signing in to a provider or
     // installing its CLI after connect stayed invisible until a reconnect.
@@ -301,92 +304,7 @@ pub(super) async fn run_once(
 
     loop {
         tokio::select! {
-            _ = async {
-                tokio::select! {
-                    _ = readiness_refresh.tick() => {}
-                    _ = crate::sign_in::readiness_refresh_now().notified() => {}
-                }
-            }, if !capabilities_probe_in_flight => {
-                capabilities_probe_in_flight = true;
-                let tx = capabilities_tx.clone();
-                tokio::spawn(async move {
-                    let _ = tx.send(capabilities_snapshot().await);
-                });
-            }
-            Some(capabilities) = capabilities_rx.recv() => {
-                capabilities_probe_in_flight = false;
-                if let Some(frame) = readiness_update_frame(&last_capabilities, &capabilities) {
-                    send_control_message(
-                        &mut stream,
-                        Message::Text(frame.to_string().into()),
-                        "machine control readiness update",
-                        status,
-                    )
-                    .await?;
-                    last_capabilities = capabilities;
-                }
-            }
-            _ = super::follow_ups::ready() => {
-                let mut frames = super::follow_ups::take().into_iter();
-                while let Some(frame) = frames.next() {
-                    if let Some(command_id) = frame.get("command_id").and_then(Value::as_str) {
-                        // A replay of the command gets the result with its row.
-                        completed_commands.insert(command_id.to_string(), frame.clone());
-                    }
-                    let sent = send_control_message(
-                        &mut stream,
-                        Message::Text(frame.to_string().into()),
-                        "machine control follow-up result",
-                        status,
-                    )
-                    .await;
-                    if let Err(error) = sent {
-                        // Sent after the reconnect instead.
-                        super::follow_ups::requeue(std::iter::once(frame).chain(frames).collect());
-                        return Err(error);
-                    }
-                }
-            }
-            Some((command_id, result)) = command_result_rx.recv() => {
-                in_flight_commands.remove(&command_id);
-                completed_commands.insert(command_id, result.clone());
-                send_control_message(
-                    &mut stream,
-                    Message::Text(result.to_string().into()),
-                    "machine control command result",
-                    status,
-                )
-                .await?;
-            }
-            _ = heartbeat.tick() => {
-                let now = Instant::now();
-                let lateness = now.saturating_duration_since(next_heartbeat_due);
-                status.record_heartbeat_lateness(lateness);
-                if lateness.as_millis() > CONTROL_HEARTBEAT_LATE_WARN_MS {
-                    tracing::warn!(
-                        lateness_ms = duration_millis_u64(lateness),
-                        heartbeat_interval_secs = HEARTBEAT_INTERVAL_SECS,
-                        "Machine control heartbeat delayed; executor stall suspected"
-                    );
-                }
-                next_heartbeat_due = now + heartbeat_interval;
-                send_control_message(
-                    &mut stream,
-                    Message::Text(heartbeat_frame().to_string().into()),
-                    "machine control heartbeat",
-                    status,
-                )
-                .await?;
-            }
-            changed = host_link_changed.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                let serving_generation = host_link.serving_generation();
-                if serving_generation > last_serving_generation {
-                    break;
-                }
-            }
+            biased;
             message = stream.next() => {
                 let Some(message) = message else {
                     break;
@@ -481,6 +399,103 @@ pub(super) async fn run_once(
                         late.await;
                     }
                 });
+            }
+            Some((command_id, result)) = command_result_rx.recv() => {
+                in_flight_commands.remove(&command_id);
+                completed_commands.insert(command_id, result.clone());
+                send_control_message(
+                    &mut stream,
+                    Message::Text(result.to_string().into()),
+                    "machine control command result",
+                    status,
+                )
+                .await?;
+            }
+            _ = super::follow_ups::ready() => {
+                let mut frames = super::follow_ups::take().into_iter();
+                while let Some(frame) = frames.next() {
+                    if let Some(command_id) = frame.get("command_id").and_then(Value::as_str) {
+                        // A replay of the command gets the result with its row.
+                        completed_commands.insert(command_id.to_string(), frame.clone());
+                    }
+                    let sent = send_control_message(
+                        &mut stream,
+                        Message::Text(frame.to_string().into()),
+                        "machine control follow-up result",
+                        status,
+                    )
+                    .await;
+                    if let Err(error) = sent {
+                        // Sent after the reconnect instead.
+                        super::follow_ups::requeue(std::iter::once(frame).chain(frames).collect());
+                        return Err(error);
+                    }
+                }
+            }
+            _ = heartbeat.tick() => {
+                let now = Instant::now();
+                let lateness = now.saturating_duration_since(next_heartbeat_due);
+                status.record_heartbeat_lateness(lateness);
+                if lateness.as_millis() > CONTROL_HEARTBEAT_LATE_WARN_MS {
+                    tracing::warn!(
+                        lateness_ms = duration_millis_u64(lateness),
+                        heartbeat_interval_secs = HEARTBEAT_INTERVAL_SECS,
+                        "Machine control heartbeat delayed; executor stall suspected"
+                    );
+                }
+                next_heartbeat_due = now + heartbeat_interval;
+                send_control_message(
+                    &mut stream,
+                    Message::Text(heartbeat_frame().to_string().into()),
+                    "machine control heartbeat",
+                    status,
+                )
+                .await?;
+            }
+            changed = host_link_changed.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let serving_generation = host_link.serving_generation();
+                if serving_generation > last_serving_generation {
+                    break;
+                }
+            }
+            _ = async {
+                tokio::select! {
+                    _ = readiness_refresh.tick() => {}
+                    _ = crate::sign_in::readiness_refresh_now().notified() => {}
+                }
+            }, if !capabilities_probe_in_flight => {
+                capabilities_probe_in_flight = true;
+                let tx = capabilities_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(capabilities_snapshot().await);
+                });
+            }
+            Some(capabilities) = capabilities_rx.recv() => {
+                capabilities_probe_in_flight = false;
+                if let Some(frame) = readiness_update_frame(&last_capabilities, &capabilities) {
+                    send_control_message(
+                        &mut stream,
+                        Message::Text(frame.to_string().into()),
+                        "machine control readiness update",
+                        status,
+                    )
+                    .await?;
+                    last_capabilities = capabilities;
+                }
+            }
+            Some(preview_frame) = live_preview_rx.recv() => {
+                // Lowest priority on the control WS: ephemeral previews never
+                // starve inbound commands, command results, or heartbeats.
+                send_control_message(
+                    &mut stream,
+                    Message::Text(preview_frame.into()),
+                    "machine control live preview",
+                    status,
+                )
+                .await?;
             }
         }
     }

@@ -2,6 +2,9 @@
 
 use super::*;
 
+static STATUS_SLOT_PHASE_DB: std::sync::Mutex<Option<(PathBuf, rusqlite::Connection)>> =
+    std::sync::Mutex::new(None);
+
 /// Record each slot's phase in the local ledger. The daemon is the ledger's
 /// single writer, which is why a provider callback no longer needs to hand it
 /// a file per frame.
@@ -23,11 +26,23 @@ pub(super) fn record_status_slot_phases(
     let Ok(path) = crate::state::db::resolve_db_path(db_path) else {
         return Vec::new();
     };
-    let Ok(conn) = crate::state::db::open_connection(&path) else {
-        return Vec::new();
-    };
-    let store = crate::state::session_phase::SessionPhaseStore::new(&conn);
+    let mut guard = STATUS_SLOT_PHASE_DB
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let needs_open = guard
+        .as_ref()
+        .map(|(cached_path, _)| cached_path != &path)
+        .unwrap_or(true);
+    if needs_open {
+        let Ok(conn) = crate::state::db::open_connection(&path) else {
+            return Vec::new();
+        };
+        *guard = Some((path.clone(), conn));
+    }
+    let conn = &guard.as_ref().expect("status slot phase connection").1;
+    let store = crate::state::session_phase::SessionPhaseStore::new(conn);
     let mut recorded = Vec::new();
+    let mut saw_error = false;
     for slot in pending {
         let Ok(observed_at) = chrono::DateTime::parse_from_rfc3339(&slot.observed_at) else {
             continue;
@@ -47,6 +62,7 @@ pub(super) fn record_status_slot_phases(
         match store.record(&signal) {
             Ok(_) => recorded.push((slot.session_id.clone(), slot.version())),
             Err(error) => {
+                saw_error = true;
                 tracing::warn!(
                     session_id = %slot.session_id,
                     error = %error,
@@ -54,6 +70,10 @@ pub(super) fn record_status_slot_phases(
                 );
             }
         }
+    }
+    if saw_error {
+        // Drop cached handle so the next pass reopens cleanly if SQLite moved or locked.
+        *guard = None;
     }
     recorded
 }

@@ -188,3 +188,51 @@ async def test_malformed_success_result_does_not_finish_operation():
     assert matched is False
     assert operation["status"] == "running"
     assert operation["finished_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_control_live_preview_consumer_forwards_progress_and_survives_errors(monkeypatch):
+    import asyncio
+    from datetime import UTC
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from zerg.routers import agents_control
+    from zerg.routers import runtime as runtime_router
+
+    seen: list[list[str]] = []
+
+    async def fake_apply(payload, response, db, token, _single=None):
+        seen.append([ev.kind for ev in payload.events])
+        if len(seen) == 1:
+            raise RuntimeError("transient error")
+        return SimpleNamespace(accepted=len(payload.events))
+
+    monkeypatch.setattr(runtime_router, "apply_runtime_observation_batch", fake_apply)
+    queue: asyncio.Queue[list[dict]] = asyncio.Queue(maxsize=4)
+    task = asyncio.create_task(agents_control._consume_control_live_previews(queue=queue, token=None, device_id="dev-box"))
+    try:
+        ev = {
+            "runtime_key": "claude:s1",
+            "session_id": str(uuid4()),
+            "provider": "claude",
+            "device_id": "dev-box",
+            "source": "claude_print",
+            "kind": "progress_signal",
+            "occurred_at": datetime.now(UTC).isoformat(),
+            "dedupe_key": "stdout:1",
+            "payload": {"live_text": "hello"},
+        }
+        await queue.put([ev])
+        await queue.put([{**ev, "dedupe_key": "stdout:2"}])
+        for _ in range(50):
+            if len(seen) >= 2:
+                break
+            await asyncio.sleep(0.01)
+        assert seen == [["progress_signal"], ["progress_signal"]]
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass

@@ -55,6 +55,7 @@ mod capabilities;
 mod connection;
 mod dispatch;
 mod follow_ups;
+pub(crate) mod live_previews;
 mod receipts;
 mod turn_start;
 

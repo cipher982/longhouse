@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import time
@@ -477,6 +478,7 @@ async def enqueue_catalog_console_turn(
     attachments_digest: str | None = None,
     receipt_id: str | None = None,
     intent: str = "auto",
+    async_accept: bool = False,
     registry=None,
 ) -> CatalogConsoleTurn:
     """Live-catalog equivalent of enqueue + claim + machine dispatch.
@@ -610,6 +612,34 @@ async def enqueue_catalog_console_turn(
     if not control.supports(owner_id=owner_id, device_id=device_id, capability=capability):
         error_code = "adapter_unavailable"
         error = f"Machine Agent does not advertise {capability}"
+    elif async_accept:
+        # Durable turn row is already committed (`starting`); dispatch over the
+        # control link in the background and return `outcome: queued` at once.
+        # `reconcile_starting_console_turns_for_device` retries every 15 s while
+        # connected and `send_command` joins the same `run_id` safely.
+        async def _background_dispatch() -> None:
+            try:
+                await dispatch_catalog_claimed_turn(
+                    owner_id=owner_id,
+                    turn=turn,
+                    client=client,
+                    registry=control,
+                )
+            except Exception:  # noqa: BLE001 - durable turn is recovered by reconciler
+                logger.exception("Background Console turn dispatch failed session=%s run=%s", session_id, run_id)
+
+        asyncio.create_task(_background_dispatch(), name=f"console-turn-dispatch-{run_id}")
+        return CatalogConsoleTurn(
+            turn_id=turn_id,
+            run_id=run_id,
+            state=SESSION_TURN_STATE_STARTING,
+            created=bool(result.get("created")),
+            receipt_id=receipt_id,
+            error_code=None,
+            error=None,
+            is_fresh=bool(turn.get("is_fresh", True)),
+            origin=str(turn.get("origin") or "user"),
+        )
     else:
         dispatch_wall_ms = int(time.time() * 1000)
         payload = {
