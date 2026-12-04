@@ -8,7 +8,10 @@
  * always named, and work does not pile up between messages.
  *
  *   bun scripts/qa/session-replay.ts [--only=a,b] [--faults=none,late_rows|all]
- *       [--tape=file.json] [--strips] [--report] [--out=dir]
+ *       [--every-tape] [--tape=file.json] [--strips] [--report] [--out=dir]
+ *
+ * A fault listed in FAULT_TAPES (session-replay/faults.ts) plays only on the
+ * generated tapes it names; --every-tape plays it on all of them.
  *
  * --tape plays a recording made by capture-live-status.ts. Recordings are
  * private session history: they live outside the repository.
@@ -20,7 +23,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Browser } from "playwright";
 import { ensureFrontend } from "../ui/frontend";
-import { FAULTS } from "./session-replay/faults";
+import { FAULT_TAPES, FAULTS } from "./session-replay/faults";
 import { dump, judge, type Check } from "./session-replay/judge";
 import { Player } from "./session-replay/player";
 import { stateTapes } from "./session-replay/states";
@@ -35,10 +38,18 @@ mkdirSync(outDir, { recursive: true });
 const BASE_URL = process.env.FRONTEND_URL ?? `http://127.0.0.1:${process.env.WEB_STABILITY_PORT ?? 47298}`;
 
 const file = arg("tape");
+const everyTape = Boolean(file) || process.argv.includes("--every-tape");
+const plays = (fault: string, tape: Tape) => everyTape || !FAULT_TAPES[fault] || FAULT_TAPES[fault]!.includes(tape.name);
 let tapes: Tape[];
 if (file) {
   tapes = [tapeFromCapture(path.basename(file, ".json"), JSON.parse(readFileSync(file, "utf8")), Number(arg("limit") ?? 80))];
-} else tapes = stateTapes().filter((t) => !only || only.includes(t.name));
+} else {
+  const all = stateTapes();
+  // A renamed tape must not silently drop out of a fault's scope.
+  const unknown = Object.values(FAULT_TAPES).flat().filter((name) => !all.some((t) => t.name === name));
+  if (unknown.length) throw new Error(`FAULT_TAPES names tapes that do not exist: ${unknown.join(", ")}`);
+  tapes = all.filter((t) => !only || only.includes(t.name));
+}
 
 const results: Array<{ run: string; checks: Check[]; error?: string }> = [];
 const stop = await ensureFrontend(BASE_URL, { handleSignals: false, bundled: true });
@@ -46,7 +57,7 @@ let browser: Browser | null = null;
 try {
   browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"], executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
   const chrome = browser;
-  const runs = tapes.flatMap((tape) => faults.map((fault) => ({ run: `${tape.name}.${fault}`, tape: FAULTS[fault](structuredClone(tape)) })));
+  const runs = tapes.flatMap((tape) => faults.filter((fault) => plays(fault, tape)).map((fault) => ({ run: `${tape.name}.${fault}`, tape: FAULTS[fault](structuredClone(tape)) })));
   const next = async (): Promise<void> => {
     const job = runs.shift();
     if (!job) return;

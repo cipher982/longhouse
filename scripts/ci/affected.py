@@ -83,6 +83,11 @@ FILTER_PLANS: dict[str, FilterPlan] = {
         ("make test-ui-sweep ARGS=--viewports=desktop", "make test-ui-sweep ARGS=--viewports=mobile"),
         "A push sweeps the desktop and mobile sizes; the nightly sweep adds wide.",
     ),
+    "session_replay": FilterPlan(
+        ("ubuntu-24.04-arm",),
+        (),
+        "The browser replays run in CI's Small checks job (make test-session-replay and the transcript-stability targets).",
+    ),
     "runtime_image": FilterPlan(
         ("cube-maint",),
         (),

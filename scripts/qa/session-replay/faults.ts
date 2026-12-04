@@ -10,6 +10,17 @@ const mapIngest = (tape: Tape, change: (step: Extract<Step, { kind: "ingest" }>,
     .sort((a, b) => a.at - b.at);
 };
 
+/**
+ * The generated tapes a fault is played on; a fault not listed here plays on every tape. never_served adds coverage
+ * only where the page has to show ingested rows it was never served: on the other tapes its run repeated the plain
+ * one (every_state has no ingest step, one_message_turn already plays an unserved ingest, the dock and live-line tapes
+ * barely depend on serving) and cost about 20 s each in CI. A recorded tape (--tape) and --every-tape play every
+ * fault.
+ */
+export const FAULT_TAPES: Partial<Record<string, readonly string[]>> = {
+  never_served: ["send_then_work", "commentary_between_calls", "thinking_then_tools", "reader_away", "failure_ends_turn"],
+};
+
 export const FAULTS: Record<string, (tape: Tape) => Tape> = {
   none: (tape) => tape,
   /** 2026-12-02: saved rows went to a render generation nobody was served. */

@@ -100,3 +100,25 @@ runtime_image:
   - 'scripts/qa/transcript_census.py'  # the image copies it to /schemas/ for the shape canary
 
 # Terminal Truth's path list is not here: it is its own workflow's push filter (.github/workflows/terminal-truth.yml).
+
+# What the browser replays in the "Small checks" job read: the web app, the replay scripts and their fixtures, the
+# tool labels and served-state keys the session-replay tapes are generated from, and the isolated guest they run in.
+# Until 2026-12-03 they ran on every scripts/ change, and session replay alone is about 11 minutes of that job.
+# The iOS transcript replay also runs on the ios filter (the document it loads and the palette it reads live there).
+session_replay:
+  - 'web/**'
+  - 'bun.lock'
+  - 'package.json'
+  - 'scripts/qa/session-replay*'
+  - 'scripts/qa/session-replay/**'
+  - 'scripts/qa/web-transcript-stability*'
+  - 'scripts/qa/web-send-handoff*'
+  - 'scripts/qa/ios-transcript-stability*'
+  - 'scripts/qa/ios-transcript-stability/**'
+  - 'scripts/ui-fixtures/**'
+  - 'scripts/ui/frontend.ts'
+  - 'scripts/playwright-store*.mjs'
+  - 'config/tool-tiers.json'
+  - 'server/zerg/services/session_state_contract.py'
+  - 'scripts/qa/test-isolation.py'
+  - 'docker/test.dockerfile'

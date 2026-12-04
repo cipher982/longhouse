@@ -82,6 +82,7 @@ jobs:
       models: ${{ steps.filter.outputs.models }}
       scripts: ${{ steps.filter.outputs.scripts }}
       ui_sweep: ${{ steps.filter.outputs.ui_sweep }}
+      session_replay: ${{ steps.filter.outputs.session_replay }}
       image_tag: ${{ steps.image.outputs.tag }}
     permissions:
       actions: read
@@ -695,18 +696,23 @@ jobs:
             --command env ONBOARDING_PLAYWRIGHT_PROJECT=onboarding-chromium \
               ./scripts/qa/qa-oss.sh --workdir /work --no-unit --no-e2e
 
+      # The four browser replays below run when what they read changed (the
+      # session_replay path filter: the web app, the replay scripts, their
+      # fixtures and the files the tapes are generated from), not on every
+      # scripts/ change.
+      #
       # Replays content changes (history arriving, images, streaming, keyboard,
       # rotation) against the iOS transcript document in WebKit and fails when
       # the row being read moves (specs/ios-transcript-stability.md, L1).
       - name: Replay content changes against the iOS transcript document
-        if: ${{ !cancelled() && (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.ios == 'true' || needs.changes.outputs.scripts == 'true' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ !cancelled() && (needs.changes.outputs.session_replay == 'true' || needs.changes.outputs.ios == 'true' || github.event_name == 'workflow_dispatch') }}
         timeout-minutes: 15
         run: make test-ios-transcript-stability
 
       # Replays streaming, tool collapse, and prepend updates against the web
       # SessionDetailPage in headless Chromium and fails on layout/scroll drift.
       - name: Replay content changes against the web transcript timeline
-        if: ${{ !cancelled() && (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.scripts == 'true' || needs.changes.outputs.ci_plumbing == 'true' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ !cancelled() && (needs.changes.outputs.session_replay == 'true' || github.event_name == 'workflow_dispatch') }}
         timeout-minutes: 15
         run: make test-web-transcript-stability
 
@@ -714,15 +720,17 @@ jobs:
       # orderings of the server facts that follow a send, and fails when the
       # message blanks, shows twice, remounts, changes shape or moves.
       - name: Replay a send's handoff from outbox to transcript on the web
-        if: ${{ !cancelled() && (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.scripts == 'true' || needs.changes.outputs.ci_plumbing == 'true' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ !cancelled() && (needs.changes.outputs.session_replay == 'true' || github.event_name == 'workflow_dispatch') }}
         timeout-minutes: 10
         run: make test-web-send-handoff
 
       # Plays whole turns (one per UI state, tool label and served state key)
-      # through the web SessionDetailPage, plain and with rows the host never
-      # serves, and fails when a frame loses, moves, doubles or piles up rows.
+      # through the web SessionDetailPage, plain and, for the tapes where it adds
+      # coverage, with rows the host never serves (NEVER_SERVED_TAPES in
+      # scripts/qa/session-replay/faults.ts), and fails when a frame loses,
+      # moves, doubles or piles up rows.
       - name: Replay whole turns against the web session page
-        if: ${{ !cancelled() && (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.scripts == 'true' || needs.changes.outputs.ci_plumbing == 'true' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ !cancelled() && (needs.changes.outputs.session_replay == 'true' || github.event_name == 'workflow_dispatch') }}
         timeout-minutes: 15
         run: make test-session-replay
       # A failed run cannot release; if a newer main commit waits behind it,
