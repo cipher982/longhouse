@@ -317,30 +317,12 @@ def get_model_for_use_case(use_case: str) -> str:
 
 
 def resolve_use_case_runtime_identity(use_case: str) -> UseCaseRuntimeIdentity:
-    """Resolve durable transport identity, including an explicit missing key.
-
-    Ordinary calls retain models.json + environment semantics. Session-title
-    assurance may use the immutable, gated loopback binding captured at process
-    startup; no other use case can inherit it.
-    """
+    """Resolve durable transport identity, including an explicit missing key."""
 
     model_id = get_model_for_use_case(use_case)
     model_config = MODELS_BY_ID.get(model_id)
     if not model_config:
         raise ValueError(f"Model {model_id} not found in models config")
-
-    if use_case == "session_title":
-        from zerg.services.factory_assurance_title_binding import factory_assurance_title_binding
-
-        assurance = factory_assurance_title_binding()
-        if assurance is not None:
-            return UseCaseRuntimeIdentity(
-                model_id=model_id,
-                provider=model_config.provider,
-                credential_binding=assurance.credential_binding,
-                credential=assurance.read_token(),
-                base_url=assurance.base_url,
-            )
 
     api_key_env_var = _get_api_key_env_var(model_config)
     return UseCaseRuntimeIdentity(

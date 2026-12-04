@@ -55,25 +55,3 @@ assertions:
     acceptable_evidence:
       - live_token
     max_age_seconds: 86400
-  - subject_kind: longhouse_product
-    capability: runtime.session_titles
-    disposition: implemented
-    assertion_id: dependency_incident_recovery
-    variant: null
-    scenario_id: title_dependency_recovery
-    minimum_scenario_revision: 7
-    oracle_source: server/zerg/qa/title_dependency_oracles.py
-    acceptable_evidence:
-      - hermetic
-    max_age_seconds: 86400
-  - subject_kind: longhouse_product
-    capability: runtime.session_titles
-    disposition: implemented
-    assertion_id: dependency_health
-    variant: null
-    scenario_id: title_dependency_live_health
-    minimum_scenario_revision: 6
-    oracle_source: server/zerg/qa/title_dependency_oracles.py
-    acceptable_evidence:
-      - live_token
-    max_age_seconds: 3600

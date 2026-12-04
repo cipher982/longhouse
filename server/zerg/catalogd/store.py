@@ -102,7 +102,6 @@ from zerg.models.live_store import LiveSessionThreadAlias
 from zerg.models.live_store import LiveTimelineCard
 from zerg.models.live_store import LiveUser
 from zerg.provider_contract.internal_sessions import SYNTHETIC_BENCH_PROJECTS
-from zerg.provider_contract.internal_sessions import factory_title_assurance_session_clause
 from zerg.provider_contract.session_title import RESUME_SEED_TOKEN
 from zerg.provider_contract.session_title import sanitize_timeline_title
 from zerg.provider_contract.session_title import sanitize_title
@@ -739,7 +738,6 @@ def _title_anchor_replaceable(anchor_title: object, anchor_title_source: object)
 def _storage_title_obligation_clause(table):
     """Rows that should eventually receive an AI title."""
 
-    factory_assurance = factory_title_assurance_session_clause(table)
     worker_only = (
         select(LiveSessionThread.__table__.c.id)
         .where(
@@ -763,7 +761,7 @@ def _storage_title_obligation_clause(table):
         ~table.c.first_user_message_preview.contains(RESUME_SEED_TOKEN, autoescape=True),
         ~func.lower(func.coalesce(table.c.project, "")).in_(SYNTHETIC_BENCH_PROJECTS),
         or_(table.c.title_last_error.is_(None), table.c.title_last_error != "no_meaningful_user_text"),
-        or_(factory_assurance, title_origin_eligible_clause(table)),
+        title_origin_eligible_clause(table),
         ~worker_only,
     )
 

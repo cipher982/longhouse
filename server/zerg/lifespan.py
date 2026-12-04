@@ -267,11 +267,9 @@ async def lifespan(app: FastAPI):
     _settings = get_settings()
     refresh_database_settings_from_env()
     startup_started = time.monotonic()
-    from zerg.services.factory_assurance_title_binding import factory_assurance_title_enabled
-
-    factory_title_assurance = factory_assurance_title_enabled()
-    e2e_catalog = _settings.testing and _settings.environment == "test:e2e"
-    owns_test_catalog = factory_title_assurance or e2e_catalog
+    # Browser E2E runs with testing settings but owns a real catalogd,
+    # storage workers and search lanes.
+    owns_test_catalog = _settings.testing and _settings.environment == "test:e2e"
     handoff = None
     if not _settings.testing:
         from zerg.services.catalog_handoff import catalog_handoff
@@ -311,7 +309,7 @@ async def lifespan(app: FastAPI):
             name="catalog-handoff",
         )
     else:
-        await _start_runtime_services(app, startup_started, owns_test_catalog=owns_test_catalog, e2e_catalog=e2e_catalog)
+        await _start_runtime_services(app, startup_started, owns_test_catalog=owns_test_catalog)
 
     yield  # Application is running
 
@@ -333,7 +331,6 @@ async def _complete_catalog_handoff(app: FastAPI, handoff, startup_started: floa
             app,
             startup_started,
             owns_test_catalog=False,
-            e2e_catalog=False,
             catalogd_ping=catalogd_ping,
             defer_background_loops=True,
         )
@@ -388,7 +385,6 @@ async def _start_runtime_services(
     startup_started: float,
     *,
     owns_test_catalog: bool,
-    e2e_catalog: bool,
     catalogd_ping: dict | None = None,
     defer_background_loops: bool = False,
 ) -> None:
@@ -430,9 +426,8 @@ async def _start_runtime_services(
             else:
                 await _start_non_gating_runtime_services(app)
         elif owns_test_catalog:
-            # The hermetic title oracle and browser E2E runtime need the real
-            # catalog owner and storage lanes, but none of the unrelated
-            # production projectors.
+            # The browser E2E runtime needs the real catalog owner, storage and
+            # search lanes, but none of the unrelated production projectors.
             with _timed_startup_step("catalogd_supervisor"):
                 from zerg.services.catalogd_supervisor import start_catalogd_supervisor
 
@@ -451,19 +446,16 @@ async def _start_runtime_services(
                     get_raw_object_worker_pool().start(),
                     get_render_object_worker_pool().start(),
                 )
-            if e2e_catalog:
-                with _timed_startup_step("searchd_supervisor"):
-                    from zerg.services.searchd_supervisor import start_searchd_supervisor
+            with _timed_startup_step("searchd_supervisor"):
+                from zerg.services.searchd_supervisor import start_searchd_supervisor
 
-                    app.state.searchd_ping = await start_searchd_supervisor()
-                from zerg.services.search_v2_projector import start_search_v2_projector
-                from zerg.services.semantic_v2_projector import start_semantic_v2_projector
+                app.state.searchd_ping = await start_searchd_supervisor()
+            from zerg.services.search_v2_projector import start_search_v2_projector
+            from zerg.services.semantic_v2_projector import start_semantic_v2_projector
 
-                app.state.semantic_v2_projector_started = start_semantic_v2_projector()
-                app.state.search_v2_projector_started = start_search_v2_projector()
-                logger.info("Browser E2E catalog, storage, and search lanes are ready")
-            else:
-                logger.info("Factory assurance catalog and storage-v2 lanes are ready")
+            app.state.semantic_v2_projector_started = start_semantic_v2_projector()
+            app.state.search_v2_projector_started = start_search_v2_projector()
+            logger.info("Browser E2E catalog, storage, and search lanes are ready")
         elif live_store_configured():
             with _timed_startup_step("initialize_live_database"):
                 initialize_live_database()
@@ -489,9 +481,7 @@ async def _start_runtime_services(
                 # The old API-side reaper called get_live_write_serializer(), which
                 # is intentionally never configured on the catalog lane.
 
-            # Factory title assurance is deliberately a test Runtime Host, but it
-            # must exercise the real background worker. This is the only normal
-            # production loop re-enabled by the startup-bound assurance gate.
+            # The browser E2E runtime runs the real title worker too.
             if not _settings.testing or owns_test_catalog:
                 try:
                     from zerg.services.storage_session_titles import run_storage_title_reconciler

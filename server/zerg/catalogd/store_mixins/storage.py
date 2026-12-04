@@ -75,7 +75,6 @@ from zerg.models.live_store import LiveSession
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveTimelineCard
-from zerg.provider_contract.internal_sessions import factory_title_assurance_session_clause
 from zerg.provider_contract.session_title import is_path_like_title
 from zerg.provider_contract.session_title import is_resume_seed_marker
 from zerg.provider_contract.session_visibility_policy import effective_system_hidden_clause
@@ -1438,10 +1437,7 @@ class StorageMixin:
                     select(
                         table.c.anchor_title,
                         table.c.anchor_title_source,
-                        or_(
-                            factory_title_assurance_session_clause(table),
-                            title_origin_eligible_clause(table),
-                        ).label("origin_eligible"),
+                        title_origin_eligible_clause(table).label("origin_eligible"),
                         worker_only.label("worker_only"),
                     ).where(table.c.session_id == session_key)
                 )
@@ -1477,10 +1473,7 @@ class StorageMixin:
                 .where(
                     table.c.session_id == session_key,
                     *anchor_guards,
-                    or_(
-                        factory_title_assurance_session_clause(table),
-                        title_origin_eligible_clause(table),
-                    ),
+                    title_origin_eligible_clause(table),
                     ~worker_only,
                 )
                 .values(

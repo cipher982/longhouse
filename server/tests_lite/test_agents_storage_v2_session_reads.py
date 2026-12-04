@@ -107,7 +107,7 @@ def _session_response(session_id):
         title_source="ai",
         hidden_from_default_timeline=True,
         launch_actor="automation",
-        launch_surface="factory_assurance",
+        launch_surface="qa",
         thread_root_session_id=str(session_id),
         thread_head_session_id=str(session_id),
         thread_continuation_count=1,
@@ -203,7 +203,7 @@ def test_machine_session_detail_uses_token_owner_and_marks_canonical_serve(monke
     assert served["title_source"] == "ai"
     assert served["hidden_from_default_timeline"] is True
     assert served["launch_actor"] == "automation"
-    assert served["launch_surface"] == "factory_assurance"
+    assert served["launch_surface"] == "qa"
     assert served["searchable"] is True
     assert not {"capabilities", "session_state", "runtime_display", "timeline_card", "control"} & set(served)
     assert "composer_placeholder" not in repr(served)

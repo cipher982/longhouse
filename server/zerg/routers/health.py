@@ -176,15 +176,7 @@ def readyz_check():
     """
     _settings = get_settings()
 
-    # The factory assurance runtime runs with testing settings against a real
-    # catalogd, so its readiness is catalogd readiness like any other host.
-    catalogd_required = not _settings.testing
-    if not catalogd_required:
-        from zerg.services.factory_assurance_title_binding import factory_assurance_title_enabled
-
-        catalogd_required = factory_assurance_title_enabled()
-
-    if catalogd_required:
+    if not _settings.testing:
         catalogd_ready = False
         try:
             from zerg.catalogd.client import call_catalogd_sync

@@ -2178,7 +2178,6 @@
       "path": "server/tests_lite/test_storage_title_retry_policy.py",
       "providers": [
         "claude",
-        "codex",
         "opencode"
       ]
     },

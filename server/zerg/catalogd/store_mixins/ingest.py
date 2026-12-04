@@ -72,7 +72,6 @@ from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveSessionThreadAlias
 from zerg.models.live_store import LiveTimelineCard
 from zerg.provider_contract.internal_sessions import classify_provider_proof_environment
-from zerg.provider_contract.internal_sessions import is_factory_title_assurance_session
 from zerg.provider_contract.session_title import sanitize_timeline_title
 from zerg.provider_contract.session_visibility_policy import SessionVisibilityFacts
 from zerg.provider_contract.session_visibility_policy import evaluate_origin_visibility
@@ -1153,17 +1152,6 @@ class IngestMixin:
             )
             provider_automation = (
                 proof_environment == "test"
-                and not is_factory_title_assurance_session(
-                    provider=provider,
-                    environment=session_facts["environment"],
-                    project=session_facts["project"],
-                    cwd=session_facts["cwd"],
-                    machine_id=machine_id,
-                    origin_kind=session_facts["origin_kind"],
-                    hidden_from_default_timeline=session_facts["hidden_from_default_timeline"],
-                    launch_actor=session_facts["launch_actor"],
-                    launch_surface=session_facts["launch_surface"],
-                )
                 and live_console_session is None
                 and not (existing_session is not None and existing_session["origin_kind"] == "console")
                 and not (live_catalog_session is not None and live_catalog_session["origin_kind"] == "console")
