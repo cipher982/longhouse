@@ -118,9 +118,6 @@ pub(crate) fn rebuild_envelope(
         Some(&envelope.provider),
     )?;
     parse_result.metadata.managed_binding_is_exact = witness.managed_binding_is_exact;
-    if let Some(label) = witness.launch_label.as_ref() {
-        crate::launch_label::apply_label(&mut parse_result.metadata, label);
-    }
     let mut records = Vec::with_capacity(envelope.records.len());
     for record in &envelope.records {
         let bytes = record.bytes()?;
@@ -475,6 +472,18 @@ impl EpochRequest {
     }
 }
 
+/// A launcher's label applies the same way whatever the provider: the laptop
+/// applied it in `persist_prepared`, the host applies it here.
+pub(crate) fn with_witness_label(
+    envelope: &StorageV2Envelope,
+    rebuilt: Result<RebuiltRender>,
+) -> Result<RebuiltRender> {
+    rebuilt.map(|mut render| {
+        crate::launch_label::apply_from_witness(envelope, &mut render.session);
+        render
+    })
+}
+
 /// Rebuild every envelope of one stored epoch. The epoch's bytes are laid
 /// out once; each envelope parses its own range of them.
 pub(crate) fn rebuild_epoch(request: &EpochRequest) -> Result<Vec<EpochRender>> {
@@ -498,19 +507,22 @@ pub(crate) fn rebuild_epoch(request: &EpochRequest) -> Result<Vec<EpochRender>> 
     };
     let mut out = Vec::with_capacity(envelopes.len());
     for (index, envelope) in envelopes.iter().enumerate() {
-        let rebuilt = (|| -> Result<RebuiltRender> {
-            if let Some(stored) = stored.as_ref() {
-                let witness = envelope_witness(envelope, |sha| media.get(sha).cloned())?;
-                rebuild_envelope(stored, envelope, &witness)
-            } else {
-                let through: Vec<&StorageV2Envelope> = envelopes[..=index].iter().collect();
-                match provider.as_str() {
-                    "opencode" => rebuild_opencode_envelope(&through, envelope),
-                    "cursor" => rebuild_cursor_envelope(&through, envelope),
-                    other => anyhow::bail!("no record-ordinal rebuild for provider {other}"),
+        let rebuilt = with_witness_label(
+            envelope,
+            (|| -> Result<RebuiltRender> {
+                if let Some(stored) = stored.as_ref() {
+                    let witness = envelope_witness(envelope, |sha| media.get(sha).cloned())?;
+                    rebuild_envelope(stored, envelope, &witness)
+                } else {
+                    let through: Vec<&StorageV2Envelope> = envelopes[..=index].iter().collect();
+                    match provider.as_str() {
+                        "opencode" => rebuild_opencode_envelope(&through, envelope),
+                        "cursor" => rebuild_cursor_envelope(&through, envelope),
+                        other => anyhow::bail!("no record-ordinal rebuild for provider {other}"),
+                    }
                 }
-            }
-        })();
+            })(),
+        );
         out.push(match rebuilt {
             Ok(render) => EpochRender {
                 range_start: envelope.range_start,
@@ -733,7 +745,10 @@ mod tests {
                             continue;
                         }
                     };
-                let rebuilt = match rebuild_envelope(&stored, envelope, &witness) {
+                let rebuilt = match with_witness_label(
+                    envelope,
+                    rebuild_envelope(&stored, envelope, &witness),
+                ) {
                     Ok(rebuilt) => rebuilt,
                     Err(error) => {
                         problems.push(format!("{}: {error:#}", envelope.range_start));
@@ -828,7 +843,7 @@ mod tests {
                 .iter()
                 .filter(|earlier| earlier.source_epoch == envelope.source_epoch)
                 .collect();
-            match rebuild_opencode_envelope(&stored, envelope) {
+            match with_witness_label(envelope, rebuild_opencode_envelope(&stored, envelope)) {
                 Ok(rebuilt) => problems.extend(compare_rebuilt(envelope, &rebuilt)),
                 Err(error) => problems.push(format!(
                     "range {}..{}: {error:#}",
@@ -1638,13 +1653,14 @@ mod tests {
                 .iter()
                 .filter(|earlier| earlier.source_epoch == envelope.source_epoch)
                 .collect();
-            let rebuilt = match rebuild_cursor_envelope(&stored, envelope) {
-                Ok(rebuilt) => rebuilt,
-                Err(error) => {
-                    problems.push(format!("{}: {error:#}", envelope.range_start));
-                    continue;
-                }
-            };
+            let rebuilt =
+                match with_witness_label(envelope, rebuild_cursor_envelope(&stored, envelope)) {
+                    Ok(rebuilt) => rebuilt,
+                    Err(error) => {
+                        problems.push(format!("{}: {error:#}", envelope.range_start));
+                        continue;
+                    }
+                };
             problems.extend(compare_rebuilt(envelope, &rebuilt));
         }
         problems
@@ -1904,14 +1920,37 @@ mod tests {
             assert!(session.hidden_from_default_timeline);
             assert_eq!(session.parent_longhouse_session_id.as_deref(), Some(caller));
             assert_eq!(
-                envelope.facts[0].payload["cursor"]["launch_label"]["hatch_run_id"].as_str(),
+                envelope.facts[0].payload["launch_label"]["hatch_run_id"].as_str(),
                 Some("hatch_cursor")
             );
         }
         assert!(cursor_rebuild_mismatches(&case.envelopes).is_empty());
+        // A Runtime Host's envelopes carry the Longhouse session id and no
+        // provider session id; the label must still apply there.
+        let mut as_host = case.envelopes.clone();
+        for envelope in &mut as_host {
+            envelope.session.provider_session_id = None;
+        }
+        for (index, envelope) in as_host.iter().enumerate() {
+            let stored: Vec<&StorageV2Envelope> = as_host[..=index]
+                .iter()
+                .filter(|earlier| earlier.source_epoch == envelope.source_epoch)
+                .collect();
+            let rebuilt =
+                with_witness_label(envelope, rebuild_cursor_envelope(&stored, envelope)).unwrap();
+            assert_eq!(
+                rebuilt.session.origin_kind.as_deref(),
+                Some("hatch_automation")
+            );
+            assert_eq!(
+                rebuilt.session.parent_longhouse_session_id.as_deref(),
+                Some(caller)
+            );
+        }
         let mut stripped = case.envelopes.clone();
         for envelope in &mut stripped {
-            envelope.facts[0].payload["cursor"]
+            envelope.facts[0]
+                .payload
                 .as_object_mut()
                 .unwrap()
                 .remove("launch_label");

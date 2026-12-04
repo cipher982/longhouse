@@ -8,6 +8,8 @@ pub(super) fn persist_prepared(
     source_path: &str,
     mut prepared: PreparedStorageV2Envelope,
 ) -> Result<PreparedStorageV2Envelope> {
+    // The one place a launcher's label is read, for every provider and store.
+    crate::launch_label::attach(&mut prepared.envelope);
     qa_fault_redact_ingest_marker(&mut prepared);
     let candidate = pending_candidate(source_path, &prepared)?;
     let persisted = pending_source_envelope::persist_or_load(conn, &candidate)?;

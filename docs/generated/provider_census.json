@@ -865,15 +865,6 @@
       ]
     },
     {
-      "path": "scripts/ops/hatch_backfill_llm.py",
-      "providers": [
-        "claude",
-        "codex",
-        "cursor",
-        "opencode"
-      ]
-    },
-    {
       "path": "scripts/ops/managed_profiler/sla_manifest.py",
       "providers": [
         "antigravity",
@@ -1256,14 +1247,6 @@
       "providers": [
         "claude",
         "codex"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_automation_backfill.py",
-      "providers": [
-        "antigravity",
-        "omp",
-        "pi"
       ]
     },
     {
@@ -2774,18 +2757,6 @@
         "antigravity",
         "claude",
         "omp",
-        "pi"
-      ]
-    },
-    {
-      "path": "server/zerg/services/agents/automation_backfill.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp",
-        "opencode",
         "pi"
       ]
     },

@@ -8,16 +8,23 @@
 //!
 //! `<LONGHOUSE_HOME>/provider-session-metadata/<provider>/<provider_session_id>.json`
 //!
-//! The parse reads it through the witness, so the label ships beside the raw
-//! bytes and a host rebuild applies the same answer. Unknown origin kinds, a
-//! file that names a different session, or an oversized file are ignored: a
-//! label can hide a session, so only an exact, well-formed one counts.
+//! Every source's envelope passes through `persist_prepared`, which calls
+//! [`attach`]: one place reads the label, whatever the provider or store. The
+//! label rides in the envelope's capture witness under [`WITNESS_KEY`], so a
+//! host rebuild applies the same answer through [`apply_from_witness`] without
+//! the file. Unknown origin kinds, a file that names a different session, or
+//! an oversized file are ignored: a label can hide a session, so only an
+//! exact, well-formed one counts.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::pipeline::parser::SessionMetadata;
+use crate::pipeline::source::CAPTURE_WITNESS_FACT_KIND;
+use crate::shipping::storage_v2::{StorageV2Envelope, StorageV2SessionFacts};
+
+/// The capture witness key that carries the label, for every provider.
+pub const WITNESS_KEY: &str = "launch_label";
 
 const MAX_LABEL_BYTES: u64 = 16 * 1024;
 const LABEL_ORIGIN_KINDS: &[&str] = &["hatch_automation", "test_or_canary"];
@@ -71,46 +78,94 @@ pub fn read_label_from(
         return None;
     }
     let text = std::fs::read_to_string(&path).ok()?;
-    let mut label: LaunchLabel = serde_json::from_str(&text).ok()?;
+    validated(
+        serde_json::from_str(&text).ok()?,
+        &provider,
+        provider_session_id,
+    )
+}
+
+/// The label, normalized, if it names exactly this provider session with an
+/// origin a label may set.
+fn validated(
+    mut label: LaunchLabel,
+    provider: &str,
+    provider_session_id: &str,
+) -> Option<LaunchLabel> {
     label.origin_kind = label
         .origin_kind
         .trim()
         .replace('-', "_")
         .to_ascii_lowercase();
-    let matches = label.provider.trim().eq_ignore_ascii_case(&provider)
-        && label.provider_session_id.trim() == provider_session_id
+    let matches = label.provider.trim().eq_ignore_ascii_case(provider.trim())
+        && label.provider_session_id.trim() == provider_session_id.trim()
         && LABEL_ORIGIN_KINDS.contains(&label.origin_kind.as_str());
     matches.then_some(label)
 }
 
-/// Apply a label to parsed metadata. Origin evidence the transcript already
-/// carries wins; a label only fills what is missing.
-pub fn apply_label(metadata: &mut SessionMetadata, label: &LaunchLabel) {
-    if metadata.origin_kind.is_some() {
-        return;
-    }
-    metadata.origin_kind = Some(label.origin_kind.clone());
-    let hatch = label.origin_kind == "hatch_automation";
-    metadata.launch_actor = label
-        .launch_actor
-        .clone()
-        .or_else(|| Some("automation".to_string()));
-    metadata.launch_surface = label
-        .launch_surface
-        .clone()
-        .or_else(|| hatch.then(|| "hatch".to_string()));
-    metadata.hatch_run_id = label.hatch_run_id.clone();
-    metadata.parent_longhouse_session_id = label.parent_longhouse_session_id.clone();
-    metadata.parent_thread_id = label.parent_thread_id.clone();
+/// The provider session an envelope's label is keyed by.
+fn envelope_key(envelope: &StorageV2Envelope) -> &str {
+    envelope
+        .session
+        .provider_session_id
+        .as_deref()
+        .unwrap_or(&envelope.session_id)
 }
 
-/// Apply a label to the session facts a non-file source builds itself (the
-/// Cursor store). Such a source has no transcript origin to defer to, so the
-/// label decides the origin, launch actor, surface and calling session.
-pub fn apply_label_to_facts(
-    facts: &mut crate::shipping::storage_v2::StorageV2SessionFacts,
-    label: &LaunchLabel,
-) {
+/// Read the label for this envelope's provider session, record it in the
+/// capture witness and apply it to the session facts. Called once, for every
+/// source, from `persist_prepared`.
+pub fn attach(envelope: &mut StorageV2Envelope) {
+    let Some(label) = read_label(&envelope.provider, envelope_key(envelope)) else {
+        return;
+    };
+    if let Some(witness) = envelope
+        .facts
+        .iter_mut()
+        .find(|fact| fact.kind == CAPTURE_WITNESS_FACT_KIND)
+    {
+        if let (Some(payload), Ok(value)) = (
+            witness.payload.as_object_mut(),
+            serde_json::to_value(&label),
+        ) {
+            payload.insert(WITNESS_KEY.to_string(), value);
+        }
+    }
+    apply(&mut envelope.session, &label);
+}
+
+/// Apply the label a shipped envelope's witness carries to session facts the
+/// host rebuilt, exactly as [`attach`] applied it on the laptop.
+pub fn apply_from_witness(envelope: &StorageV2Envelope, session: &mut StorageV2SessionFacts) {
+    let label = envelope
+        .facts
+        .iter()
+        .find(|fact| fact.kind == CAPTURE_WITNESS_FACT_KIND)
+        .and_then(|fact| fact.payload.get(WITNESS_KEY))
+        .and_then(|value| serde_json::from_value::<LaunchLabel>(value.clone()).ok())
+        .and_then(|label| {
+            // The host's envelopes carry only the Longhouse session id; the
+            // rebuild recovers the provider's own id from the raw bytes.
+            let key = session
+                .provider_session_id
+                .as_deref()
+                .unwrap_or_else(|| envelope_key(envelope));
+            validated(label, &envelope.provider, key)
+        });
+    if let Some(label) = label {
+        apply(session, &label);
+    }
+}
+
+/// A session a person launched through Longhouse is never relabelled; any
+/// other session takes the launcher's origin, actor, surface and caller.
+fn apply(facts: &mut StorageV2SessionFacts, label: &LaunchLabel) {
+    if matches!(
+        facts.launch_actor.as_deref(),
+        Some("user" | "human_ui" | "human_shell")
+    ) {
+        return;
+    }
     let hatch = label.origin_kind == "hatch_automation";
     facts.origin_kind = Some(label.origin_kind.clone());
     facts.launch_actor = Some(
@@ -212,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn applies_hatch_defaults_and_keeps_existing_origin() {
+    fn applies_hatch_defaults_and_never_relabels_a_human_launch() {
         let label = LaunchLabel {
             provider: "antigravity".into(),
             provider_session_id: "x".into(),
@@ -224,19 +279,28 @@ mod tests {
             parent_thread_id: None,
             parent_provider_session_id: None,
         };
-        let mut metadata = SessionMetadata::default();
-        apply_label(&mut metadata, &label);
-        assert_eq!(metadata.origin_kind.as_deref(), Some("hatch_automation"));
-        assert_eq!(metadata.launch_actor.as_deref(), Some("automation"));
-        assert_eq!(metadata.launch_surface.as_deref(), Some("hatch"));
-        assert_eq!(metadata.parent_longhouse_session_id.as_deref(), Some("p"));
-
-        let mut console = SessionMetadata {
-            origin_kind: Some("console".into()),
-            ..SessionMetadata::default()
+        let facts = |actor: Option<&str>| -> StorageV2SessionFacts {
+            serde_json::from_value(serde_json::json!({
+                "environment": "local",
+                "started_at": "2026-12-04T00:00:00Z",
+                "last_activity_at": "2026-12-04T00:00:00Z",
+                "hidden_from_default_timeline": false,
+                "is_subagent": false,
+                "launch_actor": actor,
+            }))
+            .unwrap()
         };
-        apply_label(&mut console, &label);
-        assert_eq!(console.origin_kind.as_deref(), Some("console"));
-        assert!(console.launch_surface.is_none());
+        let mut shadow = facts(None);
+        apply(&mut shadow, &label);
+        assert_eq!(shadow.origin_kind.as_deref(), Some("hatch_automation"));
+        assert_eq!(shadow.launch_actor.as_deref(), Some("automation"));
+        assert_eq!(shadow.launch_surface.as_deref(), Some("hatch"));
+        assert!(shadow.hidden_from_default_timeline);
+        assert_eq!(shadow.parent_longhouse_session_id.as_deref(), Some("p"));
+
+        let mut console = facts(Some("human_ui"));
+        apply(&mut console, &label);
+        assert!(console.origin_kind.is_none());
+        assert!(!console.hidden_from_default_timeline);
     }
 }

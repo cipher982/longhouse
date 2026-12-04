@@ -5747,3 +5747,69 @@ async def test_hatch_label_hides_and_links_a_session_shipped_before_it(daemon_pa
     finally:
         await client.close()
         await daemon.close()
+
+
+@pytest.mark.asyncio
+async def test_hatch_label_never_moves_a_human_launch_under_another_session(daemon_paths):
+    """A conversation a person launched through Longhouse keeps its place even
+    if a launcher's label names a caller for the same provider session."""
+    database_path, socket_path = daemon_paths
+    now = datetime.now(UTC).replace(microsecond=0)
+    caller_id = uuid4()
+    human_id = uuid4()
+    engine = create_catalog_engine(database_path)
+    initialize_catalog_schema(engine)
+    CatalogStore(engine).create_console_session(
+        data={
+            "session_id": str(human_id),
+            "thread_id": str(uuid4()),
+            "owner_id": 42,
+            "provider": "cursor",
+            "device_id": "cinder",
+            "cwd": "/workspace/longhouse",
+            "project": "longhouse",
+            "provider_config": {},
+            "launch_actor": "human_ui",
+            "launch_surface": "web",
+            "started_at": now,
+        }
+    )
+    engine.dispose()
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = CatalogClient(socket_path)
+    try:
+        caller = _raw_params(
+            epoch=uuid4(),
+            session_id=caller_id,
+            start=0,
+            end=7,
+            records=(b"caller\n",),
+            sealed_at=now,
+            provider="claude",
+            opaque_source_id="caller.jsonl",
+        )
+        await client.call("storage.raw_object.commit.v2", caller)
+        labelled = _raw_params(
+            epoch=uuid4(),
+            session_id=human_id,
+            start=0,
+            end=5,
+            records=(b"work\n",),
+            sealed_at=now,
+            provider="cursor",
+            opaque_source_id="store.db",
+        )
+        labelled["session_facts"].update(
+            origin_kind="hatch_automation",
+            launch_actor="automation",
+            launch_surface="hatch",
+            parent_longhouse_session_id=str(caller_id),
+        )
+        await client.call("storage.raw_object.commit.v2", labelled)
+        session = await client.call("storage.session.read.v2", {"session_id": str(human_id)})
+        assert session["session"]["subagent_parent_session_id"] is None
+        assert session["session"]["hidden_from_default_timeline"] is False
+    finally:
+        await client.close()
+        await daemon.close()

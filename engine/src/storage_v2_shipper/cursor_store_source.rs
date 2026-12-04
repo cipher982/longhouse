@@ -580,10 +580,6 @@ pub(crate) struct CursorStoreWitness {
     /// this envelope opens with a conversation reset boundary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_provider_session_id: Option<String>,
-    /// What a launcher (Hatch) said about this conversation, read from its
-    /// label file at capture so a host rebuild reaches the same origin.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub launch_label: Option<crate::launch_label::LaunchLabel>,
     #[serde(flatten)]
     pub render: CursorRenderInputs,
 }
@@ -1750,12 +1746,6 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
             .as_ref()
             .and_then(|binding| binding.thread_id.clone()),
         previous_provider_session_id: None,
-        // A managed launch owns its own origin; only an unmanaged conversation
-        // can be a launcher's child run.
-        launch_label: managed_session_id
-            .is_none()
-            .then(|| crate::launch_label::read_label("cursor", &snapshot.conversation_uuid))
-            .flatten(),
         render: render_inputs,
     };
     let mut render_records = render_cursor_records(
@@ -1882,7 +1872,7 @@ pub(crate) fn cursor_session_facts(
             .with_timezone(&Utc)
             .to_rfc3339())
     };
-    let mut facts = StorageV2SessionFacts {
+    Ok(StorageV2SessionFacts {
         provider_session_id: Some(witness.conversation_uuid.clone()),
         environment: "local".to_string(),
         project: witness
@@ -1912,11 +1902,7 @@ pub(crate) fn cursor_session_facts(
         parent_tool_call_id: None,
         workflow_run_id: None,
         parent_longhouse_session_id: None,
-    };
-    if let Some(label) = witness.launch_label.as_ref() {
-        crate::launch_label::apply_label_to_facts(&mut facts, label);
-    }
-    Ok(facts)
+    })
 }
 
 fn cursor_witness_fact(

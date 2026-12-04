@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from zerg.models.agents import AgentEvent
@@ -22,42 +21,21 @@ from zerg.provider_contract.session_visibility_policy import visible_in_test_sco
 HATCH_AUTOMATION_ORIGIN_KIND = "hatch_automation"
 TEST_OR_CANARY_ORIGIN_KIND = "test_or_canary"
 REVIEWABLE_HIDDEN_ORIGIN_KINDS = frozenset({HATCH_AUTOMATION_ORIGIN_KIND, TEST_OR_CANARY_ORIGIN_KIND})
-_HATCH_BACKED_PROVIDERS = {"opencode", "claude", "codex", "cursor", "antigravity", "pi", "omp"}
-_HATCH_CONTRACT_PREFIX = "Hatch execution contract:\nThis is a single bounded, non-interactive run"
-_HATCH_PROMPT_HINTS = (
-    "code review",
-    "review this branch",
-    "review the current branch",
-    "final review",
-    "quick phase review",
-    "phase review",
-    "drill down",
-)
-
-
-def _is_exact_hatch_contract_prompt(text: str | None) -> bool:
-    prompt = str(text or "").lstrip()
-    if prompt.startswith("/plan "):
-        prompt = prompt[len("/plan ") :].lstrip()
-    return prompt.startswith(_HATCH_CONTRACT_PREFIX)
 
 
 @dataclass(frozen=True)
 class AutomationBackfillResult:
-    """Result payload for the report-only Hatch automation repair."""
+    """Result of hiding reviewed session ids with a hidden origin."""
 
     applied_session_ids: list[str]
     missing_session_ids: list[str]
     already_marked_session_ids: list[str]
-    heuristic_candidates: list[dict[str, Any]]
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "applied_session_ids": self.applied_session_ids,
             "missing_session_ids": self.missing_session_ids,
             "already_marked_session_ids": self.already_marked_session_ids,
-            "heuristic_candidate_count": len(self.heuristic_candidates),
-            "heuristic_candidates": self.heuristic_candidates,
         }
 
 
@@ -174,67 +152,6 @@ def _event_preview(db: Session, session_id: UUID) -> str:
     return str(row[0] or "").strip() if row else ""
 
 
-def _source_path_preview(db: Session, session_id: UUID) -> str:
-    row = (
-        db.query(AgentEvent.source_path)
-        .filter(AgentEvent.session_id == session_id)
-        .filter(AgentEvent.source_path.is_not(None))
-        .order_by(AgentEvent.timestamp.asc(), AgentEvent.id.asc())
-        .first()
-    )
-    return str(row[0] or "").strip() if row else ""
-
-
-def _candidate_dict(db: Session, session: AgentSession, thread: SessionThread) -> dict[str, Any]:
-    prompt = (session.first_user_message_preview or _event_preview(db, session.id))[:500]
-    source_path = _source_path_preview(db, session.id)
-    return {
-        "session_id": str(session.id),
-        "thread_id": str(thread.id),
-        "provider": session.provider,
-        "project": session.project,
-        "started_at": session.started_at.isoformat() if session.started_at else None,
-        "user_messages": session.user_messages,
-        "branch_kind": thread.branch_kind,
-        "confidence": "medium",
-        "reason": "hatch-shaped prompt/provider/root-thread; report-only until reviewed",
-        "prompt_preview": prompt,
-        "source_path_preview": source_path,
-    }
-
-
-def find_hatch_automation_candidates(db: Session, *, limit: int = 100) -> list[dict[str, Any]]:
-    """Report medium-confidence Hatch-shaped rows without mutating them."""
-
-    rows = (
-        db.query(AgentSession, SessionThread)
-        .join(SessionThread, SessionThread.session_id == AgentSession.id)
-        .filter(SessionThread.is_primary == 1)
-        .filter(SessionThread.branch_kind == "root")
-        .filter(AgentSession.provider.in_(_HATCH_BACKED_PROVIDERS))
-        .filter(or_(AgentSession.origin_kind.is_(None), AgentSession.origin_kind == ""))
-        .filter(AgentSession.hidden_from_default_timeline == 0)
-        .filter(AgentSession.user_messages <= 2)
-        .order_by(AgentSession.started_at.desc())
-        .limit(max(1, min(limit, 500)))
-        .all()
-    )
-    candidates: list[dict[str, Any]] = []
-    for session, thread in rows:
-        prompt_text = session.first_user_message_preview or _event_preview(db, session.id) or ""
-        if _is_exact_hatch_contract_prompt(prompt_text):
-            candidate = _candidate_dict(db, session, thread)
-            candidate["confidence"] = "high"
-            candidate["reason"] = "exact Hatch execution contract; safe to classify"
-            candidates.append(candidate)
-            continue
-        prompt = prompt_text.lower()
-        if not any(hint in prompt for hint in _HATCH_PROMPT_HINTS):
-            continue
-        candidates.append(_candidate_dict(db, session, thread))
-    return candidates
-
-
 def _open_catalogd_readonly(db_path: Path | None) -> sqlite3.Connection | None:
     if db_path is None:
         from zerg.services.catalogd_supervisor import catalogd_paths
@@ -281,131 +198,14 @@ def find_existing_catalogd_session_ids(
     return found
 
 
-def find_catalogd_hatch_automation_candidates(
-    db_path: Path | None = None,
-    *,
-    limit: int = 100,
-) -> list[dict[str, Any]]:
-    """Report Hatch-shaped rows from catalogd's ``sessions`` table without mutating them."""
-
-    conn = _open_catalogd_readonly(db_path)
-    if conn is None:
-        return []
-    bounded_limit = max(1, min(limit, 500))
-    scan_limit = max(1, min(limit * 5, 2000))
-    providers = tuple(sorted(_HATCH_BACKED_PROVIDERS))
-    placeholders = ", ".join("?" for _ in providers)
-    candidates: list[dict[str, Any]] = []
-    try:
-        rows = conn.execute(
-            f"""
-            SELECT session_id, provider, project, started_at, user_messages, first_user_message_preview
-            FROM sessions
-            WHERE provider IN ({placeholders})
-              AND (origin_kind IS NULL OR origin_kind = '')
-              AND COALESCE(hidden_from_default_timeline, 0) = 0
-              AND COALESCE(is_subagent, 0) = 0
-              AND COALESCE(user_messages, 0) <= 2
-            ORDER BY started_at DESC
-            LIMIT ?
-            """,
-            (*providers, scan_limit),
-        ).fetchall()
-        for row in rows:
-            prompt_text = str(row["first_user_message_preview"] or "")
-            is_exact = _is_exact_hatch_contract_prompt(prompt_text)
-            if not is_exact and not any(hint in prompt_text.lower() for hint in _HATCH_PROMPT_HINTS):
-                continue
-            started_at = row["started_at"]
-            candidates.append(
-                {
-                    "session_id": str(row["session_id"]),
-                    "thread_id": None,
-                    "provider": row["provider"],
-                    "project": row["project"],
-                    "started_at": str(started_at) if started_at is not None else None,
-                    "user_messages": int(row["user_messages"] or 0),
-                    "branch_kind": "root",
-                    "confidence": "high" if is_exact else "medium",
-                    "reason": (
-                        "exact Hatch execution contract; safe to classify"
-                        if is_exact
-                        else "hatch-shaped prompt/provider/root-thread; report-only until reviewed"
-                    ),
-                    "prompt_preview": prompt_text[:500],
-                    "source_path_preview": "",
-                }
-            )
-            if len(candidates) >= bounded_limit:
-                break
-    finally:
-        conn.close()
-    return candidates
-
-
-def find_test_or_canary_candidates(db: Session, *, limit: int = 100) -> list[dict[str, Any]]:
-    """Report QA/probe-shaped rows (coordination probes) without mutating them."""
-
-    rows = (
-        db.query(AgentSession, SessionThread)
-        .join(SessionThread, SessionThread.session_id == AgentSession.id)
-        .filter(SessionThread.is_primary == 1)
-        .filter(AgentSession.hidden_from_default_timeline == 0)
-        .filter(
-            or_(
-                AgentSession.project.ilike("%longhouse-coordination-awareness-probe%"),
-                AgentSession.cwd.ilike("%longhouse-coordination-awareness-probe%"),
-            )
-        )
-        .order_by(AgentSession.started_at.desc())
-        .limit(max(1, min(limit, 500)))
-        .all()
-    )
-    candidates: list[dict[str, Any]] = []
-    for session, thread in rows:
-        candidate = _candidate_dict(db, session, thread)
-        candidate["reason"] = "qa-probe project/source; report-only until reviewed"
-        candidate["confidence"] = "high"
-        candidates.append(candidate)
-    return candidates
-
-
-def find_benchmark_candidates(db: Session, *, limit: int = 100) -> list[dict[str, Any]]:
-    """Report benchmark-shaped rows (legacy ``ws_*`` workspaces) without mutating them."""
-
-    rows = (
-        db.query(AgentSession, SessionThread)
-        .join(SessionThread, SessionThread.session_id == AgentSession.id)
-        .filter(SessionThread.is_primary == 1)
-        .filter(AgentSession.hidden_from_default_timeline == 0)
-        .filter(
-            or_(
-                AgentSession.project.ilike("ws_%"),
-                AgentSession.cwd.ilike("%/ws_%"),
-            )
-        )
-        .order_by(AgentSession.started_at.desc())
-        .limit(max(1, min(limit, 500)))
-        .all()
-    )
-    candidates: list[dict[str, Any]] = []
-    for session, thread in rows:
-        candidate = _candidate_dict(db, session, thread)
-        candidate["reason"] = "benchmark ws_* workspace; report-only until reviewed"
-        candidate["confidence"] = "low"
-        candidates.append(candidate)
-    return candidates
-
-
 def classify_reviewed_hatch_automation_sessions(
     db: Session,
     *,
     session_ids: list[str | UUID],
     apply: bool,
     origin_kind: str = HATCH_AUTOMATION_ORIGIN_KIND,
-    candidate_limit: int = 100,
 ) -> AutomationBackfillResult:
-    """Mark explicit reviewed rows with a hidden origin; heuristics stay report-only."""
+    """Mark explicit reviewed rows with a hidden origin."""
 
     reviewed_origin_kind = _normalize_reviewed_origin_kind(origin_kind)
     normalized_ids = [_normalize_session_id(value) for value in session_ids]
@@ -453,7 +253,6 @@ def classify_reviewed_hatch_automation_sessions(
         applied_session_ids=applied,
         missing_session_ids=missing,
         already_marked_session_ids=already_marked,
-        heuristic_candidates=find_hatch_automation_candidates(db, limit=candidate_limit),
     )
 
 

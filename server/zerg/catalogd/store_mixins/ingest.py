@@ -73,6 +73,7 @@ from zerg.models.live_store import LiveSessionThreadAlias
 from zerg.models.live_store import LiveTimelineCard
 from zerg.provider_contract.internal_sessions import classify_provider_proof_environment
 from zerg.provider_contract.session_title import sanitize_timeline_title
+from zerg.provider_contract.session_visibility_policy import HUMAN_LAUNCH_ACTORS
 from zerg.provider_contract.session_visibility_policy import SessionVisibilityFacts
 from zerg.provider_contract.session_visibility_policy import evaluate_origin_visibility
 from zerg.provider_contract.session_visibility_policy import primary_worker_only_clause
@@ -1351,12 +1352,20 @@ class IngestMixin:
             # session id. The caller is often another provider's session, so the
             # provider-alias lookup above cannot find it. Bind it as the parent
             # when it is this owner's session; the run is then the caller's
-            # worker, as a provider subagent would be.
-            caller_session_id = _caller_session_id(
-                connection,
-                session_facts=session_facts,
-                session_key=session_key,
-                owner_id=effective_owner_id,
+            # worker, as a provider subagent would be. A session a person
+            # launched through Longhouse is never anyone's worker.
+            human_launch = (
+                retained_launch_provenance and str(live_catalog_session["launch_actor"] or "").strip().lower() in HUMAN_LAUNCH_ACTORS
+            )
+            caller_session_id = (
+                None
+                if human_launch
+                else _caller_session_id(
+                    connection,
+                    session_facts=session_facts,
+                    session_key=session_key,
+                    owner_id=effective_owner_id,
+                )
             )
             if caller_session_id is not None:
                 existing_parent = (

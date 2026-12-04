@@ -477,18 +477,11 @@ def db_classify_automation(
     apply_changes: bool = typer.Option(
         False,
         "--apply",
-        help="Apply reviewed --session-id classifications. Heuristic candidates remain report-only.",
-    ),
-    candidate_limit: int = typer.Option(
-        100,
-        "--candidate-limit",
-        min=1,
-        max=500,
-        help="Maximum report-only heuristic candidates to include.",
+        help="Apply the origin to the reviewed --session-id values.",
     ),
     json_output: bool = typer.Option(False, "--json", help="Emit machine-readable JSON."),
 ) -> None:
-    """Report Hatch-shaped rows and optionally hide reviewed hidden ids."""
+    """Hide reviewed session ids with a hidden origin (dry run without --apply)."""
     from sqlalchemy import inspect
 
     from zerg.database import make_sessionmaker
@@ -496,10 +489,7 @@ def db_classify_automation(
     from zerg.services.agents.automation_backfill import AutomationBackfillResult
     from zerg.services.agents.automation_backfill import _normalize_session_id
     from zerg.services.agents.automation_backfill import classify_reviewed_hatch_automation_sessions
-    from zerg.services.agents.automation_backfill import find_benchmark_candidates
-    from zerg.services.agents.automation_backfill import find_catalogd_hatch_automation_candidates
     from zerg.services.agents.automation_backfill import find_existing_catalogd_session_ids
-    from zerg.services.agents.automation_backfill import find_test_or_canary_candidates
     from zerg.services.agents.automation_backfill import reclassify_catalogd_origins
     from zerg.services.catalogd_supervisor import catalogd_paths
 
@@ -556,10 +546,7 @@ def db_classify_automation(
                 session_ids=normalized_ids,
                 apply=apply_changes,
                 origin_kind=normalized_origin_kind,
-                candidate_limit=candidate_limit,
             )
-            qa_candidates = find_test_or_canary_candidates(db, limit=candidate_limit)
-            benchmark_candidates = find_benchmark_candidates(db, limit=candidate_limit)
         finally:
             db.close()
     else:
@@ -568,19 +555,7 @@ def db_classify_automation(
             applied_session_ids=[],
             missing_session_ids=[sid for sid in normalized_ids if sid not in existing_catalogd_ids],
             already_marked_session_ids=[],
-            heuristic_candidates=[],
         )
-        qa_candidates = []
-        benchmark_candidates = []
-
-    seen_candidate_ids = {str(item.get("session_id")) for item in result.heuristic_candidates}
-    merged_candidates = list(result.heuristic_candidates)
-    for item in find_catalogd_hatch_automation_candidates(catalog_db_path, limit=candidate_limit):
-        sid = str(item.get("session_id") or "")
-        if sid and sid not in seen_candidate_ids:
-            seen_candidate_ids.add(sid)
-            merged_candidates.append(item)
-    merged_candidates = merged_candidates[: max(1, min(candidate_limit, 500))]
 
     applied_ids = list(result.applied_session_ids)
     missing_ids = list(result.missing_session_ids)
@@ -601,7 +576,6 @@ def db_classify_automation(
         applied_session_ids=applied_ids,
         missing_session_ids=missing_ids,
         already_marked_session_ids=already_marked_ids,
-        heuristic_candidates=merged_candidates,
     )
 
     payload = {
@@ -609,10 +583,7 @@ def db_classify_automation(
         "database_url": resolved_database_url,
         "mode": "apply_reviewed_ids" if apply_changes else "dry_run_report",
         "origin_kind": normalized_origin_kind,
-        "note": "Heuristic Hatch candidates are report-only; only explicit reviewed --session-id rows are applied.",
         **result.to_dict(),
-        "qa_probe_candidate_count": len(qa_candidates),
-        "benchmark_candidate_count": len(benchmark_candidates),
         "catalogd_applied": (catalogd_result or {}).get("applied_catalogd_session_ids", []),
         "catalogd_failed": (catalogd_result or {}).get("failed_catalogd_session_ids", []),
         "searchd_failed": (catalogd_result or {}).get("searchd_failed_session_ids", []),
@@ -638,15 +609,6 @@ def db_classify_automation(
         )
         if searchd_failed:
             typer.echo(f"  searchd reclassify failures: {', '.join(session.get('session_id', '?') for session in searchd_failed)}")
-    typer.echo(f"Heuristic candidates (report-only): {len(result.heuristic_candidates)}")
-    for candidate in result.heuristic_candidates[:10]:
-        typer.echo(f"  {candidate['session_id']} {candidate['provider']} {candidate['prompt_preview'][:100]}")
-    typer.echo(f"QA probe candidates (report-only): {len(qa_candidates)}")
-    for candidate in qa_candidates[:10]:
-        typer.echo(f"  {candidate['session_id']} {candidate['provider']} {candidate['prompt_preview'][:100]}")
-    typer.echo(f"Benchmark candidates (report-only): {len(benchmark_candidates)}")
-    for candidate in benchmark_candidates[:10]:
-        typer.echo(f"  {candidate['session_id']} {candidate['provider']} {candidate['prompt_preview'][:100]}")
 
 
 @db_app.command(name="mark-automation-machine")
