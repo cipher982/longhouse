@@ -847,8 +847,9 @@ class RequestScanner:
 
     The engine compresses request bodies (zstd or gzip), so searching the raw bytes finds nothing in exactly the large
     batches that carry the most text. This frames each request (Content-Length or chunked), decompresses the body and
-    passes it on. A stream it cannot follow (an upgraded websocket, a framing it does not know) is scanned raw instead, so
-    it never loses what the plain scan would have found.
+    passes it on. After a websocket upgrade it follows the client's frames instead, unmasks them and passes each complete
+    message on under the upgrade's path: the engine sends live previews over the control websocket. A stream it cannot
+    follow (a framing it does not know) is scanned raw instead, so it never loses what the plain scan would have found.
     """
 
     HEAD_END = b"\r\n\r\n"
@@ -862,6 +863,8 @@ class RequestScanner:
         self._chunked = False
         self._encoding = b""
         self._body = bytearray()
+        self._websocket = False
+        self._message = bytearray()
 
     def feed(self, data: bytes, now: float) -> None:
         if self.raw:
@@ -877,6 +880,8 @@ class RequestScanner:
             self.buffer = b""
 
     def _step(self, now: float) -> bool:
+        if self._websocket:
+            return self._frame(now)
         if self._body_left is None and not self._chunked:
             end = self.buffer.find(self.HEAD_END)
             if end < 0:
@@ -888,8 +893,8 @@ class RequestScanner:
             self.on_request(target)
             headers = {k.strip().lower(): v.strip() for k, _, v in (line.partition(b":") for line in lines[1:])}
             if headers.get(b"upgrade", b"").lower() == b"websocket":
-                self.raw = True
-                return False
+                self._websocket = True
+                return True
             self._encoding = headers.get(b"content-encoding", b"identity").lower()
             self._chunked = b"chunked" in headers.get(b"transfer-encoding", b"").lower()
             length = int(headers.get(b"content-length", b"0"))
@@ -926,6 +931,39 @@ class RequestScanner:
             self._body_left = None
             return True
         return False
+
+    def _frame(self, now: float) -> bool:
+        """Take one websocket frame off the buffer (RFC 6455); a complete data message goes to ``note``."""
+
+        buf = self.buffer
+        if len(buf) < 2:
+            return False
+        fin, opcode, length, start = buf[0] & 0x80, buf[0] & 0x0F, buf[1] & 0x7F, 2
+        if length >= 126:
+            size = 2 if length == 126 else 8
+            if len(buf) < 2 + size:
+                return False
+            length, start = int.from_bytes(buf[2 : 2 + size], "big"), 2 + size
+        key = b""
+        if buf[1] & 0x80:
+            if len(buf) < start + 4:
+                return False
+            key, start = buf[start : start + 4], start + 4
+        if len(buf) < start + length:
+            return False
+        payload, self.buffer = buf[start : start + length], buf[start + length :]
+        if key:
+            pad = (key * (length // 4 + 1))[:length]
+            payload = (int.from_bytes(payload, "big") ^ int.from_bytes(pad, "big")).to_bytes(length, "big")
+        if opcode >= 0x8:  # close, ping and pong carry no text
+            return True
+        if opcode != 0x0:
+            self._message = bytearray()
+        self._message += payload
+        if fin:
+            self.note(self.path, bytes(self._message), now)
+            self._message = bytearray()
+        return True
 
     def _finish(self, now: float) -> None:
         body = bytes(self._body)
@@ -1051,8 +1089,22 @@ class TeeProxy(threading.Thread):
             except OSError:
                 return
 
-    def _sample(self, path: bytes, body: bytes, now: float) -> None:
-        if not path.startswith(b"/api/agents/runtime/") or not self.MARKER.search(body) or len(self.runtime_samples) >= 600:
+    @staticmethod
+    def _is_runtime_events(path: bytes, body: bytes) -> bool:
+        """A runtime-events post, or the same batch sent as a ``runtime_events`` message on the control websocket."""
+
+        if path.startswith(b"/api/agents/runtime/"):
+            return True
+        if not path.startswith(b"/api/agents/control/") or b'"runtime_events"' not in body:
+            return False
+        try:
+            message = json.loads(body)
+        except ValueError:
+            return False
+        return isinstance(message, dict) and message.get("type") == "runtime_events"
+
+    def _sample(self, body: bytes, now: float) -> None:
+        if not self.MARKER.search(body) or len(self.runtime_samples) >= 600:
             return
         try:
             batch = json.loads(body)
@@ -1079,10 +1131,15 @@ class TeeProxy(threading.Thread):
             )
 
     def _note(self, path: bytes, body: bytes, now: float) -> None:
-        self._sample(path, body, now)
+        runtime = self._is_runtime_events(path, body)
+        if runtime:
+            self._sample(body, now)
+            if not path.startswith(b"/api/agents/runtime/"):
+                with self._lock:
+                    self.runtime_post_count += 1
+        book = self.runtime_posts if runtime else self.other_posts
         for found in self.MARKER.finditer(body):
             marker = found.group().decode()
-            book = self.runtime_posts if path.startswith(b"/api/agents/runtime/") else self.other_posts
             with self._lock:
                 book.setdefault(marker, now)
 

@@ -431,6 +431,45 @@ def test_the_tee_proxy_attributes_markers_to_the_request_that_carried_them_whate
         listener.close()
 
 
+def test_the_tee_proxy_reads_live_previews_the_engine_sends_on_the_control_websocket() -> None:
+    """The engine sends preview-only batches as ``runtime_events`` messages on the control websocket, masked as every
+    client frame is: those count as runtime posts, while other control messages that happen to carry a marker do not."""
+
+    import json
+    import os
+
+    seen: list[tuple[bytes, bytes]] = []
+    scanner = tt.RequestScanner(lambda path, body, _t: seen.append((path, body)), lambda _path: None)
+
+    def frame(opcode: int, payload: bytes, fin: bool = True) -> bytes:
+        key = os.urandom(4)
+        n = len(payload)
+        size = bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + n.to_bytes(2, "big")
+        masked = bytes(b ^ key[i % 4] for i, b in enumerate(payload))
+        return bytes([(0x80 if fin else 0) | opcode]) + size + key + masked
+
+    batch = json.dumps(
+        {"type": "runtime_events", "events": [{"kind": "progress_signal", "payload": {"text": "TTabc1230011 " + "x" * 200}}]}
+    ).encode()
+    hello = json.dumps({"type": "hello", "note": "TTabc1230012"}).encode()
+    upgrade = b"GET /api/agents/control/ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+    stream = upgrade + frame(0x1, hello) + frame(0x1, batch[:50], fin=False) + frame(0x9, b"ping") + frame(0x0, batch[50:])
+    for i in range(0, len(stream), 7):  # frames split across TCP segments
+        scanner.feed(stream[i : i + 7], 1.0)
+    assert seen == [(b"/api/agents/control/ws", hello), (b"/api/agents/control/ws", batch)]
+
+    proxy = tt.TeeProxy("http://127.0.0.1:9")
+    try:
+        for path, body in seen:
+            proxy._note(path, body, 1.0)
+        assert set(proxy.runtime_posts) == {"TTabc1230011"}
+        assert set(proxy.other_posts) == {"TTabc1230012"}
+        assert proxy.runtime_post_count == 1
+        assert [s["kind"] for s in proxy.runtime_samples] == ["progress_signal"]
+    finally:
+        proxy.close()
+
+
 def test_a_providers_environment_never_inherits_the_callers_longhouse_hooks_or_secrets(monkeypatch, tmp_path) -> None:
     """A hook URL and token in the caller's shell would send a test provider's lifecycle events to a real Runtime Host."""
 
