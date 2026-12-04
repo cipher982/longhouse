@@ -603,24 +603,6 @@ def test_projector_skips_corrupt_or_cross_session_heads_without_granting_control
     assert projection.rejected_heads == 4
 
 
-def test_projector_rejects_a_head_with_mismatched_evidence_hash():
-    tampered = _activity(observed_at=NOW, valid_until=NOW + timedelta(minutes=1))
-    value = json.loads(tampered["value_json"])
-    value["tool_name"] = "Changed after hashing"
-    tampered["value_json"] = json.dumps(value)
-
-    projection = project_shadow_session_state_facts(
-        session_id="session-1",
-        commit_seq=4,
-        catalog_facts=RUN_CATALOG_FACTS,
-        heads=[tampered],
-        now=NOW,
-    )
-
-    assert projection.activity.state == "unknown"
-    assert projection.rejected_heads == 1
-
-
 def test_session_head_read_and_projection_share_fact_commit_snapshot(tmp_path):
     engine = create_catalog_engine(tmp_path / "catalog.db")
     initialize_catalog_schema(engine)

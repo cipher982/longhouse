@@ -37,6 +37,7 @@ from zerg.services.console_control_projection import project_console_control
 from zerg.services.live_launch_readiness import LiveLaunchReadinessView
 from zerg.services.live_launch_readiness import project_live_launch_readiness
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
+from zerg.services.served_state_log import record_served_state
 from zerg.services.session_provider_facts import checklist as project_checklist
 from zerg.services.session_provider_facts import goal as project_goal
 from zerg.services.session_provider_facts import last_turn as project_last_turn
@@ -798,12 +799,14 @@ def project_catalog_timeline_row(
     """
 
     canonical_heads = _bounded_heads(row, surface=surface)
-    return project_catalog_session_facts(
+    projected = project_catalog_session_facts(
         row["facts"],
         observed_at=observed_at,
         canonical_heads=canonical_heads if isinstance(canonical_heads, list) else None,
         commit_seq=commit_seq if isinstance(canonical_heads, list) else None,
     )
+    record_served_state(projected, surface=surface)
+    return projected
 
 
 def project_catalog_timeline_snapshot(snapshot: dict[str, Any]) -> TimelineSessionsListResponse:
@@ -1079,6 +1082,7 @@ def _project_live_catalog_session_snapshot(
             "invalid_catalog_snapshot",
             "Catalog session snapshot could not be projected.",
         ) from exc
+    record_served_state(projected, surface="detail")
     provider_alias = facts.get("provider_alias")
     provider_session_id = str(provider_alias) if provider_alias else None
     if provider_session_id:

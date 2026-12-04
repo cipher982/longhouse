@@ -1495,7 +1495,15 @@ def _head_value(
     source = head.get("source")
     if not isinstance(source, str) or not source.strip() or value.get("source") != source:
         raise ValueError("fact head source does not match its value")
-    if canonical_evidence_hash(value) != head.get("evidence_hash"):
+    # Ingest verifies every identity's hash against its canonical content
+    # (`validate_machine_evidence_identities`) and catalogd computes the hash
+    # itself for every fact it writes, so a stored activity or delegation head's
+    # hash cannot disagree with its value. Recomputing it on every read cost a
+    # canonical JSON dump and a SHA-256 per head: ~3.6 ms for one busy Console
+    # session, ~140 ms for a 40-row timeline page of them. Control heads keep the
+    # check: they grant authority (`authorize_exact_control_fact`), are few per
+    # session, and are the one place a forged head would be worth something.
+    if family == "control" and canonical_evidence_hash(value) != head.get("evidence_hash"):
         raise ValueError("fact head evidence_hash does not match its value")
     if family in {"activity", "delegation"}:
         run_id = str(value.get("run_id") or "").strip()
