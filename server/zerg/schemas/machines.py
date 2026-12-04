@@ -192,7 +192,7 @@ class MachinesSummaryResponse(UTCBaseModel):
 
 class WorkspaceSuggestion(UTCBaseModel):
     path: str = Field(..., description="Absolute or home-relative working directory on the target machine.")
-    label: str = Field(..., description="Display label: git repo+branch when known, else compact path.")
+    label: str = Field(..., description="Display label: the home-relative directory path. Git context is in git_repo and git_branch.")
     git_repo: str | None = Field(default=None, description="Git remote URL of the most-recent session in this cwd.")
     git_branch: str | None = Field(default=None, description="Git branch of the most-recent session in this cwd.")
     score: float = Field(..., description="Frecency score (frequency weighted by recency); higher ranks first.")

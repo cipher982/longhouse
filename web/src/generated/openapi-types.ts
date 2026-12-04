@@ -10480,7 +10480,7 @@ export interface components {
             path: string;
             /**
              * Label
-             * @description Display label: git repo+branch when known, else compact path.
+             * @description Display label: the home-relative directory path. Git context is in git_repo and git_branch.
              */
             label: string;
             /**

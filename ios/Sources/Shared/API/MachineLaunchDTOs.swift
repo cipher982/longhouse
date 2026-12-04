@@ -164,6 +164,18 @@ public struct WorkspaceSuggestion: Codable, Sendable, Hashable, Identifiable {
 
     public var id: String { path }
 
+    /// "g55 · main" from the most recent session's git facts, or nil outside git.
+    public var gitLabel: String? {
+        var url = (gitRepo ?? "").trimmingCharacters(in: .whitespaces)
+        while url.hasSuffix("/") { url.removeLast() }
+        if url.hasSuffix(".git") { url.removeLast(4) }
+        guard let repo = url.split(whereSeparator: { $0 == "/" || $0 == ":" }).last.map(String.init),
+              !repo.isEmpty
+        else { return nil }
+        guard let gitBranch, !gitBranch.isEmpty else { return repo }
+        return "\(repo) · \(gitBranch)"
+    }
+
     public init(
         path: String,
         label: String,

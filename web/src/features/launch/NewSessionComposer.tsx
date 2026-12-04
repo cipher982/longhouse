@@ -22,11 +22,11 @@ import { onlineForLabel } from "@/features/machines/machineStatus";
 import ProviderSignInList from "./ProviderSignInList";
 import ModelPicker from "./ModelPicker";
 import {
-  compactPath,
   launchBlockedLabel,
   launchProvidersForMachine,
   machineStatusClass,
   useLaunchForm,
+  workspaceGitLabel,
   workspaceTitle,
 } from "./useLaunchForm";
 import "./new-session.css";
@@ -242,7 +242,7 @@ export default function NewSessionComposer({
               <details ref={workspacePickerRef} className="launch-chip">
                 <summary aria-label={`Workspace: ${form.cwd || "choose"}`} title={form.cwd || undefined}>
                   <span className="launch-chip__key">in</span>
-                  <span className="launch-chip__value">{workspaceTitle(form.cwd, form.workspaces)}</span>
+                  <span className="launch-chip__value">{workspaceTitle(form.cwd)}</span>
                   <Caret />
                 </summary>
                 <div className="launch-chip__panel launch-workspace-panel" data-popover-panel>
@@ -260,6 +260,10 @@ export default function NewSessionComposer({
                       w.device_id && form.deviceId && w.device_id !== form.deviceId
                         ? deviceLabels[w.device_id] ?? w.device_id
                         : null;
+                    const detail = [
+                      workspaceGitLabel(w),
+                      onOther ? `on ${onOther}` : null,
+                    ].filter(Boolean).join(" · ");
                     return (
                       <button
                         key={w.path}
@@ -272,10 +276,7 @@ export default function NewSessionComposer({
                       >
                         <span>
                           <strong>{w.label}</strong>
-                          <small>
-                            {compactPath(w.path)}
-                            {onOther ? ` · on ${onOther}` : ""}
-                          </small>
+                          {detail ? <small>{detail}</small> : null}
                         </span>
                         <span>{w.path === form.cwd ? "✓" : ""}</span>
                       </button>

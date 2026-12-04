@@ -514,10 +514,12 @@ struct WorkspaceSelectionView: View {
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(workspace.label).foregroundStyle(.primary).lineLimit(1)
-                                    Text(LonghouseAPI.compactWorkspacePath(workspace.path))
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                                    if let gitLabel = workspace.gitLabel {
+                                        Text(gitLabel)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
                                 }
                                 Spacer()
                                 if workspace.path == selectedPath { Image(systemName: "checkmark") }

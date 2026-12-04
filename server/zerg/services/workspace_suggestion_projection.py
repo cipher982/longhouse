@@ -237,22 +237,6 @@ def _normalize_git_repo(git_repo: str | None) -> str | None:
     return raw or None
 
 
-def _repo_name(git_repo: str | None) -> str | None:
-    if not git_repo:
-        return None
-    name = git_repo.rstrip("/").rsplit("/", 1)[-1]
-    if name.endswith(".git"):
-        name = name[:-4]
-    return name or None
-
-
-def _label(path: str, git_repo: str | None, git_branch: str | None) -> str:
-    repo = _repo_name(git_repo)
-    if repo:
-        return f"{repo} ({git_branch})" if git_branch else repo
-    return _compact_path(path)
-
-
 def rank_human_workspace_candidates(
     facts: list[WorkspaceSessionFacts],
     *,
@@ -319,7 +303,7 @@ def rank_human_workspace_candidates(
         built = [
             WorkspaceSuggestionEntry(
                 path=path,
-                label=_label(path, group.git_repo, group.git_branch),
+                label=_compact_path(path),
                 git_repo=group.git_repo,
                 git_branch=group.git_branch,
                 score=group.score,

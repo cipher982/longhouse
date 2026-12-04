@@ -154,12 +154,12 @@ struct LaunchSessionSheet: View {
             return workspace.label
         }
         guard !normalizedCwd.isEmpty else { return loadingWorkspaces ? "Loading workspaces…" : "Choose a workspace" }
-        return URL(fileURLWithPath: normalizedCwd).lastPathComponent
+        return LonghouseAPI.compactWorkspacePath(normalizedCwd)
     }
 
     private var selectedWorkspaceSubtitle: String {
-        guard !normalizedCwd.isEmpty else { return "Workspace" }
-        return "Workspace · \(LonghouseAPI.compactWorkspacePath(normalizedCwd))"
+        guard let gitLabel = workspaces.first(where: { $0.path == normalizedCwd })?.gitLabel else { return "Workspace" }
+        return "Workspace · \(gitLabel)"
     }
 
     var body: some View {

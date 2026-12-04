@@ -2408,7 +2408,7 @@ async def test_enrollment_excludes_revoked_and_workspaces_are_owner_device_scope
             "/Users/david/git/untyped",
             "/Users/david/git/user-hidden",
         ]
-        assert workspaces["workspaces"][0]["label"] == "longhouse (main)"
+        assert workspaces["workspaces"][0]["label"] == "~/git/zerg"
         assert workspaces["workspaces"][0]["session_count"] == 2
         assert (
             await client.call(

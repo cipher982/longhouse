@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import NewSessionComposer from "../NewSessionComposer";
+import { workspaceGitLabel, workspaceTitle } from "../useLaunchForm";
 import type { MachineDirectoryEntry } from "@/shared/api/index";
 import { MACHINE_DIRECTORY_QUERY_KEY } from "@/features/machines/useMachines";
 
@@ -476,7 +477,7 @@ describe("NewSessionComposer", () => {
       workspaces: [
         {
           path: "/Users/example/git/zerg",
-          label: "zerg (main)",
+          label: "~/git/zerg",
           git_repo: "git@github.com:cipher982/zerg.git",
           git_branch: "main",
           score: 320,
@@ -501,7 +502,7 @@ describe("NewSessionComposer", () => {
     const cwdInput = await screen.findByTestId("launch-cwd-input");
     await waitFor(() => expect(cwdInput).toHaveValue("/Users/example/git/zerg"));
 
-    await user.click(screen.getByRole("button", { name: /^~ / }));
+    await user.click(screen.getByRole("button", { name: /^~$/ }));
     expect(cwdInput).toHaveValue("/Users/example");
   });
 
@@ -909,7 +910,7 @@ describe("NewSessionComposer", () => {
       workspaces: [
         {
           path: "/home/david/git/me",
-          label: "me (main)",
+          label: "~/git/me",
           git_repo: "https://github.com/cipher982/me.git",
           git_branch: "main",
           score: 100,
@@ -919,7 +920,7 @@ describe("NewSessionComposer", () => {
         },
         {
           path: "/home/david/git/zerg/longhouse",
-          label: "longhouse (main)",
+          label: "~/git/zerg/longhouse",
           git_repo: "https://github.com/cipher982/longhouse.git",
           git_branch: "main",
           score: 90,
@@ -937,9 +938,11 @@ describe("NewSessionComposer", () => {
 
     renderModal({ initialDeviceId: "cube-ws" });
 
-    // Linux /home/<user> compacts to ~ and borrowed workspaces show their source machine.
-    expect(await screen.findByText("~/git/me")).toBeInTheDocument();
-    expect(screen.getByText("~/git/zerg/longhouse · on cinder")).toBeInTheDocument();
+    // The directory is the row title; git context and a borrowed workspace's
+    // source machine go on the second line.
+    expect(await screen.findByText("~/git/zerg/longhouse")).toBeInTheDocument();
+    expect(screen.getByText("me · main")).toBeInTheDocument();
+    expect(screen.getByText("longhouse · main · on cinder")).toBeInTheDocument();
 
     // Cold-start Claude shows opus/sonnet/haiku aliases, "Model" heading, and honest placeholder.
     const modelChip = screen.getByTestId("launch-model-select");
@@ -1020,7 +1023,7 @@ describe("NewSessionComposer", () => {
           ? [
               {
                 path: "/Users/david/git/me",
-                label: "me (main)",
+                label: "~/git/me",
                 git_repo: "https://github.com/cipher982/me.git",
                 git_branch: "main",
                 score: 100,
@@ -1029,7 +1032,7 @@ describe("NewSessionComposer", () => {
               },
               {
                 path: "/Users/david/git/zerg/longhouse",
-                label: "longhouse (main)",
+                label: "~/git/zerg/longhouse",
                 git_repo: "https://github.com/cipher982/longhouse.git",
                 git_branch: "main",
                 score: 80,
@@ -1040,7 +1043,7 @@ describe("NewSessionComposer", () => {
           : [
               {
                 path: "/home/david/git/me",
-                label: "me (main)",
+                label: "~/git/me",
                 git_repo: "https://github.com/cipher982/me.git",
                 git_branch: "main",
                 score: 100,
@@ -1049,7 +1052,7 @@ describe("NewSessionComposer", () => {
               },
               {
                 path: "/home/david/git/zerg/longhouse",
-                label: "longhouse (main)",
+                label: "~/git/zerg/longhouse",
                 git_repo: "git@github.com:cipher982/longhouse.git",
                 git_branch: "main",
                 score: 50,
@@ -1070,7 +1073,7 @@ describe("NewSessionComposer", () => {
     renderModal({ initialDeviceId: "cinder" });
 
     // Pick workspace longhouse on cinder, switch agent to Claude, pick opus 5.5.
-    const workspaceButton = await screen.findByRole("button", { name: /longhouse \(main\)/i });
+    const workspaceButton = await screen.findByRole("button", { name: /^~\/git\/zerg\/longhouse/ });
     await user.click(workspaceButton);
     const providerChip = screen.getByTestId("launch-provider-select");
     await user.click(providerChip.querySelector("summary")!);
@@ -1214,5 +1217,19 @@ describe("NewSessionComposer", () => {
     });
     await waitFor(() => expect(screen.queryByTestId("launch-waiting")).not.toBeInTheDocument());
     expect(screen.getByTestId("launch-submit")).toBeEnabled();
+  });
+});
+
+describe("workspace labels", () => {
+  it("titles the chip with the path, keeping the end of a long one", () => {
+    expect(workspaceTitle("")).toBe("Choose a workspace");
+    expect(workspaceTitle("/Users/example/git/g55")).toBe("~/git/g55");
+    expect(workspaceTitle("/home/example/git/g55/software/driving")).toBe("…/software/driving");
+  });
+
+  it("names the repo and branch from the remote URL", () => {
+    expect(workspaceGitLabel({ git_repo: "git@github.com:cipher982/g55.git", git_branch: "main" })).toBe("g55 · main");
+    expect(workspaceGitLabel({ git_repo: "https://github.com/cipher982/g55/", git_branch: null })).toBe("g55");
+    expect(workspaceGitLabel({ git_repo: null, git_branch: "main" })).toBeNull();
   });
 });

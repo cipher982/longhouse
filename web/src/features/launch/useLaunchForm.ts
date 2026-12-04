@@ -413,7 +413,19 @@ export function compactPath(path: string): string {
   return path.replace(/^\/(?:Users|home)\/[^/]+/, "~");
 }
 
-export function workspaceTitle(cwd: string, workspaces: Array<{ path: string; label: string }>): string {
+// The chip is narrow and a cut-off path hides the part that tells two
+// directories in one repo apart, so long paths keep their last two segments.
+export function workspaceTitle(cwd: string): string {
   if (!cwd) return "Choose a workspace";
-  return workspaces.find((workspace) => workspace.path === cwd)?.label ?? cwd.split("/").filter(Boolean).at(-1) ?? cwd;
+  const path = compactPath(cwd);
+  if (path.length <= 24) return path;
+  const tail = path.split("/").filter(Boolean).slice(-2).join("/");
+  return `…/${tail}`;
+}
+
+/** "g55 · main" from the most recent session's git facts, or null outside git. */
+export function workspaceGitLabel(workspace: { git_repo?: string | null; git_branch?: string | null }): string | null {
+  const repo = workspace.git_repo?.trim().replace(/\/+$/, "").replace(/\.git$/, "").split(/[/:]/).at(-1);
+  if (!repo) return null;
+  return workspace.git_branch ? `${repo} · ${workspace.git_branch}` : repo;
 }
