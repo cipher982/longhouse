@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import UTC
 from datetime import datetime
@@ -24,6 +25,7 @@ os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("TESTING", "1")
 
 import zerg.routers.agents_storage_v2 as storage_router
+import zerg.services.raw_object_workers as raw_object_workers
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.client import CatalogUnavailable
@@ -1923,7 +1925,9 @@ async def test_storage_v2_parses_envelopes_in_a_worker_process(monkeypatch):
         return spec, parsed
 
     monkeypatch.setattr(RawObjectWorkerPool, "parse_envelope", recording_parse)
-    async with _storage_v2_stack(monkeypatch, render_pool_factory=_InlineRenderPool, prefix="lh2-parse-worker-") as stack:
+    async with _storage_v2_stack(
+        monkeypatch, render_pool_factory=_InlineRenderPool, prefix="lh2-parse-worker-", worker_processes=True
+    ) as stack:
         payload = _payload(tenant_id=get_settings().archive_primary_tenant_id, machine_id="cinder", epoch=uuid4())
         response = await stack.client.post(
             "/agents/storage/v2/envelopes",
@@ -1999,7 +2003,17 @@ class _FailingRenderPool:
 
 
 @asynccontextmanager
-async def _storage_v2_stack(monkeypatch, *, render_pool_factory, prefix: str):
+async def _storage_v2_stack(monkeypatch, *, render_pool_factory, prefix: str, worker_processes: bool = False):
+    """catalogd, the storage router and a raw worker pool in one temp root.
+
+    The raw workers run on threads unless ``worker_processes``: spawning three
+    interpreters per test cost seconds and these tests are about the route, not
+    the process boundary. test_storage_v2_parses_envelopes_in_a_worker_process
+    keeps the real spawn pool.
+    """
+
+    if not worker_processes:
+        monkeypatch.setattr(raw_object_workers._OwnedProcessPool, "_new_executor", lambda self: ThreadPoolExecutor(self.workers))
     tempdir = TemporaryDirectory(prefix=prefix, dir="/tmp")
     root = Path(tempdir.name)
     daemon = CatalogDaemon(database_path=root / "catalog.db", socket_path=root / "catalogd.sock")

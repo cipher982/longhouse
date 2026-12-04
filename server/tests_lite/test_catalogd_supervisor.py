@@ -329,14 +329,20 @@ async def test_handoff_supervisor_never_adopts_the_predecessor_and_opens_only_af
     monkeypatch.setenv("LONGHOUSE_CLAIM_CUTOFF", (datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat())
     handoff_module.reset_catalog_handoff_for_tests(None)
     supervisor = CatalogdSupervisor(database_path=database_path, socket_path=socket_path, handoff=True)
+
+    async def no_reader():
+        # The handoff is the writer's; the read-only sibling has its own tests.
+        return None
+
+    monkeypatch.setattr(supervisor, "_start_reader", no_reader)
     try:
         predecessor_pid = (await _eventually_new_ping(client, -1))["pid"]
         start = asyncio.create_task(supervisor.start(readiness_timeout_seconds=30))
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(0.5)
         assert not start.done(), "the predecessor's catalogd on the shared socket is not adopted"
 
         (handoff_dir / "a-warm.permit").write_text(_json.dumps({"attempt_id": "a-warm"}))
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(0.5)
         assert not start.done(), "the permit alone does not open a catalog the predecessor holds"
         assert (await client.call("ping.v2"))["pid"] == predecessor_pid
 

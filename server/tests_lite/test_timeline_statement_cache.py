@@ -446,9 +446,15 @@ def test_bound_statements_answer_like_inlined_ones_across_filters_and_modes(seed
     compared = 0
     admitted_somewhere: set[str] = set()
     variants = ((7, True, None), (1, True, ids), (None, False, None), (7, True, ids[::3]), (14, False, ids[1::4]))
+    # The whole matrix on the first clock; every 7th case on the others (7 is
+    # coprime with the 6 filters and 5 read variants, so the sample still
+    # reaches each of them). The clock moves admission, not statement shape.
+    stride = 1 if clock == CLOCKS[0] else 7
     for index, ((include_test, hide_autonomous, include_automation, include_hidden), filters) in enumerate(
         itertools.product(_FLAGS, _FILTERS)
     ):
+        if index % stride:
+            continue
         # Every flag and filter combination, each with a rotating read: page
         # or targeted, windowed or not, owner-scoped or not.
         for days_back, owner_scoped, targeted in (variants[index % len(variants)],):
@@ -475,8 +481,8 @@ def test_bound_statements_answer_like_inlined_ones_across_filters_and_modes(seed
             admitted_somewhere.update(row["facts"]["catalog"]["session_id"] for row in bound["rows"])
             compared += 1
     # The matrix exercised the rules, not an empty catalog.
-    assert compared == len(_FLAGS) * len(_FILTERS)
-    assert len(admitted_somewhere) > len(ids) // 2
+    assert compared == len(range(0, len(_FLAGS) * len(_FILTERS), stride))
+    assert len(admitted_somewhere) > (len(ids) // 2 if stride == 1 else 0)
 
 
 @pytest.mark.parametrize("clock", CLOCKS, ids=("leases_open", "activity_expired", "all_stale"))

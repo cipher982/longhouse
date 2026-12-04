@@ -50,6 +50,9 @@ CATALOG_READER_READINESS_TIMEOUT_SECONDS = 10.0
 CATALOG_READER_UNUSABLE_KILL_SECONDS = 3.0
 # An owned reader that never becomes ready within this long is killed too.
 CATALOG_READER_START_KILL_SECONDS = 60.0
+# How long a reader being killed gets to exit on SIGTERM before SIGKILL. A
+# stopped (SIGSTOP) or wedged reader cannot act on SIGTERM and uses all of it.
+CATALOG_READER_TERMINATE_GRACE_SECONDS = 5.0
 # Shorter than "catalogd.sock", so it fits wherever catalogd_paths() put that.
 CATALOG_READER_SOCKET_NAME = "reader.sock"
 
@@ -261,7 +264,7 @@ class CatalogdSupervisor:
             return
         process.terminate()
         try:
-            await asyncio.wait_for(process.wait(), timeout=5.0)
+            await asyncio.wait_for(process.wait(), timeout=CATALOG_READER_TERMINATE_GRACE_SECONDS)
         except asyncio.TimeoutError:
             process.kill()
             await process.wait()

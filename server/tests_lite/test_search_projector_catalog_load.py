@@ -37,8 +37,9 @@ from zerg.storage_v2.render_objects import read_render_object
 from zerg.storage_v2.render_objects import seal_render_object
 
 RPC_TIMEOUT_SECONDS = 10.0
-# Three pages of the old 100-object manifest listing.
-BASE_OBJECTS = 250
+# More than one page of the old 100-object manifest listing, so a paging
+# projector would make a second read where this one makes none.
+BASE_OBJECTS = 110
 
 
 class _CountingClient:
@@ -283,8 +284,8 @@ async def test_appending_one_object_to_a_large_session_costs_two_catalog_reads(t
         }
         print(f"incremental pass: catalog={dict(counted_catalog.calls)} search={dict(counted_search.calls)} decodes={reader.reads}")
         # One id listing of the snapshot and one manifest read for the new
-        # object. The manifest-paging projector made ceil(251 / 100) = 3 reads
-        # here, and ceil(n / 100) in general.
+        # object. The manifest-paging projector made ceil(n / 100) reads, two
+        # here.
         assert render_reads == {"storage.session.render_objects.ids.v2": 1, "storage.session.render_objects.read.v2": 1}
         assert counted_search.calls["search.index.objects.reuse.v2"] == 1
         assert counted_search.calls["search.index.object.v2"] == 1

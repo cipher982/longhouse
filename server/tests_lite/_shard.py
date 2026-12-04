@@ -16,19 +16,19 @@ import zlib
 
 # Known slow files and the seconds their tests take in all, so LPT bin-packing keeps them off the same CI
 # shard instead of letting filename CRC32 stack them. Listed heaviest first (LPT places them in this order).
-# Measured 2026-11-24: the whole suite in the test container, 8 xdist workers, sum of --durations over 0.3 s.
+# Measured 2026-12-03: the whole suite in the test container, 8 xdist workers, sum of --durations over 0.5 s.
 _HEAVY_FILE_WEIGHTS: tuple[tuple[str, float], ...] = (
-    ("tests_lite/test_universal_agent_harness.py", 199.0),
-    ("tests_lite/test_pi_family_turn_oracle.py", 167.0),
-    ("tests_lite/test_pi_family_helm_fake_lifecycle.py", 164.0),
-    ("tests_lite/test_provider_observed_install_qualification.py", 145.0),
-    ("tests_lite/test_provider_harness_qualification.py", 81.0),
-    ("tests_lite/test_provider_resume_factory.py", 61.0),
-    ("tests_lite/test_scripted_model_pacing.py", 20.0),
-    ("tests_lite/test_agents_storage_v2.py", 14.0),
-    ("tests_lite/test_omp_qa_producers.py", 12.0),
-    ("tests_lite/test_render_shadow.py", 11.0),
-    ("tests_lite/test_catalogd_supervisor.py", 9.0),
+    ("tests_lite/test_pi_family_helm_fake_lifecycle.py", 96.0),
+    ("tests_lite/test_pi_family_turn_oracle.py", 59.0),
+    ("tests_lite/test_catalogd_supervisor.py", 22.0),
+    ("tests_lite/test_universal_agent_harness.py", 21.0),
+    ("tests_lite/test_catalogd_reader.py", 21.0),
+    ("tests_lite/test_scripted_model_pacing.py", 18.0),
+    ("tests_lite/test_provider_resume_factory.py", 16.0),
+    ("tests_lite/test_timeline_statement_cache.py", 15.0),
+    ("tests_lite/test_session_events_page_reads.py", 14.0),
+    ("tests_lite/test_omp_qa_producers.py", 11.0),
+    ("tests_lite/test_fleet_wall.py", 10.0),
     ("tests_lite/test_terminal_truth_kinds.py", 8.0),
 )
 

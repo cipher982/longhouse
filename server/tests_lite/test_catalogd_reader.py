@@ -219,10 +219,12 @@ async def test_reader_fences_itself_when_a_newer_catalogd_migrates(root):
             return reader.fenced
 
         assert "schema" in await _eventually(fenced_reason, timeout=5.0)
-        # A request that reaches the reader before it exits is refused.
+        # A request that reaches the reader before it exits is refused. The refusal
+        # is retryable, so the client retries it until its deadline: a short one
+        # keeps the test from waiting out the 10 s default twice.
         for method, params in (("ping.v2", {}), ("storage.session.owned.list.v2", _OWNED_LIST)):
             with pytest.raises(CatalogRemoteError) as refused:
-                await client.call(method, params)
+                await client.call(method, params, timeout_seconds=1.0)
             assert refused.value.code == "schema_incompatible"
         # And the process's serve loop ends, so the process exits.
         with pytest.raises(CatalogReaderFenced, match="schema"):
@@ -322,10 +324,19 @@ async def test_supervisor_runs_routes_to_restarts_and_stops_the_reader(root):
 
 
 @pytest.mark.asyncio
-async def test_supervisor_replaces_a_reader_that_stops_answering_without_exiting(root):
+async def test_supervisor_replaces_a_reader_that_stops_answering_without_exiting(root, monkeypatch):
     """A fenced reader once logged its stop and never exited (CI, 2026-11-29); nothing replaced it."""
 
+    import zerg.services.catalogd_supervisor as supervisor_module
+
+    # The production windows are 3 s unusable, then 5 s for SIGTERM (which a
+    # stopped reader cannot act on); the contract is the same at a fraction.
+    monkeypatch.setattr(supervisor_module, "CATALOG_READER_UNUSABLE_KILL_SECONDS", 1.0)
+    monkeypatch.setattr(supervisor_module, "CATALOG_READER_TERMINATE_GRACE_SECONDS", 0.5)
     supervisor = CatalogdSupervisor(database_path=root / "live.db", socket_path=root / "catalogd.sock")
+    # The test container widens every client deadline to absorb a loaded host;
+    # the health ping to a stopped reader would wait all of it each time.
+    supervisor.reader_health_client.default_timeout_seconds = 2.0
     await supervisor.start()
     hung = supervisor._reader_process
     assert hung is not None

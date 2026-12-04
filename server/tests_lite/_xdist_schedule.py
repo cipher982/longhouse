@@ -1,7 +1,7 @@
 """Hand xdist single tests, slowest files first, and keep a shared fixture's users together.
 
 The runner uses ``--dist=loadgroup``. Under ``--dist=loadfile`` a worker took a whole file, so a file with a few
-long tests (the harness and qualification files hold tests of 50 to 115 s) ran them one after another on one
+long tests (the provider harness files once held tests of 50 to 115 s) ran them one after another on one
 worker while the others went idle, and that file's sum was the job's tail. With ``loadgroup`` every test is its
 own unit unless it is marked ``xdist_group``, and an idle worker takes the next unit in collection order. Two
 things make that work here:
@@ -25,11 +25,11 @@ _SHARED_SCOPES = frozenset({"class", "module", "package", "session"})
 _WEIGHTS = dict(_HEAVY_FILE_WEIGHTS)
 # The longest single test of each file that has one over 10 s, measured with _HEAVY_FILE_WEIGHTS.
 _LONGEST_TEST_SECONDS = {
-    "tests_lite/test_provider_harness_qualification.py": 75.0,
-    "tests_lite/test_universal_agent_harness.py": 49.0,
-    "tests_lite/test_provider_observed_install_qualification.py": 49.0,
-    "tests_lite/test_pi_family_turn_oracle.py": 18.0,
-    "tests_lite/test_pi_family_helm_fake_lifecycle.py": 13.0,
+    "tests_lite/test_pi_family_turn_oracle.py": 19.0,
+    "tests_lite/test_pi_family_helm_fake_lifecycle.py": 15.0,
+    "tests_lite/test_catalogd_reader.py": 13.0,
+    "tests_lite/test_catalogd_supervisor.py": 12.0,
+    "tests_lite/test_timeline_statement_cache.py": 11.0,
 }
 
 

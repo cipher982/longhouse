@@ -30,8 +30,9 @@ from zerg.services import render_object_workers  # noqa: E402
 from zerg.services.session_views import SessionProjectionResponse  # noqa: E402
 from zerg.services.storage_v2_workspace import build_storage_v2_workspace  # noqa: E402
 
-# Two events per object, as a live session ships them.
-_OBJECTS = 260
+# Two events per object, as a live session ships them: 220 events, so a
+# 200-event pass has a full first page and a cursor to a second.
+_OBJECTS = 110
 _PAGE = 200
 
 
@@ -106,14 +107,15 @@ def test_poller_pages_cost_one_read_of_each_kind(live_catalog, live_catalog_clie
     Before this change the same page cost two manifest calls (32 descriptors,
     then 96) and one worker round trip per object (101). Claude pages read
     their whole manifest window for branch inference (three manifest calls and
-    260 round trips on the first page before), so they cost more, still batched.
+    one round trip per object on the first page before), so they cost more,
+    still batched.
     """
 
     _owner_id, token, session_id = _seed(live_catalog, provider=provider)
 
     pages = _page_all(live_catalog_client, token, session_id, rpc_counts, anchor="start", limit=_PAGE, branch_mode="head")
 
-    assert [len(body["events"]) for _cursor, body, _counts in pages] == [200, 200, 120]
+    assert [len(body["events"]) for _cursor, body, _counts in pages] == [_PAGE, 2 * _OBJECTS - _PAGE]
     events = [event["content_text"] for _cursor, body, _counts in pages for event in body["events"]]
     assert events == [text for index in range(_OBJECTS) for text in (f"question {index}", f"answer {index}")]
     for _cursor, _body, counts in pages:

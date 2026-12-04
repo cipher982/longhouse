@@ -17,12 +17,17 @@ change.
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import random
+import shutil
+import sqlite3
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 from typing import Callable
 
@@ -190,8 +195,9 @@ def run_scenario(
     batch rather than from residue of a previous scenario.
     """
 
-    engine = create_catalog_engine(str(tmp_path / f"{name}.db"))
-    initialize_catalog_schema(engine)
+    database = tmp_path / f"{name}.db"
+    _copy_initialized_catalog(database)
+    engine = create_catalog_engine(str(database))
     try:
         with engine.begin() as connection:
             for index, seed in enumerate(seed_batches):
@@ -200,6 +206,31 @@ def run_scenario(
             return snapshot(connection, result)
     finally:
         engine.dispose()
+
+
+_template: Path | None = None
+
+
+def _copy_initialized_catalog(path: Path) -> None:
+    """Give ``path`` an empty, schema-initialized catalog, copied from one built once per process."""
+
+    global _template
+    if _template is None:
+        directory = tempfile.mkdtemp(prefix="fact-reducer-template-")
+        atexit.register(shutil.rmtree, directory, True)
+        template = Path(directory) / "catalog.db"
+        engine = create_catalog_engine(str(template))
+        try:
+            initialize_catalog_schema(engine)
+        finally:
+            engine.dispose()
+        _template = template
+    source, target = sqlite3.connect(_template), sqlite3.connect(path)
+    try:
+        source.backup(target)
+    finally:
+        source.close()
+        target.close()
 
 
 def reference_reduce(connection, facts, **kwargs) -> ReducerResult:

@@ -36,6 +36,30 @@ SCRIPT = {
     ]
 }
 EXPECTED = server.paced_text(server.parse_pacing(PACE))
+# Every streaming test below asks one server for its own marker: starting a
+# server per test was most of this file's time.
+SERVED_TURNS = [
+    *SCRIPT["turns"],
+    {"id": "r", "match": "WITH_REASONING", "pace": {**PACE, "reasoning_tokens": 3}},
+    {"id": "r-plain", "match": "REASON_PLAIN", "pace": {**PACE, "reasoning_tokens": 3}},
+    {
+        "id": "r-tool",
+        "match": "REASON_TOOL",
+        "pace": {**PACE, "reasoning_tokens": 3},
+        "tool_call": {"type": "shell", "name": "shell", "command": "echo hi"},
+    },
+    {"id": "a", "match": "ZERO_A", "pace": PACE},
+    {"id": "b", "match": "ZERO_B", "pace": {**PACE, "reasoning_tokens": 0}},
+]
+
+
+@pytest.fixture(scope="module")
+def endpoint(tmp_path_factory) -> str:
+    root = tmp_path_factory.mktemp("scripted-pacing")
+    script = root / "script.json"
+    script.write_text(json.dumps({"turns": SERVED_TURNS}))
+    with _running_server(root, script_path=script) as (url, _receipt):
+        yield url
 
 
 def _path(protocol: str, body: dict) -> str:
@@ -88,11 +112,8 @@ def _delta_arrivals(protocol: str, events: list[tuple[float, dict]], started: fl
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS)
-def test_paced_reply_streams_one_token_per_delta_on_schedule(tmp_path: Path, protocol: str) -> None:
-    script = tmp_path / "script.json"
-    script.write_text(json.dumps(SCRIPT))
-    with _running_server(tmp_path, script_path=script) as (endpoint, _receipt):
-        events, started = _stream(endpoint, protocol, "PACED_PLAIN")
+def test_paced_reply_streams_one_token_per_delta_on_schedule(endpoint: str, protocol: str) -> None:
+    events, started = _stream(endpoint, protocol, "PACED_PLAIN")
     arrivals = _delta_arrivals(protocol, events, started)
     assert len(arrivals) == TOKENS
     assert "".join(piece for piece, _ in arrivals) == EXPECTED
@@ -105,21 +126,15 @@ def test_paced_reply_streams_one_token_per_delta_on_schedule(tmp_path: Path, pro
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS)
-def test_paced_scripted_reply_text_is_split_into_tokens_and_unchanged(tmp_path: Path, protocol: str) -> None:
-    script = tmp_path / "script.json"
-    script.write_text(json.dumps(SCRIPT))
-    with _running_server(tmp_path, script_path=script) as (endpoint, _receipt):
-        events, started = _stream(endpoint, protocol, "PACED_TEXT")
+def test_paced_scripted_reply_text_is_split_into_tokens_and_unchanged(endpoint: str, protocol: str) -> None:
+    events, started = _stream(endpoint, protocol, "PACED_TEXT")
     arrivals = _delta_arrivals(protocol, events, started)
     assert [piece for piece, _ in arrivals] == ["one", " two", " three", " four"]
 
 
 @pytest.mark.parametrize("protocol", ("chat", "responses", "anthropic"))
-def test_paced_text_before_a_tool_call_is_paced_and_the_call_still_arrives(tmp_path: Path, protocol: str) -> None:
-    script = tmp_path / "script.json"
-    script.write_text(json.dumps(SCRIPT))
-    with _running_server(tmp_path, script_path=script) as (endpoint, _receipt):
-        events, started = _stream(endpoint, protocol, "PACED_TOOL", tools=True)
+def test_paced_text_before_a_tool_call_is_paced_and_the_call_still_arrives(endpoint: str, protocol: str) -> None:
+    events, started = _stream(endpoint, protocol, "PACED_TOOL", tools=True)
     arrivals = _delta_arrivals(protocol, events, started)
     assert "".join(piece for piece, _ in arrivals) == EXPECTED
     assert arrivals[-1][1] >= INITIAL_DELAY + (TOKENS - 1) / RATE - 0.01
@@ -129,11 +144,8 @@ def test_paced_text_before_a_tool_call_is_paced_and_the_call_still_arrives(tmp_p
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS)
-def test_unpaced_reply_keeps_two_immediate_halves(tmp_path: Path, protocol: str) -> None:
-    script = tmp_path / "script.json"
-    script.write_text(json.dumps(SCRIPT))
-    with _running_server(tmp_path, script_path=script) as (endpoint, _receipt):
-        events, started = _stream(endpoint, protocol, "PLAIN_UNPACED")
+def test_unpaced_reply_keeps_two_immediate_halves(endpoint: str, protocol: str) -> None:
+    events, started = _stream(endpoint, protocol, "PLAIN_UNPACED")
     arrivals = _delta_arrivals(protocol, events, started)
     # Gemini has always sent the whole reply in one frame; the others send two halves.
     expected = ["SCRIPT_PLAIN_REPLY"] if protocol == "gemini" else ["SCRIPT_PL", "AIN_REPLY"]
@@ -188,11 +200,8 @@ def test_reasoning_tokens_are_streamed_as_reasoning_content_before_the_reply() -
         server.reasoning_chunks(server.parse_pacing({"rate": 40, "tokens": 4, "reasoning_tokens": 2}))
 
 
-def test_chat_stream_carries_reasoning_content_before_the_reply(tmp_path: Path) -> None:
-    script = tmp_path / "script.json"
-    script.write_text(json.dumps({"turns": [{"id": "r", "match": "WITH_REASONING", "pace": {**PACE, "reasoning_tokens": 3}}]}))
-    with _running_server(tmp_path, script_path=script) as (endpoint, _receipt):
-        events, _started = _stream(endpoint, "chat", "WITH_REASONING")
+def test_chat_stream_carries_reasoning_content_before_the_reply(endpoint: str) -> None:
+    events, _started = _stream(endpoint, "chat", "WITH_REASONING")
     deltas = [event["choices"][0]["delta"] for _, event in events if isinstance(event, dict) and event.get("choices")]
     kinds = [
         "reasoning" if "reasoning_content" in delta else "content" for delta in deltas if "reasoning_content" in delta or "content" in delta
@@ -235,16 +244,10 @@ def _shape(events: list[dict]) -> list[str]:
     ],
 )
 def test_reasoning_is_streamed_before_the_reply_on_every_protocol_and_never_in_reply_text(
-    tmp_path: Path, protocol: str, tools: bool
+    endpoint: str, protocol: str, tools: bool
 ) -> None:
     match = "REASON_TOOL" if tools else "REASON_PLAIN"
-    turn = {"id": "r", "match": match, "pace": {**PACE, "reasoning_tokens": 3}}
-    if tools:
-        turn["tool_call"] = {"type": "shell", "name": "shell", "command": "echo hi"}
-    script = tmp_path / "script.json"
-    script.write_text(json.dumps({"turns": [turn]}))
-    with _running_server(tmp_path, script_path=script) as (endpoint, _receipt):
-        events, started = _stream(endpoint, protocol, match, tools=tools)
+    events, started = _stream(endpoint, protocol, match, tools=tools)
     bodies = [event for _, event in events if isinstance(event, dict)]
     assert _reasoning_pieces(protocol, bodies) == ["THINKING000 ", "THINKING001 ", "THINKING002 "]
     first_reasoning = next(i for i, (_, e) in enumerate(events) if _reasoning_pieces(protocol, [e]))
@@ -270,21 +273,9 @@ def test_reasoning_is_streamed_before_the_reply_on_every_protocol_and_never_in_r
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS)
-def test_zero_reasoning_tokens_leave_every_stream_unchanged(tmp_path: Path, protocol: str) -> None:
-    script = tmp_path / "script.json"
-    script.write_text(
-        json.dumps(
-            {
-                "turns": [
-                    {"id": "a", "match": "ZERO_A", "pace": PACE},
-                    {"id": "b", "match": "ZERO_B", "pace": {**PACE, "reasoning_tokens": 0}},
-                ]
-            }
-        )
-    )
-    with _running_server(tmp_path, script_path=script) as (endpoint, _receipt):
-        plain, _ = _stream(endpoint, protocol, "ZERO_A")
-        zero, _ = _stream(endpoint, protocol, "ZERO_B")
+def test_zero_reasoning_tokens_leave_every_stream_unchanged(endpoint: str, protocol: str) -> None:
+    plain, _ = _stream(endpoint, protocol, "ZERO_A")
+    zero, _ = _stream(endpoint, protocol, "ZERO_B")
     assert _shape([e for _, e in plain]) == _shape([e for _, e in zero])
     assert not _reasoning_pieces(protocol, [e for _, e in zero])
     assert not any(
