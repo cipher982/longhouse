@@ -1,0 +1,77 @@
+name: Deploy dogfood
+description: >-
+  Deploy one exact runtime image to personal dogfood (david010) through the control plane and check it serves that
+  commit. The job sets CONTROL_PLANE_URL, CONTROL_PLANE_ADMIN_TOKEN and INSTANCE_SUBDOMAIN and checks out the repo
+  with history first.
+
+inputs:
+  sha:
+    description: The full commit being deployed
+    required: true
+  image-ref:
+    description: The immutable IMAGE@sha256:DIGEST to deploy
+    required: true
+  build-identity:
+    description: The image's build identity JSON from the build job (empty when the image was built by an earlier run)
+    required: false
+    default: ""
+  tt-commit:
+    description: A commit whose Terminal Truth verdict must pass first (empty for none)
+    required: false
+    default: ""
+  qualified-by:
+    description: What qualified this deploy, for the deployment reason
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Require the dogfood target
+      shell: bash
+      run: |
+        set -euo pipefail
+        case "${INSTANCE_SUBDOMAIN,,}" in
+          david010) ;;
+          *) echo "Refusing: dogfood is david010, got '${INSTANCE_SUBDOMAIN}'." >&2; exit 1 ;;
+        esac
+    # Terminal Truth is its own workflow (terminal-truth.yml), started by the push beside CI. This polls until the
+    # newest live-preview commit of the range has a verdict of its own or a later main commit that contains it
+    # passed. Failed or errored is never overridden. If the wait runs out, dogfood stays where it is.
+    - name: Terminal Truth verdict
+      if: inputs.tt-commit != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 scripts/ops/release_plan.py terminal-truth --commit "${{ inputs.tt-commit }}" --wait 1500
+    - name: Health before
+      shell: bash
+      run: |
+        set -euo pipefail
+        curl -fsS --max-time 15 "https://${INSTANCE_SUBDOMAIN}.longhouse.ai/api/health" | tee "$RUNNER_TEMP/before.json" | jq -c '{status, build}'
+        echo "- before: \`$(jq -r '.build.commit' "$RUNNER_TEMP/before.json")\`" >> "$GITHUB_STEP_SUMMARY"
+    # A durable control-plane deployment, observed by id until the instance reports this exact build. The control
+    # plane fences a lower source order and rolls back an image that fails readiness. The build identity comes from
+    # the build job when it has one, so the deploy does not pull the image just to read it.
+    - name: Deploy the exact image
+      shell: bash
+      env:
+        RUNTIME_SOURCE_SHA: ${{ inputs.sha }}
+        RUNTIME_SOURCE_WORKFLOW: Release
+        RUNTIME_SOURCE_ORDER: ${{ github.run_number }}
+        RUNTIME_QUALIFICATION_ID: release-${{ github.run_id }}-${{ github.run_attempt }}
+        RUNTIME_DEPLOYMENT_IDEMPOTENCY_KEY: release-${{ github.run_id }}-${{ github.run_attempt }}-dogfood
+        RUNTIME_DEPLOYMENT_REASON: release of ${{ inputs.sha }} (${{ inputs.qualified-by }})
+        RUNTIME_BUILD_IDENTITY: ${{ inputs.build-identity }}
+        REGISTRY_USERNAME: ${{ github.actor }}
+        REGISTRY_PASSWORD: ${{ github.token }}
+      run: ./scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "${{ inputs.image-ref }}"
+    # Read-only checks: unauthenticated GETs, no test tokens, nothing written to the tenant.
+    - name: Smoke and health after
+      shell: bash
+      run: |
+        set -euo pipefail
+        ./scripts/qa/smoke-prod.sh --fast --no-llm
+        got="$(curl -fsS --max-time 15 "https://${INSTANCE_SUBDOMAIN}.longhouse.ai/api/health" | tee "$RUNNER_TEMP/after.json" | jq -r '.build.commit')"
+        [[ "$got" == "${{ inputs.sha }}" ]] || { echo "dogfood serves $got, not the released commit" >&2; exit 1; }
+        jq -c '{status, build}' "$RUNNER_TEMP/after.json"
+        echo "- after: \`$got\`" >> "$GITHUB_STEP_SUMMARY"

@@ -42,6 +42,10 @@ class PlanTests(unittest.TestCase):
         commit("web", "web/src/a.ts")
         commit("auth", "server/zerg/auth/x.py")
         commit("terminal", "server/zerg/services/terminal_text.py")
+        commit("schema", "server/zerg/catalogd/schema.py")
+        commit("plain-store", "server/zerg/catalogd/store.py")
+        (self.repo / "server/zerg/catalogd/store.py").write_text('FOO_PASS_GENERATION = "foo-v1"\n')
+        commit("generation")
         patches = [
             mock.patch.object(rp, "ROOT", self.repo),
             mock.patch.object(rp, "FILTERS", ROOT / ".github" / "path-filters.yml"),
@@ -57,9 +61,39 @@ class PlanTests(unittest.TestCase):
         return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
                               capture_output=True, text=True, check=True).stdout.strip()
 
-    def test_red_ci_never_deploys(self):
+    def test_a_fast_range_deploys_at_once_whatever_ci_says(self):
+        self.served = self.shas["docs"]
+        with mock.patch.object(rp, "ci_green", lambda sha: False), \
+             mock.patch.object(rp, "ci_state", lambda sha: self.fail("a fast range never asks CI")):
+            result = rp.plan(self.shas["web"], True, False)
+        self.assertEqual((result["deploy"], result["gated"], result["schema"]), ("true", "false", ""))
+
+    def test_red_ci_never_deploys_a_schema_range_or_a_release_by_hand(self):
+        self.served = self.shas["terminal"]
+        with mock.patch.object(rp, "ci_state", lambda sha: "failure"):
+            schema = rp.plan(self.shas["schema"], True, False, wait_ci=600)
+        self.assertEqual((schema["deploy"], schema["gated"]), ("false", "true"))
+        self.assertIn("server/zerg/catalogd/schema.py", schema["schema"])
         with mock.patch.object(rp, "ci_green", lambda sha: False):
-            self.assertEqual(rp.plan(self.shas["web"], True, False)["deploy"], "false")
+            self.assertEqual(rp.plan(self.shas["web"], False, False)["deploy"], "false")
+            self.assertEqual(rp.plan(self.shas["docs"], True, True)["deploy"], "false")
+
+    def test_a_schema_range_waits_for_green_ci_then_takes_the_gated_lane(self):
+        self.served = self.shas["terminal"]
+        states = iter(["pending", "success"])
+        with mock.patch.object(rp, "ci_state", lambda sha: next(states)), mock.patch.object(rp.time, "sleep"):
+            result = rp.plan(self.shas["schema"], True, False, wait_ci=600)
+        self.assertEqual((result["deploy"], result["gated"]), ("true", "true"))
+
+    def test_a_generation_marker_gates_but_an_ordinary_store_change_does_not(self):
+        self.served = self.shas["schema"]
+        with mock.patch.object(rp, "ci_state", lambda sha: "success"):
+            plain = rp.plan(self.shas["plain-store"], True, False)
+            self.served = self.shas["plain-store"]
+            marker = rp.plan(self.shas["generation"], True, False)
+        self.assertEqual(plain["gated"], "false")
+        self.assertEqual(marker["gated"], "true")
+        self.assertIn("*_GENERATION marker", marker["schema"])
 
     def test_canary_only_needs_no_dogfood(self):
         self.served = None
@@ -81,18 +115,18 @@ class PlanTests(unittest.TestCase):
         self.served = self.shas["web"]
         self.assertEqual(rp.plan(self.shas["docs"], True, False)["deploy"], "false")
         back = rp.plan(self.shas["docs"], True, True)
-        self.assertEqual((back["deploy"], back["sensitive"]), ("true", "true"))
+        self.assertEqual((back["deploy"], back["sensitive"], back["gated"]), ("true", "true", "true"))
         same = rp.plan(self.shas["web"], True, True)  # a redeploy of the served commit is explicit too
-        self.assertEqual((same["deploy"], same["sensitive"]), ("true", "true"))
+        self.assertEqual((same["deploy"], same["sensitive"], same["gated"]), ("true", "true", "true"))
 
     def test_a_runtime_change_in_a_non_sensitive_range_is_not_qa_gated(self):
         self.served = self.shas["docs"]
         result = rp.plan(self.shas["web"], True, False)
         self.assertEqual((result["deploy"], result["sensitive"], result["tt_commit"]), ("true", "false", ""))
 
-    def test_a_sensitive_path_takes_the_qa_gate(self):
+    def test_a_sensitive_path_runs_qa_beside_a_fast_deploy(self):
         result = rp.plan(self.shas["auth"], True, False)
-        self.assertEqual((result["deploy"], result["sensitive"]), ("true", "true"))
+        self.assertEqual((result["deploy"], result["sensitive"], result["gated"]), ("true", "true", "false"))
 
     def test_runtime_image_globs_come_from_the_path_filters(self):
         globs = rp.runtime_image_globs()

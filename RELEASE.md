@@ -73,14 +73,14 @@ never duplicated. A tag never moves.
 checkout, after the identity, so the identity stays clean. The tagged commit's
 own manifests hold the previous release's version.
 
-**Automatic releases** are on: Cut Release also starts after every green
-Release run on main (one started by CI, not a rollback or a by-hand run) and
-releases that commit as the next patch when its range since the last tag
+**Automatic releases** are nightly: a scheduled Cut Release (08:17 UTC)
+releases main's head as the next patch when its range since the last tag
 changed what a CLI release ships (`RELEASE_INPUTS` in `cut_release.py`;
 "Record released version" commits do not count) and no tag already points at
-it. Otherwise the run ends after Plan, green. To turn it off, comment out the
-`workflow_run: {workflows: [Release], types: [completed], branches: [main]}`
-line in `cut-release.yml`.
+it. Otherwise the run ends after Plan, green. Nobody waits on it: dogfood
+deploys on every push and David's machines follow dogfood
+(`make dogfood-autorefresh`). To turn it off, comment out the `schedule:` block
+in `cut-release.yml`.
 
 ## Verify an install
 

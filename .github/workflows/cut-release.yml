@@ -25,8 +25,8 @@ name: Cut Release
 # By hand: make release [VERSION=vX.Y.Z] [SHA=<full sha>] [DRY_RUN=1] [WATCH=1]
 
 run-name: >-
-  ${{ github.event_name == 'workflow_run'
-      && format('Cut Release after {0}', github.event.workflow_run.display_title)
+  ${{ github.event_name == 'schedule'
+      && 'Cut Release (nightly)'
       || format('Cut Release {0}{1}', inputs.version || 'next', inputs.dry_run && ' (dry run)' || '') }}
 
 on:
@@ -52,10 +52,12 @@ on:
         required: false
         default: ""
         type: string
-  # Automatic release after every green Release on main whose range since the last tag changed what a CLI release
-  # ships (cut_release.py RELEASE_INPUTS; "Record released version" commits do not count). To turn it off, comment
-  # out the next line.
-  workflow_run: {workflows: [Release], types: [completed], branches: [main]}
+  # Nightly: release main's head when its range since the last tag changed what a CLI release ships
+  # (cut_release.py RELEASE_INPUTS; "Record released version" commits do not count). Nobody waits on it: dogfood and
+  # the machines that follow it (scripts/dev/dogfood-runtime.sh autorefresh) already run main. To turn it off,
+  # comment out the next two lines.
+  schedule:
+    - cron: "17 8 * * *"
 
 permissions:
   actions: write # dispatch Launch Gate and the publish workflows; rerun a superseded gate
@@ -69,9 +71,7 @@ jobs:
   plan:
     name: Plan
     runs-on: ci-gate
-    if: >-
-      github.repository == 'cipher982/longhouse' &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    if: github.repository == 'cipher982/longhouse'
     timeout-minutes: 10
     outputs:
       go: ${{ steps.plan.outputs.go }}
@@ -92,14 +92,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           SHA: ${{ inputs.sha }}
-          AUTO: ${{ github.event_name == 'workflow_run' }}
-          AUTO_TITLE: ${{ github.event.workflow_run.display_title }}
-          AUTO_EVENT: ${{ github.event.workflow_run.event }}
+          NIGHTLY: ${{ github.event_name == 'schedule' }}
         run: |
           set -euo pipefail
           git fetch --quiet --force --tags origin main
           args=(plan --version "$VERSION" --sha "$SHA")
-          [[ "$AUTO" != true ]] || args+=(--auto-title "$AUTO_TITLE" --auto-event "$AUTO_EVENT")
+          [[ "$NIGHTLY" != true ]] || args+=(--nightly)
           python3 scripts/ops/cut_release.py "${args[@]}" | tee "$RUNNER_TEMP/plan.json"
           {
             echo "## Cut Release plan"

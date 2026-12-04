@@ -737,7 +737,7 @@ dogfood-refresh: ## Reinstall this Mac's Longhouse runtime from one exact commit
 dogfood-check: ## Show installed local runtime status + local health
 	@./scripts/dev/dogfood-runtime.sh check
 
-dogfood-autorefresh: ## Refresh this Mac by itself: a LaunchAgent follows the commit the Runtime Host serves every 15 min, on AC power (OFF=1 removes it, STATUS=1 shows it)
+dogfood-autorefresh: ## Refresh this machine by itself: a LaunchAgent (macOS) or systemd user timer (Linux) follows the commit the Runtime Host serves every minute, on AC power (OFF=1 removes it, STATUS=1 shows it)
 	@./scripts/dev/dogfood-runtime.sh autorefresh $(if $(OFF),off,$(if $(STATUS),status,on))
 
 # ---------------------------------------------------------------------------

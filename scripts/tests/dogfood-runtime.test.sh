@@ -83,14 +83,28 @@ python3 - "$plist" <<'PY'
 import plistlib, sys
 p = plistlib.loads(sys.argv[1].encode())
 assert p["Label"] == "ai.longhouse.dogfood-autorefresh", p
-assert p["StartInterval"] == 900 and p["RunAtLoad"] is True, p
+assert p["StartInterval"] == 60 and p["RunAtLoad"] is True, p
 assert p["EnvironmentVariables"]["PATH"] == "/opt/bin:/usr/bin", p
 assert p["StandardOutPath"] == "/tmp/a&b dir/autorefresh.log", p
 boot = p["ProgramArguments"][2]
 assert "checkout --quiet --detach --force origin/main" in boot, boot
 assert boot.rstrip().endswith('dogfood-runtime.sh" auto-run'), boot
 assert "root=/Users/x/git/zerg/longhouse" in boot and "a\\&b\\ dir/checkout" in boot, boot
+# Health first: a commit already handled costs one GET, no git.
+assert boot.index('"$url/api/health"') < boot.index("fetch --quiet origin main"), boot
+assert "2>/dev/null" in boot and "gt;" not in boot, boot
 PY
+
+# The Linux timer's bootstrap is the same script, kept in a file so systemd reads none of its $ or quotes.
+unit_root="$(mktemp -d)"
+AUTO_DIR="$unit_root/auto" AUTO_UNIT_DIR="$unit_root/units"
+mkdir -p "$AUTO_DIR" "$AUTO_UNIT_DIR"
+auto_systemd_units "/Users/x/git/zerg/longhouse" "/opt/bin:/usr/bin"
+grep -Fxq "ExecStart=/bin/bash $AUTO_DIR/bootstrap.sh" "$AUTO_UNIT_DIR/$AUTO_UNIT.service" || { echo "the unit runs the bootstrap file" >&2; exit 1; }
+grep -Fxq "OnUnitInactiveSec=60" "$AUTO_UNIT_DIR/$AUTO_UNIT.timer" || { echo "the timer ticks every minute" >&2; exit 1; }
+bash -n "$AUTO_DIR/bootstrap.sh" || { echo "the bootstrap file is valid bash" >&2; exit 1; }
+[[ "$(cat "$AUTO_DIR/bootstrap.sh")" == "$(auto_bootstrap "/Users/x/git/zerg/longhouse")" ]] || { echo "both platforms run one bootstrap" >&2; exit 1; }
+rm -rf "$unit_root"
 
 rm -f "$snapshot"
 

@@ -155,24 +155,21 @@ def test_refuses_a_commit_whose_builds_would_not_take_the_tags_version() -> None
         repo.close()
 
 
-def test_the_automatic_trigger_releases_only_ci_releases_that_change_what_ships() -> None:
+def test_the_nightly_run_releases_main_only_when_what_ships_changed() -> None:
     repo = Repo()
     try:
-        docs = repo.commit("docs", "docs/readme.md")
-        tests = repo.commit("engine tests", "engine/tests/t.rs")
+        repo.commit("docs", "docs/readme.md")
+        repo.commit("engine tests", "engine/tests/t.rs")
         repo.push()
-        title = f"Release {tests}"
-        assert repo.plan(auto_title=title, auto_event="workflow_dispatch")["go"] == "false"  # a rollback or by hand
-        quiet = repo.plan(auto_title=title, auto_event="workflow_run")
+        quiet = repo.plan(nightly=True)
         assert quiet["go"] == "false" and "nothing that ships" in quiet["reason"], quiet
-        assert repo.plan(auto_title=f"Release {docs}", auto_event="workflow_run")["go"] == "false"
 
         shipped = repo.commit("cli change", "server/zerg/cli/x.py")
+        repo.commit("more docs", "docs/b.md")
         repo.push()
-        go = repo.plan(auto_title=f"Release {shipped}", auto_event="workflow_run")
-        assert go["go"] == "true" and go["sha"] == shipped and go["version"] == "v0.1.2", go
-        old = repo.plan(auto_title=f"Release {repo.tag_commit}", auto_event="workflow_run")
-        assert old["go"] == "false" and "already released" in old["reason"], old
+        go = repo.plan(nightly=True)
+        assert go["go"] == "true" and go["version"] == "v0.1.2", go
+        assert cr.is_ancestor(shipped, go["sha"], repo.work), go
     finally:
         repo.close()
 
@@ -182,13 +179,13 @@ def test_a_record_released_version_commit_does_not_make_later_pushes_releasable(
     repo = Repo()
     try:
         repo.commit(f"{cr.RECORD_SUBJECT}0.1.1", "server/pyproject.toml")
-        docs = repo.commit("docs", "docs/a.md")
+        repo.commit("docs", "docs/a.md")
         repo.push()
-        quiet = repo.plan(auto_title=f"Release {docs}", auto_event="workflow_run")
+        quiet = repo.plan(nightly=True)
         assert quiet["go"] == "false" and "nothing that ships" in quiet["reason"], quiet
-        engine = repo.commit("engine", "engine/src/lib.rs")
+        repo.commit("engine", "engine/src/lib.rs")
         repo.push()
-        assert repo.plan(auto_title=f"Release {engine}", auto_event="workflow_run")["go"] == "true"
+        assert repo.plan(nightly=True)["go"] == "true"
     finally:
         repo.close()
 
@@ -331,12 +328,13 @@ def test_record_version_pushes_one_commit_and_survives_a_lost_race() -> None:
 # --- the workflow ------------------------------------------------------------------------------------------------------
 
 
-def test_the_workflow_runs_one_release_at_a_time_and_the_automatic_trigger_is_one_line() -> None:
+def test_the_workflow_runs_one_release_at_a_time_and_the_automatic_trigger_is_nightly() -> None:
     assert "cancel-in-progress: false" in WORKFLOW
-    trigger = [line for line in WORKFLOW.splitlines() if "workflow_run: {workflows: [Release]" in line]
-    assert trigger == ["  workflow_run: {workflows: [Release], types: [completed], branches: [main]}"], trigger
+    assert "workflow_run:" not in WORKFLOW, "a release after every push is what the nightly replaced"
+    assert '    - cron: "17 8 * * *"' in WORKFLOW
     plan = WORKFLOW[WORKFLOW.index("  plan:"):WORKFLOW.index("  release:")]
-    assert "github.event.workflow_run.conclusion == 'success'" in plan
+    assert "NIGHTLY: ${{ github.event_name == 'schedule' }}" in plan
+    assert "args+=(--nightly)" in plan
     for step in ("Tag, release and publish", "Install the published release (Launch Gate)",
                  "Launch readiness of the published release"):
         block = WORKFLOW[WORKFLOW.index(f"- name: {step}"):]

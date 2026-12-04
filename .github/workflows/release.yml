@@ -2,40 +2,38 @@ name: Release
 
 # The title carries the commit being released: a run started by CI completing may report the
 # default-branch head as its own head_sha, so consumers (ship-monitor, Sauron) match on this title.
-run-name: Release ${{ github.event.workflow_run.head_sha || inputs.sha || github.sha }}
+run-name: Release ${{ inputs.sha || github.sha }}
 
-# The one deploy path. A green CI run on main becomes a runtime image, is deployed to the canary, qualified,
-# and then deployed to personal dogfood (david010). Replaces Publish Runtime Image, Archive Runtime Image,
-# Deploy and Verify, Hosted Live QA and Promote Rings.
+# The one deploy path. Every push to main becomes a runtime image and goes straight to personal dogfood (david010);
+# CI, the canary, Hosted Live QA and Terminal Truth qualify the same commit beside it and gate nothing. A range that
+# changes what dogfood's database holds is the exception: it waits for green CI, the canary and (when sensitive) QA
+# and Terminal Truth first, because swapping the image back does not undo a migration.
 #
 #   plan ──> build ──┬─> archive                  immutable OCI copy, off the critical path
+#                    ├─> dogfood                  fast lane: deploy + smoke on david010 at once
 #                    ├─> canary                   deploy + smoke on HOSTED_CANARY_SUBDOMAIN
-#                    └─> qa                       Hosted Live QA on HOSTED_QA_SUBDOMAIN, only for a
-#                                                 range that touches a dogfood-sensitive path
-#                          └──────> dogfood       deploy + health check on david010
+#                    └─> qa                       Hosted Live QA on HOSTED_QA_SUBDOMAIN, for a sensitive range
+#                          └──────> dogfood-gated schema lane: after the canary (and QA, and Terminal Truth)
 #
-# Gates for dogfood (scripts/ops/release_plan.py): CI green on the exact SHA, never backwards or sideways,
-# nothing to do when no runtime input changed, QA for sensitive ranges, a Terminal Truth verdict when a
-# live-preview path changed. The production tenant (longhouse.ai) is dark; when it launches, a deploy job for it
-# is added here.
+# Gates (scripts/ops/release_plan.py): never backwards or sideways, nothing to do when no runtime input changed; a
+# schema range (dogfood-sensitive-paths.toml schema_paths, or a catalogd *_GENERATION marker) waits in Plan for green
+# CI on the exact SHA and takes the gated lane. A red main after a fast deploy is fixed forward (ship watch and the
+# CI fixer); the control plane rolls back an image that fails readiness. The production tenant (longhouse.ai) is
+# dark; when it launches, a deploy job for it is added here.
 #
-# One release at a time, never cancelled mid-run. GitHub keeps only the newest pending run, so a newer green
-# SHA replaces a waiting one (it contains it); `dogfood` refuses any SHA that does not contain what david010
-# serves.
+# One release at a time, never cancelled mid-run. GitHub keeps only the newest pending run, so a newer push replaces
+# a waiting one (it contains it); dogfood refuses any SHA that does not contain what david010 serves.
 #
-# Starts when CI completes green on main, or by hand:
-#   gh workflow run release.yml -f sha=<full sha>                canary only
+# Starts on every push to main, or by hand:
+#   gh workflow run release.yml -f sha=<full sha>                canary only (green CI required)
 #   gh workflow run release.yml -f sha=<full sha> -f dogfood=true
 # Roll back dogfood to an earlier commit (see RELEASE.md, "Rollback" before a migration-bearing range):
 #   gh workflow run release.yml -f sha=<previous full sha> -f dogfood=true -f rollback=true
 
 on:
-  workflow_run:
-    # CI always concludes (its path filters are job-level), so every main push yields a Release run; a run
-    # for a commit with nothing to deploy ends after Plan. Events caused by GITHUB_TOKEN start no workflow,
-    # which is why this is not a push-triggered chain of dispatches.
-    workflows: ["CI"]
-    types: [completed]
+  # Every push to main; a commit with nothing to deploy ends after Plan. Pushes made with GITHUB_TOKEN (the
+  # "Record released version" commit) start no workflow.
+  push:
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -76,14 +74,13 @@ jobs:
   plan:
     name: "Plan"
     runs-on: ci-gate
-    if: >-
-      github.repository == 'cipher982/longhouse' &&
-      (github.event_name != 'workflow_run' ||
-       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
-    timeout-minutes: 10
+    if: github.repository == 'cipher982/longhouse'
+    # A schema range waits here for green CI (--wait-ci); every other range decides in seconds.
+    timeout-minutes: 40
     outputs:
       sha: ${{ steps.plan.outputs.sha }}
       deploy: ${{ steps.plan.outputs.deploy }}
+      gated: ${{ steps.plan.outputs.gated }}
       sensitive: ${{ steps.plan.outputs.sensitive }}
       tt_commit: ${{ steps.plan.outputs.tt_commit }}
       served: ${{ steps.plan.outputs.served }}
@@ -98,17 +95,17 @@ jobs:
       - uses: ./.github/actions/setup-gh
       - name: Resolve mode
         id: mode
-        run: echo "dogfood=${{ github.event_name == 'workflow_run' || inputs.dogfood == true }}" >> "$GITHUB_OUTPUT"
+        run: echo "dogfood=${{ github.event_name == 'push' || inputs.dogfood == true }}" >> "$GITHUB_OUTPUT"
       - name: Decide
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          SHA: ${{ github.event.workflow_run.head_sha || inputs.sha || github.sha }}
+          SHA: ${{ inputs.sha || github.sha }}
           DOGFOOD: ${{ steps.mode.outputs.dogfood }}
           ROLLBACK: ${{ inputs.rollback == true }}
         run: |
           set -euo pipefail
-          args=(plan --sha "$SHA")
+          args=(plan --sha "$SHA" --wait-ci 1800)
           [[ "$DOGFOOD" != true ]] || args+=(--dogfood)
           [[ "$ROLLBACK" != true ]] || args+=(--rollback)
           python3 scripts/ops/release_plan.py "${args[@]}" | tee "$RUNNER_TEMP/plan.json"
@@ -366,12 +363,39 @@ jobs:
           image_ref: ${{ needs.build.outputs.ref }}
           source_workflow: Release
 
+  # The fast lane: a range that leaves dogfood's database alone deploys as soon as its image exists.
   dogfood:
     name: "Deploy dogfood"
-    needs: [plan, build, canary, qa]
-    # `qa` is skipped for a range that is not sensitive; when it ran, only a `passed` verdict goes on.
+    needs: [plan, build]
     if: >-
       !cancelled() && needs.plan.outputs.deploy == 'true' && needs.plan.outputs.dogfood == 'true' &&
+      needs.plan.outputs.gated != 'true' && needs.build.result == 'success'
+    runs-on: ci-deploy
+    timeout-minutes: 30
+    env:
+      CONTROL_PLANE_URL: https://control.longhouse.ai
+      CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.CONTROL_PLANE_ADMIN_TOKEN }}
+      INSTANCE_SUBDOMAIN: ${{ vars.LONGHOUSE_DEFAULT_SUBDOMAIN }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          show-progress: false
+      - uses: ./.github/actions/deploy-dogfood
+        with:
+          sha: ${{ needs.plan.outputs.sha }}
+          image-ref: ${{ needs.build.outputs.ref }}
+          build-identity: ${{ needs.build.outputs.identity }}
+          qualified-by: fast lane; CI, canary and QA qualify it beside
+
+  # The schema lane: after the canary, and QA when it ran with only a `passed` verdict going on.
+  dogfood-gated:
+    name: "Deploy dogfood (schema lane)"
+    needs: [plan, build, canary, qa]
+    if: >-
+      !cancelled() && needs.plan.outputs.deploy == 'true' && needs.plan.outputs.dogfood == 'true' &&
+      needs.plan.outputs.gated == 'true' &&
       needs.build.result == 'success' && needs.canary.result == 'success' &&
       (needs.qa.result == 'skipped' || (needs.qa.result == 'success' && needs.qa.outputs.verdict == 'passed'))
     runs-on: ci-deploy
@@ -387,47 +411,10 @@ jobs:
           filter: blob:none
           show-progress: false
       - uses: ./.github/actions/setup-gh
-      - name: Require the dogfood target
-        run: |
-          set -euo pipefail
-          case "${INSTANCE_SUBDOMAIN,,}" in
-            david010) ;;
-            *) echo "Refusing: dogfood is david010, got '${INSTANCE_SUBDOMAIN}'." >&2; exit 1 ;;
-          esac
-      # Terminal Truth is its own workflow (terminal-truth.yml), started by the push beside CI, so its verdict is
-      # usually in by now but may still be pending, or the run may have been replaced by a newer push's. This polls
-      # until the newest live-preview commit of the range has a verdict of its own or a later main commit that contains
-      # it passed. Failed or errored is never overridden. If the wait runs out, dogfood stays where it is and the next
-      # green release carries the change.
-      - name: Terminal Truth verdict
-        if: needs.plan.outputs.tt_commit != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ops/release_plan.py terminal-truth --commit "${{ needs.plan.outputs.tt_commit }}" --wait 1500
-      - name: Health before
-        run: |
-          set -euo pipefail
-          curl -fsS --max-time 15 "https://${INSTANCE_SUBDOMAIN}.longhouse.ai/api/health" | tee "$RUNNER_TEMP/before.json" | jq -c '{status, build}'
-          echo "- before: \`$(jq -r '.build.commit' "$RUNNER_TEMP/before.json")\`" >> "$GITHUB_STEP_SUMMARY"
-      # The same submission path every dogfood promotion used: a durable control-plane deployment, observed by
-      # id until the instance reports this exact build. The control plane fences a lower source order.
-      - name: Deploy the exact image
-        env:
-          RUNTIME_SOURCE_SHA: ${{ needs.plan.outputs.sha }}
-          RUNTIME_SOURCE_WORKFLOW: Release
-          RUNTIME_SOURCE_ORDER: ${{ github.run_number }}
-          RUNTIME_QUALIFICATION_ID: release-${{ github.run_id }}-${{ github.run_attempt }}
-          RUNTIME_DEPLOYMENT_IDEMPOTENCY_KEY: release-${{ github.run_id }}-${{ github.run_attempt }}-dogfood
-          RUNTIME_DEPLOYMENT_REASON: release of ${{ needs.plan.outputs.sha }} (canary${{ needs.qa.result == 'success' && ' and QA' || '' }} qualified)
-          REGISTRY_USERNAME: ${{ github.actor }}
-          REGISTRY_PASSWORD: ${{ github.token }}
-        run: ./scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "${{ needs.build.outputs.ref }}"
-      # Read-only checks: unauthenticated GETs, no test tokens, nothing written to the tenant.
-      - name: Smoke and health after
-        run: |
-          set -euo pipefail
-          ./scripts/qa/smoke-prod.sh --fast --no-llm
-          got="$(curl -fsS --max-time 15 "https://${INSTANCE_SUBDOMAIN}.longhouse.ai/api/health" | tee "$RUNNER_TEMP/after.json" | jq -r '.build.commit')"
-          [[ "$got" == "${{ needs.plan.outputs.sha }}" ]] || { echo "dogfood serves $got, not the released commit" >&2; exit 1; }
-          jq -c '{status, build}' "$RUNNER_TEMP/after.json"
-          echo "- after: \`$got\`" >> "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/deploy-dogfood
+        with:
+          sha: ${{ needs.plan.outputs.sha }}
+          image-ref: ${{ needs.build.outputs.ref }}
+          build-identity: ${{ needs.build.outputs.identity }}
+          tt-commit: ${{ needs.plan.outputs.tt_commit }}
+          qualified-by: schema lane; green CI and canary${{ needs.qa.result == 'success' && ' and QA' || '' }}

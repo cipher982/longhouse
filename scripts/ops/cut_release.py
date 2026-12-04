@@ -4,7 +4,7 @@
 A CLI release (PyPI wheel, `longhouse` and `longhouse-engine` binaries, the notarized DMG) runs in
 GitHub Actions from start to finish; nobody keeps a laptop open for it. RELEASE.md has the overview.
 
-  cut_release.py plan [--version vX.Y.Z] [--sha SHA] [--auto-title TITLE --auto-event EVENT]
+  cut_release.py plan [--version vX.Y.Z] [--sha SHA] [--nightly]
   cut_release.py launch-gate --sha SHA --ref BRANCH
   cut_release.py publish --version vX.Y.Z --sha SHA [--prev-tag vA.B.C] [--rerun-failed]
   cut_release.py verify --version vX.Y.Z
@@ -164,8 +164,7 @@ def plan(
     *,
     version: str = "",
     sha: str = "",
-    auto_title: str | None = None,
-    auto_event: str = "",
+    nightly: bool = False,
     cwd: Path = ROOT,
 ) -> dict[str, str]:
     """Decide what to release. `go` is "false" with a `reason` when the automatic trigger has nothing to do;
@@ -174,18 +173,13 @@ def plan(
     main = git("rev-parse", "origin/main", cwd=cwd)
     prev = latest_tag(cwd)
     out["prev_tag"] = prev or ""
-    auto = auto_title is not None
+    # The nightly run releases main's head when something that ships changed since the last tag; nobody waits on
+    # it. A release by hand is always allowed.
+    auto = nightly
     sha_given = bool(sha)
 
     if auto:
-        if auto_event != "workflow_run":
-            out["reason"] = f"the Release run was started by {auto_event or 'hand'}, not by CI on main (a rollback or a by-hand canary run)"
-            return out
-        found = FULL_SHA.search(auto_title or "")
-        if not found:
-            out["reason"] = f"no commit in the Release run title {auto_title!r}"
-            return out
-        sha = found.group(0)
+        sha = candidate_head(main, cwd)
     elif sha:
         sha = git("rev-parse", "--verify", f"{sha}^{{commit}}", cwd=cwd)
     else:
@@ -496,8 +490,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("plan")
     p.add_argument("--version", default="")
     p.add_argument("--sha", default="")
-    p.add_argument("--auto-title", default=None, help="the completed Release run's title (automatic trigger)")
-    p.add_argument("--auto-event", default="", help="the event that started that Release run")
+    p.add_argument("--nightly", action="store_true", help="the scheduled run: release main's head if anything ships")
     p = sub.add_parser("launch-gate")
     p.add_argument("--sha", required=True)
     p.add_argument("--ref", required=True)
@@ -525,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "plan":
             write_outputs(plan(version=args.version.strip(), sha=args.sha.strip(),
-                               auto_title=args.auto_title, auto_event=args.auto_event))
+                               nightly=args.nightly))
         elif args.command == "launch-gate":
             launch_gate(args.sha, args.ref)
         elif args.command == "publish":

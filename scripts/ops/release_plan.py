@@ -1,21 +1,29 @@
 #!/usr/bin/env python3
 """Decisions for the Release workflow (.github/workflows/release.yml).
 
-  release_plan.py plan --sha SHA [--dogfood] [--rollback]
+  release_plan.py plan --sha SHA [--dogfood] [--rollback] [--wait-ci SECONDS]
   release_plan.py terminal-truth --commit COMMIT [--wait SECONDS]
 
 `plan` decides, for one exact commit, whether a release has anything to do and which gates apply. It reads
-GitHub (is CI green for SHA) and what dogfood serves right now, writes `key=value` lines to $GITHUB_OUTPUT
-(or stdout) and prints the same as JSON:
+what dogfood serves right now (and, for a gated range, whether CI is green for SHA), writes `key=value` lines to
+$GITHUB_OUTPUT (or stdout) and prints the same as JSON:
 
   deploy      true when the runtime image must be built and deployed; false when there is nothing to do
   reason      one line saying why
-  sensitive   true when served..SHA touches a path in dogfood-sensitive-paths.toml: Hosted Live QA gates dogfood
-  tt_commit   the newest served..SHA commit that touches a live-preview path; its Terminal Truth verdict gates
-              dogfood (empty: none required)
+  gated       true when dogfood waits for green CI, the canary, Hosted Live QA (when sensitive) and Terminal Truth:
+              served..SHA changes what dogfood's database holds (dogfood-sensitive-paths.toml schema_paths, or a
+              catalogd `*_GENERATION` marker), or this is a rollback. False: dogfood deploys at once, and CI, the
+              canary, QA and Terminal Truth qualify the commit beside it, gating nothing.
+  schema      why the range is gated by schema (semicolon-separated), empty otherwise
+  sensitive   true when served..SHA touches a path in dogfood-sensitive-paths.toml: Hosted Live QA runs (it gates
+              dogfood only in a gated range)
+  tt_commit   the newest served..SHA commit that touches a live-preview path; its Terminal Truth verdict gates a
+              gated range's dogfood (empty: none required)
   served      the commit dogfood serves
 
-Without --dogfood the release is canary-only: deploy is true, no gate applies.
+Without --dogfood the release is canary-only and needs green CI: deploy is true, no gate applies.
+--wait-ci waits up to SECONDS for CI on SHA to go green when the range is gated (a push-triggered release); a
+failed CI run ends the wait at once.
 
 Exit 0 on a decision (including "nothing to do"), 1 when it could not decide (dogfood unreadable, a lookup failed):
 a red run is worth a look, a skipped deploy is not.
@@ -26,10 +34,12 @@ or pending after --wait. Exit 5: failed, errored, or not posted by Actions; a fa
 Terminal Truth runs beside CI and takes about as long, so the release waits here instead of being re-triggered.
 
 Dogfood holds irreplaceable history, so these gates are the contract the deploy keeps:
-  - never move dogfood sideways or backwards (rollback is explicit: --rollback, which always takes the QA gate and
-    also allows redeploying the served commit);
-  - a range touching sensitive paths is qualified on Hosted Live QA first;
-  - a live-preview change needs its Terminal Truth verdict.
+  - never move dogfood sideways or backwards (rollback is explicit: --rollback, which always takes the gated lane
+    and also allows redeploying the served commit);
+  - a range that changes what dogfood's database holds waits for green CI and the canary (and QA and Terminal
+    Truth where they apply): swapping the image back does not undo a migration;
+  - every other range deploys at once. The control plane rolls back an image that fails readiness, and the
+    image swap undoes everything else.
 """
 
 from __future__ import annotations
@@ -114,11 +124,38 @@ def ci_green(sha: str) -> bool:
     return bool((runs or {}).get("workflow_runs"))
 
 
-def plan(sha: str, dogfood: bool, rollback: bool) -> dict:
+def ci_state(sha: str) -> str:
+    """'success' when a CI run on `sha` succeeded, 'failure' when every run on it finished and none succeeded,
+    'pending' otherwise (none yet, or still running)."""
+    runs = (gh_json("api", f"repos/{REPO}/actions/workflows/{CI_WORKFLOW}/runs?head_sha={sha}&per_page=10")
+            or {}).get("workflow_runs") or []
+    if any(run.get("conclusion") == "success" for run in runs):
+        return "success"
+    if runs and all(run.get("status") == "completed" for run in runs):
+        return "failure"
+    return "pending"
+
+
+def wait_ci_green(sha: str, wait: int) -> bool:
+    deadline = time.monotonic() + wait
+    while True:
+        state = ci_state(sha)
+        if state != "pending":
+            return state == "success"
+        if time.monotonic() >= deadline:
+            return False
+        log(f"CI on {sha[:12]} is pending; a gated range waits for it")
+        time.sleep(60)
+
+
+def plan(sha: str, dogfood: bool, rollback: bool, wait_ci: int = 0) -> dict:
     sha = paths.resolve(ROOT, sha)
-    if not ci_green(sha):
-        return {"sha": sha, "deploy": "false", "reason": f"no green CI run for {sha[:12]}: releases take only green commits"}
-    result = {"sha": sha, "deploy": "true", "sensitive": "false", "tt_commit": "", "served": ""}
+    result = {"sha": sha, "deploy": "true", "gated": "false", "schema": "", "sensitive": "false", "tt_commit": "",
+              "served": ""}
+    if not dogfood or rollback:
+        # By hand: a canary-only release or a rollback takes only green commits.
+        if not ci_green(sha):
+            return {"sha": sha, "deploy": "false", "reason": f"no green CI run for {sha[:12]}: a release by hand takes only green commits"}
     if not dogfood:
         return {**result, "reason": "canary-only release"}
     served = served_commit()
@@ -127,8 +164,9 @@ def plan(sha: str, dogfood: bool, rollback: bool) -> dict:
     result["served"] = served
     if not paths.git(ROOT, "cat-file", "-t", served, check=False).strip():
         subprocess.run(["git", "-C", str(ROOT), "fetch", "--quiet", "origin"], capture_output=True)
-    if rollback:  # the explicit operator override: any commit, the served one included (a redeploy); always QA gated
-        return {**result, "sensitive": "true", "reason": f"rollback of {DOGFOOD} from {served[:12]} to {sha[:12]} (QA gated)"}
+    if rollback:  # the explicit operator override: any commit, the served one included (a redeploy); always gated
+        return {**result, "gated": "true", "sensitive": "true",
+                "reason": f"rollback of {DOGFOOD} from {served[:12]} to {sha[:12]} (canary and QA gated)"}
     if served == sha:
         return {**result, "deploy": "false", "reason": f"{DOGFOOD} already serves {sha[:12]}"}
     if not is_ancestor(served, sha):
@@ -138,8 +176,18 @@ def plan(sha: str, dogfood: bool, rollback: bool) -> dict:
         return {**result, "deploy": "false", "reason": f"no runtime input changed in {served[:12]}..{sha[:12]}"}
     sensitive = paths.has_sensitive_paths(ROOT, served, sha)
     tt = paths.newest_live_preview_commit(ROOT, served, sha) or ""
-    return {**result, "sensitive": str(sensitive).lower(), "tt_commit": tt,
-            "reason": f"{served[:12]}..{sha[:12]} changes the runtime" + (" (sensitive paths: QA gated)" if sensitive else "")}
+    schema = paths.schema_changes(ROOT, served, sha)
+    result.update(sensitive=str(sensitive).lower(), tt_commit=tt)
+    if not schema:
+        return {**result, "reason": f"{served[:12]}..{sha[:12]} changes the runtime; dogfood deploys now and CI, the "
+                                    "canary" + (", Hosted Live QA" if sensitive else "") + " and Terminal Truth qualify it beside"}
+    result.update(gated="true", schema="; ".join(schema))
+    if not wait_ci_green(sha, wait_ci):
+        return {**result, "deploy": "false",
+                "reason": f"{served[:12]}..{sha[:12]} changes what {DOGFOOD}'s database holds ({result['schema']}) and CI on "
+                          f"{sha[:12]} is not green; a schema range deploys only green commits"}
+    return {**result, "reason": f"{served[:12]}..{sha[:12]} changes what {DOGFOOD}'s database holds ({result['schema']}): "
+                                "dogfood waits for the canary" + (" and Hosted Live QA" if sensitive else "")}
 
 
 def terminal_truth_state(commit: str) -> tuple[int, str]:
@@ -195,13 +243,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sha", required=True)
     p.add_argument("--dogfood", action="store_true")
     p.add_argument("--rollback", action="store_true")
+    p.add_argument("--wait-ci", type=int, default=0, help="seconds a gated range waits for green CI on SHA")
     t = sub.add_parser("terminal-truth")
     t.add_argument("--commit", required=True)
     t.add_argument("--wait", type=int, default=0)
     args = parser.parse_args(argv)
     try:
         if args.command == "plan":
-            emit(plan(args.sha, args.dogfood, args.rollback))
+            emit(plan(args.sha, args.dogfood, args.rollback, args.wait_ci))
             return 0
         return wait_terminal_truth(paths.resolve(ROOT, args.commit), args.wait)
     except (RuntimeError, ValueError) as exc:

@@ -40,6 +40,8 @@ QA = job("qa")
 # The steps live in a composite action that Release's qa job and the nightly both call.
 ACTION = (ROOT / ".github" / "actions" / "hosted-live-qa" / "action.yml").read_text(encoding="utf-8")
 ACTION_STEPS = re.findall(r"^    - name: (.+)$", ACTION, re.MULTILINE)
+# Both dogfood lanes deploy through this action.
+DEPLOY_ACTION = (ROOT / ".github" / "actions" / "deploy-dogfood" / "action.yml").read_text(encoding="utf-8")
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
@@ -113,21 +115,32 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for step_id in re.findall(r"^      id: (\w+)\n      continue-on-error: true", ACTION, re.MULTILINE):
             self.assertIn(f'--step "{step_id}=${{{{ steps.{step_id}.outcome }}}}"', ACTION)
 
-    def test_dogfood_follows_the_canary_and_only_a_passed_qa_verdict(self) -> None:
-        dogfood_header = re.search(r"^  dogfood:\n((?:    .*\n)+)", WORKFLOW, re.MULTILINE).group(1)
-        self.assertIn("needs: [plan, build, canary, qa]", dogfood_header)
-        self.assertIn("needs.canary.result == 'success'", dogfood_header)
-        self.assertIn("needs.qa.outputs.verdict == 'passed'", dogfood_header)
-        self.assertIn("needs.qa.result == 'skipped'", dogfood_header)
+    def test_the_fast_lane_waits_for_the_image_only_and_skips_schema_ranges(self) -> None:
+        fast = re.search(r"^  dogfood:\n((?:    .*\n)+)", WORKFLOW, re.MULTILINE).group(1)
+        self.assertIn("needs: [plan, build]", fast)
+        self.assertIn("needs.plan.outputs.gated != 'true'", fast)
+        self.assertNotIn("canary", fast.split("steps:")[0])
+        self.assertNotIn("tt-commit", fast, "the fast lane never waits for Terminal Truth")
+
+    def test_the_schema_lane_follows_the_canary_and_only_a_passed_qa_verdict(self) -> None:
+        gated = re.search(r"^  dogfood-gated:\n((?:    .*\n)+)", WORKFLOW, re.MULTILINE).group(1)
+        self.assertIn("needs: [plan, build, canary, qa]", gated)
+        self.assertIn("needs.plan.outputs.gated == 'true'", gated)
+        self.assertIn("needs.canary.result == 'success'", gated)
+        self.assertIn("needs.qa.outputs.verdict == 'passed'", gated)
+        self.assertIn("needs.qa.result == 'skipped'", gated)
+        self.assertIn("tt-commit: ${{ needs.plan.outputs.tt_commit }}", gated)
         # A live-preview change waits for its Terminal Truth verdict before anything is deployed.
-        names = step_names(job("dogfood"))
+        names = re.findall(r"^    - name: (.+)$", DEPLOY_ACTION, re.MULTILINE)
         self.assertLess(names.index("Terminal Truth verdict"), names.index("Deploy the exact image"))
         self.assertLess(names.index("Health before"), names.index("Deploy the exact image"))
 
     def test_dogfood_is_only_ever_david010(self) -> None:
-        dogfood = job("dogfood")
-        self.assertIn("david010) ;;", dogfood)
-        self.assertIn("INSTANCE_SUBDOMAIN: ${{ vars.LONGHOUSE_DEFAULT_SUBDOMAIN }}", dogfood)
+        for name in ("dogfood", "dogfood-gated"):
+            lane = job(name)
+            self.assertIn("uses: ./.github/actions/deploy-dogfood", lane)
+            self.assertIn("INSTANCE_SUBDOMAIN: ${{ vars.LONGHOUSE_DEFAULT_SUBDOMAIN }}", lane)
+        self.assertIn("david010) ;;", DEPLOY_ACTION)
 
 
 if __name__ == "__main__":

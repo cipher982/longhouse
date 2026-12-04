@@ -12,28 +12,38 @@ which surface and how to read the result. The CLI release procedure is
 
 ## Rings
 
+A push to `main` is live on dogfood in about 5 minutes, and on the machines that run
+agents a minute or two after that. Qualification runs beside it and gates nothing,
+except for a schema range.
+
 | Ring | Surface | Moves when |
 |---|---|---|
-| Canary | `release-canary-a` | every green `main` commit whose range changes a runtime input |
+| Dogfood | the maintainer's own tenant | every `main` push that changes a runtime input, as soon as its image is built (fast lane). A schema range waits for green CI and the canary first (schema lane) |
+| Machines | the engine and CLI on cube-ws and cinder | follow the commit dogfood serves within a minute (`make dogfood-autorefresh`), rebuilding only when something a CLI release ships changed |
+| Canary | `release-canary-a` | every push that changes a runtime input, beside dogfood |
 | QA (not a ring) | `hosted-qa-a` | Release runs Hosted Live QA there when the range touches a dogfood-sensitive path |
-| Dogfood | the maintainer's own tenant | after the canary (and QA when sensitive), automatically |
 | Production | `longhouse.ai` | dark: no deploy target. Added to `release.yml` when it launches |
-| Laptops | Mac app, CLI, engine | only from a CLI release: Cut Release, automatic after a green Release that changed what ships |
+| Packages | PyPI, binaries, notarized DMG | Cut Release, nightly, when something that ships changed. Nobody waits on it |
 
-The Release workflow (`.github/workflows/release.yml`) starts when `CI` completes
-green on `main` and runs plan, image, canary, QA (ranges matching
-`scripts/ops/dogfood-sensitive-paths.toml`) and dogfood in one run. Its gates are
-in `scripts/ops/release_plan.py`. One release runs at a time and is never
-cancelled; a newer green commit replaces a waiting one. A red release leaves
-dogfood where it was. Sauron pages when David's machines stop shipping after a
-dogfood cutover.
+The Release workflow (`.github/workflows/release.yml`) starts on every push to
+`main`: plan, image, then dogfood at once, with the canary, QA and CI running
+beside it. Its gates are in `scripts/ops/release_plan.py`. A **schema range**
+(`schema_paths` in `scripts/ops/dogfood-sensitive-paths.toml`, or an added or
+removed `*_GENERATION` marker under `server/zerg/catalogd/`) waits in Plan for
+green CI, then deploys dogfood only after the canary (and QA and Terminal Truth
+when they apply), because swapping the image back does not undo a migration. The
+planner decides this from the diff; an agent never has to. The control plane
+rolls back an image that fails readiness. A red main after a fast deploy is fixed
+forward. One release runs at a time and is never cancelled; a newer push replaces
+a waiting one. Sauron pages when David's machines stop shipping after a dogfood
+cutover.
 
 ## Which lane a change needs
 
 | Change touches | Lane | What moves it |
 |---|---|---|
-| `server/`, `web/`, `engine/`, `config/`, runtime Dockerfile | Hosted runtime | Green CI on `main` starts Release by itself. |
-| `longhouse` CLI, hooks, installer, `longhouse machine repair`, engine, Desktop App | CLI/package release | Automatic (Cut Release after the green Release); `make release` by hand. A hosted deploy does not reach users' machines. Say so; do not report "deployed". |
+| `server/`, `web/`, `engine/`, `config/`, runtime Dockerfile | Hosted runtime | The push starts Release by itself; dogfood serves it in about 5 minutes (schema ranges after green CI and the canary). |
+| `longhouse` CLI, hooks, installer, `longhouse machine repair`, engine, Desktop App | Machines | Each machine with `make dogfood-autorefresh` on rebuilds from the commit dogfood serves within a minute of it serving. Packages for other users come from the nightly Cut Release; `make release` cuts one by hand. |
 | `ios/` (including the generated `ios/Resources/Transcript/transcript.html`) | David's phone | `make phone-deploy` (below). Never a hosted deploy. |
 | Control plane | Not this repo | `~/git/zerg/control-plane`, its README ("Production activation and rollback"). |
 
@@ -138,10 +148,10 @@ full SHA and the commits it sweeps in.
 
 ## CLI release
 
-A CLI release is automatic: after a green Release on main whose range since
-the last tag changed the engine, CLI, server wheel, web bundle, desktop app or
-installer, Cut Release cuts the next patch by itself. Do not cut one by hand
-for that. `make release` dispatches `.github/workflows/cut-release.yml` and returns; the
+A CLI release is automatic and nightly: when main's range since the last tag
+changed the engine, CLI, server wheel, web bundle, desktop app or installer, the
+scheduled Cut Release cuts the next patch. Nobody waits on it; David's machines
+already follow dogfood. Do not cut one by hand for that. `make release` dispatches `.github/workflows/cut-release.yml` and returns; the
 whole release (gates, tag, PyPI, binaries, notarized DMG, verification, the
 "Record released version" commit on main) runs in GitHub Actions. Default
 version: next patch after the newest tag; default commit: main's head. Pass
@@ -177,9 +187,12 @@ when the group's link differs from the one in
 
 ## Local dogfood refresh
 
-A hosted ship does not update this Mac. After a successful ship that changed the
-CLI, engine, Desktop App, installer or hooks, run `make dogfood-refresh` (`make
-help` lists `SHA`, `HERE`, `FORCE`). It runs detached and kept awake, so a
+A machine with `make dogfood-autorefresh` on (a LaunchAgent on macOS, a systemd
+user timer on Linux) follows the commit dogfood serves by itself, checking every
+minute; `make dogfood-autorefresh STATUS=1` shows its last attempt. Without it, a
+hosted ship does not update the machine: after a ship that changed the CLI,
+engine, Desktop App, installer or hooks, run `make dogfood-refresh` (`make help`
+lists `SHA`, `HERE`, `FORCE`). It runs detached and kept awake, so a
 dropped SSH session only stops the log you follow. Then confirm the machine still ships
 (`longhouse-server sessions list --limit 1` shows fresh activity). Skip it for
 web-only, docs-only, test-only and hosted-runtime-only changes. Python-CLI-only

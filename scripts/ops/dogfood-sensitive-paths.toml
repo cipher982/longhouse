@@ -108,6 +108,24 @@ paths = [
   "server/zerg/routers/permission_gate.py",
 ]
 
+# Schema paths: a range that touches one of these, or adds or removes a `*_GENERATION` marker under
+# server/zerg/catalogd/ (a one-shot catalog pass gated on catalog_meta), changes what dogfood's database holds.
+# Swapping the image back does not undo that, so such a range waits for green CI and the canary before dogfood,
+# and the control plane takes a recovery point first (release_plan.py `gated`). Every other runtime change
+# deploys to dogfood at once and is qualified after (CI, canary, Hosted Live QA and Terminal Truth run beside it).
+schema_paths = [
+  "server/zerg/catalogd/schema.py",
+  "server/zerg/catalogd/models.py",
+  "server/zerg/models/**",
+  "server/zerg/db_migrations.py",
+  "server/zerg/database.py",
+  "server/zerg/bootstrap_sqlite.py",
+  "server/zerg/cli/storage_migrate.py",
+  "scripts/ops/runtime-schema.py",
+  "schemas/storage-v2-contract-vectors.json",
+  "engine/src/storage_v2_contract.rs",
+]
+
 # Live-preview paths: a commit that touches one of these must carry a passing `longhouse/terminal-truth`
 # commit status before the Release workflow deploys dogfood (scripts/ops/release_plan.py terminal-truth). They are
 # not what decides Hosted Live QA (the lists above do); this list decides only whose status dogfood waits for.

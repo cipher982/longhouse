@@ -142,6 +142,36 @@ def newest_live_preview_commit(repo: str | Path, base: str, head: str, policy: s
     return None
 
 
+# A one-shot catalog pass is gated on a `*_GENERATION` marker in catalog_meta; adding or changing one rewrites
+# data at startup even when no schema path changed (store.py holds several).
+GENERATION_MARKER = r"[A-Z0-9_]+_GENERATION\b"
+GENERATION_SCOPE = "server/zerg/catalogd/"
+
+
+def load_schema_patterns(policy: str | Path = POLICY) -> list[re.Pattern[str]]:
+    return [compile_glob(path) for path in _string_list(tomllib.loads(Path(policy).read_text(encoding="utf-8")),
+                                                        "schema_paths", policy)]
+
+
+def schema_changes(repo: str | Path, base: str, head: str, policy: str | Path = POLICY) -> list[str]:
+    """Why base..head changes what dogfood's database holds: the schema paths it touches, and the catalogd files
+    whose added or removed lines name a `*_GENERATION` marker. Empty: the range is not schema-affecting."""
+    patterns = load_schema_patterns(policy)
+    found = [path for path in changed_paths(repo, base, head) if any(p.fullmatch(path) for p in patterns)]
+    base_sha, head_sha = resolve(repo, base), resolve(repo, head)
+    diff = git(repo, "diff", "--no-renames", "--unified=0", f"{base_sha}..{head_sha}", "--", GENERATION_SCOPE)
+    current = ""
+    marker = re.compile(GENERATION_MARKER)
+    for line in diff.splitlines():
+        if line.startswith("+++ b/"):
+            current = line[6:]
+        elif line[:1] in "+-" and not line.startswith(("+++", "---")) and marker.search(line):
+            label = f"{current} (*_GENERATION marker)"
+            if current and label not in found:
+                found.append(label)
+    return found
+
+
 def has_sensitive_paths(repo: str | Path, base: str, head: str,
                         policy: str | Path = POLICY) -> bool:
     return bool(matching_sensitive_paths(repo, base, head, policy))
