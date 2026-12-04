@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { formatActivitySummary, type WorkStretch } from "@/shared/session/model";
 import { RowHead } from "./RowHead";
+import { WorkWindow } from "./WorkWindow";
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
@@ -11,6 +12,7 @@ export function WorkRow({
   expanded,
   onToggle,
   failurePreview,
+  tail = false,
   children,
 }: {
   stretch: WorkStretch;
@@ -19,6 +21,8 @@ export function WorkRow({
   onToggle: () => void;
   /** Output of the failure the work stopped on. */
   failurePreview?: string | null;
+  /** Nothing follows it: closed, it shows its newest lines in a window. */
+  tail?: boolean;
   children: ReactNode;
 }) {
   const { calls, thoughts, running } = stretch;
@@ -43,6 +47,8 @@ export function WorkRow({
       </RowHead>
       {failurePreview && !expanded ? (
         <pre className="tl-work__failure" role="note" data-testid="work-failure">{failurePreview}</pre>
+      ) : tail && !expanded ? (
+        <WorkWindow stretch={stretch} onOpen={onToggle} controls={`${rowId}-list`} />
       ) : null}
       {expanded ? (
         <div className="tl-noise__list tl-work__list" id={`${rowId}-list`}>

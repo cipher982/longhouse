@@ -2141,6 +2141,32 @@ export const TimelinePane = memo(function TimelinePane({
     committedPreviewSignaturesRef.current = new Set(allLivePreviewSignatures);
   }, [allLivePreviewSignatures]);
 
+  // The work window leaves when a reply follows its work or a failure takes
+  // its place, and both are usually shorter. A reader pinned to the bottom
+  // would see the scroller clamp to the shorter transcript and every line on
+  // screen drop by the difference, so the rows keep their height until later
+  // rows fill it. Decided before anything reads layout.
+  const windowHoldRef = useRef({ shown: false, height: 0 });
+  useLayoutEffect(() => {
+    const rows = rowsElement;
+    if (!rows) return;
+    const memo = windowHoldRef.current;
+    const shown = rows.querySelector('[data-testid="session-work-window"]') !== null;
+    // A filter or search reads rows flat: nothing to hold for.
+    const flat = eventFilter !== "all" || Boolean(debouncedSearch.trim());
+    if (memo.shown && !shown && !flat && wasAtBottomRef.current && memo.height > 0) {
+      rows.style.minHeight = `${memo.height}px`;
+      const container = scrollContainerRef.current;
+      if (container && container.scrollTop < lastScrollTopRef.current) container.scrollTop = lastScrollTopRef.current;
+    } else if (rows.style.minHeight) {
+      const last = rows.lastElementChild as HTMLElement | null;
+      const filled = last ? last.offsetTop + last.offsetHeight : 0;
+      if (flat || filled >= parseFloat(rows.style.minHeight)) rows.style.minHeight = "";
+    }
+    memo.shown = shown;
+    memo.height = rows.offsetHeight;
+  });
+
   const outboxEntryIdentity = (entry: OutboxEntry) =>
     entry.clientRequestId ? sendKey(entry.clientRequestId) : entry.key;
   const preExistingMap = preExistingPreviewsBySendRef.current;
@@ -2263,6 +2289,7 @@ export const TimelinePane = memo(function TimelinePane({
           isMechanical: (item, index) => isTier3MechanicalItem(item, index, lastProgressIndex),
         })
       : durableItems.map((item, index) => ({ kind: "item", item, index }));
+    const tailStretch = livePreviewItems.length === 0 && folded.at(-1)?.kind === "work" ? folded.at(-1) : null;
     for (const entry of folded) {
       const item = entry.kind === "work" ? entry.stretch.items[0] : entry.item;
       const idx = entry.index;
@@ -2275,7 +2302,7 @@ export const TimelinePane = memo(function TimelinePane({
       }
       if (entry.kind === "work") {
         flushTier3Run();
-        rows.push(renderWork(entry.stretch, entry.index));
+        rows.push(renderWork(entry.stretch, entry.index, entry === tailStretch));
       } else if (isTier3MechanicalItem(item, idx, lastProgressIndex)) {
         tier3Run.push({ item, index: idx });
       } else {
@@ -2290,7 +2317,7 @@ export const TimelinePane = memo(function TimelinePane({
     return rows;
   }
 
-  function renderWork(stretch: WorkStretch, start: number): ReactNode {
+  function renderWork(stretch: WorkStretch, start: number, tail: boolean): ReactNode {
     const selected = stretch.items.some((item) => timelineItemContainsSelection(item, selectedKey));
     const last = stretch.calls[stretch.calls.length - 1];
     // A failure's output is shown when the work stopped on it: nothing was
@@ -2314,6 +2341,7 @@ export const TimelinePane = memo(function TimelinePane({
           expanded={selected || expandedGroups.has(stretch.key)}
           onToggle={() => toggleGroup(stretch.key)}
           failurePreview={stoppedOnFailure ? getFailurePreview(last) : null}
+          tail={tail}
         >
           {failedFirst.map((item) => renderTimelineItem(item, bodies.get(item)!, last))}
         </WorkRow>
