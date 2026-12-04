@@ -40,9 +40,9 @@ reports = "1.19.6"
 [pi]
 kind = "npm"
 package = "@earendil-works/pi-coding-agent"
-version = "1.7.0"
+version = "1.8.0"
 binary = "pi"
-reports = "1.7.0"
+reports = "1.8.0"
 
 [omp]
 kind = "omp"
