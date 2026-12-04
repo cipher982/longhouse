@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 
 def _load_module():
     repo_root = Path(__file__).resolve().parents[2]
@@ -199,6 +201,56 @@ class _FakeClock:
 
     def sleep(self, seconds: float) -> None:
         self.now += seconds
+
+
+def test_wait_mode_retries_a_failed_poll(monkeypatch, capsys):
+    mod = _load_module()
+    sha = "3b40315871558fe77984c90423851d0194337923"
+    clock = _FakeClock()
+    polls = iter([RuntimeError("gh run list failed: dial tcp: i/o timeout"), [mod.Check("workflow:CI", "succeeded", "run 1")]])
+
+    def flaky(args, target, required, **kwargs):
+        result = next(polls)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(mod, "resolve_sha", lambda root, rev: sha)
+    monkeypatch.setattr(mod, "run_checks", flaky)
+    monkeypatch.setattr(mod.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(mod.time, "sleep", clock.sleep)
+
+    rc = mod.main(["--sha", sha, "--wait", "--timeout", "600", "--poll", "30"])
+
+    assert rc == 0
+    assert "poll 1 failed (1/10)" in capsys.readouterr().err
+
+
+def test_wait_mode_gives_up_after_a_run_of_failed_polls(monkeypatch):
+    mod = _load_module()
+    sha = "3b40315871558fe77984c90423851d0194337923"
+    clock = _FakeClock()
+
+    def down(args, target, required, **kwargs):
+        raise RuntimeError("gh run list failed: HTTP 401")
+
+    monkeypatch.setattr(mod, "resolve_sha", lambda root, rev: sha)
+    monkeypatch.setattr(mod, "run_checks", down)
+    monkeypatch.setattr(mod.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(mod.time, "sleep", clock.sleep)
+
+    with pytest.raises(RuntimeError, match="HTTP 401"):
+        mod.main(["--sha", sha, "--wait", "--timeout", "7200", "--poll", "30"])
+    assert clock.now == 30 * (mod.MAX_FAILED_POLLS - 1)
+
+
+def test_without_wait_a_failed_poll_is_an_error(monkeypatch):
+    mod = _load_module()
+    monkeypatch.setattr(mod, "resolve_sha", lambda root, rev: "3b40315871558fe77984c90423851d0194337923")
+    monkeypatch.setattr(mod, "run_checks", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("gh down")))
+
+    with pytest.raises(RuntimeError, match="gh down"):
+        mod.main(["--sha", "3b40315871558fe77984c90423851d0194337923"])
 
 
 def test_wait_mode_missing_workflow_fails_after_discovery_grace(monkeypatch, capsys):

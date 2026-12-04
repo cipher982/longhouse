@@ -601,6 +601,9 @@ def _redispatch_superseded(args: argparse.Namespace, sha: str, checks: list[Chec
     return out
 
 
+MAX_FAILED_POLLS = 10  # consecutive failed polls in --wait mode before the error stands
+
+
 def _pending_signature(checks: list[Check]) -> tuple[tuple[str, str, str], ...]:
     return tuple((check.name, check.state, check.detail) for check in checks if not check.ok)
 
@@ -617,14 +620,28 @@ def main(argv: list[str] | None = None) -> int:
     last_pending_signature: tuple[tuple[str, str, str], ...] | None = None
     immutable_success_cache: dict[tuple[str, ...], Check] = {}
     redispatched: dict[str, dict] = {}
+    failed_polls = 0
     while True:
         attempt += 1
-        checks = run_checks(
-            args,
-            sha,
-            required,
-            immutable_success_cache=immutable_success_cache,
-        )
+        try:
+            checks = run_checks(
+                args,
+                sha,
+                required,
+                immutable_success_cache=immutable_success_cache,
+            )
+        except RuntimeError as error:
+            # One dropped connection to the GitHub API ended v0.1.87's release 7 min into
+            # a 2 h wait (2026-12-03). In wait mode a failed poll is retried; only a run
+            # of them (an outage or a bad token) or the deadline ends the wait.
+            failed_polls += 1
+            if not args.wait or failed_polls >= MAX_FAILED_POLLS or time.monotonic() >= deadline:
+                raise
+            print(f"Launch readiness poll {attempt} failed ({failed_polls}/{MAX_FAILED_POLLS}): {error}; retrying in {args.poll}s",
+                  file=sys.stderr)
+            time.sleep(args.poll)
+            continue
+        failed_polls = 0
         if args.wait and time.monotonic() - started_at >= args.discovery_grace:
             checks = _expire_missing_workflows(checks)
         if args.wait and args.redispatch_superseded:
