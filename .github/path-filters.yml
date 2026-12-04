@@ -89,6 +89,7 @@ runtime_image:
   - 'docker/entrypoint.sh'
   - 'docker/runtime.dockerfile'
   - 'engine/**'
+  - 'runtime-host/**'
   - 'schemas/**'
   - 'server/**'
   - 'web/**'
