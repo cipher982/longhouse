@@ -1,0 +1,94 @@
+# ROLE: Terminal Truth on main: the stock provider CLIs in Console and Helm against the scripted model, live reply text
+# and live thinking, tool and subagent rows, terminal to client. The steps are the composite action
+# .github/actions/terminal-truth, which Provider Nightly also calls. Plan and measurements:
+# control-plane/docs/specs/terminal-truth-ci-gate.md.
+#
+# Its own workflow, not a job of CI. As a CI job (2026-11-22 to 2026-12-03) it was CI's long pole: about 20 of a 44
+# minute run, and CI holds one concurrency group on main, so every later push waited for it and the canary deploy
+# waited for CI to conclude. Here it starts at the push, beside CI, and nothing in CI or the canary waits for it.
+#
+# The verdict is the commit status `longhouse/terminal-truth` and a CI receipt. Release's dogfood deploy requires a
+# passing status for the newest live-preview commit of its range (scripts/ops/release_plan.py terminal-truth), polls
+# while it is pending, and accepts a later main commit that contains it and passed (scripts/ops/terminal_truth_cover.py).
+#
+# A push runs the cells only. The 43 mutation checks that prove the gate still fails each known defect run every night
+# (provider-nightly.yml, job terminal-truth-mutations) and on a manual run that asks for them.
+#
+# THE PATH LIST BELOW IS THE ONE COPY of what a Terminal Truth run measures. scripts/ops/dogfood-sensitive-paths.toml
+# carries the same list as live_preview_paths, which decides whose status the dogfood deploy requires, and
+# scripts/tests/dogfood-sensitive-paths.test.py fails if the two differ. scripts/ci/affected.py reads it for the
+# pre-push gate. Keep one quoted path per line.
+name: Terminal Truth
+
+on:
+  push:
+    branches: [main]
+    paths:
+      # --- the Machine Agent and what it embeds; every mutated engine is rebuilt when these change
+      - "engine/**"
+      - "config/**"
+      - "schemas/**"
+      # --- the Runtime Host: ingest, live preview, stream, and the harness, scripted model and ledger under zerg/qa
+      - "server/zerg/**"
+      - "server/pyproject.toml"
+      - "server/uv.lock"
+      # --- clients that render the live preview
+      - "web/src/features/session/useSessionWorkspace.ts"
+      - "web/src/features/session/sessionActivityFeed.ts"
+      - "web/src/features/session/TimelinePane.tsx"
+      - "web/src/features/session/SessionRuntimeStrip.tsx"
+      - "ios/Sources/Shared/Streams/SessionWorkspaceStream.swift"
+      - "ios/Sources/LonghouseApp/Session/Runtime/ActivityPulseStore.swift"
+      # --- the build wrapper, the pinned versions, the steps and this workflow
+      - "scripts/build/**"
+      - "scripts/ci/terminal-truth-*"
+      - "scripts/ci/terminal_truth_*.py"
+      - ".github/actions/terminal-truth/**"
+      - ".github/workflows/terminal-truth.yml"
+  # By hand, and from the provider nightly's bump job after it pushes new pins (a push made with GITHUB_TOKEN starts
+  # no workflow).
+  workflow_dispatch:
+    inputs:
+      mutations:
+        description: "Also run the 43 mutation checks that test the gate itself"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  statuses: write
+
+# One run at a time on main. The cells share the ci-browser pool's two slots and one host disk with Release's Hosted
+# Live QA and the nightly; two Terminal Truth runs side by side made a cell fail on 2026-11-12. GitHub keeps one pending
+# run per group, so a newer push replaces a waiting one (only pushes that touch the paths above start a run, so the
+# replacement contains the commit it replaced, and terminal_truth_cover accepts its verdict). A running one is never
+# cancelled: on a busy day it would never finish, and a cancelled run posts an error status that blocks dogfood.
+# Every other ref has a group of its own, so a branch dispatch cannot take main's pending slot.
+concurrency:
+  group: terminal-truth-${{ github.repository }}-${{ github.ref == 'refs/heads/main' && 'main' || github.ref }}
+  cancel-in-progress: false
+
+env:
+  PIP_INDEX_URL: https://pypi.org/simple
+  PIP_EXTRA_INDEX_URL: ""
+  CI_RECEIPTS_S3_ENDPOINT: ${{ secrets.CI_RECEIPTS_S3_ENDPOINT }}
+  CI_RECEIPTS_S3_BUCKET: ${{ secrets.CI_RECEIPTS_S3_BUCKET }}
+  CI_RECEIPTS_S3_PREFIX: ${{ secrets.CI_RECEIPTS_S3_PREFIX }}
+  CI_RECEIPTS_S3_ACCESS_KEY_ID: ${{ secrets.CI_RECEIPTS_S3_ACCESS_KEY_ID }}
+  CI_RECEIPTS_S3_SECRET_ACCESS_KEY: ${{ secrets.CI_RECEIPTS_S3_SECRET_ACCESS_KEY }}
+
+jobs:
+  terminal-truth:
+    name: "Terminal Truth"
+    if: github.repository == 'cipher982/longhouse'
+    runs-on: ci-browser
+    # A push that changes the engine also rebuilds it. Cells only: about 20 minutes on a loaded pool.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/terminal-truth
+        with:
+          mutations: ${{ (github.event_name == 'workflow_dispatch' && inputs.mutations) && 'true' || 'false' }}
+          # The action publishes only on main.
+          publish_status: "true"

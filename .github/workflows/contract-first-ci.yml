@@ -82,8 +82,6 @@ jobs:
       models: ${{ steps.filter.outputs.models }}
       scripts: ${{ steps.filter.outputs.scripts }}
       ui_sweep: ${{ steps.filter.outputs.ui_sweep }}
-      terminal_truth: ${{ steps.filter.outputs.terminal_truth }}
-      terminal_truth_harness: ${{ steps.filter.outputs.terminal_truth_harness }}
       image_tag: ${{ steps.image.outputs.tag }}
     permissions:
       actions: read
@@ -609,39 +607,6 @@ jobs:
           else
             echo "No isolation receipts were written; nothing to record."
           fi
-      # A failed run cannot release; if a newer main commit waits behind it,
-      # let that one start now (scripts/ci/yield_failed_main_run.py).
-      - name: Yield a failed main run to the newer commit waiting behind it
-        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/yield_failed_main_run.py
-
-  # The stock provider CLIs in Console and Helm against the scripted model: live text, thinking, tool and subagent
-  # rows, terminal to client (.github/actions/terminal-truth). Path-filtered at the job, so CI always concludes and the
-  # Release workflow always fires; a skipped job is not a failure. The cells run on a push that changes what they
-  # measure (the terminal_truth filter in .github/path-filters.yml, also the dogfood live-preview list). The 43
-  # mutation checks that test the gate itself run when the harness changed (terminal_truth_harness), on a manual
-  # run, and every night (provider-nightly.yml). On main the job posts the commit status `longhouse/terminal-truth`,
-  # which Release's dogfood deploy requires for a range that changes these paths (scripts/ops/release_plan.py); a
-  # commit CI dropped for a newer push is covered by a later green run (scripts/ops/terminal_truth_cover.py).
-  terminal-truth:
-    name: "Terminal Truth"
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.terminal_truth == 'true' || github.event_name == 'workflow_dispatch') && github.repository == 'cipher982/longhouse' }}
-    runs-on: ci-browser
-    # A push that changes the engine also rebuilds it. With the mutation checks: about 11 minutes.
-    timeout-minutes: 45
-    permissions:
-      actions: write
-      contents: read
-      statuses: write
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: ./.github/actions/terminal-truth
-        with:
-          mutations: ${{ (needs.changes.outputs.terminal_truth_harness == 'true' || github.event_name == 'workflow_dispatch') && 'true' || 'false' }}
-          publish_status: ${{ github.event_name != 'pull_request' && 'true' || 'false' }}
       # A failed run cannot release; if a newer main commit waits behind it,
       # let that one start now (scripts/ci/yield_failed_main_run.py).
       - name: Yield a failed main run to the newer commit waiting behind it

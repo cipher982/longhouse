@@ -20,8 +20,8 @@ WATCH = ROOT / "scripts" / "ci" / "provider_api_watch.py"
 CONTRACTS = ROOT / "server" / "zerg" / "config" / "managed_provider_contracts.json"
 WORKFLOW = ROOT / ".github" / "actions" / "terminal-truth" / "action.yml"  # the steps; CI and the nightly call it
 CI = ROOT / ".github" / "workflows" / "contract-first-ci.yml"
+TT = ROOT / ".github" / "workflows" / "terminal-truth.yml"  # the push and manual runs on main
 NIGHTLY = ROOT / ".github" / "workflows" / "provider-nightly.yml"
-FILTERS = ROOT / ".github" / "path-filters.yml"
 BUDGET = ROOT / "schemas" / "terminal-truth-budget.json"
 PROVIDERS = {"codex", "claude", "opencode", "pi", "omp", "antigravity"}
 
@@ -111,27 +111,35 @@ class PinsTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_the_path_filter_is_the_one_list_and_covers_everything_the_result_is_made_from(self):
-        block = FILTERS.read_text().split("\nterminal_truth:\n", 1)[1].split("\n\n", 1)[0]
+    def test_the_push_filter_is_the_one_list_and_covers_everything_the_result_is_made_from(self):
+        block = TT.read_text().split("    paths:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0]
         paths = re.findall(r'^\s+- "([^"]+)"$', block, re.M)
         for needed in (
             # The engine and what it embeds (the engine cache key hashes exactly these three), the host and harness.
             "engine/**", "config/**", "schemas/**", "server/zerg/**", "server/uv.lock", "scripts/build/**",
             "scripts/ci/terminal-truth-*", "scripts/ci/terminal_truth_*.py", ".github/actions/terminal-truth/**",
+            ".github/workflows/terminal-truth.yml",
             "web/src/features/session/useSessionWorkspace.ts", "ios/Sources/Shared/Streams/SessionWorkspaceStream.swift",
         ):  # fmt: skip
             self.assertIn(needed, paths)
 
-    def test_ci_runs_the_cells_as_a_path_filtered_job_and_the_harness_paths_add_the_mutation_checks(self):
+    def test_terminal_truth_is_its_own_workflow_not_a_ci_job_and_a_push_runs_the_cells_only(self):
+        # As a CI job it was CI's 20-minute long pole and held CI's main concurrency group (2026-11-22 to 12-03).
         ci = CI.read_text()
-        job = ci.split("\n  terminal-truth:\n", 1)[1].split("\n  web-quality:", 1)[0]
-        self.assertIn("needs.changes.outputs.terminal_truth == 'true'", job)  # the filter is at the job, so CI always concludes
-        self.assertIn("needs.changes.outputs.terminal_truth_harness == 'true'", job)
-        self.assertIn("uses: ./.github/actions/terminal-truth", job)
-        self.assertIn("terminal_truth_harness:", ci)
-        harness = FILTERS.read_text().split("\nterminal_truth_harness:\n", 1)[1].split("\n\n", 1)[0]
-        for needed in ("server/zerg/qa/**", ".github/actions/terminal-truth/**"):
-            self.assertIn(f'"{needed}"', harness)
+        self.assertNotIn("terminal-truth", ci)
+        self.assertNotIn("terminal_truth", ci)
+        text = TT.read_text()
+        self.assertIn("name: Terminal Truth\n", text)  # Sauron's ship watch and owned findings track runs by this name
+        self.assertIn("    branches: [main]\n", text)
+        self.assertIn("uses: ./.github/actions/terminal-truth", text)
+        self.assertIn('publish_status: "true"', text)
+        # The mutation checks run in the nightly and on a manual run that asks for them, never on a push.
+        self.assertIn("mutations: ${{ (github.event_name == 'workflow_dispatch' && inputs.mutations) && 'true' || 'false' }}", text)
+        self.assertIn("runs-on: ci-browser", text)
+        # One run at a time on main, a running one never cancelled (a cancelled run posts an error status); every other
+        # ref has its own group, so a branch dispatch cannot take main's pending slot.
+        self.assertIn("group: terminal-truth-${{ github.repository }}-${{ github.ref == 'refs/heads/main' && 'main' || github.ref }}", text)
+        self.assertIn("cancel-in-progress: false", text)
 
     def test_the_action_publishes_one_stable_status_and_uses_no_secret_but_the_receipt_store(self):
         text = WORKFLOW.read_text()
@@ -139,7 +147,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("gh api", text)  # the Linux runner has no gh
         secrets = set(re.findall(r"secrets\.([A-Z0-9_]+)", text))
         self.assertFalse(secrets, secrets)  # the receipt store's come from the caller's job env
-        for caller in (CI, NIGHTLY):
+        for caller in (TT, NIGHTLY):
             names = set(re.findall(r"secrets\.(CI_RECEIPTS_S3_[A-Z_]+)", caller.read_text()))
             self.assertEqual(len(names), 5, caller)
         self.assertNotIn("upload-artifact", text)
@@ -176,10 +184,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("mutations:", suite.split("uses:", 1)[1])  # a candidate run has no mutation checks
         action = WORKFLOW.read_text()
         self.assertIn('rerun=1; [[ "$IN_RERUN" == false && "$candidate" == 0 ]] && rerun=0', action)  # candidate runs rerun
-        self.assertNotIn("terminal-truth.yml", text)
+        self.assertNotIn("uses: ./.github/workflows/terminal-truth.yml", text)  # it calls the action, not the workflow
+        # A pins bump pushed with GITHUB_TOKEN starts no workflow, so the bump dispatches the one that posts the status.
+        self.assertIn("gh workflow run terminal-truth.yml --ref main", text)
 
     def test_the_nightly_jobs_share_one_queue_and_scratch_is_on_the_ram_backed_work_volume(self):
-        # Two runs on one host disk made a pass fail (2026-11-12). CI's main group is one queue; the nightly's two
+        # Two runs on one host disk made a pass fail (2026-11-12). terminal-truth.yml is one queue on main; the nightly's two
         # Terminal Truth jobs share a group and never cancel a running one.
         nightly = NIGHTLY.read_text()
         self.assertEqual(nightly.count("group: terminal-truth-nightly-${{ github.repository }}-${{ github.ref }}"), 2)

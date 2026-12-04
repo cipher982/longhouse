@@ -8,7 +8,8 @@
 #                              live also probes the upstream API each upstream_absent feature waits on, and stays
 #                              red with a "Provider watch" annotation when a release changes it
 #   terminal-truth-mutations   the 43 checks that put each known defect back and require the Terminal Truth gate to fail it
-#                              (CI runs them too when the harness changes); the cells themselves run in CI on every push
+#                              (only here and on a manual terminal-truth.yml run); the cells themselves run on every push
+#                              that changes what they measure (terminal-truth.yml)
 #   hosted-live-qa             Hosted Live QA of the newest published runtime image on the dedicated QA instance (Release
 #                              runs it only before a deploy of a dogfood-sensitive range)
 #   ui-sweep                   every menu on every fixture scene at desktop, wide and mobile
@@ -825,9 +826,10 @@ jobs:
             git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- "$file" || { echo "::error::$file changed on main during the run"; exit 1; }
             git reset -q --hard FETCH_HEAD
           done
-          # a push made with GITHUB_TOKEN triggers no workflows. Dispatch CI, which a push would have started: it runs
-          # Terminal Truth with its commit status (the pins file is a live-preview path), and Release follows it.
+          # a push made with GITHUB_TOKEN triggers no workflows. Dispatch what a push would have started: CI, which
+          # Release follows, and Terminal Truth with its commit status (the pins file is a live-preview path).
           gh workflow run contract-first-ci.yml --ref main
+          gh workflow run terminal-truth.yml --ref main
       - name: Stay red while a provider's newest release fails its checks
         run: |
           count="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$RUNNER_TEMP/drift.json")"

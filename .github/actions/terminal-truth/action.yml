@@ -3,9 +3,9 @@
 # Linux pool, plus (when asked) the mutation tests that prove the gate still fails each known defect. Credential-free.
 #
 # Callers (this is the one copy of the steps):
-#   .github/workflows/contract-first-ci.yml   job terminal-truth: the cells, on a push that changes what they measure;
-#                                             the mutation checks too when the harness itself changed. Publishes the
-#                                             commit status `longhouse/terminal-truth`.
+#   .github/workflows/terminal-truth.yml      the cells, on a push to main that changes what they measure (the mutation
+#                                             checks too on a manual run that asks for them). Publishes the commit
+#                                             status `longhouse/terminal-truth`.
 #   .github/workflows/provider-nightly.yml    job terminal-truth-mutations: the whole gate, reruns off, so a red night is
 #                                             the raw rate; job suite: the cells on candidate provider pins, then the
 #                                             transcript census.
@@ -33,8 +33,8 @@
 # not GitHub artifact storage, which scripts/ci/check-actions-storage.py forbids.
 #
 # Runs share the pool's two slots and one host disk: a mutation run beside a cell run made the cell run fail on
-# 2026-11-12 (an engine rebuild wrote 326 MB in one second). CI's main group runs one CI at a time; the nightly jobs keep
-# one queue of their own (concurrency in provider-nightly.yml).
+# 2026-11-12 (an engine rebuild wrote 326 MB in one second). terminal-truth.yml runs one at a time on main; the nightly
+# jobs keep one queue of their own (concurrency in provider-nightly.yml).
 name: Terminal Truth
 description: Run the terminal-truth cells (and optionally the mutation checks) and judge them
 inputs:

@@ -394,9 +394,11 @@ jobs:
             david010) ;;
             *) echo "Refusing: dogfood is david010, got '${INSTANCE_SUBDOMAIN}'." >&2; exit 1 ;;
           esac
-      # Terminal Truth is a job of CI, so the verdict of the released commit is already in. An older live-preview
-      # commit of the range may still wait for its own verdict (or a later main commit's that contains it). Failed or errored is never overridden. If the
-      # wait runs out, dogfood stays where it is and the next green release carries the change.
+      # Terminal Truth is its own workflow (terminal-truth.yml), started by the push beside CI, so its verdict is
+      # usually in by now but may still be pending, or the run may have been replaced by a newer push's. This polls
+      # until the newest live-preview commit of the range has a verdict of its own or a later main commit that contains
+      # it passed. Failed or errored is never overridden. If the wait runs out, dogfood stays where it is and the next
+      # green release carries the change.
       - name: Terminal Truth verdict
         if: needs.plan.outputs.tt_commit != ''
         env:

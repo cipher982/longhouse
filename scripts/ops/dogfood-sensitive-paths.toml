@@ -111,10 +111,10 @@ paths = [
 ]
 
 # Live-preview paths: a commit that touches one of these must carry a passing `longhouse/terminal-truth`
-# commit status before dogfood promotion (scripts/ops/promote-dogfood.sh, both lanes). They are NOT sensitive
-# in the lane sense: the fast lane also waits for the status, so it cannot outrun the gate.
-# THIS LIST IS A COPY of the `terminal_truth` filter in .github/path-filters.yml, which is the one
-# original (the CI job `terminal-truth` runs when it matches); scripts/tests/dogfood-sensitive-paths.test.py fails when the two differ.
+# commit status before the Release workflow deploys dogfood (scripts/ops/release_plan.py terminal-truth). They are
+# not what decides Hosted Live QA (the lists above do); this list decides only whose status dogfood waits for.
+# THIS LIST IS A COPY of the push filter of .github/workflows/terminal-truth.yml, which is the one
+# original (the workflow runs when it matches); scripts/tests/dogfood-sensitive-paths.test.py fails when the two differ.
 live_preview_paths = [
   # --- the Machine Agent and what it embeds; every mutated engine is rebuilt when these change
   "engine/**",
@@ -131,9 +131,10 @@ live_preview_paths = [
   "web/src/features/session/SessionRuntimeStrip.tsx",
   "ios/Sources/Shared/Streams/SessionWorkspaceStream.swift",
   "ios/Sources/LonghouseApp/Session/Runtime/ActivityPulseStore.swift",
-  # --- the build wrapper, the pinned versions and the steps
+  # --- the build wrapper, the pinned versions, the steps and this workflow
   "scripts/build/**",
   "scripts/ci/terminal-truth-*",
   "scripts/ci/terminal_truth_*.py",
   ".github/actions/terminal-truth/**",
+  ".github/workflows/terminal-truth.yml",
 ]
