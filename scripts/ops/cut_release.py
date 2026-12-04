@@ -140,6 +140,22 @@ def candidate_head(commit: str, cwd: Path = ROOT) -> str:
     return commit
 
 
+def shipped_changes(prev_commit: str, sha: str, cwd: Path = ROOT) -> list[str]:
+    """Release inputs changed in prev_commit..sha, not counting "Record released version" commits: they touch the
+    manifests (release inputs) after every release and would otherwise make every later push look releasable."""
+    log = git("log", "--format=%x00%s", "--name-only", f"{prev_commit}..{sha}", cwd=cwd)
+    paths: set[str] = set()
+    for entry in log.split("\x00")[1:]:
+        subject, _, names = entry.partition("\n")
+        if not subject.startswith(RECORD_SUBJECT):
+            paths.update(name for name in names.splitlines() if is_release_input(name))
+    return sorted(paths)
+
+
+def tags_at(sha: str, cwd: Path = ROOT) -> list[str]:
+    return [t for t in git("tag", "--points-at", sha, cwd=cwd).splitlines() if STABLE_TAG.match(t)]
+
+
 def is_ancestor(ancestor: str, commit: str, cwd: Path = ROOT) -> bool:
     return subprocess.run(["git", "merge-base", "--is-ancestor", ancestor, commit], cwd=cwd).returncode == 0
 
@@ -193,6 +209,13 @@ def plan(
     else:
         version = next_patch(prev)
 
+    tagged = tags_at(sha, cwd)
+    if tagged:
+        message = f"{sha[:12]} is already released as {', '.join(tagged)}; a commit is released once"
+        if auto:
+            out["reason"] = message
+            return out
+        raise Refused(message)
     if prev:
         prev_commit = git("rev-parse", f"{prev}^{{commit}}", cwd=cwd)
         if sha == prev_commit or not is_ancestor(prev_commit, sha, cwd):
@@ -202,8 +225,7 @@ def plan(
                 return out
             raise Refused(message)
         if auto:
-            changed = git("diff", "--name-only", prev_commit, sha, cwd=cwd).splitlines()
-            shipped = [path for path in changed if is_release_input(path)]
+            shipped = shipped_changes(prev_commit, sha, cwd)
             if not shipped:
                 out["reason"] = f"nothing that ships in a CLI release changed since {prev}"
                 return out
@@ -468,6 +490,7 @@ def watch_run(run_id: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    sys.stdout.reconfigure(line_buffering=True)  # progress reaches a log or a CI step as it happens
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("plan")

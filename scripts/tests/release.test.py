@@ -136,7 +136,7 @@ def test_an_explicit_version_must_be_newer_and_an_existing_tag_is_finished_not_m
 def test_refuses_what_is_not_new_on_main() -> None:
     repo = Repo()
     try:
-        assert "adds nothing to v0.1.1" in refused(lambda: repo.plan())
+        assert "already released as v0.1.1" in refused(lambda: repo.plan())
         sh(repo.work, "git", "checkout", "-q", "-b", "topic")
         topic = repo.commit("topic", "server/zerg/t.py")
         assert "not on origin/main" in refused(lambda: repo.plan(sha=topic))
@@ -172,7 +172,23 @@ def test_the_automatic_trigger_releases_only_ci_releases_that_change_what_ships(
         go = repo.plan(auto_title=f"Release {shipped}", auto_event="workflow_run")
         assert go["go"] == "true" and go["sha"] == shipped and go["version"] == "v0.1.2", go
         old = repo.plan(auto_title=f"Release {repo.tag_commit}", auto_event="workflow_run")
-        assert old["go"] == "false" and "adds nothing" in old["reason"], old
+        assert old["go"] == "false" and "already released" in old["reason"], old
+    finally:
+        repo.close()
+
+
+def test_a_record_released_version_commit_does_not_make_later_pushes_releasable() -> None:
+    # It touches the manifests (release inputs) after every release; counting it would release every later push.
+    repo = Repo()
+    try:
+        repo.commit(f"{cr.RECORD_SUBJECT}0.1.1", "server/pyproject.toml")
+        docs = repo.commit("docs", "docs/a.md")
+        repo.push()
+        quiet = repo.plan(auto_title=f"Release {docs}", auto_event="workflow_run")
+        assert quiet["go"] == "false" and "nothing that ships" in quiet["reason"], quiet
+        engine = repo.commit("engine", "engine/src/lib.rs")
+        repo.push()
+        assert repo.plan(auto_title=f"Release {engine}", auto_event="workflow_run")["go"] == "true"
     finally:
         repo.close()
 
@@ -315,10 +331,12 @@ def test_record_version_pushes_one_commit_and_survives_a_lost_race() -> None:
 # --- the workflow ------------------------------------------------------------------------------------------------------
 
 
-def test_the_workflow_runs_one_release_at_a_time_and_the_automatic_trigger_is_one_commented_line() -> None:
+def test_the_workflow_runs_one_release_at_a_time_and_the_automatic_trigger_is_one_line() -> None:
     assert "cancel-in-progress: false" in WORKFLOW
     trigger = [line for line in WORKFLOW.splitlines() if "workflow_run: {workflows: [Release]" in line]
-    assert trigger == ["  # workflow_run: {workflows: [Release], types: [completed], branches: [main]}"], trigger
+    assert trigger == ["  workflow_run: {workflows: [Release], types: [completed], branches: [main]}"], trigger
+    plan = WORKFLOW[WORKFLOW.index("  plan:"):WORKFLOW.index("  release:")]
+    assert "github.event.workflow_run.conclusion == 'success'" in plan
     for step in ("Tag, release and publish", "Install the published release (Launch Gate)",
                  "Launch readiness of the published release"):
         block = WORKFLOW[WORKFLOW.index(f"- name: {step}"):]

@@ -18,7 +18,7 @@ which surface and how to read the result. The CLI release procedure is
 | QA (not a ring) | `hosted-qa-a` | Release runs Hosted Live QA there when the range touches a dogfood-sensitive path |
 | Dogfood | the maintainer's own tenant | after the canary (and QA when sensitive), automatically |
 | Production | `longhouse.ai` | dark: no deploy target. Added to `release.yml` when it launches |
-| Laptops | Mac app, CLI, engine | only from a CLI release: `make release` starts the Cut Release workflow |
+| Laptops | Mac app, CLI, engine | only from a CLI release: Cut Release, automatic after a green Release that changed what ships |
 
 The Release workflow (`.github/workflows/release.yml`) starts when `CI` completes
 green on `main` and runs plan, image, canary, QA (ranges matching
@@ -33,7 +33,7 @@ dogfood cutover.
 | Change touches | Lane | What moves it |
 |---|---|---|
 | `server/`, `web/`, `engine/`, `config/`, runtime Dockerfile | Hosted runtime | Green CI on `main` starts Release by itself. |
-| `longhouse` CLI, hooks, installer, `longhouse machine repair`, engine, Desktop App | CLI/package release | `make release` (Cut Release in Actions). A hosted deploy does not reach users' machines. Say so; do not report "deployed". |
+| `longhouse` CLI, hooks, installer, `longhouse machine repair`, engine, Desktop App | CLI/package release | Automatic (Cut Release after the green Release); `make release` by hand. A hosted deploy does not reach users' machines. Say so; do not report "deployed". |
 | `ios/` (including the generated `ios/Resources/Transcript/transcript.html`) | David's phone | `make phone-deploy` (below). Never a hosted deploy. |
 | Control plane | Not this repo | `~/git/zerg/control-plane`, its README ("Production activation and rollback"). |
 
@@ -138,7 +138,10 @@ full SHA and the commits it sweeps in.
 
 ## CLI release
 
-`make release` dispatches `.github/workflows/cut-release.yml` and returns; the
+A CLI release is automatic: after a green Release on main whose range since
+the last tag changed the engine, CLI, server wheel, web bundle, desktop app or
+installer, Cut Release cuts the next patch by itself. Do not cut one by hand
+for that. `make release` dispatches `.github/workflows/cut-release.yml` and returns; the
 whole release (gates, tag, PyPI, binaries, notarized DMG, verification, the
 "Record released version" commit on main) runs in GitHub Actions. Default
 version: next patch after the newest tag; default commit: main's head. Pass

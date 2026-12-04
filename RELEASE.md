@@ -26,7 +26,8 @@ make release DRY_RUN=1            # every step except the tag, the release, the 
 make release WATCH=1              # follow it once a minute until it ends (or: make release-watch RUN=<id>)
 ```
 
-`make release` dispatches the Cut Release workflow
+Usually nobody runs this: a green Release on main that changed what ships
+starts Cut Release by itself (below). `make release` dispatches the Cut Release workflow
 (`.github/workflows/cut-release.yml`) and returns. The release runs in GitHub
 Actions from start to finish; nothing runs on a laptop. It is shipped when the
 run is green; anything short of that is a failed release, not a partial one.
@@ -72,9 +73,13 @@ never duplicated. A tag never moves.
 checkout, after the identity, so the identity stays clean. The tagged commit's
 own manifests hold the previous release's version.
 
-**Automatic releases** are off. To cut one after every green Release on main
-whose range since the last tag changed what a CLI release ships, uncomment the
-`# workflow_run: {workflows: [Release], types: [completed], branches: [main]}`
+**Automatic releases** are on: Cut Release also starts after every green
+Release run on main (one started by CI, not a rollback or a by-hand run) and
+releases that commit as the next patch when its range since the last tag
+changed what a CLI release ships (`RELEASE_INPUTS` in `cut_release.py`;
+"Record released version" commits do not count) and no tag already points at
+it. Otherwise the run ends after Plan, green. To turn it off, comment out the
+`workflow_run: {workflows: [Release], types: [completed], branches: [main]}`
 line in `cut-release.yml`.
 
 ## Verify an install

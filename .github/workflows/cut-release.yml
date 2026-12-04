@@ -17,7 +17,8 @@ name: Cut Release
 # gates for the same commit, dispatches a missing Launch Gate, verifies an existing release's assets and
 # notarization (verify_tag, default the newest) and prints the version commit it would push.
 #
-# One release at a time, never cancelled. A failed run reaches Sauron's longhouse-ship-watch, which reruns its
+# One release at a time, never cancelled. GitHub keeps one pending run per group, so a newer request replaces a
+# waiting one; an automatic run replacing another is harmless (its commit contains the older one's). A failed run reaches Sauron's longhouse-ship-watch, which reruns its
 # failed jobs once and then hands it to a fixer session; a rerun reuses the plan and resumes (an existing tag,
 # release or publish run is reused, never duplicated).
 #
@@ -52,8 +53,9 @@ on:
         default: ""
         type: string
   # Automatic release after every green Release on main whose range since the last tag changed what a CLI release
-  # ships (cut_release.py RELEASE_INPUTS). Off: to turn it on, uncomment the next line.
-  # workflow_run: {workflows: [Release], types: [completed], branches: [main]}
+  # ships (cut_release.py RELEASE_INPUTS; "Record released version" commits do not count). To turn it off, comment
+  # out the next line.
+  workflow_run: {workflows: [Release], types: [completed], branches: [main]}
 
 permissions:
   actions: write # dispatch Launch Gate and the publish workflows; rerun a superseded gate
