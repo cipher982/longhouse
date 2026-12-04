@@ -718,10 +718,11 @@ async def _served_reads(probe_session: Any) -> str:
     The catalog check above proves the schema version and a commit coordinate; it
     never runs the queries a page runs. A schema change that breaks those (a renamed
     column, a missing pass, a projection that raises on old rows) passed it and
-    reached users. These are the route functions themselves, called in-process with
-    the session's owner: the first timeline page, that session's detail, and its
-    newest transcript page. Any exception fails the probe; the deployer polls a
-    failing probe until its deadline and then rolls the image back.
+    reached users. These are the route functions themselves, called in-process as
+    the owner of the newest stored session: the first timeline page, then the
+    detail and newest transcript page of the first card it shows. Any exception
+    fails the probe; the deployer polls a failing probe until its deadline and
+    then rolls the image back.
     """
 
     if not isinstance(probe_session, dict) or not probe_session.get("session_id"):
@@ -735,7 +736,6 @@ async def _served_reads(probe_session: Any) -> str:
     from zerg.services.timeline_session_listing import TimelineSessionListParams
 
     owner_id = int(probe_session["owner_id"])
-    session_id = UUID(str(probe_session["session_id"]))
     started = time.monotonic()
     params = TimelineSessionListParams(
         project=None,
@@ -753,9 +753,16 @@ async def _served_reads(probe_session: Any) -> str:
         context_mode="forensic",
     )
     page = await asyncio.to_thread(list_live_catalog_timeline, params=params, owner_id=owner_id)
+    if not page.sessions:
+        elapsed_ms = round((time.monotonic() - started) * 1000)
+        return f"served reads passed in {elapsed_ms} ms: timeline 0 cards, no session to open"
+    # Open what the page shows: the first card. A stored session the timeline does not
+    # serve (deleted, hidden, test) is not one a user can open, and the detail read
+    # rightly finds nothing for it.
+    session_id = UUID(str(page.sessions[0].head.id))
     session, _alias, _commit_seq = await asyncio.to_thread(read_live_catalog_session, session_id, owner_id=owner_id)
     if session is None:
-        raise ServedReadFailed(f"session detail found no session {session_id}")
+        raise ServedReadFailed(f"the timeline lists session {session_id} but its detail read found nothing")
     workspace = await build_storage_v2_workspace(session_id=session_id, owner_id=owner_id, branch_mode="head", limit=20, detail="lite")
     if workspace is None:
         raise ServedReadFailed(f"transcript read found no session {session_id}")

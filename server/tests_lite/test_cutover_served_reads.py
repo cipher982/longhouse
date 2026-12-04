@@ -84,6 +84,26 @@ def test_the_probe_passes_only_after_reading_the_timeline_detail_and_transcript(
     assert "transcript 0 items" not in detail, detail
 
 
+def test_the_probe_opens_the_session_the_timeline_shows_not_the_newest_stored_one(live_catalog, probe):
+    """On hosted-qa-a the newest stored session was one the detail read does not serve,
+    and the probe failed every cutover on it. It opens the first card the timeline shows."""
+    owner_id = live_catalog.create_user("owner@probe.test")
+    now = datetime.now(UTC).replace(microsecond=0)
+    visible = live_catalog.commit_session(owner_id=owner_id, texts=("visible",), now=now - timedelta(hours=1))
+    live_catalog.commit_session(
+        owner_id=owner_id,
+        texts=("a test run",),
+        now=now - timedelta(minutes=1),
+        session_facts_overrides={"environment": "test"},
+    )
+
+    response = probe()
+
+    body = response.json()
+    assert response.status_code == 200, body
+    assert f"detail {visible.session_id}" in body["detail"], body["detail"]
+
+
 def test_a_tenant_with_no_session_yet_still_passes_on_the_catalog_check(live_catalog, probe):
     response = probe()
 
