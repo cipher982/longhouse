@@ -89,8 +89,9 @@ runs:
         RUNTIME_DEPLOY_TIMEOUT: "600"
         REGISTRY_USERNAME: ${{ github.actor }}
         REGISTRY_PASSWORD: ${{ github.token }}
+        IMAGE_UNDER_TEST: ${{ inputs.image_ref }}
       shell: bash
-      run: .qa-tools/scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "${{ inputs.image_ref }}"
+      run: .qa-tools/scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "$IMAGE_UNDER_TEST"
     - name: Verify the QA instance serves the commit under test
       id: runtime_before
       env:

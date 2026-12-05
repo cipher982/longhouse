@@ -48,7 +48,8 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
-      run: python3 scripts/ops/release_plan.py terminal-truth --commit "${{ inputs.tt-commit }}" --wait 1500
+        TT_COMMIT: ${{ inputs.tt-commit }}
+      run: python3 scripts/ops/release_plan.py terminal-truth --commit "$TT_COMMIT" --wait 1500
     - name: Health before
       shell: bash
       run: |
@@ -71,14 +72,17 @@ runs:
         RUNTIME_SCHEMA_AFFECTING: ${{ inputs.schema-affecting }}
         REGISTRY_USERNAME: ${{ github.actor }}
         REGISTRY_PASSWORD: ${{ github.token }}
-      run: ./scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "${{ inputs.image-ref }}"
+        DEPLOY_IMAGE_REF: ${{ inputs.image-ref }}
+      run: ./scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "$DEPLOY_IMAGE_REF"
     # Read-only checks: unauthenticated GETs, no test tokens, nothing written to the tenant.
     - name: Smoke and health after
       shell: bash
+      env:
+        EXPECTED_SHA: ${{ inputs.sha }}
       run: |
         set -euo pipefail
         ./scripts/qa/smoke-prod.sh --fast --no-llm
         got="$(curl -fsS --max-time 15 "https://${INSTANCE_SUBDOMAIN}.longhouse.ai/api/health" | tee "$RUNNER_TEMP/after.json" | jq -r '.build.commit')"
-        [[ "$got" == "${{ inputs.sha }}" ]] || { echo "dogfood serves $got, not the released commit" >&2; exit 1; }
+        [[ "$got" == "$EXPECTED_SHA" ]] || { echo "dogfood serves $got, not the released commit" >&2; exit 1; }
         jq -c '{status, build}' "$RUNNER_TEMP/after.json"
         echo "- after: \`$got\`" >> "$GITHUB_STEP_SUMMARY"
