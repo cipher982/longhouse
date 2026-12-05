@@ -2032,7 +2032,8 @@ if args[:2] == ["--mode", "rpc"]:
                 | LifecycleScenario::StopWhileParked
                 | LifecycleScenario::WakeUserSend
                 | LifecycleScenario::WakeUnboundDrained
-                | LifecycleScenario::WakeImmediateUnbound => {
+                | LifecycleScenario::WakeImmediateUnbound
+                | LifecycleScenario::CompletionDuringReply => {
                     ScenarioOutcome::Unsupported("upstream_absent")
                 }
             }

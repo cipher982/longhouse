@@ -14,6 +14,20 @@ pub type InputFuture<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>
 
 pub const USER_STOP_INPUT_GRACE: Duration = Duration::from_secs(2);
 
+/// How long a self-starting provider must stay quiet, with no pending work and
+/// no turn, before Longhouse ends its process. A provider such as Claude starts
+/// a follow-up run by itself the moment it finishes one when a background
+/// result is waiting (measured at 45 ms); ending the process at the idle signal
+/// killed that run. The fence only delays the process exit: the turn already
+/// settled at the idle signal.
+pub fn drain_fence() -> Duration {
+    if cfg!(test) {
+        Duration::from_millis(300)
+    } else {
+        Duration::from_secs(2)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InvocationCloseReason {
     UserStop,
@@ -88,6 +102,22 @@ pub trait ConsoleInput: Send + Sync {
     fn echoes_consumed_input(&self) -> bool {
         false
     }
+}
+
+/// How a provider starts runs by itself, which decides when its process may
+/// end. A provider that never does (Codex, Pi) closes as soon as it is idle
+/// with nothing pending.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SelfStart {
+    /// It may start a run right after its idle signal: Claude reads a
+    /// notification that queued during a reply in a follow-up run it starts
+    /// the moment the reply's `result` is out. Every idle drains.
+    AfterIdle,
+    /// Its idle signal already waits for queued results (OMP withholds
+    /// `agent_end` while async results are owed), so an idle with nothing
+    /// pending closes at once; it starts a run only when pending work finishes
+    /// while parked, so only that drains.
+    ForPendingWork,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -227,6 +257,17 @@ struct State {
     /// on its own (a resume-time orphan notice, a wake), not this user turn.
     awaiting_input_ack: bool,
     closing: bool,
+    /// Whether and how the provider starts runs by itself (a background
+    /// result, a monitor event, a timer). Where it can, the invocation drains
+    /// and closes only after [`drain_fence`] of quiet.
+    self_start: Option<SelfStart>,
+    /// When the current quiet stretch began, for a parked invocation with no
+    /// pending work. Any provider event restarts it.
+    quiet_since: Option<Instant>,
+    /// The provider's own report of whether it is busy, for providers that
+    /// emit one (Claude `session_state_changed`). `None` until the first
+    /// report; a provider that never reports is judged by its idle signal.
+    provider_busy: Option<bool>,
 }
 
 pub struct ConsoleInvocation {
@@ -270,6 +311,9 @@ impl ConsoleInvocation {
                 input_pending: false,
                 awaiting_input_ack: false,
                 closing: false,
+                self_start: None,
+                quiet_since: None,
+                provider_busy: None,
             }),
             stopped: AtomicBool::new(false),
             stopped_notify: tokio::sync::Notify::new(),
@@ -340,6 +384,55 @@ impl ConsoleInvocation {
         state.input_pending = false;
         state.awaiting_input_ack = false;
         state.closing = false;
+        state.provider_busy = None;
+        state.quiet_since = (parked && state.pending.is_empty()).then(Instant::now);
+    }
+
+    /// Mark the provider as one that starts runs by itself (see [`SelfStart`]
+    /// and [`drain_fence`]).
+    pub fn set_self_starting(&self, self_start: SelfStart) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.self_start = Some(self_start);
+        if state.phase == InvocationState::Parked
+            && state.pending.is_empty()
+            && state.quiet_since.is_none()
+        {
+            state.quiet_since = Some(Instant::now());
+        }
+    }
+
+    /// The provider reported whether it is busy. Idle restarts the quiet
+    /// fence; busy holds the invocation open until the next idle report.
+    pub fn provider_reported_busy(&self, busy: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.provider_busy = Some(busy);
+        if state.phase == InvocationState::Parked && state.pending.is_empty() {
+            state.quiet_since = Some(Instant::now());
+        }
+    }
+
+    /// Close a drained self-starting invocation once it has been quiet for
+    /// [`drain_fence`]: parked, no turn, no pending work, the provider not busy
+    /// by its own report. Returns true exactly once, with the invocation now
+    /// Closed; the caller then ends the process.
+    pub fn try_drain_close(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let due = state.self_start.is_some()
+            && state.phase == InvocationState::Parked
+            && !state.closing
+            && state.current_turn.is_none()
+            && state.queued_turn.is_none()
+            && state.pending_wake_id.is_none()
+            && state.pending.is_empty()
+            && state.provider_busy != Some(true)
+            && state
+                .quiet_since
+                .is_some_and(|since| since.elapsed() >= drain_fence());
+        if due {
+            state.phase = InvocationState::Closed;
+            state.quiet_since = None;
+        }
+        due
     }
 
     pub fn state(&self) -> InvocationState {
@@ -407,8 +500,8 @@ impl ConsoleInvocation {
         let client_request_id;
         {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            if state.phase != InvocationState::Parked || state.pending.is_empty() || state.closing {
-                bail!("Console invocation is not parked with pending work");
+            if state.phase != InvocationState::Parked || state.closing {
+                bail!("Console invocation is not parked");
             }
             if binding.origin != TurnOrigin::User {
                 bail!("only a user turn can write input into a parked invocation");
@@ -422,6 +515,7 @@ impl ConsoleInvocation {
             state.deferred_idle = None;
             state.input_pending = false;
             state.awaiting_input_ack = echoes;
+            state.quiet_since = None;
             discard_retained_wakes(&self.provider, &self.provider_thread_id);
         }
         self.write_turn_input(text, images, client_request_id.as_deref())
@@ -513,11 +607,12 @@ impl ConsoleInvocation {
                 return None;
             }
         }
-        if state.phase != InvocationState::Parked || state.pending.is_empty() || state.closing {
+        if state.phase != InvocationState::Parked || state.closing {
             return None;
         }
         state.phase = InvocationState::Responding;
         state.current_turn = None;
+        state.quiet_since = None;
         state.wake_seq += 1;
         let wake_id = format!("{}:{}", self.launch_id, state.wake_seq);
         state.pending_wake_id = Some(wake_id.clone());
@@ -614,13 +709,16 @@ impl ConsoleInvocation {
         // delivers the retained response, it never revives the invocation.
         let invocation_state = if state.phase == InvocationState::Closed
             || self.stopped.load(Ordering::Acquire)
-            || state.pending.is_empty()
+            || (state.pending.is_empty() && state.self_start != Some(SelfStart::AfterIdle))
         {
             InvocationState::Closed
         } else {
             InvocationState::Parked
         };
         state.phase = invocation_state;
+        if invocation_state == InvocationState::Parked && state.pending.is_empty() {
+            state.quiet_since = Some(Instant::now());
+        }
         Ok(WakeBinding {
             buffered_events: response.buffered_events,
             deferred_idle: Some(IdleOutcome {
@@ -671,6 +769,9 @@ impl ConsoleInvocation {
 
     pub fn route_stream_event(&self, sequence: u64, value: Value) -> Option<(TurnBinding, Value)> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if state.quiet_since.is_some() {
+            state.quiet_since = Some(Instant::now());
+        }
         if let Some(binding) = state.current_turn.clone() {
             Some((binding, value))
         } else if state.pending_wake_id.is_some() {
@@ -701,10 +802,7 @@ impl ConsoleInvocation {
         let changed = pending != state.pending || recent_items != state.recent_items;
         state.pending = pending;
         state.recent_items = recent_items;
-        let close = state.phase == InvocationState::Parked && state.pending.is_empty();
-        if close {
-            state.phase = InvocationState::Closed;
-        }
+        let close = settle_drained_pending(&mut state);
         (changed, close)
     }
     pub fn remove_pending_item(&self, id: &str) -> (bool, bool) {
@@ -716,10 +814,7 @@ impl ConsoleInvocation {
         if changed {
             state.recent_items.retain(|item| item.id != id);
         }
-        let close = state.phase == InvocationState::Parked && state.pending.is_empty();
-        if close {
-            state.phase = InvocationState::Closed;
-        }
+        let close = settle_drained_pending(&mut state);
         (changed, close)
     }
     pub fn replace_pending_placeholder(
@@ -738,10 +833,7 @@ impl ConsoleInvocation {
         for (item, is_pending) in updates {
             changed |= update_pending_item(&mut state, item, is_pending);
         }
-        let close = state.phase == InvocationState::Parked && state.pending.is_empty();
-        if close {
-            state.phase = InvocationState::Closed;
-        }
+        let close = settle_drained_pending(&mut state);
         (changed, close)
     }
     pub fn update_pending_item(&self, item: PendingItem, is_pending: bool) -> (bool, bool) {
@@ -750,10 +842,7 @@ impl ConsoleInvocation {
             return (false, false);
         }
         let changed = update_pending_item(&mut state, item, is_pending);
-        let close = state.phase == InvocationState::Parked && state.pending.is_empty();
-        if close {
-            state.phase = InvocationState::Closed;
-        }
+        let close = settle_drained_pending(&mut state);
         (changed, close)
     }
 
@@ -839,7 +928,6 @@ impl ConsoleInvocation {
     fn begin_user_close(&self) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         if state.phase != InvocationState::Parked
-            || state.pending.is_empty()
             || state.current_turn.is_some()
             || state.queued_turn.is_some()
             || state.closing
@@ -951,6 +1039,28 @@ fn update_pending_item(state: &mut State, item: PendingItem, is_pending: bool) -
     }
 }
 
+/// Pending work changed while the invocation is parked. A provider that never
+/// starts runs by itself has nothing left to do once its work drains, so it
+/// closes now; a self-starting one is about to respond to what finished, so it
+/// only starts its quiet fence (see [`drain_fence`]).
+fn settle_drained_pending(state: &mut State) -> bool {
+    if state.phase != InvocationState::Parked {
+        return false;
+    }
+    if !state.pending.is_empty() {
+        state.quiet_since = None;
+        return false;
+    }
+    if state.self_start.is_some() {
+        if state.quiet_since.is_none() {
+            state.quiet_since = Some(Instant::now());
+        }
+        return false;
+    }
+    state.phase = InvocationState::Closed;
+    true
+}
+
 fn complete_idle(state: &mut State, signal: IdleSignal) -> IdleOutcome {
     let active_turn = state.current_turn.take();
     let has_active_turn = active_turn.is_some();
@@ -960,12 +1070,15 @@ fn complete_idle(state: &mut State, signal: IdleSignal) -> IdleOutcome {
     state.input_pending = false;
     state.awaiting_input_ack = false;
     state.deferred_idle = None;
-    let invocation_state = if state.pending.is_empty() {
-        InvocationState::Closed
-    } else {
-        InvocationState::Parked
-    };
+    let invocation_state =
+        if state.pending.is_empty() && state.self_start != Some(SelfStart::AfterIdle) {
+            InvocationState::Closed
+        } else {
+            InvocationState::Parked
+        };
     state.phase = invocation_state;
+    state.quiet_since = (invocation_state == InvocationState::Parked && state.pending.is_empty())
+        .then(Instant::now);
     IdleOutcome {
         binding,
         signal,
@@ -1073,7 +1186,6 @@ pub async fn close_parked_invocation(
         || claim.run_id != latest_turn.run_id
         || claim.state != "terminal"
         || claim.invocation_state.as_deref() != Some("parked")
-        || claim.pending_count == 0
         || !invocation.begin_user_close()
     {
         return Ok(None);
@@ -1466,6 +1578,149 @@ mod tests {
         assert!(changed);
         assert!(close);
         assert_eq!(invocation.state(), InvocationState::Closed);
+    }
+
+    fn running_task() -> PendingItem {
+        PendingItem {
+            id: "task-1".to_string(),
+            kind: "subagent".to_string(),
+            status: "running".to_string(),
+            description: Some("audit".to_string()),
+        }
+    }
+
+    async fn sleep_past_fence() {
+        tokio::time::sleep(drain_fence() + Duration::from_millis(50)).await;
+    }
+
+    #[tokio::test]
+    async fn a_self_starting_invocation_drains_instead_of_closing_at_idle() {
+        let invocation = invocation();
+        invocation.set_self_starting(SelfStart::AfterIdle);
+        let outcome = invocation.idle(completed()).unwrap();
+        assert_eq!(outcome.invocation_state, InvocationState::Parked);
+        assert!(!invocation.try_drain_close(), "closed before the fence");
+        // The provider starts a follow-up run by itself inside the fence: it is
+        // a wake on the same process, not a killed run.
+        let wake = invocation.response_started(serde_json::json!({"kind": "subagent_result"}));
+        assert!(wake.is_some());
+        sleep_past_fence().await;
+        assert!(
+            !invocation.try_drain_close(),
+            "closed during a provider run"
+        );
+        assert!(invocation.idle(completed()).is_some());
+        assert_eq!(invocation.state(), InvocationState::Parked);
+        sleep_past_fence().await;
+        assert!(invocation.try_drain_close());
+        assert_eq!(invocation.state(), InvocationState::Closed);
+        assert!(!invocation.try_drain_close(), "a close is decided once");
+    }
+
+    #[tokio::test]
+    async fn work_finishing_while_parked_restarts_the_fence_instead_of_closing() {
+        let invocation = invocation();
+        invocation.set_self_starting(SelfStart::AfterIdle);
+        invocation.replace_pending(vec![running_task()], vec![]);
+        invocation.idle(completed()).unwrap();
+        sleep_past_fence().await;
+        assert!(!invocation.try_drain_close(), "closed with work pending");
+        let (changed, close) = invocation.replace_pending(vec![], vec![]);
+        assert!(changed);
+        assert!(
+            !close,
+            "draining work never closes a self-starting provider"
+        );
+        assert_eq!(invocation.state(), InvocationState::Parked);
+        assert!(
+            !invocation.try_drain_close(),
+            "the fence restarts at the drain"
+        );
+        sleep_past_fence().await;
+        assert!(invocation.try_drain_close());
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_reports_busy_holds_its_process_until_it_reports_idle() {
+        let invocation = invocation();
+        invocation.set_self_starting(SelfStart::AfterIdle);
+        invocation.idle(completed()).unwrap();
+        invocation.provider_reported_busy(true);
+        sleep_past_fence().await;
+        assert!(
+            !invocation.try_drain_close(),
+            "closed while the provider said busy"
+        );
+        invocation.provider_reported_busy(false);
+        assert!(
+            !invocation.try_drain_close(),
+            "the fence restarts at the idle report"
+        );
+        sleep_past_fence().await;
+        assert!(invocation.try_drain_close());
+    }
+
+    #[tokio::test]
+    async fn any_provider_event_while_drained_restarts_the_fence() {
+        let invocation = invocation();
+        invocation.set_self_starting(SelfStart::AfterIdle);
+        invocation.idle(completed()).unwrap();
+        tokio::time::sleep(drain_fence() / 2).await;
+        invocation.route_stream_event(1, serde_json::json!({"type": "system"}));
+        tokio::time::sleep(drain_fence() / 2 + Duration::from_millis(50)).await;
+        assert!(!invocation.try_drain_close());
+        sleep_past_fence().await;
+        assert!(invocation.try_drain_close());
+    }
+
+    #[tokio::test]
+    async fn a_drained_invocation_still_takes_a_user_send_and_a_stop() {
+        let invocation = invocation();
+        invocation.set_self_starting(SelfStart::AfterIdle);
+        invocation.idle(completed()).unwrap();
+        let user = TurnBinding {
+            run_id: "run-2".to_string(),
+            turn_id: None,
+            client_request_id: None,
+            origin: TurnOrigin::User,
+        };
+        invocation.send_user_input(user, "next", &[]).await.unwrap();
+        assert_eq!(invocation.state(), InvocationState::Responding);
+        invocation.idle(completed()).unwrap();
+        assert_eq!(invocation.state(), InvocationState::Parked);
+        assert!(
+            invocation.begin_user_close(),
+            "Stop must work with nothing pending"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_provider_whose_idle_waits_for_results_closes_at_idle_but_drains_finished_work() {
+        let invocation = invocation();
+        invocation.set_self_starting(SelfStart::ForPendingWork);
+        invocation.replace_pending(vec![running_task()], vec![]);
+        assert_eq!(
+            invocation.idle(completed()).unwrap().invocation_state,
+            InvocationState::Parked
+        );
+        // The job finishes while parked: the provider is about to answer it.
+        let (_, close) = invocation.replace_pending(vec![], vec![]);
+        assert!(!close);
+        assert!(invocation.response_started(serde_json::json!({})).is_some());
+        // Its idle signal already waited for every result, so it closes now.
+        assert_eq!(
+            invocation.idle(completed()).unwrap().invocation_state,
+            InvocationState::Closed
+        );
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_never_starts_runs_still_closes_at_idle() {
+        let invocation = invocation();
+        let outcome = invocation.idle(completed()).unwrap();
+        assert_eq!(outcome.invocation_state, InvocationState::Closed);
+        invocation.replace_pending(vec![running_task()], vec![]);
+        assert!(!invocation.try_drain_close());
     }
 
     struct EchoingInput;
@@ -2268,6 +2523,12 @@ pub(crate) mod conformance {
         WakeUserSend,
         WakeUnboundDrained,
         WakeImmediateUnbound,
+        /// Background work finishes while a reply is still streaming; the
+        /// provider reads the result in a follow-up run it starts by itself
+        /// right after the reply's idle signal. The follow-up must survive and
+        /// be bound as a wake turn before the process may close (2026-12-05:
+        /// two finished subagent reports were killed in flight).
+        CompletionDuringReply,
     }
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2279,7 +2540,7 @@ pub(crate) mod conformance {
     pub(crate) type ScenarioFuture = Pin<Box<dyn Future<Output = ScenarioOutcome> + 'static>>;
     pub(crate) type ScenarioRunner = fn(LifecycleScenario) -> ScenarioFuture;
 
-    const PHASE_ONE_SCENARIOS: [(u8, LifecycleScenario); 7] = [
+    const PHASE_ONE_SCENARIOS: [(u8, LifecycleScenario); 8] = [
         (1, LifecycleScenario::Plain),
         (2, LifecycleScenario::Background),
         (3, LifecycleScenario::WakePending),
@@ -2287,6 +2548,7 @@ pub(crate) mod conformance {
         (5, LifecycleScenario::WakeDrained),
         (6, LifecycleScenario::StopWhileParked),
         (8, LifecycleScenario::Restart),
+        (9, LifecycleScenario::CompletionDuringReply),
     ];
 
     pub(crate) async fn run_phase_one(adapters: &[(&'static str, ScenarioRunner)]) {

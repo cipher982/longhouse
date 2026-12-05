@@ -556,6 +556,8 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         binding,
         input,
     ));
+    // OMP answers an `async-result` with a run it starts by itself.
+    invocation.set_self_starting(crate::console_lifecycle::SelfStart::ForPendingWork);
     let async_work_placeholder = state
         .pointer("/data/hasPendingAsyncWork")
         .and_then(Value::as_bool)
@@ -1569,7 +1571,11 @@ pub async fn recover_omp_print_turns(
                 let invocation = match crate::console_lifecycle::ConsoleInvocation::from_claim(
                     &claim, input,
                 ) {
-                    Ok(invocation) => Arc::new(invocation),
+                    Ok(invocation) => {
+                        invocation
+                            .set_self_starting(crate::console_lifecycle::SelfStart::ForPendingWork);
+                        Arc::new(invocation)
+                    }
                     Err(error) => {
                         tracing::warn!(%error, run_id = %claim.run_id, "Cannot reconstruct OMP Console invocation");
                         continue;
@@ -1705,6 +1711,7 @@ async fn monitor_omp_print(
     let mut closing_idle = None;
 
     loop {
+        invocation.try_drain_close();
         if invocation.state() == InvocationState::Closed {
             let _ = invocation.close_input().await;
             let run_id = invocation.latest_turn().run_id;
@@ -2538,6 +2545,7 @@ async fn monitor_recovered_omp_claim(
     let mut observed_run = invocation.latest_turn().run_id;
 
     loop {
+        invocation.try_drain_close();
         if invocation.state() == InvocationState::Closed {
             let _ = invocation.close_input().await;
             let latest = crate::turn_claims::default_registry()
@@ -5359,7 +5367,8 @@ for line in sys.stdin:
                 }
                 LifecycleScenario::WakeUserSend
                 | LifecycleScenario::WakeUnboundDrained
-                | LifecycleScenario::WakeImmediateUnbound => {
+                | LifecycleScenario::WakeImmediateUnbound
+                | LifecycleScenario::CompletionDuringReply => {
                     ScenarioOutcome::Unsupported("not_in_phase_one_table")
                 }
             }

@@ -34,6 +34,8 @@ pub const CLAUDE_PRINT_ADAPTER: &str = "claude_print";
 /// not support on its own; the transcript records what each reply ran at.
 pub const CLAUDE_EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const CLAUDE_RUNTIME_SOURCE: &str = "claude_console";
+/// Makes `claude` emit `system/session_state_changed` on its stream-json output.
+const CLAUDE_SESSION_STATE_EVENTS_ENV: &str = "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS";
 #[cfg(test)]
 pub const DEFAULT_CLAUDE_BIN: &str = "claude";
 
@@ -461,6 +463,7 @@ pub async fn start_claude_print_turn(
         binding,
         input.clone(),
     ));
+    invocation.set_self_starting(crate::console_lifecycle::SelfStart::AfterIdle);
     if let Err(error) = crate::console_lifecycle::register(invocation.clone()) {
         input.close_input().await.ok();
         crate::process_group::shutdown_owned_child(
@@ -1046,7 +1049,11 @@ pub async fn recover_claude_print_turns(
                 let sink = claude_sink_for_claim(&claim, machine_name, local_db_path.clone())?;
                 let input = Arc::new(ClaudeInput::new(stdin_path, &claim.session_id));
                 let invocation = match ConsoleInvocation::from_claim(&claim, input) {
-                    Ok(invocation) => Arc::new(invocation),
+                    Ok(invocation) => {
+                        invocation
+                            .set_self_starting(crate::console_lifecycle::SelfStart::AfterIdle);
+                        Arc::new(invocation)
+                    }
                     Err(error) => {
                         tracing::warn!(%error, run_id = %claim.run_id, "Cannot adopt Claude Console invocation");
                         continue;
@@ -1206,9 +1213,9 @@ async fn monitor_recovered_claude_claim(
     let mut pending_bytes = Vec::new();
     let mut observed_run = invocation.latest_turn().run_id;
     let mut last_trigger = json!({"kind": "unknown", "task_ids": [], "summary": ""});
-    let mut deferred_completion: Option<RegistryUpdate> = None;
 
     loop {
+        invocation.try_drain_close();
         if invocation.state() == InvocationState::Closed {
             let _ = invocation.close_input().await;
             if shutdown_recovered_claude_group(&claim).await {
@@ -1285,12 +1292,11 @@ async fn monitor_recovered_claude_claim(
                     sink.for_binding(&invocation.latest_turn())
                         .post_wake_signal(&wake)
                         .await;
-                    if let Some(update) = deferred_completion.take() {
-                        if apply_registry_update(&invocation, &sink, update).await {
-                            break;
-                        }
-                    }
                 }
+            }
+            if let Some(busy) = provider_busy_report(&event) {
+                invocation.provider_reported_busy(busy);
+                continue;
             }
             if is_replayed_user_input(&event) {
                 invocation.input_acknowledged();
@@ -1299,20 +1305,7 @@ async fn monitor_recovered_claude_claim(
                 last_trigger = trigger;
             }
             if let Some(update) = registry_update(&event) {
-                let defer_completion = invocation.state() == InvocationState::Parked
-                    && match &update {
-                        RegistryUpdate::Item(_, pending) => {
-                            !*pending && is_task_completion_event(&event)
-                        }
-                        RegistryUpdate::Snapshot(items, _) => {
-                            items.is_empty() && deferred_completion.is_some()
-                        }
-                    };
-                if defer_completion {
-                    deferred_completion = Some(update);
-                } else if apply_registry_update(&invocation, &sink, update).await {
-                    break;
-                }
+                apply_registry_update(&invocation, &sink, update).await;
             }
             if let Some((binding, event)) = invocation.route_stream_event(sequence, event) {
                 sink.for_binding(&binding)
@@ -1320,14 +1313,7 @@ async fn monitor_recovered_claude_claim(
                     .await;
             }
             if is_result && invocation.state() == InvocationState::Parked {
-                if let Some(update) = deferred_completion.take() {
-                    if apply_registry_update(&invocation, &sink, update).await {
-                        break;
-                    }
-                }
-                if invocation.state() == InvocationState::Parked {
-                    continue;
-                }
+                continue;
             }
             if is_result {
                 let latest = invocation.latest_turn();
@@ -1562,10 +1548,10 @@ async fn monitor_claude_print(
     let mut pending_bytes = Vec::new();
     let mut stream = StreamProgress::default();
     let mut last_trigger = json!({"kind": "unknown", "task_ids": [], "summary": ""});
-    let mut deferred_completion: Option<RegistryUpdate> = None;
     let mut observed_run = invocation.latest_turn().run_id;
 
     loop {
+        invocation.try_drain_close();
         if invocation.state() == InvocationState::Closed {
             close_invocation(&mut child, &invocation, &mut conversation_lock).await;
             return;
@@ -1652,13 +1638,11 @@ async fn monitor_claude_print(
                 if let Some(wake) = invocation.response_started(last_trigger.clone()) {
                     let wake_sink = sink.for_binding(&invocation.latest_turn());
                     wake_sink.post_wake_signal(&wake).await;
-                    if let Some(update) = deferred_completion.take() {
-                        if apply_registry_update(&invocation, &sink, update).await {
-                            close_invocation(&mut child, &invocation, &mut conversation_lock).await;
-                            return;
-                        }
-                    }
                 }
+            }
+            if let Some(busy) = provider_busy_report(&event) {
+                invocation.provider_reported_busy(busy);
+                continue;
             }
             if is_replayed_user_input(&event) {
                 invocation.input_acknowledged();
@@ -1667,24 +1651,8 @@ async fn monitor_claude_print(
                 last_trigger = trigger;
             }
             if let Some(update) = registry_update(&event) {
-                let defer_completion = invocation.state() == InvocationState::Parked
-                    && match &update {
-                        RegistryUpdate::Item(_, pending) => {
-                            !*pending && is_task_completion_event(&event)
-                        }
-                        RegistryUpdate::Snapshot(items, _) => {
-                            items.is_empty() && deferred_completion.is_some()
-                        }
-                    };
-                if defer_completion {
-                    deferred_completion = Some(update);
-                } else {
-                    flush_batched_stream_events(&sink, &mut batched_stream_events).await;
-                    if apply_registry_update(&invocation, &sink, update).await {
-                        close_invocation(&mut child, &invocation, &mut conversation_lock).await;
-                        return;
-                    }
-                }
+                flush_batched_stream_events(&sink, &mut batched_stream_events).await;
+                apply_registry_update(&invocation, &sink, update).await;
             }
 
             if let Some((binding, event)) = invocation.route_stream_event(sequence, event) {
@@ -1693,15 +1661,7 @@ async fn monitor_claude_print(
 
             if is_result && invocation.state() == InvocationState::Parked {
                 flush_batched_stream_events(&sink, &mut batched_stream_events).await;
-                if let Some(update) = deferred_completion.take() {
-                    if apply_registry_update(&invocation, &sink, update).await {
-                        close_invocation(&mut child, &invocation, &mut conversation_lock).await;
-                        return;
-                    }
-                }
-                if invocation.state() == InvocationState::Parked {
-                    continue;
-                }
+                continue;
             }
             if is_result {
                 flush_batched_stream_events(&sink, &mut batched_stream_events).await;
@@ -1890,6 +1850,11 @@ fn spawn_claude(
     ManagedIdentity::new(ManagedProvider::Claude, &config.session_id)
         .with_run_id(&config.run_id)
         .apply(&mut command, &[]);
+    // Claude then reports `session_state_changed` (idle | running |
+    // requires_action). It withholds idle while a background task runs or a
+    // finished task's notification is still queued, so the engine closes the
+    // process only when Claude itself owes nothing more.
+    command.env(CLAUDE_SESSION_STATE_EVENTS_ENV, "1");
     #[cfg(unix)]
     crate::console_sink::own_process_group(&mut command, move || {
         // SAFETY: runs in the forked child before exec; open/dup2/close only.
@@ -2302,24 +2267,36 @@ fn is_replayed_user_input(event: &Value) -> bool {
         && event.get("origin").is_none_or(Value::is_null)
 }
 
-fn is_task_completion_event(event: &Value) -> bool {
-    event
-        .get("subtype")
-        .and_then(Value::as_str)
-        .or_else(|| event.get("type").and_then(Value::as_str))
-        .is_some_and(|kind| matches!(kind, "task_notification" | "task_updated"))
+/// Claude's own report of whether it is busy (`session_state_changed`, on
+/// when [`CLAUDE_SESSION_STATE_EVENTS_ENV`] is set): `Some(false)` for idle,
+/// `Some(true)` for running or waiting on a permission answer.
+fn provider_busy_report(event: &Value) -> Option<bool> {
+    if has_parent_tool_use_id(event)
+        || event.get("type").and_then(Value::as_str) != Some("system")
+        || event.get("subtype").and_then(Value::as_str) != Some("session_state_changed")
+    {
+        return None;
+    }
+    match event.get("state").and_then(Value::as_str)? {
+        "idle" => Some(false),
+        "running" | "requires_action" => Some(true),
+        _ => None,
+    }
 }
 
+/// Mirror Claude's background-task registry. The pending list is shown to the
+/// user and holds the invocation open; draining it never closes the process
+/// (Claude is self-starting, so it is about to read what finished).
 async fn apply_registry_update(
     invocation: &ConsoleInvocation,
     sink: &ClaudePrintSink,
     update: RegistryUpdate,
-) -> bool {
-    let (changed, close) = match update {
+) {
+    let (changed, _) = match update {
         RegistryUpdate::Snapshot(items, recent) => invocation.replace_pending(items, recent),
         RegistryUpdate::Item(item, pending) => invocation.update_pending_item(item, pending),
     };
-    if changed || close {
+    if changed {
         let _ = invocation.persist_pending_claim();
         if let Some((binding, snapshot)) = invocation.delegation_snapshot() {
             sink.for_binding(&binding)
@@ -2327,7 +2304,6 @@ async fn apply_registry_update(
                 .await;
         }
     }
-    close
 }
 fn registry_update(event: &Value) -> Option<RegistryUpdate> {
     let kind = event.get("type").and_then(Value::as_str);
@@ -3211,6 +3187,24 @@ if prompt.startswith("scenario=restart-live"):
     assistant("received steer after recovery: " + steer["text"])
     emit({"type": "system", "subtype": "background_tasks_changed", "tasks": [task]})
     emit({"type": "result", "subtype": "success", "is_error": False})
+elif prompt.startswith("scenario=complete_during_reply"):
+    # 2026-12-05 incident shape: the background task finishes while the reply
+    # is still streaming, so its notification waits in Claude's queue. At the
+    # reply's result Claude dequeues it and starts a follow-up run by itself.
+    state_events = __import__("os").environ.get("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS") == "1"
+    if state_events:
+        emit({"type": "system", "subtype": "session_state_changed", "state": "running"})
+    emit({"type": "system", "subtype": "background_tasks_changed", "tasks": [task]})
+    assistant("auditing in the background")
+    emit({"type": "system", "subtype": "task_notification", "task": dict(task, status="completed")})
+    emit({"type": "system", "subtype": "background_tasks_changed", "tasks": []})
+    assistant("still writing the first reply")
+    emit({"type": "result", "subtype": "success", "is_error": False})
+    emit({"type": "system", "subtype": "init", "session_id": session_id})
+    assistant("synthesis of the background result")
+    emit({"type": "result", "subtype": "success", "is_error": False})
+    if state_events:
+        emit({"type": "system", "subtype": "session_state_changed", "state": "idle"})
 elif prompt.startswith("scenario=background") or prompt.startswith("scenario=park") or prompt.startswith("scenario=restart") or prompt.startswith("scenario=wake") or prompt.startswith("scenario=drain") or prompt.startswith("scenario=stop"):
     if prompt.startswith("scenario=stop"):
         background = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -3405,6 +3399,41 @@ for _ in sys.stdin:
         .await
         .unwrap()
     }
+    /// A drained invocation closes [`crate::console_lifecycle::drain_fence`]
+    /// after its last turn settles; wait for its process to be gone.
+    async fn wait_for_launch_closed(summary: &ClaudePrintRunSummary) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        while crate::console_lifecycle::lookup_launch(&summary.launch_id).is_some()
+            || summary
+                .process_group_id
+                .is_some_and(crate::process_group::group_is_alive)
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "Claude Console invocation {} did not close",
+                summary.launch_id
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn wait_for_closed_claim(run_id: &str) -> crate::turn_claims::TurnClaim {
+        let registry = crate::turn_claims::default_registry().unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        loop {
+            let claim = registry.read(run_id).unwrap();
+            if claim.invocation_state.as_deref() == Some("closed") {
+                return claim;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "run {run_id} invocation never closed: {:?}",
+                claim.invocation_state
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     async fn wait_for_terminal(run_id: &str) -> crate::turn_claims::TurnClaim {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -3541,6 +3570,7 @@ for _ in sys.stdin:
             LifecycleScenario::WakeImmediateUnbound => "scenario=wake_immediate",
             LifecycleScenario::Restart => "scenario=restart",
             LifecycleScenario::StopWhileParked => "scenario=stop",
+            LifecycleScenario::CompletionDuringReply => "scenario=complete_during_reply",
         };
         let first = start_fake_turn(
             &home,
@@ -3558,16 +3588,66 @@ for _ in sys.stdin:
         let events = home.events();
 
         match scenario {
+            LifecycleScenario::CompletionDuringReply => {
+                assert_eq!(
+                    first_claim.result.as_ref().unwrap()["terminal_state"],
+                    "run_completed"
+                );
+                let wake = wait_for_event(&home, &session_id, "wake_signal").await;
+                assert_eq!(wake["payload"]["invocation_id"], first.launch_id);
+                let wake_run = start_fake_turn(
+                    &home,
+                    &fake,
+                    &session_id,
+                    &thread_id,
+                    "",
+                    Some(first.provider_thread_id.clone()),
+                    "wake",
+                    wake["payload"]["wake_id"].as_str().map(str::to_string),
+                    wake["payload"]["invocation_id"]
+                        .as_str()
+                        .map(str::to_string),
+                )
+                .await;
+                let wake_claim = wait_for_terminal(&wake_run.run_id).await;
+                assert_eq!(wake_claim.origin.as_deref(), Some("wake"));
+                assert_eq!(
+                    wake_claim.result.as_ref().unwrap()["terminal_state"],
+                    "run_completed"
+                );
+                let events = home.events();
+                assert!(
+                    events.iter().any(|event| {
+                        event["run_id"] == wake_run.run_id
+                            && event["kind"] == "progress_signal"
+                            && event["payload"]["event"]["type"] == "assistant"
+                            && event["payload"]["event"]["message"]["content"][0]["text"]
+                                == "synthesis of the background result"
+                    }),
+                    "the follow-up run Claude started by itself must reach its wake turn"
+                );
+                wait_for_launch_closed(&first).await;
+                assert_eq!(fake.pids().len(), 1);
+                assert_fake_groups_gone(&fake).await;
+            }
             LifecycleScenario::Plain => {
                 assert_eq!(
                     first_claim.result.as_ref().unwrap()["terminal_state"],
                     "run_completed"
                 );
-                assert_eq!(first_claim.invocation_state.as_deref(), Some("closed"));
+                assert_eq!(
+                    wait_for_closed_claim(&first_claim.run_id)
+                        .await
+                        .invocation_state
+                        .as_deref(),
+                    Some("closed")
+                );
+                // Claude can start a run by itself, so the turn settles with the
+                // process still draining; it closes once quiet for the fence.
                 assert_eq!(
                     terminal_event(&events, &session_id, &first.run_id)["payload"]["invocation"]
                         ["state"],
-                    "closed"
+                    "parked"
                 );
                 assert_eq!(fake.pids().len(), 1);
                 assert_fake_groups_gone(&fake).await;
@@ -3606,7 +3686,13 @@ for _ in sys.stdin:
                 let second_claim = wait_for_terminal(&second.run_id).await;
                 assert_eq!(second_claim.origin.as_deref(), Some("user"));
                 assert!(second_claim.adopted_parked_invocation);
-                assert_eq!(second_claim.invocation_state.as_deref(), Some("closed"));
+                assert_eq!(
+                    wait_for_closed_claim(&second_claim.run_id)
+                        .await
+                        .invocation_state
+                        .as_deref(),
+                    Some("closed")
+                );
                 let events = home.events();
                 if matches!(scenario, LifecycleScenario::UserSend) {
                     assert!(events.iter().any(|event| {
@@ -3700,8 +3786,9 @@ for _ in sys.stdin:
                 assert_ne!(resumed.pid, first.pid);
                 assert_ne!(resumed.launch_id, first.launch_id);
                 assert_eq!(resumed.provider_thread_id, first.provider_thread_id);
+                wait_for_terminal(&resumed.run_id).await;
                 assert_eq!(
-                    wait_for_terminal(&resumed.run_id)
+                    wait_for_closed_claim(&resumed.run_id)
                         .await
                         .invocation_state
                         .as_deref(),
@@ -3731,7 +3818,13 @@ for _ in sys.stdin:
                 let user_claim = wait_for_terminal(&user_turn.run_id).await;
                 assert_eq!(user_claim.origin.as_deref(), Some("user"));
                 assert!(user_claim.adopted_parked_invocation);
-                assert_eq!(user_claim.invocation_state.as_deref(), Some("closed"));
+                assert_eq!(
+                    wait_for_closed_claim(&user_claim.run_id)
+                        .await
+                        .invocation_state
+                        .as_deref(),
+                    Some("closed")
+                );
                 let events = home.events();
                 assert!(events.iter().any(|event| {
                     event["run_id"] == user_turn.run_id
@@ -3781,12 +3874,11 @@ for _ in sys.stdin:
                 let wake_claim = wait_for_terminal(&wake_run.run_id).await;
                 assert_eq!(wake_claim.origin.as_deref(), Some("wake"));
                 assert!(wake_claim.adopted_parked_invocation);
-                let expected_state = if matches!(scenario, LifecycleScenario::WakeDrained) {
-                    "closed"
-                } else {
-                    "parked"
-                };
-                assert_eq!(wake_claim.invocation_state.as_deref(), Some(expected_state));
+                assert_eq!(wake_claim.invocation_state.as_deref(), Some("parked"));
+                if matches!(scenario, LifecycleScenario::WakeDrained) {
+                    // Drained: the process closes once quiet for the fence.
+                    wait_for_closed_claim(&wake_run.run_id).await;
+                }
                 let events = home.events();
                 assert!(events.iter().any(|event| {
                     event["run_id"] == wake_run.run_id
@@ -3840,7 +3932,13 @@ for _ in sys.stdin:
                     assert_ne!(resumed.launch_id, first.launch_id);
                     assert_eq!(resumed.provider_thread_id, first.provider_thread_id);
                     let resumed_claim = wait_for_terminal(&resumed.run_id).await;
-                    assert_eq!(resumed_claim.invocation_state.as_deref(), Some("closed"));
+                    assert_eq!(
+                        wait_for_closed_claim(&resumed_claim.run_id)
+                            .await
+                            .invocation_state
+                            .as_deref(),
+                        Some("closed")
+                    );
                     assert_eq!(fake.pids().len(), 2);
                 }
                 assert_fake_groups_gone(&fake).await;
@@ -3891,7 +3989,13 @@ for _ in sys.stdin:
                 let wake_claim = wait_for_terminal(&wake_run.run_id).await;
                 assert_eq!(wake_claim.origin.as_deref(), Some("wake"));
                 assert!(wake_claim.adopted_parked_invocation);
-                assert_eq!(wake_claim.invocation_state.as_deref(), Some("closed"));
+                assert_eq!(
+                    wait_for_closed_claim(&wake_claim.run_id)
+                        .await
+                        .invocation_state
+                        .as_deref(),
+                    Some("closed")
+                );
                 assert_eq!(
                     wake_claim.result.as_ref().unwrap()["terminal_state"],
                     "run_completed"
@@ -3950,7 +4054,13 @@ for _ in sys.stdin:
                 assert_ne!(resumed.launch_id, first.launch_id);
                 assert_eq!(resumed.provider_thread_id, first.provider_thread_id);
                 let resumed_claim = wait_for_terminal(&resumed.run_id).await;
-                assert_eq!(resumed_claim.invocation_state.as_deref(), Some("closed"));
+                assert_eq!(
+                    wait_for_closed_claim(&resumed_claim.run_id)
+                        .await
+                        .invocation_state
+                        .as_deref(),
+                    Some("closed")
+                );
                 assert_eq!(fake.pids().len(), 2);
                 assert_fake_groups_gone(&fake).await;
             }
@@ -4028,7 +4138,13 @@ for _ in sys.stdin:
                 .await;
                 assert_eq!(cleanup.pid, first.pid);
                 let cleanup_claim = wait_for_terminal(&cleanup.run_id).await;
-                assert_eq!(cleanup_claim.invocation_state.as_deref(), Some("closed"));
+                assert_eq!(
+                    wait_for_closed_claim(&cleanup_claim.run_id)
+                        .await
+                        .invocation_state
+                        .as_deref(),
+                    Some("closed")
+                );
                 assert_fake_groups_gone(&fake).await;
             }
             LifecycleScenario::Restart => {
@@ -4078,6 +4194,11 @@ for _ in sys.stdin:
             assert_eq!(run_claude_scenario(scenario).await, ScenarioOutcome::Passed);
         }
     }
+    #[tokio::test]
+    async fn a_result_that_finished_mid_reply_reaches_its_follow_up_run() {
+        run_claude_scenario_inner(LifecycleScenario::CompletionDuringReply).await;
+    }
+
     #[tokio::test]
     async fn console_restart_contract() {
         run_claude_restart_contract().await;
@@ -4234,7 +4355,13 @@ for _ in sys.stdin:
             claim.result.as_ref().unwrap()["terminal_state"],
             "run_completed"
         );
-        assert_eq!(claim.invocation_state.as_deref(), Some("closed"));
+        assert_eq!(
+            wait_for_closed_claim(&claim.run_id)
+                .await
+                .invocation_state
+                .as_deref(),
+            Some("closed")
+        );
         let events = home.events();
         let mut run_events = events
             .iter()
