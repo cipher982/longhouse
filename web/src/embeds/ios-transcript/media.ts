@@ -1,3 +1,4 @@
+import { FALLBACK_MEDIA } from "./delegates";
 import { escapeHtml } from "./escape";
 import type { MediaRef } from "./types";
 
@@ -25,7 +26,7 @@ export function mediaStrip(media: MediaRef[] | null | undefined): string {
         : "";
       return `
           <a class="media-item" style="aspect-ratio: ${ratio}" href="${escapeHtml(href)}" target="_blank" rel="noreferrer noopener">
-            <img src="${escapeHtml(ref.url)}" alt="${escapeHtml(alt)}" loading="lazy"${dimensions} onerror="this.outerHTML='&lt;span class=&quot;media-placeholder&quot;&gt;Media unavailable&lt;/span&gt;'">
+            <img src="${escapeHtml(ref.url)}" alt="${escapeHtml(alt)}" loading="lazy"${dimensions} data-fallback="${FALLBACK_MEDIA}">
             ${animated}
           </a>
         `;

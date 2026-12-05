@@ -2,6 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-nfDXN8YWHDDFe8jYrXXhOdIsa1OBL5UukGH5NAwjoDM='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -1328,6 +1329,37 @@ summary:has(> .run-dot) {
   <main id="root" aria-live="polite"></main>
   <script>
 (function() {
+	//#region src/embeds/ios-transcript/delegates.ts
+	var FALLBACK_MEDIA = "media";
+	var FALLBACK_ATTACHMENT = "attachment";
+	function placeholder(className, text) {
+		const span = document.createElement("span");
+		span.className = className;
+		span.textContent = text;
+		return span;
+	}
+	function imageFailed(event) {
+		const image = event.target;
+		if (!(image instanceof HTMLImageElement)) return;
+		const fallback = image.getAttribute("data-fallback");
+		if (fallback === "media") image.replaceWith(placeholder("media-placeholder", "Media unavailable"));
+		else if (fallback === "attachment") (image.parentElement ?? image).replaceWith(placeholder("attached-chip", "Image expired"));
+	}
+	function clicked(event) {
+		const target = event.target;
+		if (!(target instanceof Element)) return;
+		const earlier = target.closest(".passive-earlier-btn");
+		if (earlier) {
+			const hidden = earlier.nextElementSibling;
+			if (hidden instanceof HTMLElement) hidden.hidden = false;
+			earlier.remove();
+		}
+	}
+	function installDocumentDelegates(doc = document) {
+		doc.addEventListener("error", imageFailed, true);
+		doc.addEventListener("click", clicked);
+	}
+	//#endregion
 	//#region src/embeds/ios-transcript/escape.ts
 	function escapeHtml(value) {
 		return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -1902,7 +1934,7 @@ summary:has(> .run-dot) {
 			const animated = String(ref.mimeType || "").toLowerCase().startsWith("image/gif") ? "<span class=\"media-animated\">Animated still</span>" : "";
 			return `
           <a class="media-item" style="aspect-ratio: ${ratio}" href="${escapeHtml(href)}" target="_blank" rel="noreferrer noopener">
-            <img src="${escapeHtml(ref.url)}" alt="${escapeHtml(alt)}" loading="lazy"${dimensions} onerror="this.outerHTML='&lt;span class=&quot;media-placeholder&quot;&gt;Media unavailable&lt;/span&gt;'">
+            <img src="${escapeHtml(ref.url)}" alt="${escapeHtml(alt)}" loading="lazy"${dimensions} data-fallback="${FALLBACK_MEDIA}">
             ${animated}
           </a>
         `;
@@ -2512,7 +2544,7 @@ summary:has(> .run-dot) {
 		};
 		const earlierHtml = earlierCount > 0 ? all.slice(0, earlierCount).map(renderCall).join("") : "";
 		const latestHtml = all.slice(earlierCount).map(renderCall).join("");
-		const earlierControl = earlierCount > 0 ? `<button type="button" class="passive-earlier-btn" onclick="this.nextElementSibling.hidden=false;this.remove();">Show ${earlierCount} earlier</button><div class="passive-earlier" hidden>${earlierHtml}</div>` : "";
+		const earlierControl = earlierCount > 0 ? `<button type="button" class="passive-earlier-btn">Show ${earlierCount} earlier</button><div class="passive-earlier" hidden>${earlierHtml}</div>` : "";
 		return `
         <details class="passive row${item.narrationTrail ? " trail" : ""}"${bodyAttributes(item)}>
           <summary>
@@ -2599,7 +2631,7 @@ summary:has(> .run-dot) {
 		const media = mediaStrip(item.media || []);
 		if (item.role === "user") {
 			const n = item.attachedImages || 0;
-			const thumbs = (item.attachmentThumbs || []).map((url) => `<a class="attached-thumb" href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener"><img src="${escapeHtml(url)}" alt="Attached image" loading="lazy" onerror="this.parentNode.outerHTML='&lt;span class=&quot;attached-chip&quot;&gt;Image expired&lt;/span&gt;'"></a>`).join("");
+			const thumbs = (item.attachmentThumbs || []).map((url) => `<a class="attached-thumb" href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener"><img src="${escapeHtml(url)}" alt="Attached image" loading="lazy" data-fallback="${FALLBACK_ATTACHMENT}"></a>`).join("");
 			const attached = thumbs ? `<div class="attached-thumbs" data-testid="session-attached-thumbs">${thumbs}</div>` : n > 0 ? `<div class="attached-chip" data-testid="session-attached-images">${n === 1 ? "1 image attached" : `${n} images attached`}</div>` : "";
 			const origin = item.origin === "longhouse" ? "<div id=\"session-chat-input-origin-longhouse\" class=\"origin\" aria-label=\"Sent via Longhouse\">Longhouse</div>" : "";
 			return `
@@ -7126,6 +7158,7 @@ summary:has(> .run-dot) {
 	window.renderTranscript = renderTranscript;
 	window.readingPlace = readingPlace;
 	window.__lhScrollStats = scrollStats;
+	installDocumentDelegates();
 	installScrollOwner(document.getElementById("root"));
 	//#endregion
 })();

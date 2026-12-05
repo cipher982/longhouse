@@ -223,7 +223,7 @@ export function activityGroup(item: TranscriptItem): string {
   const latestHtml = all.slice(earlierCount).map(renderCall).join("");
   const earlierControl =
     earlierCount > 0
-      ? `<button type="button" class="passive-earlier-btn" onclick="this.nextElementSibling.hidden=false;this.remove();">Show ${earlierCount} earlier</button><div class="passive-earlier" hidden>${earlierHtml}</div>`
+      ? `<button type="button" class="passive-earlier-btn">Show ${earlierCount} earlier</button><div class="passive-earlier" hidden>${earlierHtml}</div>`
       : "";
   return `
         <details class="passive row${item.narrationTrail ? " trail" : ""}"${bodyAttributes(item)}>

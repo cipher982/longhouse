@@ -1,4 +1,5 @@
 import { postToNative } from "./bridge";
+import { FALLBACK_ATTACHMENT } from "./delegates";
 import { escapeHtml } from "./escape";
 import { markdownToHtml } from "./markdown";
 import { mediaStrip } from "./media";
@@ -44,7 +45,7 @@ export function message(item: TranscriptItem, index: number, recovered = false):
     const thumbs = (item.attachmentThumbs || [])
       .map(
         (url) =>
-          `<a class="attached-thumb" href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener"><img src="${escapeHtml(url)}" alt="Attached image" loading="lazy" onerror="this.parentNode.outerHTML='&lt;span class=&quot;attached-chip&quot;&gt;Image expired&lt;/span&gt;'"></a>`,
+          `<a class="attached-thumb" href="${escapeHtml(url)}" target="_blank" rel="noreferrer noopener"><img src="${escapeHtml(url)}" alt="Attached image" loading="lazy" data-fallback="${FALLBACK_ATTACHMENT}"></a>`,
       )
       .join("");
     const attached = thumbs

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { defineConfig, type Plugin } from "vite";
@@ -19,6 +20,25 @@ export const transcriptFileName = "transcript.html";
 /// It must reach the output verbatim, as the first thing in the first style.
 export const rootBlockMarker = "/* __LH_ROOT_BLOCK__ */";
 
+/// The document shows transcript text an agent may have read off any web page,
+/// on the Runtime Host's origin with the session cookie in its jar. Only its
+/// own script runs (by hash; no inline handlers, no eval), it opens no
+/// connections, and it loads images only: the host's media (the origin is not
+/// known when the file is built, and a prewarmed document has none) and the
+/// composer's data: thumbnails. Styles stay inline because the app splices its
+/// palette into the stylesheet at runtime.
+export function contentSecurityPolicy(scriptHash: string): string {
+  return [
+    "default-src 'none'",
+    `script-src '${scriptHash}'`,
+    "style-src 'unsafe-inline'",
+    "img-src https: http: data:",
+    "connect-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join("; ");
+}
+
 function inlineIntoSingleHtml(): Plugin {
   return {
     name: "ios-transcript-single-file",
@@ -35,6 +55,7 @@ function inlineIntoSingleHtml(): Plugin {
       }
       // A function replacement: `$&` and friends in the source stay literal.
       document = document.replace("</head>", () => `  <style>\n${css}\n  </style>\n</head>`);
+      const scripts: string[] = [];
       for (const [fileName, entry] of Object.entries(bundle)) {
         if (entry === html) continue;
         if (entry.type !== "chunk") {
@@ -44,9 +65,24 @@ function inlineIntoSingleHtml(): Plugin {
         document = document.replace(new RegExp(`\\s*<script[^>]*src="[^"]*${escaped}"[^>]*></script>`), "");
         // Classic, not module: the document ran as one synchronous script at
         // the end of <body>, and WebKit calls its globals after didFinish.
-        document = document.replace("</body>", () => `  <script>\n${entry.code.trim()}\n  </script>\n</body>`);
+        const script = `\n${entry.code.trim()}\n  `;
+        // The policy pins this text by hash, so the HTML parser and the app's
+        // palette splice must both leave it exactly as written.
+        if (/[\r\0]/.test(script) || /<\/script/i.test(script) || script.includes(rootBlockMarker)) {
+          throw new Error(`ios-transcript: ${fileName} cannot be inlined byte-for-byte`);
+        }
+        scripts.push(script);
+        document = document.replace("</body>", () => `  <script>${script}</script>\n</body>`);
         delete bundle[fileName];
       }
+      if (scripts.length !== 1) throw new Error(`ios-transcript: expected one script, got ${scripts.length}`);
+      // The hash covers the script element's text exactly as written above.
+      const hash = `sha256-${createHash("sha256").update(scripts[0], "utf8").digest("base64")}`;
+      const meta = `<meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(hash)}">`;
+      const charset = '<meta charset="utf-8">';
+      if (!document.includes(charset)) throw new Error("ios-transcript: index.html must declare its charset first");
+      // First after the charset, so the policy covers everything that follows.
+      document = document.replace(charset, () => `${charset}\n  ${meta}`);
       html.fileName = transcriptFileName;
       html.source = document;
     },
