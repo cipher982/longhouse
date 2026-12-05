@@ -73,7 +73,7 @@ cleanup() {
       "${API_URL}/api/user-data/sessions/${session_id}" || echo "Warning: could not delete session ${session_id}" >&2
   done
   if [[ -n "$TOKEN_ID" ]]; then
-    lh_hosted_revoke_device_token "$SMOKE_RUNTIME_TOKEN" "$TOKEN_ID" "$API_URL" >/dev/null 2>&1 \
+    lh_hosted_revoke_device_token "$DEVICE_TOKEN" "$TOKEN_ID" "$API_URL" >/dev/null 2>&1 \
       || echo "Warning: could not revoke device token ${TOKEN_ID}" >&2
   fi
   rm -r "$SCRATCH"

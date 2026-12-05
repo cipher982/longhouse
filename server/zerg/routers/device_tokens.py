@@ -205,7 +205,6 @@ async def create_device_token(
     The plain token is returned only once during creation. Store it securely.
     Subsequent API calls will use this token in the X-Agents-Token header.
     """
-    refuse_device_credential(current_user, action="create device tokens")
     return await _mint_device_token(owner_id=int(current_user.id), device_id=request.device_id, db=db)
 
 

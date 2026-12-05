@@ -4,8 +4,12 @@ A device token (``zdt_``) is one machine's credential. It is stored as a plain
 file that every agent session on that machine can read, so it authenticates
 that machine's work and is not a stand-in for the owner signing in:
 
-* it cannot create, list or revoke device tokens, except to revoke itself;
+* it cannot list device tokens or revoke any token but itself;
 * it can answer a provider prompt only on a session that runs on its own machine.
+
+It can still create a device token. Hosted QA bootstraps a per-run token
+that way and each run revokes its own; closing this needs automation to hold
+a credential of its own first.
 
 A request reaches these checks with one of two device principals: the
 ``DeviceToken`` row on the machine surface (``X-Agents-Token``), or the

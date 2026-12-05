@@ -71,14 +71,22 @@ def _assert_device_token_refused(response) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_device_token_cannot_mint_a_device_token(live_catalog, live_catalog_client):  # noqa: F811
+def test_device_token_can_mint_a_per_run_token_that_revokes_itself(live_catalog, live_catalog_client):  # noqa: F811
     owner = _owner(live_catalog)
     token = live_catalog.create_device_token(owner_id=owner, device_id="laptop")
 
-    response = live_catalog_client.post("/devices/tokens", json={"device_id": "laptop-2"}, headers=_bearer(token))
+    minted = live_catalog_client.post("/devices/tokens", json={"device_id": "qa-run"}, headers=_bearer(token))
+    assert minted.status_code == 201, minted.text
+    child = minted.json()
 
-    _assert_device_token_refused(response)
-    assert set(_tokens(live_catalog, owner)) == {"laptop"}
+    by_parent = live_catalog_client.delete(f"/devices/tokens/{child['id']}", headers=_bearer(token))
+    _assert_device_token_refused(by_parent)
+
+    by_itself = live_catalog_client.delete(f"/devices/tokens/{child['id']}", headers=_bearer(child["token"]))
+    assert by_itself.status_code == 204, by_itself.text
+    tokens = _tokens(live_catalog, owner)
+    assert tokens["laptop"]["is_valid"] is True
+    assert tokens["qa-run"]["is_valid"] is False
 
 
 def test_device_token_cannot_approve_a_device_connection(live_catalog, live_catalog_client):  # noqa: F811
@@ -231,7 +239,7 @@ def test_device_principals_are_device_credentials(principal):
     assert credential is not None
     assert credential.device_id == "laptop"
     with pytest.raises(HTTPException) as refused:
-        refuse_device_credential(principal, action="create device tokens")
+        refuse_device_credential(principal, action="list device tokens")
     assert refused.value.status_code == 403
     assert refused.value.detail["code"] == "device_token_not_allowed"
 
@@ -248,7 +256,7 @@ def test_device_principals_are_device_credentials(principal):
 )
 def test_other_principals_are_not_device_credentials(principal):
     assert device_credential(principal) is None
-    refuse_device_credential(principal, action="create device tokens")
+    refuse_device_credential(principal, action="list device tokens")
     require_session_on_own_device(principal, SimpleNamespace(device_id="workstation"), action="answer prompts")
 
 

@@ -28,11 +28,11 @@ LH_BENCH_DEVICE_TOKEN_ID=""
 LH_BENCH_ACCESS_TOKEN=""
 
 cleanup_ephemeral_device_token() {
-  if [[ -z "$LH_BENCH_DEVICE_TOKEN_ID" || -z "$LH_BENCH_ACCESS_TOKEN" ]]; then
+  if [[ -z "$LH_BENCH_DEVICE_TOKEN_ID" || -z "${LONGHOUSE_DEVICE_TOKEN:-}" ]]; then
     return 0
   fi
 
-  if ! lh_hosted_revoke_device_token "$LH_BENCH_ACCESS_TOKEN" "$LH_BENCH_DEVICE_TOKEN_ID" "$API_URL" >/dev/null 2>&1; then
+  if ! lh_hosted_revoke_device_token "$LONGHOUSE_DEVICE_TOKEN" "$LH_BENCH_DEVICE_TOKEN_ID" "$API_URL" >/dev/null 2>&1; then
     echo "Warning: failed to revoke hosted shipper bench device token $LH_BENCH_DEVICE_TOKEN_ID" >&2
   fi
 }
