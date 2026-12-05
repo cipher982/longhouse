@@ -71,6 +71,26 @@
     font-size: var(--font-size-base);
   }
 
+  /* Links: prevent default browser blue on the dark Ember ground */
+  a {
+    color: var(--color-brand-primary);
+    text-underline-offset: 2px;
+  }
+
+  a:hover {
+    color: var(--color-brand-primary-hover);
+  }
+
+  a:focus-visible {
+    outline: 2px solid var(--color-brand-primary);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+
+  .text-danger {
+    color: var(--color-signal-fault-text);
+  }
+
   /* Code and monospace */
   code,
   pre,

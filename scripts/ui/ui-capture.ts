@@ -167,6 +167,7 @@ const SCENES = [
   "launch-model-picker",
   "launch-model-picked",
   "new-session",
+  "new-session-input-error",
   "session-detail-stress",
   "session-prose-idle",
   "session-research-turn",
@@ -210,7 +211,7 @@ type SceneName = (typeof SCENES)[number];
 /** Curated landing-page showcase data (scripts/ui-fixtures/landingShowcase.ts). */
 const LANDING_TIMELINE_SCENES: readonly SceneName[] = ["landing", "landing-search"];
 // Scenes that render the launch sheet with a machine that has run models.
-const LAUNCH_MODEL_SCENES: readonly SceneName[] = ["launch-model-picker", "launch-model-picked", "new-session"];
+const LAUNCH_MODEL_SCENES: readonly SceneName[] = ["launch-model-picker", "launch-model-picked", "new-session", "new-session-input-error"];
 // Scenes whose frames show the WebGL Hearth fires moving (the Timeline inbox;
 // the compact 16x22 session rail intentionally renders static SVG glyphs).
 const HEARTH_MOTION_SCENES: readonly SceneName[] = ["timeline-hearth"];
@@ -450,6 +451,7 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === "launch-model-picker" ||
     scene === "launch-model-picked" ||
     scene === "new-session" ||
+    scene === "new-session-input-error" ||
     LANDING_TIMELINE_SCENES.includes(scene) ||
     scene === "landing-session" ||
     scene === PROVIDER_SUPPORT_SCENE ||
@@ -1326,6 +1328,24 @@ export async function installSceneMocks(
       return;
     }
 
+    if (scene === "new-session-input-error" && pathname === "/api/sessions/console" && route.request().method() === "POST") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ session_id: "s-err-1", thread_id: "t-err-1", created: true }),
+      });
+      return;
+    }
+
+    if (scene === "new-session-input-error" && pathname === "/api/sessions/s-err-1/input" && route.request().method() === "POST") {
+      await route.fulfill({
+        status: 422,
+        contentType: "application/json",
+        body: JSON.stringify({ detail: "text: String should have at most 200000 characters" }),
+      });
+      return;
+    }
+
     if (LAUNCH_MODEL_SCENES.includes(scene) && pathname === "/api/timeline/machines") {
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(LAUNCH_MODEL_PICKER_MACHINES) });
       return;
@@ -1752,6 +1772,16 @@ async function captureBundle(
     await openLaunchSheet(page, "[data-testid='launch-model-select']");
     await page.click("[data-testid='launch-model-select'] summary");
     await page.getByRole("button", { name: /gpt-5\.6-luna/ }).click();
+  }
+
+  if (scene === "new-session-input-error") {
+    await page.waitForSelector("[data-testid='launch-prompt']", { timeout: LAUNCH_SHEET_TIMEOUT_MS });
+    await page.fill(
+      "[data-testid='launch-prompt']",
+      "Help me trace why a mid-turn assistant reply disappeared behind the collapsed actions row.",
+    );
+    await page.click("[data-testid='launch-submit']");
+    await page.waitForSelector("[data-testid='launch-first-input-error']", { timeout: 5000 });
   }
 
   // Inject CSS to kill animations for deterministic screenshots

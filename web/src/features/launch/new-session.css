@@ -235,6 +235,32 @@
 
 .new-session__error {
   margin: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--color-signal-fault) 38%, transparent);
+  background: var(--color-signal-fault-soft);
+  color: var(--color-signal-fault-text);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.new-session__error a {
+  color: var(--color-brand-primary);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--color-brand-primary) 55%, transparent);
+}
+
+.new-session__error a:hover {
+  color: var(--color-brand-primary-hover);
+  text-decoration-color: currentColor;
+}
+
+.new-session__error a:focus-visible {
+  outline: 2px solid var(--color-brand-primary);
+  outline-offset: 2px;
+  border-radius: 3px;
 }
 
 .new-session .launch-unavailable-providers {
