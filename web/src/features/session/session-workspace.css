@@ -5116,7 +5116,6 @@ button.tl-task-stream__line {
   position: relative;
   display: block;
   width: calc(100% - 38px);
-  height: 150px;
   margin: 2px 8px 8px 30px;
   padding: 0;
   border: 1px solid rgba(246, 235, 214, 0.07);
@@ -5128,7 +5127,9 @@ button.tl-task-stream__line {
   cursor: pointer;
   overflow: hidden;
   contain: layout style paint;
-  transition: border-color var(--motion-duration-fast) var(--motion-easing-standard);
+  transition:
+    height 280ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color var(--motion-duration-fast) var(--motion-easing-standard);
 }
 .tl-work-window:hover {
   border-color: rgba(246, 235, 214, 0.15);
@@ -5137,25 +5138,31 @@ button.tl-task-stream__line {
   outline: 2px solid var(--color-focus-ring, rgba(240, 138, 36, 0.6));
   outline-offset: 2px;
 }
+/* WorkWindow.tsx sets the box height, the stage height and where the calls
+   start: the stage fits its text, the calls take the rest. */
 .tl-work-window__stage {
   position: absolute;
   top: 10px;
   left: 14px;
   right: 14px;
-  height: 59px;
+  height: var(--stage-h, 59px);
+  overflow: hidden;
+  transition: height 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-.tl-work-window__stage::after {
-  content: "";
+.tl-work-window__rule {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -8px;
+  left: 14px;
+  right: 14px;
+  top: calc(var(--ticker-top, 84px) - 8px);
   height: 1px;
   background: rgba(246, 235, 214, 0.06);
+  transition: top 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .tl-work-window__said {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
+  right: 0;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -5214,22 +5221,21 @@ button.tl-task-stream__line {
 }
 .tl-work-window__ticker {
   position: absolute;
-  top: 8px;
   left: 14px;
   right: 14px;
-  bottom: 8px;
+  top: var(--ticker-top, 9px);
+  bottom: 9px;
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
+  justify-content: flex-start;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 40%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 40%);
-  transition: top 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: top 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-.tl-work-window.has-said .tl-work-window__ticker {
-  top: 84px;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 30%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 30%);
+/* Older calls slide out under a soft top edge. */
+.tl-work-window[data-full="true"] .tl-work-window__ticker {
+  justify-content: flex-end;
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.3) 0, #000 18px);
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.3) 0, #000 18px);
 }
 .tl-work-window__list {
   display: flex;
@@ -5244,7 +5250,7 @@ button.tl-task-stream__line {
   min-width: 0;
   font-family: var(--font-family-mono);
   font-size: 11.5px;
-  line-height: 1.5;
+  line-height: 18px;
   color: rgba(246, 235, 214, 0.46);
   white-space: nowrap;
 }
@@ -5312,6 +5318,9 @@ button.tl-task-stream__line {
   .tl-work-window__dot {
     animation: none;
   }
+  .tl-work-window,
+  .tl-work-window__stage,
+  .tl-work-window__rule,
   .tl-work-window__ticker {
     transition: none;
   }

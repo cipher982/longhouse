@@ -1662,9 +1662,10 @@ export const TimelinePane = memo(function TimelinePane({
   // until rows after its work fill it. History loading above never uses it
   // up. This runs before the prepend compensation below reads any layout, so
   // that reads the held height and nothing is clamped first.
-  const windowHoldRef = useRef<{ shown: boolean; height: number; work: HTMLElement | null; pad: number; below: number }>({
+  const windowHoldRef = useRef<{ shown: boolean; height: number; space: number; work: HTMLElement | null; pad: number; below: number }>({
     shown: false,
     height: 0,
+    space: 0,
     work: null,
     pad: 0,
     below: 0,
@@ -1686,7 +1687,9 @@ export const TimelinePane = memo(function TimelinePane({
     const workBottom = () => (memo.work?.isConnected && rows.contains(memo.work) ? memo.work.offsetTop + memo.work.offsetHeight : null);
     if (memo.shown && !box && !flat && wasAtBottomRef.current && memo.height > 0) {
       rows.style.paddingBottom = "0px";
-      const pad = memo.height - rows.offsetHeight;
+      // Only the box's own space: whatever else shrank in the same commit
+      // (a plan, a live preview) is not the box's to hold.
+      const pad = Math.min(memo.space, memo.height - rows.offsetHeight);
       const bottom = workBottom();
       if (pad > 0 && bottom !== null) {
         rows.style.paddingBottom = `${pad}px`;
@@ -1712,7 +1715,11 @@ export const TimelinePane = memo(function TimelinePane({
     }
     memo.shown = box !== null;
     if (box) {
-      memo.height = rows.offsetHeight;
+      // The box grows by a CSS transition: count it at the height it is going to.
+      const style = getComputedStyle(box);
+      const target = parseFloat(box.style.height) || box.offsetHeight;
+      memo.space = target + parseFloat(style.marginTop) + parseFloat(style.marginBottom);
+      memo.height = rows.offsetHeight - box.offsetHeight + target;
       memo.work = box.closest<HTMLElement>('[data-row-kind="work"]');
     }
   });

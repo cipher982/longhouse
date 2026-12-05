@@ -110,6 +110,21 @@ describe("work window", () => {
     expect(within(box).queryByTestId("session-work-said")).toBeNull();
   });
 
+  it("is as tall as its calls, up to three lines, and never shrinks", () => {
+    const { rerender } = render(pane([turn[0], turn[2]]));
+    const height = () => parseFloat(screen.getByTestId("session-work-window").style.height);
+    const one = height();
+    rerender(pane([turn[0], turn[2], turn[3]]));
+    const two = height();
+    expect(two).toBeGreaterThan(one);
+    const many = [turn[0], bash(20, "ls", "a"), bash(21, "ls b", "b"), bash(22, "ls c", "c"), bash(23, "ls d", null)];
+    rerender(pane(many));
+    const three = height();
+    expect(three).toBeGreaterThan(two);
+    rerender(pane([...many.slice(0, 4), bash(23, "ls d", "d"), bash(24, "ls e", null)]));
+    expect(height()).toBe(three);
+  });
+
   it("opens the work row on click and steps aside while it is open", () => {
     render(pane(turn));
     fireEvent.click(screen.getByTestId("session-work-window"));

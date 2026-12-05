@@ -25,6 +25,16 @@ const LEAVE_MS = 180;
 /** Raw thinking longer than this shows its last sentences: where it is going. */
 const LONG_THOUGHT = 400;
 const TAIL_CHARS = 240;
+/** The box's geometry, in px as the CSS draws it: call lines in view, their
+ * height and gap, the padding, and the stage over them at its tallest. */
+const CALL_LINES = 3;
+const LINE_PX = 18;
+const GAP_PX = 3;
+const PAD_PX = 9;
+const STAGE_TOP_PX = 10;
+const STAGE_GAP_PX = 15;
+const STAGE_MAX_PX = 59;
+const BORDER_PX = 1;
 
 export interface Said {
   key: string;
@@ -130,6 +140,14 @@ function useLeaving(shown: Said | null): Said | null {
   return leaving;
 }
 
+/** What a thought or update needs, whatever room the stage gives it now. */
+function naturalHeight(said: HTMLElement): number {
+  return Array.from(said.children).reduce((sum, child) => {
+    const style = getComputedStyle(child);
+    return sum + (child as HTMLElement).offsetHeight + parseFloat(style.marginTop) + parseFloat(style.marginBottom);
+  }, 0);
+}
+
 function SaidLine({ said, state }: { said: Said; state: "shown" | "entering" | "leaving" }) {
   return (
     <span className={`tl-work-window__said tl-work-window__said--${said.kind} is-${state}`}>
@@ -140,10 +158,13 @@ function SaidLine({ said, state }: { said: Said; state: "shown" | "entering" | "
 }
 
 /**
- * The work at the end of the transcript, closed, in a box of fixed height: on
- * top the newest thought or update, which crossfades to the next; under it the
- * calls ticking past, the running one in amber. Until the agent says anything
- * the calls fill the box. Nothing around it moves. A click opens the row.
+ * The work at the end of the transcript, closed, in a box: on top the newest
+ * thought or update, which crossfades to the next; under it the last three
+ * calls ticking past, the running one in amber. The box is as tall as what it
+ * has shown so far and never shrinks while the work runs: one call is one
+ * line, and the stage opens over the calls when the agent first says
+ * something. It grows at the end of the transcript, so nothing above it
+ * moves. A click opens the row.
  */
 export function WorkWindow({ stretch, onOpen, controls }: { stretch: WorkStretch; onOpen: () => void; controls: string }) {
   const latest = useMemo(() => {
@@ -158,6 +179,8 @@ export function WorkWindow({ stretch, onOpen, controls }: { stretch: WorkStretch
   const leaving = useLeaving(shown);
   const firstShown = useRef(shown?.key ?? null);
 
+  const boxRef = useRef<HTMLButtonElement | null>(null);
+  const grown = useRef(0);
   const listRef = useRef<HTMLSpanElement | null>(null);
   const seen = useRef<Set<string> | null>(null);
   const fresh = seen.current === null ? new Set<string>() : new Set(calls.filter((c) => !seen.current!.has(c.key)).map((c) => c.key));
@@ -188,11 +211,35 @@ export function WorkWindow({ stretch, onOpen, controls }: { stretch: WorkStretch
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the newest call is the ticker's identity
   }, [newest]);
 
+  // The stage fits the thought or update on screen, and the calls take the
+  // room under it: a short line shows more calls, not a gap. The box grows to
+  // the tallest it has needed and never shrinks while the work runs.
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    const said = box.querySelector<HTMLElement>(".tl-work-window__said:not(.is-leaving)");
+    const stage = said ? Math.min(STAGE_MAX_PX, Math.ceil(naturalHeight(said))) : 0;
+    const lines = Math.min(calls.length, CALL_LINES);
+    const ticker = lines > 0 ? lines * LINE_PX + (lines - 1) * GAP_PX : 0;
+    const top = stage > 0 ? STAGE_TOP_PX + stage + (ticker > 0 ? STAGE_GAP_PX : 0) : PAD_PX;
+    const bottom = ticker > 0 ? PAD_PX : STAGE_TOP_PX;
+    const height = Math.max(grown.current, top + ticker + bottom + 2 * BORDER_PX);
+    grown.current = height;
+    box.style.height = `${height}px`;
+    box.style.setProperty("--stage-h", `${stage}px`);
+    box.style.setProperty("--ticker-top", `${top}px`);
+    // The calls stack under the stage while they fit; past that the newest
+    // holds the bottom and the oldest leave at the top.
+    const room = height - 2 * BORDER_PX - top - PAD_PX;
+    box.dataset.full = String((listRef.current?.scrollHeight ?? 0) > room + 0.5);
+  });
+
   if (!shown && calls.length === 0) return null;
   return (
     <button
+      ref={boxRef}
       type="button"
-      className={`tl-work-window${shown ? " has-said" : ""}`}
+      className={`tl-work-window${shown ? " has-said" : ""}${calls.length > 0 ? " has-calls" : ""}`}
       data-testid="session-work-window"
       aria-label="Show all of this work"
       aria-controls={controls}
@@ -204,6 +251,7 @@ export function WorkWindow({ stretch, onOpen, controls }: { stretch: WorkStretch
           <SaidLine key={shown.key} said={shown} state={shown.key === firstShown.current ? "shown" : "entering"} />
         </span>
       ) : null}
+      {shown && calls.length > 0 ? <span className="tl-work-window__rule" aria-hidden="true" /> : null}
       <span className="tl-work-window__ticker">
         <span ref={listRef} className="tl-work-window__list">
           {calls.map((call) => (
