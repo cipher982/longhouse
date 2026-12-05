@@ -41,23 +41,28 @@ describe("useHeartbeat", () => {
 
     const first = renderHook(() => useHeartbeat(true));
     const second = renderHook(() => useHeartbeat(true));
-    const start = Number(root().beat);
-    const startPulse = root().pulse;
-    expect(["lit", "dim"]).toContain(startPulse);
+    expect(root().beat).toBe("0");
+    expect(root().pulse).toBe("lit");
 
     act(() => vi.advanceTimersByTime(BEAT_MS));
-    expect(Number(root().beat)).toBe((start + 1) % 8);
-    expect(root().pulse).not.toBe(startPulse);
+    expect(root().beat).toBe("1");
+    expect(root().pulse).toBe("dim");
 
     first.unmount();
     act(() => vi.advanceTimersByTime(BEAT_MS));
-    expect(Number(root().beat)).toBe((start + 2) % 8);
+    expect(root().beat).toBe("2");
 
     second.unmount();
     expect(root().beat).toBeUndefined();
     expect(root().pulse).toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);
     idle.unmount();
+
+    // A later run starts lit again, not wherever the last one stopped.
+    const again = renderHook(() => useHeartbeat(true));
+    expect(root().beat).toBe("0");
+    expect(root().pulse).toBe("lit");
+    again.unmount();
   });
 
   it("holds the steady state while the window is ambient and resumes on focus", () => {

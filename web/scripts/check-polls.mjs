@@ -18,7 +18,7 @@ const PATTERNS = {
   refetchInterval: { re: /\brefetchInterval\b/g, files: /\.(ts|tsx)$/ },
   setInterval: { re: /\bsetInterval\s*\(/g, files: /\.(ts|tsx)$/ },
   infiniteAnimation: {
-    re: /\banimation(?:-iteration-count)?\s*:[^;{}\n]*\binfinite\b|\biterations\s*:\s*Infinity\b/g,
+    re: /\banimation(?:-iteration-count)?\s*:[^;{}]*\binfinite\b|\banimationIterationCount\s*:\s*["'`]infinite|\biterations\s*:\s*(?:Number\.POSITIVE_INFINITY|Infinity)\b/g,
     files: /\.(ts|tsx|css)$/,
   },
 };

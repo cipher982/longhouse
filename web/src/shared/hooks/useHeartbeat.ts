@@ -43,6 +43,8 @@ function writeBeat(): void {
 function sync(): void {
   const run = subscribers > 0 && motionAllowed();
   if (run && timer === null) {
+    // Every run starts lit, with the ledger arc at rest.
+    step = 0;
     writeBeat();
     timer = window.setInterval(() => {
       step = (step + 1) % BEAT_STEPS;

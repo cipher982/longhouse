@@ -455,7 +455,7 @@
 
 :root[data-pulse="dim"]
   .session-balanced-field
-  .session-ledger[data-work-motion="active"]
+  .session-ledger[data-clocked-motion="false"][data-work-motion="active"]
   .session-ledger__work-sheen
   > span {
   opacity: 0.55;

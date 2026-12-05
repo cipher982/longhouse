@@ -412,7 +412,7 @@ export function SessionLedger({
               <span
                 className="session-ledger__glyph"
                 style={
-                  workIsMoving
+                  workIsMoving && clockedMotion
                     ? { transform: `rotate(${workAngle}deg)` }
                     : undefined
                 }
