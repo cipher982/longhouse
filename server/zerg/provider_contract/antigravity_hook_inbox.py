@@ -22,7 +22,8 @@ from zerg.provider_contract.longhouse_paths import resolve_longhouse_home
 _ANTIGRAVITY_PLUGIN_NAME = "longhouse-runtime"
 _ANTIGRAVITY_HOOK_SCRIPT_NAME = "longhouse-antigravity-hook.sh"
 _MESSAGE_TTL = timedelta(minutes=5)
-_MAX_MESSAGE_BYTES = 64 * 1024
+# Aligned with Helm control MAX_FRAME_BYTES (512 KiB) so 200k-char user inputs fit with headroom.
+_MAX_MESSAGE_BYTES = 512 * 1024
 logger = logging.getLogger(__name__)
 
 
