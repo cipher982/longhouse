@@ -6,6 +6,10 @@
 //! JSON strings. This module replaces large inline image URLs with a stable
 //! content-addressed placeholder while preserving enough metadata to reconcile
 //! the original bytes through the media lane.
+//!
+//! Only raster images (PNG, JPEG, WebP, GIF) become media. The Runtime Host
+//! stores nothing else and serves media from its own origin, so an image type
+//! that can carry markup or script (SVG) stays in the line as text.
 
 use base64::{engine::general_purpose, Engine as _};
 use serde::Deserialize;
@@ -29,7 +33,27 @@ const SHA256_HEX_CHARS: usize = 64;
 const MAX_BLOB_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
 const SESSIONS_DIR_NAME: &str = "sessions";
 const BLOBS_DIR_NAME: &str = "blobs";
-const BLOB_EXTENSION_ALLOWLIST: [&str; 6] = ["png", "jpeg", "jpg", "webp", "gif", "bmp"];
+const BLOB_EXTENSION_ALLOWLIST: [&str; 5] = ["png", "jpeg", "jpg", "webp", "gif"];
+
+/// The canonical media type for a declared image type the Runtime Host
+/// accepts, or nothing. Parameters and case are ignored; `image/jpg`, which
+/// some tools write, is JPEG.
+pub fn media_mime_type(declared: &str) -> Option<&'static str> {
+    let essence = declared.split(';').next().unwrap_or("").trim();
+    if essence.eq_ignore_ascii_case("image/png") {
+        Some("image/png")
+    } else if essence.eq_ignore_ascii_case("image/jpeg")
+        || essence.eq_ignore_ascii_case("image/jpg")
+    {
+        Some("image/jpeg")
+    } else if essence.eq_ignore_ascii_case("image/webp") {
+        Some("image/webp")
+    } else if essence.eq_ignore_ascii_case("image/gif") {
+        Some("image/gif")
+    } else {
+        None
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineImageRedaction {
@@ -65,6 +89,7 @@ fn image_redaction(
     mime_type: &str,
     original_chars: usize,
 ) -> Option<InlineImageRedaction> {
+    let mime_type = media_mime_type(mime_type)?;
     let bytes = general_purpose::STANDARD.decode(data).ok()?;
     Some(media_redaction(bytes, mime_type, original_chars))
 }
@@ -73,8 +98,13 @@ fn image_redaction(
 ///
 /// Both lanes end here: an inline data URL the line carried, and a provider
 /// blob the line only pointed at. The placeholder is what a raw archive can be
-/// reconstructed from, so it must name the exact content digest.
-fn media_redaction(bytes: Vec<u8>, mime_type: &str, original_chars: usize) -> InlineImageRedaction {
+/// reconstructed from, so it must name the exact content digest. `mime_type`
+/// is a canonical type from [`media_mime_type`].
+fn media_redaction(
+    bytes: Vec<u8>,
+    mime_type: &'static str,
+    original_chars: usize,
+) -> InlineImageRedaction {
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
     let placeholder = format!(
         "longhouse_media_ref:sha256={sha256};mime={mime_type};bytes={};original_chars={original_chars}",
@@ -184,7 +214,8 @@ pub fn antigravity_media_bytes(transcript: &Path, uri: &str) -> Option<Vec<u8>> 
     Some(bytes)
 }
 
-/// The MIME type of a raster image from its leading bytes.
+/// The MIME type of a raster image the Runtime Host accepts as media, from
+/// its leading bytes.
 pub fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
         Some("image/png")
@@ -194,8 +225,6 @@ pub fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
         Some("image/gif")
     } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         Some("image/webp")
-    } else if bytes.starts_with(b"BM") {
-        Some("image/bmp")
     } else {
         None
     }
@@ -253,9 +282,12 @@ fn pi_image_redactions(
         let Ok(image) = serde_json::from_str::<PiImageBlock<'_>>(block.get()) else {
             continue;
         };
-        if image.r#type != "image" || !image.mime_type.starts_with("image/") {
+        if image.r#type != "image" {
             continue;
         }
+        let Some(mime_type) = media_mime_type(image.mime_type) else {
+            continue;
+        };
         let encoded = image.data.get();
         let Some(data) = encoded
             .strip_prefix('"')
@@ -278,8 +310,8 @@ fn pi_image_redactions(
         // disk becomes media, and an unresolvable one stays a pointer.
         let redaction = match blob {
             Some(lookup) => lookup(data, image.mime_type)
-                .map(|bytes| media_redaction(bytes, image.mime_type, data.len())),
-            None => image_redaction(data, image.mime_type, data.len()),
+                .map(|bytes| media_redaction(bytes, mime_type, data.len())),
+            None => image_redaction(data, mime_type, data.len()),
         };
         let Some(redaction) = redaction else {
             continue;
@@ -510,6 +542,119 @@ mod tests {
         assert_eq!(
             redacted.original_line_sha256,
             format!("{:x}", Sha256::digest(raw.as_bytes()))
+        );
+    }
+
+    #[test]
+    fn only_raster_types_are_media() {
+        assert_eq!(media_mime_type("image/png"), Some("image/png"));
+        assert_eq!(media_mime_type("IMAGE/JPEG"), Some("image/jpeg"));
+        assert_eq!(media_mime_type("image/jpg"), Some("image/jpeg"));
+        assert_eq!(media_mime_type("image/webp; q=1"), Some("image/webp"));
+        assert_eq!(media_mime_type(" image/gif "), Some("image/gif"));
+        for declared in [
+            "image/svg+xml",
+            "image/svg",
+            "image/bmp",
+            "image/png+xml",
+            "image/",
+            "text/html",
+            "",
+        ] {
+            assert_eq!(media_mime_type(declared), None, "{declared}");
+        }
+    }
+
+    #[test]
+    fn raster_data_urls_are_redacted_under_their_canonical_type() {
+        let data = general_purpose::STANDARD.encode([5u8; 600]);
+        for (declared, canonical) in [
+            ("image/png", "image/png"),
+            ("image/jpeg", "image/jpeg"),
+            ("image/jpg", "image/jpeg"),
+            ("image/webp", "image/webp"),
+            ("image/gif", "image/gif"),
+            ("image/png;name=shot.png", "image/png"),
+        ] {
+            let url = format!("data:{declared};base64,{data}");
+            let redaction =
+                redact_inline_image_data_url(&url).unwrap_or_else(|| panic!("{declared} is media"));
+            assert_eq!(redaction.mime_type, canonical);
+            assert!(redaction
+                .placeholder
+                .contains(&format!(";mime={canonical};")));
+        }
+    }
+
+    #[test]
+    fn svg_data_url_stays_text() {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><script>/*{}*/</script></svg>"#,
+            "x".repeat(600)
+        );
+        let data = general_purpose::STANDARD.encode(svg.as_bytes());
+        let url = format!("data:image/svg+xml;base64,{data}");
+        assert!(redact_inline_image_data_url(&url).is_none());
+
+        let raw = format!(r#"{{"type":"tool_result","content":"{url}"}}"#);
+        let redacted = redact_source_line_with_media(&raw, None);
+        assert!(redacted.media.is_empty());
+        assert_eq!(redacted.raw_line, raw);
+    }
+
+    #[test]
+    fn svg_beside_a_raster_image_leaves_only_the_raster_as_media() {
+        let png = general_purpose::STANDARD.encode([1u8; 600]);
+        let svg = general_purpose::STANDARD.encode([2u8; 600]);
+        let raw = format!(
+            r#"{{"a":"data:image/svg+xml;base64,{svg}","b":"data:image/png;base64,{png}"}}"#
+        );
+        let redacted = redact_source_line_with_media(&raw, None);
+        assert_eq!(redacted.media.len(), 1);
+        assert_eq!(redacted.media[0].mime_type, "image/png");
+        assert!(redacted.raw_line.contains(&svg));
+        assert!(!redacted.raw_line.contains(&png));
+    }
+
+    #[test]
+    fn pi_and_claude_svg_images_stay_text() {
+        let data = general_purpose::STANDARD.encode([4u8; 600]);
+        let pi = format!(
+            r#"{{"type":"message","message":{{"role":"toolResult","content":[{{"type":"image","data":"{data}","mimeType":"image/svg+xml"}}]}}}}"#
+        );
+        let redacted = redact_source_line_with_media(&pi, None);
+        assert!(redacted.media.is_empty());
+        assert_eq!(redacted.raw_line, pi);
+
+        let claude = format!(
+            r#"{{"type":"user","message":{{"content":[{{"type":"image","source":{{"type":"base64","media_type":"image/svg+xml","data":"{data}"}}}}]}}}}"#
+        );
+        let redacted = redact_source_line_with_media(&claude, None);
+        assert!(redacted.media.is_empty());
+        assert_eq!(redacted.raw_line, claude);
+
+        let claude_png = claude.replace("image/svg+xml", "image/png");
+        let redacted = redact_source_line_with_media(&claude_png, None);
+        assert_eq!(redacted.media.len(), 1);
+        assert_eq!(redacted.media[0].mime_type, "image/png");
+    }
+
+    #[test]
+    fn sniffing_recognizes_only_accepted_raster_types() {
+        assert_eq!(
+            sniff_image_mime(b"\x89PNG\r\n\x1a\nrest"),
+            Some("image/png")
+        );
+        assert_eq!(sniff_image_mime(b"\xff\xd8\xffrest"), Some("image/jpeg"));
+        assert_eq!(sniff_image_mime(b"GIF89arest"), Some("image/gif"));
+        assert_eq!(
+            sniff_image_mime(b"RIFF\0\0\0\0WEBPrest"),
+            Some("image/webp")
+        );
+        assert_eq!(sniff_image_mime(b"BMrest"), None);
+        assert_eq!(
+            sniff_image_mime(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"),
+            None
         );
     }
 }
