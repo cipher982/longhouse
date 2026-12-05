@@ -45,6 +45,7 @@ from zerg.provider_contract.provider_interaction_semantics import provider_notif
 from zerg.provider_contract.provider_interaction_semantics import semantic_event_included
 from zerg.routers.backpressure import catalog_backpressure_headers
 from zerg.services.catalogd_supervisor import get_catalogd_client
+from zerg.services.media_store import allowed_media_mime_type
 from zerg.services.raw_object_workers import RawObjectWorkerBusy
 from zerg.services.raw_object_workers import RawObjectWorkerError
 from zerg.services.raw_object_workers import RawObjectWorkerPool
@@ -587,6 +588,8 @@ async def claim_storage_v2_media(
                 raise ValueError("invalid_fields")
             media_hash = lower_hash(item["sha256"], "sha256")
             mime_type = canonical_text(item["mime_type"], "mime_type", 255)
+            if allowed_media_mime_type(mime_type) is None:
+                raise ValueError("unsupported_mime_type")
             byte_size = item["byte_size"]
             if type(byte_size) is not int or not 0 < byte_size <= MAX_MEDIA_BYTES:
                 raise ValueError("unsupported_byte_size")
@@ -645,9 +648,16 @@ async def put_storage_v2_media(
 
     try:
         canonical_hash = lower_hash(media_hash, "media_hash")
-        mime_type = _media_content_type(request)
+        declared_type = _media_content_type(request)
     except ValueError as exc:
         raise _http_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid_media_object", str(exc)) from exc
+    mime_type = allowed_media_mime_type(declared_type)
+    if mime_type is None:
+        raise _http_error(
+            status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+            "Media must be image/png, image/jpeg, image/webp or image/gif.",
+        )
     lane = request.headers.get("X-Longhouse-Storage-Lane", "").strip().lower()
     if lane not in {"live", "repair"}:
         raise _http_error(
@@ -772,20 +782,51 @@ async def put_storage_v2_media(
     }
 
 
-def media_blob_headers(media_hash: str, byte_size: int) -> dict[str, str]:
-    """Response headers for one immutable, content-addressed blob.
+# Media is served from the app's own origin, and its bytes come from
+# transcripts. Opened directly, it must render as an image or not at all: no
+# script, no forms, no subresources, and an opaque origin that holds no cookie.
+MEDIA_CONTENT_SECURITY_POLICY = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"
+
+
+def media_safety_headers(mime_type: object) -> tuple[str, dict[str, str]]:
+    """The served content type and the headers that keep media inert.
+
+    A raster type on the allowlist is served as itself. Anything else (a blob
+    stored before uploads were limited to raster images) is served as a
+    download the browser will not render.
+    """
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": MEDIA_CONTENT_SECURITY_POLICY,
+    }
+    served = allowed_media_mime_type(mime_type)
+    if served is None:
+        headers["Content-Disposition"] = "attachment"
+        return "application/octet-stream", headers
+    return served, headers
+
+
+def media_blob_response(media_hash: str, mime_type: object, byte_size: int, content: bytes | None = None) -> Response:
+    """One immutable, content-addressed blob (or its HEAD, without content).
 
     The bytes behind a hash never change, so a client may keep them for as long
     as it likes; without that, every timeline navigation refetches megabytes of
     screenshots. ``private`` because the route is owner-scoped and a shared
     cache must never hand one tenant's image to another.
     """
-    return {
-        "Content-Length": str(byte_size),
-        "X-Media-Sha256": media_hash,
-        "ETag": f'"{media_hash}"',
-        "Cache-Control": "private, max-age=31536000, immutable",
-    }
+    media_type, safety = media_safety_headers(mime_type)
+    return Response(
+        content=content,
+        status_code=status.HTTP_200_OK,
+        media_type=media_type,
+        headers={
+            "Content-Length": str(byte_size),
+            "X-Media-Sha256": media_hash,
+            "ETag": f'"{media_hash}"',
+            "Cache-Control": "private, max-age=31536000, immutable",
+            **safety,
+        },
+    )
 
 
 async def read_storage_v2_media_manifest(media_hash: str, *, owner_id: int) -> tuple[str, dict[str, object]]:
@@ -840,11 +881,7 @@ async def get_storage_v2_media(
     _single: None = Depends(require_single_tenant),
 ) -> Response:
     canonical_hash, media, data = await read_storage_v2_media_bytes(media_hash, owner_id=auth.owner_id)
-    return Response(
-        content=data,
-        media_type=str(media["mime_type"]),
-        headers=media_blob_headers(canonical_hash, len(data)),
-    )
+    return media_blob_response(canonical_hash, media["mime_type"], len(data), data)
 
 
 @router.head("/media/{media_hash}")
@@ -854,11 +891,7 @@ async def head_storage_v2_media(
     _single: None = Depends(require_single_tenant),
 ) -> Response:
     canonical_hash, media = await read_storage_v2_media_manifest(media_hash, owner_id=auth.owner_id)
-    return Response(
-        status_code=status.HTTP_200_OK,
-        media_type=str(media["mime_type"]),
-        headers=media_blob_headers(canonical_hash, int(media["byte_size"])),
-    )
+    return media_blob_response(canonical_hash, media["mime_type"], int(media["byte_size"]))
 
 
 @router.get("/capabilities")

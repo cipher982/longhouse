@@ -21,6 +21,9 @@ from zerg.models.agents import SessionMediaRef
 logger = logging.getLogger(__name__)
 
 
+# Raster images only. Media bytes come from transcripts, which an agent can fill
+# with whatever it read, and they are served from the app's own origin; a type
+# that can carry markup or script (SVG, HTML) must never be stored as media.
 ALLOWED_MEDIA_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
 MAX_MEDIA_BYTES = int(os.getenv("LONGHOUSE_MEDIA_MAX_BYTES", str(32 * 1024 * 1024)))
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
@@ -49,6 +52,15 @@ def media_blob_root() -> Path:
     if override:
         return Path(override)
     return get_settings().data_dir / "media"
+
+
+def allowed_media_mime_type(value: object) -> str | None:
+    """The normalized media type when it is on the allowlist, else None."""
+
+    if not isinstance(value, str):
+        return None
+    normalized = value.split(";", 1)[0].strip().lower()
+    return normalized if normalized in ALLOWED_MEDIA_MIME_TYPES else None
 
 
 def is_valid_sha256(value: str) -> bool:
@@ -212,7 +224,7 @@ def claim_media(
                 continue
 
         mime_type = item.get("mime_type")
-        if mime_type and str(mime_type).split(";", 1)[0].strip().lower() not in ALLOWED_MEDIA_MIME_TYPES:
+        if mime_type and allowed_media_mime_type(str(mime_type)) is None:
             rejected.append({"sha256": raw_sha, "reason": "unsupported_mime_type"})
             continue
 
@@ -255,9 +267,9 @@ def store_media_blob(
     """Persist media bytes once and upsert their content-addressed row."""
 
     digest = validate_sha256(sha256)
-    normalized_mime = mime_type.split(";", 1)[0].strip().lower()
-    if normalized_mime not in ALLOWED_MEDIA_MIME_TYPES:
-        raise ValueError(f"unsupported mime: {normalized_mime}")
+    normalized_mime = allowed_media_mime_type(mime_type)
+    if normalized_mime is None:
+        raise ValueError(f"unsupported mime: {mime_type.split(';', 1)[0].strip().lower()}")
     if len(data) == 0:
         raise ValueError("empty media")
     if len(data) > MAX_MEDIA_BYTES:

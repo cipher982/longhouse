@@ -1537,6 +1537,17 @@ async def test_storage_v2_media_must_be_durable_before_complete_receipt(monkeypa
             )
             assert bad_upload.status_code == 422
 
+            # Only raster images are media: SVG and anything else that can
+            # carry markup is refused before the body is read.
+            for refused_type in ("image/svg+xml", "text/html", "application/octet-stream"):
+                refused = await client.put(
+                    f"/agents/storage/v2/media/{media_hash}",
+                    content=media_bytes,
+                    headers={"Content-Type": refused_type, "X-Longhouse-Storage-Lane": "live"},
+                )
+                assert refused.status_code == 415, (refused_type, refused.text)
+                assert refused.json()["detail"]["code"] == "unsupported_media_type"
+
             upload = await client.put(
                 f"/agents/storage/v2/media/{media_hash}",
                 content=media_bytes,
@@ -1561,7 +1572,7 @@ async def test_storage_v2_media_must_be_durable_before_complete_receipt(monkeypa
             live_upload = await client.put(
                 f"/agents/storage/v2/media/{live_hash}",
                 content=live_bytes,
-                headers={"Content-Type": "application/octet-stream", "X-Longhouse-Storage-Lane": "live"},
+                headers={"Content-Type": "image/png", "X-Longhouse-Storage-Lane": "live"},
             )
             assert live_upload.status_code == 503, live_upload.text
             assert live_upload.json()["detail"]["code"] == "historical_admission_paused"
@@ -1574,7 +1585,7 @@ async def test_storage_v2_media_must_be_durable_before_complete_receipt(monkeypa
                     "items": [
                         {
                             "sha256": media_hash,
-                            "mime_type": "application/octet-stream",
+                            "mime_type": "image/jpeg",
                             "byte_size": len(media_bytes),
                         }
                     ]
@@ -1607,6 +1618,11 @@ async def test_storage_v2_media_must_be_durable_before_complete_receipt(monkeypa
             fetched = await client.get(f"/agents/storage/v2/media/{media_hash}/blob")
             assert fetched.status_code == 200
             assert fetched.content == media_bytes
+            for response in (head, fetched):
+                assert response.headers["content-type"] == "image/png"
+                assert response.headers["x-content-type-options"] == "nosniff"
+                assert response.headers["content-security-policy"] == storage_router.MEDIA_CONTENT_SECURITY_POLICY
+                assert "content-disposition" not in response.headers
 
             manifest = await catalog.call(
                 "storage.media.read.v2",
@@ -2728,3 +2744,69 @@ def test_shape_canary_turns_off_instead_of_failing_when_the_census_cannot_load(t
         assert shape_canary.observe_records("claude", "byte_offset", []) is None
     finally:
         shape_canary._census.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_storage_v2_media_refuses_types_that_are_not_raster_images(monkeypatch):
+    """SVG can carry script, and media is served from the app's own origin."""
+
+    def _no_catalog():
+        raise AssertionError("a refused type must not reach the catalog")
+
+    monkeypatch.setattr(storage_router, "get_catalogd_client", _no_catalog)
+    app = FastAPI()
+    app.include_router(storage_router.router)
+    app.dependency_overrides[verify_agents_token] = lambda: SimpleNamespace(device_id="cinder", owner_id=1)
+    app.dependency_overrides[require_single_tenant] = lambda: None
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>'
+    svg_hash = hashlib.sha256(svg).hexdigest()
+    png_hash = hashlib.sha256(b"png").hexdigest()
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        claim = await client.post(
+            "/agents/storage/v2/media/claims",
+            json={
+                "items": [
+                    {"sha256": svg_hash, "mime_type": "image/svg+xml", "byte_size": len(svg)},
+                    {"sha256": png_hash, "mime_type": "image/png", "byte_size": 3},
+                ]
+            },
+        )
+        assert claim.status_code == 200, claim.text
+        assert claim.json() == {
+            "needed": [],
+            "present": [],
+            "rejected": [{"sha256": svg_hash, "reason": "unsupported_mime_type"}],
+        }
+
+        for declared in ("image/svg+xml", "IMAGE/SVG+XML; charset=utf-8", "text/html", "image/bmp"):
+            upload = await client.put(
+                f"/agents/storage/v2/media/{svg_hash}",
+                content=svg,
+                headers={"Content-Type": declared, "X-Longhouse-Storage-Lane": "live"},
+            )
+            assert upload.status_code == 415, (declared, upload.text)
+            assert upload.json()["detail"]["code"] == "unsupported_media_type"
+
+
+@pytest.mark.parametrize(
+    ("stored", "served", "disposition"),
+    [
+        ("image/png", "image/png", None),
+        ("image/JPEG; q=1", "image/jpeg", None),
+        ("image/webp", "image/webp", None),
+        ("image/gif", "image/gif", None),
+        ("image/svg+xml", "application/octet-stream", "attachment"),
+        ("text/html", "application/octet-stream", "attachment"),
+        (None, "application/octet-stream", "attachment"),
+    ],
+)
+def test_media_blob_response_is_inert_for_every_stored_type(stored, served, disposition):
+    response = storage_router.media_blob_response("a" * 64, stored, 4, b"data")
+    assert response.media_type == served
+    assert response.headers["content-type"] == served
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["content-security-policy"] == ("default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox")
+    assert response.headers.get("content-disposition") == disposition
+    assert response.headers["content-length"] == "4"
+    assert response.headers["cache-control"] == "private, max-age=31536000, immutable"

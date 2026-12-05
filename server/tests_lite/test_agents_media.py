@@ -156,6 +156,40 @@ def test_media_claim_upload_claim_and_fetch(tmp_path, monkeypatch):
         assert fetched.content == payload
         assert fetched.headers["content-type"].startswith("image/png")
         assert fetched.headers["x-media-sha256"] == digest
+        for response in (head, fetched):
+            assert response.headers["x-content-type-options"] == "nosniff"
+            assert response.headers["content-security-policy"] == agents_storage_v2.MEDIA_CONTENT_SECURITY_POLICY
+            assert "content-disposition" not in response.headers
+    finally:
+        cleanup()
+
+
+def test_legacy_media_of_a_non_raster_type_is_served_as_a_download(tmp_path, monkeypatch):
+    """A blob stored before uploads were limited to raster images never renders inline."""
+
+    factory, blob_root, cleanup = _setup_app(tmp_path, monkeypatch)
+    client = TestClient(api_app)
+    payload = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
+    digest = hashlib.sha256(payload).hexdigest()
+    relative = f"objects/sha256/{digest[:2]}/{digest[2:4]}/{digest}.bin"
+    (blob_root / relative).parent.mkdir(parents=True, exist_ok=True)
+    (blob_root / relative).write_bytes(payload)
+
+    try:
+        with factory() as db:
+            db.add(MediaObject(sha256=digest, mime_type="image/svg+xml", byte_size=len(payload), storage_path=relative))
+            db.add(SessionMediaRef(session_id=uuid4(), media_sha256=digest, media_state="present", original_kind="inline_data_url"))
+            db.commit()
+
+        fetched = client.get(f"/agents/media/{digest}/blob")
+        head = client.head(f"/agents/media/{digest}")
+        for response in (fetched, head):
+            assert response.status_code == 200, response.text
+            assert response.headers["content-type"] == "application/octet-stream"
+            assert response.headers["content-disposition"] == "attachment"
+            assert response.headers["x-content-type-options"] == "nosniff"
+            assert response.headers["content-security-policy"] == agents_storage_v2.MEDIA_CONTENT_SECURITY_POLICY
+        assert fetched.content == payload
     finally:
         cleanup()
 
@@ -403,6 +437,56 @@ def test_browser_media_read_streams_the_verified_storage_v2_object(tmp_path, mon
         assert head.status_code == 200, head.text
         assert head.headers["content-length"] == str(len(payload))
         assert head.headers["cache-control"] == "private, max-age=31536000, immutable"
+
+        # Opened on its own, the image cannot become a document on this origin.
+        for response in (allowed, head):
+            assert response.headers["content-type"] == "image/png"
+            assert response.headers["x-content-type-options"] == "nosniff"
+            assert response.headers["content-security-policy"] == (
+                "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"
+            )
+            assert "content-disposition" not in response.headers
+    finally:
+        cleanup()
+
+
+def test_browser_media_read_serves_a_stored_svg_as_a_download(tmp_path, monkeypatch):
+    """Media stored before uploads were limited to raster images is never rendered inline."""
+
+    _factory, _blob_root, cleanup = _setup_app(tmp_path, monkeypatch)
+    client = TestClient(api_app)
+    payload = b'<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>'
+    digest = "b" * 64
+    _browser_media_catalog(
+        monkeypatch,
+        {
+            "found": True,
+            "media": {
+                "media_hash": digest,
+                "state": "present",
+                "mime_type": "image/svg+xml",
+                "byte_size": len(payload),
+                "object_path": f"media/v2/sha256/bb/bb/{digest}.bin",
+            },
+        },
+    )
+
+    class _Pool:
+        async def read_media(self, object_path, media_hash):
+            return SimpleNamespace(data=payload)
+
+    monkeypatch.setattr(agents_storage_v2, "get_raw_object_worker_pool", lambda: _Pool())
+
+    try:
+        fetched = client.get(f"/media/{digest}/blob")
+        head = client.head(f"/media/{digest}")
+        for response in (fetched, head):
+            assert response.status_code == 200, response.text
+            assert response.headers["content-type"] == "application/octet-stream"
+            assert response.headers["content-disposition"] == "attachment"
+            assert response.headers["x-content-type-options"] == "nosniff"
+            assert "sandbox" in response.headers["content-security-policy"]
+        assert fetched.content == payload
     finally:
         cleanup()
 

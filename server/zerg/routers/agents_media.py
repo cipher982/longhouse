@@ -23,7 +23,8 @@ from zerg.dependencies.agents_auth import verify_agents_caller
 from zerg.dependencies.browser_route_auth import get_media_route_caller
 from zerg.models.agents import MediaObject
 from zerg.models.agents import SessionMediaRef
-from zerg.routers.agents_storage_v2 import media_blob_headers
+from zerg.routers.agents_storage_v2 import media_blob_response
+from zerg.routers.agents_storage_v2 import media_safety_headers
 from zerg.routers.agents_storage_v2 import read_storage_v2_media_bytes
 from zerg.routers.agents_storage_v2 import read_storage_v2_media_manifest
 from zerg.services.catalog_read_gateway import CatalogReadError
@@ -177,23 +178,27 @@ async def _owned_session_id_set(session_ids: list[str], *, owner_id: int) -> fro
 
 def _stream_media_row(row: MediaObject) -> StreamingResponse:
     path = absolute_media_path(row)
+    media_type, safety = media_safety_headers(row.mime_type)
     return StreamingResponse(
         path.open("rb"),
-        media_type=row.mime_type,
+        media_type=media_type,
         headers={
             "Content-Length": str(row.byte_size),
             "X-Media-Sha256": row.sha256,
+            **safety,
         },
     )
 
 
 def _head_media_row(row: MediaObject) -> Response:
+    media_type, safety = media_safety_headers(row.mime_type)
     return Response(
         status_code=status.HTTP_200_OK,
-        media_type=row.mime_type,
+        media_type=media_type,
         headers={
             "Content-Length": str(row.byte_size),
             "X-Media-Sha256": row.sha256,
+            **safety,
         },
     )
 
@@ -363,11 +368,7 @@ async def get_browser_media_blob(
         sha256,
         owner_id=current_user.owner_id,
     )
-    return Response(
-        content=data,
-        media_type=str(media["mime_type"]),
-        headers=media_blob_headers(canonical_hash, len(data)),
-    )
+    return media_blob_response(canonical_hash, media["mime_type"], len(data), data)
 
 
 @browser_router.head("/{sha256}")
@@ -381,8 +382,4 @@ async def head_browser_media_blob(
         sha256,
         owner_id=current_user.owner_id,
     )
-    return Response(
-        status_code=status.HTTP_200_OK,
-        media_type=str(media["mime_type"]),
-        headers=media_blob_headers(canonical_hash, int(media["byte_size"])),
-    )
+    return media_blob_response(canonical_hash, media["mime_type"], int(media["byte_size"]))
