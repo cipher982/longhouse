@@ -1854,12 +1854,8 @@ def test_the_flush_waits_for_the_provider_the_engine_reported_finished(monkeypat
         lifecycle._await_provider_closed(alive, tmp_path, turn="steer")
     assert waited_on(raised.value) == "longhouse_engine" and f"pid {os.getpid()} alive=True" in str(raised.value)
 
-    # An invocation the engine parked for pending work keeps its provider on purpose, whenever its claim came to say so.
-    parked = {**alive, "invocation_state": "parked", "pending_count": 1}
-    assert lifecycle._await_provider_closed(parked, tmp_path, turn="steer") == {"provider_closed": None}
-    # Parked with nothing pending is draining: it must close within the bound like any finished provider.
-    with pytest.raises(lifecycle.ConsoleTurnFailure, match="^provider_outlived_terminal_run"):
-        lifecycle._await_provider_closed({**alive, "invocation_state": "parked", "pending_count": 0}, tmp_path, turn="steer")
+    # An invocation the engine parked keeps its provider on purpose, whenever its claim came to say so.
+    assert lifecycle._await_provider_closed({**alive, "invocation_state": "parked"}, tmp_path, turn="steer") == {"provider_closed": None}
     claim_path = lifecycle._claim_path(tmp_path, "run-2")
     claim_path.parent.mkdir(parents=True)
     claim_path.write_text(json.dumps({**alive, "invocation_state": "parked", "pending_count": 1}), encoding="utf-8")

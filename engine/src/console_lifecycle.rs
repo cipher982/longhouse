@@ -28,18 +28,6 @@ pub fn drain_fence() -> Duration {
     }
 }
 
-/// A leak guard, not a work cap: a provider that says it is busy holds its
-/// process, but one that has said nothing at all for this long, with no turn
-/// and no pending work, is in a contradictory state no user can reach (Stop is
-/// offered only for pending work), so its process ends.
-pub fn busy_silence_limit() -> Duration {
-    if cfg!(test) {
-        Duration::from_millis(1500)
-    } else {
-        Duration::from_secs(10 * 60)
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InvocationCloseReason {
     UserStop,
@@ -280,9 +268,6 @@ struct State {
     /// emit one (Claude `session_state_changed`). `None` until the first
     /// report; a provider that never reports is judged by its idle signal.
     provider_busy: Option<bool>,
-    /// A user turn chose this parked invocation and is about to write into it;
-    /// a drain close must not end the process under it.
-    input_reserved: bool,
 }
 
 pub struct ConsoleInvocation {
@@ -329,7 +314,6 @@ impl ConsoleInvocation {
                 self_start: None,
                 quiet_since: None,
                 provider_busy: None,
-                input_reserved: false,
             }),
             stopped: AtomicBool::new(false),
             stopped_notify: tokio::sync::Notify::new(),
@@ -401,7 +385,6 @@ impl ConsoleInvocation {
         state.awaiting_input_ack = false;
         state.closing = false;
         state.provider_busy = None;
-        state.input_reserved = false;
         state.quiet_since = (parked && state.pending.is_empty()).then(Instant::now);
     }
 
@@ -434,58 +417,22 @@ impl ConsoleInvocation {
     /// Closed; the caller then ends the process.
     pub fn try_drain_close(&self) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        let quiet_for = if state.provider_busy == Some(true) {
-            busy_silence_limit()
-        } else {
-            drain_fence()
-        };
         let due = state.self_start.is_some()
             && state.phase == InvocationState::Parked
             && !state.closing
-            && !state.input_reserved
             && state.current_turn.is_none()
             && state.queued_turn.is_none()
             && state.pending_wake_id.is_none()
             && state.pending.is_empty()
+            && state.provider_busy != Some(true)
             && state
                 .quiet_since
-                .is_some_and(|since| since.elapsed() >= quiet_for);
-        if due && state.provider_busy == Some(true) {
-            tracing::warn!(
-                launch_id = %self.launch_id,
-                provider = %self.provider,
-                "Console provider reported busy but stayed silent with nothing pending; ending its process"
-            );
-        }
+                .is_some_and(|since| since.elapsed() >= drain_fence());
         if due {
             state.phase = InvocationState::Closed;
             state.quiet_since = None;
         }
         due
-    }
-
-    /// A user turn takes this parked invocation: hold it against a drain close
-    /// until [`Self::send_user_input`] binds the turn. False when it is no
-    /// longer parked (a drain close won), so the caller starts a new process.
-    pub fn reserve_for_user_input(&self) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        if state.phase != InvocationState::Parked || state.closing {
-            return false;
-        }
-        state.input_reserved = true;
-        true
-    }
-
-    /// The reserved user turn did not bind: the invocation drains again.
-    pub fn release_input_reservation(&self) {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        if !state.input_reserved {
-            return;
-        }
-        state.input_reserved = false;
-        if state.phase == InvocationState::Parked && state.pending.is_empty() {
-            state.quiet_since = Some(Instant::now());
-        }
     }
 
     pub fn state(&self) -> InvocationState {
@@ -569,7 +516,6 @@ impl ConsoleInvocation {
             state.input_pending = false;
             state.awaiting_input_ack = echoes;
             state.quiet_since = None;
-            state.input_reserved = false;
             discard_retained_wakes(&self.provider, &self.provider_thread_id);
         }
         self.write_turn_input(text, images, client_request_id.as_deref())
@@ -1766,42 +1712,6 @@ mod tests {
             invocation.idle(completed()).unwrap().invocation_state,
             InvocationState::Closed
         );
-    }
-
-    #[tokio::test]
-    async fn a_reserved_user_turn_holds_off_a_drain_close() {
-        let invocation = invocation();
-        invocation.set_self_starting(SelfStart::AfterIdle);
-        invocation.idle(completed()).unwrap();
-        assert!(invocation.reserve_for_user_input());
-        sleep_past_fence().await;
-        assert!(
-            !invocation.try_drain_close(),
-            "closed under a reserved user turn"
-        );
-        invocation.release_input_reservation();
-        assert!(
-            !invocation.try_drain_close(),
-            "the fence restarts on release"
-        );
-        sleep_past_fence().await;
-        assert!(invocation.try_drain_close());
-        assert!(
-            !invocation.reserve_for_user_input(),
-            "a closed invocation is not reserved"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_busy_provider_that_falls_silent_is_closed_after_the_silence_limit() {
-        let invocation = invocation();
-        invocation.set_self_starting(SelfStart::AfterIdle);
-        invocation.idle(completed()).unwrap();
-        invocation.provider_reported_busy(true);
-        sleep_past_fence().await;
-        assert!(!invocation.try_drain_close());
-        tokio::time::sleep(busy_silence_limit()).await;
-        assert!(invocation.try_drain_close());
     }
 
     #[tokio::test]

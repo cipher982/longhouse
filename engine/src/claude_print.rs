@@ -329,31 +329,16 @@ pub async fn start_claude_print_turn(
         validate_uuid(provider_thread_id, "resume_provider_thread_id")?;
         crate::console_lifecycle::discard_retained_wakes("claude", provider_thread_id);
         if let Some(invocation) = crate::console_lifecycle::lookup("claude", provider_thread_id) {
-            // The invocation's state can move under us (a drain close, a wake
-            // the provider just started), so dispatch until it holds still.
-            let mut attempts = 0;
-            loop {
-                attempts += 1;
-                match invocation.state() {
-                    InvocationState::Parked => {
-                        if invocation.reserve_for_user_input() {
-                            return adopt_reserved_turn(&config, invocation).await;
-                        }
-                        if invocation.state() == InvocationState::Parked || attempts >= 3 {
-                            anyhow::bail!(
-                                "parked Claude Console invocation is being closed; send again"
-                            );
-                        }
-                    }
-                    InvocationState::Closed => {
-                        invocation.wait_stopped().await;
-                        crate::console_lifecycle::unregister(&invocation.launch_id);
-                        break;
-                    }
-                    InvocationState::Responding => {
-                        let Some(wake_id) = invocation.pending_wake_id() else {
-                            break;
-                        };
+            match invocation.state() {
+                InvocationState::Parked => {
+                    return adopt_parked_turn(&config, invocation).await;
+                }
+                InvocationState::Closed => {
+                    invocation.wait_stopped().await;
+                    crate::console_lifecycle::unregister(&invocation.launch_id);
+                }
+                InvocationState::Responding => {
+                    if let Some(wake_id) = invocation.pending_wake_id() {
                         match bind_wake_turn(
                             &config,
                             invocation.clone(),
@@ -364,8 +349,23 @@ pub async fn start_claude_print_turn(
                         {
                             Ok(summary) => return Ok(summary),
                             Err(error)
-                                if error.is::<crate::console_lifecycle::WakeTargetGone>()
-                                    && attempts < 3 => {}
+                                if error.is::<crate::console_lifecycle::WakeTargetGone>() =>
+                            {
+                                match invocation.state() {
+                                    InvocationState::Parked => {
+                                        return adopt_parked_turn(&config, invocation).await;
+                                    }
+                                    InvocationState::Closed => {
+                                        invocation.wait_stopped().await;
+                                        crate::console_lifecycle::unregister(&invocation.launch_id);
+                                    }
+                                    InvocationState::Responding => {
+                                        return Err(error).context(
+                                            "binding user turn to Claude Console response",
+                                        );
+                                    }
+                                }
+                            }
                             Err(error) => {
                                 return Err(error)
                                     .context("binding user turn to Claude Console response");
@@ -556,19 +556,6 @@ fn make_sink(
         provider_thread_id: provider_thread_id.to_string(),
         live: Default::default(),
     })
-}
-
-/// Write a user turn into a parked invocation already reserved for it, and
-/// give the reservation back if the turn never binds.
-async fn adopt_reserved_turn(
-    config: &ClaudePrintRunConfig,
-    invocation: Arc<ConsoleInvocation>,
-) -> Result<ClaudePrintRunSummary> {
-    let result = adopt_parked_turn(config, invocation.clone()).await;
-    if result.is_err() {
-        invocation.release_input_reservation();
-    }
-    result
 }
 
 async fn adopt_parked_turn(
@@ -1065,12 +1052,6 @@ pub async fn recover_claude_print_turns(
                     Ok(invocation) => {
                         invocation
                             .set_self_starting(crate::console_lifecycle::SelfStart::AfterIdle);
-                        // The replay resumes past Claude's last busy report, so
-                        // read it back: a Claude that was busy at the restart
-                        // (a notification queued) must not be judged idle.
-                        if let Some(busy) = last_reported_busy(&stdout_path) {
-                            invocation.provider_reported_busy(busy);
-                        }
                         Arc::new(invocation)
                     }
                     Err(error) => {
@@ -1234,6 +1215,7 @@ async fn monitor_recovered_claude_claim(
     let mut last_trigger = json!({"kind": "unknown", "task_ids": [], "summary": ""});
 
     loop {
+        invocation.try_drain_close();
         if invocation.state() == InvocationState::Closed {
             let _ = invocation.close_input().await;
             if shutdown_recovered_claude_group(&claim).await {
@@ -1440,11 +1422,6 @@ async fn monitor_recovered_claude_claim(
             crate::console_lifecycle::unregister(&invocation.launch_id);
             return;
         }
-        // Decided only after this pass read every line the provider wrote, so
-        // a run it just started is seen before its process can be ended.
-        if invocation.try_drain_close() {
-            continue;
-        }
         tokio::select! {
             _ = stdout_watcher.wait_or_timeout(Duration::from_millis(100)) => {}
             _ = invocation.wait_stopped() => {}
@@ -1574,6 +1551,7 @@ async fn monitor_claude_print(
     let mut observed_run = invocation.latest_turn().run_id;
 
     loop {
+        invocation.try_drain_close();
         if invocation.state() == InvocationState::Closed {
             close_invocation(&mut child, &invocation, &mut conversation_lock).await;
             return;
@@ -1783,11 +1761,6 @@ async fn monitor_claude_print(
         if had_lines && stream.terminal_from_stream.is_none() {
             let run_id = invocation.latest_turn().run_id;
             persist_projection_checkpoint(&run_id, offset, pending_bytes.len(), stream.seq);
-        }
-        // Decided only after this pass read every line the provider wrote, so
-        // a run it just started is seen before its process can be ended.
-        if invocation.try_drain_close() {
-            continue;
         }
         tokio::select! {
             _ = stdout_watcher.wait_or_timeout(Duration::from_millis(100)) => {}
@@ -2292,22 +2265,6 @@ fn is_replayed_user_input(event: &Value) -> bool {
     event.get("type").and_then(Value::as_str) == Some("user")
         && event.get("isReplay").and_then(Value::as_bool) == Some(true)
         && event.get("origin").is_none_or(Value::is_null)
-}
-
-/// The last busy report in a Claude stdout file, read once at adoption.
-fn last_reported_busy(stdout_path: &Path) -> Option<bool> {
-    use std::io::BufRead;
-    let file = File::open(stdout_path).ok()?;
-    std::io::BufReader::new(file)
-        .split(b'\n')
-        .map_while(Result::ok)
-        .filter(|line| {
-            line.windows(b"session_state_changed".len())
-                .any(|window| window == b"session_state_changed")
-        })
-        .filter_map(|line| serde_json::from_slice::<Value>(&line).ok())
-        .filter_map(|event| provider_busy_report(&event))
-        .last()
 }
 
 /// Claude's own report of whether it is busy (`session_state_changed`, on
@@ -3243,10 +3200,6 @@ elif prompt.startswith("scenario=complete_during_reply"):
     emit({"type": "system", "subtype": "background_tasks_changed", "tasks": []})
     assistant("still writing the first reply")
     emit({"type": "result", "subtype": "success", "is_error": False})
-    if prompt.startswith("scenario=complete_during_reply_slow"):
-        # A follow-up that starts well after the drain fence (hooks, a slow
-        # dequeue): only Claude's own busy report holds the process.
-        time.sleep(1.0)
     emit({"type": "system", "subtype": "init", "session_id": session_id})
     assistant("synthesis of the background result")
     emit({"type": "result", "subtype": "success", "is_error": False})
@@ -4244,56 +4197,6 @@ for _ in sys.stdin:
     #[tokio::test]
     async fn a_result_that_finished_mid_reply_reaches_its_follow_up_run() {
         run_claude_scenario_inner(LifecycleScenario::CompletionDuringReply).await;
-    }
-
-    /// The follow-up starts later than the drain fence; Claude's own busy
-    /// report (`session_state_changed running`, no `idle` yet) keeps it alive.
-    #[tokio::test]
-    async fn a_follow_up_claude_starts_after_the_fence_survives_while_claude_reports_busy() {
-        let home = FakeHome::new();
-        let fake = FakeClaude::new(0);
-        let session_id = Uuid::new_v4().to_string();
-        let thread_id = Uuid::new_v4().to_string();
-        let first = start_fake_turn(
-            &home,
-            &fake,
-            &session_id,
-            &thread_id,
-            "scenario=complete_during_reply_slow",
-            None,
-            "user",
-            None,
-            None,
-        )
-        .await;
-        assert!(crate::console_lifecycle::drain_fence() < Duration::from_secs(1));
-        wait_for_terminal(&first.run_id).await;
-        let wake = wait_for_event(&home, &session_id, "wake_signal").await;
-        assert_eq!(wake["payload"]["invocation_id"], first.launch_id);
-        let wake_run = start_fake_turn(
-            &home,
-            &fake,
-            &session_id,
-            &thread_id,
-            "",
-            Some(first.provider_thread_id.clone()),
-            "wake",
-            wake["payload"]["wake_id"].as_str().map(str::to_string),
-            wake["payload"]["invocation_id"]
-                .as_str()
-                .map(str::to_string),
-        )
-        .await;
-        wait_for_terminal(&wake_run.run_id).await;
-        assert!(home.events().iter().any(|event| {
-            event["run_id"] == wake_run.run_id
-                && event["kind"] == "progress_signal"
-                && event["payload"]["event"]["message"]["content"][0]["text"]
-                    == "synthesis of the background result"
-        }));
-        wait_for_launch_closed(&first).await;
-        assert_eq!(fake.pids().len(), 1);
-        assert_fake_groups_gone(&fake).await;
     }
 
     #[tokio::test]
