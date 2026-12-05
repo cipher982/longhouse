@@ -196,30 +196,28 @@ def test_generic_mutation_with_explicit_bearer_skips_cookie_csrf_guard():
         assert auth.get_current_user(request, db=object()) is user
 
 
-def test_get_current_browser_route_user_accepts_query_token_for_sse():
-    request = SimpleNamespace(cookies={}, headers={})
-    db = object()
-    user = object()
-    strategy = SimpleNamespace(validate_ws_token=lambda token, current_db: user)
+def test_get_current_browser_route_user_ignores_query_token():
+    """A credential in the URL is never read: URLs land in proxy logs and history."""
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/api/sessions/1/events",
+            "query_string": b"token=zdt_device-token",
+            "headers": [],
+        }
+    )
+    validated_tokens: list[str] = []
+    strategy = SimpleNamespace(validate_ws_token=lambda token, current_db: validated_tokens.append(token))
 
     with (
-        patch("zerg.dependencies.browser_route_auth._get_strategy", return_value=strategy),
-        patch("zerg.dependencies.browser_route_auth.get_current_browser_user") as browser_user,
+        patch.object(browser_auth.auth_deps, "AUTH_DISABLED", False),
+        patch.object(browser_auth.auth_deps, "_get_strategy", return_value=strategy),
     ):
-        result = get_current_browser_route_user(request, db=db, token="sse-token")
-
-    assert result is user
-    browser_user.assert_not_called()
-
-
-def test_get_current_browser_route_user_rejects_bad_query_token():
-    request = SimpleNamespace(cookies={}, headers={})
-    db = object()
-    strategy = SimpleNamespace(validate_ws_token=lambda token, current_db: None)
-
-    with patch("zerg.dependencies.browser_route_auth._get_strategy", return_value=strategy):
         with pytest.raises(HTTPException) as exc_info:
-            get_current_browser_route_user(request, db=db, token="bad-token")
+            get_current_browser_route_user(request, db=object())
 
     assert exc_info.value.status_code == 401
-    assert exc_info.value.detail == "Invalid or expired token"
+    assert validated_tokens == []
+    assert "token" not in signature(get_current_browser_route_user).parameters

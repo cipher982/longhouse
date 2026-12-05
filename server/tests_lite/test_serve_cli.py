@@ -42,6 +42,13 @@ def _patch_serve(monkeypatch, tmp_path, *, config):
     uvicorn_calls: list[tuple[tuple, dict]] = []
     saved_configs: list[dict] = []
 
+    # serve writes these into the process environment. Record each one so the
+    # writes are undone after the test instead of leaking into later tests in
+    # the same worker (an https APP_PUBLIC_URL silences the plain-http warning).
+    for name in ("APP_PUBLIC_URL", "PUBLIC_SITE_URL", "LONGHOUSE_ALLOW_PUBLIC_NO_AUTH"):
+        monkeypatch.setenv(name, os.environ.get(name, ""))
+        if not os.environ[name]:
+            monkeypatch.delenv(name)
     monkeypatch.setattr(
         serve_cli,
         "_apply_lite_mode_defaults",
@@ -99,6 +106,7 @@ def test_serve_uses_saved_public_url_for_runtime_env(monkeypatch, tmp_path):
 
     assert os.environ["APP_PUBLIC_URL"] == "https://saved.example.com"
     assert os.environ["PUBLIC_SITE_URL"] == "https://saved.example.com"
+    assert os.environ["LONGHOUSE_ALLOW_PUBLIC_NO_AUTH"] == "1"
     assert saved_configs == []
     assert uvicorn_calls[0][1]["host"] == "0.0.0.0"
     assert uvicorn_calls[0][1]["ws_ping_interval"] is None

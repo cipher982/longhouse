@@ -19,6 +19,10 @@ def _same_host(origin: str, request: Request) -> bool:
 
 
 def _is_trusted_origin(request: Request, origin: str) -> bool:
+    # Origin equal to the request's own Host proves same-origin only while the
+    # Host name itself is trustworthy. With auth enabled a page on a foreign
+    # name holds no session cookie; with auth disabled HostGuardMiddleware
+    # rejects foreign names before any route runs.
     if origin == f"{request.url.scheme}://{request.url.netloc}":
         return True
     settings = get_settings()

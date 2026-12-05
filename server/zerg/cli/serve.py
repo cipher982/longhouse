@@ -696,6 +696,12 @@ def serve(
     if os.environ.get("LONGHOUSE_ALLOW_PUBLIC_NO_AUTH", "").strip().lower() in ("1", "true", "yes", "on"):
         allow_public_no_auth = True
 
+    # The app reads the opt-in from the environment. Without it an auth-disabled
+    # server answers only localhost and IP-literal Host names, which also
+    # refuses a same-host proxy forwarding a public name to a loopback bind.
+    if allow_public_no_auth and auth_disabled:
+        os.environ["LONGHOUSE_ALLOW_PUBLIC_NO_AUTH"] = "1"
+
     if public_intent and auth_disabled:
         if allow_public_no_auth:
             typer.secho(

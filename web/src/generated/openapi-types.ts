@@ -11360,10 +11360,7 @@ export interface operations {
     };
     upload_bug_report_reports_post: {
         parameters: {
-            query?: {
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
@@ -11696,8 +11693,6 @@ export interface operations {
             query?: {
                 /** @description Owner-scoped media URL token minted into served media URLs. */
                 mt?: string | null;
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
             };
             header?: never;
             path: {
@@ -11732,8 +11727,6 @@ export interface operations {
             query?: {
                 /** @description Owner-scoped media URL token minted into served media URLs. */
                 mt?: string | null;
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
             };
             header?: never;
             path: {
@@ -11765,10 +11758,7 @@ export interface operations {
     };
     send_to_live_session_sessions__session_id__send_live_post: {
         parameters: {
-            query?: {
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
-            };
+            query?: never;
             header?: never;
             path: {
                 session_id: string;
@@ -11803,10 +11793,7 @@ export interface operations {
     };
     interrupt_live_session_sessions__session_id__interrupt_live_post: {
         parameters: {
-            query?: {
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
-            };
+            query?: never;
             header?: never;
             path: {
                 session_id: string;
@@ -11837,10 +11824,7 @@ export interface operations {
     };
     interrupt_current_console_turn_sessions__session_id__turns_current_interrupt_post: {
         parameters: {
-            query?: {
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
-            };
+            query?: never;
             header?: never;
             path: {
                 session_id: string;
@@ -11871,10 +11855,7 @@ export interface operations {
     };
     terminate_live_session_sessions__session_id__terminate_live_post: {
         parameters: {
-            query?: {
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
-            };
+            query?: never;
             header?: never;
             path: {
                 session_id: string;
@@ -11907,8 +11888,6 @@ export interface operations {
         parameters: {
             query?: {
                 status_filter?: string | null;
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
             };
             header?: never;
             path: {
@@ -11940,10 +11919,7 @@ export interface operations {
     };
     respond_to_pause_request_endpoint_sessions__session_id__pause_requests__pause_request_id__response_post: {
         parameters: {
-            query?: {
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
-            };
+            query?: never;
             header?: never;
             path: {
                 session_id: string;
@@ -12012,10 +11988,7 @@ export interface operations {
     };
     create_console_session_endpoint_sessions_console_post: {
         parameters: {
-            query?: {
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
@@ -12048,10 +12021,7 @@ export interface operations {
     };
     create_session_branch_endpoint_sessions__session_id__branches_post: {
         parameters: {
-            query?: {
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
-            };
+            query?: never;
             header?: never;
             path: {
                 session_id: string;
@@ -12086,10 +12056,7 @@ export interface operations {
     };
     get_session_lock_status_sessions__session_id__lock_get: {
         parameters: {
-            query?: {
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
-            };
+            query?: never;
             header?: never;
             path: {
                 session_id: string;
@@ -12120,10 +12087,7 @@ export interface operations {
     };
     force_release_lock_sessions__session_id__lock_delete: {
         parameters: {
-            query?: {
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
-            };
+            query?: never;
             header?: never;
             path: {
                 session_id: string;
@@ -12156,10 +12120,7 @@ export interface operations {
     };
     create_session_input_endpoint_sessions__session_id__input_post: {
         parameters: {
-            query?: {
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
-            };
+            query?: never;
             header?: never;
             path: {
                 session_id: string;
@@ -12197,8 +12158,6 @@ export interface operations {
             query?: {
                 /** @description Return only the receipt for this client request identity. */
                 client_request_id?: string | null;
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
             };
             header?: never;
             path: {
@@ -12230,10 +12189,7 @@ export interface operations {
     };
     cancel_live_session_input_endpoint_sessions__session_id__inputs_live__live_input_id__delete: {
         parameters: {
-            query?: {
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
-            };
+            query?: never;
             header?: never;
             path: {
                 session_id: string;
@@ -12267,10 +12223,7 @@ export interface operations {
     };
     cancel_session_input_endpoint_sessions__session_id__inputs__input_id__delete: {
         parameters: {
-            query?: {
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
-            };
+            query?: never;
             header?: never;
             path: {
                 session_id: string;
@@ -12536,10 +12489,7 @@ export interface operations {
     };
     create_session_input_with_attachments_sessions__session_id__inputs_multipart_post: {
         parameters: {
-            query?: {
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
-            };
+            query?: never;
             header?: {
                 "user-agent"?: string | null;
             };
@@ -12579,8 +12529,6 @@ export interface operations {
             query?: {
                 /** @description Signed read credential minted into the thumbnail URL. */
                 mt?: string | null;
-                /** @description Optional JWT token (used by EventSource/SSE which can't send Authorization headers). */
-                token?: string | null;
             };
             header?: never;
             path: {

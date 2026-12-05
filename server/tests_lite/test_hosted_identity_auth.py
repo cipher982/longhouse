@@ -498,14 +498,12 @@ def test_unverified_cp_email_cannot_link_existing_hosted_user(monkeypatch, db_se
 
 
 def test_hosted_browser_route_rejects_query_jwt(monkeypatch, db_session):
-    monkeypatch.setattr(
-        "zerg.dependencies.browser_route_auth.get_settings",
-        lambda: SimpleNamespace(control_plane_url="https://control.longhouse.ai"),
-    )
-    request = Request({"type": "http", "method": "GET", "path": "/", "headers": [], "query_string": b""})
+    monkeypatch.setattr(browser_auth, "get_settings", lambda: SimpleNamespace(control_plane_url="https://control.longhouse.ai"))
+    monkeypatch.setattr(browser_auth.auth_deps, "AUTH_DISABLED", False)
+    request = Request({"type": "http", "method": "GET", "path": "/", "headers": [], "query_string": b"token=header.payload.signature"})
 
     with pytest.raises(HTTPException) as exc:
-        get_current_browser_route_user(request, db_session, token="header.payload.signature")
+        get_current_browser_route_user(request, db_session)
 
     assert exc.value.status_code == 401
 

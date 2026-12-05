@@ -10,9 +10,7 @@ from fastapi import status
 
 from zerg.auth.caller import Caller
 from zerg.auth.media_url_tokens import parse_media_url_token
-from zerg.config import get_settings
 from zerg.dependencies.auth import _auth_compat_db
-from zerg.dependencies.auth import _get_strategy
 from zerg.dependencies.browser_auth import _get_browser_session_user
 from zerg.dependencies.browser_auth import get_current_browser_user
 from zerg.dependencies.form_post_origin import require_browser_auth_header
@@ -21,27 +19,13 @@ from zerg.dependencies.form_post_origin import require_browser_auth_header
 def get_current_browser_route_user(
     request: Request,
     db=Depends(_auth_compat_db),
-    token: str | None = Query(
-        None,
-        description="Optional JWT token (used by EventSource/SSE which can't send Authorization headers).",
-    ),
 ):
-    """Resolve the authenticated browser user for routes that also support SSE tokens."""
-    request_method = getattr(request, "method", "GET").upper()
-    if token:
-        if request_method in {"POST", "PUT", "PATCH", "DELETE"}:
-            require_browser_auth_header(request)
-        if getattr(get_settings(), "control_plane_url", None) and not token.startswith("zdt_"):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Query tokens are not valid for hosted user auth",
-            )
-        user = _get_strategy().validate_ws_token(token, db)
-        if user is not None:
-            return user
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+    """Resolve the authenticated browser user for browser-owned routes.
 
-    if request_method in {"POST", "PUT", "PATCH", "DELETE"}:
+    Credentials come from the session cookie or an Authorization header, never
+    from the query string: URLs end up in proxy logs and browser history.
+    """
+    if getattr(request, "method", "GET").upper() in {"POST", "PUT", "PATCH", "DELETE"}:
         require_browser_auth_header(request)
     return get_current_browser_user(request, db)
 
@@ -49,7 +33,7 @@ def get_current_browser_route_user(
 def get_current_browser_route_caller(
     user=Depends(get_current_browser_route_user),
 ) -> Caller:
-    """Resolve the SSE-capable browser credential to the shared caller type."""
+    """Resolve the browser credential to the shared caller type."""
 
     try:
         owner_id = int(user.id)
@@ -63,20 +47,11 @@ def get_current_browser_route_caller(
 
 def get_optional_browser_route_caller(
     request: Request,
-    token: str | None = Query(
-        None,
-        description="Optional JWT token (used by EventSource/SSE which can't send Authorization headers).",
-    ),
     db=Depends(_auth_compat_db),
 ) -> Caller | None:
     """Resolve the browser credential when the request carries one, else None."""
 
-    if token:
-        if getattr(get_settings(), "control_plane_url", None) and not token.startswith("zdt_"):
-            return None
-        user = _get_strategy().validate_ws_token(token, db)
-    else:
-        user = _get_browser_session_user(request, db)
+    user = _get_browser_session_user(request, db)
     if user is None:
         return None
     try:

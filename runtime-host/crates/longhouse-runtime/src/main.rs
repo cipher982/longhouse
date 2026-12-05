@@ -10,6 +10,7 @@
 //! - Transparent fallback reverse proxy for all unmigrated routes
 
 mod auth;
+mod host_guard;
 
 use anyhow::Result;
 use auth::{authenticate_headers, AuthConfig, AuthOutcome};
@@ -680,6 +681,9 @@ async fn main() -> Result<()> {
             cli.bind
         );
     }
+    // With auth disabled, answer only localhost and IP-literal Host names
+    // unless the operator opted into public no-auth serving.
+    let enforce_local_host = cli.auth_disabled && !cli.allow_public_no_auth;
     let catalog = CatalogClient::new(
         &cli.catalog_socket,
         cli.reader_socket.as_deref(),
@@ -711,7 +715,11 @@ async fn main() -> Result<()> {
         )
         .route("/_rust/metrics", get(metrics_handler))
         .fallback(proxy_fallback)
-        .with_state(state);
+        .with_state(state)
+        .layer(axum::middleware::from_fn_with_state(
+            enforce_local_host,
+            host_guard::host_guard,
+        ));
 
     let listener = tokio::net::TcpListener::bind(cli.bind).await?;
     tracing::info!(bind = %cli.bind, "longhouse-runtime listening");

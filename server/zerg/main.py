@@ -271,6 +271,11 @@ from zerg.middleware.safe_error_response import SafeErrorResponseMiddleware
 
 app.add_middleware(SafeErrorResponseMiddleware, cors_origins=cors_origins)
 
+from zerg.middleware.host_guard import HostGuardMiddleware
+from zerg.middleware.host_guard import public_no_auth_opted_in
+
+app.add_middleware(HostGuardMiddleware, allow_any_host=_settings.demo_mode or public_no_auth_opted_in())
+
 from zerg.middleware.security_headers import SecurityHeadersMiddleware
 
 app.add_middleware(SecurityHeadersMiddleware, analytics_script_src=_settings.umami_script_src)

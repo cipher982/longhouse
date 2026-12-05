@@ -13,6 +13,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from zerg.config import get_settings
+from zerg.middleware.host_guard import is_direct_loopback_request
 
 router = APIRouter(tags=["health"])
 
@@ -99,10 +100,11 @@ def _request_is_trusted(request: Request) -> bool:
     # origin. When a public URL/domain is configured (the documented Caddy
     # `reverse_proxy 127.0.0.1:8080` topology), proxied public requests arrive
     # from 127.0.0.1 too, so loopback is no longer a safe trust signal — fall
-    # through to the explicit token/admin checks instead.
-    client_host = request.client.host if request.client else None
+    # through to the explicit token/admin checks instead. Without a public URL
+    # a same-host proxy is still possible, so a forwarded request or a foreign
+    # Host name is never treated as a local operator.
     public_origin_configured = bool(settings.public_site_url or settings.app_public_url or settings.public_api_url)
-    if not public_origin_configured and client_host in ("127.0.0.1", "::1", "localhost"):
+    if not public_origin_configured and is_direct_loopback_request(request):
         return True
 
     # NB: `auth_disabled` does NOT grant trust on its own — a --allow-public-no-auth

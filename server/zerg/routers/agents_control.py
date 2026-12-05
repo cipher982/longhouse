@@ -207,6 +207,13 @@ async def machine_control_websocket(websocket: WebSocket) -> None:
     runtime_admission_held = False
 
     try:
+        # Only a Machine Agent may hold this socket, and Machine Agents are
+        # native clients that send no Origin. An Origin means a browser page
+        # opened it; with auth disabled it would otherwise take over a machine.
+        if websocket.headers.get("origin") is not None:
+            await _close_control_ws(websocket, reason="Browser origins may not open the machine control channel")
+            return
+
         if not settings.testing and not settings.single_tenant:
             await _close_control_ws(websocket, code=1011, reason="Multi-tenant agents control is not implemented")
             return

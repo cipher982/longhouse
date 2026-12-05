@@ -636,7 +636,8 @@ def test_full_app_requires_storage_v2_in_subprocess_without_testing_flag(tmp_pat
         ):
             from zerg.main import app
 
-            with TestClient(app) as client:
+            # Production mode with auth disabled answers only local Host names.
+            with TestClient(app, base_url="http://localhost") as client:
                 ingest = client.post("/api/agents/ingest", content=json.dumps(payload))
                 print("ingest", ingest.status_code, ingest.text)
                 if ingest.status_code != 404:

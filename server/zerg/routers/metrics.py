@@ -14,6 +14,7 @@ from fastapi import Response
 from fastapi import status
 
 from zerg.config import get_settings
+from zerg.middleware.host_guard import is_direct_loopback_request
 
 # The import might fail in extremely minimal test environments where the
 # optional dependency was skipped.  In that case we still register the route
@@ -27,16 +28,17 @@ logger = logging.getLogger(__name__)
 def _metrics_access_allowed(request: Request) -> bool:
     """Gate /metrics so it is not a public scrape/info-leak + DB-load surface.
 
-    Allowed for: loopback callers (only when no public origin is configured — a
-    reverse proxy makes public traffic look loopback), a caller presenting
+    Allowed for: direct loopback callers (only when no public origin is
+    configured, and never for a forwarded request or a foreign Host name, since
+    a reverse proxy makes public traffic look loopback), a caller presenting
     LONGHOUSE_METRICS_TOKEN (Authorization: Bearer / X-Metrics-Token), or the
-    internal API secret. Otherwise denied. auth_disabled is NOT a remote bypass.
+    internal API secret. Otherwise denied. auth_disabled is NOT a remote bypass,
+    which is why HostGuardMiddleware leaves this path to this gate.
     """
     settings = get_settings()
 
-    client_host = request.client.host if request.client else None
     public_origin_configured = bool(settings.public_site_url or settings.app_public_url or settings.public_api_url)
-    if not public_origin_configured and client_host in ("127.0.0.1", "::1", "localhost"):
+    if not public_origin_configured and is_direct_loopback_request(request):
         return True
 
     metrics_token = os.environ.get("LONGHOUSE_METRICS_TOKEN", "").strip()
