@@ -7329,6 +7329,59 @@ fn extract_antigravity_record(
         }
     }
 
+    // When a MODEL `*_RESPONSE` record carries both assistant text and tool
+    // calls (e.g. answering a user question while starting edits), emit the
+    // assistant prose before the tool calls, matching how the model generates
+    // them and keeping the answer adjacent to the user's message.
+    let is_assistant_response = source == "MODEL" && event_type.ends_with("_RESPONSE");
+    if is_assistant_response {
+        if let Some(text) = obj
+            .content
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            let item = if event_type == "PLANNER_RESPONSE" {
+                let calls_tools = obj
+                    .tool_calls
+                    .as_ref()
+                    .is_some_and(|calls| !calls.is_empty());
+                ItemFacts::phase(
+                    if calls_tools {
+                        Phase::Commentary
+                    } else {
+                        Phase::Final
+                    },
+                    PhaseSource::Derived,
+                )
+            } else {
+                ItemFacts::default()
+            };
+            events.push(ParsedEvent {
+                item,
+                parent_uuid: None,
+                uuid: antigravity_uuid(obj, line_offset, "content"),
+                session_id: session_id.to_string(),
+                timestamp,
+                role: Role::Assistant,
+                content_text: Some(text.to_string()),
+                tool_name: None,
+                tool_input_json: None,
+                tool_output_text: None,
+                tool_call_id: None,
+                source_offset: line_offset,
+                raw_type: "antigravity_assistant".to_string(),
+                raw_line: if emitted_raw_line {
+                    None
+                } else {
+                    emitted_raw_line = true;
+                    Some(raw_line.to_string())
+                },
+            });
+        }
+    }
+
     let mut emitted_calls_this_record = false;
     if let Some(tool_calls) = obj.tool_calls.as_ref() {
         // A new planner supersedes any prior unconsumed call.
@@ -7473,176 +7526,162 @@ fn extract_antigravity_record(
     };
     let result_tool_call_id = result_call.as_ref().map(|call| call.id.clone());
 
-    if let Some(content) = obj.content.as_ref().and_then(Value::as_str) {
-        let text = content.trim();
-        if text.is_empty() {
-            return;
-        }
-        if let Some(call) = result_call
-            .as_ref()
-            .filter(|call| antigravity_is_spawn_tool(&call.name))
-        {
-            let spawn_mode = if antigravity_is_swarm_tool(&call.name) {
-                match call.action.as_deref() {
-                    Some(action) if !action.eq_ignore_ascii_case("add") => None,
-                    Some(_) => Some(AntigravitySpawnMode::Swarm {
-                        action_is_add: true,
-                    }),
-                    None => Some(AntigravitySpawnMode::Swarm {
-                        action_is_add: false,
-                    }),
-                }
-            } else {
-                Some(AntigravitySpawnMode::InvokeSubagent)
-            };
-            let children = spawn_mode
-                .map(|mode| antigravity_spawn_children(text, source, &call.id, session_id, mode))
-                .unwrap_or_default();
-            if !children.is_empty() {
-                if let Some(at) = obj
-                    .created_at
-                    .as_deref()
-                    .or(obj.timestamp.as_deref())
-                    .and_then(parse_timestamp)
-                {
-                    push_bounded_provider_fact(
-                        facts,
-                        "delegation.spawn",
-                        at,
-                        line_offset,
-                        json!({ "children": children }),
-                    );
-                }
+    if !is_assistant_response {
+        if let Some(content) = obj.content.as_ref().and_then(Value::as_str) {
+            let text = content.trim();
+            if text.is_empty() {
+                return;
             }
-        }
-        let is_assistant = source == "MODEL" && event_type.ends_with("_RESPONSE");
-        // SYSTEM_SDK is the harness's own injected context (PreInvocation
-        // hooks); like SYSTEM it is a message to the model, never a tool result.
-        let role = if is_assistant {
-            Role::Assistant
-        } else if source == "SYSTEM" || source == "SYSTEM_SDK" {
-            Role::System
-        } else {
-            Role::Tool
-        };
-        let is_tool_role = matches!(role, Role::Tool);
-        let tool_call_id = result_tool_call_id;
-
-        let notice = matches!(role, Role::System)
-            .then(|| antigravity_task_notice(text))
-            .flatten();
-        let (content_text, tool_name, tool_output_text, raw_type) = match &role {
-            Role::Tool => (
-                None,
-                // A paired result is the call's result: name it for the call.
-                // The record's own type (`GENERIC` for most tools) names nothing.
-                Some(
-                    result_call
-                        .as_ref()
-                        .map(|call| call.name.clone())
-                        .unwrap_or_else(|| antigravity_tool_name_from_type(event_type)),
-                ),
-                Some(antigravity_strip_result_header(text).to_string()),
-                "antigravity_tool_result",
-            ),
-            Role::System => match &notice {
-                Some(notice) => (
-                    Some(notice.body.to_string()),
-                    None,
-                    None,
-                    "antigravity_task_notification",
-                ),
-                None => (Some(text.to_string()), None, None, "antigravity_system"),
-            },
-            _ => (Some(text.to_string()), None, None, "antigravity_assistant"),
-        };
-        if let Some(notice) = &notice {
-            antigravity_task_notice_facts(notice, timestamp, line_offset, facts);
-        } else if matches!(role, Role::System) && antigravity_all_tasks_stopped(text) {
-            // The runtime restarted and dropped every background task without a
-            // notice for each; `*` ends every task started before this point.
-            push_bounded_provider_fact(
-                facts,
-                "delegation.task_notification",
-                timestamp,
-                line_offset,
-                json!({
-                    "task_id": "*",
-                    "status": "cancelled",
-                    "source": "antigravity_all_tasks_stopped",
-                }),
-            );
-        }
-        if let (true, Some(call)) = (is_tool_role, result_call.as_ref()) {
-            antigravity_task_status_fact(call, text, timestamp, line_offset, facts);
-        }
-        // Antigravity names no phase: a planner step that calls tools narrates
-        // the work, and one that calls none is the answer.
-        let item = if raw_type == "antigravity_assistant" && event_type == "PLANNER_RESPONSE" {
-            let calls_tools = obj
-                .tool_calls
+            if let Some(call) = result_call
                 .as_ref()
-                .is_some_and(|calls| !calls.is_empty());
-            ItemFacts::phase(
-                if calls_tools {
-                    Phase::Commentary
+                .filter(|call| antigravity_is_spawn_tool(&call.name))
+            {
+                let spawn_mode = if antigravity_is_swarm_tool(&call.name) {
+                    match call.action.as_deref() {
+                        Some(action) if !action.eq_ignore_ascii_case("add") => None,
+                        Some(_) => Some(AntigravitySpawnMode::Swarm {
+                            action_is_add: true,
+                        }),
+                        None => Some(AntigravitySpawnMode::Swarm {
+                            action_is_add: false,
+                        }),
+                    }
                 } else {
-                    Phase::Final
-                },
-                PhaseSource::Derived,
-            )
-        } else if is_tool_role {
-            match antigravity_status(obj) {
-                Some("ERROR") => ItemFacts::tool_outcome(ToolOutcome::Failed),
-                Some("RUNNING") => {
-                    match (result_call.as_ref(), antigravity_background_task_id(text)) {
-                        (Some(call), Some(task_id)) => {
-                            antigravity_task_started_facts(
-                                call,
-                                &task_id,
-                                text,
-                                timestamp,
-                                line_offset,
-                                facts,
-                            );
-                            ItemFacts::tool_outcome(ToolOutcome::Background)
-                        }
-                        _ => ItemFacts::default(),
+                    Some(AntigravitySpawnMode::InvokeSubagent)
+                };
+                let children = spawn_mode
+                    .map(|mode| {
+                        antigravity_spawn_children(text, source, &call.id, session_id, mode)
+                    })
+                    .unwrap_or_default();
+                if !children.is_empty() {
+                    if let Some(at) = obj
+                        .created_at
+                        .as_deref()
+                        .or(obj.timestamp.as_deref())
+                        .and_then(parse_timestamp)
+                    {
+                        push_bounded_provider_fact(
+                            facts,
+                            "delegation.spawn",
+                            at,
+                            line_offset,
+                            json!({ "children": children }),
+                        );
                     }
                 }
-                _ => ItemFacts::default(),
             }
-        } else {
-            ItemFacts::default()
-        };
-        events.push(ParsedEvent {
-            item,
-            parent_uuid: None,
-            uuid: antigravity_uuid(
-                obj,
-                line_offset,
-                if is_tool_role {
-                    "tool-result"
-                } else {
-                    "content"
-                },
-            ),
-            session_id: session_id.to_string(),
-            timestamp,
-            role,
-            content_text,
-            tool_name,
-            tool_input_json: None,
-            tool_output_text,
-            tool_call_id,
-            source_offset: line_offset,
-            raw_type: raw_type.to_string(),
-            raw_line: if emitted_raw_line {
-                None
+            // SYSTEM_SDK is the harness's own injected context (PreInvocation
+            // hooks); like SYSTEM it is a message to the model, never a tool result.
+            let role = if source == "SYSTEM" || source == "SYSTEM_SDK" {
+                Role::System
             } else {
-                Some(raw_line.to_string())
-            },
-        });
+                Role::Tool
+            };
+            let is_tool_role = matches!(role, Role::Tool);
+            let tool_call_id = result_tool_call_id;
+
+            let notice = matches!(role, Role::System)
+                .then(|| antigravity_task_notice(text))
+                .flatten();
+            let (content_text, tool_name, tool_output_text, raw_type) = match &role {
+                Role::Tool => (
+                    None,
+                    // A paired result is the call's result: name it for the call.
+                    // The record's own type (`GENERIC` for most tools) names nothing.
+                    Some(
+                        result_call
+                            .as_ref()
+                            .map(|call| call.name.clone())
+                            .unwrap_or_else(|| antigravity_tool_name_from_type(event_type)),
+                    ),
+                    Some(antigravity_strip_result_header(text).to_string()),
+                    "antigravity_tool_result",
+                ),
+                Role::System => match &notice {
+                    Some(notice) => (
+                        Some(notice.body.to_string()),
+                        None,
+                        None,
+                        "antigravity_task_notification",
+                    ),
+                    None => (Some(text.to_string()), None, None, "antigravity_system"),
+                },
+                _ => return,
+            };
+            if let Some(notice) = &notice {
+                antigravity_task_notice_facts(notice, timestamp, line_offset, facts);
+            } else if matches!(role, Role::System) && antigravity_all_tasks_stopped(text) {
+                // The runtime restarted and dropped every background task without a
+                // notice for each; `*` ends every task started before this point.
+                push_bounded_provider_fact(
+                    facts,
+                    "delegation.task_notification",
+                    timestamp,
+                    line_offset,
+                    json!({
+                        "task_id": "*",
+                        "status": "cancelled",
+                        "source": "antigravity_all_tasks_stopped",
+                    }),
+                );
+            }
+            if let (true, Some(call)) = (is_tool_role, result_call.as_ref()) {
+                antigravity_task_status_fact(call, text, timestamp, line_offset, facts);
+            }
+            let item = if is_tool_role {
+                match antigravity_status(obj) {
+                    Some("ERROR") => ItemFacts::tool_outcome(ToolOutcome::Failed),
+                    Some("RUNNING") => {
+                        match (result_call.as_ref(), antigravity_background_task_id(text)) {
+                            (Some(call), Some(task_id)) => {
+                                antigravity_task_started_facts(
+                                    call,
+                                    &task_id,
+                                    text,
+                                    timestamp,
+                                    line_offset,
+                                    facts,
+                                );
+                                ItemFacts::tool_outcome(ToolOutcome::Background)
+                            }
+                            _ => ItemFacts::default(),
+                        }
+                    }
+                    _ => ItemFacts::default(),
+                }
+            } else {
+                ItemFacts::default()
+            };
+            events.push(ParsedEvent {
+                item,
+                parent_uuid: None,
+                uuid: antigravity_uuid(
+                    obj,
+                    line_offset,
+                    if is_tool_role {
+                        "tool-result"
+                    } else {
+                        "content"
+                    },
+                ),
+                session_id: session_id.to_string(),
+                timestamp,
+                role,
+                content_text,
+                tool_name,
+                tool_input_json: None,
+                tool_output_text,
+                tool_call_id,
+                source_offset: line_offset,
+                raw_type: raw_type.to_string(),
+                raw_line: if emitted_raw_line {
+                    None
+                } else {
+                    Some(raw_line.to_string())
+                },
+            });
+        }
     }
 }
 
@@ -13777,6 +13816,63 @@ please research the steering shaft options"#;
         let result = parse_session_file(&path, 0).unwrap();
         let tool = result.events.iter().find(|e| e.role == Role::Tool).unwrap();
         assert_eq!(tool.tool_call_id, None);
+    }
+
+    #[test]
+    fn test_antigravity_planner_emits_assistant_text_before_tool_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        let conversation_id = "77777777-7777-4777-8777-777777777777";
+        let lines = [
+            serde_json::json!({
+                "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+                "created_at": "2026-12-05T20:40:00Z",
+                "content": "<USER_REQUEST>\nWhy did it memorize?\n</USER_REQUEST>"
+            })
+            .to_string(),
+            serde_json::json!({
+                "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                "created_at": "2026-12-05T20:40:05Z",
+                "thinking": "Answer clearly and edit the file.",
+                "content": "Here is the full answer.\n\n### 1. Memorization\nLooping over one path hurts.",
+                "tool_calls": [{"name": "edit_file", "args": {"Path": "/repo/a.py"}}]
+            })
+            .to_string(),
+            serde_json::json!({
+                "step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+                "created_at": "2026-12-05T20:40:06Z",
+                "content": "Edited /repo/a.py"
+            })
+            .to_string(),
+        ];
+        let path = write_antigravity_transcript(dir.path(), conversation_id, &lines);
+
+        let result = parse_session_file(&path, 0).unwrap();
+        let raw_types: Vec<&str> = result.events.iter().map(|e| e.raw_type.as_str()).collect();
+        assert_eq!(
+            raw_types,
+            vec![
+                "antigravity_user",
+                "antigravity_thinking",
+                "antigravity_assistant",
+                "antigravity_tool_call",
+                "antigravity_tool_result",
+            ]
+        );
+        let assistant = &result.events[2];
+        assert_eq!(assistant.item.phase, Some(Phase::Commentary));
+        assert_eq!(
+            assistant.content_text.as_deref(),
+            Some("Here is the full answer.\n\n### 1. Memorization\nLooping over one path hurts.")
+        );
+        // Only the first event emitted for step 1 carries the raw_line payload.
+        assert!(result.events[1].raw_line.is_some());
+        assert!(result.events[2].raw_line.is_none());
+        assert!(result.events[3].raw_line.is_none());
+        // Tool result still pairs with the tool call emitted on step 1.
+        assert_eq!(
+            result.events[4].tool_call_id.as_deref(),
+            Some("antigravity-1-0")
+        );
     }
 
     #[test]

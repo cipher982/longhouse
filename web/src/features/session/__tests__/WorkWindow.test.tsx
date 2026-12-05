@@ -23,9 +23,9 @@ function event(id: number, overrides: Partial<AgentEvent>): AgentEvent {
   };
 }
 
-const message = (id: number, role: "user" | "assistant", text: string): TimelineItem => ({
+const message = (id: number, role: "user" | "assistant", text: string, over: Partial<AgentEvent> = {}): TimelineItem => ({
   kind: "message",
-  event: event(id, { role, content_text: text }),
+  event: event(id, { role, content_text: text, ...over }),
 });
 
 const thought = (id: number, text: string): TimelineItem => ({
@@ -139,33 +139,39 @@ describe("work window", () => {
     expect(screen.getByText("The disk filled up.")).toBeInTheDocument();
   });
 
-  it("takes the agent's updates between calls into the work, upright, and keeps the reply a message", () => {
+  it("keeps assistant commentary visible between work stretches and never folds it into work", () => {
     const items = [
       ...turn.slice(0, 3),
-      message(5, "assistant", "The disk is full; checking which run filled it."),
+      message(5, "assistant", "The disk is full; checking which run filled it.", { message_phase: "commentary" }),
       bash(6, "du -sh /mnt/data/*", "120G runs"),
       message(9, "assistant", "The parity run's cache filled the disk."),
     ];
     render(pane(items));
-    expect(screen.getAllByTestId("session-work-row")).toHaveLength(1);
-    expect(screen.queryByText("The disk is full; checking which run filled it.")).toBeNull();
+    expect(screen.getAllByTestId("session-work-row")).toHaveLength(2);
+    expect(screen.getByText("The disk is full; checking which run filled it.")).toBeInTheDocument();
     expect(screen.getByText("The parity run's cache filled the disk.")).toBeInTheDocument();
   });
 
-  it("holds the newest text in the window while the agent works, as a reply once it stops", () => {
-    const items = [...turn.slice(0, 3), message(5, "assistant", "The disk is full; checking which run filled it.")];
-    const view = render(pane(items, working));
-    const said = screen.getByTestId("session-work-said");
-    expect(said).toHaveTextContent("The disk is full; checking which run filled it.");
-    expect(said.querySelector(".tl-work-window__said--update")).not.toBeNull();
-    view.rerender(pane(items, null));
-    expect(screen.queryByTestId("session-work-window")).toBeNull();
-    expect(screen.getByText("The disk is full; checking which run filled it.")).toBeInTheDocument();
+  it("keeps a substantive mid-turn answer visible even when tool calls follow it", () => {
+    const answer =
+      "Here are plain-English answers to your questions.\n\n### 1. Memorization\nLooping over one route causes memorization; stratified sampling avoids it.";
+    const items = [
+      turn[0],
+      message(4, "assistant", answer, { message_phase: "commentary" }),
+      bash(5, "pytest tests/", "40 passed"),
+      message(6, "assistant", "Tests passed and pushed."),
+    ];
+    render(pane(items));
+    expect(screen.getByText(/Here are plain-English answers to your questions\./)).toBeInTheDocument();
+    expect(screen.getByText(/Looping over one route causes memorization/)).toBeInTheDocument();
+    expect(screen.getAllByTestId("session-work-row")).toHaveLength(1);
+    expect(screen.getByText("Tests passed and pushed.")).toBeInTheDocument();
   });
 
-  it("never moves text it drew as a message into the work", () => {
+  it("renders assistant text as a message even while the agent is still working", () => {
     const items = [...turn.slice(0, 3), message(5, "assistant", "The disk is full; checking which run filled it.")];
-    const view = render(pane(items));
+    const view = render(pane(items, working));
+    expect(screen.queryByTestId("session-work-window")).toBeNull();
     expect(screen.getByText("The disk is full; checking which run filled it.")).toBeInTheDocument();
     view.rerender(pane([...items, bash(6, "du -sh /mnt/data/*", null)], working));
     expect(screen.getByText("The disk is full; checking which run filled it.")).toBeInTheDocument();
@@ -195,11 +201,11 @@ describe("saidOf", () => {
     expect(saidOf(withheld)).toBeNull();
   });
 
-  it("shows where long raw thinking is going, and an update from its start", () => {
+  it("shows where long raw thinking is going and ignores assistant messages", () => {
     const long = `${"Reading the config. ".repeat(30)}The builder stage is declared mid-file. That is the cycle.`;
     const tail = saidOf(thought(3, long))?.text ?? "";
     expect(tail.endsWith("The builder stage is declared mid-file. That is the cycle.")).toBe(true);
     expect(tail.length).toBeLessThanOrEqual(240);
-    expect(saidOf(message(4, "assistant", "Found it. The cache filled the disk."))).toMatchObject({ kind: "update", text: "Found it. The cache filled the disk." });
+    expect(saidOf(message(4, "assistant", "Found it. The cache filled the disk."))).toBeNull();
   });
 });

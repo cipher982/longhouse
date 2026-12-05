@@ -61,7 +61,6 @@ import {
   messagePhase,
   isBareWithheldReasoning,
   narrationTrail,
-  agentUpdates,
   foldWork,
   type FoldedItem,
   type WorkStretch,
@@ -89,8 +88,6 @@ import { hasLiteBodies, useFullToolInteraction, useToolBodyPrefetch } from "./li
 import type { AgentEvent, AgentEventMediaRef, AgentEventTurnEnd } from "@/shared/api/agents";
 import { errorDetails } from "@/shared/ui/errorDetails";
 import { WorkRow } from "./WorkRow";
-import { sessionIsWorking } from "@/shared/session/sessionStatus";
-import { useWallClock } from "@/shared/hooks/useWallClock";
 import { useHeartbeat } from "@/shared/hooks/useHeartbeat";
 import { RowHead, TargetAside } from "./RowHead";
 import { parseUTC } from "@/shared/lib/dateUtils";
@@ -2220,28 +2217,6 @@ export const TimelinePane = memo(function TimelinePane({
     committedPreviewSignaturesRef.current = new Set(allLivePreviewSignatures);
   }, [allLivePreviewSignatures]);
 
-  // Whether the agent still works, on the served work claim alone: while it
-  // does, its newest text is an update in the work row, not yet the reply.
-  const workFacts = liveness?.facts ?? null;
-  const workRenderMs = Date.now();
-  const workClockMs = useWallClock(workRenderMs <= Date.parse(workFacts?.activity.valid_until ?? ""), 1_000);
-  const agentWorking = workFacts ? sessionIsWorking(workFacts, Math.max(workRenderMs, workClockMs)) : false;
-  // Agent text this page drew as a message. It stays one: a message never
-  // leaves the page for the work row.
-  const drawnRepliesRef = useRef(new Set<string>());
-  const drewReply = (item: TimelineItem) => {
-    if (item.kind !== "message" || item.event.role !== "assistant") return;
-    const text = squashText(item.event.content_text);
-    if (text) drawnRepliesRef.current.add(text);
-  };
-  const keptAsReply = (item: TimelineItem) => {
-    if (item.kind !== "message") return false;
-    const text = squashText(item.event.content_text);
-    if (!text) return false;
-    for (const drawn of drawnRepliesRef.current) if (drawn.startsWith(text) || text.startsWith(drawn)) return true;
-    return false;
-  };
-
   const outboxEntryIdentity = (entry: OutboxEntry) =>
     entry.clientRequestId ? sendKey(entry.clientRequestId) : entry.key;
   const preExistingMap = preExistingPreviewsBySendRef.current;
@@ -2324,14 +2299,6 @@ export const TimelinePane = memo(function TimelinePane({
   // A filter or a search reads individual rows.
   const foldsWork = eventFilter === "all" && !debouncedSearch.trim();
   flatRowsRef.current = !foldsWork;
-  // The agent's text that is work, not reply (agentUpdates). Live text at the
-  // tail folds with it when all of it is work; otherwise it stays as rows.
-  const updateIndexes = foldsWork
-    ? agentUpdates(filteredItems, { working: agentWorking, kept: keptAsReply })
-    : new Set<number>();
-  const foldedPreviews =
-    hasLivePreview &&
-    livePreviewItems.every((_item, offset) => updateIndexes.has(livePreviewStart + offset));
 
   function renderDurableRows(): ReactNode[] {
     const rows: ReactNode[] = [];
@@ -2369,13 +2336,12 @@ export const TimelinePane = memo(function TimelinePane({
     };
 
     const folded: FoldedItem[] = foldsWork
-      ? foldWork(foldedPreviews ? filteredItems : durableItems, {
+      ? foldWork(durableItems, {
           isMechanical: (item, index) => isTier3MechanicalItem(item, index, lastProgressIndex),
-          isUpdate: (_item, index) => updateIndexes.has(index),
         })
       : durableItems.map((item, index) => ({ kind: "item", item, index }));
     const tailStretch =
-      (foldedPreviews || livePreviewItems.length === 0) && folded.at(-1)?.kind === "work" ? folded.at(-1) : null;
+      livePreviewItems.length === 0 && folded.at(-1)?.kind === "work" ? folded.at(-1) : null;
     for (const entry of folded) {
       const item = entry.kind === "work" ? entry.stretch.items[0] : entry.item;
       const idx = entry.index;
@@ -2393,7 +2359,6 @@ export const TimelinePane = memo(function TimelinePane({
         tier3Run.push({ item, index: idx });
       } else {
         flushTier3Run();
-        drewReply(item);
         rows.push(renderTimelineItem(item, idx));
       }
     }
@@ -2447,15 +2412,10 @@ export const TimelinePane = memo(function TimelinePane({
   }
 
   function renderTail(): ReactNode[] {
-    // Text still arriving while the agent works is in the work row's window.
-    if (foldedPreviews) return tailOutbox.map(renderOutboxEntry);
     const placed = tailOutbox.map((entry) => ({ entry, at: tailPosition(entry) }));
     const sendsAt = (at: number) => placed.filter((send) => send.at === at).map((send) => renderOutboxEntry(send.entry));
     return [
-      ...livePreviewItems.flatMap((item, index) => {
-        drewReply(item);
-        return [...sendsAt(index), renderTimelineItem(item, livePreviewStart + index)];
-      }),
+      ...livePreviewItems.flatMap((item, index) => [...sendsAt(index), renderTimelineItem(item, livePreviewStart + index)]),
       ...sendsAt(livePreviewItems.length),
     ];
   }

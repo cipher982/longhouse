@@ -39,8 +39,8 @@ const BORDER_PX = 1;
 
 export interface Said {
   key: string;
-  /** A thought is the model to itself (dim, italic); an update is written to the reader. */
-  kind: "thought" | "update";
+  /** A thought is the model to itself (dim, italic). */
+  kind: "thought";
   /** The bold title some models open a thought with. */
   title: string | null;
   text: string;
@@ -48,21 +48,11 @@ export interface Said {
 
 const sentences = (text: string) => text.split(/(?<=[.!?])\s+(?=[A-Z"“([])/).map((s) => s.trim()).filter(Boolean);
 
-/** A thought or update as the window shows it: a title if it opens with one, and short text. */
+/** A thought as the window shows it: a title if it opens with one, and its newest sentences. */
 export function saidOf(item: TimelineItem): Said | null {
-  let kind: Said["kind"];
-  let raw: string;
-  if (item.kind === "reasoning") {
-    if (isBareWithheldReasoning(item.event)) return null;
-    kind = "thought";
-    raw = stripLegacyReasoningPrefix(item.event.content_text || "");
-  } else if (item.kind === "message" && item.event.role === "assistant") {
-    kind = "update";
-    raw = item.event.content_text || "";
-  } else {
-    return null;
-  }
-  raw = raw.trim();
+  if (item.kind !== "reasoning") return null;
+  if (isBareWithheldReasoning(item.event)) return null;
+  let raw = stripLegacyReasoningPrefix(item.event.content_text || "").trim();
   let title: string | null = null;
   const heading = raw.match(/^\*\*([^*\n]{3,80})\*\*\s*/);
   if (heading) {
@@ -70,14 +60,14 @@ export function saidOf(item: TimelineItem): Said | null {
     raw = raw.slice(heading[0].length);
   }
   let text = thoughtProse(raw).replace(/\s+/g, " ").trim();
-  if (kind === "thought" && text.length > LONG_THOUGHT) {
+  if (text.length > LONG_THOUGHT) {
     const all = sentences(text);
     let tail = "";
     for (let i = all.length - 1; i >= 0 && tail.length + all[i].length < TAIL_CHARS; i--) tail = tail ? `${all[i]} ${tail}` : all[i];
     text = tail || `${text.slice(0, TAIL_CHARS)}…`;
   }
   if (!text && !title) return null;
-  return { key: timelineItemIdentity(item), kind, title, text };
+  return { key: timelineItemIdentity(item), kind: "thought", title, text };
 }
 
 interface Call {

@@ -5194,9 +5194,6 @@ button.tl-task-stream__line {
   font-style: italic;
   color: rgba(246, 235, 214, 0.62);
 }
-.tl-work-window__said--update .tl-work-window__text {
-  color: rgba(246, 235, 214, 0.88);
-}
 .tl-work-window__ticker {
   position: absolute;
   left: 14px;
