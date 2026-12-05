@@ -83,7 +83,11 @@ fn input() -> anyhow::Result<Value> {
     std::io::stdin().read_to_end(&mut raw)?;
     Ok(serde_json::from_slice(&raw)?)
 }
+/// Replace a file through a sibling temp file and a rename. The hooks file is
+/// the user's: an existing one keeps its mode, a new one is created 0600
+/// (the facade's `machine_uninstall::write_atomic` does the same).
 pub(crate) fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     let parent = path
         .parent()
         .ok_or_else(|| std::io::Error::other("path has no parent"))?;
@@ -95,12 +99,23 @@ pub(crate) fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> std::io::Res
             .unwrap_or("cursor-hook"),
         Uuid::new_v4()
     ));
-    std::fs::write(&temporary, bytes)?;
-    if let Err(error) = std::fs::rename(&temporary, path) {
-        let _ = std::fs::remove_file(temporary);
-        return Err(error);
-    }
-    Ok(())
+    let existing = std::fs::metadata(path).ok().map(|meta| meta.permissions());
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&temporary).and_then(|mut file| {
+        file.write_all(bytes)?;
+        if let Some(permissions) = existing {
+            file.set_permissions(permissions)?;
+        }
+        Ok(())
+    });
+    written
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&temporary);
+        })
 }
 
 fn write(path: PathBuf, value: &Value) -> bool {
@@ -581,6 +596,25 @@ pub fn permission(event: &str) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn configure_keeps_the_hooks_file_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let cursor_dir = temp.path().join(".cursor");
+        let hooks = cursor_dir.join("hooks.json");
+        let mode = || std::fs::metadata(&hooks).unwrap().permissions().mode() & 0o777;
+        configure(Some(cursor_dir.clone())).unwrap();
+        assert_eq!(mode(), 0o600, "a new hooks.json is owner-only");
+        std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(0o640)).unwrap();
+        configure(Some(cursor_dir.clone())).unwrap();
+        assert_eq!(mode(), 0o640);
+        let config: Value = serde_json::from_slice(&std::fs::read(&hooks).unwrap()).unwrap();
+        assert!(config["hooks"]
+            .to_string()
+            .contains("cursor-lifecycle-hook"));
+    }
 
     #[test]
     fn conversation_rotation_preserves_history_and_updates_active_state() {

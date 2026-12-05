@@ -516,7 +516,12 @@ fn remove_provider_hooks(layout: &Layout, apply: bool) -> Vec<Outcome> {
     outcomes
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Replace a file through a sibling temp file and a rename, so an interrupted
+/// write never leaves half a file. These are the user's own files (Claude
+/// settings, Cursor hooks): an existing one keeps its mode, so a 0600 file
+/// stays 0600, and a new one is created 0600.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     let parent = path
         .parent()
         .ok_or_else(|| std::io::Error::other("path has no parent"))?;
@@ -525,16 +530,25 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         path.file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("config"),
-        std::process::id()
+        uuid::Uuid::new_v4()
     ));
-    std::fs::write(&temporary, bytes)?;
-    // Keep the user's own file mode.
-    if let Ok(meta) = std::fs::metadata(path) {
-        let _ = std::fs::set_permissions(&temporary, meta.permissions());
-    }
-    std::fs::rename(&temporary, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temporary);
-    })
+    let existing = std::fs::metadata(path).ok().map(|meta| meta.permissions());
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&temporary).and_then(|mut file| {
+        file.write_all(bytes)?;
+        if let Some(permissions) = existing {
+            file.set_permissions(permissions)?;
+        }
+        Ok(())
+    });
+    written
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&temporary);
+        })
 }
 
 /// Remove hook objects that mention one of `needles`, then any entry or
@@ -793,6 +807,39 @@ mod tests {
     use std::fs;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_keeps_an_existing_mode_and_creates_new_files_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        let private = dir.path().join("settings.json");
+        fs::write(&private, "{}").unwrap();
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
+        write_atomic(&private, b"{\"hooks\":{}}").unwrap();
+        assert_eq!(fs::read_to_string(&private).unwrap(), "{\"hooks\":{}}");
+        assert_eq!(mode(&private), 0o600);
+
+        // A mode the user chose is kept, not tightened or loosened.
+        let shared = dir.path().join("shared.json");
+        fs::write(&shared, "{}").unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomic(&shared, b"[]").unwrap();
+        assert_eq!(mode(&shared), 0o640);
+
+        let fresh = dir.path().join("fresh.json");
+        write_atomic(&fresh, b"{}").unwrap();
+        assert_eq!(mode(&fresh), 0o600);
+
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
 
     #[test]
     fn revoke_never_sends_the_token_to_an_address_the_plain_http_rule_forbids() {

@@ -852,36 +852,16 @@ fn configure_claude_hooks(claude_dir: Option<PathBuf>) -> anyhow::Result<()> {
     // our hook entries into whatever is already there. Commit by rename so a
     // crash or a full disk mid-write leaves the previous file intact instead
     // of a truncated one.
-    write_json_atomic(
+    // Keeps the user's own mode on settings.json (a new one is 0600).
+    machine_uninstall::write_atomic(
         &settings_path,
-        &format!("{}\n", serde_json::to_string_pretty(&settings)?),
+        format!("{}\n", serde_json::to_string_pretty(&settings)?).as_bytes(),
     )
     .with_context(|| format!("write {}", settings_path.display()))?;
     println!(
         "Configured native Claude hooks in {}",
         settings_path.display()
     );
-    Ok(())
-}
-
-/// Replace a file's contents by writing a sibling temp file and renaming over
-/// the target, so an interrupted write cannot leave a half-written file behind.
-fn write_json_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("path has no parent"))?;
-    let temporary = parent.join(format!(
-        ".{}.{}.tmp",
-        path.file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("settings"),
-        Uuid::new_v4()
-    ));
-    std::fs::write(&temporary, contents)?;
-    if let Err(error) = std::fs::rename(&temporary, path) {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(error);
-    }
     Ok(())
 }
 
@@ -7403,6 +7383,42 @@ mod tests {
         }
         assert!(hooks.get("WorktreeCreate").is_none());
         assert!(hooks.get("WorktreeRemove").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_configure_keeps_the_settings_file_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let claude_dir = temp.path().join(".claude");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        let engine = temp.path().join("longhouse-engine");
+        std::fs::write(&engine, "").unwrap();
+        let settings = claude_dir.join("settings.json");
+        let mode = || std::fs::metadata(&settings).unwrap().permissions().mode() & 0o777;
+        temp_env::with_var(
+            "LONGHOUSE_ENGINE_BIN",
+            Some(engine.display().to_string()),
+            || {
+                configure_claude_hooks(Some(claude_dir.clone())).unwrap();
+                assert_eq!(mode(), 0o600, "a new settings.json is owner-only");
+                std::fs::write(&settings, r#"{"model":"x"}"#).unwrap();
+                std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600))
+                    .unwrap();
+                configure_claude_hooks(Some(claude_dir.clone())).unwrap();
+                assert_eq!(mode(), 0o600);
+                std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o644))
+                    .unwrap();
+                configure_claude_hooks(Some(claude_dir.clone())).unwrap();
+                assert_eq!(mode(), 0o644);
+            },
+        );
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(written["model"], "x");
+        assert!(written["hooks"]["PreToolUse"]
+            .to_string()
+            .contains("claude-permission-gate"));
     }
 
     #[test]
