@@ -39,6 +39,7 @@ paths = [
   "scripts/ops/runtime-deploy.sh",
   "scripts/ops/cut_release.py",
   "scripts/ops/release-artifacts.py",
+  "scripts/ops/image-build-identity.py",
   "docker/runtime.dockerfile",
   # Host render shadow: reads every stored epoch in the background.
   "server/zerg/services/render_shadow.py",

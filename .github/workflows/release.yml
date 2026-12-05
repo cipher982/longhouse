@@ -156,11 +156,18 @@ jobs:
           digest="$(docker buildx imagetools inspect "$IMAGE_NAME:${{ needs.plan.outputs.sha }}" --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Stage build identity
+        id: identity
         if: steps.existing.outputs.digest == ''
         env:
           # A run started by CI completing has main's head in GITHUB_SHA, and Actions ignores a step's override of it.
           LONGHOUSE_BUILD_COMMIT: ${{ needs.plan.outputs.sha }}
-        run: python3 scripts/build/generate_build_identity.py
+        # The deploy jobs read the identity from this label in the image config (scripts/ops/image-build-identity.py)
+        # instead of pulling the whole image to read the file. Base64 keeps the file's exact bytes: it spans several
+        # lines, and the labels input below is split on newlines and parsed as CSV.
+        run: |
+          python3 scripts/build/generate_build_identity.py
+          label="$(base64 -w0 server/zerg/build_identity.json)"
+          echo "label=$label" >> "$GITHUB_OUTPUT"
       - name: Resolve exact catalog schema
         id: schema
         if: steps.existing.outputs.digest == ''
@@ -182,6 +189,7 @@ jobs:
             org.longhouse.catalog-schema.version=${{ steps.schema.outputs.schema_version }}
             org.longhouse.catalog-schema.min-reader=${{ steps.schema.outputs.schema_min_reader }}
             org.longhouse.catalog-schema.max-reader=${{ steps.schema.outputs.schema_max_reader }}
+            ai.longhouse.build-identity.base64=${{ steps.identity.outputs.label }}
       - name: Record the immutable digest
         id: digest
         env:
@@ -349,6 +357,7 @@ jobs:
             .github/actions/hosted-live-qa
             scripts/lib/hosted-instance.sh
             scripts/ci/wait-for-http.sh
+            scripts/ops/image-build-identity.py
             scripts/ops/release-artifacts.py
             scripts/ops/runtime-deploy.sh
             scripts/qa/hosted-qa-verdict.py

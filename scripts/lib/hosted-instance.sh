@@ -423,19 +423,27 @@ _lh_hosted_reprovision_payload() {
 }
 
 
-_lh_hosted_resolve_build_identity() {
+# The Release build records the staged build_identity.json as the image's
+# ai.longhouse.build-identity.base64 label. Reading it walks the image digest to
+# its config blob, verifying each step by digest, for a few KB of registry traffic
+# (scripts/ops/image-build-identity.py). Exit 3: the image predates the label.
+_lh_hosted_read_build_identity_label() {
   local image="$1"
-  local identity=""
-  if [[ -n "${LH_DEPLOYMENT_BUILD_IDENTITY:-}" ]]; then
-    return 0
-  fi
+  local helper_root=""
+  helper_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+  python3 "$helper_root/scripts/ops/image-build-identity.py" --image "$image"
+}
+
+# Images built before the label: read the file from the image itself, which pulls
+# all of it.
+_lh_hosted_read_build_identity_from_image() {
+  local image="$1"
   if [[ -n "${REGISTRY_USERNAME:-}" && -n "${REGISTRY_PASSWORD:-}" ]]; then
     printf '%s' "$REGISTRY_PASSWORD" | docker login ghcr.io \
       --username "$REGISTRY_USERNAME" --password-stdin >/dev/null
   fi
-  identity="$(
-    IMAGE_REF="$image" IDENTITY_TIMEOUT_SECONDS="${LH_HOSTED_BUILD_IDENTITY_TIMEOUT_SECONDS:-180}" \
-      python3 - <<'PY'
+  IMAGE_REF="$image" IDENTITY_TIMEOUT_SECONDS="${LH_HOSTED_BUILD_IDENTITY_TIMEOUT_SECONDS:-180}" \
+    python3 - <<'PY'
 import os
 import signal
 import subprocess
@@ -488,10 +496,25 @@ finally:
         raise RuntimeError(f"build identity container cleanup failed: {container_name}")
 print(result.stdout, end="")
 PY
-  )" || {
+}
+
+_lh_hosted_resolve_build_identity() {
+  local image="$1"
+  local identity=""
+  local status=0
+  if [[ -n "${LH_DEPLOYMENT_BUILD_IDENTITY:-}" ]]; then
+    return 0
+  fi
+  identity="$(_lh_hosted_read_build_identity_label "$image")" || status=$?
+  if (( status == 3 )); then
+    echo "The selected image has no build identity label; reading build_identity.json from the image instead, which pulls the whole image." >&2
+    status=0
+    identity="$(_lh_hosted_read_build_identity_from_image "$image")" || status=$?
+  fi
+  if (( status != 0 )) || [[ -z "$identity" ]]; then
     echo "Unable to read the selected image's published build identity; refusing deployment without immutable identity evidence." >&2
     return 1
-  }
+  fi
   LH_DEPLOYMENT_BUILD_IDENTITY="$identity"
   export LH_DEPLOYMENT_BUILD_IDENTITY
 }

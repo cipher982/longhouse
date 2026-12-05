@@ -98,6 +98,7 @@ runtime_image:
   - 'video/package.json'
   - 'scripts/ops/runtime-schema.py'
   - 'scripts/ops/release-artifacts.py'
+  - 'scripts/ops/image-build-identity.py'
   - 'scripts/qa/transcript_census.py'  # the image copies it to /schemas/ for the shape canary
 
 # Terminal Truth's path list is not here: it is its own workflow's push filter (.github/workflows/terminal-truth.yml).

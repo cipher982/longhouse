@@ -153,6 +153,7 @@ jobs:
             .github/actions/hosted-live-qa
             scripts/lib/hosted-instance.sh
             scripts/ci/wait-for-http.sh
+            scripts/ops/image-build-identity.py
             scripts/ops/release-artifacts.py
             scripts/ops/runtime-deploy.sh
             scripts/qa/hosted-qa-verdict.py
