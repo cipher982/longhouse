@@ -635,8 +635,20 @@ def _shell_call(
     return name, args
 
 
+def _is_custom_tool(payload: dict, name: str) -> bool:
+    """True when a Responses request offers `name` as a freeform (custom) tool, whose call carries a string `input`."""
+    return any(isinstance(t, dict) and t.get("type") == "custom" and t.get("name") == name for t in payload.get("tools") or [])
+
+
 def _scripted_tool_call(payload: dict, spec: dict) -> tuple[str, dict]:
     name = spec.get("name")
+    if spec.get("type") == "custom":
+        # Codex's code mode offers its tools only through one freeform `exec` tool that takes JavaScript.
+        if not isinstance(name, str) or not _is_custom_tool(payload, name):
+            raise ValueError(f"scripted custom tool {name!r} is not offered as a custom tool")
+        if not isinstance(spec.get("input"), str):
+            raise ValueError("scripted custom tool_call needs a string input")
+        return name, {"input": spec["input"]}
     arguments = spec.get("arguments") or {}
     if not isinstance(arguments, dict):
         raise ValueError("scripted tool_call arguments must be an object")
@@ -1323,18 +1335,29 @@ class MockHandler(BaseHTTPRequestHandler):
     ) -> None:
         model = str(payload.get("model") or "mock-model")
         response_id = f"resp_{uuid4().hex}"
-        arguments = json.dumps(args)
-        call = {
-            "id": f"fc_{uuid4().hex}",
-            "type": "function_call",
-            "call_id": f"call_{uuid4().hex}",
-            "name": name,
-            "arguments": arguments,
-            "status": "completed",
-        }
-        namespace = _tool_namespace(payload, name)
-        if namespace:
-            call["namespace"] = namespace
+        custom = _is_custom_tool(payload, name)
+        arguments = args["input"] if custom else json.dumps(args)
+        if custom:
+            call = {
+                "id": f"ctc_{uuid4().hex}",
+                "type": "custom_tool_call",
+                "call_id": f"call_{uuid4().hex}",
+                "name": name,
+                "input": arguments,
+                "status": "completed",
+            }
+        else:
+            call = {
+                "id": f"fc_{uuid4().hex}",
+                "type": "function_call",
+                "call_id": f"call_{uuid4().hex}",
+                "name": name,
+                "arguments": arguments,
+                "status": "completed",
+            }
+            namespace = _tool_namespace(payload, name)
+            if namespace:
+                call["namespace"] = namespace
         if turn_id is None and _has_user_prompt(payload):
             _issue(_reply_text(payload), f"id:{call['call_id']}")
         text_item = {
@@ -1442,6 +1465,7 @@ class MockHandler(BaseHTTPRequestHandler):
                 ]
             )
         ref = {"item_id": call["id"], "output_index": call_index}
+        field, kind = ("input", "custom_tool_call_input") if custom else ("arguments", "function_call_arguments")
         frames.extend(
             [
                 (
@@ -1449,23 +1473,23 @@ class MockHandler(BaseHTTPRequestHandler):
                     {
                         "type": "response.output_item.added",
                         "output_index": call_index,
-                        "item": {**call, "arguments": "", "status": "in_progress"},
+                        "item": {**call, field: "", "status": "in_progress"},
                     },
                 ),
                 (
-                    "response.function_call_arguments.delta",
+                    f"response.{kind}.delta",
                     {
-                        "type": "response.function_call_arguments.delta",
+                        "type": f"response.{kind}.delta",
                         **ref,
                         "delta": arguments,
                     },
                 ),
                 (
-                    "response.function_call_arguments.done",
+                    f"response.{kind}.done",
                     {
-                        "type": "response.function_call_arguments.done",
+                        "type": f"response.{kind}.done",
                         **ref,
-                        "arguments": arguments,
+                        field: arguments,
                     },
                 ),
                 (

@@ -844,6 +844,16 @@
       ]
     },
     {
+      "path": "scripts/ci/provider_tool_smoke.py",
+      "providers": [
+        "claude",
+        "codex",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "scripts/ci/terminal_truth_providers.py",
       "providers": [
         "antigravity",
