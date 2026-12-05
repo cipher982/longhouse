@@ -16,7 +16,24 @@ def _directive(csp: str, name: str) -> list[str]:
 
 
 def test_live_demo_sandbox_is_reachable():
-    assert "https://freetype-phase1.drose-agents.workers.dev" in _directive(build_csp(), "connect-src")
+    connect = _directive(build_csp(), "connect-src")
+    # Its session API is https and its terminal is a WebSocket; an https host
+    # source does not match a wss URL, so each scheme is named.
+    assert "https://freetype-phase1.drose-agents.workers.dev" in connect
+    assert "wss://freetype-phase1.drose-agents.workers.dev" in connect
+
+
+def test_page_can_open_sockets_only_to_its_own_origin_and_named_hosts():
+    connect = _directive(build_csp(analytics_script_src="https://analytics.drose.io/script.js"), "connect-src")
+    assert connect == [
+        "'self'",
+        "https://accounts.google.com/gsi/",
+        "https://freetype-phase1.drose-agents.workers.dev",
+        "wss://freetype-phase1.drose-agents.workers.dev",
+        "https://analytics.drose.io",
+    ]
+    # A bare scheme would let the page open a socket to any host.
+    assert not {"ws:", "wss:", "http:", "https:", "*"} & set(connect)
 
 
 def test_web_fonts_load():

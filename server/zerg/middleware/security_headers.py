@@ -25,7 +25,7 @@ from starlette.types import Send
 #   - the landing live demo sandbox: web/src/features/marketing/hero-demo/liveDemoConfig.ts
 _FONT_STYLE_ORIGINS = ("https://fonts.googleapis.com", "https://api.fontshare.com")
 _FONT_FILE_ORIGINS = ("https://fonts.gstatic.com", "https://cdn.fontshare.com")
-_LIVE_DEMO_ORIGIN = "https://freetype-phase1.drose-agents.workers.dev"
+_LIVE_DEMO_HOST = "freetype-phase1.drose-agents.workers.dev"
 
 
 def _origin(url: str | None) -> str | None:
@@ -52,12 +52,16 @@ def build_csp(*, analytics_script_src: str | None = None) -> str:
             " ".join(("style-src 'self' 'unsafe-inline'", *_FONT_STYLE_ORIGINS)),
             "img-src 'self' data: blob:",
             " ".join(("font-src 'self' data:", *_FONT_FILE_ORIGINS)),
-            # WebSocket streams and Google Identity Services use explicit
-            # provider origins; the page still cannot submit forms cross-origin.
+            # 'self' covers the page's own ws: and wss: URLs (CSP3 "'self'"
+            # matching; Safari since 16, Chrome and Firefox since 2018), so no
+            # bare scheme is listed: a page could otherwise open a socket to
+            # any host. A host source only matches wss: when written as wss:,
+            # so the live demo names both of its schemes.
             " ".join(
                 (
-                    "connect-src 'self' https://accounts.google.com/gsi/ ws: wss:",
-                    _LIVE_DEMO_ORIGIN,
+                    "connect-src 'self' https://accounts.google.com/gsi/",
+                    f"https://{_LIVE_DEMO_HOST}",
+                    f"wss://{_LIVE_DEMO_HOST}",
                     *analytics_hosts,
                 )
             ),
