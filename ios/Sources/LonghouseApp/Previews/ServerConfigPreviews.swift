@@ -20,7 +20,7 @@ private func previewAppState(serverURL: String) -> AppState {
 
 #Preview("Server settings: Tailscale address needs none") {
     ServerConfigSheet()
-        .environmentObject(previewAppState(serverURL: "http://100.111.121.118:8080"))
+        .environmentObject(previewAppState(serverURL: "http://100.64.0.10:8080"))
         .preferredColorScheme(.dark)
 }
 
