@@ -1891,8 +1891,9 @@ def _await_provider_closed(claim: Mapping[str, object], longhouse_home: Path, *,
     invocation the engine parked for pending work (it keeps that provider on
     purpose). A parked invocation with nothing pending is draining: a
     self-starting provider (Claude) closes after a 2 s quiet fence, so it is
-    waited for like any other. The claim is read again at the bound, since the
-    engine records an invocation's state after the terminal one.
+    waited for, and not failed if its claim still says parked at the bound (it
+    reported busy or started a wake run). The claim is read again at the
+    bound, since the engine records an invocation's state after the terminal one.
     """
 
     pid, group = claim.get("pid"), claim.get("process_group_id")
@@ -1902,7 +1903,9 @@ def _await_provider_closed(claim: Mapping[str, object], longhouse_home: Path, *,
     if _wait_owned_processes_dead([dict(claim)], timeout=PROVIDER_CLOSE_SECONDS):
         return {"provider_closed": True, "close_wait_seconds": round(time.monotonic() - started, 3)}
     latest = _read_claim(_claim_path(longhouse_home, str(claim.get("run_id")))) or claim
-    if _parked_for_pending_work(latest):
+    if latest.get("invocation_state") == "parked":
+        # Still parked at the bound: pending work arrived, the provider reported
+        # busy, or it started a wake run of its own. The engine keeps it on purpose.
         return {"provider_closed": None}
     raise expired(
         ConsoleTurnFailure(

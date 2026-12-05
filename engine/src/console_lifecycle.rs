@@ -225,6 +225,20 @@ pub struct IdleOutcome {
     pub has_active_turn: bool,
 }
 
+/// A user turn found the invocation no longer parked when it went to write
+/// (the provider started a run, or a close won). Nothing was written; the
+/// caller dispatches again.
+#[derive(Debug)]
+pub struct InvocationNotParked;
+
+impl std::fmt::Display for InvocationNotParked {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Console invocation is not parked")
+    }
+}
+
+impl std::error::Error for InvocationNotParked {}
+
 #[derive(Debug)]
 pub struct WakeTargetGone;
 
@@ -554,7 +568,7 @@ impl ConsoleInvocation {
         {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if state.phase != InvocationState::Parked || state.closing {
-                bail!("Console invocation is not parked");
+                return Err(InvocationNotParked.into());
             }
             if binding.origin != TurnOrigin::User {
                 bail!("only a user turn can write input into a parked invocation");
