@@ -1251,14 +1251,6 @@ pub(super) async fn execute_command(
                                   answer it in the terminal."
                             .to_string(),
                     })?;
-                if let Some(asked) = payload_optional_string(&payload, "provider_request_id") {
-                    if asked != open.tool_use_id {
-                        return Err(CommandError {
-                            code: "question_not_answerable".to_string(),
-                            message: "Claude is no longer asking that question.".to_string(),
-                        });
-                    }
-                }
                 let answer = claude_question_answer(&payload, &open)?;
                 crate::claude_channel_control::answer_question(
                     &session_id,
@@ -1538,10 +1530,22 @@ const CLAUDE_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(1
 /// answers by the projection's question id (`question_<n>`, 1-based) or by the
 /// question text; Claude keys them by the question text, the chosen labels
 /// comma-joined. Free text with no structured answer is Claude's `response`.
+///
+/// The answer must name the question it answers (`provider_request_id`, the
+/// question's `tool_use_id`, which the Runtime Host sends with every answer to
+/// a Claude question): an answer for an earlier question must never land on
+/// the one open now.
 pub(super) fn claude_question_answer(
     payload: &Value,
     open: &crate::claude_owner_input::OpenQuestion,
 ) -> std::result::Result<crate::claude_owner_input::QuestionAnswer, CommandError> {
+    let asked = payload_required_string(payload, "provider_request_id")?;
+    if asked != open.tool_use_id {
+        return Err(CommandError {
+            code: "question_not_answerable".to_string(),
+            message: "Claude is no longer asking that question.".to_string(),
+        });
+    }
     let decision = payload_optional_string(payload, "decision")
         .unwrap_or_else(|| "answer".to_string())
         .to_ascii_lowercase();

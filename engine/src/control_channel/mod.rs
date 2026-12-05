@@ -3927,8 +3927,45 @@ printf '{{"type":"result","subtype":"success","is_error":false}}\n'
     }
 
     #[test]
+    fn claude_question_answer_must_name_the_open_question() {
+        let open = open_claude_question();
+        let missing = claude_question_answer(&json!({"message": "ship it"}), &open).unwrap_err();
+        assert_eq!(missing.code, "invalid_command");
+        assert!(
+            missing.message.contains("provider_request_id"),
+            "{}",
+            missing.message
+        );
+        let blank = claude_question_answer(
+            &json!({"provider_request_id": "  ", "message": "ship it"}),
+            &open,
+        )
+        .unwrap_err();
+        assert_eq!(blank.code, "invalid_command");
+        let earlier = claude_question_answer(
+            &json!({"provider_request_id": "toolu_00", "message": "ship it"}),
+            &open,
+        )
+        .unwrap_err();
+        assert_eq!(earlier.code, "question_not_answerable");
+        let declined_earlier = claude_question_answer(
+            &json!({"provider_request_id": "toolu_00", "decision": "reject"}),
+            &open,
+        )
+        .unwrap_err();
+        assert_eq!(declined_earlier.code, "question_not_answerable");
+        let answered = claude_question_answer(
+            &json!({"provider_request_id": "toolu_01", "message": "ship it"}),
+            &open,
+        )
+        .unwrap();
+        assert_eq!(answered.tool_use_id, "toolu_01");
+    }
+
+    #[test]
     fn claude_question_answer_keys_answers_by_question_text() {
         let payload = json!({
+            "provider_request_id": "toolu_01",
             "answers": {
                 "question_1": ["Two weeks", "Show HN"],
                 "What counts as success?": "Real users",
@@ -3945,16 +3982,28 @@ printf '{{"type":"result","subtype":"success","is_error":false}}\n'
     #[test]
     fn claude_question_answer_takes_free_text_and_declines() {
         let open = open_claude_question();
-        let free = claude_question_answer(&json!({"message": " ship it "}), &open).unwrap();
+        let id = "toolu_01";
+        let free = claude_question_answer(
+            &json!({"provider_request_id": id, "message": " ship it "}),
+            &open,
+        )
+        .unwrap();
         assert_eq!(free.response.as_deref(), Some("ship it"));
         assert!(free.answers.is_empty());
 
-        let declined = claude_question_answer(&json!({"decision": "reject"}), &open).unwrap();
+        let declined = claude_question_answer(
+            &json!({"provider_request_id": id, "decision": "reject"}),
+            &open,
+        )
+        .unwrap();
         assert!(declined.declined);
 
-        let unknown = claude_question_answer(&json!({"answers": {"question_9": "x"}}), &open);
+        let unknown = claude_question_answer(
+            &json!({"provider_request_id": id, "answers": {"question_9": "x"}}),
+            &open,
+        );
         assert_eq!(unknown.unwrap_err().code, "invalid_command");
-        let empty = claude_question_answer(&json!({}), &open);
+        let empty = claude_question_answer(&json!({"provider_request_id": id}), &open);
         assert_eq!(empty.unwrap_err().code, "invalid_command");
     }
 
