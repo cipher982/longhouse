@@ -1866,6 +1866,11 @@ PROVIDER_CLOSE_SECONDS = 15.0
 PROVIDER_OUTLIVED_TERMINAL_RUN = "provider_outlived_terminal_run"
 
 
+def _parked_for_pending_work(claim: Mapping[str, object]) -> bool:
+    pending = claim.get("pending_count")
+    return claim.get("invocation_state") == "parked" and isinstance(pending, int) and pending > 0
+
+
 def _await_provider_closed(claim: Mapping[str, object], longhouse_home: Path, *, turn: str) -> dict[str, object]:
     """Wait until the provider a terminal run ran in is gone, before the Machine Agent is stopped.
 
@@ -1883,19 +1888,24 @@ def _await_provider_closed(claim: Mapping[str, object], longhouse_home: Path, *,
     A provider still alive at `PROVIDER_CLOSE_SECONDS` is the engine not
     closing what it reported finished: typed, and declared a wait on the
     engine. Not waited for: a claim that names no process, and one whose
-    invocation the engine says it parked (it keeps that provider on purpose,
-    for work still pending). The claim is read again at the bound, since the
-    engine records an invocation's state after the terminal one.
+    invocation the engine parked for pending work (it keeps that provider on
+    purpose). A parked invocation with nothing pending is draining: a
+    self-starting provider (Claude) closes after a 2 s quiet fence, so it is
+    waited for, and not failed if its claim still says parked at the bound (it
+    reported busy or started a wake run). The claim is read again at the
+    bound, since the engine records an invocation's state after the terminal one.
     """
 
     pid, group = claim.get("pid"), claim.get("process_group_id")
-    if claim.get("invocation_state") == "parked" or not isinstance(pid, int) or not isinstance(group, int):
+    if _parked_for_pending_work(claim) or not isinstance(pid, int) or not isinstance(group, int):
         return {"provider_closed": None}
     started = time.monotonic()
     if _wait_owned_processes_dead([dict(claim)], timeout=PROVIDER_CLOSE_SECONDS):
         return {"provider_closed": True, "close_wait_seconds": round(time.monotonic() - started, 3)}
     latest = _read_claim(_claim_path(longhouse_home, str(claim.get("run_id")))) or claim
     if latest.get("invocation_state") == "parked":
+        # Still parked at the bound: pending work arrived, the provider reported
+        # busy, or it started a wake run of its own. The engine keeps it on purpose.
         return {"provider_closed": None}
     raise expired(
         ConsoleTurnFailure(
