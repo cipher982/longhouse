@@ -192,7 +192,9 @@ class WebStabilityHarness {
   private fixture = buildSessionDetailStressFixture();
   private workspaceState = structuredClone(this.fixture.workspace);
   private nextEventId = 900_000;
-  private nextPrependId = 100;
+  // Older rows have lower ids than every row the fixture serves (its first is
+  // 101): a colliding id replaced the reader's own rows and hid layout drift.
+  private nextPrependId = 1;
   private sessionId = this.fixture.session.id;
   // Projection reads, numbered as they arrive; servedRead is the newest one answered.
   private arrivedRead = 0;

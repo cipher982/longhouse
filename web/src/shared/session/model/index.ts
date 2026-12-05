@@ -123,6 +123,6 @@ export {
   type TaskStreamSummary,
 } from "./providerNotice";
 
-export { foldWork, stretchCalls } from "./workStretch";
+export { agentUpdates, foldWork, stretchCalls } from "./workStretch";
 export type { FoldedItem, FoldOptions, WorkStretch } from "./workStretch";
 export { holdReply, unsavedReplies, withHeldReplies } from "./heldReplies";

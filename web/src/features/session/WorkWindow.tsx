@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   getInteractionDisplayInfo,
   getToolIntentLabel,
@@ -7,6 +7,7 @@ import {
   isToolInteractionFailed,
   isToolInteractionRunning,
   isToolIntentAuthored,
+  stretchCalls,
   timelineItemIdentity,
   type TimelineItem,
   type ToolInteraction,
@@ -14,22 +15,76 @@ import {
 } from "@/shared/session/model";
 import { stripLegacyReasoningPrefix, thoughtProse } from "@/shared/session/model/thoughtProse";
 
-/** Enough to fill the window and one more sliding out of it; older ones are a click away. */
-const SHOWN = 8;
+/** Calls kept in the ticker: three in view and some to slide out. */
+const CALLS_SHOWN = 6;
 const SLIDE_MS = 320;
+/** Each thought or update stays at least this long; the newest waiting one wins. */
+const DWELL_MS = 1_800;
+/** The fade-out of the last one, before the next fades in. */
+const LEAVE_MS = 180;
+/** Raw thinking longer than this shows its last sentences: where it is going. */
+const LONG_THOUGHT = 400;
+const TAIL_CHARS = 240;
 
-type Entry =
-  | { key: string; kind: "thought"; text: string }
-  | { key: string; kind: "call"; icon: string; color: string; name: string | null; text: string; tone: "ok" | "running" | "failed" };
+export interface Said {
+  key: string;
+  /** A thought is the model to itself (dim, italic); an update is written to the reader. */
+  kind: "thought" | "update";
+  /** The bold title some models open a thought with. */
+  title: string | null;
+  text: string;
+}
 
-function callEntry(key: string, interaction: ToolInteraction): Entry {
+const sentences = (text: string) => text.split(/(?<=[.!?])\s+(?=[A-Z"“([])/).map((s) => s.trim()).filter(Boolean);
+
+/** A thought or update as the window shows it: a title if it opens with one, and short text. */
+export function saidOf(item: TimelineItem): Said | null {
+  let kind: Said["kind"];
+  let raw: string;
+  if (item.kind === "reasoning") {
+    if (isBareWithheldReasoning(item.event)) return null;
+    kind = "thought";
+    raw = stripLegacyReasoningPrefix(item.event.content_text || "");
+  } else if (item.kind === "message" && item.event.role === "assistant") {
+    kind = "update";
+    raw = item.event.content_text || "";
+  } else {
+    return null;
+  }
+  raw = raw.trim();
+  let title: string | null = null;
+  const heading = raw.match(/^\*\*([^*\n]{3,80})\*\*\s*/);
+  if (heading) {
+    title = heading[1].trim();
+    raw = raw.slice(heading[0].length);
+  }
+  let text = thoughtProse(raw).replace(/\s+/g, " ").trim();
+  if (kind === "thought" && text.length > LONG_THOUGHT) {
+    const all = sentences(text);
+    let tail = "";
+    for (let i = all.length - 1; i >= 0 && tail.length + all[i].length < TAIL_CHARS; i--) tail = tail ? `${all[i]} ${tail}` : all[i];
+    text = tail || `${text.slice(0, TAIL_CHARS)}…`;
+  }
+  if (!text && !title) return null;
+  return { key: timelineItemIdentity(item), kind, title, text };
+}
+
+interface Call {
+  key: string;
+  icon: string;
+  color: string;
+  name: string | null;
+  text: string;
+  tone: "ok" | "running" | "failed";
+}
+
+function callOf(interaction: ToolInteraction): Call {
   const info = getInteractionDisplayInfo(interaction);
   const intent = getToolIntentLabel(interaction);
   // An authored purpose names the step on its own; a built target keeps the tool's name.
   const purpose = intent !== null && isToolIntentAuthored(interaction);
   return {
-    key,
-    kind: "call",
+    key: `call:${interaction.key}`,
     icon: info.icon,
     color: info.color,
     name: purpose ? null : info.displayName,
@@ -38,49 +93,87 @@ function callEntry(key: string, interaction: ToolInteraction): Entry {
   };
 }
 
-/** The stretch as one line per thought and call, oldest first. */
-export function workWindowEntries(items: readonly TimelineItem[]): Entry[] {
-  return items.flatMap((item): Entry[] => {
-    if (item.kind === "reasoning") {
-      if (isBareWithheldReasoning(item.event)) return [];
-      const text = thoughtProse(stripLegacyReasoningPrefix(item.event.content_text || ""));
-      return text ? [{ key: timelineItemIdentity(item), kind: "thought", text }] : [];
+/** `latest`, but each value stays at least DWELL_MS; meanwhile the newest waits. */
+function useDwell(latest: Said | null): Said | null {
+  const [shown, setShown] = useState(latest);
+  const since = useRef(0);
+  useEffect(() => {
+    if (latest?.key === shown?.key && latest?.text === shown?.text) return;
+    const show = () => {
+      since.current = Date.now();
+      setShown(latest);
+    };
+    // The first one, and more text for the one on screen, show at once.
+    const wait = !shown || latest?.key === shown.key ? 0 : since.current + DWELL_MS - Date.now();
+    if (wait <= 0) {
+      show();
+      return;
     }
-    if (item.kind === "tool") return [callEntry(`call:${item.interaction.key}`, item.interaction)];
-    if (item.kind === "activity_group") {
-      // Keyed on the call, not its group: calls regroup as they complete.
-      return item.group.interactions.map((interaction) => callEntry(`call:${interaction.key}`, interaction));
-    }
-    return [];
-  });
+    const timer = window.setTimeout(show, wait);
+    return () => window.clearTimeout(timer);
+  }, [latest, shown]);
+  return shown;
+}
+
+/** The one that just left, kept for its fade-out. */
+function useLeaving(shown: Said | null): Said | null {
+  const [leaving, setLeaving] = useState<Said | null>(null);
+  const last = useRef(shown);
+  useEffect(() => {
+    const previous = last.current;
+    last.current = shown;
+    if (!previous || previous.key === shown?.key) return;
+    setLeaving(previous);
+    const timer = window.setTimeout(() => setLeaving(null), LEAVE_MS + 40);
+    return () => window.clearTimeout(timer);
+  }, [shown]);
+  return leaving;
+}
+
+function SaidLine({ said, state }: { said: Said; state: "shown" | "entering" | "leaving" }) {
+  return (
+    <span className={`tl-work-window__said tl-work-window__said--${said.kind} is-${state}`}>
+      {said.title ? <span className="tl-work-window__title">{said.title}</span> : null}
+      <span className={`tl-work-window__text${said.title ? " has-title" : ""}`}>{said.text}</span>
+    </span>
+  );
 }
 
 /**
- * The newest thoughts and calls of the work at the end of the transcript, in a
- * box of fixed height under its row. A new line slides in at the bottom and
- * the oldest fades out at the top; the box never changes size, so nothing
- * around it moves. A click opens the row.
+ * The work at the end of the transcript, closed, in a box of fixed height: on
+ * top the newest thought or update, which crossfades to the next; under it the
+ * calls ticking past, the running one in amber. Until the agent says anything
+ * the calls fill the box. Nothing around it moves. A click opens the row.
  */
 export function WorkWindow({ stretch, onOpen, controls }: { stretch: WorkStretch; onOpen: () => void; controls: string }) {
-  const entries = useMemo(() => workWindowEntries(stretch.items).slice(-SHOWN), [stretch.items]);
+  const latest = useMemo(() => {
+    for (let i = stretch.items.length - 1; i >= 0; i--) {
+      const said = saidOf(stretch.items[i]);
+      if (said) return said;
+    }
+    return null;
+  }, [stretch.items]);
+  const calls = useMemo(() => stretchCalls(stretch.items).slice(-CALLS_SHOWN).map(callOf), [stretch.items]);
+  const shown = useDwell(latest);
+  const leaving = useLeaving(shown);
+  const firstShown = useRef(shown?.key ?? null);
+
   const listRef = useRef<HTMLSpanElement | null>(null);
   const seen = useRef<Set<string> | null>(null);
-  const firstPaint = seen.current === null;
-  const fresh = firstPaint ? new Set<string>() : new Set(entries.filter((e) => !seen.current!.has(e.key)).map((e) => e.key));
-  const newest = entries.at(-1)?.key ?? "";
+  const fresh = seen.current === null ? new Set<string>() : new Set(calls.filter((c) => !seen.current!.has(c.key)).map((c) => c.key));
+  const newest = calls.at(-1)?.key ?? "";
 
-  // Lines enter at the bottom and push the rest up: start the list where it
+  // Calls enter at the bottom and push the rest up: start the list where it
   // was, lowered by what arrived, and let it rise into place.
   useLayoutEffect(() => {
     const list = listRef.current;
-    const added = seen.current === null ? [] : entries.filter((e) => !seen.current!.has(e.key));
-    seen.current = new Set(entries.map((e) => e.key));
+    const added = seen.current === null ? [] : calls.filter((c) => !seen.current!.has(c.key));
+    seen.current = new Set(calls.map((c) => c.key));
     if (!list || added.length === 0 || typeof list.animate !== "function") return;
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     const nodes = added
-      .map((e) => list.querySelector<HTMLElement>(`[data-entry="${CSS.escape(e.key)}"]`))
+      .map((c) => list.querySelector<HTMLElement>(`[data-entry="${CSS.escape(c.key)}"]`))
       .filter((node): node is HTMLElement => Boolean(node));
-    if (nodes.length === 0) return;
     const gap = parseFloat(getComputedStyle(list).rowGap) || 0;
     const rise = Math.min(
       nodes.reduce((sum, node) => sum + node.offsetHeight + gap, 0),
@@ -92,43 +185,42 @@ export function WorkWindow({ stretch, onOpen, controls }: { stretch: WorkStretch
       duration: SLIDE_MS,
       easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the newest line is the window's identity
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the newest call is the ticker's identity
   }, [newest]);
 
-  if (entries.length === 0) return null;
+  if (!shown && calls.length === 0) return null;
   return (
     <button
       type="button"
-      className="tl-work-window"
+      className={`tl-work-window${shown ? " has-said" : ""}`}
       data-testid="session-work-window"
       aria-label="Show all of this work"
       aria-controls={controls}
       onClick={onOpen}
     >
-      <span className="tl-work-window__view">
-      <span ref={listRef} className="tl-work-window__list">
-        {entries.map((entry) => (
-          <span
-            key={entry.key}
-            data-entry={entry.key}
-            className={`tl-work-window__entry tl-work-window__entry--${entry.kind}${fresh.has(entry.key) ? " is-new" : ""}${
-              entry.kind === "call" ? ` is-${entry.tone}` : ""
-            }`}
-          >
-            {entry.kind === "thought" ? (
-              entry.text
-            ) : (
-              <>
-                <span className="tl-work-window__icon" style={{ color: entry.color }} aria-hidden="true">
-                  {entry.icon}
-                </span>
-                {entry.name ? <span className="tl-work-window__name">{entry.name}</span> : null}
-                <span className="tl-work-window__text">{entry.text}</span>
-              </>
-            )}
-          </span>
-        ))}
-      </span>
+      {shown ? (
+        <span className="tl-work-window__stage" data-testid="session-work-said">
+          {leaving ? <SaidLine key={`leaving:${leaving.key}`} said={leaving} state="leaving" /> : null}
+          <SaidLine key={shown.key} said={shown} state={shown.key === firstShown.current ? "shown" : "entering"} />
+        </span>
+      ) : null}
+      <span className="tl-work-window__ticker">
+        <span ref={listRef} className="tl-work-window__list">
+          {calls.map((call) => (
+            <span
+              key={call.key}
+              data-entry={call.key}
+              className={`tl-work-window__call is-${call.tone}${fresh.has(call.key) ? " is-new" : ""}`}
+            >
+              <span className="tl-work-window__dot" aria-hidden="true" />
+              <span className="tl-work-window__icon" style={{ color: call.color }} aria-hidden="true">
+                {call.icon}
+              </span>
+              {call.name ? <span className="tl-work-window__name">{call.name}</span> : null}
+              <span className="tl-work-window__target">{call.text}</span>
+            </span>
+          ))}
+        </span>
       </span>
     </button>
   );

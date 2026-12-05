@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, AgentSessionProjectionItem } from "@/shared/api/agents";
 import { buildTimelineModel } from "./timelineModel";
-import { foldWork } from "./workStretch";
+import { agentUpdates, foldWork } from "./workStretch";
 import { holdReply, unsavedReplies } from "./heldReplies";
 
 let id = 1;
@@ -85,5 +85,40 @@ describe("provisional tool starts", () => {
     expect(shape(items)).toEqual(["message", "work:2", "message"]);
     const calls = fold(items).flatMap((entry) => (entry.kind === "work" ? entry.stretch.calls : []));
     expect(calls.every((interaction) => interaction.callEvent?.item?.kind !== "tool_start")).toBe(true);
+  });
+});
+
+describe("agentUpdates", () => {
+  const updates = (items: AgentSessionProjectionItem[], working = false, kept?: (text: string) => boolean) => {
+    const model = buildTimelineModel(items).items;
+    const found = agentUpdates(model, {
+      working,
+      kept: kept ? (entry) => entry.kind === "message" && kept(entry.event.content_text ?? "") : undefined,
+    });
+    return [...found].sort().map((index) => {
+      const entry = model[index];
+      return entry.kind === "message" ? entry.event.content_text : null;
+    });
+  };
+  const ask = () => item("user", { content_text: "go" });
+
+  it("is text followed by more work in its turn; the turn's last text is the reply", () => {
+    expect(updates([ask(), ...call("Read", "a"), say("Checking b."), ...call("Read", "b"), say("Done.")])).toEqual(["Checking b."]);
+    expect(updates([ask(), say("Looking."), thought(), say("Done."), ask(), say("Hi.")])).toEqual(["Looking."]);
+  });
+
+  it("holds the newest text as an update while the agent works", () => {
+    expect(updates([ask(), ...call("Read", "a"), say("Reading b next.")], true)).toEqual(["Reading b next."]);
+    expect(updates([ask(), ...call("Read", "a"), say("Reading b next.")], false)).toEqual([]);
+    expect(updates([ask(), say("All done, nothing to run.")], true)).toEqual([]);
+  });
+
+  it("follows the provider's phase and never takes back a drawn message", () => {
+    expect(updates([ask(), say("Plan.", { message_phase: "commentary" }), say("Answer.", { message_phase: "final_answer" })], true)).toEqual(["Plan."]);
+    expect(updates([ask(), say("Checking b."), ...call("Read", "b")], false, (text) => text === "Checking b.")).toEqual([]);
+  });
+
+  it("stops at a question to the user", () => {
+    expect(updates([ask(), say("Which one?"), ...call("AskUserQuestion", "q"), ...call("Read", "b")])).toEqual([]);
   });
 });

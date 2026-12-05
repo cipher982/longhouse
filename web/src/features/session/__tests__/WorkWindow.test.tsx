@@ -1,6 +1,9 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { TimelinePane } from "../TimelinePane";
+import type { TimelineLiveness } from "../RunningCallRow";
+import { saidOf } from "../WorkWindow";
+import { makeSessionStateFacts } from "@/shared/test/sessionState";
 import type { TimelineItem, ToolInteraction } from "@/shared/session/model";
 import type { AgentEvent } from "@/shared/api/agents";
 import { servedShellText } from "@/shared/test/servedCallText";
@@ -54,7 +57,12 @@ function bash(id: number, command: string, output: string | null): TimelineItem 
   return { kind: "tool", interaction };
 }
 
-function pane(items: TimelineItem[]) {
+const working: TimelineLiveness = {
+  facts: makeSessionStateFacts({ activity: "executing", activityValidUntil: "2999-01-01T00:00:00Z", access: "live_control" }),
+  host: "cube-ws",
+};
+
+function pane(items: TimelineItem[], liveness: TimelineLiveness | null = null) {
   return (
     <TimelinePane
       items={items}
@@ -71,11 +79,12 @@ function pane(items: TimelineItem[]) {
       selectedKey={null}
       onSelectKey={vi.fn()}
       provider="claude"
+      liveness={liveness}
     />
   );
 }
 
-const working: TimelineItem[] = [
+const turn: TimelineItem[] = [
   message(1, "user", "Find out why the parity run failed."),
   thought(2, "The logs should say whether it ran out of disk."),
   bash(3, "df -h /mnt/data", "Filesystem 100%"),
@@ -83,35 +92,99 @@ const working: TimelineItem[] = [
 ];
 
 describe("work window", () => {
-  it("shows the newest thoughts and calls of the work at the end, closed", () => {
-    render(pane(working));
+  it("shows the newest thought over the calls, the running one marked", () => {
+    render(pane(turn));
     const box = screen.getByTestId("session-work-window");
-    expect(box).toHaveTextContent("The logs should say whether it ran out of disk.");
+    const said = within(box).getByTestId("session-work-said");
+    expect(said).toHaveTextContent("The logs should say whether it ran out of disk.");
+    expect(said.querySelector(".tl-work-window__said--thought")).not.toBeNull();
     expect(box).toHaveTextContent("df -h /mnt/data");
-    expect(box).toHaveTextContent("tail -n 50 run.log");
-    expect(within(box).getByText("tail -n 50 run.log").closest(".tl-work-window__entry")).toHaveClass("is-running");
+    expect(within(box).getByText("tail -n 50 run.log").closest(".tl-work-window__call")).toHaveClass("is-running");
+    expect(within(box).getByText("df -h /mnt/data").closest(".tl-work-window__call")).toHaveClass("is-ok");
+  });
+
+  it("is all calls until the agent says something", () => {
+    render(pane([turn[0], turn[2], turn[3]]));
+    const box = screen.getByTestId("session-work-window");
+    expect(box).not.toHaveClass("has-said");
+    expect(within(box).queryByTestId("session-work-said")).toBeNull();
   });
 
   it("opens the work row on click and steps aside while it is open", () => {
-    render(pane(working));
+    render(pane(turn));
     fireEvent.click(screen.getByTestId("session-work-window"));
     expect(screen.getByTestId("session-work-row")).toHaveClass("is-expanded");
     expect(screen.queryByTestId("session-work-window")).not.toBeInTheDocument();
   });
 
   it("is gone once a reply follows the work", () => {
-    render(pane([...working.slice(0, 3), message(9, "assistant", "The disk filled up.")]));
+    render(pane([...turn.slice(0, 3), message(9, "assistant", "The disk filled up.")]));
     expect(screen.getByTestId("session-work-row")).toBeInTheDocument();
     expect(screen.queryByTestId("session-work-window")).not.toBeInTheDocument();
+    expect(screen.getByText("The disk filled up.")).toBeInTheDocument();
   });
 
-  it("adds a new line without remounting the ones already shown", () => {
-    const view = render(pane(working.slice(0, 3)));
+  it("takes the agent's updates between calls into the work, upright, and keeps the reply a message", () => {
+    const items = [
+      ...turn.slice(0, 3),
+      message(5, "assistant", "The disk is full; checking which run filled it."),
+      bash(6, "du -sh /mnt/data/*", "120G runs"),
+      message(9, "assistant", "The parity run's cache filled the disk."),
+    ];
+    render(pane(items));
+    expect(screen.getAllByTestId("session-work-row")).toHaveLength(1);
+    expect(screen.queryByText("The disk is full; checking which run filled it.")).toBeNull();
+    expect(screen.getByText("The parity run's cache filled the disk.")).toBeInTheDocument();
+  });
+
+  it("holds the newest text in the window while the agent works, as a reply once it stops", () => {
+    const items = [...turn.slice(0, 3), message(5, "assistant", "The disk is full; checking which run filled it.")];
+    const view = render(pane(items, working));
+    const said = screen.getByTestId("session-work-said");
+    expect(said).toHaveTextContent("The disk is full; checking which run filled it.");
+    expect(said.querySelector(".tl-work-window__said--update")).not.toBeNull();
+    view.rerender(pane(items, null));
+    expect(screen.queryByTestId("session-work-window")).toBeNull();
+    expect(screen.getByText("The disk is full; checking which run filled it.")).toBeInTheDocument();
+  });
+
+  it("never moves text it drew as a message into the work", () => {
+    const items = [...turn.slice(0, 3), message(5, "assistant", "The disk is full; checking which run filled it.")];
+    const view = render(pane(items));
+    expect(screen.getByText("The disk is full; checking which run filled it.")).toBeInTheDocument();
+    view.rerender(pane([...items, bash(6, "du -sh /mnt/data/*", null)], working));
+    expect(screen.getByText("The disk is full; checking which run filled it.")).toBeInTheDocument();
+    expect(screen.getAllByTestId("session-work-row")).toHaveLength(2);
+  });
+
+  it("adds a new call without remounting the ones already shown", () => {
+    const view = render(pane(turn.slice(0, 3)));
     const first = within(screen.getByTestId("session-work-window")).getByText("df -h /mnt/data");
-    expect(first.closest(".tl-work-window__entry")).not.toHaveClass("is-new");
-    view.rerender(pane(working));
+    expect(first.closest(".tl-work-window__call")).not.toHaveClass("is-new");
+    view.rerender(pane(turn));
     const box = screen.getByTestId("session-work-window");
     expect(within(box).getByText("df -h /mnt/data")).toBe(first);
-    expect(within(box).getByText("tail -n 50 run.log").closest(".tl-work-window__entry")).toHaveClass("is-new");
+    expect(within(box).getByText("tail -n 50 run.log").closest(".tl-work-window__call")).toHaveClass("is-new");
+  });
+});
+
+describe("saidOf", () => {
+  it("lifts a bold opening title and skips a withheld thought", () => {
+    expect(saidOf(thought(1, "**Committing Latest Progress**  I'm staging the note."))).toMatchObject({
+      kind: "thought",
+      title: "Committing Latest Progress",
+      text: "I'm staging the note.",
+    });
+    const withheld = thought(2, "");
+    if (withheld.kind === "reasoning") withheld.event.reasoning_withheld = true;
+    expect(saidOf(withheld)).toBeNull();
+  });
+
+  it("shows where long raw thinking is going, and an update from its start", () => {
+    const long = `${"Reading the config. ".repeat(30)}The builder stage is declared mid-file. That is the cycle.`;
+    const tail = saidOf(thought(3, long))?.text ?? "";
+    expect(tail.endsWith("The builder stage is declared mid-file. That is the cycle.")).toBe(true);
+    expect(tail.length).toBeLessThanOrEqual(240);
+    expect(saidOf(message(4, "assistant", "Found it. The cache filled the disk."))).toMatchObject({ kind: "update", text: "Found it. The cache filled the disk." });
   });
 });

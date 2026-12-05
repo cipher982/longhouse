@@ -38,7 +38,11 @@ export function WorkRow({
     >
       <RowHead className="tl-noise__head" onActivate={onToggle} aria-expanded={expanded} aria-controls={`${rowId}-list`}>
         <span className="tl-work__count">
-          {calls.length > 0 ? plural(calls.length, "action") : plural(thoughts || stretch.items.length, "thought")}
+          {calls.length > 0
+            ? plural(calls.length, "action")
+            : thoughts > 0
+              ? plural(thoughts, "thought")
+              : plural(stretch.updates || stretch.items.length, "update")}
         </span>
         {failed > 0 ? <span className="tl-work__failed">{failed} failed</span> : null}
         {running.length > 0 ? <span className="tl-work__running">{running.length} running</span> : null}

@@ -1007,8 +1007,8 @@ button.timeline-pane__status-chip:hover {
    TimelinePane.tsx for why this wrapper exists. */
 .timeline-pane__rows {
   position: relative;
-  /* A held min-height (the work window leaving) replaces min-height: auto,
-     which would let the scroller shrink the rows below their content. */
+  /* The rows are never shrunk below their content by the scroller; the
+     space held after the work window leaves is padding inside them. */
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -5107,54 +5107,148 @@ button.tl-task-stream__line {
   overflow-wrap: anywhere;
 }
 
-/* The work at the end of the transcript, closed: its newest thoughts and calls
-   in a box of fixed height. Lines enter at the bottom, rise, and fade out at
-   the top (WorkWindow.tsx); the box itself never changes size. */
+/* The work at the end of the transcript, closed (WorkWindow.tsx): a box of
+   fixed height. On top the newest thought (dim, italic: the model to itself)
+   or update (upright: written to the reader), crossfading; under it the calls
+   ticking past, the running one amber. Until the agent says anything the
+   calls fill the box. The box itself never changes size. */
 .tl-work-window {
   position: relative;
   display: block;
   width: calc(100% - 38px);
-  height: 118px;
+  height: 150px;
   margin: 2px 8px 8px 30px;
   padding: 0;
   border: 1px solid rgba(246, 235, 214, 0.07);
   border-radius: var(--radius-md);
-  background: rgba(18, 11, 9, 0.38);
+  background: rgba(18, 11, 9, 0.42);
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
   overflow: hidden;
+  contain: layout style paint;
   transition: border-color var(--motion-duration-fast) var(--motion-easing-standard);
 }
 .tl-work-window:hover {
-  border-color: rgba(246, 235, 214, 0.14);
+  border-color: rgba(246, 235, 214, 0.15);
 }
 .tl-work-window:focus-visible {
   outline: 2px solid var(--color-focus-ring, rgba(240, 138, 36, 0.6));
   outline-offset: 2px;
 }
-.tl-work-window__view {
+.tl-work-window__stage {
   position: absolute;
-  inset: 8px 14px 10px;
+  top: 10px;
+  left: 14px;
+  right: 14px;
+  height: 59px;
+}
+.tl-work-window__stage::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -8px;
+  height: 1px;
+  background: rgba(246, 235, 214, 0.06);
+}
+.tl-work-window__said {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.tl-work-window__said.is-entering {
+  animation: tl-work-window-said-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) 180ms both;
+}
+.tl-work-window__said.is-leaving {
+  animation: tl-work-window-said-out 160ms ease-in forwards;
+}
+@keyframes tl-work-window-said-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes tl-work-window-said-out {
+  to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.tl-work-window__title {
+  flex-shrink: 0;
+  margin-bottom: 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-brand-accent, #e9b949);
+  opacity: 0.8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tl-work-window__text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  font-family: var(--font-family-base);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.tl-work-window__text.has-title {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.tl-work-window__said--thought .tl-work-window__text {
+  font-style: italic;
+  color: rgba(246, 235, 214, 0.62);
+}
+.tl-work-window__said--update .tl-work-window__text {
+  color: rgba(246, 235, 214, 0.88);
+}
+.tl-work-window__ticker {
+  position: absolute;
+  top: 8px;
+  left: 14px;
+  right: 14px;
+  bottom: 8px;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 46%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 46%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 40%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 40%);
+  transition: top 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.tl-work-window.has-said .tl-work-window__ticker {
+  top: 84px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 30%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 30%);
 }
 .tl-work-window__list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
   will-change: transform;
 }
-.tl-work-window__entry {
-  display: block;
+.tl-work-window__call {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
   min-width: 0;
+  font-family: var(--font-family-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: rgba(246, 235, 214, 0.46);
+  white-space: nowrap;
 }
-.tl-work-window__entry.is-new {
+.tl-work-window__call.is-new {
   animation: tl-work-window-enter 420ms var(--motion-easing-standard, ease-out) both;
 }
 @keyframes tl-work-window-enter {
@@ -5162,49 +5256,48 @@ button.tl-task-stream__line {
     opacity: 0;
   }
 }
-.tl-work-window__entry--thought {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-  white-space: pre-line;
-  font-family: var(--font-family-base);
-  font-style: italic;
-  font-size: 13px;
-  line-height: 1.5;
-  color: rgba(246, 235, 214, 0.72);
-}
-.tl-work-window__entry--call {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  font-family: var(--font-family-mono);
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--color-text-secondary);
-  white-space: nowrap;
-}
 .tl-work-window__icon {
   flex-shrink: 0;
   width: 1ch;
   text-align: center;
+  opacity: 0.75;
 }
 .tl-work-window__name {
   flex-shrink: 0;
-  color: rgba(246, 235, 214, 0.62);
 }
-.tl-work-window__text {
+.tl-work-window__target {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.tl-work-window__entry--call.is-running .tl-work-window__name,
-.tl-work-window__entry--call.is-running .tl-work-window__text {
+.tl-work-window__call.is-running {
   color: var(--color-brand-accent, #f0a854);
 }
-.tl-work-window__entry--call.is-failed .tl-work-window__name {
-  color: var(--color-intent-error, #e5645a);
+.tl-work-window__call.is-running .tl-work-window__icon {
+  opacity: 1;
+}
+.tl-work-window__call.is-failed .tl-work-window__name,
+.tl-work-window__call.is-failed .tl-work-window__icon {
+  color: var(--color-intent-error, #e5645a) !important;
+  opacity: 1;
+}
+/* Every call keeps the slot so the lines align; only the running one fills it. */
+.tl-work-window__dot {
+  flex-shrink: 0;
+  align-self: center;
+  width: 5px;
+  height: 5px;
+  margin-right: -2px;
+  border-radius: 50%;
+}
+.tl-work-window__call.is-running .tl-work-window__dot {
+  background: var(--color-brand-accent, #f0a854);
+  animation: tl-work-window-pulse 1.8s ease-in-out infinite;
+}
+@keyframes tl-work-window-pulse {
+  50% {
+    opacity: 0.35;
+  }
 }
 @media (max-width: 900px) {
   .tl-work-window {
@@ -5213,7 +5306,13 @@ button.tl-task-stream__line {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .tl-work-window__entry.is-new {
+  .tl-work-window__call.is-new,
+  .tl-work-window__said.is-entering,
+  .tl-work-window__said.is-leaving,
+  .tl-work-window__dot {
     animation: none;
+  }
+  .tl-work-window__ticker {
+    transition: none;
   }
 }

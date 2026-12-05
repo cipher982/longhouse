@@ -5,6 +5,8 @@ import type { Tape } from "./tape";
 export interface Check { name: string; value: number; budget: number; unit: string; pass: boolean; evidence?: string }
 
 const STALL_MS = 100;
+/** How long the work window keeps a thought or update up (WorkWindow.tsx DWELL_MS). */
+const UPDATE_DWELL_MS = 1_800;
 /** Words only: the page renders markdown, so its marks never match. */
 const squash = (s: string) => s.replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim();
 const isMessage = (r: RowSample) => r.kind === "message" || r.kind.startsWith("session-outbox");
@@ -45,11 +47,25 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
   add("rows that disappeared", vanished.length, 0, "rows", first(vanished));
 
   // 2. Text the reader has seen stays, once: replies and the sent message.
+  // Text the agent writes while it works is an update: the work row's window
+  // shows it until the next thought or update replaces it, and the row keeps
+  // it. It must be shown; it need not stay on screen.
   const texts = new Map<string, string>();
-  for (const { step } of truth) {
-    if (step.kind === "preview" && step.preview.kind === "reply") texts.set(squash(step.preview.text).slice(0, 40), "reply");
+  truth.forEach(({ step }, i) => {
+    if (step.kind === "preview" && step.preview.kind === "reply") {
+      const later = truth.slice(i + 1);
+      const end = later.findIndex((x) => x.step.kind === "send");
+      const workAfter = (end < 0 ? later : later.slice(0, end)).some(
+        (x) => x.step.kind === "preview" && (x.step.preview.kind === "tool" || x.step.preview.kind === "thinking"),
+      );
+      // The window shows each text at least DWELL_MS (WorkWindow.tsx) and the
+      // newest waiting one wins: text replaced sooner may never be drawn.
+      const next = later.find((x) => x.step.kind === "preview" && x.step.preview.kind === "reply" && squash(x.step.preview.text).slice(0, 40) !== squash(step.preview.text).slice(0, 40));
+      const skippable = next !== undefined && next.t - truth[i].t < UPDATE_DWELL_MS + 700;
+      texts.set(squash(step.preview.text).slice(0, 40), workAfter ? (skippable ? "skippable" : "update") : "reply");
+    }
     if (step.kind === "send") texts.set(squash(step.text).slice(0, 40), "send");
-  }
+  });
   const gaps: Array<{ t: number; what: string }> = [];
   const doubles: Array<{ t: number; what: string }> = [];
   for (const [needle, kind] of texts) {
@@ -57,10 +73,14 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
     for (const f of frames) {
       const n = f.rows.filter((r) => isMessage(r) && squash(r.text).includes(needle)).length;
       if (n > 1) doubles.push({ t: f.t, what: `${kind} "${needle}" shown ${n} times` });
+      if (kind === "update" || kind === "skippable") {
+        if (n > 0 || f.rows.some((r) => r.kind === "work" && squash(r.text).includes(needle))) seen = true;
+        continue;
+      }
       if (n > 0) seen = true;
       else if (seen) gaps.push({ t: f.t, what: `${kind} "${needle}" gone` });
     }
-    if (!seen) gaps.push({ t: frames[frames.length - 1].t, what: `${kind} "${needle}" never shown` });
+    if (!seen && kind !== "skippable") gaps.push({ t: frames[frames.length - 1].t, what: `${kind} "${needle}" never shown` });
   }
   add("frames missing seen text", gaps.length, 0, "frames", first(gaps));
   add("frames with doubled text", doubles.length, 0, "frames", first(doubles));

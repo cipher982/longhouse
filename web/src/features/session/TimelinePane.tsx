@@ -61,6 +61,7 @@ import {
   messagePhase,
   isBareWithheldReasoning,
   narrationTrail,
+  agentUpdates,
   foldWork,
   type FoldedItem,
   type WorkStretch,
@@ -87,6 +88,8 @@ import { hasLiteBodies, useFullToolInteraction, useToolBodyPrefetch } from "./li
 import type { AgentEvent, AgentEventMediaRef, AgentEventTurnEnd } from "@/shared/api/agents";
 import { errorDetails } from "@/shared/ui/errorDetails";
 import { WorkRow } from "./WorkRow";
+import { sessionIsWorking } from "@/shared/session/sessionStatus";
+import { useWallClock } from "@/shared/hooks/useWallClock";
 import { RowHead, TargetAside } from "./RowHead";
 import { parseUTC } from "@/shared/lib/dateUtils";
 import { RelativeTime } from "@/shared/ui/RelativeTime";
@@ -1652,6 +1655,68 @@ export const TimelinePane = memo(function TimelinePane({
     [pinToBottom, recordScrollGeometry],
   );
 
+  // The work window leaves when a reply follows its work or a failure takes
+  // its place, and both are usually shorter. A reader pinned to the bottom
+  // would see the scroller clamp to the shorter transcript and every line on
+  // screen drop by the difference, so the space it took stays under the rows
+  // until rows after its work fill it. History loading above never uses it
+  // up. This runs before the prepend compensation below reads any layout, so
+  // that reads the held height and nothing is clamped first.
+  const windowHoldRef = useRef<{ shown: boolean; height: number; work: HTMLElement | null; pad: number; below: number }>({
+    shown: false,
+    height: 0,
+    work: null,
+    pad: 0,
+    below: 0,
+  });
+  const flatRowsRef = useRef(false);
+  useLayoutEffect(() => {
+    const rows = rowsElement;
+    if (!rows) return;
+    const memo = windowHoldRef.current;
+    const box = rows.querySelector<HTMLElement>('[data-testid="session-work-window"]');
+    // A filter or search reads rows flat: nothing to hold for.
+    const flat = flatRowsRef.current;
+    const contentBottom = () => {
+      const last = rows.lastElementChild as HTMLElement | null;
+      return last ? last.offsetTop + last.offsetHeight : 0;
+    };
+    // The row itself, not its id: the id follows its first item, which
+    // changes when finished calls regroup.
+    const workBottom = () => (memo.work?.isConnected && rows.contains(memo.work) ? memo.work.offsetTop + memo.work.offsetHeight : null);
+    if (memo.shown && !box && !flat && wasAtBottomRef.current && memo.height > 0) {
+      rows.style.paddingBottom = "0px";
+      const pad = memo.height - rows.offsetHeight;
+      const bottom = workBottom();
+      if (pad > 0 && bottom !== null) {
+        rows.style.paddingBottom = `${pad}px`;
+        memo.pad = pad;
+        memo.below = contentBottom() - bottom;
+        // Reading layout above may have clamped the scroller to the shorter
+        // rows; the last recorded position is from before this commit.
+        const scroller = scrollContainerRef.current;
+        if (scroller && scroller.scrollTop < lastScrollTopRef.current) scroller.scrollTop = lastScrollTopRef.current;
+      } else {
+        rows.style.paddingBottom = "";
+        memo.pad = 0;
+      }
+    } else if (memo.pad > 0) {
+      const bottom = workBottom();
+      const pad = flat || bottom === null ? 0 : memo.pad - (contentBottom() - bottom - memo.below);
+      if (pad <= 0) {
+        rows.style.paddingBottom = "";
+        memo.pad = 0;
+      } else {
+        rows.style.paddingBottom = `${pad}px`;
+      }
+    }
+    memo.shown = box !== null;
+    if (box) {
+      memo.height = rows.offsetHeight;
+      memo.work = box.closest<HTMLElement>('[data-row-kind="work"]');
+    }
+  });
+
   useLayoutEffect(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
@@ -1730,9 +1795,11 @@ export const TimelinePane = memo(function TimelinePane({
     prevItemCountRef.current = items.length;
     prevFirstItemKeyRef.current = currentFirstKey;
     prevLastItemKeyRef.current = currentLastKey;
-    prevFirstRowIdRef.current = items.length > 0 ? timelineItemRowId(items[0]) : null;
+    // The first row drawn: the first item may sit inside a closed work row.
+    prevFirstRowIdRef.current =
+      (rowsElement?.firstElementChild as HTMLElement | null)?.id || (items.length > 0 ? timelineItemRowId(items[0]) : null);
     prevFirstRowTopRef.current = timelineRowTop(prevFirstRowIdRef.current);
-  }, [items, loadedEntries, pinToBottom, recordScrollGeometry]);
+  }, [items, loadedEntries, pinToBottom, recordScrollGeometry, rowsElement]);
 
   // Keep the viewport glued to the bottom whenever the scroller shrinks (e.g.
   // dock grows when Thinking/composer/attachments appear, or window resizes)
@@ -2141,31 +2208,27 @@ export const TimelinePane = memo(function TimelinePane({
     committedPreviewSignaturesRef.current = new Set(allLivePreviewSignatures);
   }, [allLivePreviewSignatures]);
 
-  // The work window leaves when a reply follows its work or a failure takes
-  // its place, and both are usually shorter. A reader pinned to the bottom
-  // would see the scroller clamp to the shorter transcript and every line on
-  // screen drop by the difference, so the rows keep their height until later
-  // rows fill it. Decided before anything reads layout.
-  const windowHoldRef = useRef({ shown: false, height: 0 });
-  useLayoutEffect(() => {
-    const rows = rowsElement;
-    if (!rows) return;
-    const memo = windowHoldRef.current;
-    const shown = rows.querySelector('[data-testid="session-work-window"]') !== null;
-    // A filter or search reads rows flat: nothing to hold for.
-    const flat = eventFilter !== "all" || Boolean(debouncedSearch.trim());
-    if (memo.shown && !shown && !flat && wasAtBottomRef.current && memo.height > 0) {
-      rows.style.minHeight = `${memo.height}px`;
-      const container = scrollContainerRef.current;
-      if (container && container.scrollTop < lastScrollTopRef.current) container.scrollTop = lastScrollTopRef.current;
-    } else if (rows.style.minHeight) {
-      const last = rows.lastElementChild as HTMLElement | null;
-      const filled = last ? last.offsetTop + last.offsetHeight : 0;
-      if (flat || filled >= parseFloat(rows.style.minHeight)) rows.style.minHeight = "";
-    }
-    memo.shown = shown;
-    memo.height = rows.offsetHeight;
-  });
+  // Whether the agent still works, on the served work claim alone: while it
+  // does, its newest text is an update in the work row, not yet the reply.
+  const workFacts = liveness?.facts ?? null;
+  const workRenderMs = Date.now();
+  const workClockMs = useWallClock(workRenderMs <= Date.parse(workFacts?.activity.valid_until ?? ""), 1_000);
+  const agentWorking = workFacts ? sessionIsWorking(workFacts, Math.max(workRenderMs, workClockMs)) : false;
+  // Agent text this page drew as a message. It stays one: a message never
+  // leaves the page for the work row.
+  const drawnRepliesRef = useRef(new Set<string>());
+  const drewReply = (item: TimelineItem) => {
+    if (item.kind !== "message" || item.event.role !== "assistant") return;
+    const text = squashText(item.event.content_text);
+    if (text) drawnRepliesRef.current.add(text);
+  };
+  const keptAsReply = (item: TimelineItem) => {
+    if (item.kind !== "message") return false;
+    const text = squashText(item.event.content_text);
+    if (!text) return false;
+    for (const drawn of drawnRepliesRef.current) if (drawn.startsWith(text) || text.startsWith(drawn)) return true;
+    return false;
+  };
 
   const outboxEntryIdentity = (entry: OutboxEntry) =>
     entry.clientRequestId ? sendKey(entry.clientRequestId) : entry.key;
@@ -2248,6 +2311,15 @@ export const TimelinePane = memo(function TimelinePane({
 
   // A filter or a search reads individual rows.
   const foldsWork = eventFilter === "all" && !debouncedSearch.trim();
+  flatRowsRef.current = !foldsWork;
+  // The agent's text that is work, not reply (agentUpdates). Live text at the
+  // tail folds with it when all of it is work; otherwise it stays as rows.
+  const updateIndexes = foldsWork
+    ? agentUpdates(filteredItems, { working: agentWorking, kept: keptAsReply })
+    : new Set<number>();
+  const foldedPreviews =
+    hasLivePreview &&
+    livePreviewItems.every((_item, offset) => updateIndexes.has(livePreviewStart + offset));
 
   function renderDurableRows(): ReactNode[] {
     const rows: ReactNode[] = [];
@@ -2285,11 +2357,13 @@ export const TimelinePane = memo(function TimelinePane({
     };
 
     const folded: FoldedItem[] = foldsWork
-      ? foldWork(durableItems, {
+      ? foldWork(foldedPreviews ? filteredItems : durableItems, {
           isMechanical: (item, index) => isTier3MechanicalItem(item, index, lastProgressIndex),
+          isUpdate: (_item, index) => updateIndexes.has(index),
         })
       : durableItems.map((item, index) => ({ kind: "item", item, index }));
-    const tailStretch = livePreviewItems.length === 0 && folded.at(-1)?.kind === "work" ? folded.at(-1) : null;
+    const tailStretch =
+      (foldedPreviews || livePreviewItems.length === 0) && folded.at(-1)?.kind === "work" ? folded.at(-1) : null;
     for (const entry of folded) {
       const item = entry.kind === "work" ? entry.stretch.items[0] : entry.item;
       const idx = entry.index;
@@ -2307,6 +2381,7 @@ export const TimelinePane = memo(function TimelinePane({
         tier3Run.push({ item, index: idx });
       } else {
         flushTier3Run();
+        drewReply(item);
         rows.push(renderTimelineItem(item, idx));
       }
     }
@@ -2360,10 +2435,15 @@ export const TimelinePane = memo(function TimelinePane({
   }
 
   function renderTail(): ReactNode[] {
+    // Text still arriving while the agent works is in the work row's window.
+    if (foldedPreviews) return tailOutbox.map(renderOutboxEntry);
     const placed = tailOutbox.map((entry) => ({ entry, at: tailPosition(entry) }));
     const sendsAt = (at: number) => placed.filter((send) => send.at === at).map((send) => renderOutboxEntry(send.entry));
     return [
-      ...livePreviewItems.flatMap((item, index) => [...sendsAt(index), renderTimelineItem(item, livePreviewStart + index)]),
+      ...livePreviewItems.flatMap((item, index) => {
+        drewReply(item);
+        return [...sendsAt(index), renderTimelineItem(item, livePreviewStart + index)];
+      }),
       ...sendsAt(livePreviewItems.length),
     ];
   }
