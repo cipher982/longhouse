@@ -109,12 +109,16 @@ pub fn session_tmpdir(session_id: &str) -> PathBuf {
 /// because `$TMPDIR` is a shared `/tmp` on Linux. Used by startup orphan
 /// cleanup.
 pub fn tmp_root() -> PathBuf {
+    tmp_root_in(&std::env::temp_dir())
+}
+
+fn tmp_root_in(temp_dir: &std::path::Path) -> PathBuf {
     #[cfg(unix)]
     // SAFETY: geteuid has no preconditions.
     let user = unsafe { libc::geteuid() };
     #[cfg(not(unix))]
     let user = 0;
-    std::env::temp_dir().join(format!("{TMP_ROOT_NAME}-{user}"))
+    temp_dir.join(format!("{TMP_ROOT_NAME}-{user}"))
 }
 
 fn extension_for_mime(mime: &str) -> &'static str {
@@ -255,11 +259,14 @@ pub async fn fetch_one_into(
 /// directory (`config::ensure_private_dir`), so another local user cannot
 /// pre-create or swap any of them.
 fn create_dir_owner_only(dir: &std::path::Path) -> Result<()> {
-    let root = tmp_root();
-    match dir.strip_prefix(&root) {
+    create_dir_owner_only_under(&tmp_root(), dir)
+}
+
+fn create_dir_owner_only_under(root: &std::path::Path, dir: &std::path::Path) -> Result<()> {
+    match dir.strip_prefix(root) {
         Ok(relative) => {
-            crate::config::ensure_private_dir(&root)?;
-            let mut current = root;
+            crate::config::ensure_private_dir(root)?;
+            let mut current = root.to_path_buf();
             for component in relative.components() {
                 current.push(component);
                 crate::config::ensure_private_dir(&current)?;
@@ -432,32 +439,33 @@ mod tests {
     fn staging_lives_in_a_per_user_root_that_must_be_private() {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
-        temp_env::with_var("TMPDIR", Some(temp.path()), || {
-            let root = tmp_root();
-            assert_eq!(root.parent(), Some(temp.path()));
-            let name = root.file_name().unwrap().to_string_lossy().into_owned();
-            assert_eq!(name, format!("lh-attach-{}", unsafe { libc::geteuid() }));
+        let root = tmp_root_in(temp.path());
+        let name = format!("lh-attach-{}", unsafe { libc::geteuid() });
+        assert_eq!(root, temp.path().join(&name));
+        assert_eq!(tmp_root(), std::env::temp_dir().join(&name));
+        assert!(session_tmpdir("s").starts_with(tmp_root()));
 
-            let session = "11111111-1111-4111-8111-111111111111";
-            let staging = session_tmpdir(session).join("input-1");
-            create_dir_owner_only(&staging).unwrap();
-            for dir in [&root, &root.join(session), &staging] {
-                let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
-                assert_eq!(mode, 0o700, "{}", dir.display());
-            }
+        let session = "11111111-1111-4111-8111-111111111111";
+        let staging = root.join(session).join("input-1");
+        create_dir_owner_only_under(&root, &staging).unwrap();
+        for dir in [&root, &root.join(session), &staging] {
+            let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{}", dir.display());
+        }
 
-            // A root someone else could write to is refused, not repaired.
-            fs::remove_dir_all(&root).unwrap();
-            fs::create_dir(&root).unwrap();
-            fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
-            let error = create_dir_owner_only(&staging).unwrap_err().to_string();
-            assert!(error.contains("writable by other users"), "{error}");
-            assert!(!root.join(session).exists());
-            assert_eq!(
-                fs::metadata(&root).unwrap().permissions().mode() & 0o777,
-                0o777
-            );
-        });
+        // A root someone else could write to is refused, not repaired.
+        fs::remove_dir_all(&root).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
+        let error = create_dir_owner_only_under(&root, &staging)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("writable by other users"), "{error}");
+        assert!(!root.join(session).exists());
+        assert_eq!(
+            fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            0o777
+        );
     }
 
     #[test]
