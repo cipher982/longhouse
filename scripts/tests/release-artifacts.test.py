@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import hashlib
+import http.server
 import importlib.util
 import json
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any
 from urllib.request import Request
@@ -69,8 +72,9 @@ class FakeRegistry:
         self.fetches += 1
         return self.manifests[digest]
 
-    def fetch_blob(self, digest: str) -> bytes:
+    def fetch_blob(self, digest: str, size: int | None = None) -> bytes:
         self.fetches += 1
+        assert size == len(self.blobs[digest]), "callers pass the descriptor size"
         return self.blobs[digest]
 
 
@@ -332,7 +336,7 @@ def test_digest_qualification_and_immutable_conflict() -> None:
 def test_registry_redirect_uses_destination_authority_without_credentials() -> None:
     request = Request(
         "https://ghcr.io/v2/owner/image/blobs/sha256:example",
-        headers={"Authorization": "Bearer intentionally-not-a-credential"},
+        headers={"Authorization": "Bearer intentionally-not-a-credential", "Range": "bytes=1024-"},
     )
     request.add_unredirected_header("Host", "ghcr.io")
     redirected = release_artifacts._SafeRedirectHandler(("https", "ghcr.io")).redirect_request(
@@ -341,6 +345,223 @@ def test_registry_redirect_uses_destination_authority_without_credentials() -> N
     assert redirected.host == "pkg-containers.githubusercontent.com"
     assert redirected.get_header("Host") is None
     assert redirected.get_header("Authorization") is None
+    # a resumed blob request keeps its byte range on the CDN hop
+    assert redirected.get_header("Range") == "bytes=1024-"
+
+
+BLOB = bytes(range(256)) * 800  # 200 KiB
+BLOB_DIGEST = _digest(BLOB)
+
+
+class _BlobServer:
+    """A plain-HTTP registry on 127.0.0.1 that serves one blob, one scripted response per connection.
+
+    Each plan is a dict of `_serve_blob` options; once the plans run out the blob is served whole.
+    """
+
+    def __init__(self, plans: list[dict[str, Any]]) -> None:
+        self.plans = list(plans)
+        self.requests: list[dict[str, str | None]] = []
+        self.token_requests = 0
+        owner = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                if self.path.startswith("/token"):
+                    owner.token_requests += 1
+                    body = json.dumps({"token": f"token-{owner.token_requests}"}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                owner.requests.append({"range": self.headers.get("Range"), "auth": self.headers.get("Authorization")})
+                if not self.path.endswith(f"/v2/owner/image/blobs/{BLOB_DIGEST}"):
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                _serve_blob(self, owner.origin, **(owner.plans.pop(0) if owner.plans else {}))
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.origin = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+
+    def __enter__(self) -> "_BlobServer":
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    def client(self) -> Any:
+        return release_artifacts.RegistryClient(f"{self.origin}/owner/image@{BLOB_DIGEST}")
+
+
+def _serve_blob(
+    handler: http.server.BaseHTTPRequestHandler,
+    origin: str,
+    *,
+    honor_range: bool = True,
+    send: int | None = None,
+    corrupt: bool = False,
+    trickle: float = 0.0,
+    stall: float = 0.0,
+    challenge: bool = False,
+) -> None:
+    """Answer one blob request; `send` cuts the body short, `trickle` sleeps per 1 KiB, `stall` holds before closing."""
+    if challenge:
+        handler.send_response(401)
+        handler.send_header("WWW-Authenticate", f'Bearer realm="{origin}/token",service="test",scope="repository:owner/image:pull"')
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+        return
+    body = bytearray(BLOB)
+    if corrupt:
+        body[100] ^= 0xFF
+    start = 0
+    requested = handler.headers.get("Range")
+    if requested and honor_range:
+        start = int(requested.removeprefix("bytes=").removesuffix("-"))
+        handler.send_response(206)
+        handler.send_header("Content-Range", f"bytes {start}-{len(body) - 1}/{len(body)}")
+    else:
+        handler.send_response(200)
+    part = bytes(body[start:])
+    handler.send_header("Content-Length", str(len(part)))
+    handler.end_headers()
+    part = part if send is None else part[:send]
+    try:
+        if trickle:
+            for offset in range(0, len(part), 1024):
+                handler.wfile.write(part[offset : offset + 1024])
+                handler.wfile.flush()
+                time.sleep(trickle)
+        else:
+            handler.wfile.write(part)
+            handler.wfile.flush()
+        if stall:
+            time.sleep(stall)
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    handler.close_connection = True
+
+
+class _patched:
+    """Shrink the download thresholds for a test and record progress notes instead of printing them."""
+
+    def __init__(self, **values: Any) -> None:
+        self.values = {"_sleep": lambda _seconds: None, **values}
+        self.notes: list[str] = []
+
+    def __enter__(self) -> "_patched":
+        self.saved = {name: getattr(release_artifacts, name) for name in [*self.values, "_log"]}
+        for name, value in self.values.items():
+            setattr(release_artifacts, name, value)
+        release_artifacts._log = self.notes.append
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        for name, value in self.saved.items():
+            setattr(release_artifacts, name, value)
+
+
+def _fetch(server: _BlobServer, size: int | None = len(BLOB)) -> bytes:
+    payload = server.client().fetch_blob(BLOB_DIGEST, size)
+    try:
+        return payload.read()
+    finally:
+        payload.close()
+
+
+def test_truncated_blob_resumes_with_range_and_keeps_received_bytes() -> None:
+    # no size from the caller: Content-Length tells a short body from a corrupt one
+    with _patched(), _BlobServer([{"send": 10_000}, {"send": 50_000}]) as server:
+        assert _fetch(server, size=None) == BLOB
+    assert [r["range"] for r in server.requests] == [None, "bytes=10000-", "bytes=60000-"]
+
+
+def test_server_that_ignores_range_starts_over_from_its_full_body() -> None:
+    with _patched(), _BlobServer([{"send": 10_000}, {"honor_range": False}]) as server:
+        assert _fetch(server) == BLOB
+    assert [r["range"] for r in server.requests] == [None, "bytes=10000-"]
+
+
+def test_corrupt_body_starts_over_with_a_fresh_hash() -> None:
+    # a corrupt prefix is only caught at full size, after a resume appended to it
+    with _patched(), _BlobServer([{"corrupt": True, "send": 10_000}, {}, {}]) as server:
+        assert _fetch(server) == BLOB
+    assert [r["range"] for r in server.requests] == [None, "bytes=10000-", None]
+
+
+def test_slow_connection_is_dropped_and_resumed_on_a_new_one() -> None:
+    limits = {"_BLOB_SLOW_WINDOW_S": 0.3, "_BLOB_SLOW_MIN_BYTES": 64 * 1024, "_BLOB_SLOW_MIN_REMAINING": 0}
+    with _patched(**limits) as patch, _BlobServer([{"trickle": 0.02}]) as server:
+        started = time.monotonic()
+        assert _fetch(server) == BLOB
+        assert time.monotonic() - started < 3, "a 200 KiB trickle at 50 KiB/s would take 4 s"
+    first, second = server.requests
+    assert first["range"] is None and second["range"] is not None
+    assert int(second["range"].removeprefix("bytes=").removesuffix("-")) > 0, "bytes from the slow connection were kept"
+    assert any("slow connection" in note for note in patch.notes)
+
+
+def test_stalled_connection_times_out_and_resumes() -> None:
+    with _patched(_HTTP_TIMEOUT_S=0.3) as patch, _BlobServer([{"send": 10_000, "stall": 3}]) as server:
+        assert _fetch(server) == BLOB
+    assert [r["range"] for r in server.requests] == [None, "bytes=10000-"]
+    assert any("connection broke" in note for note in patch.notes)
+
+
+def test_attempt_and_time_limits_fail_with_a_clear_error() -> None:
+    with _patched(_BLOB_MAX_CONNECTIONS=3), _BlobServer([{"corrupt": True}] * 5) as server:
+        try:
+            _fetch(server)
+        except release_artifacts.ArtifactError as exc:
+            assert "after 3 connections" in str(exc) and "did not match the digest" in str(exc), exc
+        else:
+            raise AssertionError("a blob that never verifies was accepted")
+    assert len(server.requests) == 3
+    with _patched(_BLOB_MAX_SECONDS=0), _BlobServer([]) as server:
+        try:
+            _fetch(server)
+        except release_artifacts.ArtifactError as exc:
+            assert "after 0 connections" in str(exc), exc
+        else:
+            raise AssertionError("the time limit was ignored")
+    assert server.requests == []
+
+
+def test_permanent_http_error_is_not_retried() -> None:
+    with _patched(), _BlobServer([]) as server:
+        client = release_artifacts.RegistryClient(f"{server.origin}/owner/image@{BLOB_DIGEST}")
+        missing = "sha256:" + "0" * 64
+        try:
+            client.fetch_blob(missing, 10)
+        except release_artifacts.ArtifactError as exc:
+            assert "HTTP 404" in str(exc), exc
+        else:
+            raise AssertionError("a missing blob was accepted")
+
+
+def test_bearer_challenge_mid_download_keeps_received_bytes() -> None:
+    # The first request and a later resume (an expired token) are both challenged. The
+    # challenge arrives before any body byte, so the bytes already received are kept.
+    plans = [{"challenge": True}, {"send": 10_000}, {"challenge": True}, {}]
+    with _patched(), _BlobServer(plans) as server:
+        assert _fetch(server) == BLOB
+    assert [(r["range"], r["auth"]) for r in server.requests] == [
+        (None, None),
+        (None, "Bearer token-1"),
+        ("bytes=10000-", "Bearer token-1"),
+        ("bytes=10000-", "Bearer token-2"),
+    ]
 
 
 class _FlakyS3:
@@ -410,4 +631,12 @@ if __name__ == "__main__":
     test_digest_qualification_and_immutable_conflict()
     test_registry_redirect_uses_destination_authority_without_credentials()
     test_transient_object_store_errors_are_retried_with_backoff_and_others_are_not()
+    test_truncated_blob_resumes_with_range_and_keeps_received_bytes()
+    test_server_that_ignores_range_starts_over_from_its_full_body()
+    test_corrupt_body_starts_over_with_a_fresh_hash()
+    test_slow_connection_is_dropped_and_resumed_on_a_new_one()
+    test_stalled_connection_times_out_and_resumes()
+    test_attempt_and_time_limits_fail_with_a_clear_error()
+    test_permanent_http_error_is_not_retried()
+    test_bearer_challenge_mid_download_keeps_received_bytes()
     print("release artifact tests passed")

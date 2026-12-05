@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -369,7 +370,7 @@ def store_from_environment(args: argparse.Namespace) -> S3ArchiveStore:
 class Registry(Protocol):
     def fetch_manifest(self, digest: str) -> tuple[bytes, str]: ...
 
-    def fetch_blob(self, digest: str) -> bytes | BinaryIO: ...
+    def fetch_blob(self, digest: str, size: int | None = None) -> bytes | BinaryIO: ...
 
 
 def _parse_image_reference(value: str) -> tuple[str, str, str]:
@@ -383,6 +384,49 @@ def _parse_image_reference(value: str) -> tuple[str, str, str]:
     if not registry or not repository or "/" not in repository:
         raise ArtifactError(f"invalid registry image reference: {value!r}")
     return registry, repository, digest
+
+
+# Every registry request times out a stalled connect or socket read.
+_HTTP_TIMEOUT_S = 30.0
+
+# A blob body comes from the registry's CDN after a redirect. On a congested route most connections to
+# that CDN crawl while an occasional new one is fast, and a connection cut mid-body used to surface only
+# as a digest mismatch once the whole blob was read. So a blob downloads over as many connections as it
+# needs: a connection that stays under _BLOB_SLOW_MIN_BYTES for a whole _BLOB_SLOW_WINDOW_S (about
+# 1 MiB/s) is dropped while more than _BLOB_SLOW_MIN_REMAINING is left, and each new connection resumes
+# with a Range request through a fresh redirect, so it gets a new signed URL and often a new path.
+# Bytes already received survive a resume; only a server that ignores Range or a corrupt body starts
+# the blob over. A blob gives up after _BLOB_MAX_CONNECTIONS connections or _BLOB_MAX_SECONDS.
+_BLOB_SLOW_WINDOW_S = 20.0
+_BLOB_SLOW_MIN_BYTES = 20 * 1024 * 1024
+_BLOB_SLOW_MIN_REMAINING = 8 * 1024 * 1024
+_BLOB_MAX_CONNECTIONS = 60
+_BLOB_MAX_SECONDS = 30 * 60.0
+_BLOB_RETRY_DELAY_MAX_S = 10.0  # backoff cap after a connection that delivered nothing
+_BLOB_READ_CHUNK = 1024 * 1024
+_TRANSIENT_HTTP_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
+_CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$")
+_monotonic = time.monotonic
+
+
+def _log(message: str) -> None:
+    # stdout carries the JSON receipt; progress notes go to stderr.
+    print(f"release-artifacts: {message}", file=sys.stderr, flush=True)
+
+
+def _header_int(value: str | None) -> int | None:
+    value = (value or "").strip()
+    return int(value) if value.isdigit() else None
+
+
+def _content_range(value: str | None) -> tuple[int, int | None] | None:
+    """(first byte, total size or None) from a `bytes first-last/total` Content-Range."""
+    match = _CONTENT_RANGE_RE.fullmatch((value or "").strip())
+    if match is None:
+        return None
+    total = match.group(3)
+    return int(match.group(1)), None if total == "*" else int(total)
+
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     def __init__(self, registry_origin: tuple[str, str]) -> None:
@@ -428,42 +472,39 @@ class RegistryClient:
     def _url(self, suffix: str) -> str:
         return f"{self.scheme}://{self.registry}/v2/{self.repository}/{suffix}"
 
-    def _request(self, suffix: str, *, accept: str | None = None, sink: BinaryIO | None = None) -> tuple[bytes, Mapping[str, str]]:
-        headers = {"Accept": accept} if accept else {}
-        if self._bearer:
-            headers["Authorization"] = f"Bearer {self._bearer}"
-        request = urllib.request.Request(self._url(suffix), headers=headers)
+    def _open(self, suffix: str, headers: Mapping[str, str] | None = None) -> Any:
+        """Open one registry request and return the response before any body is read.
+
+        A 401 bearer challenge is answered once and the request repeated, so the
+        caller never sees a challenge and never has body bytes to undo. Other HTTP
+        and network errors propagate for the caller to classify.
+        """
+
+        def attempt() -> Any:
+            request_headers = dict(headers or {})
+            if self._bearer:
+                request_headers["Authorization"] = f"Bearer {self._bearer}"
+            request = urllib.request.Request(self._url(suffix), headers=request_headers)
+            return self._opener.open(request, timeout=_HTTP_TIMEOUT_S)
+
         try:
-            with self._opener.open(request) as response:
-                return self._read_response(response, sink)
+            return attempt()
         except urllib.error.HTTPError as exc:
             if exc.code != 401:
-                raise ArtifactError(f"registry request failed: HTTP {exc.code}") from exc
+                raise
             challenge = exc.headers.get("WWW-Authenticate", "")
-            self._authenticate(challenge)
-            headers["Authorization"] = f"Bearer {self._bearer}"
-            request = urllib.request.Request(self._url(suffix), headers=headers)
-            if sink is not None:
-                sink.seek(0)
-                sink.truncate(0)
-            try:
-                with self._opener.open(request) as response:
-                    return self._read_response(response, sink)
-            except urllib.error.HTTPError as retry_exc:
-                raise ArtifactError(f"registry request failed after auth: HTTP {retry_exc.code}") from retry_exc
-        except urllib.error.URLError as exc:
-            raise ArtifactError(f"registry request failed: {exc.reason}") from exc
+            exc.close()
+        self._authenticate(challenge)
+        return attempt()
 
-    @staticmethod
-    def _read_response(response: Any, sink: BinaryIO | None) -> tuple[bytes, Mapping[str, str]]:
-        if sink is None:
-            return response.read(), response.headers
-        while True:
-            chunk = response.read(1024 * 1024)
-            if not chunk:
-                break
-            sink.write(chunk)
-        return b"", response.headers
+    def _request(self, suffix: str, *, accept: str | None = None) -> tuple[bytes, Mapping[str, str]]:
+        try:
+            with self._open(suffix, {"Accept": accept} if accept else None) as response:
+                return response.read(), response.headers
+        except urllib.error.HTTPError as exc:
+            raise ArtifactError(f"registry request failed: HTTP {exc.code}") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            raise ArtifactError(f"registry request failed: {getattr(exc, 'reason', exc)}") from exc
 
     def _authenticate(self, challenge: str) -> None:
         if not challenge.lower().startswith("bearer "):
@@ -485,9 +526,9 @@ class RegistryClient:
             raw = f"{self.username}:{self.password}".encode("utf-8")
             request.add_header("Authorization", "Basic " + base64.b64encode(raw).decode("ascii"))
         try:
-            with self._opener.open(request) as response:
+            with self._opener.open(request, timeout=_HTTP_TIMEOUT_S) as response:
                 payload = json.loads(response.read().decode("utf-8"))
-        except (urllib.error.URLError, json.JSONDecodeError) as exc:
+        except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
             raise ArtifactError("registry bearer token request failed") from exc
         token = payload.get("token") or payload.get("access_token")
         if not isinstance(token, str) or not token:
@@ -512,22 +553,144 @@ class RegistryClient:
         media_type = headers.get("Content-Type", "application/vnd.oci.image.manifest.v1+json").split(";", 1)[0]
         return data, media_type
 
-    def fetch_blob(self, digest: str) -> BinaryIO:
+    def fetch_blob(self, digest: str, size: int | None = None) -> BinaryIO:
+        """Download one blob over as many connections as it takes; the result hashes to `digest`.
+
+        `size` is the descriptor size when the caller has it. Without it the server's
+        Content-Length or Content-Range total stands in, so a short body is resumed
+        rather than mistaken for a corrupt one.
+        """
         digest = normalize_digest(digest)
         payload = tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b")
-        hasher = hashlib.sha256()
-
-        class HashingSink:
-            def write(self, chunk: bytes) -> int:
-                hasher.update(chunk)
-                return payload.write(chunk)
-
-        self._request(f"blobs/{digest}", sink=HashingSink())
-        if "sha256:" + hasher.hexdigest() != digest:
+        blob = _BlobDownload(payload, size)
+        started = _monotonic()
+        deadline = started + _BLOB_MAX_SECONDS
+        problem = "the time limit passed before the first connection"
+        connections = 0
+        idle = 0  # consecutive connections that delivered no bytes
+        try:
+            while connections < _BLOB_MAX_CONNECTIONS and _monotonic() < deadline:
+                if connections:
+                    _log(f"blob {digest[:19]}: {problem}; connection {connections + 1} continues from {blob.progress()}")
+                connections += 1
+                problem, got = self._blob_connection(digest, blob, deadline)
+                if problem is None:
+                    if connections > 1:
+                        _log(f"blob {digest[:19]}: complete after {connections} connections in {_monotonic() - started:.0f}s")
+                    payload.seek(0)
+                    return payload
+                idle = 0 if got else idle + 1
+                if idle:
+                    delay = min(_BLOB_RETRY_DELAY_MAX_S, 2.0 ** (idle - 1))
+                    if _monotonic() + delay >= deadline:
+                        break
+                    _sleep(delay)
+        except BaseException:
             payload.close()
-            raise ArtifactError(f"registry blob digest mismatch for {digest}")
-        payload.seek(0)
-        return payload
+            raise
+        payload.close()
+        raise ArtifactError(
+            f"registry blob {digest} did not download after {connections} connections in "
+            f"{_monotonic() - started:.0f}s (reached {blob.progress()}; last problem: {problem})"
+        )
+
+    def _blob_connection(self, digest: str, blob: _BlobDownload, deadline: float) -> tuple[str | None, int]:
+        """One connection of a blob download: (None, bytes read) once the blob verifies, else (problem, bytes read)."""
+        offset = blob.received
+        try:
+            response = self._open(f"blobs/{digest}", {"Range": f"bytes={offset}-"} if offset else None)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            if exc.code == 416 and offset:
+                blob.start_over()
+                return "the server refused the resume range", 0
+            if exc.code in _TRANSIENT_HTTP_STATUSES:
+                return f"HTTP {exc.code}", 0
+            raise ArtifactError(f"registry blob request failed for {digest}: HTTP {exc.code}") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            return f"connection failed: {getattr(exc, 'reason', exc)}", 0
+
+        got = 0
+        with response:
+            status = response.status
+            if status == 206 and offset:
+                content_range = _content_range(response.headers.get("Content-Range"))
+                if content_range is None or content_range[0] != offset:
+                    blob.start_over()
+                    return "the server answered the resume with a different range", 0
+                announced = content_range[1]
+            elif status == 200:
+                if offset:
+                    _log(f"blob {digest[:19]}: the server ignored the resume range; starting over from byte 0")
+                    blob.start_over()
+                announced = _header_int(response.headers.get("Content-Length"))
+            else:
+                return f"unexpected HTTP {status}", 0
+            if announced is not None:
+                if blob.total is None:
+                    blob.total = announced
+                elif announced != blob.total:
+                    blob.start_over()
+                    return f"the server announced {announced} bytes for a {blob.total}-byte blob", 0
+
+            # read1 makes at most one socket read, so the rate check below runs as bytes arrive.
+            read = getattr(response, "read1", None) or response.read
+            window_start, window_bytes = _monotonic(), 0
+            try:
+                while True:
+                    chunk = read(_BLOB_READ_CHUNK)
+                    if not chunk:
+                        break
+                    blob.append(chunk)
+                    got += len(chunk)
+                    window_bytes += len(chunk)
+                    if blob.total is not None and blob.received >= blob.total:
+                        break
+                    now = _monotonic()
+                    if now >= deadline:
+                        return "the time limit passed mid-body", got
+                    if now - window_start >= _BLOB_SLOW_WINDOW_S:
+                        remaining = None if blob.total is None else blob.total - blob.received
+                        if window_bytes < _BLOB_SLOW_MIN_BYTES and (remaining is None or remaining > _BLOB_SLOW_MIN_REMAINING):
+                            return f"dropped a slow connection ({window_bytes} bytes in {now - window_start:.0f}s)", got
+                        window_start, window_bytes = now, 0
+            except (OSError, http.client.HTTPException) as exc:
+                return f"the connection broke ({exc or type(exc).__name__})", got
+
+        if blob.total is not None and blob.received < blob.total:
+            return f"the body ended early at {blob.progress()}", got
+        if blob.total is not None and blob.received > blob.total:
+            problem = f"the body ran past the {blob.total}-byte blob size"
+        elif "sha256:" + blob.hasher.hexdigest() == digest:
+            return None, got
+        else:
+            problem = f"the {blob.received}-byte body did not match the digest"
+        blob.start_over()
+        return problem, got
+
+
+class _BlobDownload:
+    """The bytes of one blob received so far and their running sha256."""
+
+    def __init__(self, payload: BinaryIO, size: int | None) -> None:
+        self.payload = payload
+        self.total = size
+        self.received = 0
+        self.hasher = hashlib.sha256()
+
+    def append(self, chunk: bytes) -> None:
+        self.payload.write(chunk)
+        self.hasher.update(chunk)
+        self.received += len(chunk)
+
+    def start_over(self) -> None:
+        self.payload.seek(0)
+        self.payload.truncate(0)
+        self.hasher = hashlib.sha256()
+        self.received = 0
+
+    def progress(self) -> str:
+        return f"{self.received} of {self.total if self.total is not None else 'unknown'} bytes"
 
 
 def _json_object(data: bytes, what: str) -> dict[str, Any]:
@@ -662,7 +825,7 @@ def inspect_runtime_schema(*, registry: Registry, image_digest: str) -> dict[str
             "bootstrap this historical image before promotion"
         )
     config_descriptor = _descriptor(config_value, kind="config")
-    config_blob = registry.fetch_blob(config_descriptor.digest)
+    config_blob = registry.fetch_blob(config_descriptor.digest, config_descriptor.size)
     try:
         if isinstance(config_blob, bytes):
             config_data = config_blob
@@ -792,7 +955,7 @@ def capture_oci_closure(
                 if existing_blob is not None and existing_blob(child_descriptor):
                     blobs[child_descriptor.digest] = CapturedBlob(descriptor=child_descriptor, data=None)
                 else:
-                    add_blob(child_descriptor, registry.fetch_blob(child_descriptor.digest))
+                    add_blob(child_descriptor, registry.fetch_blob(child_descriptor.digest, child_descriptor.size))
         subject = document.get("subject")
         if isinstance(subject, Mapping):
             visit_manifest(_descriptor(subject, kind="manifest"))
