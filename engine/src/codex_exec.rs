@@ -1073,13 +1073,25 @@ fn ensure_codex_private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Run directories are `codex-console/<session_id>/<run_id>`, and both ids
+/// come from the Runtime Host: only a UUID may become a path component.
+fn validate_run_path_ids(session_id: &str, run_id: &str) -> Result<()> {
+    for (value, label) in [(session_id, "session_id"), (run_id, "run_id")] {
+        uuid::Uuid::parse_str(value).with_context(|| format!("{label} must be a UUID"))?;
+    }
+    Ok(())
+}
+
 fn create_codex_worker_run_dir(session_id: Option<&str>, run_id: Option<&str>) -> Result<PathBuf> {
     let root = crate::config::get_agent_dir()?.join("codex-console");
-    ensure_codex_private_dir(&root)?;
     let (parent, name) = match (session_id, run_id) {
-        (Some(session_id), Some(run_id)) => (root.join(session_id), run_id.to_string()),
+        (Some(session_id), Some(run_id)) => {
+            validate_run_path_ids(session_id, run_id)?;
+            (root.join(session_id), run_id.to_string())
+        }
         _ => (root.join("workers"), uuid::Uuid::new_v4().to_string()),
     };
+    ensure_codex_private_dir(&root)?;
     ensure_codex_private_dir(&parent)?;
     let run_dir = parent.join(name);
     std::fs::create_dir(&run_dir)
@@ -1089,6 +1101,7 @@ fn create_codex_worker_run_dir(session_id: Option<&str>, run_id: Option<&str>) -
 }
 
 fn codex_run_dir(config: &CodexExecRunConfig) -> Result<PathBuf> {
+    validate_run_path_ids(&config.session_id, &config.run_id)?;
     Ok(crate::config::get_agent_dir()?
         .join("codex-console")
         .join(&config.session_id)
@@ -1505,6 +1518,7 @@ pub async fn close_parked_codex_invocation(
     Ok(outcome)
 }
 pub async fn start_codex_exec_once(config: CodexExecRunConfig) -> Result<CodexExecRunSummary> {
+    validate_run_path_ids(&config.session_id, &config.run_id)?;
     if config.origin == "wake" {
         let Some(invocation_id) = config.invocation_id.as_deref() else {
             return cancel_missing_codex_wake(config).await;
@@ -4735,6 +4749,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn run_directories_take_only_uuid_ids() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let home = tempfile::tempdir().unwrap();
+        temp_env::with_var("LONGHOUSE_HOME", Some(home.path()), || {
+            let session = "11111111-1111-4111-8111-111111111111";
+            let run = "22222222-2222-4222-8222-222222222222";
+            for (session_id, run_id) in [
+                ("../../escape", run),
+                (session, "../../escape"),
+                (session, "run-1"),
+                ("", run),
+                (session, "/abs"),
+            ] {
+                let mut bad = config();
+                bad.session_id = session_id.to_string();
+                bad.run_id = run_id.to_string();
+                assert!(
+                    codex_run_dir(&bad).is_err(),
+                    "{session_id:?} {run_id:?} was accepted"
+                );
+                assert!(create_codex_worker_run_dir(Some(session_id), Some(run_id)).is_err());
+            }
+            assert!(!home.path().join("agent").exists(), "nothing was created");
+
+            let good = config();
+            let target = codex_run_dir(&good).unwrap();
+            assert!(target.ends_with(format!("codex-console/{}/{}", good.session_id, good.run_id)));
+            let created = create_codex_worker_run_dir(Some(session), Some(run)).unwrap();
+            assert!(created.ends_with(format!("codex-console/{session}/{run}")));
+            // A warm worker with no session gets its own random directory.
+            let warm = create_codex_worker_run_dir(None, None).unwrap();
+            assert!(warm.parent().unwrap().ends_with("codex-console/workers"));
+        });
+    }
+
+    #[tokio::test]
+    async fn a_codex_console_turn_with_a_non_uuid_id_is_refused_before_it_starts() {
+        let mut bad = config();
+        bad.run_id = "../run".to_string();
+        let error = start_codex_exec_once(bad).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("run_id must be a UUID"),
+            "{error:#}"
+        );
     }
 
     fn config() -> CodexExecRunConfig {
