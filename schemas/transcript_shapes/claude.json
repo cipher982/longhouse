@@ -74,6 +74,20 @@
         "type"
       ]
     },
+    "api-request-route": {
+      "classification": "state:api request log",
+      "first_seen_version": "2.1.337",
+      "last_seen_version": "2.1.337",
+      "entrypoints": [
+        "cli"
+      ],
+      "keys": [
+        "credential",
+        "provider",
+        "sessionId",
+        "type"
+      ]
+    },
     "api-request-shape": {
       "classification": "state:api request log",
       "first_seen_version": "2.1.300",
