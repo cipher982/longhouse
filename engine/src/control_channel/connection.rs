@@ -237,6 +237,10 @@ pub(super) async fn run_once(
         crate::plaintext_http::opt_in_enabled(&crate::config::get_machine_dir()?, &config.api_url),
     )?;
     status.set_disconnected(Some(&ws_url), None, None, None);
+    // The device token rides the handshake. Plain ws:// to a Tailscale
+    // address is safe only while Tailscale is up, so that is checked before
+    // every connect; a refusal is logged and retried on the reconnect backoff.
+    crate::shipping::client::check_tailscale_route(&config.api_url).await?;
     let mut request = ws_url
         .as_str()
         .into_client_request()

@@ -335,7 +335,8 @@ fn timestamp_now() -> String {
 /// to the server but the server never authenticates back, so whoever answers
 /// the handshake can start turns on this machine. `ws://` is therefore allowed
 /// only to loopback, to a Tailscale address (WireGuard encrypts it), or to a
-/// LAN address the user opted into.
+/// LAN address the user opted into. A Tailscale address also needs Tailscale
+/// to be up, which `run_once` checks before each connect.
 fn control_ws_url(api_url: &str, allow_insecure_http: bool) -> Result<String> {
     let base = api_url.trim().trim_end_matches('/');
     let outcome = crate::plaintext_http::check(base, allow_insecure_http);

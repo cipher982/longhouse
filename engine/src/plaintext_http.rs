@@ -11,15 +11,18 @@
 //! `schemas/plaintext-http-vectors.json` is the shared case list all four read
 //! in their tests; change the rule there first.
 //!
-//! Names are trusted by their suffix, not resolved: `*.ts.net` (MagicDNS) counts
-//! as Tailscale and `*.local` as LAN. On a network whose DNS an attacker
-//! controls, a poisoned answer for such a name could point a client at a host
-//! outside the tailnet. Use the 100.x address where that matters.
+//! The rule classifies names by their suffix: `*.ts.net` (MagicDNS) counts as
+//! Tailscale and `*.local` as LAN. A Tailscale class is only half the story:
+//! a 100.x address or a `.ts.net` name says nothing about whether Tailscale is
+//! running. `tailscale_route_problem` is the other half, checked before the
+//! token is sent: the machine has a Tailscale interface up, and a name resolves
+//! only to Tailscale addresses. Without that, plain http to a Tailscale
+//! destination is refused like any other.
 //!
 //! Self-contained on purpose: both the `longhouse` facade and the engine
 //! include this file.
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::path::Path;
 use std::str::FromStr;
 
@@ -210,9 +213,182 @@ pub fn enforce(url: &str, allow_insecure_http: bool) -> Result<Outcome> {
 }
 
 /// `enforce` for a process that reads its opt-in from `machine_dir`: the
-/// environment, or the one stored with exactly this address.
+/// environment, or the one stored with exactly this address. A Tailscale
+/// address also needs Tailscale to be up (`require_tailscale_route`).
 pub fn enforce_for_machine(machine_dir: &Path, url: &str) -> Result<Outcome> {
-    enforce(url, opt_in_enabled(machine_dir, url))
+    let outcome = enforce(url, opt_in_enabled(machine_dir, url))?;
+    require_tailscale_route(url)?;
+    Ok(outcome)
+}
+
+/// One address on a local network interface, with the interface flags the
+/// Tailscale check reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InterfaceAddr {
+    pub addr: IpAddr,
+    pub up: bool,
+    pub point_to_point: bool,
+}
+
+/// What the Tailscale route check reads from this machine; tests pass a fake.
+pub trait LocalNetwork {
+    fn interface_addrs(&self) -> Vec<InterfaceAddr>;
+    fn resolve(&self, host: &str) -> std::io::Result<Vec<IpAddr>>;
+}
+
+/// The real interfaces (`getifaddrs`) and the system resolver.
+pub struct SystemNetwork;
+
+impl LocalNetwork for SystemNetwork {
+    fn interface_addrs(&self) -> Vec<InterfaceAddr> {
+        system_interface_addrs()
+    }
+
+    fn resolve(&self, host: &str) -> std::io::Result<Vec<IpAddr>> {
+        Ok((host, 0)
+            .to_socket_addrs()?
+            .map(|address| address.ip())
+            .collect())
+    }
+}
+
+#[cfg(unix)]
+fn system_interface_addrs() -> Vec<InterfaceAddr> {
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `head` with a list this function frees below.
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut cursor = head;
+    while !cursor.is_null() {
+        // SAFETY: `cursor` is a node of the list getifaddrs returned.
+        let entry = unsafe { &*cursor };
+        cursor = entry.ifa_next;
+        if entry.ifa_addr.is_null() {
+            continue;
+        }
+        // SAFETY: a non-null ifa_addr points at a sockaddr whose family says
+        // which sockaddr_* it is.
+        let addr = unsafe {
+            match i32::from((*entry.ifa_addr).sa_family) {
+                libc::AF_INET => {
+                    let sin = &*(entry.ifa_addr as *const libc::sockaddr_in);
+                    IpAddr::V4(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)))
+                }
+                libc::AF_INET6 => {
+                    let sin6 = &*(entry.ifa_addr as *const libc::sockaddr_in6);
+                    IpAddr::V6(Ipv6Addr::from(sin6.sin6_addr.s6_addr))
+                }
+                _ => continue,
+            }
+        };
+        let flags = entry.ifa_flags as libc::c_int;
+        out.push(InterfaceAddr {
+            addr,
+            up: flags & libc::IFF_UP != 0,
+            point_to_point: flags & libc::IFF_POINTOPOINT != 0,
+        });
+    }
+    // SAFETY: `head` came from a successful getifaddrs and is freed once.
+    unsafe { libc::freeifaddrs(head) };
+    out
+}
+
+#[cfg(not(unix))]
+fn system_interface_addrs() -> Vec<InterfaceAddr> {
+    Vec::new()
+}
+
+fn is_tailscale_ip(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => classify_ipv4(address) == HostClass::Tailscale,
+        IpAddr::V6(address) => classify_ipv6(address) == HostClass::Tailscale,
+    }
+}
+
+/// Whether Tailscale is up here: an interface that is up and point-to-point
+/// (a tunnel, which is what Tailscale creates) holds a Tailscale address. An
+/// ordinary network that hands out 100.64.0.0/10 addresses (carrier-grade
+/// NAT) does not count.
+pub fn tailscale_interface_up(interfaces: &[InterfaceAddr]) -> bool {
+    interfaces
+        .iter()
+        .any(|entry| entry.up && entry.point_to_point && is_tailscale_ip(entry.addr))
+}
+
+/// The host of `url` when it is plain http to a Tailscale destination: the
+/// only addresses whose safety depends on Tailscale being up.
+fn plain_tailscale_host(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url.trim()).ok()?;
+    if parsed.scheme() != "http" {
+        return None;
+    }
+    let host = parsed
+        .host_str()?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    (classify_host(&host) == HostClass::Tailscale).then_some(host)
+}
+
+/// Whether `url` needs `tailscale_route_problem` at all; a cheap check that
+/// keeps https and loopback clients off the blocking route check.
+#[allow(dead_code)] // The engine's long-lived clients; the CLI facade checks once.
+pub fn needs_tailscale_route(url: &str) -> bool {
+    plain_tailscale_host(url).is_some()
+}
+
+/// Why plain http to `url` cannot be trusted to travel over Tailscale right
+/// now, or `None` when it can, or when `url` is not plain http to a Tailscale
+/// destination (https, loopback and LAN are judged by `check` alone).
+///
+/// The rule allows plain http to Tailscale because WireGuard encrypts it, and
+/// that holds only when the packets actually go through Tailscale. So this
+/// asks for evidence: a Tailscale interface is up on this machine, and a name
+/// resolves only to Tailscale addresses. The interface is checked first, so a
+/// name is never looked up on a network Tailscale is not covering.
+pub fn tailscale_route_problem(url: &str, network: &dyn LocalNetwork) -> Option<String> {
+    let host = plain_tailscale_host(url)?;
+    if !tailscale_interface_up(&network.interface_addrs()) {
+        return Some(format!(
+            "Not connecting to {host} over plain http: Tailscale does not look connected on \
+             this machine (no Tailscale interface is up), so the device token would cross \
+             the local network unencrypted. Connect Tailscale, or use https://."
+        ));
+    }
+    if parse_ipv4(&host).is_some() || Ipv6Addr::from_str(&host).is_ok() {
+        return None;
+    }
+    let addresses = match network.resolve(&host) {
+        Ok(addresses) if !addresses.is_empty() => addresses,
+        Ok(_) => {
+            return Some(format!(
+                "Not connecting to {host} over plain http: the name resolved to no address."
+            ))
+        }
+        Err(error) => {
+            return Some(format!(
+                "Not connecting to {host} over plain http: resolving the name failed ({error})."
+            ))
+        }
+    };
+    if let Some(outside) = addresses.iter().find(|address| !is_tailscale_ip(**address)) {
+        return Some(format!(
+            "Not connecting to {host} over plain http: the name resolved to {outside}, which \
+             is not a Tailscale address, so the device token would leave the tailnet \
+             unencrypted. Check that MagicDNS is on, use the 100.x address, or use https://."
+        ));
+    }
+    None
+}
+
+/// `tailscale_route_problem` against this machine, as an error.
+pub fn require_tailscale_route(url: &str) -> Result<()> {
+    match tailscale_route_problem(url, &SystemNetwork) {
+        Some(problem) => bail!("{problem}"),
+        None => Ok(()),
+    }
 }
 
 pub fn env_opt_in() -> bool {
@@ -408,11 +584,152 @@ mod tests {
             );
             assert!(enforce_for_machine(dir.path(), "http://192.168.1.99:8080").is_err());
             assert!(enforce_for_machine(dir.path(), "http://demo.longhouse.ai").is_err());
+            // Loopback needs no route evidence. A Tailscale address does,
+            // which depends on this machine; the fakes below cover it.
             assert_eq!(
-                enforce_for_machine(dir.path(), "http://100.64.0.1:8080").unwrap(),
+                enforce_for_machine(dir.path(), "http://127.0.0.1:8080").unwrap(),
                 Outcome::Allowed
             );
         });
+    }
+
+    struct FakeNetwork {
+        interfaces: Vec<InterfaceAddr>,
+        resolved: std::io::Result<Vec<IpAddr>>,
+        lookups: std::cell::Cell<usize>,
+    }
+
+    impl FakeNetwork {
+        fn new(interfaces: Vec<InterfaceAddr>, resolved: &[&str]) -> Self {
+            Self {
+                interfaces,
+                resolved: Ok(resolved.iter().map(|text| text.parse().unwrap()).collect()),
+                lookups: std::cell::Cell::new(0),
+            }
+        }
+    }
+
+    impl LocalNetwork for FakeNetwork {
+        fn interface_addrs(&self) -> Vec<InterfaceAddr> {
+            self.interfaces.clone()
+        }
+
+        fn resolve(&self, _host: &str) -> std::io::Result<Vec<IpAddr>> {
+            self.lookups.set(self.lookups.get() + 1);
+            match &self.resolved {
+                Ok(addresses) => Ok(addresses.clone()),
+                Err(error) => Err(std::io::Error::new(error.kind(), error.to_string())),
+            }
+        }
+    }
+
+    fn tunnel(addr: &str) -> InterfaceAddr {
+        InterfaceAddr {
+            addr: addr.parse().unwrap(),
+            up: true,
+            point_to_point: true,
+        }
+    }
+
+    fn wifi(addr: &str) -> InterfaceAddr {
+        InterfaceAddr {
+            addr: addr.parse().unwrap(),
+            up: true,
+            point_to_point: false,
+        }
+    }
+
+    #[test]
+    fn tailscale_counts_as_up_only_on_an_up_tunnel_with_a_tailscale_address() {
+        assert!(tailscale_interface_up(&[
+            wifi("192.168.1.20"),
+            tunnel("100.64.0.2")
+        ]));
+        assert!(tailscale_interface_up(&[tunnel("fd7a:115c:a1e0::1")]));
+        assert!(!tailscale_interface_up(&[]));
+        assert!(!tailscale_interface_up(&[wifi("192.168.1.20")]));
+        // Carrier-grade NAT hands out 100.64.0.0/10 on ordinary networks.
+        assert!(!tailscale_interface_up(&[wifi("100.72.3.4")]));
+        // Another tunnel (a work VPN) is not Tailscale.
+        assert!(!tailscale_interface_up(&[tunnel("10.8.0.2")]));
+        let mut down = tunnel("100.64.0.2");
+        down.up = false;
+        assert!(!tailscale_interface_up(&[down]));
+    }
+
+    #[test]
+    fn a_tailscale_address_needs_tailscale_up_and_never_does_a_lookup() {
+        let off = FakeNetwork::new(vec![wifi("192.168.1.20")], &[]);
+        let problem = tailscale_route_problem("http://100.64.0.1:8080", &off).unwrap();
+        assert!(
+            problem.contains("Tailscale does not look connected"),
+            "{problem}"
+        );
+        let on = FakeNetwork::new(vec![wifi("192.168.1.20"), tunnel("100.64.0.2")], &[]);
+        assert_eq!(tailscale_route_problem("http://100.64.0.1:8080", &on), None);
+        assert_eq!(
+            tailscale_route_problem("http://[fd7a:115c:a1e0::2]:8080", &on),
+            None
+        );
+        assert_eq!(off.lookups.get() + on.lookups.get(), 0);
+    }
+
+    #[test]
+    fn a_tailscale_name_must_resolve_only_to_tailscale_addresses() {
+        let url = "http://box.tail1234.ts.net:8080";
+        let up = || vec![tunnel("100.64.0.2")];
+        let magic_dns = FakeNetwork::new(up(), &["100.101.102.103", "fd7a:115c:a1e0::9"]);
+        assert_eq!(tailscale_route_problem(url, &magic_dns), None);
+
+        let poisoned = FakeNetwork::new(up(), &["100.101.102.103", "203.0.113.7"]);
+        let problem = tailscale_route_problem(url, &poisoned).unwrap();
+        assert!(problem.contains("203.0.113.7"), "{problem}");
+
+        let nothing = FakeNetwork::new(up(), &[]);
+        assert!(tailscale_route_problem(url, &nothing).is_some());
+
+        let mut failing = FakeNetwork::new(up(), &[]);
+        failing.resolved = Err(std::io::Error::other("no such host"));
+        let problem = tailscale_route_problem(url, &failing).unwrap();
+        assert!(problem.contains("no such host"), "{problem}");
+
+        // Tailscale down: refused before the name is ever looked up.
+        let off = FakeNetwork::new(vec![wifi("192.168.1.20")], &["100.101.102.103"]);
+        assert!(tailscale_route_problem(url, &off).is_some());
+        assert_eq!(off.lookups.get(), 0);
+    }
+
+    #[test]
+    fn route_evidence_is_asked_only_of_plain_http_to_a_tailscale_destination() {
+        // Tailscale is down and every lookup would fail: none of these care.
+        let mut off = FakeNetwork::new(vec![], &[]);
+        off.resolved = Err(std::io::Error::other("offline"));
+        for url in [
+            "https://100.64.0.1:8080",
+            "https://box.tail1234.ts.net",
+            "http://127.0.0.1:8080",
+            "http://localhost:8080",
+            "http://192.168.1.20:8080",
+            "http://demo.longhouse.ai",
+            "not a url",
+        ] {
+            assert_eq!(tailscale_route_problem(url, &off), None, "{url}");
+        }
+        assert!(tailscale_route_problem("HTTP://100.64.0.1:8080", &off).is_some());
+        assert!(tailscale_route_problem("http://BOX.tail1234.TS.NET.:8080/", &off).is_some());
+        assert_eq!(off.lookups.get(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_system_interface_list_includes_loopback() {
+        let interfaces = SystemNetwork.interface_addrs();
+        assert!(
+            interfaces
+                .iter()
+                .any(|entry| entry.addr.is_loopback() && entry.up),
+            "{interfaces:?}"
+        );
     }
 
     #[test]

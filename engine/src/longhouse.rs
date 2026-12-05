@@ -1036,6 +1036,9 @@ fn native_auth(args: AuthArgs) -> anyhow::Result<()> {
         args.allow_insecure_http,
         &machine_dir,
     )?;
+    // A token is about to cross this address: a Tailscale one needs
+    // Tailscale up.
+    plaintext_http::require_tailscale_route(&base)?;
     // Kept only while this address needs it, so a later https address does not
     // inherit a LAN opt-in.
     existing[plaintext_http::STATE_FIELD] = json!(needs_opt_in);

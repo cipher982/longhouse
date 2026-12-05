@@ -84,6 +84,9 @@ impl ShipperConfig {
     /// `https://`, loopback and Tailscale pass, a LAN address needs the opt-in
     /// (environment, or the one `longhouse auth` stored for that same address),
     /// anything else is an error. An opted-in LAN address prints the warning.
+    /// Whether Tailscale is up for a Tailscale address is not judged here: it
+    /// can change while the engine runs, so the shipper and the control
+    /// channel check it before each request and connect.
     pub fn enforce_transport(&self) -> Result<()> {
         let allow = crate::plaintext_http::opt_in_enabled(&get_machine_dir()?, &self.api_url);
         crate::plaintext_http::enforce(&self.api_url, allow)?;

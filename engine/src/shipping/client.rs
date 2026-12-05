@@ -284,7 +284,12 @@ impl std::error::Error for JsonPostError {}
 /// HTTP client with connection pooling and retry logic.
 #[derive(Clone)]
 pub struct ShipperClient {
-    client: reqwest::Client,
+    /// Every request carries the device token; reach it through `client()`,
+    /// which checks the Tailscale route first.
+    http: reqwest::Client,
+    /// The Runtime Host address when it is plain http to a Tailscale
+    /// destination, so every request first checks Tailscale is up.
+    tailscale_route_url: Option<Arc<str>>,
     /// Base URL every request path is derived from. Historical name: the
     /// `/api/agents/ingest` suffix is a string template, not a live route.
     ingest_url: String,
@@ -345,7 +350,9 @@ impl ShipperClient {
         let ingest_url = format!("{}/api/agents/ingest", config.api_url.trim_end_matches('/'));
 
         Ok(Self {
-            client,
+            http: client,
+            tailscale_route_url: crate::plaintext_http::needs_tailscale_route(&config.api_url)
+                .then(|| Arc::from(config.api_url.as_str())),
             ingest_url,
             runtime_batch_zstd: matches!(compression, CompressionAlgo::Zstd),
             runtime_batch_zstd_refused_at: Arc::new(AtomicU64::new(0)),
@@ -361,10 +368,21 @@ impl ShipperClient {
         &self.host_link
     }
 
+    /// The HTTP client, once a plain-http Tailscale address has evidence the
+    /// request will travel over Tailscale. Checked per request, not per
+    /// client: Tailscale can go down while the engine runs.
+    async fn client(&self) -> Result<&reqwest::Client> {
+        if let Some(url) = &self.tailscale_route_url {
+            check_tailscale_route(url).await?;
+        }
+        Ok(&self.http)
+    }
+
     pub async fn poll_runtime_admission(&self) -> Result<()> {
         let url = self.ingest_url.replace("/api/agents/ingest", "/api/health");
         let response = self
-            .client
+            .client()
+            .await?
             .get(url)
             .timeout(Duration::from_secs(3))
             .send()
@@ -650,7 +668,9 @@ impl ShipperClient {
         let url = self.ingest_url.replace("/api/agents/ingest", path_suffix);
         let wire_bytes = body.len();
         let mut request = self
-            .client
+            .client()
+            .await
+            .map_err(|error| JsonPostError::Transport(format!("{error:#}")))?
             .post(&url)
             .header(CONTENT_TYPE, "application/json")
             .header(CONTENT_ENCODING, content_encoding)
@@ -812,7 +832,8 @@ impl ShipperClient {
         self.wait_for_retry_after(path_suffix).await;
         let url = self.ingest_url.replace("/api/agents/ingest", path_suffix);
         let mut request = self
-            .client
+            .client()
+            .await?
             .post(&url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(reqwest::header::CONTENT_ENCODING, "identity")
@@ -859,7 +880,8 @@ impl ShipperClient {
         self.wait_for_retry_after(&retry_lane).await;
         let url = self.ingest_url.replace("/api/agents/ingest", path_suffix);
         let mut request = self
-            .client
+            .client()
+            .await?
             .put(&url)
             .header(reqwest::header::CONTENT_TYPE, content_type)
             .header(reqwest::header::CONTENT_ENCODING, "identity")
@@ -893,7 +915,7 @@ impl ShipperClient {
         request_timeout: Option<Duration>,
     ) -> Result<T> {
         let url = self.ingest_url.replace("/api/agents/ingest", path_suffix);
-        let mut request = self.client.get(&url);
+        let mut request = self.client().await?.get(&url);
         if let Some(request_timeout) = request_timeout {
             request = request.timeout(request_timeout);
         }
@@ -913,7 +935,8 @@ impl ShipperClient {
             .ingest_url
             .replace("/api/agents/ingest", STORAGE_V2_CAPABILITIES_PATH);
         let mut request = self
-            .client
+            .client()
+            .await?
             .get(&url)
             .header("X-Longhouse-Machine-Id", machine_id);
         if let Some(request_timeout) = request_timeout {
@@ -1020,7 +1043,8 @@ impl ShipperClient {
         self.wait_for_retry_after(&retry_lane).await;
         let url = self.ingest_url.replace("/api/agents/ingest", ingest_path);
         let mut request = self
-            .client
+            .client()
+            .await?
             .post(&url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(reqwest::header::CONTENT_ENCODING, encoding.header_value())
@@ -1074,7 +1098,7 @@ impl ShipperClient {
             "{STORAGE_V2_SOURCE_EPOCHS_PATH}/{source_epoch}/manifest?after_position={after_position}&limit=1000"
         );
         let url = self.ingest_url.replace("/api/agents/ingest", &path);
-        let mut request = self.client.get(&url);
+        let mut request = self.client().await?.get(&url);
         if let Some(request_timeout) = request_timeout {
             request = request.timeout(request_timeout);
         }
@@ -1113,7 +1137,8 @@ impl ShipperClient {
     ) -> Result<StorageV2SourceResume> {
         let url = self.ingest_url.replace("/api/agents/ingest", resume_path);
         let mut request = self
-            .client
+            .client()
+            .await?
             .post(&url)
             .json(&serde_json::json!({ "sources": sources }));
         if let Some(request_timeout) = request_timeout {
@@ -1143,7 +1168,10 @@ impl ShipperClient {
     /// Get the ingest URL (for logging).
     pub async fn health_check(&self) -> Result<bool> {
         let health_url = self.ingest_url.replace("/api/agents/ingest", "/api/health");
-        match self.client.get(&health_url).send().await {
+        let Ok(client) = self.client().await else {
+            return Ok(false);
+        };
+        match client.get(&health_url).send().await {
             Ok(resp) => Ok(resp.status().is_success()),
             Err(_) => Ok(false),
         }
@@ -1256,6 +1284,41 @@ fn parse_retry_after_seconds(headers: &reqwest::header::HeaderMap) -> Option<f64
         .filter(|v| v.is_finite() && *v > 0.0)
 }
 
+/// A request to a plain-http Tailscale address that was not sent because
+/// Tailscale does not look connected
+/// (`plaintext_http::tailscale_route_problem`). The daemon treats it like an
+/// unreachable host: offline, retried on the usual backoff.
+#[derive(Debug, Clone)]
+pub struct TailscaleRouteUnavailable(pub String);
+
+impl std::fmt::Display for TailscaleRouteUnavailable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TailscaleRouteUnavailable {}
+
+/// Check, off the async workers (it may resolve a name), that plain http to
+/// the Tailscale address `url` will travel over Tailscale. Every client that
+/// keeps sending the device token to one address calls this before each
+/// connection or request.
+pub async fn check_tailscale_route(url: &str) -> Result<()> {
+    if !crate::plaintext_http::needs_tailscale_route(url) {
+        return Ok(());
+    }
+    let url = url.to_string();
+    let problem = tokio::task::spawn_blocking(move || {
+        crate::plaintext_http::tailscale_route_problem(&url, &crate::plaintext_http::SystemNetwork)
+    })
+    .await
+    .context("Tailscale route check task failed")?;
+    match problem {
+        Some(problem) => Err(anyhow::Error::new(TailscaleRouteUnavailable(problem))),
+        None => Ok(()),
+    }
+}
+
 /// Whether an anyhow error chain bottoms out in a transport failure.
 ///
 /// Storage-v2 uses anyhow contexts around reqwest, so checking only the outer
@@ -1266,6 +1329,7 @@ pub fn is_connect_error(error: &anyhow::Error) -> bool {
         cause
             .downcast_ref::<reqwest::Error>()
             .is_some_and(|source| source.is_connect() || source.is_timeout())
+            || cause.is::<TailscaleRouteUnavailable>()
     })
 }
 
@@ -1426,6 +1490,34 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn a_refused_tailscale_route_reads_as_offline() {
+        let refused = anyhow::Error::new(super::TailscaleRouteUnavailable(
+            "Tailscale does not look connected".to_string(),
+        ))
+        .context("storage-v2 envelope POST failed");
+        assert!(is_connect_error(&refused));
+    }
+
+    #[tokio::test]
+    async fn only_a_plain_http_tailscale_address_checks_the_route_per_request() {
+        for (url, checked) in [
+            ("http://100.64.0.1:8080", true),
+            ("http://box.tail1234.ts.net:8080", true),
+            ("https://100.64.0.1:8080", false),
+            ("https://demo.longhouse.ai", false),
+            ("http://127.0.0.1:8080", false),
+            ("http://192.168.1.20:8080", false),
+        ] {
+            let client = heartbeat_client(url.to_string());
+            assert_eq!(client.tailscale_route_url.is_some(), checked, "{url}");
+            if !checked {
+                // Never blocks on a lookup or reads interfaces.
+                assert!(super::check_tailscale_route(url).await.is_ok(), "{url}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn context_wrapped_storage_transport_error_reaches_offline_classifier() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
