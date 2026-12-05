@@ -385,6 +385,107 @@ def test_unknown_pause_request_id_is_not_found(live_catalog, live_catalog_client
     assert response.status_code == 404, response.text
 
 
+# ---------------------------------------------------------------------------
+# A device token answers prompts only on its own machine
+# ---------------------------------------------------------------------------
+
+
+def _answer_must_not_dispatch(monkeypatch) -> None:
+    async def refuse(**_kwargs):
+        raise AssertionError("a refused answer must not reach the machine")
+
+    monkeypatch.setattr(session_chat, "answer_pause_request_on_managed_local_session", refuse)
+
+
+def _record_answers(monkeypatch, pause: _SeededPause) -> list[dict[str, object]]:
+    calls: list[dict[str, object]] = []
+
+    async def fake_answer(**kwargs):
+        calls.append(kwargs)
+        return _resolved_answer(request_key=pause.request_key)
+
+    monkeypatch.setattr(session_chat, "answer_pause_request_on_managed_local_session", fake_answer)
+    return calls
+
+
+def test_machine_answers_a_prompt_on_its_own_device(monkeypatch, live_catalog, live_catalog_client):  # noqa: F811
+    pause = _seed_pause(live_catalog, can_respond=True)
+    token = live_catalog.create_device_token(owner_id=pause.owner_id, device_id=DEVICE_ID)
+    calls = _record_answers(monkeypatch, pause)
+
+    response = live_catalog_client.post(
+        f"/agents/sessions/{pause.session_id}/pause-requests/{pause.interaction_id}/response",
+        json={"decision": "answer", "answers": {"storage": ["SQLite"]}},
+        headers={"X-Agents-Token": token},
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(calls) == 1
+    assert _read_interaction(live_catalog, pause)["status"] == "resolved"
+
+
+def test_machine_cannot_answer_a_prompt_on_another_device(monkeypatch, live_catalog, live_catalog_client):  # noqa: F811
+    pause = _seed_pause(live_catalog, can_respond=True)
+    other_machine = live_catalog.create_device_token(owner_id=pause.owner_id, device_id="other-machine")
+    _answer_must_not_dispatch(monkeypatch)
+
+    response = live_catalog_client.post(
+        f"/agents/sessions/{pause.session_id}/pause-requests/{pause.interaction_id}/response",
+        json={"decision": "answer", "answers": {"storage": ["SQLite"]}},
+        headers={"X-Agents-Token": other_machine},
+    )
+
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "session_on_another_device"
+    assert _read_interaction(live_catalog, pause)["status"] == "pending"
+
+
+def test_machine_on_another_device_can_still_list_prompts(live_catalog, live_catalog_client):  # noqa: F811
+    pause = _seed_pause(live_catalog, can_respond=True)
+    other_machine = live_catalog.create_device_token(owner_id=pause.owner_id, device_id="other-machine")
+
+    response = live_catalog_client.get(
+        f"/agents/sessions/{pause.session_id}/pause-requests",
+        headers={"X-Agents-Token": other_machine},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["total"] == 1
+
+
+def test_device_token_bearer_cannot_answer_a_prompt_on_another_device(monkeypatch, live_catalog, live_catalog_client):  # noqa: F811
+    """The user route must not be a way around the machine route's device check."""
+
+    pause = _seed_pause(live_catalog, can_respond=True)
+    other_machine = live_catalog.create_device_token(owner_id=pause.owner_id, device_id="other-machine")
+    _answer_must_not_dispatch(monkeypatch)
+
+    response = live_catalog_client.post(
+        f"/sessions/{pause.session_id}/pause-requests/{pause.interaction_id}/response",
+        json={"decision": "answer", "answers": {"storage": ["SQLite"]}},
+        headers={"Authorization": f"Bearer {other_machine}"},
+    )
+
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"]["code"] == "session_on_another_device"
+    assert _read_interaction(live_catalog, pause)["status"] == "pending"
+
+
+def test_device_token_bearer_answers_a_prompt_on_its_own_device(monkeypatch, live_catalog, live_catalog_client):  # noqa: F811
+    pause = _seed_pause(live_catalog, can_respond=True)
+    token = live_catalog.create_device_token(owner_id=pause.owner_id, device_id=DEVICE_ID)
+    calls = _record_answers(monkeypatch, pause)
+
+    response = live_catalog_client.post(
+        f"/sessions/{pause.session_id}/pause-requests/{pause.interaction_id}/response",
+        json={"decision": "answer", "answers": {"storage": ["SQLite"]}},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert len(calls) == 1
+
+
 def _seed_claude_question(live: LiveCatalog) -> _SeededPause:
     """Exactly what the Claude lifecycle hook ships when Longhouse's mod holds the dialog."""
 

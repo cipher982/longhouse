@@ -33,6 +33,7 @@ from zerg.auth.cp_jwks import CPTokenError
 from zerg.auth.cp_jwks import verify_runtime_token
 from zerg.auth.hosted import request_cookie_secure
 from zerg.auth.hosted import session_cookie_name
+from zerg.auth.principal import DeviceTokenUser
 from zerg.config import get_settings
 from zerg.config import normalize_instance_id
 from zerg.crud import count_users
@@ -501,11 +502,13 @@ class HostedCPAuthStrategy(AuthStrategy):
             return None
 
 
-def _resolve_device_token_user(token: str, db: Session | None, *, touch: bool):
-    """Resolve a `zdt_...` device token to its owner User row, or None.
+def _resolve_device_token_user(token: str, db: Session | None, *, touch: bool) -> DeviceTokenUser | None:
+    """Resolve a `zdt_...` device token to its owner, or None.
 
     Lets the local dev proxy (and any other tooling that already holds a
-    device token) authenticate browser API routes as the token's owner.
+    device token) authenticate browser API routes as the token's owner. The
+    result is a ``DeviceTokenUser``: it names the machine that presented the
+    token, so routes can refuse what a machine credential must not do.
     """
     if not _legacy_auth_allowed(db):
         from zerg.auth.catalog_gateway import resolve_device_token
@@ -521,7 +524,7 @@ def _resolve_device_token_user(token: str, db: Session | None, *, touch: bool):
     user = get_user(db, int(device_token.owner_id))
     if user is None or not getattr(user, "is_active", True):
         return None
-    return user
+    return DeviceTokenUser.for_owner(user, device_id=device_token.device_id, device_token_id=device_token.id)
 
 
 def _legacy_auth_allowed(db: Session | None) -> bool:

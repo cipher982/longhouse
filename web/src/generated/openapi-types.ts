@@ -3158,7 +3158,8 @@ export interface paths {
          * @description Revoke a device token.
          *
          *     A revoked token can no longer be used for authentication.
-         *     This action cannot be undone.
+         *     This action cannot be undone. A device token may revoke only itself: the
+         *     engine retires a token it redeemed but could not store this way.
          */
         delete: operations["revoke_device_token_devices_tokens__token_id__delete"];
         options?: never;

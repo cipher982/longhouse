@@ -8,6 +8,9 @@ Provides endpoints for:
 - DELETE /api/agents/device-token - A device revokes the token it presents (`longhouse auth --clear`, `longhouse uninstall`)
 - POST /api/devices/connect-codes - Approve a waiting `longhouse auth` (browser)
 - POST /api/devices/connect-codes/redeem - CLI exchanges code + verifier for a token
+
+Managing device tokens needs the owner signed in (browser, user or runtime
+session). A device token presented as a bearer can only revoke itself.
 """
 
 import base64
@@ -32,6 +35,8 @@ from pydantic import BaseModel
 from pydantic import Field
 from sqlalchemy.orm import Session
 
+from zerg.auth.device_scope import device_credential
+from zerg.auth.device_scope import refuse_device_credential
 from zerg.config import get_settings
 from zerg.database import archive_database_is_read_only
 from zerg.database import live_store_configured
@@ -200,6 +205,7 @@ async def create_device_token(
     The plain token is returned only once during creation. Store it securely.
     Subsequent API calls will use this token in the X-Agents-Token header.
     """
+    refuse_device_credential(current_user, action="create device tokens")
     return await _mint_device_token(owner_id=int(current_user.id), device_id=request.device_id, db=db)
 
 
@@ -362,6 +368,7 @@ async def create_connect_code(
     current_user=Depends(get_current_user),
 ) -> ConnectCodeResponse:
     """Approve a waiting `longhouse auth` without minting anything yet."""
+    refuse_device_credential(current_user, action="approve a device connection")
     now = time.monotonic()
     for key in [key for key, pending in _pending_connects.items() if pending.expires_at <= now]:
         _pending_connects.pop(key, None)
@@ -489,6 +496,7 @@ async def list_device_tokens(
     By default, only shows valid (non-revoked) tokens.
     Use include_revoked=true to see revoked tokens as well.
     """
+    refuse_device_credential(current_user, action="list device tokens")
     tokens = await _load_owner_tokens(owner_id=int(current_user.id), include_revoked=include_revoked, db=db)
     return TokenListResponse(tokens=tokens, total=len(tokens))
 
@@ -842,8 +850,12 @@ async def revoke_device_token(
     """Revoke a device token.
 
     A revoked token can no longer be used for authentication.
-    This action cannot be undone.
+    This action cannot be undone. A device token may revoke only itself: the
+    engine retires a token it redeemed but could not store this way.
     """
+    credential = device_credential(current_user)
+    if credential is not None and credential.token_id != str(token_id):
+        refuse_device_credential(current_user, action="revoke other device tokens")
     if not await _revoke_owned_token(owner_id=int(current_user.id), token_id=token_id, db=db):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -871,6 +883,7 @@ async def revoke_machine(
     Scoped to the calling owner; a name with no live token revokes nothing and
     still answers 200.
     """
+    refuse_device_credential(current_user, action="revoke a machine")
     owner_id = int(current_user.id)
     live = [
         token
@@ -947,6 +960,7 @@ async def get_device_token(
     current_user=Depends(get_current_user),
 ) -> TokenResponse:
     """Get details of a specific device token."""
+    refuse_device_credential(current_user, action="read device tokens")
     if _catalog_device_tokens_enabled():
         from zerg.catalogd.client import CatalogRemoteError
         from zerg.catalogd.client import CatalogUnavailable

@@ -57,6 +57,47 @@ class AuthenticatedUser:
         )
 
 
+@dataclass(slots=True)
+class DeviceTokenUser(AuthenticatedUser):
+    """The owner a ``zdt_`` device token resolved to on a user route.
+
+    A device token is one machine's credential, stored as a file every local
+    agent session can read. User routes still accept it (the local web dev
+    proxy and read-only QA clients use it), so the identity keeps which machine
+    and token presented it. Routes use that to refuse what a machine credential
+    must not do, such as managing device tokens.
+    """
+
+    device_id: str = ""
+    device_token_id: str = ""
+
+    @classmethod
+    def for_owner(cls, owner: object, *, device_id: object, device_token_id: object) -> DeviceTokenUser:
+        """Copy an owner identity (catalog principal or ORM row) and bind the presenting device."""
+
+        role = getattr(owner, "role", None) or "USER"
+        return cls(
+            id=int(getattr(owner, "id")),
+            email=str(getattr(owner, "email")),
+            provider=getattr(owner, "provider", None),
+            provider_user_id=getattr(owner, "provider_user_id", None),
+            cp_user_id=getattr(owner, "cp_user_id", None),
+            email_verified=bool(getattr(owner, "email_verified", True)),
+            is_active=bool(getattr(owner, "is_active", True)),
+            # An ORM row carries the role as a str enum; keep the plain value.
+            role=str(getattr(role, "value", role)),
+            display_name=getattr(owner, "display_name", None),
+            avatar_url=getattr(owner, "avatar_url", None),
+            prefs=getattr(owner, "prefs", None),
+            context=getattr(owner, "context", None),
+            last_login=getattr(owner, "last_login", None),
+            created_at=getattr(owner, "created_at", None),
+            updated_at=getattr(owner, "updated_at", None),
+            device_id=str(device_id or "").strip(),
+            device_token_id=str(device_token_id or "").strip(),
+        )
+
+
 def _optional_string(value: object) -> str | None:
     if value is None:
         return None
@@ -109,4 +150,4 @@ def _optional_datetime(value: object) -> datetime | None:
     return parsed
 
 
-__all__ = ["AuthenticatedUser"]
+__all__ = ["AuthenticatedUser", "DeviceTokenUser"]

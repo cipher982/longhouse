@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from fastapi import status
 from zerg.auth.cp_jwks import CPTokenClaims
 from zerg.auth.principal import AuthenticatedUser
+from zerg.auth.principal import DeviceTokenUser
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.client import CatalogUnavailable
 from zerg.catalogd.client import call_catalogd_sync
@@ -35,11 +36,17 @@ def resolve_user(user_id: int, *, touch_last_login: bool) -> AuthenticatedUser |
     return _principal(result.get("user"))
 
 
-def resolve_device_token(token: str, *, touch_last_used: bool) -> AuthenticatedUser | None:
+def resolve_device_token(token: str, *, touch_last_used: bool) -> DeviceTokenUser | None:
+    """Resolve a device token to its owner, bound to the device that presented it."""
+
     result = _resolve_device(token, touch_last_used=touch_last_used)
     if result is None:
         return None
-    return _principal(result.get("user"))
+    owner = _principal(result.get("user"))
+    record = result.get("token")
+    if not isinstance(record, dict) or not record.get("id"):
+        raise _unavailable("Catalog authentication returned an invalid response.")
+    return DeviceTokenUser.for_owner(owner, device_id=record.get("device_id"), device_token_id=record["id"])
 
 
 def resolve_device_record(token: str, *, touch_last_used: bool) -> dict[str, Any] | None:

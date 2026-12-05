@@ -36,6 +36,7 @@ from sqlalchemy.orm import Session
 import zerg.database as database_module  # noqa: F401  # tests_lite monkeypatches session_chat.database_module
 from zerg.auth.caller import Caller
 from zerg.auth.caller import caller_principal
+from zerg.auth.device_scope import require_session_on_own_device
 from zerg.config import get_settings
 from zerg.database import catalog_db_dependency
 from zerg.dependencies.agents_auth import require_single_tenant
@@ -1254,6 +1255,8 @@ async def respond_to_pause_request_endpoint(
     current_user: Caller = Depends(get_current_browser_route_caller),
 ) -> PauseRequestResponseResponse:
     source_session = _load_session_for_continuation(db, session_id, owner_id=current_user.id)
+    # A device token presented as a bearer answers only its own machine's prompts.
+    require_session_on_own_device(current_user, source_session, action="answer prompts")
     return await _respond_to_pause_request(
         source_session=source_session,
         owner_id=current_user.id,
@@ -1309,6 +1312,8 @@ async def respond_to_pause_request_agents(
     )
     owner_id = _resolve_agents_owner_id(db, resolved_device_token)
     source_session = _load_session_for_continuation(db, session_id, owner_id=owner_id)
+    if not settings.auth_disabled:
+        require_session_on_own_device(resolved_device_token, source_session, action="answer prompts")
     return await _respond_to_pause_request(
         source_session=source_session,
         owner_id=owner_id,

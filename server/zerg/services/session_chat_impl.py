@@ -561,6 +561,10 @@ def _authorize_live_send(
 ) -> None:
     # Accept an optional current-session hint for consistency with other machine
     # surfaces, but live send authorization itself only needs a valid device token.
+    # Steering is deliberately not limited to the token's own machine: owner
+    # automation running elsewhere (scheduled jobs, `longhouse-server continue`)
+    # steers sessions with its device token. Answering prompts is limited
+    # (`require_session_on_own_device`).
     _parse_current_session_header(request)
 
     if device_token is None and not auth_disabled:
