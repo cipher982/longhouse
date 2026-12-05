@@ -1925,14 +1925,15 @@ describe("TimelinePane outbox", () => {
     expect(order).toEqual(["event-1", "event--3", "delivered"]);
   });
 
-  it("renders single newlines in user messages as line breaks for both durable and outbox rows", () => {
+  it("renders user messages as plain text (preserving newlines and dividers) with clickable URLs", () => {
+    const pastedEmail = "1\n1\n1\n===\n\nNow begin working https://example.com/run.";
     const durableUser: TimelineItem = {
       kind: "message",
       event: {
         ...messageItem.event,
         id: 10,
         role: "user",
-        content_text: "1\n1\n1\n\nNow begin working",
+        content_text: pastedEmail,
       },
     };
     render(
@@ -1960,10 +1961,13 @@ describe("TimelinePane outbox", () => {
       />,
     );
 
-    const durableBody = document.querySelector("#event-10 .tl-msg__body");
-    expect(durableBody?.querySelectorAll("p")[0]?.querySelectorAll("br")).toHaveLength(2);
-    const outboxBody = document.querySelector('[data-testid="session-outbox-row"] .tl-msg__body');
-    expect(outboxBody?.querySelectorAll("p")[0]?.querySelectorAll("br")).toHaveLength(2);
+    const durablePlain = document.querySelector("#event-10 .tl-msg__plain");
+    expect(durablePlain?.textContent).toBe(pastedEmail);
+    expect(document.querySelector("#event-10 h1, #event-10 h2")).toBeNull();
+    expect(document.querySelector("#event-10 a")?.getAttribute("href")).toBe("https://example.com/run");
+
+    const outboxPlain = document.querySelector('[data-testid="session-outbox-row"] .tl-msg__plain');
+    expect(outboxPlain?.textContent).toBe("2\n2\n2");
   });
 
   describe("one send, one row", () => {

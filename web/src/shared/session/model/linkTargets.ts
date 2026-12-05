@@ -148,3 +148,91 @@ export function plainLinkText(label: string, href: string): string {
   const target = classifyLinkTarget(href, label);
   return target.kind === "file" ? target.display : label;
 }
+
+export type PlainTextSegment =
+  | { kind: "text"; text: string }
+  | { kind: "link"; text: string; href: string };
+
+const PLAIN_TEXT_URL = /https?:\/\/[^\s<>"'`]+/gi;
+const TRAILING_URL_PUNCTUATION = /[.,;:!?'"*_~]/;
+const DELIMITER_PAIRS: Record<string, string> = {
+  ")": "(",
+  "]": "[",
+  "}": "{",
+};
+
+function countChar(s: string, ch: string): number {
+  let count = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    if (s[i] === ch) count += 1;
+  }
+  return count;
+}
+
+function trimBareUrl(raw: string): string {
+  let end = raw.length;
+  while (end > 0) {
+    const last = raw[end - 1];
+    if (TRAILING_URL_PUNCTUATION.test(last)) {
+      end -= 1;
+      continue;
+    }
+    const opener = DELIMITER_PAIRS[last];
+    if (opener) {
+      const slice = raw.slice(0, end);
+      if (countChar(slice, opener) < countChar(slice, last)) {
+        end -= 1;
+        continue;
+      }
+    }
+    break;
+  }
+  return raw.slice(0, end);
+}
+
+function isValidHttpUrl(candidate: string): boolean {
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    return /[a-z0-9]/i.test(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Split plain text into literal text runs and clickable http(s) URLs.
+ * Leaves non-http schemes, malformed URLs, and trailing sentence punctuation
+ * or unmatched closing delimiters as literal text.
+ */
+export function splitPlainTextUrls(text: string): PlainTextSegment[] {
+  if (!text) return [];
+  if (!/https?:\/\//i.test(text)) return [{ kind: "text", text }];
+
+  const segments: PlainTextSegment[] = [];
+  let cursor = 0;
+  PLAIN_TEXT_URL.lastIndex = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = PLAIN_TEXT_URL.exec(text)) !== null) {
+    const start = match.index;
+    // Skip URLs glued onto the end of a word (e.g. `foohttps://example.com`).
+    if (start > 0 && /[A-Za-z0-9]/.test(text[start - 1])) continue;
+
+    const candidate = trimBareUrl(match[0]);
+    if (!candidate || !isValidHttpUrl(candidate)) continue;
+
+    if (start > cursor) {
+      segments.push({ kind: "text", text: text.slice(cursor, start) });
+    }
+    segments.push({ kind: "link", text: candidate, href: candidate });
+    cursor = start + candidate.length;
+    // Rewind so trailing trimmed punctuation can precede another URL (e.g. `https://a.com,https://b.com`).
+    PLAIN_TEXT_URL.lastIndex = cursor;
+  }
+
+  if (cursor < text.length) {
+    segments.push({ kind: "text", text: text.slice(cursor) });
+  }
+  return segments;
+}

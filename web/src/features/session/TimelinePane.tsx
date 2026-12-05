@@ -82,6 +82,7 @@ import { EditDiffView } from "./EditDiffView";
 import { PlanStepList } from "./SessionChecklistStrip";
 import { planFromToolInput } from "@/shared/session/model/planSteps";
 import { MarkdownBody } from "./MarkdownBody";
+import { PlainTextBody } from "./PlainTextBody";
 import { OUTBOX_STATE_LABEL, OutboxRow, type OutboxEntry } from "./OutboxRow";
 import { matchSendsToTranscript, type SendForMatch } from "./chat/unrecordedInputs";
 import { hasLiteBodies, useFullToolInteraction, useToolBodyPrefetch } from "./liteBodies";
@@ -474,7 +475,7 @@ function hiddenLineMarker(hiddenLines: number): string {
 /** Build a line-count based sandwich preview. This keeps the start and end of
  *  dump-sized messages visible, so final conclusions and error lines are not
  *  hidden behind expansion. */
-function truncateMarkdown(text: string): string {
+function truncateMarkdown(text: string, balanceFences = true): string {
   const lines = text.split("\n");
   if (lines.length <= MESSAGE_COLLAPSE_LINE_LIMIT) return text;
 
@@ -482,19 +483,21 @@ function truncateMarkdown(text: string): string {
   let headCut = Math.min(MESSAGE_PREVIEW_HEAD_LINES, lines.length - tailCount);
   const tailStart = lines.length - tailCount;
 
-  // Count fences (``` or ~~~) in the head; if odd, we're inside a fence.
-  // Drop back to before the opening fence so the omitted marker and tail
-  // remain prose instead of being rendered as part of a code block.
-  const isFence = (line: string) => /^\s*(```|~~~)/.test(line);
-  let fences = 0;
-  for (let i = 0; i < headCut; i++) {
-    if (isFence(lines[i])) fences++;
-  }
-  if (fences % 2 === 1) {
-    for (let i = headCut - 1; i >= 0; i--) {
-      if (isFence(lines[i])) {
-        headCut = i;
-        break;
+  if (balanceFences) {
+    // Count fences (``` or ~~~) in the head; if odd, we're inside a fence.
+    // Drop back to before the opening fence so the omitted marker and tail
+    // remain prose instead of being rendered as part of a code block.
+    const isFence = (line: string) => /^\s*(```|~~~)/.test(line);
+    let fences = 0;
+    for (let i = 0; i < headCut; i++) {
+      if (isFence(lines[i])) fences++;
+    }
+    if (fences % 2 === 1) {
+      for (let i = headCut - 1; i >= 0; i--) {
+        if (isFence(lines[i])) {
+          headCut = i;
+          break;
+        }
       }
     }
   }
@@ -621,7 +624,7 @@ const MessageRow = memo(function MessageRow({
   const isLong = messageLineCount(preview) > MESSAGE_COLLAPSE_LINE_LIMIT;
   const [expanded, setExpanded] = useState(false);
   const visible = isLong && !expanded
-    ? truncateMarkdown(preview)
+    ? truncateMarkdown(preview, isAssistant)
     : preview;
 
   const resolvedPhase = messagePhase(event) ?? undefined;
@@ -681,10 +684,10 @@ const MessageRow = memo(function MessageRow({
             <RelativeTime iso={event.timestamp} testId="session-reply-time" />
           </span>
         ) : null}
-        {isAssistant || isUser ? (
-          <MarkdownBody content={visible} preserveLineBreaks={isUser} />
+        {isAssistant ? (
+          <MarkdownBody content={visible} />
         ) : (
-          <div className="tl-msg__plain">{visible}</div>
+          <PlainTextBody content={visible} />
         )}
         {isUser && !hasMediaCopy && (attachmentUrls.length > 0 || (split?.imageCount ?? 0) > 0) ? (
           <AttachedImages urls={attachmentUrls} count={Math.max(split?.imageCount ?? 0, attachmentUrls.length)} />

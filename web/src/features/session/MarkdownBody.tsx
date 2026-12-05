@@ -157,41 +157,7 @@ function remarkCodeSpanLinks() {
   };
 }
 
-/**
- * Turns soft line breaks (`\n`) in text nodes into hard `<br>` breaks so
- * multi-line chat messages (e.g. `1\n1\n1`) render on separate lines instead
- * of collapsing into spaces, while leaving code blocks and inline code intact.
- */
-function remarkSoftBreaks() {
-  const visit = (node: MdastNode) => {
-    if (!node.children) return;
-    for (let i = 0; i < node.children.length; i += 1) {
-      const child = node.children[i];
-      if (child.type === "text" && typeof child.value === "string" && /[\r\n]/.test(child.value)) {
-        const parts = child.value.split(/\r?\n/);
-        const replacement: MdastNode[] = [];
-        for (let p = 0; p < parts.length; p += 1) {
-          if (parts[p].length > 0) {
-            replacement.push({ type: "text", value: parts[p] });
-          }
-          if (p < parts.length - 1) {
-            replacement.push({ type: "break" });
-          }
-        }
-        node.children.splice(i, 1, ...replacement);
-        i += replacement.length - 1;
-      } else {
-        visit(child);
-      }
-    }
-  };
-  return (tree: MdastNode) => {
-    visit(tree);
-  };
-}
-
 export const MARKDOWN_PLUGINS = [remarkGfm, remarkCodeSpanLinks];
-const MARKDOWN_PLUGINS_WITH_BREAKS = [remarkGfm, remarkCodeSpanLinks, remarkSoftBreaks];
 
 /**
  * Link and image targets reach their components untouched so they can tell a
@@ -257,14 +223,12 @@ const MARKDOWN_COMPONENTS: Components = {
 
 export const MarkdownBody = memo(function MarkdownBody({
   content,
-  preserveLineBreaks = false,
 }: {
   content: string;
-  preserveLineBreaks?: boolean;
 }) {
   return (
     <ReactMarkdown
-      remarkPlugins={preserveLineBreaks ? MARKDOWN_PLUGINS_WITH_BREAKS : MARKDOWN_PLUGINS}
+      remarkPlugins={MARKDOWN_PLUGINS}
       components={MARKDOWN_COMPONENTS}
       urlTransform={markdownUrlTransform}
     >
