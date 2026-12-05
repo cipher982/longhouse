@@ -102,6 +102,10 @@ env:
   PIP_EXTRA_INDEX_URL: ""
 
 jobs:
+  # Every job here runs on a self-hosted runner. A job a pull request can reach starts its `if:` with the
+  # same-repo guard, so a pull request from a fork runs nothing; the rest are manual-only. Push, schedule, manual
+  # and same-repo pull request runs are unaffected.
+  # scripts/tests/workflow-fork-guard.test.py enforces it.
   installer-smoke:
     # Scheduled runs get the public canary below instead: building the pair
     # locally proves nothing new once a release is out.
@@ -228,13 +232,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           LONGHOUSE_NATIVE_SMOKE_ARTIFACT_DIR: artifacts/native-installer
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           chmod +x scripts/ci/native-installer-smoke.sh
-          if [[ -n "${{ inputs.release_tag }}" ]]; then
+          if [[ -n "$RELEASE_TAG" ]]; then
             export LONGHOUSE_NATIVE_SMOKE_REMOTE=1
             expected_commit="$(git rev-parse HEAD)"
             export LONGHOUSE_NATIVE_SMOKE_EXPECTED_COMMIT="$expected_commit"
-            release_version="${{ inputs.release_tag }}"
+            release_version="$RELEASE_TAG"
             export LONGHOUSE_NATIVE_SMOKE_EXPECTED_VERSION="${release_version#v}"
             previous_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate |
               jq -sr --arg target "$release_version" '
@@ -344,6 +349,7 @@ jobs:
         run: python3 scripts/qa/native-test-bootstrap.py --target test-runtime-packaging-macos
 
   onboarding-browsers:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     strategy:
       fail-fast: false
       matrix:
@@ -410,6 +416,7 @@ jobs:
         run: python3 scripts/qa/native-test-bootstrap.py --target test-e2e-onboarding
 
   onboarding-funnel:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     # `make onboarding-funnel` always git-clones the repo into the README
     # contract's workdir, so this is the fresh-clone first-user path. Launch
     # Gate and the onboarding ring each used to run it; once is enough.
