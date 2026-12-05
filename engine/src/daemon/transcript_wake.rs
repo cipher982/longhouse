@@ -191,11 +191,7 @@ pub(super) fn spawn_transcript_wake_listener(
     tx: mpsc::UnboundedSender<TranscriptWakeSignal>,
 ) -> Result<Option<tokio::task::JoinHandle<()>>> {
     let socket_path = config::get_agent_transcript_wake_socket_path()?;
-    if let Some(parent) = socket_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let _ = std::fs::remove_file(&socket_path);
-    let listener = tokio::net::UnixListener::bind(&socket_path)?;
+    let listener = config::bind_private_socket(&socket_path)?;
     tracing::debug!(
         path = %socket_path.display(),
         "Transcript wake listener started"

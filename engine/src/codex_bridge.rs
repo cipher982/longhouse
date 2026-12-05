@@ -743,12 +743,9 @@ fn spawn_ipc_listener(
     tx: mpsc::UnboundedSender<IpcCommand>,
     pause_responder: Option<PauseRequestResponder>,
 ) -> Result<tokio::task::JoinHandle<()>> {
-    // Clean up stale socket
-    let _ = fs::remove_file(&sock_path);
-    if let Some(parent) = sock_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let listener = tokio::net::UnixListener::bind(&sock_path)
+    // Whoever can connect can approve Codex's prompts: owner-only socket in
+    // an owner-only directory, replacing any stale socket.
+    let listener = crate::config::bind_private_socket(&sock_path)
         .with_context(|| format!("binding IPC socket at {}", sock_path.display()))?;
 
     Ok(tokio::spawn(async move {
@@ -10046,6 +10043,23 @@ mod tests {
 
         assert!(error.contains("refusing destructive fallback cleanup"));
         assert!(paths.state_file.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_ipc_socket_is_owner_only_whatever_the_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let state_dir = temp.path().join("codex-bridge");
+        fs::create_dir(&state_dir).unwrap();
+        fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o775)).unwrap();
+        let sock_path = ipc_socket_path(&state_dir.join("session.json"));
+        let (tx, _rx) = mpsc::unbounded_channel::<IpcCommand>();
+        let handle = spawn_ipc_listener(sock_path.clone(), tx, None).unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&sock_path), 0o600);
+        assert_eq!(mode(&state_dir), 0o700);
+        handle.abort();
     }
 
     #[cfg(unix)]

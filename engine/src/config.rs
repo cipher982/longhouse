@@ -225,6 +225,32 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn a_private_socket_is_owner_only_and_so_is_its_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let existing = temp.path().join("existing");
+        fs::create_dir(&existing).unwrap();
+        fs::set_permissions(&existing, fs::Permissions::from_mode(0o775)).unwrap();
+        for path in [
+            existing.join("bridge.sock"),
+            temp.path().join("new/agent/transcript-wake.sock"),
+        ] {
+            // A stale socket file from an earlier process is replaced.
+            if path.parent().unwrap().exists() {
+                fs::write(&path, "").unwrap();
+            }
+            let listener = bind_private_socket(&path).unwrap();
+            assert_eq!(mode(&path), 0o600, "{}", path.display());
+            assert_eq!(mode(path.parent().unwrap()), 0o700, "{}", path.display());
+            let client = tokio::net::UnixStream::connect(&path).await;
+            assert!(client.is_ok(), "the owner can still connect");
+            drop(listener);
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_directory_owned_by_another_user_is_refused() {
         let problem = existing_private_dir_problem(true, 1001, 0o40700, 1000).unwrap();
@@ -469,6 +495,25 @@ fn existing_private_dir_problem(is_dir: bool, owner: u32, mode: u32, uid: u32) -
 #[cfg(not(unix))]
 pub fn ensure_private_dir(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))
+}
+
+/// Bind a Unix socket only this user can connect to. The parent directory
+/// is made 0700 before the bind, so no other user can reach the socket even
+/// for the moment before it is set 0600; the socket mode is not left to the
+/// umask.
+#[cfg(unix)]
+pub fn bind_private_socket(path: &Path) -> Result<tokio::net::UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = path.parent().context("socket path has no parent")?;
+    std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("making {} owner-only", parent.display()))?;
+    let _ = std::fs::remove_file(path);
+    let listener = tokio::net::UnixListener::bind(path)
+        .with_context(|| format!("binding {}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("making {} owner-only", path.display()))?;
+    Ok(listener)
 }
 
 pub fn get_agent_transcript_wake_socket_path() -> Result<PathBuf> {
