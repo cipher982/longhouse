@@ -570,8 +570,8 @@ pub async fn await_late_echo(
 
 /// Record a steer for a running Claude Console turn. The session's lifecycle
 /// hook delivers it at the next tool boundary, or at Stop keeps the turn going
-/// with it; SessionStart/UserPromptSubmit clear a leftover, so it never
-/// surfaces in a later turn. Console has no channel, so this skips `send_text`.
+/// with it; SessionStart (except compaction's)/UserPromptSubmit clear a
+/// leftover, so it never surfaces in a later turn. Console has no channel, so this skips `send_text`.
 pub fn record_console_steer(session_id: &str, text: &str) -> Result<(), ClaudeChannelControlError> {
     let state_path = state_file_path(session_id, None)?;
     if let Some(parent) = state_path.parent() {
@@ -1028,6 +1028,13 @@ fn turn_control_at(
                 json!({"decision": "block", "reason": steer_context(&text)}),
                 &text,
             ))
+        }
+        // Compaction fires SessionStart in the middle of a turn. A steer or
+        // stop sent while Claude compacts is for this turn, so keep it.
+        "SessionStart"
+            if input.get("source").and_then(serde_json::Value::as_str) == Some("compact") =>
+        {
+            None
         }
         "SessionStart" | "UserPromptSubmit" | "Stop" => {
             let _ = std::fs::remove_file(&request);
@@ -2273,6 +2280,45 @@ mod tests {
         std::fs::write(&steer, br#"{"text":"attach \"this\" too"}"#).unwrap();
         assert!(turn_control_at(SESSION_ID, "PostToolUse", &post, Some(temp.path())).is_some());
         assert!(steer.exists());
+    }
+
+    #[test]
+    fn steer_and_stop_sent_during_compaction_survive_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = state_file_path(SESSION_ID, Some(temp.path())).unwrap();
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        let steer = state.with_extension(STEER_REQUEST_EXTENSION);
+        let active = state.with_extension(TURN_ACTIVE_EXTENSION);
+        let bash = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+        assert_eq!(
+            turn_control_at(SESSION_ID, "PostToolUse", &bash, Some(temp.path())),
+            None
+        );
+        std::fs::write(&steer, br#"{"text":"look at this image"}"#).unwrap();
+
+        let compact = json!({"source": "compact"});
+        assert_eq!(
+            turn_control_at(SESSION_ID, "SessionStart", &compact, Some(temp.path())),
+            None
+        );
+        assert!(steer.exists());
+        assert!(active.exists());
+        let output = turn_control_at(SESSION_ID, "PostToolUse", &bash, Some(temp.path())).unwrap();
+        assert!(output["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("look at this image"));
+
+        std::fs::write(state.with_extension(INTERRUPT_REQUEST_EXTENSION), b"{}").unwrap();
+        turn_control_at(SESSION_ID, "SessionStart", &compact, Some(temp.path()));
+        let stop = turn_control_at(SESSION_ID, "PostToolUse", &bash, Some(temp.path())).unwrap();
+        assert_eq!(stop["continue"], false);
+
+        // A resumed or new session still starts clean.
+        let resume = json!({"source": "resume"});
+        turn_control_at(SESSION_ID, "SessionStart", &resume, Some(temp.path()));
+        assert!(!steer.exists());
+        assert!(!state.with_extension(INTERRUPT_REQUEST_EXTENSION).exists());
     }
 
     #[test]
