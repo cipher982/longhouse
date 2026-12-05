@@ -142,9 +142,23 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
     if let Some(provider_thread_id) = config.resume_provider_thread_id.as_deref() {
         crate::console_lifecycle::discard_retained_wakes("omp", provider_thread_id);
         if let Some(invocation) = crate::console_lifecycle::lookup("omp", provider_thread_id) {
-            match invocation.state() {
-                InvocationState::Parked => return adopt_parked_turn(&config, invocation).await,
-                InvocationState::Closed => {
+            let mut state = invocation.state();
+            if state == InvocationState::Parked {
+                if invocation.reserve_for_user_input() {
+                    let result = adopt_parked_turn(&config, invocation.clone()).await;
+                    if result.is_err() {
+                        invocation.release_input_reservation();
+                    }
+                    return result;
+                }
+                // A drain close or a provider-started run won the race.
+                state = invocation.state();
+                if state == InvocationState::Parked {
+                    anyhow::bail!("parked OMP Console invocation is being closed; send again");
+                }
+            }
+            match state {
+                InvocationState::Parked | InvocationState::Closed => {
                     invocation.wait_stopped().await;
                     crate::console_lifecycle::unregister(&invocation.launch_id);
                 }
@@ -1080,8 +1094,13 @@ async fn adopt_parked_turn(
         )
         .await
     {
-        invocation.close_input().await.ok();
         let _ = cleanup_live_claim(&config.run_id).await;
+        if error.is::<crate::console_lifecycle::InvocationNotParked>() {
+            // Nothing was written: OMP started a run of its own or a close won
+            // the race. The live invocation is untouched; the send is retried.
+            return Err(error).context("parked OMP invocation changed state before the send");
+        }
+        invocation.close_input().await.ok();
         settle_omp_invocation_turns(
             &invocation,
             &sink,
@@ -1711,7 +1730,6 @@ async fn monitor_omp_print(
     let mut closing_idle = None;
 
     loop {
-        invocation.try_drain_close();
         if invocation.state() == InvocationState::Closed {
             let _ = invocation.close_input().await;
             let run_id = invocation.latest_turn().run_id;
@@ -2087,7 +2105,13 @@ async fn monitor_omp_print(
                 .await;
                 return;
             }
-            Ok(None) => tokio::time::sleep(Duration::from_millis(100)).await,
+            Ok(None) => {
+                // Decided only after this pass read every line OMP wrote.
+                if invocation.try_drain_close() {
+                    continue;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await
+            }
             Err(error) => {
                 fail_omp_invocation(
                     child,
@@ -2545,7 +2569,6 @@ async fn monitor_recovered_omp_claim(
     let mut observed_run = invocation.latest_turn().run_id;
 
     loop {
-        invocation.try_drain_close();
         if invocation.state() == InvocationState::Closed {
             let _ = invocation.close_input().await;
             let latest = crate::turn_claims::default_registry()
@@ -2624,6 +2647,9 @@ async fn monitor_recovered_omp_claim(
             invocation.process_exited();
             crate::console_lifecycle::unregister(&invocation.launch_id);
             return;
+        }
+        if invocation.try_drain_close() {
+            continue;
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
@@ -4581,6 +4607,7 @@ mod tests {
             },
             Arc::new(crate::console_rpc::ConsoleRpcInput::new(PathBuf::new())),
         ));
+        invocation.set_self_starting(crate::console_lifecycle::SelfStart::ForPendingWork);
         invocation.replace_pending(vec![async_work_placeholder_item()], vec![]);
         let job1 = PendingItem {
             id: "job-1".to_string(),
@@ -4641,8 +4668,14 @@ mod tests {
             false,
         );
         assert!(changed);
-        assert!(close);
+        // OMP is about to answer the finished job with a run of its own, so
+        // the drain starts the quiet fence instead of closing.
+        assert!(!close);
         assert_eq!(invocation.pending_count(), 0);
+        assert_eq!(invocation.state(), InvocationState::Parked);
+        assert!(!invocation.try_drain_close());
+        std::thread::sleep(crate::console_lifecycle::drain_fence() + Duration::from_millis(50));
+        assert!(invocation.try_drain_close());
         assert_eq!(invocation.state(), InvocationState::Closed);
     }
 
