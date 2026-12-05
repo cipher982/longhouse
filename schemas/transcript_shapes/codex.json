@@ -73,9 +73,10 @@
   "event_msg/item_completed/AgentMessage": {
    "classification": "transcript",
    "first_seen_version": "0.151.0",
-   "last_seen_version": "0.151.0",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
+    "codex_exec",
     "longhouse_codex_bridge",
     "longhouse_console"
    ],
@@ -111,9 +112,10 @@
   "event_msg/item_completed/CommandExecution": {
    "classification": "transcript",
    "first_seen_version": "0.151.0",
-   "last_seen_version": "0.151.0",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
+    "codex_exec",
     "longhouse_codex_bridge",
     "longhouse_console"
    ],
@@ -150,13 +152,15 @@
   "event_msg/item_completed/Extension": {
    "classification": "transcript",
    "first_seen_version": "0.151.0",
-   "last_seen_version": "0.151.0",
+   "last_seen_version": "0.173.0",
    "entrypoints": [
     "codex-tui",
-    "longhouse_codex_bridge"
+    "longhouse_codex_bridge",
+    "longhouse_console"
    ],
    "keys": [
     "action",
+    "durationMs",
     "id",
     "kind",
     "query",
@@ -232,9 +236,10 @@
   "event_msg/item_completed/Reasoning": {
    "classification": "signal:step.thinking",
    "first_seen_version": "0.151.0",
-   "last_seen_version": "0.151.0",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
+    "codex_exec",
     "longhouse_codex_bridge",
     "longhouse_console"
    ],
@@ -248,7 +253,7 @@
   "event_msg/item_completed/UserMessage": {
    "classification": "transcript",
    "first_seen_version": "0.151.0",
-   "last_seen_version": "0.171.0",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
     "codex_exec",
@@ -337,7 +342,7 @@
   "event_msg/task_complete": {
    "classification": "signal:turn.duration",
    "first_seen_version": "0.142.2",
-   "last_seen_version": "0.163.0-alpha.5",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
     "codex_cli_rs",
@@ -364,7 +369,7 @@
   "event_msg/task_started": {
    "classification": "signal:step.usage",
    "first_seen_version": "0.142.2",
-   "last_seen_version": "0.163.0-alpha.5",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
     "codex_cli_rs",
@@ -414,9 +419,10 @@
   "event_msg/thread_settings_applied": {
    "classification": "state:thread settings",
    "first_seen_version": "0.144.0",
-   "last_seen_version": "0.163.0-alpha.5",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
+    "codex_exec",
     "longhouse_codex_bridge",
     "longhouse_console"
    ],
@@ -429,7 +435,7 @@
   "event_msg/token_count": {
    "classification": "signal:step.usage",
    "first_seen_version": "0.133.0",
-   "last_seen_version": "0.171.0",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
     "codex_cli_rs",
@@ -544,6 +550,22 @@
     "trigger_turn"
    ]
   },
+  "response_item/additional_tools/developer": {
+   "classification": "provider_system:tool_definitions",
+   "first_seen_version": "0.173.0",
+   "last_seen_version": "0.174.0",
+   "entrypoints": [
+    "codex_exec",
+    "longhouse_console"
+   ],
+   "keys": [
+    "id",
+    "role",
+    "tools",
+    "type"
+   ],
+   "evidence": "developer-role tool schema declarations (exec, wait, request_user_input, MCP tools) injected at session start; not shown in terminal, parser skips it"
+  },
   "response_item/agent_message": {
    "classification": "transcript",
    "first_seen_version": "0.144.1",
@@ -560,10 +582,23 @@
     "type"
    ]
   },
+  "response_item/configuration_update": {
+   "classification": "state:turn settings",
+   "first_seen_version": "0.173.0",
+   "last_seen_version": "0.173.0",
+   "entrypoints": [
+    "longhouse_console"
+   ],
+   "keys": [
+    "reasoning",
+    "type"
+   ],
+   "evidence": "harness-authored reasoning effort configuration update; not shown in terminal, parser skips it"
+  },
   "response_item/custom_tool_call": {
    "classification": "transcript",
    "first_seen_version": "0.142.2",
-   "last_seen_version": "0.151.0",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
     "codex_exec",
@@ -583,7 +618,7 @@
   "response_item/custom_tool_call_output": {
    "classification": "transcript",
    "first_seen_version": "0.142.2",
-   "last_seen_version": "0.151.0",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
     "codex_exec",
@@ -601,7 +636,7 @@
   "response_item/function_call": {
    "classification": "transcript",
    "first_seen_version": "0.142.2",
-   "last_seen_version": "0.171.0",
+   "last_seen_version": "0.173.0",
    "entrypoints": [
     "codex-tui",
     "codex_exec",
@@ -622,7 +657,7 @@
   "response_item/function_call_output": {
    "classification": "transcript",
    "first_seen_version": "0.142.2",
-   "last_seen_version": "0.151.0",
+   "last_seen_version": "0.173.0",
    "entrypoints": [
     "codex-tui",
     "longhouse_codex_bridge",
@@ -639,7 +674,7 @@
   "response_item/message/assistant": {
    "classification": "transcript",
    "first_seen_version": "0.53.0",
-   "last_seen_version": "0.171.0",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
     "codex_cli_rs",
@@ -660,7 +695,7 @@
   "response_item/message/developer": {
    "classification": "transcript",
    "first_seen_version": "0.142.2",
-   "last_seen_version": "0.151.0",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
     "codex_exec",
@@ -678,7 +713,7 @@
   "response_item/message/user": {
    "classification": "transcript",
    "first_seen_version": "0.53.0",
-   "last_seen_version": "0.151.0",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
     "codex_cli_rs",
@@ -697,7 +732,7 @@
   "response_item/message/user/provider_system": {
    "classification": "provider_system:context_injection",
    "first_seen_version": "0.53.0",
-   "last_seen_version": "0.163.0-alpha.5",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex_cli_rs",
     "codex_exec",
@@ -723,7 +758,7 @@
   "response_item/reasoning": {
    "classification": "signal:step.thinking",
    "first_seen_version": "0.142.2",
-   "last_seen_version": "0.151.0",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
     "codex_exec",
@@ -793,7 +828,7 @@
   "session_meta": {
    "classification": "state:session meta",
    "first_seen_version": "0.53.0",
-   "last_seen_version": "0.171.0",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
     "codex_cli_rs",
@@ -808,6 +843,8 @@
     "base_instructions",
     "cli_version",
     "context_window",
+    "creator_account_id",
+    "creator_user_id",
     "cwd",
     "dynamic_tools",
     "forked_from_id",
@@ -827,7 +864,7 @@
   },
   "token_usage_record": {
    "classification": "state:token usage record",
-   "first_seen_version": "0.162.1",
+   "first_seen_version": "0.162.0",
    "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex_exec",
@@ -848,7 +885,7 @@
   "turn_context": {
    "classification": "state:turn settings",
    "first_seen_version": "0.142.2",
-   "last_seen_version": "0.163.0-alpha.5",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
     "codex_cli_rs",
@@ -867,6 +904,7 @@
     "comp_hash",
     "current_date",
     "cwd",
+    "cyber_access_program",
     "disabled_plugin_ids",
     "effort",
     "file_system_sandbox_policy",
@@ -890,7 +928,7 @@
   "world_state": {
    "classification": "state:world state",
    "first_seen_version": "0.144.0",
-   "last_seen_version": "0.151.0",
+   "last_seen_version": "0.174.0",
    "entrypoints": [
     "codex-tui",
     "codex_exec",
