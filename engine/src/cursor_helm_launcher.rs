@@ -1162,7 +1162,8 @@ fn serve(
             Ok(0) => break,
             Ok(count) => {
                 bytes.extend_from_slice(&chunk[..count]);
-                if bytes.len() > 65_536 {
+                // Aligned with Helm control MAX_FRAME_BYTES (512 KiB) so 200k-char user inputs fit.
+                if bytes.len() > 512 * 1024 {
                     return response(
                         &mut stream,
                         json!({"ok":false,"error":{"code":"bad_request","message":"request too large"}}),

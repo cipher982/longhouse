@@ -38,8 +38,8 @@ pub const ANTIGRAVITY_HOOK_INBOX_TRANSPORT: &str = "antigravity_hook_inbox";
 
 /// Matches `_MESSAGE_TTL` in `antigravity_hook_inbox.py`.
 const MESSAGE_TTL_SECS: i64 = 5 * 60;
-/// Matches `_MAX_MESSAGE_BYTES` in `antigravity_hook_inbox.py`.
-const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+/// Matches `_MAX_MESSAGE_BYTES` in `antigravity_hook_inbox.py` and Helm `MAX_FRAME_BYTES`.
+const MAX_MESSAGE_BYTES: usize = 512 * 1024;
 /// Matches the retired CLI's `--wait-claimed-secs` default for legacy callers.
 const DEFAULT_WAIT_CLAIMED_SECS: f64 = 15.0;
 /// Default wait budget for mid-turn steers (bounded by the server's shielded task).

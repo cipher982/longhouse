@@ -831,3 +831,36 @@ def test_agents_terminate_live_route_releases_lock_on_dispatch_failure(live_cata
     finally:
         asyncio.run(session_chat.session_lock_manager.release(str(session_id)))
         asyncio.run(_clear_machine_control_registry())
+
+
+def test_session_input_accepts_long_pastes_up_to_cap():
+    from pydantic import ValidationError
+
+    from zerg.routers.session_chat import SESSION_INPUT_MAX_CHARS
+    from zerg.routers.session_chat import SessionInputRequest
+    from zerg.routers.session_chat import SessionMessageRequest
+
+    long_paste = "x" * 25_000
+    req = SessionInputRequest(text=long_paste, client_request_id="req-long-paste")
+    assert len(req.text) == 25_000
+
+    msg = SessionMessageRequest(message=long_paste)
+    assert len(msg.message) == 25_000
+
+    at_cap = SessionInputRequest(text="y" * SESSION_INPUT_MAX_CHARS, client_request_id="req-at-cap")
+    assert len(at_cap.text) == SESSION_INPUT_MAX_CHARS
+
+    with pytest.raises(ValidationError):
+        SessionInputRequest(text="z" * (SESSION_INPUT_MAX_CHARS + 1), client_request_id="req-over-cap")
+
+    with pytest.raises(ValidationError):
+        SessionMessageRequest(message="z" * (SESSION_INPUT_MAX_CHARS + 1))
+
+    # Multibyte UTF-8 text under the char limit but over the 400 KiB byte ceiling
+    # must still fail validation at the server rather than at a downstream 512 KiB frame.
+    over_byte_cap_multibyte = "─" * 150_000  # 150k chars < 200k, but 450,000 UTF-8 bytes > 400 KiB
+    with pytest.raises(ValidationError, match="400 KiB"):
+        SessionInputRequest(text=over_byte_cap_multibyte, client_request_id="req-over-bytes")
+
+    with pytest.raises(ValidationError, match="400 KiB"):
+        SessionMessageRequest(message=over_byte_cap_multibyte)

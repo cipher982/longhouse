@@ -45,10 +45,12 @@ from zerg.metrics import session_input_attachment_blob_fetches_total
 from zerg.metrics import session_input_attachment_bytes
 from zerg.metrics import session_input_attachments_total
 from zerg.models.device_token import DeviceToken
+from zerg.routers.session_chat import SESSION_INPUT_MAX_CHARS
 from zerg.routers.session_chat import SessionInputRequest
 from zerg.routers.session_chat import SessionInputResponse
 from zerg.routers.session_chat import _create_catalog_session_input_response
 from zerg.routers.session_chat import _input_error_detail
+from zerg.routers.session_chat import validate_session_input_utf8_size
 from zerg.services.live_session_inputs import load_live_input_receipt_by_client_request
 from zerg.services.session_chat_impl import _load_session_for_continuation
 from zerg.services.session_chat_impl import _resolve_agents_owner_id
@@ -137,7 +139,7 @@ def _client_label_from_user_agent(user_agent: str | None) -> str:
 async def create_session_input_with_attachments(
     session_id: str,
     request: Request,
-    text: str = Form("", max_length=10000),
+    text: str = Form("", max_length=SESSION_INPUT_MAX_CHARS),
     intent: str = Form(INPUT_INTENT_AUTO),
     client_request_id: str = Form(..., min_length=1, max_length=64),
     model: str | None = Form(None),
@@ -151,6 +153,11 @@ async def create_session_input_with_attachments(
     Any intent the JSON route accepts (``auto``, ``steer``, ``follow_up``) on
     any session that accepts images; text may be empty.
     """
+
+    try:
+        validate_session_input_utf8_size(text)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
     try:
         return await _create_session_input_with_attachments(

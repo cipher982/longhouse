@@ -29,6 +29,7 @@ from fastapi import Response
 from fastapi import status
 from pydantic import BaseModel
 from pydantic import Field
+from pydantic import field_validator
 from pydantic import model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -155,10 +156,30 @@ _catalog_control_db_dependency = no_request_db
 # ---------------------------------------------------------------------------
 
 
+# User message text caps: 200,000 chars and 400 KiB UTF-8 so even multibyte
+# pastes (CJK, box-drawing, emoji) stay safely under the 512 KiB Helm/OMP/Pi/
+# Antigravity/Cursor transport frame ceiling (and Codex 1 MiB / catalogd 8 MiB).
+SESSION_INPUT_MAX_CHARS = 200_000
+SESSION_INPUT_MAX_UTF8_BYTES = 400 * 1024
+
+
+def validate_session_input_utf8_size(value: str) -> str:
+    """Enforce the UTF-8 byte ceiling that matches downstream engine frame caps."""
+
+    if len(value.encode("utf-8")) > SESSION_INPUT_MAX_UTF8_BYTES:
+        raise ValueError(f"Message exceeds {SESSION_INPUT_MAX_UTF8_BYTES // 1024} KiB UTF-8 limit")
+    return value
+
+
 class SessionMessageRequest(BaseModel):
     """Request to send one message into an explicit session interaction path."""
 
-    message: str = Field(..., min_length=1, max_length=10000, description="User message")
+    message: str = Field(..., min_length=1, max_length=SESSION_INPUT_MAX_CHARS, description="User message")
+
+    @field_validator("message")
+    @classmethod
+    def _validate_message_utf8_size(cls, value: str) -> str:
+        return validate_session_input_utf8_size(value)
 
 
 class ConsoleSessionCreateRequest(BaseModel):
@@ -420,7 +441,7 @@ class SessionChatError(BaseModel):
 class SessionInputRequest(BaseModel):
     """User input targeted at a managed session."""
 
-    text: str = Field(..., min_length=1, max_length=10000)
+    text: str = Field(..., min_length=1, max_length=SESSION_INPUT_MAX_CHARS)
     intent: InputIntent = Field(INPUT_INTENT_AUTO, description="auto | steer | follow_up")
     client_request_id: str = Field(
         ...,
@@ -440,6 +461,11 @@ class SessionInputRequest(BaseModel):
             "and dispatch over the control channel asynchronously."
         ),
     )
+
+    @field_validator("text")
+    @classmethod
+    def _validate_text_utf8_size(cls, value: str) -> str:
+        return validate_session_input_utf8_size(value)
 
     @model_validator(mode="after")
     def _commands_wait_for_idle(self) -> "SessionInputRequest":
