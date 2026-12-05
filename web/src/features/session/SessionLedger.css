@@ -79,15 +79,28 @@
   color: var(--color-intent-success);
 }
 
-.session-ledger[data-clocked-motion="false"][data-work-motion="active"]
-  .session-ledger__glyph {
-  animation: session-ledger-spin 7.2s linear infinite;
+/* The working arc ticks round like a second hand, one eighth of a turn per
+ * shared heartbeat (useHeartbeat), instead of spinning in a CSS loop. */
+:root[data-beat="1"] .session-ledger[data-clocked-motion="false"][data-work-motion="active"] .session-ledger__glyph {
+  transform: rotate(45deg);
 }
-
-@keyframes session-ledger-spin {
-  to {
-    transform: rotate(360deg);
-  }
+:root[data-beat="2"] .session-ledger[data-clocked-motion="false"][data-work-motion="active"] .session-ledger__glyph {
+  transform: rotate(90deg);
+}
+:root[data-beat="3"] .session-ledger[data-clocked-motion="false"][data-work-motion="active"] .session-ledger__glyph {
+  transform: rotate(135deg);
+}
+:root[data-beat="4"] .session-ledger[data-clocked-motion="false"][data-work-motion="active"] .session-ledger__glyph {
+  transform: rotate(180deg);
+}
+:root[data-beat="5"] .session-ledger[data-clocked-motion="false"][data-work-motion="active"] .session-ledger__glyph {
+  transform: rotate(225deg);
+}
+:root[data-beat="6"] .session-ledger[data-clocked-motion="false"][data-work-motion="active"] .session-ledger__glyph {
+  transform: rotate(270deg);
+}
+:root[data-beat="7"] .session-ledger[data-clocked-motion="false"][data-work-motion="active"] .session-ledger__glyph {
+  transform: rotate(315deg);
 }
 
 .session-ledger__headline {
@@ -422,7 +435,7 @@
     rgba(176, 255, 212, 0.16),
     transparent 67%
   );
-  animation: session-balanced-breathe 2.8s ease-in-out infinite both paused;
+  opacity: 0.55;
 }
 
 .session-balanced-field
@@ -431,21 +444,21 @@
   opacity: 1;
 }
 
+/* While work moves, the sheen blinks on the shared heartbeat (useHeartbeat):
+ * bright one second, back to rest the next. No CSS loop. */
 .session-balanced-field
   .session-ledger[data-work-motion="active"]
   .session-ledger__work-sheen
   > span {
-  animation-play-state: running;
+  opacity: 1;
 }
 
-@keyframes session-balanced-breathe {
-  0%,
-  100% {
-    opacity: 0.55;
-  }
-  50% {
-    opacity: 1;
-  }
+:root[data-pulse="dim"]
+  .session-balanced-field
+  .session-ledger[data-work-motion="active"]
+  .session-ledger__work-sheen
+  > span {
+  opacity: 0.55;
 }
 
 /* Working and exception gradients never change identity. Only their opacity
@@ -488,11 +501,6 @@
   transition: none;
 }
 
-.session-ledger[data-reduce-motion="true"] .session-ledger__work-sheen > span,
-.session-ledger[data-reduce-motion="true"] .session-ledger__glyph {
-  animation: none;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .session-ledger__status-content,
   .session-ledger__work-sheen,
@@ -500,9 +508,5 @@
   .session-balanced-field::before,
   .session-balanced-field::after {
     transition: none;
-  }
-  .session-ledger__work-sheen > span,
-  .session-ledger[data-work-motion="active"] .session-ledger__glyph {
-    animation: none;
   }
 }

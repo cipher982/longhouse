@@ -8,7 +8,7 @@
  * so a row never swaps one kind of object for another as a session moves
  * between states. State is carried by treatment, never by hue alone:
  *
- *   working  lit bulb with a halo that breathes, inside a lit glass capsule
+ *   working  lit bulb with a halo that blinks on the shared beat, in a lit capsule
  *   waiting  steady bulb inside a filled ember capsule (the one loud state)
  *   idle     solid ash bulb, no capsule
  *   unknown  hollow ring: no current evidence either way
@@ -19,6 +19,8 @@
  * The label is always visible text, so the state reaches a screen reader
  * and a colour-blind reader without relying on the bulb.
  */
+
+import { useHeartbeat } from "@/shared/hooks/useHeartbeat";
 
 export type StatusLampState =
   | "working"
@@ -58,5 +60,6 @@ export function StatusLamp({
 
 /** The bulb alone, for a surface that sets its own label (composer head). */
 export function StatusBulb({ state }: { state: StatusLampState }) {
+  useHeartbeat(state === "working");
   return <span className="status-lamp__bulb" data-state={state} aria-hidden="true" />;
 }

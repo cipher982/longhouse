@@ -116,27 +116,15 @@
   border: 0;
 }
 
-/* Pause decorative infinite CSS animations when the browser window is unfocused
-   (ambient) or hidden so ProMotion / WindowServer can drop to idle refresh.
-   Explicit allowlist rather than blanket `*` so one-shot entry/exit transitions
-   never freeze mid-fade. */
-:root[data-window-activity="ambient"] .status-lamp__bulb[data-state="working"]::after,
-:root[data-window-activity="ambient"] .session-rail__dot[data-state="working"],
-:root[data-window-activity="ambient"] .tl-run[data-run-state="live"] .tl-run__dot::after,
-:root[data-window-activity="ambient"] .tl-msg--outbox-sending .tl-msg__body,
-:root[data-window-activity="ambient"] .tl-msg--outbox-sending .tl-msg__node-ring,
-:root[data-window-activity="ambient"] .session-ledger__glyph,
-:root[data-window-activity="ambient"] .session-ledger__work-sheen > span,
+/* Pause the remaining decorative infinite CSS animations when the browser
+   window is unfocused (ambient) or hidden so ProMotion / WindowServer can drop
+   to idle refresh. Working indicators no longer loop: they blink on the shared
+   heartbeat (shared/hooks/useHeartbeat.ts), which stops by itself. Explicit
+   allowlist rather than blanket `*` so one-shot entry/exit transitions never
+   freeze mid-fade. */
 :root[data-window-activity="ambient"] .session-opening__bar,
 :root[data-window-activity="ambient"] .landing-page .particle-bg::before,
 :root[data-window-activity="ambient"] .landing-page .particle-bg::after,
-:root[data-window-activity="hidden"] .status-lamp__bulb[data-state="working"]::after,
-:root[data-window-activity="hidden"] .session-rail__dot[data-state="working"],
-:root[data-window-activity="hidden"] .tl-run[data-run-state="live"] .tl-run__dot::after,
-:root[data-window-activity="hidden"] .tl-msg--outbox-sending .tl-msg__body,
-:root[data-window-activity="hidden"] .tl-msg--outbox-sending .tl-msg__node-ring,
-:root[data-window-activity="hidden"] .session-ledger__glyph,
-:root[data-window-activity="hidden"] .session-ledger__work-sheen > span,
 :root[data-window-activity="hidden"] .session-opening__bar,
 :root[data-window-activity="hidden"] .landing-page .particle-bg::before,
 :root[data-window-activity="hidden"] .landing-page .particle-bg::after {

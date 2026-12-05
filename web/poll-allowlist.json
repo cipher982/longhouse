@@ -1,5 +1,5 @@
 {
-  "$comment": "Checked by web/scripts/check-polls.mjs (make validate-web-polls). Every web/src file with refetchInterval or setInterval( is listed with its counts and why it may poll. Live state should arrive by push; a poll here is a stream fallback, a support-tier page, a bounded wait or a clock tick.",
+  "$comment": "Checked by web/scripts/check-polls.mjs (make validate-web-polls). Every web/src file with refetchInterval, setInterval( or an endless animation (animation: ... infinite, iterations: Infinity) is listed with its counts and why. Live state should arrive by push; a poll here is a stream fallback, a support-tier page, a bounded wait or a clock tick. An endless animation keeps Chrome drawing every vsync and a ProMotion panel at full refresh, so an app surface that shows ongoing work blinks on the shared heartbeat (src/shared/hooks/useHeartbeat.ts) instead.",
   "polls": [
     {
       "file": "src/app/Layout.tsx",
@@ -7,9 +7,24 @@
       "reason": "Machine status pill reconciliation; machine state itself is pushed."
     },
     {
+      "file": "src/app/styles/particle.css",
+      "infiniteAnimation": 1,
+      "reason": "Landing page background drift only; paused when the window is ambient or hidden (styles.css)."
+    },
+    {
       "file": "src/embeds/ios-transcript/render.ts",
       "setInterval": 1,
       "reason": "Clock tick for running-tool elapsed timers; no network."
+    },
+    {
+      "file": "src/embeds/ios-transcript/transcript.css",
+      "infiniteAnimation": 2,
+      "reason": "iOS transcript web view (submitted breathe, running dot). Not yet moved to a heartbeat; ships through the iOS lane."
+    },
+    {
+      "file": "src/features/auth/ServiceUnavailable.tsx",
+      "infiniteAnimation": 1,
+      "reason": "Error page shown while the host is unreachable; nothing else is on screen."
     },
     {
       "file": "src/features/machines/useMachines.ts",
@@ -22,6 +37,16 @@
       "reason": "Marketing hero demo replays a recorded take; polls local demo state only while running."
     },
     {
+      "file": "src/features/marketing/landing/landing.css",
+      "infiniteAnimation": 2,
+      "reason": "Marketing landing page demo motion, not an app surface."
+    },
+    {
+      "file": "src/features/marketing/landing/steer-playground.css",
+      "infiniteAnimation": 3,
+      "reason": "Marketing landing page steer demo (working pulse, spinners), not an app surface."
+    },
+    {
       "file": "src/features/session/chat/SessionChat.tsx",
       "refetchInterval": 3,
       "reason": "Bounded waits: lock status while locked, queued inputs until delivered, one pending send until delivered. Each stops when the wait ends."
@@ -30,6 +55,11 @@
       "file": "src/features/session/rail/SessionRail.tsx",
       "refetchInterval": 1,
       "reason": "120 s reconciliation behind the timeline stream, for a connection that died silently."
+    },
+    {
+      "file": "src/features/session/session-opening.css",
+      "infiniteAnimation": 1,
+      "reason": "Placeholder shimmer while a session opens; gone once it loads, paused when the window is ambient or hidden."
     },
     {
       "file": "src/features/session/useSessionWorkspace.ts",
@@ -52,6 +82,11 @@
       "reason": "Pass-through of the caller's interval option; no interval of its own."
     },
     {
+      "file": "src/shared/hooks/useHeartbeat.ts",
+      "setInterval": 1,
+      "reason": "The shared 1 s heartbeat for working indicators; runs only while one is shown in a focused window, no network."
+    },
+    {
       "file": "src/shared/hooks/useWallClock.ts",
       "setInterval": 1,
       "reason": "Clock tick for relative times and client-side fact expiry; no network."
@@ -65,6 +100,11 @@
       "file": "src/shared/ui/RelativeTime.tsx",
       "setInterval": 1,
       "reason": "Shared clock tick for relative time labels; no network."
+    },
+    {
+      "file": "src/shared/ui/ui.css",
+      "infiniteAnimation": 1,
+      "reason": "Loading spinner (.ui-spinner); shown only while a request is in flight."
     }
   ]
 }

@@ -6,6 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useHeartbeat } from "@/shared/hooks/useHeartbeat";
 import { Link } from "react-router";
 import type { SessionActivityFeed } from "./sessionActivityFeed";
 import { ActivityStrip } from "./ActivityStrip";
@@ -225,6 +226,7 @@ export function SessionLedger({
   const clockedMotion = motionTimeMs !== undefined;
   const workEvidence = state.tone === "working" && state.animateWork;
   const workIsMoving = workEvidence && !effectiveReduceMotion;
+  useHeartbeat(workIsMoving && !clockedMotion);
   const workAngle = (((motionTimeMs ?? 0) % 7_200) / 7_200) * 360;
   const displayDetail = useMemo(
     () => compactDetail(state.detail, state.detailKind),

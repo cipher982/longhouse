@@ -54,6 +54,7 @@ import {
 } from "./sessionRailContext";
 import { useRailPrefetch } from "./useRailPrefetch";
 import { SessionSwitcher } from "./SessionSwitcher";
+import { RailDot } from "./RailDot";
 import "./session-rail.css";
 
 /** The timeline's default first page; sharing its filters shares its cache. */
@@ -418,7 +419,7 @@ function SessionRail({
           <span className="session-rail__glyph">
             {row.provider ? <ProviderGlyph provider={row.provider} size={14} /> : null}
             {strip ? (
-              <span className="session-rail__dot" data-state={dotState} aria-hidden="true" />
+              <RailDot state={dotState} />
             ) : null}
           </span>
           {strip ? null : (
@@ -432,7 +433,7 @@ function SessionRail({
                 {row.hearth ? (
                   <HearthLamp sessionKey={row.id} snapshot={row.hearth} state={dotState} label="" title={fullStatus} />
                 ) : (
-                  <span className="session-rail__dot" data-state={dotState} />
+                  <RailDot state={dotState} />
                 )}
               </span>
               {detail ? (

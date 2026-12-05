@@ -258,17 +258,12 @@
   inset: -5px;
   border-radius: 50%;
   background: radial-gradient(circle, rgba(240, 138, 36, 0.6) 0%, rgba(240, 138, 36, 0) 70%);
-  animation: status-lamp-breathe 2.8s ease-in-out infinite;
 }
 
-@keyframes status-lamp-breathe {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.25;
-  }
+/* The halo blinks on the shared heartbeat (useHeartbeat): lit one second, dim
+ * the next. No CSS loop, so the page draws one frame per beat and rests. */
+:root[data-pulse="dim"] .status-lamp__bulb[data-state="working"]::after {
+  opacity: 0.3;
 }
 
 /* Waiting on you: the one filled capsule. An ember wash (tinted, never a
@@ -332,7 +327,6 @@
   }
 
   .status-lamp__bulb[data-state="working"]::after {
-    animation: none;
     opacity: 0.7;
   }
 }

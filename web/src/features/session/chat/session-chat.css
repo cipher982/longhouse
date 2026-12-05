@@ -709,8 +709,16 @@
   background: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.14) 0 3px, transparent 3px 6px);
 }
 
+/* One sweep when a step starts (or the turn resumes), then a steady fill.
+ * An endless sweep kept Chrome drawing every vsync, and as a transform it
+ * also forced a main-thread frame each vsync next to the transcript's
+ * IntersectionObserver. */
+.session-chat-composer--running .session-plan__seg--in_progress {
+  background: rgba(233, 185, 73, 0.6);
+}
+
 .session-chat-composer--running .session-plan__seg--in_progress::after {
-  animation: session-plan-sweep 1.8s var(--motion-easing-standard, ease-in-out) infinite;
+  animation: session-plan-sweep 1.8s var(--motion-easing-standard, ease-in-out) 1;
 }
 
 @keyframes session-plan-sweep {
@@ -846,16 +854,6 @@
   background: var(--color-brand-accent);
 }
 
-.session-chat-composer--running .session-plan__node--in_progress {
-  animation: session-plan-pulse 2s ease-in-out infinite;
-}
-
-@keyframes session-plan-pulse {
-  50% {
-    box-shadow: 0 0 0 5px rgba(233, 185, 73, 0.04);
-  }
-}
-
 .session-plan__node--failed {
   border-color: transparent;
   background: rgba(228, 87, 46, 0.18);
@@ -893,8 +891,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .session-chat-composer--running .session-plan__seg--in_progress::after,
-  .session-chat-composer--running .session-plan__node--in_progress {
+  .session-chat-composer--running .session-plan__seg--in_progress::after {
     animation: none;
   }
   .session-plan__seg--in_progress {

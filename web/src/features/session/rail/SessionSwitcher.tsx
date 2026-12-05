@@ -21,6 +21,7 @@ import { useDebouncedValue } from "@/shared/hooks/useDebouncedValue";
 import { useEscapeKey } from "@/shared/hooks/useEscapeKey";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { SearchIcon } from "@/shared/ui/icons";
+import { RailDot } from "./RailDot";
 import type { RailActiveSession, RailRow } from "./sessionRailContext";
 import { cleanPromptPreview } from "@/shared/session/promptPreview";
 
@@ -240,7 +241,7 @@ export function SessionSwitcher({
                 <span className="session-rail__title">{row.title}</span>
                 <span className="session-rail__host">{row.id === activeSessionId ? "open" : row.host}</span>
                 <span className="hearth-lamp session-rail__status" data-state={row.lamp}>
-                  <span className="session-rail__dot" data-state={row.lamp} aria-hidden="true" />
+                  <RailDot state={row.lamp} />
                   <span className="hearth-lamp__label">{row.stateText}</span>
                 </span>
               </button>

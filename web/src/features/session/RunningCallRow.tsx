@@ -1,6 +1,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { SessionStateFacts } from "@/shared/api/agents";
 import { useWallClock } from "@/shared/hooks/useWallClock";
+import { useHeartbeat } from "@/shared/hooks/useHeartbeat";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
 import { parseUTC } from "@/shared/lib/dateUtils";
 import {
@@ -192,6 +193,7 @@ export function RunningCallRow({
   trail?: boolean;
 }) {
   const run = useRunningCallState(interaction);
+  useHeartbeat(run.state === "live");
   const info = getInteractionDisplayInfo(interaction);
   const intent = getToolIntentLabel(interaction);
   const purpose = intent !== null && isToolIntentAuthored(interaction);

@@ -91,6 +91,7 @@ import { errorDetails } from "@/shared/ui/errorDetails";
 import { WorkRow } from "./WorkRow";
 import { sessionIsWorking } from "@/shared/session/sessionStatus";
 import { useWallClock } from "@/shared/hooks/useWallClock";
+import { useHeartbeat } from "@/shared/hooks/useHeartbeat";
 import { RowHead, TargetAside } from "./RowHead";
 import { parseUTC } from "@/shared/lib/dateUtils";
 import { RelativeTime } from "@/shared/ui/RelativeTime";
@@ -623,6 +624,7 @@ const MessageRow = memo(function MessageRow({
     event.input_origin?.authored_via === "longhouse" || viaLonghouse || Boolean(send);
   const isLong = messageLineCount(preview) > MESSAGE_COLLAPSE_LINE_LIMIT;
   const [expanded, setExpanded] = useState(false);
+  useHeartbeat(send?.state === "sending");
   const visible = isLong && !expanded
     ? truncateMarkdown(preview, isAssistant)
     : preview;

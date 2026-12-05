@@ -1,16 +1,27 @@
 #!/usr/bin/env node
-// Every timer that can poll in web/src is listed in web/poll-allowlist.json with
-// a reason. Live state reaches the browser by push (SSE); a poll is a fallback,
-// a support-tier page or a clock tick, and has to say which. A new
-// `refetchInterval` or `setInterval(` (or a changed count in a listed file)
-// fails until someone adds or updates its entry.
+// Every timer that can poll, and every endless animation, in web/src is listed
+// in web/poll-allowlist.json with a reason. Live state reaches the browser by
+// push (SSE); a poll is a fallback, a support-tier page or a clock tick, and has
+// to say which. An endless animation (`animation: ... infinite`, or
+// `iterations: Infinity`) keeps Chrome drawing every vsync and holds a ProMotion
+// panel at full refresh for as long as it runs; a working indicator should
+// blink on the shared heartbeat (src/shared/hooks/useHeartbeat.ts) instead. A
+// new one (or a changed count in a listed file) fails until someone adds or
+// updates its entry.
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 const webRoot = path.resolve(import.meta.dirname, "..");
 const src = path.join(webRoot, "src");
 const allowlistPath = path.join(webRoot, "poll-allowlist.json");
-const PATTERNS = { refetchInterval: /\brefetchInterval\b/g, setInterval: /\bsetInterval\s*\(/g };
+const PATTERNS = {
+  refetchInterval: { re: /\brefetchInterval\b/g, files: /\.(ts|tsx)$/ },
+  setInterval: { re: /\bsetInterval\s*\(/g, files: /\.(ts|tsx)$/ },
+  infiniteAnimation: {
+    re: /\banimation(?:-iteration-count)?\s*:[^;{}\n]*\binfinite\b|\biterations\s*:\s*Infinity\b/g,
+    files: /\.(ts|tsx|css)$/,
+  },
+};
 const SKIP = /(\.test\.|\.spec\.|\.stories\.|\/__tests__\/|\/test\/)/;
 
 function walk(dir, out) {
@@ -19,7 +30,7 @@ function walk(dir, out) {
     if (entry.isDirectory()) {
       if (entry.name === "generated" || entry.name === "node_modules") continue;
       walk(full, out);
-    } else if (/\.(ts|tsx)$/.test(entry.name) && !SKIP.test(full)) {
+    } else if (/\.(ts|tsx|css)$/.test(entry.name) && !SKIP.test(full)) {
       out.push(full);
     }
   }
@@ -28,11 +39,12 @@ function walk(dir, out) {
 
 const found = new Map();
 for (const file of walk(src, [])) {
-  const text = readFileSync(file, "utf8");
+  let text = readFileSync(file, "utf8");
+  if (file.endsWith(".css")) text = text.replace(/\/\*[\s\S]*?\*\//g, "");
   const counts = {};
   let any = false;
-  for (const [kind, re] of Object.entries(PATTERNS)) {
-    counts[kind] = (text.match(re) ?? []).length;
+  for (const [kind, { re, files }] of Object.entries(PATTERNS)) {
+    counts[kind] = files.test(file) ? (text.match(re) ?? []).length : 0;
     any ||= counts[kind] > 0;
   }
   if (any) found.set(path.relative(webRoot, file), counts);
@@ -65,8 +77,9 @@ if (problems.length) {
   for (const p of problems) console.error(`  ${p}`);
   console.error(
     "Live state should arrive by push. If this poll is really needed, add or update its entry with the reason " +
-      "(stream fallback, support-tier page, clock tick, ...).",
+      "(stream fallback, support-tier page, clock tick, ...). An endless animation on an app surface should " +
+      "blink on the shared heartbeat (src/shared/hooks/useHeartbeat.ts) instead.",
   );
   process.exit(1);
 }
-console.log(`web polls: OK (${found.size} files, all listed)`);
+console.log(`web polls and endless animations: OK (${found.size} files, all listed)`);

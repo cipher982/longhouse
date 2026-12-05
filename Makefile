@@ -818,7 +818,7 @@ validate-web-layout: ## @internal web/src stays in app/, features/, shared/ (no 
 validate-dockerignore-copies: ## @internal Every COPY source in docker/runtime.dockerfile survives .dockerignore
 	@python3 scripts/ci/check-dockerignore-copies.py
 
-validate-web-polls: ## @internal Every web/src poll or interval is listed in web/poll-allowlist.json with a reason
+validate-web-polls: ## @internal Every web/src poll, interval or endless animation is listed in web/poll-allowlist.json with a reason
 	@bun web/scripts/check-polls.mjs
 
 validate-ios-transcript: ## @internal ios/Resources/Transcript/transcript.html matches web/src/embeds/ios-transcript

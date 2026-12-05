@@ -317,19 +317,11 @@
 .session-rail__dot[data-state="working"] {
   background: var(--color-signal-live);
   box-shadow: 0 0 6px rgba(70, 214, 140, 0.6);
-  animation: session-rail-dot-pulse 1.6s ease-in-out infinite;
 }
 
-@keyframes session-rail-dot-pulse {
-  50% {
-    opacity: 0.45;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .session-rail__dot[data-state="working"] {
-    animation: none;
-  }
+/* Blinks on the shared heartbeat (useHeartbeat), not a CSS loop. */
+:root[data-pulse="dim"] .session-rail__dot[data-state="working"] {
+  opacity: 0.45;
 }
 
 .session-rail__dot[data-state="waiting"] {

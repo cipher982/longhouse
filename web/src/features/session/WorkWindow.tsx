@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useHeartbeat } from "@/shared/hooks/useHeartbeat";
 import {
   getInteractionDisplayInfo,
   getToolIntentLabel,
@@ -185,6 +186,7 @@ export function WorkWindow({ stretch, onOpen, controls }: { stretch: WorkStretch
   const seen = useRef<Set<string> | null>(null);
   const fresh = seen.current === null ? new Set<string>() : new Set(calls.filter((c) => !seen.current!.has(c.key)).map((c) => c.key));
   const newest = calls.at(-1)?.key ?? "";
+  useHeartbeat(calls.some((call) => call.tone === "running"));
 
   // Calls enter at the bottom and push the rest up: start the list where it
   // was, lowered by what arrived, and let it rise into place.

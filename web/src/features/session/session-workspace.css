@@ -1862,12 +1862,17 @@ button.timeline-pane__status-chip:hover {
   }
 }
 
+/* Sending: the text sits dimmed and the node ring blinks on the shared
+ * heartbeat (useHeartbeat). Text never blinks. */
 .tl-msg--outbox-sending .tl-msg__body {
-  animation: tl-outbox-breathe 1.8s ease-in-out infinite;
+  opacity: 0.6;
 }
 .tl-msg--outbox-sending .tl-msg__node-ring {
   box-shadow: inset 0 0 0 1px rgba(226, 190, 112, 0.9);
-  animation: tl-outbox-breathe 1.8s ease-in-out infinite;
+  opacity: 0.75;
+}
+:root[data-pulse="dim"] .tl-msg--outbox-sending .tl-msg__node-ring {
+  opacity: 0.45;
 }
 .tl-msg--outbox-steering .tl-msg__node-ring,
 .tl-msg--outbox-delivered .tl-msg__node-ring {
@@ -1902,23 +1907,6 @@ button.timeline-pane__status-chip:hover {
   box-shadow: inset 0 0 0 1px var(--color-intent-error);
 }
 
-@keyframes tl-outbox-breathe {
-  0%,
-  100% {
-    opacity: 0.45;
-  }
-  50% {
-    opacity: 0.75;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .tl-msg--outbox-sending .tl-msg__body,
-  .tl-msg--outbox-sending .tl-msg__node-ring {
-    animation: none;
-    opacity: 0.6;
-  }
-}
 
 .session-context-recap {
   padding: 8px 0 10px;
@@ -4296,21 +4284,12 @@ button.timeline-pane__status-chip:hover {
   border-radius: 50%;
   background: rgba(240, 138, 36, 0.55);
   pointer-events: none;
-  animation: tl-run-pulse 1.6s ease-out infinite;
+  transform: scale(2.2);
+  opacity: 0.4;
 }
-@keyframes tl-run-pulse {
-  0% {
-    transform: scale(1);
-    opacity: 0.75;
-  }
-  70% {
-    transform: scale(2.6);
-    opacity: 0;
-  }
-  100% {
-    transform: scale(2.6);
-    opacity: 0;
-  }
+/* A halo that blinks on the shared heartbeat (useHeartbeat), not a CSS loop. */
+:root[data-pulse="dim"] .tl-run[data-run-state="live"] .tl-run__dot::after {
+  opacity: 0;
 }
 .tl-run__clock {
   font-family: var(--font-family-mono);
@@ -4384,7 +4363,6 @@ button.timeline-pane__status-chip:hover {
     box-shadow: 0 0 6px rgba(240, 138, 36, 0.7);
   }
   .tl-run[data-run-state="live"] .tl-run__dot::after {
-    animation: none;
     opacity: 0;
   }
 }
@@ -5298,12 +5276,10 @@ button.tl-task-stream__line {
 }
 .tl-work-window__call.is-running .tl-work-window__dot {
   background: var(--color-brand-accent, #f0a854);
-  animation: tl-work-window-pulse 1.8s ease-in-out infinite;
 }
-@keyframes tl-work-window-pulse {
-  50% {
-    opacity: 0.35;
-  }
+/* Blinks on the shared heartbeat (useHeartbeat), not a CSS loop. */
+:root[data-pulse="dim"] .tl-work-window__call.is-running .tl-work-window__dot {
+  opacity: 0.35;
 }
 @media (max-width: 900px) {
   .tl-work-window {
@@ -5314,8 +5290,7 @@ button.tl-task-stream__line {
 @media (prefers-reduced-motion: reduce) {
   .tl-work-window__call.is-new,
   .tl-work-window__said.is-entering,
-  .tl-work-window__said.is-leaving,
-  .tl-work-window__dot {
+  .tl-work-window__said.is-leaving {
     animation: none;
   }
   .tl-work-window,
