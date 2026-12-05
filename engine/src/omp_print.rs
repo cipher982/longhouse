@@ -1094,13 +1094,8 @@ async fn adopt_parked_turn(
         )
         .await
     {
-        let _ = cleanup_live_claim(&config.run_id).await;
-        if error.is::<crate::console_lifecycle::InvocationNotParked>() {
-            // Nothing was written: OMP started a run of its own or a close won
-            // the race. The live invocation is untouched; the send is retried.
-            return Err(error).context("parked OMP invocation changed state before the send");
-        }
         invocation.close_input().await.ok();
+        let _ = cleanup_live_claim(&config.run_id).await;
         settle_omp_invocation_turns(
             &invocation,
             &sink,

@@ -34,9 +34,6 @@ pub const CLAUDE_PRINT_ADAPTER: &str = "claude_print";
 /// not support on its own; the transcript records what each reply ran at.
 pub const CLAUDE_EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const CLAUDE_RUNTIME_SOURCE: &str = "claude_console";
-/// How long a user send waits for a closed invocation's process to be proven
-/// gone before it starts a new one.
-const CLOSED_INVOCATION_EXIT_WAIT: Duration = Duration::from_secs(10);
 /// Makes `claude` emit `system/session_state_changed` on its stream-json output.
 const CLAUDE_SESSION_STATE_EVENTS_ENV: &str = "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS";
 #[cfg(test)]
@@ -340,18 +337,7 @@ pub async fn start_claude_print_turn(
                 match invocation.state() {
                     InvocationState::Parked => {
                         if invocation.reserve_for_user_input() {
-                            match adopt_reserved_turn(&config, invocation.clone()).await {
-                                Err(error)
-                                    if error
-                                        .is::<crate::console_lifecycle::InvocationNotParked>()
-                                        && attempts < 3 =>
-                                {
-                                    // Claude started a run of its own under the
-                                    // send: bind to it on the next pass.
-                                    continue;
-                                }
-                                result => return result,
-                            }
+                            return adopt_reserved_turn(&config, invocation).await;
                         }
                         if invocation.state() == InvocationState::Parked || attempts >= 3 {
                             anyhow::bail!(
@@ -360,20 +346,7 @@ pub async fn start_claude_print_turn(
                         }
                     }
                     InvocationState::Closed => {
-                        // A close that could not prove its process group gone
-                        // never marks the invocation stopped; fail the send
-                        // instead of waiting on it forever.
-                        if tokio::time::timeout(
-                            CLOSED_INVOCATION_EXIT_WAIT,
-                            invocation.wait_stopped(),
-                        )
-                        .await
-                        .is_err()
-                        {
-                            anyhow::bail!(
-                                "the previous Claude Console process for this session has not exited"
-                            );
-                        }
+                        invocation.wait_stopped().await;
                         crate::console_lifecycle::unregister(&invocation.launch_id);
                         break;
                     }
@@ -662,11 +635,7 @@ async fn adopt_parked_turn(
         )
         .await
     {
-        // Not parked any more means nothing was written and the process is
-        // live (it started a run of its own): leave its input alone.
-        if !error.is::<crate::console_lifecycle::InvocationNotParked>() {
-            invocation.close_input().await.ok();
-        }
+        invocation.close_input().await.ok();
         return Err(error).context("writing user input to parked Claude invocation");
     }
     let monitor = crate::turn_claims::register_monitor(&config.run_id);
