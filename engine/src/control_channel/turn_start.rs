@@ -728,8 +728,8 @@ mod tests {
 }
 
 /// Fetch Console attachment refs into the run-scoped staging directory
-/// (`$TMPDIR/lh-attach/console/<scope_id>/`). Shared by Console turn start and
-/// Console turn steer so both stage the same way. Returns the directory (None
+/// (`codex_attachments::tmp_root()/console/<scope_id>/`). Shared by Console
+/// turn start and Console turn steer so both stage the same way. Returns the directory (None
 /// without attachments) and the staged files; a failure removes the directory.
 pub(super) async fn stage_console_attachments(
     config: &ShipperConfig,

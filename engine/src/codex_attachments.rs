@@ -98,16 +98,23 @@ fn validate_blob_url(blob_url: &str) -> Result<()> {
     Ok(())
 }
 
-/// Per-session tmpdir for attachment blobs. Lives under `$TMPDIR/lh-attach`
-/// so cleanup on engine restart is straightforward. Session id is verified
-/// to be a UUID before reaching here so `..` / `/` can never escape.
+/// Per-session tmpdir for attachment blobs, under `tmp_root()` so cleanup on
+/// engine restart is straightforward. Session id is verified to be a UUID
+/// before reaching here so `..` / `/` can never escape.
 pub fn session_tmpdir(session_id: &str) -> PathBuf {
-    std::env::temp_dir().join(TMP_ROOT_NAME).join(session_id)
+    tmp_root().join(session_id)
 }
 
-/// Root tmpdir for all sessions. Used by startup orphan cleanup.
+/// Root tmpdir for all sessions: `$TMPDIR/lh-attach-<uid>`, one per user,
+/// because `$TMPDIR` is a shared `/tmp` on Linux. Used by startup orphan
+/// cleanup.
 pub fn tmp_root() -> PathBuf {
-    std::env::temp_dir().join(TMP_ROOT_NAME)
+    #[cfg(unix)]
+    // SAFETY: geteuid has no preconditions.
+    let user = unsafe { libc::geteuid() };
+    #[cfg(not(unix))]
+    let user = 0;
+    std::env::temp_dir().join(format!("{TMP_ROOT_NAME}-{user}"))
 }
 
 fn extension_for_mime(mime: &str) -> &'static str {
@@ -243,23 +250,28 @@ pub async fn fetch_one_into(
     })
 }
 
-#[cfg(unix)]
+/// Create `dir` owner-only. Under `tmp_root()` (the shared temp directory)
+/// the root and every level below it must be this user's own private
+/// directory (`config::ensure_private_dir`), so another local user cannot
+/// pre-create or swap any of them.
 fn create_dir_owner_only(dir: &std::path::Path) -> Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    use std::os::unix::fs::PermissionsExt;
-    if dir.exists() {
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-        return Ok(());
+    let root = tmp_root();
+    match dir.strip_prefix(&root) {
+        Ok(relative) => {
+            crate::config::ensure_private_dir(&root)?;
+            let mut current = root;
+            for component in relative.components() {
+                current.push(component);
+                crate::config::ensure_private_dir(&current)?;
+            }
+        }
+        Err(_) => {
+            if let Some(parent) = dir.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            crate::config::ensure_private_dir(dir)?;
+        }
     }
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true).mode(0o700);
-    builder.create(dir)?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn create_dir_owner_only(dir: &std::path::Path) -> Result<()> {
-    fs::create_dir_all(dir)?;
     Ok(())
 }
 
@@ -362,7 +374,7 @@ pub fn cleanup_session_tmpdir(session_id: &str) {
     }
 }
 
-/// Wipe every per-session attachment tmpdir under `$TMPDIR/lh-attach`.
+/// Wipe every per-session attachment tmpdir under `tmp_root()`.
 ///
 /// Called once at engine startup. A previous engine process may have
 /// crashed mid-turn and left blobs on disk; we'd rather drop them than
@@ -414,6 +426,39 @@ pub fn build_user_input_items_from_paths(text: &str, paths: &[PathBuf]) -> Vec<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_lives_in_a_per_user_root_that_must_be_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        temp_env::with_var("TMPDIR", Some(temp.path()), || {
+            let root = tmp_root();
+            assert_eq!(root.parent(), Some(temp.path()));
+            let name = root.file_name().unwrap().to_string_lossy().into_owned();
+            assert_eq!(name, format!("lh-attach-{}", unsafe { libc::geteuid() }));
+
+            let session = "11111111-1111-4111-8111-111111111111";
+            let staging = session_tmpdir(session).join("input-1");
+            create_dir_owner_only(&staging).unwrap();
+            for dir in [&root, &root.join(session), &staging] {
+                let mode = fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o700, "{}", dir.display());
+            }
+
+            // A root someone else could write to is refused, not repaired.
+            fs::remove_dir_all(&root).unwrap();
+            fs::create_dir(&root).unwrap();
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
+            let error = create_dir_owner_only(&staging).unwrap_err().to_string();
+            assert!(error.contains("writable by other users"), "{error}");
+            assert!(!root.join(session).exists());
+            assert_eq!(
+                fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+                0o777
+            );
+        });
+    }
 
     #[test]
     fn parse_attachments_handles_missing_field() {

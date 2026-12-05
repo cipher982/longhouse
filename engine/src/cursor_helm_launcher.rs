@@ -62,11 +62,12 @@ fn state_dir(config_dir: Option<&Path>) -> anyhow::Result<PathBuf> {
 fn socket_path(session_id: &str) -> anyhow::Result<PathBuf> {
     // macOS's per-user temporary directory and deeply nested HOME paths can
     // exceed sockaddr_un::sun_path. A private short directory keeps the wire
-    // contract absolute while preserving same-user-only socket access.
+    // contract absolute while preserving same-user-only socket access. The
+    // name is predictable, so an existing directory must be this user's own
+    // and private (`ensure_private_dir`), never chmodded into shape.
     let dir =
         PathBuf::from("/tmp").join(format!("longhouse-cursor-{}", unsafe { libc::geteuid() }));
-    fs::create_dir_all(&dir)?;
-    fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    crate::config::ensure_private_dir(&dir)?;
     Ok(dir.join(format!("{session_id}.sock")))
 }
 fn write_json(path: &Path, value: &Value) -> anyhow::Result<()> {

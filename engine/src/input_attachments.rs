@@ -57,9 +57,9 @@ pub fn attachment_delivery(provider: &str, mode: &str) -> Option<&'static str> {
 /// user's own text still links to the provider's echo of it.
 pub const ATTACHMENT_BLOCK_MARKER: &str = "[Longhouse attachments]";
 
-/// Console staging lives in `$TMPDIR/lh-attach/console/<run_id>/`, outside
-/// the provider workspace so an attachment can never dirty or get committed
-/// from the user's repository.
+/// Console staging lives in `codex_attachments::tmp_root()/console/<run_id>/`
+/// (one root per user), outside the provider workspace so an attachment can
+/// never dirty or get committed from the user's repository.
 pub const CONSOLE_STAGING_DIR: &str = "console";
 
 /// A staged directory older than this is garbage: no provider is still
@@ -103,14 +103,14 @@ impl Drop for StageCleanup<'_> {
     }
 }
 
-/// Helm staging: `$TMPDIR/lh-attach/<session>/<input_id>/`.
+/// Helm staging: `tmp_root()/<session>/<input_id>/`.
 pub fn helm_staging_dir(session_id: &str, input_id: &str) -> Result<PathBuf> {
     validate_scope_id(session_id, "session_id")?;
     validate_scope_id(input_id, "input_id")?;
     Ok(crate::codex_attachments::session_tmpdir(session_id).join(input_id))
 }
 
-/// Console staging: `$TMPDIR/lh-attach/console/<run_id>/`.
+/// Console staging: `tmp_root()/console/<run_id>/` (`codex_attachments::tmp_root`, per user).
 ///
 /// The cwd parameter remains part of the helper's contract because the caller
 /// already validates it as the provider workspace; the files themselves stay

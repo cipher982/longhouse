@@ -169,6 +169,78 @@ mod tests {
         config
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_private_dir_is_created_owner_only_and_an_unsafe_one_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| {
+            std::fs::symlink_metadata(path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+
+        let fresh = temp.path().join("fresh");
+        ensure_private_dir(&fresh).unwrap();
+        assert_eq!(mode(&fresh), 0o700);
+        ensure_private_dir(&fresh).unwrap();
+
+        // This user's own, readable by others: narrowed, not refused.
+        let readable = temp.path().join("readable");
+        std::fs::create_dir(&readable).unwrap();
+        std::fs::set_permissions(&readable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_private_dir(&readable).unwrap();
+        assert_eq!(mode(&readable), 0o700);
+
+        // Writable by others: someone else may already have put things in it.
+        for unsafe_mode in [0o777, 0o1777, 0o770] {
+            let open = temp.path().join(format!("open-{unsafe_mode:o}"));
+            std::fs::create_dir(&open).unwrap();
+            std::fs::set_permissions(&open, std::fs::Permissions::from_mode(unsafe_mode)).unwrap();
+            let error = ensure_private_dir(&open).unwrap_err().to_string();
+            assert!(error.contains("writable by other users"), "{error}");
+            assert_eq!(
+                std::fs::symlink_metadata(&open)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o7777,
+                unsafe_mode,
+                "a refused directory is left alone"
+            );
+        }
+
+        // A symlink, even to this user's own private directory, is refused.
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&fresh, &link).unwrap();
+        assert!(ensure_private_dir(&link)
+            .unwrap_err()
+            .to_string()
+            .contains("not a directory"));
+        let file = temp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(ensure_private_dir(&file).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_owned_by_another_user_is_refused() {
+        let problem = existing_private_dir_problem(true, 1001, 0o40700, 1000).unwrap();
+        assert!(problem.contains("another user"), "{problem}");
+        assert_eq!(
+            existing_private_dir_problem(true, 1000, 0o40700, 1000),
+            None
+        );
+        assert_eq!(
+            existing_private_dir_problem(true, 1000, 0o40755, 1000),
+            None
+        );
+        assert!(existing_private_dir_problem(true, 1000, 0o40775, 1000).is_some());
+        assert!(existing_private_dir_problem(false, 1000, 0o100600, 1000).is_some());
+    }
+
     #[test]
     fn enforce_transport_honours_the_stored_lan_opt_in_only_for_its_own_address() {
         let _guard = crate::console_adapter::agent_state_guard();
@@ -338,6 +410,65 @@ pub fn get_agent_runtime_events_outbox_dir() -> Result<PathBuf> {
 
 pub fn get_agent_status_path() -> Result<PathBuf> {
     Ok(get_agent_dir()?.join("engine-status.json"))
+}
+
+/// Make `dir` a directory only this user can use, for a path under a shared
+/// temp directory where another local user could have created it first.
+///
+/// A new directory is created 0700. An existing one must be a real directory
+/// (not a symlink) owned by this user and not writable by group or others;
+/// it is then narrowed to 0700. Anything else is refused rather than
+/// repaired: whoever owns or can write the directory can swap what we put in
+/// it. The parent must exist.
+#[cfg(unix)]
+pub fn ensure_private_dir(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("creating {}", dir.display()));
+        }
+    }
+    let meta =
+        std::fs::symlink_metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    if let Some(problem) =
+        existing_private_dir_problem(meta.file_type().is_dir(), meta.uid(), meta.mode(), uid)
+    {
+        anyhow::bail!("{}: {problem}", dir.display());
+    }
+    if meta.mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("narrowing {} to 0700", dir.display()))?;
+    }
+    Ok(())
+}
+
+/// Why an existing path cannot serve as this user's private directory.
+#[cfg(unix)]
+fn existing_private_dir_problem(is_dir: bool, owner: u32, mode: u32, uid: u32) -> Option<String> {
+    if !is_dir {
+        return Some("exists and is not a directory; remove it and retry".to_string());
+    }
+    if owner != uid {
+        return Some(format!(
+            "owned by another user (uid {owner}), not this one (uid {uid}); refusing to use it"
+        ));
+    }
+    if mode & 0o022 != 0 {
+        return Some(format!(
+            "writable by other users (mode {:o}); refusing to use it. Remove it and retry",
+            mode & 0o7777
+        ));
+    }
+    None
+}
+
+#[cfg(not(unix))]
+pub fn ensure_private_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))
 }
 
 pub fn get_agent_transcript_wake_socket_path() -> Result<PathBuf> {
