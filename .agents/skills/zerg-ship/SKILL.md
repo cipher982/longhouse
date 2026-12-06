@@ -44,7 +44,7 @@ quiet window (repository variable `DOGFOOD_SCHEMA_WINDOW`, default
 the canary still runs, the schema-lane job is skipped, and `schema-window.yml` dispatches the
 release inside the window. To deploy one now:
 `gh workflow run release.yml -f sha=<sha> -f dogfood=true -f schema_now=true -f schema_now_confirm=<today's UTC date, YYYY-MM-DD>`
-(without the date Plan fails). **Agents never dispatch `schema_now`; only David does**, because it stops david010
+(without the date Plan fails). **Agents never dispatch `schema_now`; only the repo owner does**, because it stops the dogfood tenant
 outside the quiet window. While such a
 range is unserved, newer fast-lane commits wait behind it too (dogfood never moves past an
 unserved schema change). The control plane
