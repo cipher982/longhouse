@@ -12,8 +12,8 @@ name: Cut Release
 #
 # The release is created as a prerelease. `releases/latest`, which the installer and every Machine Agent on the stable
 # channel follow, does not name it; machines on the candidate channel (update-control.json) take it at once. Promote
-# Machine Release (promote-machine-release.yml) makes it the latest after the soak. The Launch Gate install check below
-# pins the tag, so it needs no promotion.
+# Machine Release (promote-machine-release.yml) makes it the latest after the soak. The checks below name the tag
+# (Launch Gate's install check and launch-readiness --release-tag), so none of them needs the promotion.
 #
 # The version comes from the tag (default: the next patch after the newest vX.Y.Z tag). Main's manifests are not
 # bumped first; release builds stamp the tag's version (scripts/build/stamp_release_version.py).
@@ -193,6 +193,7 @@ jobs:
         run: |
           python3 scripts/ops/launch-readiness.py \
             --sha "$SHA" \
+            --release-tag "$VERSION" \
             --canary-url "$CANARY_HEALTH_URL" \
             --skip-demo \
             --accept-covering --redispatch-superseded 2 \

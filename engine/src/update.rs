@@ -142,7 +142,7 @@ impl UpdateChannel {
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "stable" | "latest" => Some(Self::Stable),
-            "candidate" | "prerelease" => Some(Self::Candidate),
+            "candidate" => Some(Self::Candidate),
             _ => None,
         }
     }
@@ -218,11 +218,13 @@ impl UpdateControl {
     /// The channel this machine follows. An unknown word is the stable channel: a typo must never move a
     /// machine onto unsoaked releases.
     pub fn effective_channel(&self) -> UpdateChannel {
-        let expired = self
-            .expires_at
-            .as_deref()
-            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-            .is_some_and(|at| at.with_timezone(&chrono::Utc) <= chrono::Utc::now());
+        // An expiry that cannot be read counts as expired: this field opts a machine into unsoaked releases, so
+        // a doubtful record falls back to stable.
+        let expired = self.expires_at.as_deref().is_some_and(|at| {
+            chrono::DateTime::parse_from_rfc3339(at)
+                .map(|at| at.with_timezone(&chrono::Utc) <= chrono::Utc::now())
+                .unwrap_or(true)
+        });
         if expired {
             return UpdateChannel::Stable;
         }
@@ -2030,6 +2032,10 @@ mod tests {
         assert_eq!(channel("canidate", None), UpdateChannel::Stable);
         assert_eq!(
             channel("candidate", Some("2020-01-01T00:00:00Z")),
+            UpdateChannel::Stable
+        );
+        assert_eq!(
+            channel("candidate", Some("next tuesday")),
             UpdateChannel::Stable
         );
     }

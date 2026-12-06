@@ -101,6 +101,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "longer has to match the release candidate.",
     )
     parser.add_argument("--skip-release", action="store_true")
+    parser.add_argument("--release-tag", help="Check this release instead of the latest (a prerelease is not the latest).")
     parser.add_argument("--skip-public-package", action="store_true")
     parser.add_argument("--skip-runtime-artifacts", action="store_true")
     parser.add_argument("--wait", action="store_true", help="Poll until every check passes or timeout elapses.")
@@ -383,16 +384,19 @@ def check_live_surface(name: str, url: str, sha: str, *, accept_covering: bool =
     )
 
 
-def latest_release(repo: str) -> tuple[str, str]:
-    release = run(["gh", "release", "view", "-R", repo, "--json", "tagName"])
-    tag = json.loads(release.stdout)["tagName"]
+def latest_release(repo: str, tag: str | None = None) -> tuple[str, str]:
+    """The release to check and its commit: `tag`, or the latest. A release is a prerelease until Promote Machine
+    Release moves `releases/latest`, so the release being cut names its tag."""
+    if tag is None:
+        release = run(["gh", "release", "view", "-R", repo, "--json", "tagName"])
+        tag = json.loads(release.stdout)["tagName"]
     commit = run(["gh", "api", f"repos/{repo}/commits/{tag}", "--jq", ".sha"]).stdout.strip()
     return tag, commit
 
 
-def check_latest_release(repo: str, sha: str) -> tuple[Check, str | None]:
+def check_latest_release(repo: str, sha: str, tag: str | None = None) -> tuple[Check, str | None]:
     try:
-        tag, commit = latest_release(repo)
+        tag, commit = latest_release(repo, tag)
     except Exception as exc:
         return Check("release:latest", "pending", f"could not resolve latest release: {exc}"), None
     ok = commit_matches(commit, sha)
@@ -549,7 +553,7 @@ def run_checks(
                                          accept_covering=getattr(args, "accept_covering", False), repo=args.repo))
     release_tag: str | None = None
     if not args.skip_release:
-        release_check, release_tag = check_latest_release(args.repo, sha)
+        release_check, release_tag = check_latest_release(args.repo, sha, args.release_tag)
         checks.append(release_check)
     if not args.skip_public_package and release_tag:
         checks.append(

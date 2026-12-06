@@ -55,7 +55,7 @@ on:
 
 permissions:
   actions: read
-  contents: write # gh release edit
+  contents: read
 
 concurrency:
   group: promote-machine-release-${{ github.repository }}
@@ -68,7 +68,6 @@ env:
   CI_RECEIPTS_S3_ACCESS_KEY_ID: ${{ secrets.CI_RECEIPTS_S3_ACCESS_KEY_ID }}
   CI_RECEIPTS_S3_SECRET_ACCESS_KEY: ${{ secrets.CI_RECEIPTS_S3_SECRET_ACCESS_KEY }}
   LONGHOUSE_DEFAULT_SUBDOMAIN: ${{ vars.LONGHOUSE_DEFAULT_SUBDOMAIN }}
-  PRODUCTION_CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.CONTROL_PLANE_ADMIN_TOKEN }}
   SOAK_HOURS: ${{ inputs.soak_hours || '24' }}
 
 jobs:
@@ -77,6 +76,8 @@ jobs:
     if: github.repository == 'cipher982/longhouse'
     runs-on: ci-gate
     timeout-minutes: 15
+    env:
+      PRODUCTION_CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.CONTROL_PLANE_ADMIN_TOKEN }}
     outputs:
       candidate: ${{ steps.plan.outputs.candidate }}
       sha: ${{ steps.plan.outputs.sha }}
@@ -105,7 +106,9 @@ jobs:
     needs: plan
     # Only once the soak has passed and only until a passed receipt exists for this release and server, so the hourly
     # schedule does not rerun a 40-minute job while the machine signal is the thing holding the release.
-    if: needs.plan.outputs.candidate != '' && needs.plan.outputs.soaked == 'true' && needs.plan.outputs.compat_done != 'true'
+    if: >-
+      needs.plan.outputs.candidate != '' && needs.plan.outputs.soaked == 'true' &&
+      needs.plan.outputs.server_sha != '' && needs.plan.outputs.compat_done != 'true'
     runs-on: ci-fast
     timeout-minutes: 60
     env:
@@ -127,7 +130,8 @@ jobs:
           [[ "$SERVER_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "no oldest serving server could be determined" >&2; exit 1; }
           git fetch --quiet --force --tags origin
           make engine-compat ARGS="--engine-tag $TAG --server-sha $SERVER_SHA"
-      # `passed` is the only result the promotion accepts; a failed run still records why.
+      # `passed` is the only result the promotion accepts; a failed run records a `failed` receipt, so the hourly
+      # schedule retries it after 6 hours rather than every hour.
       - name: Record the receipt
         if: always() && hashFiles('.build/engine-compat/receipt.json') != ''
         run: |
@@ -142,6 +146,11 @@ jobs:
       (needs.compat.result == 'success' || needs.compat.result == 'skipped')
     runs-on: ci-gate
     timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write # gh release edit
+    env:
+      PRODUCTION_CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.CONTROL_PLANE_ADMIN_TOKEN }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -154,6 +163,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.candidate }}
           DRY_RUN: ${{ github.event_name != 'schedule' && inputs.dry_run }}
+          # An hourly run that is told to wait is green; a person who dispatched this wants the red.
+          ASKED: ${{ github.event_name != 'schedule' }}
           SIGNAL_OVERRIDE: ${{ inputs.signal_override }}
           MACHINE_SUMMARY_URL: ${{ vars.MACHINE_SUMMARY_URL }}
           MACHINE_SUMMARY_TOKEN: ${{ secrets.MACHINE_SUMMARY_TOKEN }}
@@ -163,4 +174,5 @@ jobs:
           git fetch --quiet --force --tags origin
           args=(promote --version "$TAG" --soak-hours "$SOAK_HOURS" --signal-override "$SIGNAL_OVERRIDE")
           [[ "$DRY_RUN" != true ]] || args+=(--dry-run)
+          [[ "$ASKED" != true ]] || args+=(--fail-on-refusal)
           python3 scripts/ops/promote_machine_release.py "${args[@]}" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

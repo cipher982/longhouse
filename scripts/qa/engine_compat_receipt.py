@@ -184,6 +184,12 @@ def main(argv: list[str] | None = None) -> int:
         )
     except NotPassed as exc:
         print(f"engine-compat: {exc}", file=sys.stderr)
+        if args.server_sha:
+            # The other direction records its failure too, so the hourly promotion run can tell "failed a while ago"
+            # from "never ran" (promote_machine_release.py compat_is_current) instead of rerunning it every hour.
+            failed = {"schema": SCHEMA, "source_sha": source_sha, "direction": REVERSE_DIRECTION, "server_sha": args.server_sha,
+                      "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "result": "failed", "reason": str(exc)}
+            args.output.write_text(json.dumps(failed, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         return 1
     args.output.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"engine-compat: {receipt['result']} for {source_sha[:9]} -> {args.output}")

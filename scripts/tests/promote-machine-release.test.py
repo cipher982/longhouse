@@ -63,6 +63,10 @@ class PickCandidate(unittest.TestCase):
         chosen, _ = promote.pick_candidate([release("v0.1.96", pre=True, draft=True), release("nightly", pre=True)])
         self.assertIsNone(chosen)
 
+    def test_a_version_without_the_v_is_the_same_version(self):
+        chosen, _ = promote.pick_candidate([release("v0.1.95", pre=False), release("v0.1.96", pre=True)], "0.1.96")
+        self.assertEqual(chosen["tagName"], "v0.1.96")
+
     def test_a_named_version_must_be_a_waiting_prerelease(self):
         chosen, why = promote.pick_candidate([release("v0.1.95", pre=False), release("v0.1.96", pre=True)], "v0.1.95")
         self.assertIsNone(chosen)
@@ -117,9 +121,10 @@ class MachineSignal(unittest.TestCase):
         self.assertTrue(any("has not taken" in p for p in self.problems([machine("cinder", update=held)])))
         self.assertEqual(self.problems([machine("cinder", update=took)]), [])
 
-    def test_a_release_build_that_does_not_apply_has_not_run_it(self):
-        notify = {"policy": "notify", "installed_version": "0.1.96", "blocked_reason": "policy_notify"}
-        self.assertTrue(self.problems([machine("cinder", update=notify)]))
+    def test_a_release_build_that_cannot_apply_says_why(self):
+        notify = {"policy": "notify", "installed_version": "0.1.95", "blocked_reason": "policy_notify"}
+        (problem,) = self.problems([machine("cinder", update=notify)])
+        self.assertIn("policy_notify", problem)
 
     def test_every_named_machine_counts(self):
         problems = self.problems([machine("cinder", update=DEV_UPDATE), machine("cube-ws", status="broken", update=DEV_UPDATE)], names=("cinder", "cube-ws"))
@@ -168,32 +173,86 @@ class OldestServer(unittest.TestCase):
         self.assertEqual(promote.oldest_server(["c", "c"], is_ancestor), "c")
         self.assertIsNone(promote.oldest_server([], is_ancestor))
 
+    def test_divergent_lines_never_fall_back_to_the_newest_server(self):
+        self.assertIsNone(promote.oldest_server(["a", "b"], lambda x, y: False))
+
+    def test_a_server_that_cannot_be_read_refuses_instead_of_dropping_out(self):
+        tenants = {"instances": [{"status": "active", "subdomain": "alice", "runtime_mode": "hosted"},
+                                 {"status": "active", "subdomain": "demo1", "runtime_mode": "demo"}]}
+        reads = {promote.plan.HEALTH_URL: "a" * 40}
+        env = {"PRODUCTION_CONTROL_PLANE_ADMIN_TOKEN": "x"}
+        with self.assertRaises(promote.Refused) as raised:
+            promote.serving_shas(env, reads.get, lambda path: tenants)
+        self.assertIn("alice", str(raised.exception))
+        reads["https://alice.longhouse.ai/api/health"] = "b" * 40
+        self.assertEqual(promote.serving_shas(env, reads.get, lambda path: tenants), ["a" * 40, "b" * 40])
+        self.assertEqual(promote.serving_shas({}, reads.get, lambda path: tenants), ["a" * 40])
+        with self.assertRaises(promote.Refused):
+            promote.serving_shas({}, lambda url: None, lambda path: tenants)
+
+
+class Bytes(unittest.TestCase):
+    RECEIPT = {"engine": {"asset": "longhouse-engine-linux-x64", "engine_sha256": "e" * 64}, "facade_sha256": "f" * 64}
+    MANIFEST = f"{'e' * 64}  longhouse-engine-linux-x64\n{'f' * 64}  longhouse-linux-x64\n{'0' * 64}  other\n"
+
+    def test_the_release_still_holds_the_tested_bytes(self):
+        self.assertEqual(promote.bytes_problems(self.RECEIPT, self.MANIFEST), [])
+
+    def test_a_replaced_asset_blocks(self):
+        swapped = self.MANIFEST.replace("e" * 64, "9" * 64)
+        self.assertTrue(any("longhouse-engine-linux-x64" in p for p in promote.bytes_problems(self.RECEIPT, swapped)))
+
+    def test_an_unreadable_manifest_blocks(self):
+        self.assertTrue(promote.bytes_problems(self.RECEIPT, None))
+
 
 class Gate(unittest.TestCase):
     def gate(self, **over):
-        args = dict(sha=SHA, now=NOW, soak_hours=24, receipt=Compat.GOOD, server_sha=OLD_SERVER,
+        args = dict(sha=SHA, now=NOW, soak_hours=24, receipt=Compat.GOOD, server_sha=OLD_SERVER, checksums=None,
                     summary={"machines": [machine("cinder", update=DEV_UPDATE)]}, candidate_machines={"cinder"})
         args.update(over)
         return promote.gate(release("v0.1.96", pre=True), **args)
 
+    GOOD = {**Compat.GOOD, **Bytes.RECEIPT}
+
     def test_everything_holding_promotes(self):
-        self.assertEqual(self.gate(), [])
+        self.assertEqual(self.gate(receipt=self.GOOD, checksums=Bytes.MANIFEST), [])
 
     def test_each_gate_alone_blocks(self):
-        self.assertTrue(self.gate(soak_hours=48))
-        self.assertTrue(self.gate(receipt=None))
-        self.assertTrue(self.gate(summary=None))
+        ok = dict(receipt=self.GOOD, checksums=Bytes.MANIFEST)
+        self.assertTrue(self.gate(**{**ok, "soak_hours": 48}))
+        self.assertTrue(self.gate(**{**ok, "receipt": None}))
+        self.assertTrue(self.gate(**{**ok, "summary": None}))
+
+    def test_replaced_bytes_block_even_when_everything_else_holds(self):
+        self.assertTrue(self.gate(receipt=self.GOOD, checksums=Bytes.MANIFEST.replace("f" * 64, "9" * 64)))
+        self.assertTrue(self.gate(receipt=self.GOOD, checksums=None))
 
     def test_the_override_replaces_only_the_machine_signal(self):
-        self.assertEqual(self.gate(summary=None, signal_override="laptop is off"), [])
-        self.assertTrue(self.gate(summary=None, signal_override="x", receipt=None))
-        self.assertTrue(self.gate(summary=None, signal_override="x", soak_hours=48))
+        ok = dict(receipt=self.GOOD, checksums=Bytes.MANIFEST)
+        self.assertEqual(self.gate(summary=None, signal_override="laptop is off", **ok), [])
+        self.assertTrue(self.gate(summary=None, signal_override="x", **{**ok, "receipt": None}))
+        self.assertTrue(self.gate(summary=None, signal_override="x", soak_hours=48, **ok))
 
 
 class Workflows(unittest.TestCase):
     def test_cut_release_publishes_a_prerelease(self):
         source = (ROOT / "scripts/ops/cut_release.py").read_text()
         self.assertIn('"--verify-tag", "--prerelease"', source)
+
+    def test_the_final_readiness_check_names_the_prerelease_instead_of_asking_for_latest(self):
+        text = (ROOT / ".github/workflows/cut-release.yml").read_text()
+        self.assertIn('--release-tag "$VERSION"', text)
+        readiness = (ROOT / "scripts/ops/launch-readiness.py").read_text()
+        self.assertIn("def latest_release(repo: str, tag: str | None = None)", readiness)
+
+    def test_only_the_promote_job_may_write_contents(self):
+        text = (ROOT / ".github/workflows/promote-machine-release.yml").read_text()
+        top, jobs = text.split("\njobs:\n", 1)
+        self.assertNotIn("contents: write", top.split("\npermissions:\n", 1)[1].split("\n\n", 1)[0])
+        self.assertEqual(jobs.count("contents: write"), 1)
+        compat = jobs.split("\n  compat:\n", 1)[1].split("\n  promote:\n", 1)[0]
+        self.assertNotIn("PRODUCTION_CONTROL_PLANE_ADMIN_TOKEN", compat)
 
     def test_promotion_runs_the_compat_job_before_it_promotes(self):
         text = (ROOT / ".github/workflows/promote-machine-release.yml").read_text()
@@ -219,6 +278,20 @@ class CandidateReceipt(unittest.TestCase):
     def test_a_skipped_run_records_direction_and_server(self):
         receipt = self.build({"skipped": "no asset"})
         self.assertEqual((receipt["result"], receipt["direction"], receipt["server_sha"]), ("skipped", "new-engine-old-server", OLD_SERVER))
+
+    def test_a_failed_run_records_a_failed_receipt_so_it_is_not_rerun_every_hour(self):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            meta, out = Path(tmp) / "m.json", Path(tmp) / "r.json"
+            meta.write_text(json.dumps(self.META))
+            done = subprocess.run([sys.executable, str(ROOT / "scripts/qa/engine_compat_receipt.py"), "--metadata", str(meta),
+                                   "--output", str(out), "--source-sha", SHA, "--server-sha", OLD_SERVER], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 1)
+            receipt = json.loads(out.read_text())
+        self.assertEqual((receipt["result"], receipt["direction"], receipt["server_sha"], receipt["source_sha"]),
+                         ("failed", "new-engine-old-server", OLD_SERVER, SHA))
+        self.assertTrue(promote.compat_is_current(receipt, SHA, OLD_SERVER, datetime.fromisoformat(receipt["recorded_at"].replace("Z", "+00:00"))))
 
     def test_a_run_without_reports_is_not_passed(self):
         with self.assertRaises(receipt_module.NotPassed):

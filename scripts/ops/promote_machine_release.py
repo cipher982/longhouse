@@ -33,6 +33,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from datetime import datetime
 from datetime import timezone
@@ -81,14 +82,16 @@ def version_key(tag: str) -> tuple[int, int, int]:
 
 
 def pick_candidate(releases: list[dict[str, Any]], version: str = "") -> tuple[dict[str, Any] | None, str]:
-    """(the release to promote, why there is none). The newest complete prerelease that is newer than the newest
-    stable release; a prerelease older than it was superseded and is left alone."""
+    """(the release to promote, why there is none). The newest prerelease that is newer than the newest stable
+    release; an older prerelease was superseded and is left alone, so a newer tag that is still building holds the
+    promotion until it is installable and has soaked."""
     live = [r for r in releases if not r.get("isDraft") and STABLE_TAG.match(r.get("tagName") or "")]
     stable = [r for r in live if not r.get("isPrerelease")]
     newest_stable = max((version_key(r["tagName"]) for r in stable), default=(0, 0, 0))
     pre = [r for r in live if r.get("isPrerelease") and version_key(r["tagName"]) > newest_stable]
     if version:
-        pre = [r for r in pre if r["tagName"] == version]
+        wanted = "v%d.%d.%d" % version_key(version)
+        pre = [r for r in pre if r["tagName"] == wanted]
         if not pre:
             return None, f"{version} is not a prerelease newer than the newest stable release"
     if not pre:
@@ -102,7 +105,8 @@ def complete_since(release: dict[str, Any]) -> str | None:
     before this moment, so the soak starts here. None while it is still being built."""
     for asset in release.get("assets") or []:
         if asset.get("name") == COMPLETE_MARKER:
-            return asset.get("createdAt") or asset.get("updatedAt")
+            # updatedAt: a rebuilt manifest uploaded with --clobber restarts the soak.
+            return asset.get("updatedAt") or asset.get("createdAt")
     return None
 
 
@@ -153,8 +157,8 @@ def machine_signal_problems(
         if update is None:
             problems.append(f"{name}: reports no update state")
             continue
-        if update.get("last_error") or update.get("last_apply_error"):
-            problems.append(f"{name}: update error: {update.get('last_error') or update.get('last_apply_error')}")
+        if update.get("last_error"):
+            problems.append(f"{name}: update error: {update['last_error']}")
         pinned = update.get("pinned_version")
         if pinned and version_key(pinned) < version_key(bare):
             problems.append(f"{name}: pinned to {pinned}, below the candidate (a rollback in force)")
@@ -162,10 +166,9 @@ def machine_signal_problems(
         # does apply releases must have taken the candidate and still be running it.
         if update.get("blocked_reason") != "non_release_build":
             installed = update.get("installed_version")
-            if update.get("policy") != "apply":
-                problems.append(f"{name}: update policy is {update.get('policy')}, so it has not run the candidate")
-            elif not installed or version_key(installed) < version_key(bare):
-                problems.append(f"{name}: runs {installed}, has not taken {version}")
+            if not installed or version_key(installed) < version_key(bare):
+                reason = update.get("blocked_reason")
+                problems.append(f"{name}: runs {installed}, has not taken {version}" + (f" ({reason})" if reason else ""))
     return problems
 
 
@@ -186,32 +189,49 @@ def fetch_machine_summary(environ: dict[str, str]) -> dict[str, Any] | None:
 
 
 def oldest_server(shas: list[str], is_ancestor: Callable[[str, str], bool]) -> str | None:
-    """The commit that is an ancestor of the others (they all contain it), or the first when none is comparable."""
+    """The commit every other serving commit contains. None when there is none (commits on divergent lines): the
+    check never quietly falls back to the newest server, which would turn it into the other direction."""
     unique = list(dict.fromkeys(shas))
     for candidate in unique:
         if all(other == candidate or is_ancestor(candidate, other) for other in unique):
             return candidate
-    return unique[0] if unique else None
+    return None
 
 
 def serving_shas(environ: dict[str, str], served: Callable[[str], str | None], get: Callable[[str], Any]) -> list[str]:
     """What the servers users depend on run now: dogfood, and every active user tenant when the production control
-    plane is reachable (its absence is not an error while there are no users)."""
-    shas = [s for s in [served(plan.HEALTH_URL)] if s]
+    plane is configured. A server that cannot be read refuses (Refused) rather than dropping out: the oldest one
+    could be the one that did not answer."""
+    shas = []
+    dogfood = served(plan.HEALTH_URL)
+    if not dogfood:
+        raise Refused(f"cannot read the commit {plan.DOGFOOD} serves")
+    shas.append(dogfood)
     if environ.get("PRODUCTION_CONTROL_PLANE_ADMIN_TOKEN"):
-        instances = get("/api/instances").get("instances", [])
-        for inst in instances:
+        for inst in get("/api/instances").get("instances", []):
             if inst.get("status") == "active" and inst.get("runtime_mode") != "demo" and inst["subdomain"].lower() != plan.DOGFOOD.lower():
                 url = inst["url"].rstrip("/") if inst.get("url") else f"https://{inst['subdomain']}.longhouse.ai"
                 sha = served(url + "/api/health")
-                if sha:
-                    shas.append(sha)
+                if not sha:
+                    raise Refused(f"cannot read the commit tenant {inst['subdomain']} serves")
+                shas.append(sha)
     return shas
 
 
-def compat_problems(receipt: dict[str, Any] | None, version: str, sha: str, server_sha: str | None) -> list[str]:
+def resolve_server(environ: dict[str, str]) -> tuple[str | None, str]:
+    """(the oldest serving server's commit, why there is none)."""
+    try:
+        shas = serving_shas(environ, plan.served_commit, production_get)
+    except Refused as refused:
+        return None, str(refused)
+    found = oldest_server(shas, plan.is_ancestor)
+    return found, "" if found else "the serving commits are not on one line of history (" + ", ".join(s[:12] for s in shas) + ")"
+
+
+def compat_problems(receipt: dict[str, Any] | None, version: str, sha: str, server_sha: str | None,
+                    server_why: str = "") -> list[str]:
     if server_sha is None:
-        return ["cannot tell which server is the oldest one serving users"]
+        return ["cannot tell which server is the oldest one serving users" + (f": {server_why}" if server_why else "")]
     hint = f"`gh workflow run promote-machine-release.yml -f version={version}` records it"
     if receipt is None:
         return [f"no engine-compat receipt of {version} against the server at {server_sha[:12]}: {hint}"]
@@ -242,12 +262,45 @@ def compat_is_current(receipt: dict[str, Any] | None, sha: str, server_sha: str 
 
 
 def candidate_receipt(sha: str, *, store: Any, github: Callable[..., Any]) -> dict[str, Any] | None:
-    """The newest receipt for `sha` whose stamping run is a run of this workflow in this repository."""
+    """The newest receipt for `sha` whose stamping run is a run of this workflow on main in this repository (the
+    object store cannot vouch for who wrote an object, ci_receipts.py)."""
     for receipt in store.instances(RECEIPT_KIND, sha):  # newest first
         run = github("api", f"repos/{REPO}/actions/runs/{receipt.run_id}")
-        if (run or {}).get("path") == WORKFLOW_PATH and ((run or {}).get("repository") or {}).get("full_name") == REPO:
+        if ((run or {}).get("path") == WORKFLOW_PATH and (run or {}).get("head_branch") == "main"
+                and ((run or {}).get("repository") or {}).get("full_name") == REPO):
             return receipt.json("receipt.json")
     return None
+
+
+def bytes_problems(receipt: dict[str, Any] | None, checksums: str | None) -> list[str]:
+    """The receipt proved the engine and facade it downloaded; the release must still hold those exact bytes
+    (`gh release upload --clobber` can replace an asset after the check ran)."""
+    if checksums is None:
+        return ["cannot read the release's local-runtime-checksums.txt to confirm the tested bytes"]
+    manifest = {}
+    for line in checksums.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            manifest[parts[1].lstrip("*")] = parts[0]
+    engine = (receipt or {}).get("engine") or {}
+    pairs = [(engine.get("asset"), engine.get("engine_sha256"))]
+    if engine.get("asset") and (receipt or {}).get("facade_sha256"):
+        pairs.append((engine["asset"].replace("longhouse-engine-", "longhouse-", 1), receipt["facade_sha256"]))
+    problems = []
+    for asset, digest in pairs:
+        if not asset or not digest:
+            problems.append("the receipt does not say which bytes it tested")
+        elif manifest.get(asset) != digest:
+            problems.append(f"{asset} in the release is not the build the compatibility check ran")
+    return problems
+
+
+def release_checksums(tag: str) -> str | None:
+    with tempfile.TemporaryDirectory(prefix="promote-machine-") as scratch:
+        done = subprocess.run(["gh", "release", "download", tag, "-R", REPO, "--pattern", COMPLETE_MARKER, "--dir", scratch],
+                              capture_output=True, text=True)
+        path = Path(scratch) / COMPLETE_MARKER
+        return path.read_text(encoding="utf-8") if done.returncode == 0 and path.exists() else None
 
 
 # --- the gate ----------------------------------------------------------------------------------------------------
@@ -264,11 +317,16 @@ def gate(
     summary: dict[str, Any] | None,
     candidate_machines: set[str],
     signal_override: str = "",
+    checksums: str | None = None,
+    server_why: str = "",
 ) -> list[str]:
     """Every reason the candidate may not be promoted (empty: it may)."""
     version = release["tagName"]
     problems = soak_problems(release, now, soak_hours)
-    problems += compat_problems(receipt, version, sha, server_sha)
+    compat = compat_problems(receipt, version, sha, server_sha, server_why)
+    problems += compat
+    if not compat:
+        problems += bytes_problems(receipt, checksums)
     if signal_override.strip():
         print(f"promote-machine: machine signal overridden by a person: {signal_override.strip()}")
     else:
@@ -309,10 +367,11 @@ def release_sha(tag: str) -> str:
 def write_outputs(values: dict[str, str]) -> None:
     path = os.environ.get("GITHUB_OUTPUT")
     for key, value in values.items():
-        print(f"{key}={value}")
         if path:
             with open(path, "a", encoding="utf-8") as handle:
                 handle.write(f"{key}={value}\n")
+        else:
+            print(f"{key}={value}")
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
@@ -323,11 +382,12 @@ def cmd_plan(args: argparse.Namespace) -> int:
         return 0
     tag = release["tagName"]
     sha = release_sha(tag)
-    server = oldest_server(serving_shas(dict(os.environ), plan.served_commit, production_get), plan.is_ancestor)
+    server, server_why = resolve_server(dict(os.environ))
     problems = soak_problems(release, utcnow(), args.soak_hours)
     receipt = candidate_receipt(sha, store=ci_receipts.store_from_environment(), github=gh_json)
     compat_done = compat_is_current(receipt, sha, server, utcnow())
-    print(f"promote-machine: candidate {tag} at {sha[:12]}; oldest serving server {server and server[:12]}; "
+    print(f"promote-machine: candidate {tag} at {sha[:12]}; oldest serving server "
+          + (server[:12] if server else f"unknown ({server_why})") + "; "
           + ("soaked" if not problems else problems[0]) + ("; compatibility already proven" if compat_done else ""))
     write_outputs({"candidate": tag, "sha": sha, "server_sha": server or "", "soaked": "false" if problems else "true",
                    "compat_done": "true" if compat_done else "false"})
@@ -341,23 +401,28 @@ def cmd_promote(args: argparse.Namespace) -> int:
         return 0
     tag = release["tagName"]
     sha = release_sha(tag)
-    server = oldest_server(serving_shas(dict(os.environ), plan.served_commit, production_get), plan.is_ancestor)
+    server, server_why = resolve_server(dict(os.environ))
+    receipt = candidate_receipt(sha, store=ci_receipts.store_from_environment(), github=gh_json)
     problems = gate(
         release,
         sha=sha,
         now=utcnow(),
         soak_hours=args.soak_hours,
-        receipt=candidate_receipt(sha, store=ci_receipts.store_from_environment(), github=gh_json),
+        receipt=receipt,
         server_sha=server,
+        server_why=server_why,
+        checksums=release_checksums(tag) if receipt else None,
         summary=fetch_machine_summary(dict(os.environ)),
         candidate_machines={n.strip() for n in (os.environ.get("CANDIDATE_MACHINES") or "").split(",") if n.strip()},
         signal_override=args.signal_override,
     )
     if problems:
-        print(f"promote-machine: {tag} stays a candidate:", file=sys.stderr)
-        for problem in problems:
-            print(f"  - {problem}", file=sys.stderr)
-        return 1
+        lines = [f"promote-machine: {tag} stays a candidate:", *[f"  - {problem}" for problem in problems]]
+        print("\n".join(lines), file=sys.stderr)
+        if os.environ.get("GITHUB_ACTIONS"):
+            print(f"::notice title={tag} stays a candidate::{problems[0]}")
+        # An hourly run that is told to wait is not a failure; a person who asked to promote wants the red.
+        return 1 if args.fail_on_refusal else 0
     if args.dry_run:
         print(f"promote-machine: dry run: {tag} would become the latest release")
         return 0
@@ -377,6 +442,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--version", default="")
     p.add_argument("--soak-hours", type=float, default=DEFAULT_SOAK_HOURS)
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--fail-on-refusal", action="store_true", help="Exit 1 when the gates refuse (a person asked; the schedule does not).")
     p.add_argument("--signal-override", default="", help="Promote without the machine signal; the reason is recorded.")
     p.set_defaults(run=cmd_promote)
     args = parser.parse_args(argv)
