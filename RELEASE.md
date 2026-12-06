@@ -90,6 +90,21 @@ longhouse verify-pair
 longhouse local-health --json
 ```
 
+`get.longhouse.ai/install.sh` serves the script from the latest published
+release tag, not `main` (the control plane resolves the tag from GitHub's
+`releases/latest`), so a new machine gets the last release's installer and the
+binaries it installs. To install from `main` or an older tag, ask the control
+plane directly: `curl -fsSL 'https://control.longhouse.ai/install.sh?ref=main' | bash`
+(`ref` is `main` or a tag such as `v0.1.94`; `get.longhouse.ai` drops the query).
+
+A release-build Machine Agent updates itself (default policy `apply`): it checks
+every 6 hours, installs the latest release, and restarts only when no session is
+mid-turn. Opt out with `~/.longhouse/agent/update-control.json`
+(`{"policy": "notify"}` or `"off"`; `"pin_version": "0.1.90"` holds or rolls back to an
+exact release; `longhouse-engine update rollback <version>` reinstalls a staged
+one). Machines with `Longhouse.app` installed are not self-updated; the web
+Machines page shows the installer command for them.
+
 For the desktop app, download the DMG from the release and drag-install.
 
 ## Signing and notarization

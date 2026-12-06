@@ -159,6 +159,24 @@ class MachineHistorySync(UTCBaseModel):
     acknowledged_records: int | None = None
 
 
+class MachineUpdate(UTCBaseModel):
+    state: Literal["current", "available", "restart_pending", "unknown"] = Field(
+        ...,
+        description="available: a newer release exists. restart_pending: it is installed and waits for the engine to restart. unknown: the Machine Agent has not completed a check.",
+    )
+    installed_version: str | None = None
+    latest_version: str | None = None
+    staged_version: str | None = None
+    policy: str | None = Field(default=None, description="apply (updates itself), notify (reports only) or off.")
+    pinned_version: str | None = None
+    blocked_reason: str | None = Field(
+        default=None,
+        description="Why an available update was not applied: policy_notify, policy_off, non_release_build, macos_app_installed, restart_waiting_for_idle, ...",
+    )
+    last_error: str | None = None
+    checked_at: datetime | None = None
+
+
 class MachineSync(UTCBaseModel):
     reported_at: datetime = Field(..., description="When the Runtime Host received the latest shipping heartbeat.")
     report_age_seconds: int
@@ -172,6 +190,7 @@ class MachineSync(UTCBaseModel):
     waiting_uploads: int | None = None
     failed_uploads: int | None = None
     history: MachineHistorySync
+    update: MachineUpdate | None = Field(default=None, description="Null when the Machine Agent predates update checks.")
 
 
 class MachineSummary(UTCBaseModel):

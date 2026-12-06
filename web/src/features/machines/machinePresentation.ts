@@ -145,3 +145,58 @@ export function isImporting(sync: MachineSync | null | undefined): boolean {
   const history = sync.history;
   return Boolean(IMPORTING_STATES[history.state]);
 }
+
+/** The one command that brings a machine to the latest release. */
+export const UPDATE_COMMAND = "curl -fsSL https://get.longhouse.ai/install.sh | bash";
+
+export type UpdateNotice = {
+  text: string;
+  tone: "plain" | "attention";
+  /** Shown only when the machine will not update itself. */
+  command?: string;
+};
+
+/**
+ * What to say about the Machine Agent's version. Null when there is nothing
+ * worth saying: current, not reported, or a dev build that never self-updates.
+ * `unknown` is never rounded to "up to date".
+ */
+export function updateNotice(sync: MachineSync | null | undefined): UpdateNotice | null {
+  const update = sync?.update;
+  if (!update) return null;
+  const latest = update.latest_version ? ` ${update.latest_version}` : "";
+  const staged = update.staged_version ? ` ${update.staged_version}` : "";
+  const reason = update.blocked_reason;
+  if (update.state === "restart_pending") {
+    if (reason?.startsWith("supervisor_")) {
+      return {
+        text: `Update${staged} is installed, but this machine's service will not restart on its own. Run longhouse machine repair --repair-service.`,
+        tone: "attention",
+      };
+    }
+    return {
+      text: `Update${staged} is installed. The Machine Agent restarts when no session is mid-turn.`,
+      tone: "plain",
+    };
+  }
+  if (update.state !== "available") return null;
+  if (reason === "non_release_build") return null;
+  if (reason === "macos_app_installed") {
+    return {
+      text: `Update${latest} is available. Longhouse.app is installed here, so it updates through the installer.`,
+      tone: "attention",
+      command: UPDATE_COMMAND,
+    };
+  }
+  if (reason === "policy_notify" || reason === "policy_off" || update.policy === "notify" || update.policy === "off") {
+    return {
+      text: `Update${latest} is available. Auto-update is ${update.policy === "off" ? "off" : "set to notify only"} on this machine.`,
+      tone: "attention",
+      command: UPDATE_COMMAND,
+    };
+  }
+  if (update.pinned_version) {
+    return { text: `Held at ${update.pinned_version} by an operator pin. Latest is${latest}.`, tone: "plain" };
+  }
+  return { text: `Update${latest} is available. This machine installs it on its next check.`, tone: "plain" };
+}

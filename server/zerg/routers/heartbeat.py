@@ -221,6 +221,7 @@ _HEARTBEAT_READER_FIELDS = (
     "storage_v2_outbox",
     "runtime_event_outbox",
     "managed_launch_recovery",
+    "update",
     "last_ship_at",
     "last_ship_result",
     "last_ship_error_kind",

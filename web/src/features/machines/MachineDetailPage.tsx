@@ -14,6 +14,7 @@ import {
   historyLine,
   providerTotals,
   relativeTime,
+  updateNotice,
 } from "./machinePresentation";
 import { useMachineDirectoryForSummary, useMachineSummaries } from "./useMachines";
 import "./MachinesPage.css";
@@ -188,6 +189,7 @@ export default function MachineDetailPage() {
 
   const activity = summary?.activity;
   const sync = summary?.sync;
+  const updateNote = updateNotice(sync);
   // Before the summary arrives, the directory entry's own served status.
   const status = summary?.status ?? machine.status;
   const timelineHref = `/timeline?device_id=${encodeURIComponent(machine.device_id)}`;
@@ -236,6 +238,19 @@ export default function MachineDetailPage() {
         </p>
       )}
       {status.hint && <p className={`machine-note machine-note--${status.tone}`}>{status.hint}</p>}
+      {updateNote && (
+        <div className={`machine-note machine-note--${updateNote.tone}`} data-testid="machine-update">
+          <span>
+            {updateNote.text}
+            {updateNote.command && (
+              <>
+                {" "}
+                Run <code>{updateNote.command}</code> on this machine.
+              </>
+            )}
+          </span>
+        </div>
+      )}
 
       {activity && (
       <section className="machine-section">
@@ -340,6 +355,15 @@ export default function MachineDetailPage() {
             <>
               <dt>Machine Agent version</dt>
               <dd>{sync.engine_version}</dd>
+            </>
+          )}
+          {sync?.update?.policy && (
+            <>
+              <dt>Auto-update</dt>
+              <dd>
+                {sync.update.policy === "apply" ? "On" : sync.update.policy === "off" ? "Off" : "Notify only"}
+                {sync.update.latest_version ? ` · latest release ${sync.update.latest_version}` : ""}
+              </dd>
             </>
           )}
           {machine.connected_since && (

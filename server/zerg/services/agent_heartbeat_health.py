@@ -145,6 +145,9 @@ class MachineTransportHealthSummary:
     parse_errors_1h: int
     disk_free_bytes: int
     is_offline: bool
+    # The Machine Agent's own native-update report (engine `update.rs`
+    # `UpdateStatus`), verbatim. None when the engine predates update checks.
+    update: dict[str, Any] | None = None
 
 
 def list_machine_transport_health(
@@ -304,6 +307,7 @@ def build_machine_transport_health_summary(
     archive_repair = _archive_repair_from_heartbeat(row, spool_pending=spool_pending)
     runtime_event_outbox_value = _heartbeat_payload(row).get("runtime_event_outbox")
     runtime_event_outbox = runtime_event_outbox_value if isinstance(runtime_event_outbox_value, dict) else None
+    update_value = _heartbeat_payload(row).get("update")
     local_facts = _local_health_facts_from_heartbeat(row)
     history_import = _history_import_from_heartbeat(row)
     resource_usage = _resource_usage_from_payload(_heartbeat_payload(row).get("resource_usage"))
@@ -395,6 +399,7 @@ def build_machine_transport_health_summary(
         runtime_event_outbox=runtime_event_outbox,
         disk_free_bytes=disk_free_bytes,
         is_offline=is_offline,
+        update=update_value if isinstance(update_value, dict) else None,
     )
 
 

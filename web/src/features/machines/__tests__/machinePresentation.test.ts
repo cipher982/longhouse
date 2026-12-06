@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MachineDirectoryEntry, MachineSync } from "@/shared/api/index";
-import { historyLine, isImporting, machineAgents } from "../machinePresentation";
+import { UPDATE_COMMAND, historyLine, isImporting, machineAgents, updateNotice } from "../machinePresentation";
 
 function machine(overrides: Partial<MachineDirectoryEntry> = {}): MachineDirectoryEntry {
   return {
@@ -72,5 +72,60 @@ describe("eligible-history completion", () => {
     expect(historyLine(sync("current")).tone).toBe("live");
     expect(isImporting(sync("current"))).toBe(false);
     expect(isImporting({ ...sync("importing", 1000), stale: true })).toBe(false);
+  });
+});
+
+type UpdateReport = NonNullable<MachineSync["update"]>;
+
+function syncWith(update: Partial<UpdateReport> | null): MachineSync {
+  return { update: update === null ? null : { state: "available", ...update } } as MachineSync;
+}
+
+describe("updateNotice", () => {
+  it("says nothing when current, unreported or unknown", () => {
+    expect(updateNotice(null)).toBeNull();
+    expect(updateNotice(syncWith(null))).toBeNull();
+    expect(updateNotice(syncWith({ state: "current", policy: "apply" }))).toBeNull();
+    expect(updateNotice(syncWith({ state: "unknown", policy: "apply" }))).toBeNull();
+  });
+
+  it("an auto-updating machine promises no command", () => {
+    const notice = updateNotice(syncWith({ latest_version: "0.1.95", policy: "apply" }));
+    expect(notice?.text).toContain("0.1.95");
+    expect(notice?.text).toContain("installs it on its next check");
+    expect(notice?.command).toBeUndefined();
+  });
+
+  it("gives the one command when auto-update is off or notify-only", () => {
+    for (const [policy, blocked] of [["off", "policy_off"], ["notify", "policy_notify"]] as const) {
+      const notice = updateNotice(syncWith({ latest_version: "0.1.95", policy, blocked_reason: blocked }));
+      expect(notice?.command).toBe(UPDATE_COMMAND);
+      expect(notice?.tone).toBe("attention");
+    }
+  });
+
+  it("sends a Mac with the app through the installer", () => {
+    const notice = updateNotice(
+      syncWith({ latest_version: "0.1.95", policy: "apply", blocked_reason: "macos_app_installed" }),
+    );
+    expect(notice?.text).toContain("Longhouse.app");
+    expect(notice?.command).toBe(UPDATE_COMMAND);
+  });
+
+  it("explains a restart that waits for a running turn, and a pin", () => {
+    const waiting = updateNotice(
+      syncWith({ state: "restart_pending", staged_version: "0.1.95", blocked_reason: "restart_waiting_for_idle" }),
+    );
+    expect(waiting?.text).toContain("no session is mid-turn");
+    expect(waiting?.command).toBeUndefined();
+    const stuck = updateNotice(
+      syncWith({ state: "restart_pending", staged_version: "0.1.95", blocked_reason: "supervisor_would_not_restart" }),
+    );
+    expect(stuck?.tone).toBe("attention");
+    expect(updateNotice(syncWith({ latest_version: "0.1.95", policy: "apply", pinned_version: "0.1.90" }))?.text).toContain("pin");
+  });
+
+  it("never nags a dev build", () => {
+    expect(updateNotice(syncWith({ latest_version: "0.1.95", policy: "apply", blocked_reason: "non_release_build" }))).toBeNull();
   });
 });

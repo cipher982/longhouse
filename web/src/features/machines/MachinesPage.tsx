@@ -12,6 +12,7 @@ import {
   isImporting,
   machineAgents,
   relativeTime,
+  updateNotice,
 } from "./machinePresentation";
 import ConnectMachineModal from "./ConnectMachineModal";
 import { useMachineDirectoryForSummary, useMachineSummaries } from "./useMachines";
@@ -82,6 +83,7 @@ function MachineRow({ summary }: { summary: MachineSummary }) {
   const href = `/machines/${encodeURIComponent(machine.device_id)}`;
   const extraLive = activity.live_count - Math.min(LIVE_SHOWN, activity.live_sessions.length);
   const importing = isImporting(sync);
+  const update = updateNotice(sync);
   return (
     <li className="machine-row" data-testid={`machine-row-${machine.device_id}`} data-tone={status.tone}>
       <Link to={href} className="machine-row-main">
@@ -121,6 +123,16 @@ function MachineRow({ summary }: { summary: MachineSummary }) {
             </li>
           )}
         </ul>
+      )}
+      {update && (
+        <p className={`machine-note machine-note--${update.tone}`} data-testid={`machine-update-${machine.device_id}`}>
+          {update.text}
+          {update.command && (
+            <Link to={href} className="machine-note-action">
+              How to update
+            </Link>
+          )}
+        </p>
       )}
       {(status.hint || importing) && (
         <p className={`machine-note machine-note--${status.tone}`}>

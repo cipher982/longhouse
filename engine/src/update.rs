@@ -13,7 +13,7 @@
 //! Resolving the latest published native release, comparing it to the running
 //! build, and recording the answer where health surfaces and the Runtime Host
 //! can see it. Applying an update is deliberately a separate decision governed
-//! by [`UpdatePolicy`].
+//! by [`UpdatePolicy`], which defaults to `Apply` on release builds.
 //!
 //! ## Why the daemon and not the CLI
 //!
@@ -23,6 +23,10 @@
 //!
 //! ## Deliberate limits
 //!
+//! - A restart never lands inside a running turn: after staging, the daemon
+//!   waits until the phase ledger shows no session thinking, running or
+//!   blocked (`restart_decision`). The swap on disk is already done, so the
+//!   wait costs nothing; an unreadable ledger counts as busy.
 //! - A non-`release` build never auto-applies. `make dogfood-refresh` installs
 //!   a dev build into `~/.local/bin`; applying a published release over it
 //!   would silently destroy local iteration. Dev builds check and report only.
@@ -77,17 +81,21 @@ const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
 pub enum UpdatePolicy {
     /// Do not check and do not report.
     Off,
-    /// Check and report; never apply. The default.
+    /// Check and report; never apply. An explicit choice, not the default.
     Notify,
     /// Check, report, and apply when the running build is a release build.
+    /// The default.
     Apply,
 }
 
 impl Default for UpdatePolicy {
     fn default() -> Self {
-        // Notify, not Apply. Replacing a user's binary without being asked is a
-        // decision they should make once, explicitly, rather than inherit.
-        Self::Notify
+        // Apply is the default: a fix that ships and never reaches the machine
+        // that needs it is the failure this module exists to remove. Dev builds
+        // never self-apply (`apply_blocked_reason`), `off` and `notify` stay
+        // one explicit control record away, and a restart never lands inside a
+        // running turn (`restart_decision`).
+        Self::Apply
     }
 }
 
@@ -140,7 +148,7 @@ impl UpdateControl {
         // A standing user preference does not lapse. Expiry exists for
         // temporary operator or remote directives — a cohort pin, a pause
         // during an incident — not for a choice the machine's owner made about
-        // their own binaries. `off` and `apply` are both such choices.
+        // their own binaries. `off`, `notify` and `apply` are all such choices.
         if matches!(
             self.policy
                 .as_deref()
@@ -148,7 +156,7 @@ impl UpdateControl {
                 .trim()
                 .to_ascii_lowercase()
                 .as_str(),
-            "off" | "disabled" | "never" | "apply" | "auto"
+            "off" | "disabled" | "never" | "notify" | "check" | "apply" | "auto"
         ) && self.expires_at.is_none()
         {
             return true;
@@ -429,6 +437,28 @@ pub fn read_status() -> Option<UpdateStatus> {
 /// Called from the daemon's update tick. Errors are logged rather than
 /// propagated: an update check must never be able to fail a heartbeat.
 pub async fn run_check_tick(client: &reqwest::Client) {
+    let Some((version, mut status)) = check_and_stage(client).await else {
+        return;
+    };
+    // Outside the update lock: waiting for a running turn can take a while and
+    // must not block `update rollback` or a hand-run `update check`.
+    restart_when_safe(&version, &mut status).await;
+    if status.apply_blocked_reason.is_some() {
+        if let Err(error) = write_status(&status) {
+            tracing::warn!(error = %format!("{error:#}"), "could not persist update status");
+        }
+    }
+}
+
+/// One check-and-stage pass with no restart. For the hand-run `update check`,
+/// which is a short-lived process: restarting or waiting is the daemon's job.
+pub async fn run_check_once(client: &reqwest::Client) {
+    let _ = check_and_stage(client).await;
+}
+
+/// The locked half of a tick: check, stage, record. Returns the staged version
+/// and status when a restart is owed and policy allows serving it.
+async fn check_and_stage(client: &reqwest::Client) -> Option<(String, UpdateStatus)> {
     // Held for the whole read/check/apply/write sequence, not just the swap.
     //
     // Two concurrent checks — the daemon tick and a hand-run `update check` —
@@ -441,7 +471,7 @@ pub async fn run_check_tick(client: &reqwest::Client) {
         Ok(lock) => lock,
         Err(error) => {
             tracing::debug!(error = %format!("{error:#}"), "skipping update tick; lock held");
-            return;
+            return None;
         }
     };
     let control = read_update_control();
@@ -457,7 +487,7 @@ pub async fn run_check_tick(client: &reqwest::Client) {
         if let Err(error) = write_status(&status) {
             tracing::warn!(error = %format!("{error:#}"), "could not persist update status");
         }
-        return;
+        return None;
     }
 
     let mut status = check(client, policy, control.effective_pin())
@@ -492,15 +522,28 @@ pub async fn run_check_tick(client: &reqwest::Client) {
     if let Err(error) = write_status(&status) {
         tracing::warn!(error = %format!("{error:#}"), "could not persist update status");
     }
+    // A restart is owed whether it was just staged or carried from an earlier
+    // tick (deferred by a running turn, or timed out). Only an Apply policy on
+    // a build that may apply serves it; otherwise the debt stays recorded.
+    if status.restart_required
+        && policy == UpdatePolicy::Apply
+        && apply_blocked_reason(policy).is_none()
+    {
+        let version = status.staged_version.clone()?;
+        return Some((version, status));
+    }
+    None
 }
 
 /// Download, verify, and install a release, then record that a restart is owed.
 ///
 /// ## Restarting, and why it is conditional
 ///
-/// A swap on disk that never runs has not delivered the fix, so this exits so
-/// the supervisor brings the process back on the new binary — but only when
-/// [`supervisor_restarts_clean_exit`] proves it will.
+/// A swap on disk that never runs has not delivered the fix, so the tick then
+/// exits (`restart_when_safe`, after the update lock is released) so the
+/// supervisor brings the process back on the new binary — but only when
+/// [`supervisor_restarts_clean_exit`] proves it will, and never while a turn is
+/// running.
 ///
 /// The two supervisors genuinely disagree. launchd runs this job with a bare
 /// `KeepAlive=true`, so any exit restarts. The generated systemd unit now uses
@@ -548,31 +591,159 @@ async fn apply_staged(client: &reqwest::Client, version: &str, status: &mut Upda
         tracing::warn!(error = %format!("{error:#}"), "could not persist update status");
     }
 
-    match supervisor_restarts_clean_exit() {
-        Some(true) => {
-            tracing::info!(
-                %version,
-                "installed native update; exiting so the supervisor restarts on the new binary"
-            );
-            // The binaries are already swapped and this process holds the old
-            // inode, so only a restart can run the fix. Safe here because the
-            // *installed* definition was read and proves we come back.
-            std::process::exit(0);
-        }
-        Some(false) => {
-            tracing::warn!(
-                %version,
-                "installed native update, but the service definition would not restart a clean \
-                 exit; run `longhouse machine repair --repair-service` to refresh it"
-            );
-            status.apply_blocked_reason = Some("supervisor_would_not_restart".to_string());
-        }
-        None => {
-            tracing::warn!(
-                %version,
-                "installed native update; could not read the service definition, so not exiting"
-            );
-            status.apply_blocked_reason = Some("supervisor_policy_unknown".to_string());
+    // The restart itself happens after the lock is released
+    // (`run_check_tick` -> `restart_when_safe`).
+}
+
+/// What to do about an owed restart right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestartDecision {
+    /// The supervisor will bring the engine back and no turn is running.
+    Exit,
+    /// The supervisor would bring us back, but a turn is running (or cannot be
+    /// ruled out). Keep the debt and look again shortly.
+    WaitForIdle,
+    /// The installed service definition would not restart a clean exit.
+    SupervisorWouldNotRestart,
+    /// The service definition could not be read.
+    SupervisorUnknown,
+}
+
+/// The restart rule, with its two inputs passed in so it is testable.
+///
+/// `active_turns` is `None` when the phase ledger could not be read: an
+/// unreadable ledger is not evidence that nothing is running, so it waits.
+fn restart_decision(supervisor: Option<bool>, active_turns: Option<usize>) -> RestartDecision {
+    match supervisor {
+        Some(false) => RestartDecision::SupervisorWouldNotRestart,
+        None => RestartDecision::SupervisorUnknown,
+        Some(true) => match active_turns {
+            Some(0) => RestartDecision::Exit,
+            _ => RestartDecision::WaitForIdle,
+        },
+    }
+}
+
+/// Phases that mean a provider turn is in flight. `needs_user`, `stalled`,
+/// `idle` and `finished` are boundaries, not mid-turn.
+const ACTIVE_TURN_PHASES: &[&str] = &[
+    crate::managed_phase_contract::PHASE_THINKING,
+    crate::managed_phase_contract::PHASE_RUNNING,
+    crate::managed_phase_contract::PHASE_BLOCKED,
+];
+
+/// Sessions whose freshest phase says a turn is running.
+fn count_active_turns(rows: &[crate::state::session_phase::PhaseLedgerRow]) -> usize {
+    rows.iter()
+        .filter(|row| ACTIVE_TURN_PHASES.contains(&row.phase.as_str()))
+        .count()
+}
+
+/// A claim younger than this is a turn still being spawned, before its process
+/// group is recorded.
+const CLAIM_SPAWN_WINDOW_SECS: i64 = 120;
+
+/// Whether a non-terminal Console turn claim is a turn in flight. Console turns
+/// run as child processes of this engine, so a restart would orphan or kill
+/// them. A claim whose process group is gone (a crashed turn nobody finished
+/// recording) must not block updates forever.
+fn claim_is_in_flight(
+    updated_at: &str,
+    owns_live_group: bool,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    if owns_live_group {
+        return true;
+    }
+    chrono::DateTime::parse_from_rfc3339(updated_at)
+        .map(|at| (now - at.with_timezone(&chrono::Utc)).num_seconds() < CLAIM_SPAWN_WINDOW_SECS)
+        // An unparseable timestamp is not evidence the turn is over.
+        .unwrap_or(true)
+}
+
+/// Turns in flight on this machine, or `None` when that cannot be read.
+///
+/// Two sources: the engine's phase ledger (provider hooks, covering managed and
+/// unmanaged sessions alike, deliberately conservative) and the Console turn
+/// claims for provider processes this engine owns.
+fn active_turn_count() -> Option<usize> {
+    let conn = crate::state::db::open_db(None).ok()?;
+    let now = chrono::Utc::now();
+    let rows = crate::state::session_phase::SessionPhaseStore::new(&conn)
+        .fresh_rows(now)
+        .ok()?;
+    let claims = crate::turn_claims::default_registry()
+        .ok()?
+        .list_nonterminal()
+        .ok()?
+        .iter()
+        .filter(|claim| {
+            claim_is_in_flight(
+                &claim.updated_at,
+                crate::console_adapter::claim_owns_live_process_group(claim),
+                now,
+            )
+        })
+        .count();
+    Some(count_active_turns(&rows) + claims)
+}
+
+/// How often a deferred restart re-reads the phase ledger.
+const RESTART_RECHECK_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Exit so the supervisor restarts the engine on the new binary, but never
+/// inside a running turn.
+///
+/// The new binaries are already on disk and `restart_required` is recorded, so
+/// waiting loses nothing. The wait is bounded by one check interval; the next
+/// tick re-enters here through `resume_owed_restart` if it expires.
+async fn restart_when_safe(version: &str, status: &mut UpdateStatus) {
+    let deadline = tokio::time::Instant::now() + UPDATE_CHECK_INTERVAL;
+    let mut announced = false;
+    loop {
+        match restart_decision(supervisor_restarts_clean_exit(), active_turn_count()) {
+            RestartDecision::Exit => {
+                tracing::info!(
+                    %version,
+                    "installed native update; exiting so the supervisor restarts on the new binary"
+                );
+                // The binaries are already swapped and this process holds the
+                // old inode, so only a restart can run the fix. Safe here
+                // because the *installed* definition was read and proves we
+                // come back, and no turn is running.
+                std::process::exit(0);
+            }
+            RestartDecision::SupervisorWouldNotRestart => {
+                tracing::warn!(
+                    %version,
+                    "installed native update, but the service definition would not restart a clean \
+                     exit; run `longhouse machine repair --repair-service` to refresh it"
+                );
+                status.apply_blocked_reason = Some("supervisor_would_not_restart".to_string());
+                return;
+            }
+            RestartDecision::SupervisorUnknown => {
+                tracing::warn!(
+                    %version,
+                    "installed native update; could not read the service definition, so not exiting"
+                );
+                status.apply_blocked_reason = Some("supervisor_policy_unknown".to_string());
+                return;
+            }
+            RestartDecision::WaitForIdle => {
+                if !announced {
+                    tracing::info!(%version, "installed native update; restart deferred until no turn is running");
+                    status.apply_blocked_reason = Some("restart_waiting_for_idle".to_string());
+                    if let Err(error) = write_status(status) {
+                        tracing::warn!(error = %format!("{error:#}"), "could not persist update status");
+                    }
+                    announced = true;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return;
+                }
+                tokio::time::sleep(RESTART_RECHECK_INTERVAL).await;
+            }
         }
     }
 }
@@ -1701,8 +1872,122 @@ mod tests {
     }
 
     #[test]
-    fn default_policy_never_applies_unasked() {
-        assert_eq!(UpdatePolicy::default(), UpdatePolicy::Notify);
+    fn default_policy_is_apply_and_opt_out_is_explicit() {
+        assert_eq!(UpdatePolicy::default(), UpdatePolicy::Apply);
+        // No control record: the compiled default governs.
+        assert_eq!(
+            UpdateControl::default().effective_policy(UpdatePolicy::default()),
+            UpdatePolicy::Apply
+        );
+        // An explicit opt-out wins and does not lapse.
+        for word in ["off", "notify"] {
+            let control = UpdateControl {
+                policy: Some(word.to_string()),
+                expires_at: Some("2999-01-01T00:00:00Z".to_string()),
+                ..UpdateControl::default()
+            };
+            assert_eq!(
+                control.effective_policy(UpdatePolicy::default()),
+                UpdatePolicy::parse(word).unwrap()
+            );
+        }
+        // ... and neither lapses without an expiry: the machine's owner chose it.
+        for word in ["off", "notify"] {
+            let control = UpdateControl {
+                policy: Some(word.to_string()),
+                ..UpdateControl::default()
+            };
+            assert_eq!(
+                control.effective_policy(UpdatePolicy::default()),
+                UpdatePolicy::parse(word).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn a_pin_still_governs_under_the_apply_default() {
+        let control = UpdateControl {
+            pin_version: Some("v0.1.90".to_string()),
+            expires_at: Some("2999-01-01T00:00:00Z".to_string()),
+            ..UpdateControl::default()
+        };
+        assert_eq!(control.effective_pin().as_deref(), Some("0.1.90"));
+    }
+
+    fn row(phase: &str) -> crate::state::session_phase::PhaseLedgerRow {
+        crate::state::session_phase::PhaseLedgerRow {
+            session_id: "s".into(),
+            provider: "claude".into(),
+            phase: phase.into(),
+            tool_name: None,
+            source: "claude_hook".into(),
+            observed_at: String::new(),
+            valid_until: String::new(),
+            run_id: None,
+        }
+    }
+
+    #[test]
+    fn a_running_turn_defers_the_restart() {
+        assert_eq!(
+            restart_decision(Some(true), Some(1)),
+            RestartDecision::WaitForIdle
+        );
+        assert_eq!(
+            restart_decision(Some(true), Some(3)),
+            RestartDecision::WaitForIdle
+        );
+    }
+
+    #[test]
+    fn an_unreadable_phase_ledger_defers_the_restart() {
+        assert_eq!(
+            restart_decision(Some(true), None),
+            RestartDecision::WaitForIdle
+        );
+    }
+
+    #[test]
+    fn an_idle_machine_restarts_and_the_supervisor_check_still_comes_first() {
+        assert_eq!(restart_decision(Some(true), Some(0)), RestartDecision::Exit);
+        assert_eq!(
+            restart_decision(Some(false), Some(0)),
+            RestartDecision::SupervisorWouldNotRestart
+        );
+        assert_eq!(
+            restart_decision(None, Some(0)),
+            RestartDecision::SupervisorUnknown
+        );
+    }
+
+    #[test]
+    fn a_console_claim_counts_only_while_its_turn_can_still_be_running() {
+        let now = chrono::Utc::now();
+        let old = (now - chrono::Duration::hours(3)).to_rfc3339();
+        let fresh = (now - chrono::Duration::seconds(10)).to_rfc3339();
+        // A live process group is in flight however old the claim is.
+        assert!(claim_is_in_flight(&old, true, now));
+        // A brand-new claim may not have recorded its group yet.
+        assert!(claim_is_in_flight(&fresh, false, now));
+        // A stale claim with no live group is a crashed turn, not a blocker.
+        assert!(!claim_is_in_flight(&old, false, now));
+        assert!(claim_is_in_flight("not a time", false, now));
+    }
+
+    #[test]
+    fn only_in_flight_phases_count_as_a_running_turn() {
+        let rows = vec![
+            row("thinking"),
+            row("running"),
+            row("blocked"),
+            row("needs_user"),
+            row("idle"),
+            row("finished"),
+            row("stalled"),
+        ];
+        assert_eq!(count_active_turns(&rows), 3);
+        assert_eq!(count_active_turns(&[row("idle"), row("finished")]), 0);
+        assert_eq!(count_active_turns(&[]), 0);
     }
 
     #[test]

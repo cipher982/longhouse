@@ -2248,7 +2248,7 @@ fn main() -> anyhow::Result<()> {
                     .redirect(reqwest::redirect::Policy::limited(5))
                     .build()?;
                 let rt = tokio::runtime::Runtime::new()?;
-                rt.block_on(update::run_check_tick(&client));
+                rt.block_on(update::run_check_once(&client));
                 let status = update::read_status();
                 if json {
                     println!("{}", serde_json::to_string_pretty(&status)?);

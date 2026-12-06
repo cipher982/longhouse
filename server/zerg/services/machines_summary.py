@@ -25,6 +25,7 @@ from zerg.schemas.machines import MachineSessionBrief
 from zerg.schemas.machines import MachinesSummaryResponse
 from zerg.schemas.machines import MachineSummary
 from zerg.schemas.machines import MachineSync
+from zerg.schemas.machines import MachineUpdate
 from zerg.services.agent_heartbeat_health import MachineTransportHealthSummary
 from zerg.services.agent_heartbeat_health import machine_transport_health_from_catalog_rows
 from zerg.services.catalog_read_gateway import enrolled_machines
@@ -151,6 +152,36 @@ def _live_sessions(*, owner_id: int, session_ids: list[str]) -> tuple[int, list[
     ]
 
 
+def _text(value: Any) -> str | None:
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def _update(report: dict[str, Any] | None, *, engine_version: str | None) -> MachineUpdate | None:
+    """The Machine Agent's update report, with a state word the web can show."""
+    if not report:
+        return None
+    available = report.get("update_available")
+    if report.get("restart_required") is True:
+        state = "restart_pending"
+    elif available is True:
+        state = "available"
+    elif available is False:
+        state = "current"
+    else:
+        state = "unknown"
+    return MachineUpdate(
+        state=state,
+        installed_version=_text(report.get("installed_version")) or engine_version,
+        latest_version=_text(report.get("latest_version")),
+        staged_version=_text(report.get("staged_version")),
+        policy=_text(report.get("policy")),
+        pinned_version=_text(report.get("pinned_version")),
+        blocked_reason=_text(report.get("apply_blocked_reason")),
+        last_error=_text(report.get("last_error")),
+        checked_at=_parse_datetime(report.get("checked_at")),
+    )
+
+
 def _sync(item: MachineTransportHealthSummary | None) -> MachineSync | None:
     if item is None:
         return None
@@ -176,6 +207,7 @@ def _sync(item: MachineTransportHealthSummary | None) -> MachineSync | None:
             remaining_records=progress.remaining_records if progress is not None else None,
             acknowledged_records=progress.acknowledged_records if progress is not None else None,
         ),
+        update=_update(item.update, engine_version=item.version),
     )
 
 

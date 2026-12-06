@@ -683,6 +683,7 @@ _MACHINE_HEALTH_RAW_FIELDS = frozenset(
         "storage_v2_outbox",
         "runtime_event_outbox",
         "managed_launch_recovery",
+        "update",
     }
 )
 # This JSON string is encoded again inside the RPC response. A 32 KiB inner

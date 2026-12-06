@@ -5232,6 +5232,39 @@ export interface components {
             /** Failed Uploads */
             failed_uploads?: number | null;
             history: components["schemas"]["MachineHistorySync"];
+            /** @description Null when the Machine Agent predates update checks. */
+            update?: components["schemas"]["MachineUpdate"] | null;
+        };
+        /** MachineUpdate */
+        MachineUpdate: {
+            /**
+             * State
+             * @description available: a newer release exists. restart_pending: it is installed and waits for the engine to restart. unknown: the Machine Agent has not completed a check.
+             * @enum {string}
+             */
+            state: "current" | "available" | "restart_pending" | "unknown";
+            /** Installed Version */
+            installed_version?: string | null;
+            /** Latest Version */
+            latest_version?: string | null;
+            /** Staged Version */
+            staged_version?: string | null;
+            /**
+             * Policy
+             * @description apply (updates itself), notify (reports only) or off.
+             */
+            policy?: string | null;
+            /** Pinned Version */
+            pinned_version?: string | null;
+            /**
+             * Blocked Reason
+             * @description Why an available update was not applied: policy_notify, policy_off, non_release_build, macos_app_installed, restart_waiting_for_idle, ...
+             */
+            blocked_reason?: string | null;
+            /** Last Error */
+            last_error?: string | null;
+            /** Checked At */
+            checked_at?: string | null;
         };
         /** MachinesSummaryResponse */
         MachinesSummaryResponse: {
