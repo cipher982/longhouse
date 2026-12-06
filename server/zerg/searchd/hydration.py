@@ -94,12 +94,26 @@ class RenderHydrator:
         return decoded
 
 
+# Search keeps the start of a tool input, not all of it. Bytes, not characters:
+# searchd rejects a record whose tool_input_text exceeds 64 KiB, and a raw
+# Codex `apply_patch` input is one string that reached 97 KB on david010 and
+# failed its session's projection on every retry. 16 KiB is a quarter of the
+# wire cap.
+TOOL_INPUT_TEXT_MAX_BYTES = 16_384
+
+
+def _clip_utf8(text: str, limit: int = TOOL_INPUT_TEXT_MAX_BYTES) -> str:
+    # A lone surrogate (legal in JSON text) becomes "?", and a cut through a
+    # multibyte character drops that character, so the result always encodes.
+    return text.encode("utf-8", "replace")[:limit].decode("utf-8", "ignore")
+
+
 def format_tool_input_text(value: object) -> str | None:
     if value is None:
         return None
     if isinstance(value, str):
         text = value.strip()
-        return text or None
+        return _clip_utf8(text) if text else None
     if isinstance(value, dict):
         parts: list[str] = []
         for key in ("command", "cmd", "query", "path", "url", "urls", "pattern"):
@@ -111,10 +125,10 @@ def format_tool_input_text(value: object) -> str | None:
                 if joined:
                     parts.append(joined)
         if parts:
-            return "\n".join(parts)[:16_384]
+            return _clip_utf8("\n".join(parts))
     try:
         dumped = json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-        return dumped[:16_384] if dumped else None
+        return _clip_utf8(dumped) if dumped else None
     except (TypeError, ValueError):
         return None
 

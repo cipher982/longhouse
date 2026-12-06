@@ -358,28 +358,13 @@ async def test_search_projector_reuses_already_indexed_objects_without_reading_t
     assert complete_call["completed_revision"] == 7
 
 
-@pytest.mark.asyncio
-async def test_search_projector_indexes_stored_kinds_and_never_opens_raw():
+def _one_record_projector(record: SimpleNamespace) -> tuple[SearchV2Projector, FakeClient, FakeClient, datetime]:
+    """A projector over one session holding one render object with `record`."""
     session_id = str(uuid4())
     generation_id = str(uuid4())
     source_epoch = uuid4()
     envelope_id = "a" * 64
     object_id = hashlib.sha256(b"legacy-render-object").hexdigest()
-    record = SimpleNamespace(
-        event_id="event-1",
-        order_time_us=1,
-        source_position=0,
-        event_subordinal=0,
-        raw_record_ordinal=0,
-        role="user",
-        content_text="<command-name>/effort</command-name>",
-        interaction_kind="durable_user_message",
-        tool_name=None,
-        tool_output_text=None,
-        tool_call_id=None,
-        thread_id=None,
-        branch_kind=None,
-    )
     decoded = SimpleNamespace(
         object_hash=object_id,
         spec=SimpleNamespace(
@@ -436,6 +421,27 @@ async def test_search_projector_indexes_stored_kinds_and_never_opens_raw():
         }
     )
     projector = SearchV2Projector(catalog=catalog, search=search, render_workers=FakeRenderWorkers(decoded))
+    return projector, catalog, search, now
+
+
+@pytest.mark.asyncio
+async def test_search_projector_indexes_stored_kinds_and_never_opens_raw():
+    record = SimpleNamespace(
+        event_id="event-1",
+        order_time_us=1,
+        source_position=0,
+        event_subordinal=0,
+        raw_record_ordinal=0,
+        role="user",
+        content_text="<command-name>/effort</command-name>",
+        interaction_kind="durable_user_message",
+        tool_name=None,
+        tool_output_text=None,
+        tool_call_id=None,
+        thread_id=None,
+        branch_kind=None,
+    )
+    projector, catalog, search, now = _one_record_projector(record)
 
     assert await projector.run_once(now=now) == 1
     index_call = next(params for method, params in search.calls if method == "search.index.object.v2")
@@ -443,6 +449,53 @@ async def test_search_projector_indexes_stored_kinds_and_never_opens_raw():
     # call it local_control; only the write-time backfill corrects it.
     assert index_call["records"][0]["interaction_kind"] == "durable_user_message"
     assert not any(method.endswith("raw_manifest.v2") for method, _ in catalog.calls)
+
+
+@pytest.mark.asyncio
+async def test_search_projector_clips_a_huge_string_tool_input_to_what_searchd_accepts():
+    """A Codex apply_patch input is one raw string; on david010 one was 97 KB.
+
+    The projector sent it whole, searchd rejected the record ("search record
+    tool_input_text is invalid", cap 64 KiB) and the session's projection failed
+    on every retry. It is clipped by UTF-8 bytes, so multibyte text and a lone
+    surrogate still fit.
+    """
+    from zerg.searchd.hydration import TOOL_INPUT_TEXT_MAX_BYTES
+    from zerg.searchd.server import _index_object_params
+
+    patch = (
+        "*** Begin Patch\n*** Update File: web/src/pages/SwarmMapPage.tsx\n+ \ud800\n"
+        + '+  const label = "caf\u00e9 \u2014 \U0001f680";\n' * 3_000
+        + "*** End Patch\n"
+    )
+    assert len(patch.encode("utf-8", "replace")) > 65_536
+    record = SimpleNamespace(
+        event_id="event-1",
+        order_time_us=1,
+        source_position=0,
+        event_subordinal=0,
+        raw_record_ordinal=0,
+        role="assistant",
+        content_text=None,
+        interaction_kind=None,
+        tool_name="apply_patch",
+        tool_input_json=patch,
+        tool_output_text=None,
+        tool_call_id="call-1",
+        thread_id=None,
+        branch_kind=None,
+    )
+    projector, catalog, search, now = _one_record_projector(record)
+
+    assert await projector.run_once(now=now) == 1
+    assert [method for method, _ in catalog.calls if method.startswith("projector.state.")][-1] == "projector.state.complete.v2"
+    index_call = next(params for method, params in search.calls if method == "search.index.object.v2")
+    text = index_call["records"][0]["tool_input_text"]
+    assert text.startswith("*** Begin Patch\n*** Update File:")
+    assert "+ ?\n" in text
+    assert len(text.encode()) <= TOOL_INPUT_TEXT_MAX_BYTES
+    # searchd's own wire validation accepts what the projector sends.
+    assert _index_object_params(index_call)["records"][0]["tool_input_text"] == text
 
 
 @pytest.mark.asyncio
