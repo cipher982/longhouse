@@ -569,6 +569,11 @@ function SessionDetailWorkspaceRoute({
   const identityLabel = [...metaItems, ...(usageLabel ? [usageLabel] : [])].join(" · ") || null;
   const contextTokens = displaySession.usage_latest?.context_tokens ?? null;
   const contextWindow = displaySession.usage_latest?.context_window ?? null;
+  const compactionThreshold = displaySession.usage_latest?.compaction_threshold ?? null;
+  const compactionPercent =
+    contextTokens != null && compactionThreshold != null && compactionThreshold > 0
+      ? Math.round((contextTokens / compactionThreshold) * 100)
+      : null;
   const explicitUsedPercent = displaySession.usage_latest?.used_percent ?? null;
   // A ring only when the window is known; otherwise the label's "267k ctx"
   // stands alone and nothing guesses a denominator.
@@ -636,6 +641,7 @@ function SessionDetailWorkspaceRoute({
       totalToolCalls > 0 ||
       editedFilesSummary.fileCount > 0 ||
       secondaryUsageLabel ||
+      compactionThreshold ||
       cumulativeDurationLabel ||
       sessionCronCount > 0 ||
       (displaySession.usage_latest?.rate_limits?.length ?? 0) > 0,
@@ -858,6 +864,14 @@ function SessionDetailWorkspaceRoute({
                           {` · ${costLabel}`}
                         </span>
                       ) : null}
+                      {cumulativeDurationLabel ? (
+                        <span
+                          className="session-workspace-header__duration"
+                          data-testid="session-header-duration"
+                        >
+                          {` · ${cumulativeDurationLabel}`}
+                        </span>
+                      ) : null}
                     </summary>
                   {hasPopoverDetails ? (
                     <div className="session-hud-usage-panel" data-testid="session-hud-usage-panel">
@@ -878,6 +892,16 @@ function SessionDetailWorkspaceRoute({
                         <div className="session-hud-usage-row">
                           <span>Tokens</span>
                           <span>{secondaryUsageLabel}</span>
+                        </div>
+                      ) : null}
+                      {compactionThreshold != null && compactionThreshold > 0 ? (
+                        <div className="session-hud-usage-row" data-testid="session-compaction-threshold">
+                          <span>Auto-compact</span>
+                          <span>
+                            {compactionPercent != null
+                              ? `${compactionPercent}% of ${formatCompactTokens(compactionThreshold)}`
+                              : formatCompactTokens(compactionThreshold)}
+                          </span>
                         </div>
                       ) : null}
                       {cumulativeDurationLabel ? (

@@ -1,0 +1,537 @@
+"""Regression tests for Phase 1 delegation reconciliation, ownership filtering,
+child titles, turn_end pending_background_agents, and compaction_threshold."""
+
+from __future__ import annotations
+
+from datetime import UTC
+from datetime import datetime
+from datetime import timedelta
+from types import SimpleNamespace
+from uuid import uuid4
+
+from tests_lite.live_catalog_harness import live_catalog as live_catalog
+from tests_lite.live_catalog_harness import live_catalog_client as live_catalog_client
+from zerg.catalogd.store import _delegation_active_summary
+from zerg.catalogd.store import _extract_terminal_task_notifications
+from zerg.catalogd.store import _is_interim_task_notification
+from zerg.catalogd.store import _lookup_terminal_task_notification
+from zerg.routers.agents_storage_v2 import _select_provider_title
+from zerg.services.session_provider_facts import last_turn
+from zerg.services.session_provider_facts import project_session_hud
+from zerg.services.session_provider_facts import turn_ends_by_event
+from zerg.services.storage_v2_workspace import _page_items
+
+
+def test_interim_waiting_task_notifications_are_not_terminal():
+    now = datetime(2026, 12, 6, 21, 37, 0, tzinfo=UTC)
+    facts = [
+        # Structural interim flag from new parser.
+        {
+            "kind": "delegation.task_notification",
+            "at": now.isoformat(),
+            "payload": {
+                "task_id": "a3e27cb37ec3ea27a",
+                "status": "completed",
+                "summary": 'Agent "W2: first import experience" is waiting on its own background work',
+                "interim": True,
+            },
+        },
+        # Legacy pre-fix Claude fact without structural interim flag.
+        {
+            "kind": "delegation.task_notification",
+            "at": now.isoformat(),
+            "payload": {
+                "task_id": "acf86189bcfa6500a",
+                "status": "completed",
+                "summary": 'Agent "W2: account deletion" is waiting on its own background work',
+                "note": "This agent stopped with background work of its own still running. The result below may be interim.",
+            },
+        },
+        # Genuinely finished agent (carries resumable note, NOT interim).
+        {
+            "kind": "delegation.task_notification",
+            "at": now.isoformat(),
+            "payload": {
+                "task_id": "a071b3348cc0dc290",
+                "status": "completed",
+                "summary": 'Agent "Decouple normalizer from shipper" finished',
+                "note": "A task-notification fires each time this agent stops with no live background children of its own.",
+            },
+        },
+    ]
+
+    assert _is_interim_task_notification(facts[0]["payload"]) is True
+    assert _is_interim_task_notification(facts[1]["payload"]) is True
+    assert _is_interim_task_notification(facts[2]["payload"]) is False
+
+    terminal = _extract_terminal_task_notifications(facts, default_at=now)
+    assert [entry[0] for entry in terminal] == ["a071b3348cc0dc290"]
+
+
+def test_stale_terminal_notification_cannot_evict_newer_live_observation():
+    live_at = datetime(2026, 12, 6, 22, 40, 32, tzinfo=UTC)
+    old_notif_at = datetime(2026, 12, 6, 22, 36, 14, tzinfo=UTC)
+    fresh_notif_at = datetime(2026, 12, 6, 22, 40, 40, tzinfo=UTC)
+
+    live_item = {
+        "id": "a2ace0713c6986aaf",
+        "kind": "subagent",
+        "status": "running",
+        "first_observed_at": (live_at - timedelta(minutes=20)).isoformat(),
+        "last_live_observed_at": live_at.isoformat(),
+    }
+
+    # Notification older than last_live_observed_at - 5s is ignored.
+    stale_hit = _lookup_terminal_task_notification(
+        live_item,
+        by_task_id={"a2ace0713c6986aaf": (old_notif_at, "completed", "Earlier turn finished")},
+        by_tool_use_id={},
+    )
+    assert stale_hit is None
+
+    # Newer notification retires the item cleanly.
+    fresh_hit = _lookup_terminal_task_notification(
+        live_item,
+        by_task_id={"a2ace0713c6986aaf": (fresh_notif_at, "completed", "Done")},
+        by_tool_use_id={},
+    )
+    assert fresh_hit is not None
+    assert fresh_hit[1] == "completed"
+
+
+def test_internal_items_excluded_from_active_summary():
+    count, kinds = _delegation_active_summary(
+        [
+            {"id": "agent-1", "kind": "subagent", "status": "running"},
+            {"id": "sskr2vo12", "kind": "monitor", "status": "running", "internal": True},
+        ]
+    )
+    assert count == 1
+    assert kinds == {"subagent": 1}
+
+
+def test_select_provider_title_uses_delegation_metadata_description():
+    facts = [
+        {
+            "kind": "delegation.metadata",
+            "source_position": 0,
+            "payload": {
+                "metadata": {
+                    "agent_type": "general-purpose",
+                    "description": "W2: first import experience",
+                }
+            },
+        }
+    ]
+    assert _select_provider_title(facts) == ("W2: first import experience", "provider")
+
+
+def test_projection_filters_subagent_queue_operation_shells_but_keeps_parent_notices():
+    sid = uuid4()
+    session = SimpleNamespace(
+        provider="claude",
+        runtime_display=SimpleNamespace(lifecycle="open"),
+        session_state=SimpleNamespace(
+            run=None,
+            delegation=SimpleNamespace(
+                items=[SimpleNamespace(id="a3e27cb37ec3ea27a", kind="subagent")],
+                recent_items=[],
+            ),
+        ),
+    )
+    base_ts = "2026-12-06T21:37:00Z"
+    events = [
+        {
+            "event_id": "ev-parent-call",
+            "cursor": "c1",
+            "role": "assistant",
+            "tool_name": "Bash",
+            "tool_call_id": "toolu_parent_bg",
+            "tool_input_json": {"command": "echo hi", "run_in_background": True},
+            "timestamp": base_ts,
+            "raw_locator": {"source_position": 100, "event_subordinal": 0},
+        },
+        # Parent-owned queue-operation shell: MUST be kept.
+        {
+            "event_id": "ev-parent-notice",
+            "cursor": "c2",
+            "role": "system",
+            "interaction_kind": "provider_notification",
+            "content_text": 'Background command "echo hi" completed (exit code 0)',
+            "timestamp": "2026-12-06T21:37:10Z",
+            "raw_locator": {"source_position": 200, "event_subordinal": 0},
+        },
+        # Subagent-owned queue-operation shell (tool_use_id absent from parent): MUST be dropped.
+        {
+            "event_id": "ev-subagent-shell",
+            "cursor": "c3",
+            "role": "system",
+            "interaction_kind": "provider_notification",
+            "content_text": 'Background command "until gh run view ..." completed (exit code 0)',
+            "timestamp": "2026-12-06T21:37:20Z",
+            "raw_locator": {"source_position": 300, "event_subordinal": 0},
+        },
+        # Parent agent completion with NO tool_use_id: MUST be kept.
+        {
+            "event_id": "ev-agent-done",
+            "cursor": "c4",
+            "role": "system",
+            "interaction_kind": "provider_notification",
+            "content_text": 'Agent "W2: first import experience" finished',
+            "timestamp": "2026-12-06T21:37:30Z",
+            "raw_locator": {"source_position": 400, "event_subordinal": 0},
+        },
+    ]
+    facts = [
+        {
+            "kind": "delegation.task_notification",
+            "at": "2026-12-06T21:37:10Z",
+            "source_position": 200,
+            "payload": {
+                "task_id": "b_parent",
+                "tool_use_id": "toolu_parent_bg",
+                "source": "queue_operation",
+                "stream_kind": "shell",
+                "status": "completed",
+                "summary": 'Background command "echo hi" completed (exit code 0)',
+            },
+        },
+        {
+            "kind": "delegation.task_notification",
+            "at": "2026-12-06T21:37:20Z",
+            "source_position": 300,
+            "payload": {
+                "task_id": "b_child",
+                "tool_use_id": "toolu_subagent_only",
+                "source": "queue_operation",
+                "stream_kind": "shell",
+                "status": "completed",
+                "summary": 'Background command "until gh run view ..." completed (exit code 0)',
+            },
+        },
+        {
+            "kind": "delegation.task_notification",
+            "at": "2026-12-06T21:37:30Z",
+            "source_position": 400,
+            "payload": {
+                "task_id": "a3e27cb37ec3ea27a",
+                "source": "queue_operation",
+                "stream_kind": "agent",
+                "status": "completed",
+                "summary": 'Agent "W2: first import experience" finished',
+            },
+        },
+    ]
+
+    projected, _ = _page_items(
+        owner_id=1,
+        session_id=sid,
+        session=session,
+        anchor="tail",
+        cursor=None,
+        page={"events": events, "total": len(events), "has_more": False},
+        receipts=[],
+        facts=facts,
+        media_refs=[],
+    )
+    projected_ids = [item["event"]["id"] for item in projected]
+    assert "ev-parent-notice" in projected_ids
+    assert "ev-agent-done" in projected_ids
+    assert "ev-subagent-shell" not in projected_ids
+
+
+def test_turn_end_carries_pending_background_agents_and_usage_keeps_denominators_separate():
+    facts = [
+        {
+            "kind": "turn.duration",
+            "at": datetime(2026, 12, 6, 21, 37, 31, tzinfo=UTC),
+            "source_position": 4021,
+            "payload": {"duration_ms": 2746, "message_count": 861, "pending_background_agents": 3},
+        },
+        {
+            "kind": "step.usage",
+            "at": datetime(2026, 12, 6, 21, 37, 30, tzinfo=UTC),
+            "source_position": 4019,
+            "payload": {
+                "model": "claude-opus-5-5",
+                "context_tokens": 380000,
+                "output_tokens": 223,
+            },
+        },
+    ]
+    events = [
+        {"event_id": "reply-1", "role": "assistant", "timestamp": "2026-12-06T21:37:31Z"},
+    ]
+    decorations = turn_ends_by_event(facts, events, page_is_tail=True)
+    assert decorations["reply-1"]["pending_background_agents"] == 3
+    lt = last_turn(facts, decorations)
+    assert lt is not None and lt["pending_background_agents"] == 3
+
+    projected = project_session_hud(
+        facts,
+        runtime_meta={
+            "session_usage": {"context": {"tokens": 380000, "window": 1000000, "percent": 76, "auto_compact_window": 500000}},
+            "session_usage_at": "2026-12-06T21:37:32Z",
+        },
+        base_hud={"provider": "claude"},
+    )
+    usage = projected["usage_latest"]
+    assert usage["context_window"] == 1000000
+    assert usage["compaction_threshold"] == 500000
+    # used_percent stays strictly anchored to context_window (38.0%), never mixed with 500k compact cap.
+    assert usage["used_percent"] == 38.0
+
+
+def test_select_provider_title_falls_back_to_codex_agent_nickname():
+    facts = [
+        {
+            "kind": "delegation.metadata",
+            "source_position": 0,
+            "payload": {
+                "metadata": {
+                    "agent_nickname": "Ptolemy",
+                    "agent_role": "explorer",
+                    "depth": 1,
+                }
+            },
+        }
+    ]
+    assert _select_provider_title(facts) == ("Ptolemy", "provider")
+
+
+def test_cross_provider_active_child_sessions_project_into_delegation_when_no_registry_speaks():
+    from zerg.services.session_state_contract import SessionDelegationFacts
+    from zerg.services.session_state_facts_projector import _with_active_child_sessions
+
+    now = datetime(2026, 12, 6, 22, 0, 0, tzinfo=UTC)
+    catalog_facts = {
+        "active_child_sessions": [
+            {
+                "session_id": "child-codex-1",
+                "description": "Ptolemy",
+                "agent_type": "explorer",
+                "model": "gpt-5.4",
+                "spawn_depth": 1,
+                "live_status": "running",
+                "live_observed_at": (now - timedelta(seconds=5)).isoformat(),
+                "live_valid_until": (now + timedelta(seconds=55)).isoformat(),
+                "live_current_tool": "Bash",
+                "live_step_label": "Running tests",
+                "tokens": 42_100,
+                "duration_ms": 18_500,
+                "started_at": (now - timedelta(seconds=20)).isoformat(),
+                "last_activity_at": (now - timedelta(seconds=5)).isoformat(),
+            },
+            {
+                "session_id": "child-codex-2",
+                "description": "Ada",
+                "agent_type": "worker",
+                "parent_agent_id": "child-codex-1",
+                "spawn_depth": 2,
+                "live_status": "waiting",
+                "live_observed_at": (now - timedelta(seconds=10)).isoformat(),
+                "live_valid_until": (now + timedelta(seconds=50)).isoformat(),
+                "started_at": (now - timedelta(seconds=15)).isoformat(),
+                "last_activity_at": (now - timedelta(seconds=10)).isoformat(),
+            },
+            # Expired child must NOT be projected.
+            {
+                "session_id": "child-codex-stale",
+                "description": "Stale",
+                "live_status": "running",
+                "live_valid_until": (now - timedelta(seconds=1)).isoformat(),
+            },
+        ]
+    }
+
+    projected = _with_active_child_sessions(SessionDelegationFacts(), catalog_facts=catalog_facts, now=now)
+    assert projected.state == "pending"
+    assert projected.source == "child_sessions"
+    assert projected.count == 2
+    assert projected.kinds == {"subagent": 2}
+    assert projected.items is not None
+    assert [item.id for item in projected.items] == ["child-codex-1", "child-codex-2"]
+    assert projected.items[0].description == "Ptolemy"
+    assert projected.items[0].agent_type == "explorer"
+    assert projected.items[0].session_id == "child-codex-1"
+    assert projected.items[0].native_progress is not None
+    assert projected.items[0].native_progress.current_tool == "Bash"
+    assert projected.items[0].native_progress.tokens == 42_100
+    assert projected.items[1].parent_agent_id == "child-codex-1"
+    assert projected.items[1].spawn_depth == 2
+
+    # An authoritative empty provider registry (items=[]) ALWAYS wins over active_child_sessions.
+    empty_registry = SessionDelegationFacts(state="none", count=0, kinds={}, items=[], source="claude_hook")
+    kept = _with_active_child_sessions(empty_registry, catalog_facts=catalog_facts, now=now)
+    assert kept.state == "none"
+    assert kept.items == []
+    assert kept.source == "claude_hook"
+
+
+def test_terminal_delegation_statuses_parity_and_timed_out():
+    from zerg.catalogd.store import TERMINAL_DELEGATION_STATUSES as store_terminal
+    from zerg.services.session_state_contract import TERMINAL_DELEGATION_STATUSES as contract_terminal
+
+    assert store_terminal == contract_terminal
+    assert "timed_out" in store_terminal
+    now = datetime(2026, 12, 6, 21, 37, 0, tzinfo=UTC)
+    entries = _extract_terminal_task_notifications(
+        [{"kind": "delegation.task_notification", "at": now.isoformat(), "payload": {"task_id": "t-1", "status": "timed_out"}}],
+        default_at=now,
+    )
+    assert [e[0] for e in entries] == ["t-1"]
+    assert entries[0][2] == "failed"
+
+
+def test_sync_agents_reversible_retirement_and_stale_monitor_expiry(live_catalog, live_catalog_client):
+    from tests_lite.test_delegation_lifecycle import DEVICE_ID
+    from tests_lite.test_delegation_lifecycle import PROVIDER
+    from tests_lite.test_delegation_lifecycle import _event
+    from tests_lite.test_delegation_lifecycle import _post_event
+    from tests_lite.test_delegation_lifecycle import _seed_running_session
+    from tests_lite.test_delegation_lifecycle import _task
+    from tests_lite.test_delegation_lifecycle import _workspace_state
+    from zerg.services.session_runtime import runtime_key_for_session
+
+    email = "reversible-and-expiry@example.test"
+    owner = live_catalog.create_user(email)
+    token = live_catalog.create_device_token(owner_id=owner, device_id=DEVICE_ID)
+    session_id, thread_id, run_id = _seed_running_session(live_catalog, owner_id=owner)
+    now = datetime.now(UTC).replace(microsecond=0)
+    stale_time = now - timedelta(minutes=35)
+    fresh_time = now - timedelta(minutes=10)
+
+    # 1. Seed a full snapshot on the SAME source ("claude_mod_state") 35m ago with agent-1 + mon-stale.
+    seed_stale = _event(
+        session_id=session_id,
+        thread_id=thread_id,
+        run_id=run_id,
+        occurred_at=stale_time,
+        dedupe_key="seed-stale-snapshot",
+        items=[
+            _task("agent-1", "subagent", "running", "W2: first import"),
+            _task("mon-stale", "monitor", "running", "old gh watch"),
+        ],
+        snapshot_observed_at=stale_time,
+    )
+    seed_stale["source"] = "claude_mod_state"
+    _post_event(live_catalog_client, token=token, event=seed_stale)
+
+    # 1b. Seed a fresher monitor 10m ago (still within 30m default freshness) via TaskCreated upsert.
+    _post_event(
+        live_catalog_client,
+        token=token,
+        event={
+            "runtime_key": runtime_key_for_session(PROVIDER, str(session_id)),
+            "session_id": str(session_id),
+            "thread_id": str(thread_id),
+            "run_id": run_id,
+            "provider": PROVIDER,
+            "device_id": DEVICE_ID,
+            "source": "claude_mod_state",
+            "kind": "phase_signal",
+            "phase": "idle",
+            "tool_name": None,
+            "occurred_at": fresh_time.isoformat(),
+            "freshness_ms": 120_000,
+            "dedupe_key": "seed-fresh-mon",
+            "payload": {
+                "delegation_update": {
+                    "operation": "observe",
+                    "source_event": "TaskCreated",
+                    "membership": "upsert",
+                    "item": _task("mon-fresh", "monitor", "running", "active gh watch"),
+                }
+            },
+        },
+    )
+
+    # 2. A fresh sync_agents reports only agent-1; mon-stale (35m old) expires while mon-fresh (10m old) stays!
+    _post_event(
+        live_catalog_client,
+        token=token,
+        event={
+            "runtime_key": runtime_key_for_session(PROVIDER, str(session_id)),
+            "session_id": str(session_id),
+            "thread_id": str(thread_id),
+            "run_id": run_id,
+            "provider": PROVIDER,
+            "device_id": DEVICE_ID,
+            "source": "claude_mod_state",
+            "kind": "phase_signal",
+            "phase": "idle",
+            "tool_name": None,
+            "occurred_at": (now - timedelta(seconds=10)).isoformat(),
+            "freshness_ms": 120_000,
+            "dedupe_key": "sync-drop-stale-mon",
+            "payload": {
+                "delegation_update": {
+                    "operation": "sync_agents",
+                    "source_event": "ClaudeModState",
+                    "observed_at": (now - timedelta(seconds=10)).isoformat(),
+                    "items": [_task("agent-1", "subagent", "running", "W2: first import")],
+                }
+            },
+        },
+    )
+    state = _workspace_state(live_catalog_client, live=live_catalog, owner_id=owner, email=email, session_id=session_id)
+    assert {it["id"] for it in state["delegation"]["items"]} == {"agent-1", "mon-fresh"}
+
+    # 3. agent-1 briefly disappears (retired to recent_items), then resumes in next sync_agents -> leaves recent_items!
+    _post_event(
+        live_catalog_client,
+        token=token,
+        event={
+            "runtime_key": runtime_key_for_session(PROVIDER, str(session_id)),
+            "session_id": str(session_id),
+            "thread_id": str(thread_id),
+            "run_id": run_id,
+            "provider": PROVIDER,
+            "device_id": DEVICE_ID,
+            "source": "claude_mod_state",
+            "kind": "phase_signal",
+            "phase": "idle",
+            "tool_name": None,
+            "occurred_at": (now - timedelta(seconds=5)).isoformat(),
+            "freshness_ms": 120_000,
+            "dedupe_key": "sync-pause-agent",
+            "payload": {
+                "delegation_update": {
+                    "operation": "sync_agents",
+                    "source_event": "ClaudeModState",
+                    "observed_at": (now - timedelta(seconds=5)).isoformat(),
+                    "items": [],
+                }
+            },
+        },
+    )
+    _post_event(
+        live_catalog_client,
+        token=token,
+        event={
+            "runtime_key": runtime_key_for_session(PROVIDER, str(session_id)),
+            "session_id": str(session_id),
+            "thread_id": str(thread_id),
+            "run_id": run_id,
+            "provider": PROVIDER,
+            "device_id": DEVICE_ID,
+            "source": "claude_mod_state",
+            "kind": "phase_signal",
+            "phase": "idle",
+            "tool_name": None,
+            "occurred_at": now.isoformat(),
+            "freshness_ms": 120_000,
+            "dedupe_key": "sync-resume-agent",
+            "payload": {
+                "delegation_update": {
+                    "operation": "sync_agents",
+                    "source_event": "ClaudeModState",
+                    "observed_at": now.isoformat(),
+                    "items": [_task("agent-1", "subagent", "running", "W2: first import")],
+                }
+            },
+        },
+    )
+    resumed = _workspace_state(live_catalog_client, live=live_catalog, owner_id=owner, email=email, session_id=session_id)
+    assert {it["id"] for it in resumed["delegation"]["items"]} == {"agent-1", "mon-fresh"}
+    assert all(it["id"] != "agent-1" for it in (resumed["delegation"].get("recent_items") or []))

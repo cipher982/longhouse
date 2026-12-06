@@ -3316,6 +3316,23 @@ export function SessionChat({
     </>
   );
 
+  const hasVisibleBackgroundRoster =
+    (session.session_state?.delegation?.items?.filter(
+      (item) => !(item as { internal?: boolean | null }).internal,
+    ).length ?? 0) > 0 ||
+    (session.pending_background_agent_count ?? 0) > 0;
+  // One home per fact: when the session's primary state is delegated_work,
+  // BackgroundTaskRoster owns the single unified count summary on the left
+  // beside the lead step preview, instead of repeating the count twice in two
+  // vocabularies on opposite sides of the same row.
+  const isDelegatedPrimaryLead =
+    !showComposerUnavailableState &&
+    !streamAhead &&
+    composerState.tone !== "attention" &&
+    composerState.tone !== "unknown" &&
+    hasVisibleBackgroundRoster &&
+    session.session_state?.presentation?.primary?.key === "delegated_work";
+
   const composerStatusLine = (
     <div
       className={`session-chat-composer__head${statusInToolbar ? " session-chat-composer__head--inline" : ""}`}
@@ -3324,7 +3341,28 @@ export function SessionChat({
       {/* A status line only while something is happening; idle lives in
           the input's placeholder. While the composer is unavailable the
           runtime-evidence strip still needs a home, so it rides here. */}
-      {showComposerUnavailableState ? null : composerState.tone === "live" || streamAhead ? (
+      {showComposerUnavailableState ? null : isDelegatedPrimaryLead ? (
+        <>
+          {composerState.tone === "live" ? <StatusBulb state="working" /> : null}
+          <BackgroundTaskRoster
+            sessionId={session.id}
+            delegation={session.session_state?.delegation}
+            pendingBackgroundAgentCount={session.pending_background_agent_count}
+            nowMs={activityNowMs}
+            editedFilesLabel={editedFilesLabel}
+            editedFilesTitle={editedFilesTitle}
+          />
+          {composerHeadDetail ? (
+            <span
+              className="session-chat-composer__head-detail"
+              title={composerHeadDetail}
+              data-testid="session-chat-composer-delegated-detail"
+            >
+              {composerHeadDetail}
+            </span>
+          ) : null}
+        </>
+      ) : composerState.tone === "live" || streamAhead ? (
         <>
           <StatusBulb state="working" />
           <LiveLine
@@ -3379,15 +3417,20 @@ export function SessionChat({
           {composerState.text}
         </span>
       )}
-      <span className="session-chat-composer__chips">
-        <BackgroundTaskRoster
-          delegation={session.session_state?.delegation}
-          pendingBackgroundAgentCount={session.pending_background_agent_count}
-          nowMs={activityNowMs}
-          editedFilesLabel={editedFilesLabel}
-          editedFilesTitle={editedFilesTitle}
-        />
-      </span>
+      {isDelegatedPrimaryLead ? (
+        <span className="session-chat-composer__chips" />
+      ) : (
+        <span className="session-chat-composer__chips">
+          <BackgroundTaskRoster
+            sessionId={session.id}
+            delegation={session.session_state?.delegation}
+            pendingBackgroundAgentCount={session.pending_background_agent_count}
+            nowMs={activityNowMs}
+            editedFilesLabel={editedFilesLabel}
+            editedFilesTitle={editedFilesTitle}
+          />
+        </span>
+      )}
       {isMobileComposer && stopInterruptButton ? (
         <span className="session-chat-composer__head-stop">
           {stopInterruptButton}

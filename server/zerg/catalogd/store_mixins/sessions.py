@@ -2096,7 +2096,7 @@ class SessionsMixin:
                         "user_messages": int(row["user_messages"] or 0),
                         "assistant_messages": int(row["assistant_messages"] or 0),
                         "tool_calls": int(row["tool_calls"] or 0),
-                        "title": row["summary_title"],
+                        "title": description or row["summary_title"],
                         "first_user_message_preview": row["first_user_message_preview"],
                         "last_visible_text_preview": row["last_visible_text_preview"],
                         "metadata": merged_metadata,

@@ -30,6 +30,7 @@ import {
   formatToolInput,
   formatTime,
   formatTurnDuration,
+  formatTurnEndPresentation,
   getActivityGroupTiming,
   getEditStat,
   getFailurePreview,
@@ -512,30 +513,39 @@ function truncateMarkdown(text: string, balanceFences = true): string {
 
 function TurnEndRow({ turnEnd }: { turnEnd: AgentEventTurnEnd | null | undefined }) {
   if (!turnEnd) return null;
-  const stopped = turnEnd.outcome === "aborted" || turnEnd.outcome === "interrupted";
-  const errored = turnEnd.outcome === "error";
-  const prefix = errored
-    ? "Stopped with error after"
-    : stopped
-      ? "Interrupted after"
-      : "Worked for";
-  const suffix = errored ? "error" : stopped ? "stopped" : "done";
-  const modifier = errored ? " tl-turn-end--error" : stopped ? " tl-turn-end--stopped" : "";
-  const hookSuffix = turnEnd.stop_hook_summary?.trim() ? ` · ${turnEnd.stop_hook_summary.trim()}` : "";
+  const formatted = formatTurnEndPresentation(turnEnd);
+  const modifier =
+    formatted.tone === "error"
+      ? " tl-turn-end--error"
+      : formatted.tone === "stopped"
+        ? " tl-turn-end--stopped"
+        : formatted.tone === "pending"
+          ? " tl-turn-end--pending"
+          : "";
   return (
-    <div className={`tl-turn-end${modifier}`} data-testid="session-turn-end" data-turn-outcome={turnEnd.outcome ?? "completed"}>
+    <div
+      className={`tl-turn-end${modifier}`}
+      data-testid="session-turn-end"
+      data-turn-outcome={turnEnd.outcome ?? "completed"}
+      data-turn-tone={formatted.tone}
+    >
       <span className="tl-turn-end__icon" aria-hidden="true">
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          {errored || stopped ? (
-            <path d="M3 3l6 6M9 3l-6 6" />
-          ) : (
-            <path d="M2.5 6.3 5 8.8l4.5-5.6" />
-          )}
-        </svg>
+        {formatted.tone === "pending" ? (
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5">
+            <circle cx="6" cy="6" r="3" />
+          </svg>
+        ) : (
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+            {formatted.tone === "error" || formatted.tone === "stopped" ? (
+              <path d="M3 3l6 6M9 3l-6 6" />
+            ) : (
+              <path d="M2.5 6.3 5 8.8l4.5-5.6" />
+            )}
+          </svg>
+        )}
       </span>
       <span className="tl-turn-end__text">
-        {prefix} {formatTurnDuration(turnEnd.duration_ms)} · {suffix} {formatTime(turnEnd.ended_at)}
-        {hookSuffix}
+        {formatted.label} · {formatted.doneAt}
       </span>
     </div>
   );
@@ -2397,7 +2407,13 @@ export const TimelinePane = memo(function TimelinePane({
         >
           {failedFirst.map((item) => renderTimelineItem(item, bodies.get(item)!, last))}
         </WorkRow>
-        {stretch.calls.length > 0 ? <TurnEndRow turnEnd={turnEndForInteraction(last)} /> : null}
+        {(() => {
+          if (stretch.calls.length > 0) return <TurnEndRow turnEnd={turnEndForInteraction(last)} />;
+          const tailEvent = stretch.items[stretch.items.length - 1];
+          const noticeTurnEnd =
+            tailEvent && "event" in tailEvent ? tailEvent.event.turn_end : null;
+          return <TurnEndRow turnEnd={noticeTurnEnd} />;
+        })()}
       </Fragment>
     );
   }

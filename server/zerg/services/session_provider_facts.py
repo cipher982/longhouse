@@ -161,12 +161,15 @@ def turn_ends_by_event(
             if not isinstance(duration_ms, int):
                 continue
             message_count = payload.get("message_count")
+            pending_bg = payload.get("pending_background_agents")
             existing = decorations.get(anchor) or {}
+            resolved_pending_bg = pending_bg if type(pending_bg) is int and pending_bg > 0 else existing.get("pending_background_agents")
             decorations[anchor] = {
                 "duration_ms": duration_ms,
                 "ended_at": fact["at"].isoformat(),
                 "message_count": message_count if isinstance(message_count, int) else existing.get("message_count"),
                 "outcome": existing["outcome"] if existing.get("outcome") in {"aborted", "interrupted"} else _turn_outcome(payload),
+                **({"pending_background_agents": resolved_pending_bg} if resolved_pending_bg is not None else {}),
                 **({"stop_hook_continued": existing["stop_hook_continued"]} if "stop_hook_continued" in existing else {}),
                 **({"stop_hook_summary": existing["stop_hook_summary"]} if "stop_hook_summary" in existing else {}),
                 **({"source": existing["source"]} if "source" in existing else {}),
@@ -185,6 +188,8 @@ def turn_ends_by_event(
                 entry["stop_hook_continued"] = payload["stop_hook_continued"]
             elif "stop_hook_continued" in existing:
                 entry["stop_hook_continued"] = existing["stop_hook_continued"]
+            if type(existing.get("pending_background_agents")) is int and existing["pending_background_agents"] > 0:
+                entry["pending_background_agents"] = existing["pending_background_agents"]
             summary = payload.get("stop_hook_summary")
             if isinstance(summary, str) and summary.strip():
                 entry["stop_hook_summary"] = summary.strip()
@@ -228,11 +233,13 @@ def last_turn(facts: list[dict[str, Any]], decorations: dict[str, dict[str, Any]
         ended_at = latest_duration["at"].isoformat()
         event_id = next((eid for eid, turn in decorations.items() if turn.get("ended_at") == ended_at), None)
         anchored = decorations.get(event_id, {}) if event_id is not None else {}
+        pending_bg = latest_duration["payload"].get("pending_background_agents")
         return {
             "duration_ms": latest_duration["payload"]["duration_ms"],
             "ended_at": ended_at,
             "event_id": event_id,
             "outcome": anchored.get("outcome") or _turn_outcome(latest_duration["payload"]),
+            **({"pending_background_agents": pending_bg} if type(pending_bg) is int and pending_bg > 0 else {}),
         }
     assert latest_end is not None
     ended_at = latest_end["at"].isoformat()
@@ -687,8 +694,32 @@ def project_session_hud(
                 context_window_source = "derived"
         rt_pct = _as_float(rt_ctx.get("percent"))
         base_pct = _as_float(base_usage.get("used_percent")) if base_usage is not None else None
+        compaction_threshold: int | None = None
+        for candidate in (
+            rt_ctx.get("compaction_threshold") if isinstance(rt_ctx, Mapping) else None,
+            rt_ctx.get("auto_compact_window") if isinstance(rt_ctx, Mapping) else None,
+            usage_d.get("compaction_threshold") if usage_d else None,
+            base_usage.get("compaction_threshold") if isinstance(base_usage, Mapping) else None,
+        ):
+            if type(candidate) is int and candidate > 0:
+                compaction_threshold = int(candidate)
+                break
+        # Keep used_percent strictly anchored to context_window when a separate
+        # compaction_threshold would otherwise make provider-reported percent
+        # measure a different denominator (e.g. Claude's 500k auto-compact cap
+        # on a 1M context window). Otherwise preserve provider-reported percent
+        # when context_window is derived or no tokens were observed yet.
+        has_distinct_compaction_cap = (
+            compaction_threshold is not None and context_window is not None and compaction_threshold != context_window
+        )
         used_percent: float | None = None
-        if rt_is_newer and rt_pct is not None:
+        if (
+            context_window
+            and context_window > 0
+            and (has_distinct_compaction_cap or (context_window_source == "native" and context_tokens > 0))
+        ):
+            used_percent = round((context_tokens / context_window) * 100.0, 1)
+        elif rt_is_newer and rt_pct is not None:
             used_percent = rt_pct
         elif base_pct is not None and rt_is_newer:
             used_percent = base_pct
@@ -759,6 +790,7 @@ def project_session_hud(
             "context_tokens": context_tokens,
             "context_window": context_window,
             "context_window_source": context_window_source,
+            "compaction_threshold": compaction_threshold,
             "output_tokens": output_tokens,
             "thinking_tokens": thinking_tokens,
             "used_percent": used_percent,

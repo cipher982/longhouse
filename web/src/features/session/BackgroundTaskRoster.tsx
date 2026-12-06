@@ -8,11 +8,12 @@ import { parseUTC } from "@/shared/lib/dateUtils";
 
 type DelegationTask = NonNullable<NonNullable<SessionStateFacts["delegation"]>["items"]>[number];
 
-type TaskCategory = "agent" | "shell" | "monitor";
+type TaskCategory = "agent" | "command" | "monitor";
 
 interface RosterTreeNode {
   task: DelegationTask;
   depth: number;
+  ownedCommands: number;
 }
 
 const MAX_LIVE_TASK_ELAPSED_MS = 86_400_000;
@@ -21,7 +22,7 @@ const STALE_WAIT_THRESHOLD_MS = 15 * 60_000;
 function classifyTaskCategory(kind: string | null | undefined): TaskCategory {
   const normalized = (kind ?? "").trim().toLowerCase();
   if (normalized.includes("monitor")) return "monitor";
-  if (normalized === "shell" || normalized === "bash" || normalized === "command") return "shell";
+  if (normalized === "shell" || normalized === "bash" || normalized === "command") return "command";
   return "agent";
 }
 
@@ -32,11 +33,19 @@ function normalizeTaskAgentKey(id: string | null | undefined): string | null {
   return trimmed.startsWith("agent-") ? trimmed.slice(6) : trimmed;
 }
 
+function taskSortPriority(task: DelegationTask): number {
+  const status = (task.native_progress?.status ?? task.status ?? "").trim().toLowerCase();
+  if (status === "failed" || status === "error") return 0;
+  if (status === "waiting" || status === "idle" || status === "paused") return 2;
+  return 1;
+}
+
 function buildRosterTree(items: readonly DelegationTask[]): RosterTreeNode[] {
   if (items.length === 0) return [];
-  const agents = items.filter((item) => classifyTaskCategory(item.kind) === "agent");
-  const shells = items.filter((item) => classifyTaskCategory(item.kind) === "shell");
-  const monitors = items.filter((item) => classifyTaskCategory(item.kind) === "monitor");
+  const agents = items
+    .filter((item) => classifyTaskCategory(item.kind) === "agent")
+    .sort((a, b) => taskSortPriority(a) - taskSortPriority(b));
+  const nonAgents = items.filter((item) => classifyTaskCategory(item.kind) !== "agent");
 
   const byAgentKey = new Map<string, DelegationTask>();
   for (const item of agents) {
@@ -45,7 +54,10 @@ function buildRosterTree(items: readonly DelegationTask[]): RosterTreeNode[] {
   }
 
   const childrenMap = new Map<string, DelegationTask[]>();
+  const ownedCommandCounts = new Map<string, number>();
   const roots: DelegationTask[] = [];
+  const topLevelNonAgents: DelegationTask[] = [];
+
   for (const item of agents) {
     const parentKey = normalizeTaskAgentKey(item.parent_agent_id);
     const parent = parentKey ? byAgentKey.get(parentKey) : undefined;
@@ -58,12 +70,28 @@ function buildRosterTree(items: readonly DelegationTask[]): RosterTreeNode[] {
     }
   }
 
+  // Nest child commands/monitors under their owning agent when parent_agent_id is present.
+  for (const item of nonAgents) {
+    const parentKey = normalizeTaskAgentKey(item.parent_agent_id);
+    const parent = parentKey ? byAgentKey.get(parentKey) : undefined;
+    if (parent && parent.id !== item.id) {
+      const list = childrenMap.get(parent.id) ?? [];
+      list.push(item);
+      childrenMap.set(parent.id, list);
+      if (classifyTaskCategory(item.kind) === "command") {
+        ownedCommandCounts.set(parent.id, (ownedCommandCounts.get(parent.id) ?? 0) + 1);
+      }
+    } else {
+      topLevelNonAgents.push(item);
+    }
+  }
+
   const visited = new Set<string>();
   const flattened: RosterTreeNode[] = [];
   const walk = (task: DelegationTask, depth: number) => {
     if (visited.has(task.id)) return;
     visited.add(task.id);
-    flattened.push({ task, depth });
+    flattened.push({ task, depth, ownedCommands: ownedCommandCounts.get(task.id) ?? 0 });
     for (const child of childrenMap.get(task.id) ?? []) {
       walk(child, depth + 1);
     }
@@ -71,8 +99,10 @@ function buildRosterTree(items: readonly DelegationTask[]): RosterTreeNode[] {
   for (const root of roots) {
     walk(root, 0);
   }
-  for (const item of shells) flattened.push({ task: item, depth: 0 });
-  for (const item of monitors) flattened.push({ task: item, depth: 0 });
+  const topCommands = topLevelNonAgents.filter((item) => classifyTaskCategory(item.kind) === "command");
+  const topMonitors = topLevelNonAgents.filter((item) => classifyTaskCategory(item.kind) === "monitor");
+  for (const item of topCommands) flattened.push({ task: item, depth: 0, ownedCommands: 0 });
+  for (const item of topMonitors) flattened.push({ task: item, depth: 0, ownedCommands: 0 });
   return flattened;
 }
 
@@ -115,14 +145,25 @@ export function summarizeBackgroundRoster(
   items: readonly DelegationTask[],
   pendingBackgroundAgentCount: number | null | undefined,
 ): string {
+  const visible = items.filter((item) => !(item as { internal?: boolean | null }).internal);
   const pendingCount = pendingBackgroundAgentCount ?? 0;
-  if (items.length === 0) {
+  if (visible.length === 0) {
     return `Waiting for ${pendingCount} background ${pendingCount === 1 ? "agent" : "agents"}`;
   }
 
-  const agents = items.filter((item) => classifyTaskCategory(item.kind) === "agent");
-  const shells = items.filter((item) => classifyTaskCategory(item.kind) === "shell");
-  const monitors = items.filter((item) => classifyTaskCategory(item.kind) === "monitor");
+  const agents = visible.filter((item) => classifyTaskCategory(item.kind) === "agent");
+  const agentKeys = new Set(agents.map((item) => normalizeTaskAgentKey(item.id)).filter(Boolean));
+  // Commands/monitors nested under a listed agent roll up under that agent instead of double-counting.
+  const commands = visible.filter(
+    (item) =>
+      classifyTaskCategory(item.kind) === "command" &&
+      !agentKeys.has(normalizeTaskAgentKey(item.parent_agent_id)),
+  );
+  const monitors = visible.filter(
+    (item) =>
+      classifyTaskCategory(item.kind) === "monitor" &&
+      !agentKeys.has(normalizeTaskAgentKey(item.parent_agent_id)),
+  );
 
   const parts: string[] = [];
   if (agents.length > 0) {
@@ -140,8 +181,8 @@ export function summarizeBackgroundRoster(
     parts.push(`Waiting for ${pendingCount} ${pendingCount === 1 ? "agent" : "agents"}`);
   }
 
-  if (shells.length > 0) {
-    parts.push(`${shells.length} ${shells.length === 1 ? "shell" : "shells"}`);
+  if (commands.length > 0) {
+    parts.push(`${commands.length} ${commands.length === 1 ? "command" : "commands"}`);
   }
   if (monitors.length > 0) {
     parts.push(`${monitors.length} ${monitors.length === 1 ? "monitor" : "monitors"}`);
@@ -162,10 +203,13 @@ export function BackgroundTaskRosterList({
 }) {
   const inRouter = useInRouterContext();
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const activeItems = useMemo(() => delegation?.items ?? [], [delegation?.items]);
+  const activeItems = useMemo(
+    () => (delegation?.items ?? []).filter((item) => !(item as { internal?: boolean | null }).internal),
+    [delegation?.items],
+  );
   const rows = useMemo(() => buildRosterTree(activeItems), [activeItems]);
-  const agentRows = rows.filter(({ task }) => classifyTaskCategory(task.kind) === "agent");
-  const otherRows = rows.filter(({ task }) => classifyTaskCategory(task.kind) !== "agent");
+  const agentRows = rows.filter(({ task, depth }) => classifyTaskCategory(task.kind) === "agent" || depth > 0);
+  const otherRows = rows.filter(({ task, depth }) => classifyTaskCategory(task.kind) !== "agent" && depth === 0);
   const hasBothGroups = agentRows.length > 0 && otherRows.length > 0;
   const allSameNonAgentCategory =
     agentRows.length === 0 &&
@@ -181,21 +225,25 @@ export function BackgroundTaskRosterList({
     });
   };
 
-  const renderRow = ({ task, depth }: RosterTreeNode) => {
+  const renderRow = ({ task, depth, ownedCommands }: RosterTreeNode) => {
     const category = classifyTaskCategory(task.kind);
     const tone = taskStatusTone(task);
     const progress = task.native_progress;
     const title = task.description?.trim() || task.id;
+    const waitingCopy =
+      ownedCommands > 0
+        ? `Waiting on ${ownedCommands} ${ownedCommands === 1 ? "command" : "commands"}`
+        : "Waiting on background work";
     const stepText =
-      progress?.step_label?.trim() || (tone === "waiting" ? "Waiting on background work" : null);
+      progress?.step_label?.trim() || (tone === "waiting" ? waitingCopy : null);
     const elapsedMs = formatTaskElapsedMs(task, nowMs, delegation);
     const isStaleWait = tone === "waiting" && elapsedMs != null && elapsedMs >= STALE_WAIT_THRESHOLD_MS;
     const tokens = progress?.tokens ?? progress?.context_tokens ?? null;
     const kindLabel =
       category === "monitor"
         ? "monitor"
-        : category === "shell"
-          ? "shell"
+        : category === "command"
+          ? "command"
           : task.agent_type?.trim() || "agent";
     const metaParts: string[] = [];
     if (progress?.tool_count != null && progress.tool_count > 0) {
@@ -219,29 +267,7 @@ export function BackgroundTaskRosterList({
           {depth > 0 ? <span className="session-background-roster__branch" aria-hidden="true">└─</span> : null}
           {!hasRichMeta && showKindLabel ? <span className="session-background-roster__kind">{kindLabel}</span> : null}
           <span className="session-background-roster__title" title={title}>
-            {task.session_id ? (
-              inRouter ? (
-                <Link
-                  className="session-background-roster__link"
-                  to={`/timeline/${task.session_id}`}
-                  aria-label={title}
-                  onClick={onNavigate}
-                >
-                  {title}
-                </Link>
-              ) : (
-                <a
-                  className="session-background-roster__link"
-                  href={`/timeline/${task.session_id}`}
-                  aria-label={title}
-                  onClick={onNavigate}
-                >
-                  {title}
-                </a>
-              )
-            ) : (
-              title
-            )}
+            {title}
           </span>
           <div className="session-background-roster__metrics">
             {elapsedMs != null ? (
@@ -289,7 +315,27 @@ export function BackgroundTaskRosterList({
         data-spawn-depth={depth}
         style={depth > 0 ? { paddingLeft: `${depth * 14}px` } : undefined}
       >
-        {hasExpandableDetail ? (
+        {task.session_id ? (
+          inRouter ? (
+            <Link
+              className="session-background-roster__row-link"
+              to={`/timeline/${task.session_id}`}
+              aria-label={title}
+              onClick={onNavigate}
+            >
+              {rowContent}
+            </Link>
+          ) : (
+            <a
+              className="session-background-roster__row-link"
+              href={`/timeline/${task.session_id}`}
+              aria-label={title}
+              onClick={onNavigate}
+            >
+              {rowContent}
+            </a>
+          )
+        ) : hasExpandableDetail ? (
           <button
             type="button"
             className="session-background-roster__row-button"
@@ -313,7 +359,7 @@ export function BackgroundTaskRosterList({
     >
       {hasBothGroups ? <li className="session-background-roster__section-head">Agents</li> : null}
       {agentRows.map(renderRow)}
-      {hasBothGroups ? <li className="session-background-roster__section-head">Shells &amp; Monitors</li> : null}
+      {hasBothGroups ? <li className="session-background-roster__section-head">Commands &amp; Monitors</li> : null}
       {otherRows.map(renderRow)}
     </ul>
   );
@@ -326,6 +372,7 @@ export function BackgroundTaskRoster({
   editedFilesLabel = null,
   editedFilesTitle = null,
 }: {
+  sessionId?: string | null;
   delegation: SessionStateFacts["delegation"] | null | undefined;
   pendingBackgroundAgentCount?: number | null;
   nowMs: number;
@@ -341,7 +388,10 @@ export function BackgroundTaskRoster({
     typeof HTMLDialogElement !== "undefined" &&
     typeof HTMLDialogElement.prototype?.showModal === "function";
 
-  const activeItems = useMemo(() => delegation?.items ?? [], [delegation?.items]);
+  const activeItems = useMemo(
+    () => (delegation?.items ?? []).filter((item) => !(item as { internal?: boolean | null }).internal),
+    [delegation?.items],
+  );
   const pendingCount = pendingBackgroundAgentCount ?? 0;
 
   const useSheetMode = isMobileSheet && supportsDialog;

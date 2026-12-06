@@ -238,24 +238,79 @@ function mediaRefs(refs: readonly AgentEventMediaRef[], serverUrl: string | null
 // -- Turn-end copy ------------------------------------------------------------
 
 interface ClockOptions {
-  now: Date;
+  now?: Date;
   locale?: string;
   timeZone?: string;
+  completedVerb?: string;
 }
 
 function doneAt(endedAt: string, verb: string, clock: ClockOptions): string {
   const date = parseMs(endedAt);
   if (date === undefined) return verb;
   const when = new Date(date);
+  const referenceNow = clock.now ?? new Date();
   const zone = clock.timeZone ? { timeZone: clock.timeZone } : {};
   const time = when.toLocaleTimeString(clock.locale, { hour: "numeric", minute: "2-digit", ...zone });
   const dayKey = (d: Date) => d.toLocaleDateString("en-CA", zone);
-  if (dayKey(when) === dayKey(clock.now)) return `${verb} ${time}`;
-  const withinWeek = clock.now.getTime() - when.getTime() < 7 * 24 * 3600 * 1000;
+  if (dayKey(when) === dayKey(referenceNow)) return `${verb} ${time}`;
+  const withinWeek = referenceNow.getTime() - when.getTime() < 7 * 24 * 3600 * 1000;
   const day = withinWeek
     ? when.toLocaleDateString(clock.locale, { weekday: "short", ...zone })
     : when.toLocaleDateString(clock.locale, { month: "short", day: "numeric", ...zone });
   return `${verb} ${day} ${time}`;
+}
+
+export interface FormattedTurnEnd {
+  tone: "completed" | "pending" | "stopped" | "error";
+  label: string;
+  doneAt: string;
+  pendingAgents: number | null;
+}
+
+/**
+ * Shared turn-end presentation for Web (`TimelinePane`) and iOS (`presentTranscript`),
+ * so both surfaces agree on copy and never show a green "done" check when background
+ * agents are still running.
+ */
+export function formatTurnEndPresentation(
+  turnEnd: NonNullable<AgentEvent["turn_end"]>,
+  clock: ClockOptions = {},
+): FormattedTurnEnd {
+  const outcome = turnEnd.outcome?.trim().toLowerCase();
+  const failed = outcome === "error" || outcome === "failed";
+  const stopped = failed || outcome === "aborted" || outcome === "interrupted";
+  const pendingAgents =
+    !stopped &&
+    typeof turnEnd.pending_background_agents === "number" &&
+    Number.isFinite(turnEnd.pending_background_agents) &&
+    turnEnd.pending_background_agents > 0
+      ? Math.round(turnEnd.pending_background_agents)
+      : null;
+
+  const verb = failed ? "Failed after" : stopped ? "Interrupted after" : "Worked for";
+  const hook = turnEnd.stop_hook_summary?.trim();
+
+  if (pendingAgents !== null) {
+    const endedLabel = doneAt(turnEnd.ended_at, "Turn ended", clock);
+    const agentWord = pendingAgents === 1 ? "agent" : "agents";
+    const parts = [endedLabel, `${pendingAgents} ${agentWord} in background`];
+    if (hook) parts.push(hook);
+    return {
+      tone: "pending",
+      label: `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`,
+      doneAt: parts.join(" · "),
+      pendingAgents,
+    };
+  }
+
+  const timeVerb = failed ? "error" : stopped ? "stopped" : (clock.completedVerb ?? "done");
+  const base = doneAt(turnEnd.ended_at, timeVerb, clock);
+  return {
+    tone: failed ? "error" : stopped ? "stopped" : "completed",
+    label: `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`,
+    doneAt: hook ? `${base} · ${hook}` : base,
+    pendingAgents: null,
+  };
 }
 
 function turnEndFor(item: TimelineItem, clock: ClockOptions): TurnEnd | undefined {
@@ -277,16 +332,18 @@ function turnEndFor(item: TimelineItem, clock: ClockOptions): TurnEnd | undefine
       return undefined;
   }
   if (!turnEnd) return undefined;
-  const outcome = turnEnd.outcome?.trim().toLowerCase();
-  const failed = outcome === "error" || outcome === "failed";
-  const stopped = failed || outcome === "aborted" || outcome === "interrupted";
-  const verb = failed ? "Failed after" : stopped ? "Interrupted after" : "Worked for";
-  const base = doneAt(turnEnd.ended_at, stopped ? "stopped" : "Turn finished", clock);
-  const hook = turnEnd.stop_hook_summary?.trim();
-  return {
-    label: `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`,
-    doneAt: hook ? `${base} · ${hook}` : base,
+  const formatted = formatTurnEndPresentation(turnEnd, { ...clock, completedVerb: "Turn finished" });
+  const result: TurnEnd = {
+    label: formatted.label,
+    doneAt: formatted.doneAt,
   };
+  if (formatted.tone === "pending") {
+    result.tone = formatted.tone;
+    if (formatted.pendingAgents !== null) {
+      result.pendingAgents = formatted.pendingAgents;
+    }
+  }
+  return result;
 }
 
 // -- Lite bodies --------------------------------------------------------------

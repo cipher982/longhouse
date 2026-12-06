@@ -49,6 +49,8 @@ export interface Subagent {
 export interface TurnEnd {
   label: string;
   doneAt: string;
+  tone?: "completed" | "pending" | "stopped" | "error";
+  pendingAgents?: number;
 }
 
 export interface AttachmentSummary {

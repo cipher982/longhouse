@@ -796,6 +796,10 @@ class TurnEndResponse(BaseModel):
     stop_hook_continued: Optional[bool] = Field(None, description="Whether a stop hook prevented stopping and continued")
     stop_hook_summary: Optional[str] = Field(None, description="Optional stop hook summary reported at turn end")
     source: Optional[str] = Field(None, description="Signal source that closed the turn (e.g. turn_duration, stop_hook_summary)")
+    pending_background_agents: Optional[int] = Field(
+        None,
+        description="Count of background agents still running when this turn ended, when reported by the provider",
+    )
 
 
 class SessionRecapResponse(BaseModel):
@@ -894,6 +898,10 @@ class UsageLatestResponse(BaseModel):
         None,
         description="How context_window was resolved: 'native' when provider telemetry supplies it or 'derived' from a non-ambiguous lookup, else null",
     )
+    compaction_threshold: Optional[int] = Field(
+        None,
+        description="Provider auto-compaction token threshold when natively reported, distinct from model context_window",
+    )
     output_tokens: int = Field(..., description="Output tokens on that response")
     thinking_tokens: Optional[int] = Field(None, description="Thinking tokens on that response, when reported")
     used_percent: Optional[float] = Field(None, description="Context window used percentage (0-100), when reported")
@@ -915,6 +923,10 @@ class LastTurnResponse(BaseModel):
     event_id: Optional[str] = Field(None, description="The event the turn ended on, when it is known")
     outcome: Literal["completed", "aborted", "interrupted"] = Field(
         "completed", description="Whether the provider finished the turn, aborted, or the user interrupted it"
+    )
+    pending_background_agents: Optional[int] = Field(
+        None,
+        description="Count of background agents still running when this turn ended, when reported",
     )
 
 

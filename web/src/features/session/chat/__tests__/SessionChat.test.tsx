@@ -4936,6 +4936,10 @@ describe("SessionChat", () => {
 });
 
 describe("SessionChat composer status", () => {
+  beforeEach(() => {
+    window.sessionStorage.clear();
+  });
+
   function composerHead() {
     return screen.getByTestId("session-chat-composer-head");
   }

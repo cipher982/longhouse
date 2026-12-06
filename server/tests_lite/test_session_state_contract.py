@@ -462,7 +462,7 @@ def test_live_delegation_outlives_failed_parent_run():
     assert facts.run is not None and facts.run.lifecycle == "ended"
     assert facts.presentation.primary is not None
     assert facts.presentation.primary.key == "delegated_work"
-    assert facts.presentation.primary.label == "1 subagent still running"
+    assert facts.presentation.primary.label == "1 agent still running"
 
 
 @pytest.mark.parametrize(
@@ -470,10 +470,10 @@ def test_live_delegation_outlives_failed_parent_run():
     [
         # An open Antigravity prompt whose model went quiet to wait on its
         # workers says so; that is not thinking.
-        (True, "delegated_work", "Waiting on 3 subagents"),
+        (True, "delegated_work", "Waiting on 3 agents"),
         # Work merely running beside a busy loop (a Claude background agent)
         # never outranks the loop's own thinking; it rides along in the label.
-        (False, "thinking", "Thinking · 3 subagents"),
+        (False, "thinking", "Thinking · 3 agents"),
     ],
 )
 def test_a_loop_blocked_on_its_workers_reads_as_waiting_not_thinking(blocks_parent, expected_key, expected_label):

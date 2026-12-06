@@ -231,6 +231,8 @@ class SessionDelegationTaskResponse(_FrozenModel):
     assistant_messages: int | None = None
     tool_calls: int | None = None
     registered_at: datetime | None = None
+    last_live_observed_at: datetime | None = None
+    internal: bool | None = None
     native_progress: SessionDelegationProgress | None = None
     ended_at: datetime | None = None
 
@@ -1070,7 +1072,7 @@ def _working_set(
 
 
 _DELEGATION_NOUNS: dict[str, str] = {
-    "subagent": "subagent",
+    "subagent": "agent",
     "shell": "command",
     "workflow": "workflow",
     "teammate": "teammate",
@@ -1120,16 +1122,20 @@ def _with_background(label: str, delegation: SessionDelegationFacts) -> str:
 
 
 _ACTIVE_AGENT_KINDS = frozenset({"subagent", "teammate"})
-_PASSIVE_OR_TERMINAL_DELEGATION_STATUSES = frozenset(
-    {"waiting", "completed", "failed", "killed", "stopped", "cancelled", "canceled", "aborted", "timed_out"}
+TERMINAL_DELEGATION_STATUSES = frozenset(
+    {"completed", "failed", "killed", "stopped", "cancelled", "canceled", "aborted", "timed_out", "expired", "done", "error"}
 )
+PASSIVE_DELEGATION_STATUSES = frozenset({"waiting", "idle", "paused"})
+_PASSIVE_OR_TERMINAL_DELEGATION_STATUSES = PASSIVE_DELEGATION_STATUSES | TERMINAL_DELEGATION_STATUSES
 
 
 def _delegation_has_active_agent(delegation: SessionDelegationFacts) -> bool:
     """Whether any delegated task is an actively working subagent/teammate rather than a passive wait."""
     if delegation.items is not None:
         return any(
-            item.kind in _ACTIVE_AGENT_KINDS and item.status.strip().lower() not in _PASSIVE_OR_TERMINAL_DELEGATION_STATUSES
+            not item.internal
+            and item.kind in _ACTIVE_AGENT_KINDS
+            and item.status.strip().lower() not in _PASSIVE_OR_TERMINAL_DELEGATION_STATUSES
             for item in delegation.items
         )
     return any(delegation.kinds.get(kind, 0) > 0 for kind in _ACTIVE_AGENT_KINDS)
@@ -1695,10 +1701,12 @@ def infer_context_window(
 __all__ = [
     "ACCESS_PRESENTATION_KEYS",
     "helm_activity_held_by_lease",
+    "PASSIVE_DELEGATION_STATUSES",
     "PRESENTATION_POLICY_VERSION",
     "PRIMARY_PRESENTATION_KEYS",
     "SIGNAL_STATES",
     "STATE_CONTRACT_VERSION",
+    "TERMINAL_DELEGATION_STATUSES",
     "TRANSCRIPT_PRESENTATION_KEYS",
     "SessionActionAvailability",
     "SessionActivityFacts",

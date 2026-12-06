@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-nfDXN8YWHDDFe8jYrXXhOdIsa1OBL5UukGH5NAwjoDM='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-FK5Cr09ecQ7I4sKn/crMvxXz+4s2x/zYFSK9d8WY0Lk='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -217,6 +217,20 @@ body {
   color: var(--secondary);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+.turn-end--pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.turn-end-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  border: 1.5px solid var(--secondary);
+  background: transparent;
+  flex-shrink: 0;
 }
 .origin {
   margin-top: 6px;
@@ -1054,6 +1068,7 @@ summary:has(> .run-dot) {
   background: var(--attention);
 }
 
+.task-notice-dot.status-waiting,
 .subagent-dot.status-waiting {
   background: transparent;
   border: 1.5px solid var(--secondary);
@@ -1994,11 +2009,45 @@ summary:has(> .run-dot) {
 	var HINT_MAX_CHARS = 90;
 	/** The server's elision marker between a long output's header and its tail. */
 	var ELISION_LINE = "…";
+	var XML_ENTITY_RE = /&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g;
+	var XML_NAMED_ENTITIES = {
+		amp: "&",
+		lt: "<",
+		gt: ">",
+		quot: "\"",
+		apos: "'"
+	};
+	/**
+	* Single-pass XML entity decode for display-layer summary text (fixes already-
+	* stored historical facts that were ingested before parser-side decoding).
+	* Never run on verbatim `<pre>` output bodies.
+	*/
+	function decodeXmlEntities(text) {
+		if (!text.includes("&")) return text;
+		return text.replace(XML_ENTITY_RE, (full, token) => {
+			if (token in XML_NAMED_ENTITIES) return XML_NAMED_ENTITIES[token];
+			const code = token.startsWith("#x") || token.startsWith("#X") ? Number.parseInt(token.slice(2), 16) : Number.parseInt(token.slice(1), 10);
+			if (!Number.isFinite(code) || code <= 0 || code > 1114111 || code >= 55296 && code <= 57343) return full;
+			try {
+				return String.fromCodePoint(code);
+			} catch {
+				return full;
+			}
+		});
+	}
 	function ellipsize(text, maxChars) {
 		return text.length <= maxChars ? text : `${text.slice(0, maxChars).trimEnd()}…`;
 	}
+	/** Middle truncation preserves trailing identifiers (e.g. GitHub run IDs, filenames). */
+	function middleEllipsize(text, maxChars) {
+		if (text.length <= maxChars) return text;
+		const keep = Math.max(8, maxChars - 1);
+		const tail = Math.min(28, Math.floor(keep * .35));
+		const head = keep - tail;
+		return `${text.slice(0, head).trimEnd()}…${text.slice(text.length - tail).trimStart()}`;
+	}
 	function cleanText(text) {
-		return text.trim().replace(/\s+/g, " ");
+		return decodeXmlEntities(text).trim().replace(/\s+/g, " ");
 	}
 	function summarizeProviderNotice(text) {
 		const lines = (text ?? "").replace(/\r\n?/g, "\n").trimEnd().split("\n");
@@ -2119,21 +2168,45 @@ summary:has(> .run-dot) {
 		const head = [taskId ?? "Background task", status].filter(Boolean).join(" ");
 		return summary ? `${head}: ${summary}` : head;
 	}
+	var BACKGROUND_COMMAND_SUMMARY_RE = /^Background command "(.+)"\s+(completed|failed|killed|stopped|cancelled|canceled|timed out)(?:\s+\(exit code (-?\d+)\))?$/i;
+	function compactBackgroundCommand(command) {
+		const cleaned = command.trim().replace(/\s+/g, " ");
+		const ghRunMatch = cleaned.match(/\bgh\s+run\s+(?:view|watch)\s+(\d+)/);
+		if (ghRunMatch && /^(?:until|while|for)\b/.test(cleaned)) return `Poll gh run ${ghRunMatch[1]}`;
+		return middleEllipsize(cleaned, 84);
+	}
 	function buildTaskNotificationEntrySummary(entry, fallbackText) {
 		const taskId = typeof entry.task_id === "string" && entry.task_id.trim() ? entry.task_id.trim() : null;
 		const status = typeof entry.status === "string" && entry.status.trim() ? entry.status.trim() : null;
 		const rawSummary = typeof entry.summary === "string" ? cleanText(entry.summary) : "";
 		const rawFallback = typeof fallbackText === "string" ? cleanText(fallbackText).split("\n")[0] ?? "" : "";
-		const summary = entry.source === ANTIGRAVITY_TASK_NOTICE_SOURCE ? antigravityTaskTitle(taskId, status, rawSummary) : rawSummary || rawFallback || (status ? `Background task ${status}` : "Background task update");
+		const baseSummary = entry.source === ANTIGRAVITY_TASK_NOTICE_SOURCE ? antigravityTaskTitle(taskId, status, rawSummary) : rawSummary || rawFallback || (status ? `Background task ${status}` : "Background task update");
 		const note = typeof entry.note === "string" && cleanText(entry.note) ? cleanText(entry.note) : null;
-		const result = typeof entry.result === "string" && entry.result.trim() ? entry.result.trim() : taskEventText(entry);
+		let result = typeof entry.result === "string" && entry.result.trim() ? entry.result.trim() : taskEventText(entry);
+		const rawKind = typeof entry.stream_kind === "string" ? entry.stream_kind.trim().toLowerCase() : "";
+		let kind = rawKind ? STREAM_KINDS[rawKind] ?? null : null;
+		let summary = baseSummary;
 		const metaParts = [];
+		const cmdMatch = BACKGROUND_COMMAND_SUMMARY_RE.exec(baseSummary);
+		if (cmdMatch) {
+			const rawCommand = cmdMatch[1].trim();
+			const exitCode = cmdMatch[3];
+			kind = "Command";
+			summary = compactBackgroundCommand(rawCommand);
+			if (exitCode !== void 0) metaParts.push(`exit ${exitCode}`);
+			else if (cmdMatch[2]) metaParts.push(cmdMatch[2].toLowerCase());
+			if (!result && rawCommand.length > summary.length) result = rawCommand;
+		} else if (!kind) {
+			const inferred = streamFromSummary(baseSummary);
+			if (inferred) kind = STREAM_KINDS[inferred[0]] ?? null;
+		}
 		if (typeof entry.duration_ms === "number" && Number.isFinite(entry.duration_ms) && entry.duration_ms >= 0) metaParts.push(formatDurationCompact(entry.duration_ms));
 		const tokenCount = typeof entry.subagent_tokens === "number" && Number.isFinite(entry.subagent_tokens) ? entry.subagent_tokens : typeof entry.total_tokens === "number" && Number.isFinite(entry.total_tokens) ? entry.total_tokens : null;
 		if (tokenCount != null && tokenCount > 0) metaParts.push(`${formatCompactTokenUnit(tokenCount)} tokens`);
 		if (typeof entry.tool_uses === "number" && Number.isFinite(entry.tool_uses) && entry.tool_uses > 0) metaParts.push(`${entry.tool_uses} ${entry.tool_uses === 1 ? "tool use" : "tool uses"}`);
 		return {
 			taskId,
+			kind,
 			status,
 			summary,
 			meta: metaParts.length > 0 ? metaParts.join(" · ") : null,
@@ -2150,6 +2223,7 @@ summary:has(> .run-dot) {
 		const first = entries[0];
 		if (entries.length === 1) return {
 			title: first.summary,
+			kind: first.kind,
 			status: first.status,
 			meta: first.meta,
 			note: first.note,
@@ -2159,6 +2233,7 @@ summary:has(> .run-dot) {
 		const results = entries.map((entry) => entry.result ? `${entry.summary}\n${entry.result}` : null).filter((value) => value !== null);
 		return {
 			title: `${entries.length} background tasks updated`,
+			kind: null,
 			status: first.status,
 			meta: entries.map((entry) => entry.meta).filter((value) => value !== null).slice(0, 2).join(" | ") || null,
 			note: entries.map((entry) => entry.note).find((value) => value !== null) ?? null,
@@ -2243,7 +2318,8 @@ summary:has(> .run-dot) {
 		const parsed = named ? null : notices.map((notice) => streamFromSummary(notice.summary)).find(Boolean) ?? null;
 		const kindKey = typeof named?.stream_kind === "string" ? named.stream_kind : parsed?.[0];
 		const kind = kindKey ? STREAM_KINDS[kindKey] ?? null : null;
-		const label = typeof named?.stream_label === "string" ? named.stream_label.trim() : parsed?.[1] ?? first.summary;
+		const rawLabel = typeof named?.stream_label === "string" ? decodeXmlEntities(named.stream_label).trim() : parsed?.[1] ? decodeXmlEntities(parsed[1]) : first.summary;
+		const label = kindKey === "shell" ? compactBackgroundCommand(rawLabel) : rawLabel;
 		const entries = [];
 		let status = null;
 		let failed = 0;
@@ -2260,7 +2336,7 @@ summary:has(> .run-dot) {
 				body = event.includes("\n") ? event : null;
 			} else {
 				const entry = buildTaskNotificationEntrySummary(notice, member.content_text);
-				line = entry.summary;
+				line = entry.kind === "Command" && entry.meta ? `${entry.summary} (${entry.meta})` : entry.summary;
 				body = [entry.note, entry.result].filter((part) => Boolean(part)).join("\n\n") || null;
 			}
 			const previous = entries[entries.length - 1];
@@ -2745,14 +2821,15 @@ summary:has(> .run-dot) {
 			const statusDot = summary.status ? `<span class="task-notice-dot status-${escapeHtml(summary.status)}" aria-label="${escapeHtml(summary.status)}"></span>` : "";
 			const meta = summary.meta ? `<span class="tool-subtitle">${escapeHtml(summary.meta)}</span>` : "";
 			const note = summary.note ? `<span class="task-notice-note">${escapeHtml(summary.note)}</span>` : "";
+			const kindChip = summary.kind ? `<span class="task-stream-kind">${escapeHtml(summary.kind)}</span>` : "";
 			if (!summary.result) return `
         <div class="tool row notice static task-notice" data-testid="session-task-notification">
-          <div class="tool-head">${statusDot}<span class="tool-title">${escapeHtml(summary.title)}</span>${meta}${note}</div>
+          <div class="tool-head">${statusDot}${kindChip}<span class="tool-title">${escapeHtml(summary.title)}</span>${meta}${note}</div>
         </div>
       `;
 			return `
         <details class="tool row notice task-notice" data-testid="session-task-notification" data-open-key="${escapeHtml(item.id)}">
-          <summary>${statusDot}<span class="tool-title">${escapeHtml(summary.title)}</span>${meta}${note}</summary>
+          <summary>${statusDot}${kindChip}<span class="tool-title">${escapeHtml(summary.title)}</span>${meta}${note}</summary>
           <div class="details-body"><pre><code>${escapeHtml(summary.result)}</code></pre></div>
         </details>
       `;
@@ -2761,7 +2838,7 @@ summary:has(> .run-dot) {
 			const count = Math.max(0, Math.round(item.waitingBackgroundAgents));
 			return `
         <div class="tool row notice static waiting-agents" data-testid="session-waiting-background-agents">
-          <div class="tool-head"><span class="waiting-agents-icon">*</span><span class="tool-title">Waiting for ${count} background ${count === 1 ? "agent" : "agents"} to finish</span></div>
+          <div class="tool-head"><span class="task-notice-dot status-waiting" aria-hidden="true"></span><span class="tool-title">Waiting for ${count} background ${count === 1 ? "agent" : "agents"} to finish</span></div>
         </div>
       `;
 		}
@@ -2823,7 +2900,11 @@ summary:has(> .run-dot) {
 		template.innerHTML = html.trim();
 		const root = template.content.firstElementChild;
 		if (!root) return html;
-		const turnEndHtml = `<div class="turn-end" data-testid="session-turn-end">✻ ${escapeHtml(item.turnEnd.label)} · ${escapeHtml(item.turnEnd.doneAt)}</div>`;
+		const isPending = item.turnEnd.tone === "pending";
+		const prefix = isPending ? "<span class=\"turn-end-dot\" aria-hidden=\"true\"></span>" : "✻ ";
+		const parts = [escapeHtml(item.turnEnd.label)];
+		if (item.turnEnd.doneAt) parts.push(escapeHtml(item.turnEnd.doneAt));
+		const turnEndHtml = `<div class="turn-end${isPending ? " turn-end--pending" : ""}" data-testid="session-turn-end">${prefix}${parts.join(" · ")}</div>`;
 		if (root.tagName === "DETAILS" || template.content.children.length > 1) {
 			const footerTemplate = document.createElement("template");
 			footerTemplate.innerHTML = turnEndHtml;
@@ -6089,7 +6170,34 @@ summary:has(> .run-dot) {
 			groupedItems.push(item);
 		}
 		flush();
-		const streamedItems = groupTaskStreams(groupedItems, eventIdToSelectionKey);
+		const rawStreamedItems = groupTaskStreams(groupedItems, eventIdToSelectionKey);
+		const turnEndOf = (item) => {
+			if (!item) return null;
+			if (item.kind === "message") return item.event.turn_end ?? null;
+			if (item.kind === "tool") return item.interaction.resultEvent?.turn_end ?? item.interaction.callEvent?.turn_end ?? null;
+			if (item.kind === "activity_group") for (let i = item.group.interactions.length - 1; i >= 0; i -= 1) {
+				const te = item.group.interactions[i].resultEvent?.turn_end ?? item.group.interactions[i].callEvent?.turn_end;
+				if (te) return te;
+			}
+			return null;
+		};
+		const streamedItems = [];
+		for (const item of rawStreamedItems) {
+			if (item.kind === "provider_notification" && !item.event.task_notification && typeof item.event.waiting_background_agents === "number" && item.event.waiting_background_agents > 0) {
+				const prev = streamedItems[streamedItems.length - 1];
+				const prevTurnEnd = turnEndOf(prev);
+				if (prevTurnEnd && prevTurnEnd.pending_background_agents === item.event.waiting_background_agents) {
+					const endMs = Date.parse(prevTurnEnd.ended_at);
+					const noticeMs = Date.parse(item.event.timestamp);
+					if (!Number.isFinite(endMs) || !Number.isFinite(noticeMs) || Math.abs(noticeMs - endMs) <= 5e3) {
+						const prevKey = prev.kind === "message" ? `message:${prev.event.id}` : prev.kind === "tool" ? `tool:${prev.interaction.key}` : prev.kind === "activity_group" ? `tool:${prev.group.interactions[prev.group.interactions.length - 1].key}` : null;
+						if (prevKey) eventIdToSelectionKey.set(item.event.id, prevKey);
+						continue;
+					}
+				}
+			}
+			streamedItems.push(item);
+		}
 		const selectionMap = /* @__PURE__ */ new Map();
 		const eventIdToRowId = /* @__PURE__ */ new Map();
 		for (const item of streamedItems) {
@@ -6435,6 +6543,7 @@ summary:has(> .run-dot) {
 		const date = parseMs(endedAt);
 		if (date === void 0) return verb;
 		const when = new Date(date);
+		const referenceNow = clock.now ?? /* @__PURE__ */ new Date();
 		const zone = clock.timeZone ? { timeZone: clock.timeZone } : {};
 		const time = when.toLocaleTimeString(clock.locale, {
 			hour: "numeric",
@@ -6442,8 +6551,8 @@ summary:has(> .run-dot) {
 			...zone
 		});
 		const dayKey = (d) => d.toLocaleDateString("en-CA", zone);
-		if (dayKey(when) === dayKey(clock.now)) return `${verb} ${time}`;
-		return `${verb} ${clock.now.getTime() - when.getTime() < 6048e5 ? when.toLocaleDateString(clock.locale, {
+		if (dayKey(when) === dayKey(referenceNow)) return `${verb} ${time}`;
+		return `${verb} ${referenceNow.getTime() - when.getTime() < 6048e5 ? when.toLocaleDateString(clock.locale, {
 			weekday: "short",
 			...zone
 		}) : when.toLocaleDateString(clock.locale, {
@@ -6451,6 +6560,37 @@ summary:has(> .run-dot) {
 			day: "numeric",
 			...zone
 		})} ${time}`;
+	}
+	/**
+	* Shared turn-end presentation for Web (`TimelinePane`) and iOS (`presentTranscript`),
+	* so both surfaces agree on copy and never show a green "done" check when background
+	* agents are still running.
+	*/
+	function formatTurnEndPresentation(turnEnd, clock = {}) {
+		const outcome = turnEnd.outcome?.trim().toLowerCase();
+		const failed = outcome === "error" || outcome === "failed";
+		const stopped = failed || outcome === "aborted" || outcome === "interrupted";
+		const pendingAgents = !stopped && typeof turnEnd.pending_background_agents === "number" && Number.isFinite(turnEnd.pending_background_agents) && turnEnd.pending_background_agents > 0 ? Math.round(turnEnd.pending_background_agents) : null;
+		const verb = failed ? "Failed after" : stopped ? "Interrupted after" : "Worked for";
+		const hook = turnEnd.stop_hook_summary?.trim();
+		if (pendingAgents !== null) {
+			const parts = [doneAt(turnEnd.ended_at, "Turn ended", clock), `${pendingAgents} ${pendingAgents === 1 ? "agent" : "agents"} in background`];
+			if (hook) parts.push(hook);
+			return {
+				tone: "pending",
+				label: `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`,
+				doneAt: parts.join(" · "),
+				pendingAgents
+			};
+		}
+		const timeVerb = failed ? "error" : stopped ? "stopped" : clock.completedVerb ?? "done";
+		const base = doneAt(turnEnd.ended_at, timeVerb, clock);
+		return {
+			tone: failed ? "error" : stopped ? "stopped" : "completed",
+			label: `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`,
+			doneAt: hook ? `${base} · ${hook}` : base,
+			pendingAgents: null
+		};
 	}
 	function turnEndFor(item, clock) {
 		let turnEnd;
@@ -6470,16 +6610,19 @@ summary:has(> .run-dot) {
 			default: return;
 		}
 		if (!turnEnd) return void 0;
-		const outcome = turnEnd.outcome?.trim().toLowerCase();
-		const failed = outcome === "error" || outcome === "failed";
-		const stopped = failed || outcome === "aborted" || outcome === "interrupted";
-		const verb = failed ? "Failed after" : stopped ? "Interrupted after" : "Worked for";
-		const base = doneAt(turnEnd.ended_at, stopped ? "stopped" : "Turn finished", clock);
-		const hook = turnEnd.stop_hook_summary?.trim();
-		return {
-			label: `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`,
-			doneAt: hook ? `${base} · ${hook}` : base
+		const formatted = formatTurnEndPresentation(turnEnd, {
+			...clock,
+			completedVerb: "Turn finished"
+		});
+		const result = {
+			label: formatted.label,
+			doneAt: formatted.doneAt
 		};
+		if (formatted.tone === "pending") {
+			result.tone = formatted.tone;
+			if (formatted.pendingAgents !== null) result.pendingAgents = formatted.pendingAgents;
+		}
+		return result;
 	}
 	function liteCursor(event) {
 		if (!event) return void 0;

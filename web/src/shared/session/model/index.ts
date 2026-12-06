@@ -76,7 +76,9 @@ export { formatFinalAnswer } from "./finalAnswer";
 
 export {
   collapsingProviderNotifications,
+  formatTurnEndPresentation,
   presentTranscript,
+  type FormattedTurnEnd,
   type LiteBodyState,
   type PresentedTranscriptItem,
   type PresentTranscriptInput,
@@ -108,6 +110,7 @@ export {
 } from "./editSummary";
 
 export {
+  decodeXmlEntities,
   summarizeApiError,
   summarizeCompactionNotice,
   summarizeProviderNotice,

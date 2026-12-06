@@ -91,6 +91,7 @@ struct APILastTurnResponse: Codable, Hashable, Sendable {
     let endedAt: String
     let eventId: String?
     let outcome: String?
+    let pendingBackgroundAgents: Int?
 }
 
 struct APISessionCapabilitiesResponse: Codable, Hashable, Sendable {
@@ -384,6 +385,8 @@ struct APISessionDelegationTaskResponse: Codable, Hashable, Sendable {
     let assistantMessages: Int?
     let toolCalls: Int?
     let registeredAt: String?
+    let lastLiveObservedAt: String?
+    let `internal`: Bool?
     let nativeProgress: APISessionDelegationProgress?
     let endedAt: String?
 }
@@ -569,6 +572,7 @@ struct APIUsageLatestResponse: Codable, Hashable, Sendable {
     let contextTokens: Int
     let contextWindow: Int?
     let contextWindowSource: String?
+    let compactionThreshold: Int?
     let outputTokens: Int
     let thinkingTokens: Int?
     let usedPercent: Double?
@@ -795,6 +799,7 @@ struct APITurnEndResponse: Codable, Hashable, Sendable {
     let stopHookContinued: Bool?
     let stopHookSummary: String?
     let source: String?
+    let pendingBackgroundAgents: Int?
 }
 
 struct APIEventResponse: Codable, Hashable, Sendable {

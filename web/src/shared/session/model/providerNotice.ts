@@ -24,12 +24,51 @@ export interface ProviderNoticeSummary {
   body: string | null;
 }
 
+const XML_ENTITY_RE = /&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g;
+const XML_NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+};
+
+/**
+ * Single-pass XML entity decode for display-layer summary text (fixes already-
+ * stored historical facts that were ingested before parser-side decoding).
+ * Never run on verbatim `<pre>` output bodies.
+ */
+export function decodeXmlEntities(text: string): string {
+  if (!text.includes("&")) return text;
+  return text.replace(XML_ENTITY_RE, (full, token: string) => {
+    if (token in XML_NAMED_ENTITIES) return XML_NAMED_ENTITIES[token];
+    const code = token.startsWith("#x") || token.startsWith("#X")
+      ? Number.parseInt(token.slice(2), 16)
+      : Number.parseInt(token.slice(1), 10);
+    if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return full;
+    try {
+      return String.fromCodePoint(code);
+    } catch {
+      return full;
+    }
+  });
+}
+
 function ellipsize(text: string, maxChars: number): string {
   return text.length <= maxChars ? text : `${text.slice(0, maxChars).trimEnd()}…`;
 }
 
+/** Middle truncation preserves trailing identifiers (e.g. GitHub run IDs, filenames). */
+function middleEllipsize(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const keep = Math.max(8, maxChars - 1);
+  const tail = Math.min(28, Math.floor(keep * 0.35));
+  const head = keep - tail;
+  return `${text.slice(0, head).trimEnd()}…${text.slice(text.length - tail).trimStart()}`;
+}
+
 function cleanText(text: string): string {
-  return text.trim().replace(/\s+/g, " ");
+  return decodeXmlEntities(text).trim().replace(/\s+/g, " ");
 }
 
 export function summarizeProviderNotice(text: string | null | undefined): ProviderNoticeSummary {
@@ -129,6 +168,7 @@ export function summarizeCompactionNotice(text: string | null | undefined): Comp
 
 export type TaskNotificationEntrySummary = {
   taskId: string | null;
+  kind: string | null;
   status: string | null;
   summary: string;
   meta: string | null;
@@ -138,6 +178,7 @@ export type TaskNotificationEntrySummary = {
 
 export type TaskNotificationSummary = {
   title: string;
+  kind: string | null;
   status: string | null;
   meta: string | null;
   note: string | null;
@@ -192,6 +233,19 @@ function antigravityTaskTitle(taskId: string | null, status: string | null, summ
   return summary ? `${head}: ${summary}` : head;
 }
 
+const BACKGROUND_COMMAND_SUMMARY_RE =
+  /^Background command "(.+)"\s+(completed|failed|killed|stopped|cancelled|canceled|timed out)(?:\s+\(exit code (-?\d+)\))?$/i;
+
+function compactBackgroundCommand(command: string): string {
+  const cleaned = command.trim().replace(/\s+/g, " ");
+  // Common polling loop pattern: `until ... gh run view <id> ...`
+  const ghRunMatch = cleaned.match(/\bgh\s+run\s+(?:view|watch)\s+(\d+)/);
+  if (ghRunMatch && /^(?:until|while|for)\b/.test(cleaned)) {
+    return `Poll gh run ${ghRunMatch[1]}`;
+  }
+  return middleEllipsize(cleaned, 84);
+}
+
 function buildTaskNotificationEntrySummary(
   entry: Record<string, unknown>,
   fallbackText?: string | null,
@@ -200,7 +254,7 @@ function buildTaskNotificationEntrySummary(
   const status = typeof entry.status === "string" && entry.status.trim() ? entry.status.trim() : null;
   const rawSummary = typeof entry.summary === "string" ? cleanText(entry.summary) : "";
   const rawFallback = typeof fallbackText === "string" ? cleanText(fallbackText).split("\n")[0] ?? "" : "";
-  const summary =
+  const baseSummary =
     entry.source === ANTIGRAVITY_TASK_NOTICE_SOURCE
       ? antigravityTaskTitle(taskId, status, rawSummary)
       : rawSummary ||
@@ -208,12 +262,35 @@ function buildTaskNotificationEntrySummary(
         (status ? `Background task ${status}` : "Background task update");
   const note = typeof entry.note === "string" && cleanText(entry.note) ? cleanText(entry.note) : null;
   // A Monitor event's text is its output: what expanding the row shows.
-  const result =
+  let result =
     typeof entry.result === "string" && entry.result.trim()
       ? entry.result.trim()
       : taskEventText(entry);
 
+  const rawKind = typeof entry.stream_kind === "string" ? entry.stream_kind.trim().toLowerCase() : "";
+  let kind: string | null = rawKind ? (STREAM_KINDS[rawKind] ?? null) : null;
+  let summary = baseSummary;
   const metaParts: string[] = [];
+
+  const cmdMatch = BACKGROUND_COMMAND_SUMMARY_RE.exec(baseSummary);
+  if (cmdMatch) {
+    const rawCommand = cmdMatch[1].trim();
+    const exitCode = cmdMatch[3];
+    kind = "Command";
+    summary = compactBackgroundCommand(rawCommand);
+    if (exitCode !== undefined) {
+      metaParts.push(`exit ${exitCode}`);
+    } else if (cmdMatch[2]) {
+      metaParts.push(cmdMatch[2].toLowerCase());
+    }
+    if (!result && rawCommand.length > summary.length) {
+      result = rawCommand;
+    }
+  } else if (!kind) {
+    const inferred = streamFromSummary(baseSummary);
+    if (inferred) kind = STREAM_KINDS[inferred[0]] ?? null;
+  }
+
   if (typeof entry.duration_ms === "number" && Number.isFinite(entry.duration_ms) && entry.duration_ms >= 0) {
     metaParts.push(formatDurationCompact(entry.duration_ms));
   }
@@ -232,6 +309,7 @@ function buildTaskNotificationEntrySummary(
 
   return {
     taskId,
+    kind,
     status,
     summary,
     meta: metaParts.length > 0 ? metaParts.join(" · ") : null,
@@ -259,6 +337,7 @@ export function summarizeTaskNotification(
   if (entries.length === 1) {
     return {
       title: first.summary,
+      kind: first.kind,
       status: first.status,
       meta: first.meta,
       note: first.note,
@@ -271,6 +350,7 @@ export function summarizeTaskNotification(
     .filter((value): value is string => value !== null);
   return {
     title: `${entries.length} background tasks updated`,
+    kind: null,
     status: first.status,
     meta: entries
       .map((entry) => entry.meta)
@@ -419,7 +499,8 @@ export function summarizeTaskStream(members: readonly TaskStreamMember[]): TaskS
   const parsed = named ? null : notices.map((notice) => streamFromSummary(notice.summary)).find(Boolean) ?? null;
   const kindKey = typeof named?.stream_kind === "string" ? named.stream_kind : parsed?.[0];
   const kind = kindKey ? (STREAM_KINDS[kindKey] ?? null) : null;
-  const label = typeof named?.stream_label === "string" ? named.stream_label.trim() : (parsed?.[1] ?? first.summary);
+  const rawLabel = typeof named?.stream_label === "string" ? decodeXmlEntities(named.stream_label).trim() : (parsed?.[1] ? decodeXmlEntities(parsed[1]) : first.summary);
+  const label = kindKey === "shell" ? compactBackgroundCommand(rawLabel) : rawLabel;
 
   const entries: TaskStreamEntry[] = [];
   let status: string | null = null;
@@ -440,7 +521,7 @@ export function summarizeTaskStream(members: readonly TaskStreamMember[]): TaskS
       // A task's own notice (a command or agent ending): its summary, with its
       // note and output on tap.
       const entry = buildTaskNotificationEntrySummary(notice, member.content_text);
-      line = entry.summary;
+      line = entry.kind === "Command" && entry.meta ? `${entry.summary} (${entry.meta})` : entry.summary;
       body = [entry.note, entry.result].filter((part): part is string => Boolean(part)).join("\n\n") || null;
     }
     const previous = entries[entries.length - 1];

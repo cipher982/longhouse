@@ -160,7 +160,7 @@ describe("task streams", () => {
       { id: 1, timestamp: "2026-12-04T18:00:00Z", task_notification: { task_id: "t", event: "tick", stream_kind: "monitor", stream_label: "x" } },
       { id: 2, timestamp: "2026-12-04T18:10:00Z", task_notification: { task_id: "t", status: "completed", summary: 'Background command "x" completed (exit code 0)', result: "all 12 green" } },
     ]);
-    expect(summary.entries[1]).toMatchObject({ line: 'Background command "x" completed (exit code 0)', body: "all 12 green" });
+    expect(summary.entries[1]).toMatchObject({ line: "x (exit 0)", body: "all 12 green" });
   });
 
   it("names a task from its summary when the stored notice predates stream_label", () => {

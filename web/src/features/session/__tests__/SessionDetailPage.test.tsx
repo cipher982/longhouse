@@ -2153,7 +2153,7 @@ describe("SessionDetailPage — header affordances", () => {
       expect(screen.getByTestId("session-identity").textContent?.match(/fable 5\.2/g)).toHaveLength(1);
 
       const toggle = screen.getByTestId("session-background-roster-toggle");
-      expect(toggle).toHaveTextContent("2 shells");
+      expect(toggle).toHaveTextContent("2 commands");
       fireEvent.click(toggle);
 
       const roster = screen.getByTestId("session-background-roster");

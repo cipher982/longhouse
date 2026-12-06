@@ -872,6 +872,9 @@ struct ParsedTaskNotification {
     note: Option<String>,
     /// What a Monitor event said: the `<event>` body, newlines kept.
     event: Option<String>,
+    /// True when the notice reports an interim pause (e.g. a subagent waiting
+    /// on its own background work) rather than a terminal exit.
+    interim: bool,
 }
 
 fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
@@ -3018,15 +3021,82 @@ fn bounded_text(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
+/// Single-pass decode of XML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`,
+/// `&apos;`, decimal `&#NNN;`, hex `&#xHHH;`). Unknown entities stay verbatim
+/// and decoded text is never re-scanned.
+fn decode_xml_entities(text: &str) -> String {
+    if !text.contains('&') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after_amp = &rest[amp + 1..];
+        let decoded = after_amp
+            .as_bytes()
+            .iter()
+            .take(13)
+            .position(|&b| b == b';')
+            .and_then(|semi| {
+                if semi == 0 {
+                    return None;
+                }
+                let entity = &after_amp[..semi];
+                let ch = match entity {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                        u32::from_str_radix(&entity[2..], 16)
+                            .ok()
+                            .filter(|&code| code != 0)
+                            .and_then(char::from_u32)
+                    }
+                    _ if entity.starts_with('#') => entity[1..]
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|&code| code != 0)
+                        .and_then(char::from_u32),
+                    _ => None,
+                }?;
+                Some((ch, semi + 1))
+            });
+        if let Some((ch, consumed)) = decoded {
+            out.push(ch);
+            rest = &after_amp[consumed..];
+        } else {
+            out.push('&');
+            rest = after_amp;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn claude_task_notification_is_interim(summary: Option<&str>, note: Option<&str>) -> bool {
+    if summary.is_some_and(|s| {
+        let lower = s.trim().to_ascii_lowercase();
+        lower.ends_with("is waiting on its own background work")
+    }) {
+        return true;
+    }
+    note.is_some_and(|n| {
+        let lower = n.to_ascii_lowercase();
+        lower.contains("stopped with background work of its own still running")
+            || lower.contains("result below may be interim")
+    })
+}
+
 fn claude_task_tag_value(body: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let start = body.find(&open)? + open.len();
     let end = body[start..].find(&close)? + start;
-    let value = body[start..end]
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let decoded = decode_xml_entities(&body[start..end]);
+    let value = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
     (!value.is_empty()).then_some(bounded_text(&value, 2_000))
 }
 
@@ -3131,6 +3201,19 @@ fn parse_claude_task_notifications(content: &str) -> Vec<ParsedTaskNotification>
         };
         let body = &after_open[..close];
         let usage_body = claude_task_tag_slice(body, "usage");
+        let summary = claude_task_tag_slice(body, "summary")
+            .filter(|s| !s.is_empty())
+            .map(|s| bounded_text(&decode_xml_entities(s), 1_000));
+        let result = claude_task_tag_slice(body, "result")
+            .filter(|s| !s.is_empty())
+            .map(|s| bounded_text(&decode_xml_entities(s), 4_000));
+        let note = claude_task_tag_slice(body, "note")
+            .filter(|s| !s.is_empty())
+            .map(|s| bounded_text(&decode_xml_entities(s), 1_000));
+        let event = claude_task_tag_slice(body, "event")
+            .filter(|s| !s.is_empty())
+            .map(|s| bounded_text(&decode_xml_entities(s), 2_000));
+        let interim = claude_task_notification_is_interim(summary.as_deref(), note.as_deref());
         out.push(ParsedTaskNotification {
             task_id: claude_task_tag_slice(body, "task-id")
                 .filter(|s| !s.is_empty())
@@ -3144,39 +3227,41 @@ fn parse_claude_task_notifications(content: &str) -> Vec<ParsedTaskNotification>
             status: claude_task_tag_slice(body, "status")
                 .filter(|s| !s.is_empty())
                 .map(|s| bounded_text(s, 64)),
-            summary: claude_task_tag_slice(body, "summary")
-                .filter(|s| !s.is_empty())
-                .map(|s| bounded_text(s, 1_000)),
-            result: claude_task_tag_slice(body, "result")
-                .filter(|s| !s.is_empty())
-                .map(|s| bounded_text(s, 4_000)),
+            summary,
+            result,
             duration_ms: usage_body
                 .and_then(|u| claude_task_tag_slice(u, "duration_ms"))
                 .and_then(|s| s.parse::<u64>().ok()),
             subagent_tokens: usage_body
-                .and_then(|u| claude_task_tag_slice(u, "total_tokens"))
+                .and_then(|u| {
+                    claude_task_tag_slice(u, "subagent_tokens")
+                        .or_else(|| claude_task_tag_slice(u, "total_tokens"))
+                })
                 .and_then(|s| s.parse::<u64>().ok()),
             tool_uses: usage_body
                 .and_then(|u| claude_task_tag_slice(u, "tool_uses"))
                 .and_then(|s| s.parse::<u64>().ok()),
-            note: claude_task_tag_slice(body, "note")
-                .filter(|s| !s.is_empty())
-                .map(|s| bounded_text(s, 1_000)),
-            event: claude_task_tag_slice(body, "event")
-                .filter(|s| !s.is_empty())
-                .map(|s| bounded_text(s, 2_000)),
+            note,
+            event,
+            interim,
         });
         remaining = &after_open[close + "</task-notification>".len()..];
     }
     if out.is_empty() {
         return out;
     }
-    let cleaned_tail = strip_claude_system_reminders(remaining);
-    if !cleaned_tail.is_empty() {
+    let cleaned_tail = decode_xml_entities(&strip_claude_system_reminders(remaining));
+    if out.len() == 1 && !cleaned_tail.is_empty() {
         let note = bounded_text(&cleaned_tail, 1_000);
-        for item in &mut out {
+        if let Some(item) = out.first_mut() {
             if item.note.is_none() {
-                item.note = Some(note.clone());
+                item.note = Some(note);
+            }
+            if !item.interim {
+                item.interim = claude_task_notification_is_interim(
+                    item.summary.as_deref(),
+                    item.note.as_deref(),
+                );
             }
         }
     }
@@ -3275,6 +3360,9 @@ fn claude_task_notification_payload(
     }
     if let Some(ref event) = notif.event {
         map.insert("event".to_string(), Value::from(event.clone()));
+    }
+    if notif.interim {
+        map.insert("interim".to_string(), Value::from(true));
     }
     if let Some((kind, label)) = notif.summary.as_deref().and_then(claude_task_stream) {
         map.insert("stream_kind".to_string(), Value::from(kind));
@@ -9802,6 +9890,79 @@ mod tests {
             .is_some_and(
                 |text| text.contains("first tick") && !text.contains("SYSTEM NOTIFICATION")
             ));
+    }
+
+    #[test]
+    fn test_claude_task_notification_decodes_xml_entities_subagent_tokens_and_interim_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell_line = json!({
+            "type": "queue-operation",
+            "operation": "enqueue",
+            "timestamp": "2026-12-06T21:38:14.694Z",
+            "sessionId": "e8cd76c4-c24d-41b6-83a9-488479a6e2d9",
+            "content": "<task-notification>\n<task-id>buya3knly</task-id>\n<tool-use-id>toolu_01UKrUnNsxEXDkDoeQGSxqMY</tool-use-id>\n<status>completed</status>\n<summary>Background command \"[ &quot;$s&quot; = ok ] &amp;&amp; echo &lt;done&gt; &amp;amp; &unknown; &#38; &#x26;\" completed (exit code 0)</summary>\n</task-notification>",
+        })
+        .to_string();
+        let waiting_agent = json!({
+            "type": "user",
+            "uuid": "agent-wait-1",
+            "timestamp": "2026-12-06T21:34:18.877Z",
+            "origin": {"kind": "task-notification", "producer": "session-task"},
+            "message": {
+                "role": "user",
+                "content": "<task-notification>\n<task-id>a3e27cb37ec3ea27a</task-id>\n<status>completed</status>\n<summary>Agent \"W2: first import experience\" is waiting on its own background work</summary>\n<note>This agent stopped with background work of its own still running. It may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result below may be interim.</note>\n<result>Interim status: a &amp; b</result>\n<usage><subagent_tokens>247163</subagent_tokens><tool_uses>94</tool_uses><duration_ms>797261</duration_ms></usage>\n</task-notification>"
+            }
+        })
+        .to_string();
+        let finished_agent = json!({
+            "type": "user",
+            "uuid": "agent-done-1",
+            "timestamp": "2026-12-06T21:37:28.676Z",
+            "origin": {"kind": "task-notification", "producer": "session-task"},
+            "message": {
+                "role": "user",
+                "content": "<task-notification>\n<task-id>a071b3348cc0dc290</task-id>\n<status>completed</status>\n<summary>Agent \"Decouple normalizer from shipper\" finished</summary>\n<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>\n<result>Shipped cleanly.</result>\n<usage><subagent_tokens>365223</subagent_tokens><tool_uses>137</tool_uses><duration_ms>968915</duration_ms></usage>\n</task-notification>"
+            }
+        })
+        .to_string();
+        let path = make_jsonl_file(
+            dir.path(),
+            "claude-21337-notices.jsonl",
+            &[
+                shell_line.as_str(),
+                waiting_agent.as_str(),
+                finished_agent.as_str(),
+            ],
+        );
+
+        let result = parse_session_file(&path, 0).unwrap();
+        // Timeline event content_text decodes XML entities once (never double-decoding &amp;amp;).
+        assert_eq!(
+            result.events[0].content_text.as_deref(),
+            Some("Background command \"[ \"$s\" = ok ] && echo <done> &amp; &unknown; & &\" completed (exit code 0)")
+        );
+        let facts: Vec<&ParsedProviderFact> = result
+            .provider_facts
+            .iter()
+            .filter(|f| f.kind == "delegation.task_notification")
+            .collect();
+        assert_eq!(facts.len(), 3);
+        assert_eq!(
+            facts[0].payload["stream_label"],
+            "[ \"$s\" = ok ] && echo <done> &amp; &unknown; & &"
+        );
+        assert_eq!(facts[0].payload.get("interim"), None);
+
+        assert_eq!(facts[1].payload["subagent_tokens"], 247163);
+        assert_eq!(facts[1].payload["tool_uses"], 94);
+        assert_eq!(facts[1].payload["duration_ms"], 797261);
+        assert_eq!(facts[1].payload["result"], "Interim status: a & b");
+        assert_eq!(facts[1].payload["interim"], true);
+
+        // A genuinely finished agent also carries a resumable <note>, and must NOT be marked interim.
+        assert_eq!(facts[2].payload["subagent_tokens"], 365223);
+        assert_eq!(facts[2].payload["tool_uses"], 137);
+        assert_eq!(facts[2].payload.get("interim"), None);
     }
 
     #[test]

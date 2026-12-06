@@ -1156,7 +1156,56 @@ export function buildTimelineModel(
     groupedItems.push(item);
   }
   flush();
-  const streamedItems = groupTaskStreams(groupedItems, eventIdToSelectionKey);
+  const rawStreamedItems = groupTaskStreams(groupedItems, eventIdToSelectionKey);
+
+  // When a turn_end already carries `pending_background_agents === N`, the
+  // immediately following "Waiting for N background agents to finish" row from
+  // the exact same turn_duration record is redundant; suppress it so both web
+  // and iOS render one honest boundary. Later count changes still render.
+  const turnEndOf = (item: TimelineItem | undefined) => {
+    if (!item) return null;
+    if (item.kind === "message") return item.event.turn_end ?? null;
+    if (item.kind === "tool") return item.interaction.resultEvent?.turn_end ?? item.interaction.callEvent?.turn_end ?? null;
+    if (item.kind === "activity_group") {
+      for (let i = item.group.interactions.length - 1; i >= 0; i -= 1) {
+        const te = item.group.interactions[i].resultEvent?.turn_end ?? item.group.interactions[i].callEvent?.turn_end;
+        if (te) return te;
+      }
+    }
+    return null;
+  };
+  const streamedItems: TimelineItem[] = [];
+  for (const item of rawStreamedItems) {
+    if (
+      item.kind === "provider_notification" &&
+      !item.event.task_notification &&
+      typeof item.event.waiting_background_agents === "number" &&
+      item.event.waiting_background_agents > 0
+    ) {
+      const prev = streamedItems[streamedItems.length - 1];
+      const prevTurnEnd = turnEndOf(prev);
+      if (
+        prevTurnEnd &&
+        prevTurnEnd.pending_background_agents === item.event.waiting_background_agents
+      ) {
+        const endMs = Date.parse(prevTurnEnd.ended_at);
+        const noticeMs = Date.parse(item.event.timestamp);
+        if (!Number.isFinite(endMs) || !Number.isFinite(noticeMs) || Math.abs(noticeMs - endMs) <= 5_000) {
+          const prevKey =
+            prev.kind === "message"
+              ? `message:${prev.event.id}`
+              : prev.kind === "tool"
+                ? `tool:${prev.interaction.key}`
+                : prev.kind === "activity_group"
+                  ? `tool:${prev.group.interactions[prev.group.interactions.length - 1].key}`
+                  : null;
+          if (prevKey) eventIdToSelectionKey.set(item.event.id, prevKey);
+          continue;
+        }
+      }
+    }
+    streamedItems.push(item);
+  }
 
   // Pass 4: selection map.
   const selectionMap = new Map<string, TimelineSelection>();

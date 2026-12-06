@@ -5364,6 +5364,10 @@ def _enrich_subagent_child_stats(
                 _copy_delegation_item_metadata(entry, meta, fallback=entry["metadata"])
                 if isinstance(meta.get("description"), str) and meta["description"].strip():
                     entry["description"] = meta["description"].strip()[:255]
+                elif not entry.get("description"):
+                    fallback_name = meta.get("agent_nickname") or meta.get("subagent_name")
+                    if isinstance(fallback_name, str) and fallback_name.strip():
+                        entry["description"] = fallback_name.strip()[:255]
                 if isinstance(meta.get("finished"), bool):
                     entry["finished"] = meta["finished"]
                 tool_use_id = meta.get("parent_tool_call_id") or meta.get("tool_use_id") or meta.get("toolUseId")
@@ -5433,6 +5437,17 @@ def _enrich_subagent_child_stats(
             entry["live_status"] = "running"
         elif raw_state in {"waiting", "idle"}:
             entry["live_status"] = raw_state
+        if raw_state in {"thinking", "running", "waiting", "idle"}:
+            if head["observed_at"] is not None:
+                entry["live_observed_at"] = _encode_datetime(head["observed_at"])
+            if valid_until is not None:
+                entry["live_valid_until"] = _encode_datetime(valid_until)
+            tool_name = value.get("tool")
+            if isinstance(tool_name, str) and tool_name.strip():
+                entry["live_current_tool"] = tool_name.strip()[:64]
+            step_label = value.get("summary") or value.get("detail")
+            if isinstance(step_label, str) and step_label.strip():
+                entry["live_step_label"] = step_label.strip()[:255]
 
     # A worker with no live runtime signal of its own (an Antigravity worker
     # runs inside its parent's process) still says in its transcript whether
@@ -5449,6 +5464,8 @@ def _enrich_subagent_child_stats(
             last_activity = _as_aware_utc(last_activity_at) if last_activity_at is not None else None
             if last_activity is not None and last_activity > horizon:
                 stats[str(sid)]["live_status"] = "running"
+                stats[str(sid)]["live_observed_at"] = _encode_datetime(last_activity)
+                stats[str(sid)]["live_valid_until"] = _encode_datetime(last_activity + _UNFINISHED_SUBAGENT_RUNNING_WINDOW)
 
     out: dict[str, dict[str, Any]] = {}
     for sid, entry in stats.items():
@@ -5467,6 +5484,10 @@ def _enrich_subagent_child_stats(
             "spawn_depth": entry.get("spawn_depth"),
             "finished": entry.get("finished"),
             "live_status": entry.get("live_status"),
+            "live_observed_at": entry.get("live_observed_at"),
+            "live_valid_until": entry.get("live_valid_until"),
+            "live_current_tool": entry.get("live_current_tool"),
+            "live_step_label": entry.get("live_step_label"),
             "duration_ms": entry["duration_ms_sum"] if entry["has_duration"] else None,
             "input_tokens": entry.get("input_tokens") if entry["has_usage"] else None,
             "output_tokens": entry.get("output_tokens") if entry["has_usage"] else None,
@@ -5483,12 +5504,11 @@ def _attach_delegation_children(connection, *, facts: list[dict[str, Any]], head
     requested: dict[str, set[str]] = {}
     native_requested: dict[tuple[str, str], str] = {}
     native_id_requested: dict[str, set[str]] = {}
+    fallback_parent_ids: set[str] = set()
     by_session = {str(fact["catalog"]["session_id"]): fact for fact in facts}
     for session_id, fact in by_session.items():
         latest_run = fact.get("latest_run") or {}
         run_id = latest_run.get("id")
-        if not run_id:
-            continue
         catalog = fact.get("catalog") or {}
         readiness = fact.get("readiness") or {}
         is_console = (
@@ -5497,11 +5517,17 @@ def _attach_delegation_children(connection, *, facts: list[dict[str, Any]], head
             or readiness.get("execution_lifetime") == "one_shot"
             or catalog.get("launch_surface") in {"web", "ios", "api"}
         )
+        session_heads = heads_by_session.get(session_id, [])
+        has_delegation_head = any(head["family"] == "delegation" for head in session_heads)
+        if catalog.get("ended_at") is None and not has_delegation_head:
+            fallback_parent_ids.add(session_id)
+        if not run_id:
+            continue
         # Console processes outlive individual runs between background-task wakes;
         # delegation still binds to the latest run during those gaps.
         if latest_run.get("ended_at") is not None and not is_console:
             continue
-        for head in heads_by_session.get(session_id, []):
+        for head in session_heads:
             if head["family"] not in {"delegation", "delegation_lifecycle"}:
                 continue
             value = json.loads(head["value_json"])
@@ -5526,7 +5552,8 @@ def _attach_delegation_children(connection, *, facts: list[dict[str, Any]], head
                         if isinstance(candidate_key, str) and candidate_key.strip():
                             native_id_requested.setdefault(session_id, set()).add(candidate_key.strip())
     _attach_native_delegation_children(connection, by_session=by_session, requested=native_requested)
-    parent_ids_to_walk = list(set(requested) | set(native_id_requested))
+    parent_ids_to_walk = list(set(requested) | set(native_id_requested) | fallback_parent_ids)
+    fallback_candidates_by_root: dict[str, list[dict[str, Any]]] = {}
     if parent_ids_to_walk:
         child = StorageSession.__table__
         parent = child.alias("delegation_parent")
@@ -5544,12 +5571,26 @@ def _attach_delegation_children(connection, *, facts: list[dict[str, Any]], head
             .all()
         )
         parent_scope = {str(r["session_id"]): r for r in parent_scope_rows}
-        descendants_by_root: dict[str, list[Mapping[str, Any]]] = {sid: [] for sid in parent_scope}
+        descendants_by_root: dict[str, list[tuple[int, Mapping[str, Any]]]] = {sid: [] for sid in parent_scope}
         frontier_to_root: dict[str, str] = {sid: sid for sid in parent_scope}
         visited_sessions: set[str] = set(parent_scope)
-        for _depth in range(6):
+        explicit_roots = set(requested) | set(native_id_requested)
+        for depth_index in range(6):
             if not frontier_to_root:
                 break
+            frontier_ids = list(frontier_to_root)
+            fallback_only_frontier = all(frontier_to_root[fid] not in explicit_roots for fid in frontier_ids)
+            where_clauses = [
+                child.c.subagent_parent_session_id.in_(frontier_ids),
+                child.c.raw_state != "retired",
+                child.c.render_state != "retired",
+                child.c.is_subagent == 1,
+            ]
+            # For sessions without a delegation head (fallback scan only), skip
+            # already-ended historical children in SQL so busy parents never pull
+            # hundreds of closed subagents on every read.
+            if fallback_only_frontier:
+                where_clauses.append(child.c.ended_at.is_(None))
             rows = (
                 connection.execute(
                     select(
@@ -5560,18 +5601,14 @@ def _attach_delegation_children(connection, *, facts: list[dict[str, Any]], head
                         child.c.provider,
                         child.c.machine_id,
                         child.c.provider_session_id,
+                        child.c.summary_title,
                         child.c.started_at,
                         child.c.last_activity_at,
                         child.c.ended_at,
                         case((rendered, child.c.user_messages), else_=None).label("user_messages"),
                         case((rendered, child.c.assistant_messages), else_=None).label("assistant_messages"),
                         case((rendered, child.c.tool_calls), else_=None).label("tool_calls"),
-                    ).where(
-                        child.c.subagent_parent_session_id.in_(list(frontier_to_root)),
-                        child.c.raw_state != "retired",
-                        child.c.render_state != "retired",
-                        child.c.is_subagent == 1,
-                    )
+                    ).where(*where_clauses)
                 )
                 .mappings()
                 .all()
@@ -5595,13 +5632,13 @@ def _attach_delegation_children(connection, *, facts: list[dict[str, Any]], head
                 ):
                     continue
                 visited_sessions.add(cid)
-                descendants_by_root[root_id].append(row)
+                descendants_by_root[root_id].append((depth_index + 1, row))
                 next_frontier[cid] = root_id
             frontier_to_root = next_frontier
 
-        all_child_ids = [str(row["session_id"]) for rows_list in descendants_by_root.values() for row in rows_list]
+        all_child_ids = [str(row["session_id"]) for rows_list in descendants_by_root.values() for _, row in rows_list]
         aliases_by_child: dict[str, set[str]] = {}
-        if all_child_ids:
+        if all_child_ids and native_id_requested:
             alias = LiveSessionThreadAlias.__table__
             thread = LiveSessionThread.__table__
             for arow in connection.execute(
@@ -5618,11 +5655,13 @@ def _attach_delegation_children(connection, *, facts: list[dict[str, Any]], head
         for root_id, rows_list in descendants_by_root.items():
             req_tools = requested.get(root_id, set())
             req_native = native_id_requested.get(root_id, set())
-            children = by_session[root_id].setdefault("delegation_children", {})
-            for row in rows_list:
+            is_fallback_root = root_id in fallback_parent_ids
+            children = by_session[root_id].setdefault("delegation_children", {}) if (req_tools or req_native) else None
+            for spawn_depth, row in rows_list:
                 cid = str(row["session_id"])
                 child_payload = {
                     "session_id": cid,
+                    "summary_title": str(row["summary_title"]).strip() if row["summary_title"] else None,
                     "started_at": _encode_datetime(row["started_at"]),
                     "last_activity_at": _encode_datetime(row["last_activity_at"]),
                     "ended_at": _encode_datetime(row["ended_at"]),
@@ -5630,6 +5669,15 @@ def _attach_delegation_children(connection, *, facts: list[dict[str, Any]], head
                     "assistant_messages": int(row["assistant_messages"]) if row["assistant_messages"] is not None else None,
                     "tool_calls": int(row["tool_calls"]) if row["tool_calls"] is not None else None,
                 }
+                if is_fallback_root and row["ended_at"] is None:
+                    fallback_entry = dict(child_payload)
+                    direct_parent = str(row["subagent_parent_session_id"] or "")
+                    if direct_parent and direct_parent != root_id:
+                        fallback_entry["parent_agent_id"] = direct_parent
+                    fallback_entry["spawn_depth"] = spawn_depth
+                    fallback_candidates_by_root.setdefault(root_id, []).append(fallback_entry)
+                if children is None:
+                    continue
                 tool_id = str(row["subagent_parent_tool_call_id"] or "").strip()
                 if tool_id and tool_id in req_tools:
                     coordinate = (root_id, tool_id)
@@ -5661,29 +5709,40 @@ def _attach_delegation_children(connection, *, facts: list[dict[str, Any]], head
             if cid and cid not in seen_enrich:
                 seen_enrich.add(cid)
                 enrich_ids.append(cid)
+    for entries in fallback_candidates_by_root.values():
+        for entry in entries:
+            cid = str(entry.get("session_id") or "")
+            if cid and cid not in seen_enrich:
+                seen_enrich.add(cid)
+                enrich_ids.append(cid)
     if enrich_ids:
         now = datetime.now(UTC)
         enriched_map = _enrich_subagent_child_stats(connection, child_ids=enrich_ids, now=now)
+        enrichment_keys = (
+            "agent_type",
+            "description",
+            "model",
+            "is_fork",
+            "parent_agent_id",
+            "spawn_depth",
+            "finished",
+            "live_status",
+            "live_observed_at",
+            "live_valid_until",
+            "live_current_tool",
+            "live_step_label",
+            "tokens",
+            "context_tokens",
+            "context_window",
+            "duration_ms",
+        )
         for fact in facts:
             for entry in (fact.get("delegation_children") or {}).values():
                 cid = str(entry.get("session_id") or "")
                 extra = enriched_map.get(cid)
                 if not extra:
                     continue
-                for key in (
-                    "agent_type",
-                    "description",
-                    "model",
-                    "is_fork",
-                    "parent_agent_id",
-                    "spawn_depth",
-                    "finished",
-                    "live_status",
-                    "tokens",
-                    "context_tokens",
-                    "context_window",
-                    "duration_ms",
-                ):
+                for key in enrichment_keys:
                     if extra.get(key) is not None:
                         entry[key] = extra[key]
                 if entry.get("duration_ms") is None:
@@ -5693,6 +5752,25 @@ def _attach_delegation_children(connection, *, facts: list[dict[str, Any]], head
                         delta_ms = int(round((ended_dt - started_dt).total_seconds() * 1000))
                         if delta_ms >= 0:
                             entry["duration_ms"] = delta_ms
+        for root_id, entries in fallback_candidates_by_root.items():
+            active_children: list[dict[str, Any]] = []
+            for entry in entries:
+                cid = str(entry.get("session_id") or "")
+                extra = enriched_map.get(cid)
+                if not extra:
+                    continue
+                if extra.get("finished") is True:
+                    continue
+                if extra.get("live_status") not in {"running", "waiting"}:
+                    continue
+                for key in enrichment_keys:
+                    if extra.get(key) is not None:
+                        if key in {"parent_agent_id", "spawn_depth"} and entry.get(key) is not None:
+                            continue
+                        entry[key] = extra[key]
+                active_children.append(entry)
+            if active_children:
+                by_session[root_id]["active_child_sessions"] = active_children
 
 
 def _attach_native_delegation_children(connection, *, by_session: Mapping[str, Any], requested: Mapping[tuple[str, str], str]) -> None:
@@ -5781,7 +5859,7 @@ def _copy_delegation_item_metadata(
             return fallback.get(key)
         return val
 
-    agent_type = _pick("agent_type")
+    agent_type = _pick("agent_type") or _pick("agent_role") or _pick("subagent_type")
     if isinstance(agent_type, str) and agent_type.strip():
         target["agent_type"] = agent_type.strip()[:64]
     else:
@@ -5806,15 +5884,38 @@ def _copy_delegation_item_metadata(
         target.pop("parent_agent_id", None)
 
     spawn_depth = _pick("spawn_depth")
+    if spawn_depth is None:
+        spawn_depth = _pick("depth")
     if type(spawn_depth) is int and 0 <= spawn_depth <= 32:
         target["spawn_depth"] = spawn_depth
     else:
         target.pop("spawn_depth", None)
 
 
-_TERMINAL_TASK_NOTIFICATION_STATUSES = frozenset(
-    {"completed", "failed", "killed", "stopped", "cancelled", "canceled", "aborted", "timed_out"}
+# Keep catalogd's import graph free of zerg.services / zerg.database; parity with
+# session_state_contract.TERMINAL_DELEGATION_STATUSES is verified in tests.
+TERMINAL_DELEGATION_STATUSES = frozenset(
+    {"completed", "failed", "killed", "stopped", "cancelled", "canceled", "aborted", "timed_out", "expired", "done", "error"}
 )
+
+
+def _is_interim_task_notification(item: Mapping[str, Any]) -> bool:
+    """True when a task notification is an interim pause rather than a terminal exit.
+
+    Provider parser arms set ``interim=True`` structurally. The fallback check
+    handles pre-existing Claude facts stored before the parser emitted the flag.
+    """
+    if item.get("interim") is True:
+        return True
+    summary = item.get("summary")
+    if isinstance(summary, str) and summary.strip().lower().endswith("is waiting on its own background work"):
+        return True
+    note = item.get("note")
+    if isinstance(note, str):
+        lower = note.lower()
+        if "stopped with background work of its own still running" in lower or "result below may be interim" in lower:
+            return True
+    return False
 
 
 def _normalize_task_notification_terminal_status(raw_status: Any) -> str | None:
@@ -5822,7 +5923,7 @@ def _normalize_task_notification_terminal_status(raw_status: Any) -> str | None:
     if not isinstance(raw_status, str):
         return None
     cleaned = raw_status.strip().lower()
-    if cleaned not in _TERMINAL_TASK_NOTIFICATION_STATUSES:
+    if cleaned not in TERMINAL_DELEGATION_STATUSES:
         return None
     if cleaned == "completed":
         return "completed"
@@ -5849,6 +5950,8 @@ def _extract_terminal_task_notifications(
         if isinstance(additional, list):
             candidates.extend(item for item in additional if isinstance(item, Mapping))
         for item in candidates:
+            if _is_interim_task_notification(item):
+                continue
             norm_status = _normalize_task_notification_terminal_status(item.get("status"))
             if norm_status is None:
                 continue
@@ -5864,37 +5967,36 @@ def _extract_terminal_task_notifications(
     return entries
 
 
-def _recent_terminal_task_notifications(
-    connection: Connection,
-    *,
-    session_id: str,
-) -> tuple[dict[str, tuple[datetime, str, str | None]], dict[str, tuple[datetime, str, str | None]]]:
-    table = SessionProviderFact.__table__
-    rows = (
-        connection.execute(
-            select(table.c.at, table.c.payload_json)
-            .where(table.c.session_id == session_id, table.c.kind == "delegation.task_notification")
-            .order_by(table.c.at.desc(), table.c.id.desc())
-            .limit(64)
-        )
-        .mappings()
-        .all()
-    )
-    if not rows:
-        return {}, {}
-    now = datetime.now(UTC)
-    entries = _extract_terminal_task_notifications(
-        [{"kind": "delegation.task_notification", "at": row["at"], "payload": row["payload_json"]} for row in rows],
-        default_at=now,
-    )
-    by_task_id: dict[str, tuple[datetime, str, str | None]] = {}
-    by_tool_use_id: dict[str, tuple[datetime, str, str | None]] = {}
-    for task_id, tool_use_id, status, summary, fact_at in entries:
-        if task_id and (task_id not in by_task_id or fact_at > by_task_id[task_id][0]):
-            by_task_id[task_id] = (fact_at, status, summary)
-        if tool_use_id and (tool_use_id not in by_tool_use_id or fact_at > by_tool_use_id[tool_use_id][0]):
-            by_tool_use_id[tool_use_id] = (fact_at, status, summary)
-    return by_task_id, by_tool_use_id
+def _item_live_anchor(item: Mapping[str, Any]) -> datetime | None:
+    """Newest timestamp at which this delegation item was observed live."""
+    candidates: list[datetime] = []
+    for key in ("last_live_observed_at", "registered_at", "first_observed_at"):
+        parsed = _parse_iso_utc(item.get(key))
+        if parsed is not None:
+            candidates.append(parsed)
+    progress = item.get("native_progress")
+    if isinstance(progress, Mapping):
+        progress_at = _parse_iso_utc(progress.get("observed_at"))
+        if progress_at is not None:
+            candidates.append(progress_at)
+    return max(candidates) if candidates else None
+
+
+def _delegation_active_summary(items: Sequence[Mapping[str, Any]]) -> tuple[int, dict[str, int]]:
+    """Count non-internal active items and break down by kind."""
+    count = 0
+    kinds: dict[str, int] = {}
+    for item in items:
+        if item.get("internal") is True:
+            continue
+        count += 1
+        kind = str(item.get("kind") or "")
+        if kind:
+            kinds[kind] = kinds.get(kind, 0) + 1
+    return count, kinds
+
+
+_DELEGATION_TERMINAL_CLOCK_SKEW = timedelta(seconds=5)
 
 
 def _lookup_terminal_task_notification(
@@ -5913,8 +6015,10 @@ def _lookup_terminal_task_notification(
     if hit is None:
         return None
     notif_at = hit[0]
-    registered_at = _parse_iso_utc(item.get("registered_at"))
-    if registered_at is not None and notif_at < registered_at - timedelta(seconds=5):
+    # A transcript notification older than the item's latest live observation
+    # cannot retire a currently running or resumed task.
+    anchor = _item_live_anchor(item)
+    if anchor is not None and notif_at < anchor - _DELEGATION_TERMINAL_CLOCK_SKEW:
         return None
     return hit
 
@@ -5970,6 +6074,51 @@ def _merge_recent_delegation_items(*groups: Sequence[Mapping[str, Any]]) -> list
     if not merged:
         return None
     return merged[-_DELEGATION_COUNT_LIMIT:]
+
+
+def _recent_terminal_task_notifications(
+    connection: Connection,
+    *,
+    session_id: str,
+    since: datetime,
+    limit: int = 64,
+) -> tuple[dict[str, tuple[datetime, str, str | None]], dict[str, tuple[datetime, str, str | None]]]:
+    """Load non-interim terminal task-notifications at or after ``since`` for out-of-order snapshots."""
+    fact_table = SessionProviderFact.__table__
+    rows = (
+        connection.execute(
+            select(
+                fact_table.c.kind,
+                fact_table.c.at,
+                fact_table.c.payload_json,
+            )
+            .where(
+                fact_table.c.session_id == session_id,
+                fact_table.c.kind == "delegation.task_notification",
+                fact_table.c.at >= since.astimezone(UTC).replace(tzinfo=None),
+            )
+            .order_by(fact_table.c.at.desc(), fact_table.c.id.desc())
+            .limit(limit)
+        )
+        .mappings()
+        .all()
+    )
+    if not rows:
+        return {}, {}
+    raw_facts: list[dict[str, Any]] = []
+    for row in rows:
+        payload = _decode_json_object(row["payload_json"])
+        if isinstance(payload, dict):
+            raw_facts.append({"kind": "delegation.task_notification", "at": row["at"], "payload": payload})
+    entries = _extract_terminal_task_notifications(raw_facts, default_at=since)
+    by_task_id: dict[str, tuple[datetime, str, str | None]] = {}
+    by_tool_use_id: dict[str, tuple[datetime, str, str | None]] = {}
+    for task_id, tool_use_id, status, summary, fact_at in entries:
+        if task_id and (task_id not in by_task_id or fact_at > by_task_id[task_id][0]):
+            by_task_id[task_id] = (fact_at, status, summary)
+        if tool_use_id and (tool_use_id not in by_tool_use_id or fact_at > by_tool_use_id[tool_use_id][0]):
+            by_tool_use_id[tool_use_id] = (fact_at, status, summary)
+    return by_task_id, by_tool_use_id
 
 
 def _reconcile_delegation_from_task_notifications(
@@ -6045,17 +6194,13 @@ def _reconcile_delegation_from_task_notifications(
         fresh_valid_until = next_observed + timedelta(milliseconds=_DELEGATION_DEFAULT_FRESHNESS_MS)
         next_valid_until = max(prior_valid_until, fresh_valid_until) if prior_valid_until is not None else fresh_valid_until
 
-        kinds: dict[str, int] = {}
-        for item in remaining_items:
-            kind = str(item.get("kind") or "")
-            if kind:
-                kinds[kind] = kinds.get(kind, 0) + 1
+        active_count, kinds = _delegation_active_summary(remaining_items)
         prior_recent = [dict(it) for it in (prior.get("recent_items") or []) if isinstance(it, Mapping)]
         recent_items = _merge_recent_delegation_items(prior_recent, retired_records)
 
         next_value = {
             **prior,
-            "count": len(remaining_items),
+            "count": active_count,
             "kinds": kinds,
             "items": remaining_items,
             "recent_items": recent_items,
@@ -6105,18 +6250,6 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
     prior_by_run: dict[tuple[str, str], dict[str, Any]] = {}
     removed_lifecycle_agents: dict[tuple[str, str, str], datetime | None] = {}
     lifecycle_by_agent: dict[tuple[str, str, str], dict[str, Any]] = {}
-    terminal_notifs_by_session: dict[
-        str, tuple[dict[str, tuple[datetime, str, str | None]], dict[str, tuple[datetime, str, str | None]]]
-    ] = {}
-
-    def _session_terminal_notifs(
-        sid: str,
-    ) -> tuple[dict[str, tuple[datetime, str, str | None]], dict[str, tuple[datetime, str, str | None]]]:
-        cached = terminal_notifs_by_session.get(sid)
-        if cached is None:
-            cached = _recent_terminal_task_notifications(connection, session_id=sid)
-            terminal_notifs_by_session[sid] = cached
-        return cached
 
     def _normalize_delegation_item(
         raw: Mapping[str, Any],
@@ -6144,13 +6277,18 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
         registered_at = raw.get("registered_at")
         if registered_at != previous_item.get("registered_at") and registered_at is not None:
             previous_item = {}
+        prev_live_at = _parse_iso_utc(previous_item.get("last_live_observed_at"))
+        live_at = max(prev_live_at, occurred_at) if prev_live_at is not None else occurred_at
         item: dict[str, Any] = {
             "id": task_id,
             "kind": kind,
             "status": task_status,
             "description": raw["description"][:512] if isinstance(raw.get("description"), str) else None,
             "first_observed_at": previous_item.get("first_observed_at") or occurred_at.isoformat(),
+            "last_live_observed_at": live_at.isoformat(),
         }
+        if raw.get("internal") is True or (raw.get("internal") is None and previous_item.get("internal") is True):
+            item["internal"] = True
         _copy_delegation_item_metadata(item, raw, previous_item)
         tool_call_id = raw.get("parent_tool_call_id")
         if isinstance(tool_call_id, str) and 0 < len(tool_call_id) <= 256:
@@ -6277,7 +6415,6 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
                 previous_items = {
                     (item.get("kind"), item.get("id")): item for item in prior.get("items", []) or [] if isinstance(item, dict)
                 }
-                by_task_id, by_tool_use_id = _session_terminal_notifs(session_id)
                 incoming_agents: list[dict[str, Any]] = []
                 retired_agents: list[dict[str, Any]] = []
                 seen_ids: set[str] = set()
@@ -6302,28 +6439,26 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
                     if item["id"] in seen_ids:
                         continue
                     seen_ids.add(item["id"])
-                    hit = _lookup_terminal_task_notification(item, by_task_id=by_task_id, by_tool_use_id=by_tool_use_id)
-                    if hit is not None:
-                        notif_at, norm_status, summary = hit
-                        retired_agents.append(
-                            _terminal_delegation_record(
-                                item,
-                                status=norm_status,
-                                ended_at=notif_at,
-                                fallback_description=summary,
-                            )
-                        )
-                    else:
-                        incoming_agents.append(item)
+                    incoming_agents.append(item)
                 if invalid_sync:
                     continue
                 prior_items = [dict(it) for it in (prior.get("items") or []) if isinstance(it, Mapping)]
-                preserved_non_agents = [it for it in prior_items if it.get("kind") not in {"subagent", "teammate"}]
+                # Per-item freshness: sync_agents only observes agents, so non-agent items
+                # carried forward from an older complete registry must expire on their own
+                # clock instead of having their life extended forever by agent ticks.
+                item_expiry_cutoff = occurred_at - timedelta(milliseconds=_DELEGATION_DEFAULT_FRESHNESS_MS)
+                preserved_non_agents: list[dict[str, Any]] = []
+                for it in prior_items:
+                    if it.get("kind") in {"subagent", "teammate"}:
+                        continue
+                    item_live = _parse_iso_utc(it.get("last_live_observed_at")) or _parse_iso_utc(it.get("first_observed_at"))
+                    if item_live is not None and item_live < item_expiry_cutoff:
+                        continue
+                    preserved_non_agents.append(it)
                 prior_agents = [it for it in prior_items if it.get("kind") in {"subagent", "teammate"}]
-                retired_agent_ids = {it["id"] for it in retired_agents}
                 for pa in prior_agents:
                     pa_id = pa.get("id")
-                    if not isinstance(pa_id, str) or pa_id in seen_ids or pa_id in retired_agent_ids:
+                    if not isinstance(pa_id, str) or pa_id in seen_ids:
                         continue
                     reg_or_first = _parse_iso_utc(pa.get("registered_at")) or _parse_iso_utc(pa.get("first_observed_at"))
                     if reg_or_first is not None and reg_or_first > occurred_at:
@@ -6333,24 +6468,24 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
                 merged_items = preserved_non_agents + incoming_agents
                 if not merged_items and not prior_items and not retired_agents:
                     continue
-                prior_recent = [dict(it) for it in (prior.get("recent_items") or []) if isinstance(it, Mapping)]
+                # Reversible retirement: any id reported active again leaves recent_items.
+                active_ids = {it["id"] for it in merged_items if isinstance(it.get("id"), str)}
+                prior_recent = [
+                    dict(it) for it in (prior.get("recent_items") or []) if isinstance(it, Mapping) and it.get("id") not in active_ids
+                ]
                 recent_items = _merge_recent_delegation_items(prior_recent, retired_agents)
-                kinds: dict[str, int] = {}
-                for it in merged_items:
-                    it_kind = str(it.get("kind") or "")
-                    if it_kind:
-                        kinds[it_kind] = kinds.get(it_kind, 0) + 1
+                active_count, kinds = _delegation_active_summary(merged_items)
                 fresh_valid_until = occurred_at + timedelta(milliseconds=_DELEGATION_DEFAULT_FRESHNESS_MS)
                 prior_valid_until = _parse_iso_utc(prior.get("valid_until"))
                 valid_until = (
-                    max(prior_valid_until, fresh_valid_until) if merged_items and prior_valid_until is not None else fresh_valid_until
+                    max(prior_valid_until, fresh_valid_until) if active_count > 0 and prior_valid_until is not None else fresh_valid_until
                 )
                 value = {
                     "authority_class": "provider_runtime",
                     "provider": str(event.provider),
                     "session_id": session_id,
                     "run_id": run_id,
-                    "count": len(merged_items),
+                    "count": active_count,
                     "kinds": kinds,
                     "items": merged_items,
                     "recent_items": recent_items,
@@ -6409,22 +6544,11 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
                         "status": task_status,
                         "description": description,
                         "first_observed_at": prev_item.get("first_observed_at") or occurred_at.isoformat(),
+                        "last_live_observed_at": occurred_at.isoformat(),
                     }
                     _copy_delegation_item_metadata(upserted, raw_item, prev_item)
-                    by_task_id, by_tool_use_id = _session_terminal_notifs(session_id)
-                    hit = _lookup_terminal_task_notification(upserted, by_task_id=by_task_id, by_tool_use_id=by_tool_use_id)
-                    if hit is not None:
-                        notif_at, norm_status, summary = hit
-                        if existing_idx is not None:
-                            current_items.pop(existing_idx)
-                        terminal = _terminal_delegation_record(
-                            upserted,
-                            status=norm_status,
-                            ended_at=notif_at,
-                            fallback_description=summary,
-                        )
-                        recent_items = _merge_recent_delegation_items(recent_items, [terminal]) or []
-                    elif existing_idx is not None:
+                    recent_items = [it for it in recent_items if it.get("id") != task_id]
+                    if existing_idx is not None:
                         current_items[existing_idx] = upserted
                     elif len(current_items) < _DELEGATION_COUNT_LIMIT:
                         current_items.append(upserted)
@@ -6446,18 +6570,14 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
                     recent_items = [it for it in recent_items if it.get("id") != task_id]
                     recent_items.append(terminal)
                     recent_items = recent_items[-_DELEGATION_COUNT_LIMIT:]
-                kinds: dict[str, int] = {}
-                for it in current_items:
-                    it_kind = str(it.get("kind") or "")
-                    if it_kind:
-                        kinds[it_kind] = kinds.get(it_kind, 0) + 1
+                active_count, kinds = _delegation_active_summary(current_items)
                 valid_until = occurred_at + timedelta(milliseconds=_DELEGATION_DEFAULT_FRESHNESS_MS)
                 value = {
                     "authority_class": "provider_runtime",
                     "provider": str(event.provider),
                     "session_id": session_id,
                     "run_id": run_id,
-                    "count": len(current_items),
+                    "count": active_count,
                     "kinds": kinds,
                     "items": current_items,
                     "recent_items": recent_items or None,
@@ -6682,14 +6802,12 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
         previous_items = {(item.get("kind"), item.get("id")): item for item in prior.get("items", []) or [] if isinstance(item, dict)}
         kinds: dict[str, int] = {}
         items: list[dict[str, Any]] | None = None
-        retired_snapshot_items: list[dict[str, Any]] = []
         raw_items = snapshot.get("items")
         if isinstance(raw_items, list):
             # Reject an oversized or malformed registry rather than manufacture
             # an authoritative empty observation from an invalid producer.
             if len(raw_items) > _DELEGATION_COUNT_LIMIT:
                 continue
-            by_task_id, by_tool_use_id = _session_terminal_notifs(session_id)
             items = []
             seen: set[str] = set()
             invalid = False
@@ -6708,24 +6826,43 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
                 if item["id"] in seen:
                     continue
                 seen.add(item["id"])
-                hit = _lookup_terminal_task_notification(item, by_task_id=by_task_id, by_tool_use_id=by_tool_use_id)
-                if hit is not None:
-                    notif_at, norm_status, summary = hit
-                    retired_snapshot_items.append(
-                        _terminal_delegation_record(
-                            item,
-                            status=norm_status,
-                            ended_at=notif_at,
-                            fallback_description=summary,
-                        )
-                    )
-                    continue
                 items.append(item)
-                kinds[item["kind"]] = kinds.get(item["kind"], 0) + 1
             if invalid:
                 continue
-            count = len(items)
+            # Out-of-order protection: if a terminal task-notification already landed at or
+            # after this delayed snapshot's timestamp, retire those items immediately while
+            # never allowing older notifications to evict newer live observations.
+            retired_from_notifs: list[dict[str, Any]] = []
+            if items:
+                by_task_id, by_tool_use_id = _recent_terminal_task_notifications(
+                    connection,
+                    session_id=session_id,
+                    since=occurred_at - _DELEGATION_TERMINAL_CLOCK_SKEW,
+                )
+                if by_task_id or by_tool_use_id:
+                    remaining_items: list[dict[str, Any]] = []
+                    for it in items:
+                        hit = _lookup_terminal_task_notification(
+                            it,
+                            by_task_id=by_task_id,
+                            by_tool_use_id=by_tool_use_id,
+                        )
+                        if hit is None:
+                            remaining_items.append(it)
+                            continue
+                        notif_at, norm_status, summary = hit
+                        retired_from_notifs.append(
+                            _terminal_delegation_record(
+                                it,
+                                status=norm_status,
+                                ended_at=notif_at,
+                                fallback_description=summary,
+                            )
+                        )
+                    items = remaining_items
+            count, kinds = _delegation_active_summary(items)
         else:
+            retired_from_notifs = []
             raw_kinds = snapshot.get("kinds")
             if isinstance(raw_kinds, Mapping):
                 for kind, amount in list(raw_kinds.items())[:_DELEGATION_KIND_LIMIT]:
@@ -6775,8 +6912,17 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
                 recent_items.append(terminal)
             if raw_recent and not recent_items:
                 recent_items = None
-        if retired_snapshot_items:
-            recent_items = _merge_recent_delegation_items(recent_items or [], retired_snapshot_items)
+        # Reversible retirement: keep prior terminal items that are still absent
+        # from the new active registry, dropping any id that re-opened.
+        active_snapshot_ids = {it["id"] for it in (items or []) if isinstance(it.get("id"), str)}
+        prior_recent_snapshot = [
+            dict(it) for it in (prior.get("recent_items") or []) if isinstance(it, Mapping) and it.get("id") not in active_snapshot_ids
+        ]
+        if recent_items is not None:
+            filtered_snapshot_recent = [it for it in recent_items if it.get("id") not in active_snapshot_ids]
+            recent_items = _merge_recent_delegation_items(prior_recent_snapshot, filtered_snapshot_recent + retired_from_notifs)
+        elif prior_recent_snapshot or retired_from_notifs:
+            recent_items = _merge_recent_delegation_items(prior_recent_snapshot, retired_from_notifs)
         raw_freshness = snapshot.get("freshness_ms")
         freshness_ms = (
             raw_freshness

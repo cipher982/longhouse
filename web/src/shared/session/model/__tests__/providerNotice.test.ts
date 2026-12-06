@@ -186,6 +186,32 @@ describe("summarizeTaskNotification", () => {
     expect(summarizeTaskNotification({ task_id: "b1", status: "completed" }, "Agent finished").title)
       .toBe("Agent finished");
   });
+
+  it("decodes XML entities and formats long background command notices with full command behind expand", () => {
+    const rawCmd =
+      'for i in $(seq 1 9); do s=$(gh run view 47703970893 -R cipher982/longhouse --json status -q .status); [ "$s" = completed ] &amp;&amp; break; sleep 60; done';
+    const summary = summarizeTaskNotification({
+      task_id: "b4pdwhypv",
+      status: "completed",
+      summary: `Background command "${rawCmd}" completed (exit code 0)`,
+    });
+    expect(summary.kind).toBe("Command");
+    expect(summary.title).toBe("Poll gh run 47703970893");
+    expect(summary.meta).toBe("exit 0");
+    expect(summary.result).toContain("&& break");
+    expect(summary.result).not.toContain("&amp;");
+
+    const genericLong = `pytest server/tests_lite/test_delegation_reconciliation.py -k "test_live_child_projection_across_providers_and_fallback" &amp;&amp; echo done`;
+    const genericSummary = summarizeTaskNotification({
+      task_id: "b99999999",
+      status: "completed",
+      summary: `Background command "${genericLong}" completed (exit code 0)`,
+    });
+    expect(genericSummary.kind).toBe("Command");
+    expect(genericSummary.title).toContain("…");
+    expect(genericSummary.title).not.toContain("&amp;");
+    expect(genericSummary.result).toContain("&& echo done");
+  });
 });
 
 describe("summarizeApiError", () => {

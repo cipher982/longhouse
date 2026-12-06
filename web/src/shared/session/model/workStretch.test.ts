@@ -55,6 +55,56 @@ describe("foldWork", () => {
     ];
     expect(shape(items)).toEqual(["message", "work:1", "message", "work:1", "message", "work:1", "message"]);
   });
+
+  it("groups 3 or more consecutive standalone task_notification notices, leaves 1-2 separate, and never folds waiting notices", () => {
+    const notice = (taskId: string, idx: number) =>
+      item("system", {
+        interaction_kind: "provider_notification",
+        timestamp: `2026-12-02T10:00:0${idx}Z`,
+        task_notification: {
+          task_id: taskId,
+          status: "completed",
+          summary: `Background command "echo ${idx}" completed (exit code 0)`,
+        },
+      });
+    const waiting = () =>
+      item("system", {
+        interaction_kind: "provider_notification",
+        timestamp: "2026-12-02T10:00:00Z",
+        waiting_background_agents: 3,
+      });
+
+    expect(shape([waiting(), notice("t1", 1), notice("t2", 2)])).toEqual([
+      "provider_notification",
+      "provider_notification",
+      "provider_notification",
+    ]);
+
+    const folded = fold([waiting(), notice("t1", 1), notice("t2", 2), notice("t3", 3)]);
+    expect(folded.map((e) => (e.kind === "work" ? `work:${e.stretch.items.length}` : e.item.kind))).toEqual([
+      "provider_notification",
+      "work:3",
+    ]);
+  });
+
+  it("suppresses a redundant waiting_background_agents row right after a pending turn-end with the same count", () => {
+    const items = [
+      say("Normalizer split shipped.", {
+        timestamp: "2026-12-02T10:00:00Z",
+        turn_end: {
+          duration_ms: 2_000,
+          ended_at: "2026-12-02T10:00:00Z",
+          pending_background_agents: 3,
+        },
+      }),
+      item("system", {
+        interaction_kind: "provider_notification",
+        timestamp: "2026-12-02T10:00:01Z",
+        waiting_background_agents: 3,
+      }),
+    ];
+    expect(buildTimelineModel(items).items.map((entry) => entry.kind)).toEqual(["message"]);
+  });
 });
 
 describe("heldReplies", () => {

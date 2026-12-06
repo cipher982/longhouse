@@ -212,16 +212,17 @@ export function providerNotification(item: TranscriptItem, recovered = false): s
       : "";
     const meta = summary.meta ? `<span class="tool-subtitle">${escapeHtml(summary.meta)}</span>` : "";
     const note = summary.note ? `<span class="task-notice-note">${escapeHtml(summary.note)}</span>` : "";
+    const kindChip = summary.kind ? `<span class="task-stream-kind">${escapeHtml(summary.kind)}</span>` : "";
     if (!summary.result) {
       return `
         <div class="tool row notice static task-notice" data-testid="session-task-notification">
-          <div class="tool-head">${statusDot}<span class="tool-title">${escapeHtml(summary.title)}</span>${meta}${note}</div>
+          <div class="tool-head">${statusDot}${kindChip}<span class="tool-title">${escapeHtml(summary.title)}</span>${meta}${note}</div>
         </div>
       `;
     }
     return `
         <details class="tool row notice task-notice" data-testid="session-task-notification" data-open-key="${escapeHtml(item.id)}">
-          <summary>${statusDot}<span class="tool-title">${escapeHtml(summary.title)}</span>${meta}${note}</summary>
+          <summary>${statusDot}${kindChip}<span class="tool-title">${escapeHtml(summary.title)}</span>${meta}${note}</summary>
           <div class="details-body"><pre><code>${escapeHtml(summary.result)}</code></pre></div>
         </details>
       `;
@@ -231,7 +232,7 @@ export function providerNotification(item: TranscriptItem, recovered = false): s
     const unit = count === 1 ? "agent" : "agents";
     return `
         <div class="tool row notice static waiting-agents" data-testid="session-waiting-background-agents">
-          <div class="tool-head"><span class="waiting-agents-icon">*</span><span class="tool-title">Waiting for ${count} background ${unit} to finish</span></div>
+          <div class="tool-head"><span class="task-notice-dot status-waiting" aria-hidden="true"></span><span class="tool-title">Waiting for ${count} background ${unit} to finish</span></div>
         </div>
       `;
   }
@@ -307,7 +308,16 @@ export function renderItem(item: TranscriptItem, index: number, recovered = fals
   template.innerHTML = html.trim();
   const root = template.content.firstElementChild;
   if (!root) return html;
-  const turnEndHtml = `<div class="turn-end" data-testid="session-turn-end">✻ ${escapeHtml(item.turnEnd.label)} · ${escapeHtml(item.turnEnd.doneAt)}</div>`;
+  const isPending = item.turnEnd.tone === "pending";
+  const prefix = isPending
+    ? '<span class="turn-end-dot" aria-hidden="true"></span>'
+    : "✻ ";
+  const parts = [escapeHtml(item.turnEnd.label)];
+  if (item.turnEnd.doneAt) {
+    parts.push(escapeHtml(item.turnEnd.doneAt));
+  }
+  const pendingClass = isPending ? " turn-end--pending" : "";
+  const turnEndHtml = `<div class="turn-end${pendingClass}" data-testid="session-turn-end">${prefix}${parts.join(" · ")}</div>`;
   // Never bury .turn-end inside <details>, otherwise a collapsed tool or
   // reasoning row hides the turn duration footer. Multi-root items also emit
   // .turn-end as a trailing sibling node (supported by reconcile.ts).

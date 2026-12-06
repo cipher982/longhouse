@@ -247,8 +247,8 @@ def test_status_phrase_is_none_without_a_tool():
 @pytest.mark.parametrize(
     ("kinds", "count", "counted"),
     [
-        ({"subagent": 2, "shell": 1}, 3, "2 subagents · 1 command"),
-        ({"subagent": 1}, 1, "1 subagent"),
+        ({"subagent": 2, "shell": 1}, 3, "2 agents · 1 command"),
+        ({"subagent": 1}, 1, "1 agent"),
         ({"shell": 3}, 3, "3 commands"),
         ({"monitor": 1, "subagent": 0}, 1, "1 monitor"),
         ({}, 2, "2 background tasks"),

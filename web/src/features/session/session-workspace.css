@@ -1234,21 +1234,20 @@ button.timeline-pane__status-chip:hover {
   background: transparent;
 }
 .tl-reasoning--notice div.tl-reasoning__head .tl-reasoning__label {
-  overflow: visible;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tl-reasoning--notice .tl-reasoning__time {
   margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.62;
   transition: opacity 140ms ease;
 }
 @media (hover: hover) and (pointer: fine) {
-  .tl-reasoning--notice .tl-reasoning__time {
-    opacity: 0;
-  }
   .tl-reasoning--notice:hover .tl-reasoning__time,
   .tl-reasoning--notice:focus-within .tl-reasoning__time {
-    opacity: 0.72;
+    opacity: 0.9;
   }
 }
 @media (max-width: 640px) {
@@ -4646,6 +4645,13 @@ button.timeline-pane__status-chip:hover {
   border-radius: 999px;
   flex-shrink: 0;
   background: var(--color-intent-success);
+}
+.tl-task-notice__dot--waiting {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--color-text-secondary);
+}
+.tl-turn-end--pending .tl-turn-end__icon {
+  color: var(--color-text-secondary);
 }
 .tl-task-notice.is-status-failed .tl-task-notice__dot,
 .tl-task-notice.is-status-killed .tl-task-notice__dot,

@@ -334,6 +334,7 @@ def project_served_session_state_facts(
             lease_valid_until=control.valid_until,
         )
     delegation = _with_transcript_background_tasks(delegation, catalog_facts=catalog_facts, control=control, now=normalized_now)
+    delegation = _with_active_child_sessions(delegation, catalog_facts=catalog_facts, now=normalized_now)
     return assemble_session_state_facts(
         mode=served_mode,
         disposition=shadow.disposition,
@@ -1218,7 +1219,7 @@ def _project_delegation_task(item: Mapping[str, Any], children: Mapping[str, Any
         id=item["id"],
         kind=item["kind"],
         status=item["status"],
-        description=item.get("description"),
+        description=item.get("description") or _text(child.get("description")),
         agent_type=_text(item.get("agent_type")) or _text(child.get("agent_type")),
         model=_text(item.get("model")) or _text(child.get("model")),
         is_fork=is_fork_val,
@@ -1232,6 +1233,8 @@ def _project_delegation_task(item: Mapping[str, Any], children: Mapping[str, Any
         assistant_messages=int(child["assistant_messages"]) if child.get("assistant_messages") is not None else None,
         tool_calls=int(child["tool_calls"]) if child.get("tool_calls") is not None else None,
         registered_at=_optional_wire_datetime(item.get("registered_at"), "registered_at"),
+        last_live_observed_at=_optional_wire_datetime(item.get("last_live_observed_at"), "last_live_observed_at"),
+        internal=item.get("internal") if isinstance(item.get("internal"), bool) else None,
         ended_at=_optional_wire_datetime(item.get("ended_at"), "ended_at"),
         native_progress=SessionDelegationProgress(**progress_raw) if progress_raw is not None else None,
     )
@@ -1282,12 +1285,14 @@ def _project_delegation(
     items = None
     if isinstance(raw_items, list):
         raw_items = _registry_items_with_lifecycle(raw_items, registry=value, observed_at=observed_at, heads=heads)
-        count = len(raw_items)
-        kinds = {}
-        for item in raw_items:
-            kind = item["kind"]
-            kinds[kind] = kinds.get(kind, 0) + 1
         items = [_project_delegation_task(item, children) for item in raw_items]
+        count = 0
+        kinds = {}
+        for item in items:
+            if item.internal:
+                continue
+            count += 1
+            kinds[item.kind] = kinds.get(item.kind, 0) + 1
     raw_recent = value.get("recent_items")
     recent_items = [_project_delegation_task(item, children) for item in raw_recent] if isinstance(raw_recent, list) else None
     if count == 0 and valid_until <= now:
@@ -1375,6 +1380,91 @@ def _with_transcript_background_tasks(
         source="transcript",
         observed_at=max((item.started_at for item in items if item.started_at is not None), default=now),
         valid_until=control.valid_until,
+    )
+
+
+def _with_active_child_sessions(
+    delegation: SessionDelegationFacts,
+    *,
+    catalog_facts: Mapping[str, Any],
+    now: datetime,
+) -> SessionDelegationFacts:
+    """Project live child subagent sessions onto delegation when no provider registry speaks.
+
+    Providers without a native background-task registry (Codex, OpenCode, OMP,
+    Antigravity) still maintain authoritative parent->child session rows with
+    live activity heads or unfinished-transcript clocks. A live provider
+    delegation registry, empty or not, always takes precedence.
+    """
+    if delegation.items is not None or delegation.state == "pending":
+        return delegation
+    raw_children = catalog_facts.get("active_child_sessions")
+    if not isinstance(raw_children, list) or not raw_children:
+        return delegation
+
+    items: list[SessionDelegationTaskResponse] = []
+    observed_times: list[datetime] = []
+    valid_untils: list[datetime] = []
+    for child in raw_children:
+        if not isinstance(child, Mapping):
+            continue
+        cid = _text(child.get("session_id"))
+        live_status = _text(child.get("live_status"))
+        if not cid or live_status not in {"running", "waiting"}:
+            continue
+        child_valid_until = _optional_wire_datetime(child.get("live_valid_until"), "live_valid_until")
+        if child_valid_until is None or child_valid_until <= now:
+            continue
+        valid_untils.append(child_valid_until)
+        child_observed = _optional_wire_datetime(child.get("live_observed_at"), "live_observed_at") or _optional_wire_datetime(
+            child.get("last_activity_at"), "last_activity_at"
+        )
+        if child_observed is not None:
+            observed_times.append(child_observed)
+
+        progress_raw: dict[str, Any] = {"status": live_status}
+        if child_observed is not None:
+            progress_raw["observed_at"] = child_observed
+        if _text(child.get("live_current_tool")):
+            progress_raw["current_tool"] = _text(child.get("live_current_tool"))
+        if _text(child.get("live_step_label")):
+            progress_raw["step_label"] = _text(child.get("live_step_label"))
+        for int_key in ("tokens", "context_tokens", "context_window", "duration_ms"):
+            if type(child.get(int_key)) is int and int(child[int_key]) >= 0:
+                progress_raw[int_key] = int(child[int_key])
+
+        items.append(
+            SessionDelegationTaskResponse(
+                id=cid,
+                kind="subagent",
+                status=live_status,
+                description=_text(child.get("description")) or _text(child.get("summary_title")),
+                agent_type=_text(child.get("agent_type")),
+                model=_text(child.get("model")),
+                is_fork=child.get("is_fork") if isinstance(child.get("is_fork"), bool) else None,
+                parent_agent_id=_text(child.get("parent_agent_id")),
+                spawn_depth=child.get("spawn_depth") if type(child.get("spawn_depth")) is int else None,
+                started_at=_optional_wire_datetime(child.get("started_at"), "started_at"),
+                last_activity_at=_optional_wire_datetime(child.get("last_activity_at"), "last_activity_at"),
+                session_id=cid,
+                user_messages=int(child["user_messages"]) if child.get("user_messages") is not None else None,
+                assistant_messages=int(child["assistant_messages"]) if child.get("assistant_messages") is not None else None,
+                tool_calls=int(child["tool_calls"]) if child.get("tool_calls") is not None else None,
+                native_progress=SessionDelegationProgress(**progress_raw),
+            )
+        )
+
+    if not items or not valid_untils:
+        return delegation
+    return SessionDelegationFacts(
+        state="pending",
+        count=len(items),
+        kinds={"subagent": len(items)},
+        items=items,
+        recent_items=delegation.recent_items,
+        source="child_sessions",
+        observed_at=max(observed_times, default=now),
+        valid_until=max(valid_untils),
     )
 
 

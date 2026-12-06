@@ -19,6 +19,8 @@ export interface WorkStretch {
   calls: ToolInteraction[];
   /** Nothing but thoughts so far. */
   thoughts: number;
+  /** Consecutive standalone task notices grouped together (>= 3 in one turn). */
+  taskNotices: number;
   failed: ToolInteraction[];
   running: ToolInteraction[];
   /** Background tasks that reported failing inside it. */
@@ -38,6 +40,12 @@ export interface FoldOptions {
 const isTaskNotice = (item: TimelineItem) =>
   item.kind === "provider_notification" && Boolean(item.event.task_notification);
 
+/** Single-event standalone task notice eligible for >= 3 consecutive grouping (already-grouped multi-event streams and batched notices stay visible). */
+const isStandaloneTaskNotice = (item: TimelineItem) =>
+  isTaskNotice(item) &&
+  !(item.kind === "provider_notification" && item.stream && item.stream.length > 1) &&
+  !(item.kind === "provider_notification" && item.event.task_notification?.additional_items?.length);
+
 const isCall = (item: TimelineItem) =>
   (item.kind === "tool" && !isHumanInteraction(item.interaction)) || item.kind === "activity_group";
 
@@ -47,42 +55,80 @@ export function stretchCalls(items: readonly TimelineItem[]): ToolInteraction[] 
   );
 }
 
+/** Minimum consecutive standalone task notices before folding into a group. */
+const STANDALONE_TASK_NOTICE_GROUP_MIN = 3;
+
 export function foldWork(items: readonly TimelineItem[], options: FoldOptions = {}): FoldedItem[] {
   const out: FoldedItem[] = [];
   let run: TimelineItem[] = [];
   let start = 0;
+  let noticeRun: Array<{ item: TimelineItem; index: number }> = [];
   // Keyed on what it follows: its own first row changes when rows commit out of order.
   let after = "start";
 
+  const makeStretch = (stretchItems: TimelineItem[], keyAfter: string): WorkStretch => {
+    const calls = stretchCalls(stretchItems);
+    return {
+      key: `work:${keyAfter}`,
+      items: stretchItems,
+      calls,
+      thoughts: stretchItems.filter((item) => item.kind === "reasoning").length,
+      taskNotices: stretchItems.filter(isTaskNotice).length,
+      failed: calls.filter(isToolInteractionFailed),
+      running: calls.filter(isToolInteractionRunning),
+      failedTasks: stretchItems
+        .flatMap((item) => (item.kind === "provider_notification" ? (item.stream ?? [item.event]) : []))
+        .filter((event) => event.task_notification?.status === "failed").length,
+    };
+  };
+
+  const flushNoticeRun = () => {
+    if (noticeRun.length === 0) return;
+    if (noticeRun.length >= STANDALONE_TASK_NOTICE_GROUP_MIN) {
+      out.push({
+        kind: "work",
+        index: noticeRun[0].index,
+        stretch: makeStretch(
+          noticeRun.map((entry) => entry.item),
+          `notices:${after}`,
+        ),
+      });
+    } else {
+      for (const entry of noticeRun) {
+        out.push({ kind: "item", item: entry.item, index: entry.index });
+      }
+    }
+    after = timelineItemIdentity(noticeRun[noticeRun.length - 1].item);
+    noticeRun = [];
+  };
+
   const flush = () => {
+    flushNoticeRun();
     if (run.length === 0) return;
-    const calls = stretchCalls(run);
     out.push({
       kind: "work",
       index: start,
-      stretch: {
-        key: `work:${after}`,
-        items: run,
-        calls,
-        thoughts: run.filter((item) => item.kind === "reasoning").length,
-        failed: calls.filter(isToolInteractionFailed),
-        running: calls.filter(isToolInteractionRunning),
-        failedTasks: run
-          .flatMap((item) => (item.kind === "provider_notification" ? (item.stream ?? [item.event]) : []))
-          .filter((event) => event.task_notification?.status === "failed").length,
-      },
+      stretch: makeStretch(run, after),
     });
     run = [];
   };
 
   items.forEach((item, index) => {
-    const folds =
-      isCall(item) ||
-      item.kind === "reasoning" ||
-      (run.length > 0 && (isTaskNotice(item) || options.isMechanical?.(item, index)));
-    if (folds) {
+    if (run.length > 0 && (isCall(item) || item.kind === "reasoning" || isTaskNotice(item) || options.isMechanical?.(item, index))) {
+      run.push(item);
+      return;
+    }
+    if (isCall(item) || item.kind === "reasoning") {
+      flushNoticeRun();
       if (run.length === 0) start = index;
       run.push(item);
+      return;
+    }
+    if (isStandaloneTaskNotice(item)) {
+      // Buffer consecutive standalone single-event task notices: 1-2 stay
+      // individual rows; 3+ in the same stretch without a message, waiting row,
+      // or multi-event task stream between them fold.
+      noticeRun.push({ item, index });
       return;
     }
     flush();

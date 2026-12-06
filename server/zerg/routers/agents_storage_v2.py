@@ -359,6 +359,23 @@ def _select_provider_title(facts: list[dict[str, Any]]) -> tuple[str, str] | Non
         title = sanitize_timeline_title(fact["payload"]["title"], max_words=6)
         if title:
             return title, "provider"
+
+    # Subagent sidecars (e.g. Claude agent-*.meta.json) carry a concise
+    # provider-authored description; freeze it as the child's provider anchor
+    # so subagent sessions never inherit raw prompt boilerplate as their title.
+    for fact in sorted(
+        (fact for fact in facts if fact["kind"] == "delegation.metadata"),
+        key=lambda fact: int(fact["source_position"]),
+    ):
+        payload = fact.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else payload
+        raw_desc = (meta.get("description") or meta.get("agent_nickname")) if isinstance(meta, dict) else None
+        if isinstance(raw_desc, str) and raw_desc.strip():
+            title = sanitize_timeline_title(raw_desc, max_words=10)
+            if title:
+                return title, "provider"
     return None
 
 

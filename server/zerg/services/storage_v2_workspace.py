@@ -725,6 +725,83 @@ def _page_items(
                     continue
             deduped_items.append(item)
         items = deduped_items
+
+    # Claude writes queue-operation task-notifications for subagent-owned
+    # background shells/monitors into the parent JSONL. Filter them at
+    # projection time (keeping the parser line-local) iff the notice carries a
+    # tool_use_id that belongs to no parent tool call and does not name a child
+    # agent completion.
+    if str(getattr(session, "provider", "") or "").strip().lower() == "claude":
+        parent_tool_call_ids: set[str] = {
+            str(event["tool_call_id"]) for event in events if event.get("role") in {"assistant", "tool"} and event.get("tool_call_id")
+        }
+        known_child_ids: set[str] = set()
+        for fact in facts:
+            kind = fact.get("kind")
+            payload = fact.get("payload")
+            if not isinstance(payload, Mapping):
+                continue
+            if kind == "delegation.task_notification":
+                # Non-queue-operation notices (user-origin copies) belong to the parent.
+                entries_in_fact = task_notification_entries(payload)
+                for entry in entries_in_fact:
+                    if str(entry.get("stream_kind") or "").strip().lower() == "agent":
+                        tid = entry.get("task_id")
+                        if isinstance(tid, str) and tid.strip():
+                            known_child_ids.add(tid.strip())
+                    if str(entry.get("source") or "").strip().lower() != "queue_operation":
+                        tuid = entry.get("tool_use_id")
+                        if isinstance(tuid, str) and tuid.strip():
+                            parent_tool_call_ids.add(tuid.strip())
+            elif kind == "delegation.spawn":
+                spawn_children = payload.get("children")
+                if isinstance(spawn_children, list):
+                    for child in spawn_children:
+                        if not isinstance(child, Mapping):
+                            continue
+                        ptci = child.get("parent_tool_call_id")
+                        if isinstance(ptci, str) and ptci.strip():
+                            parent_tool_call_ids.add(ptci.strip())
+                        psid = child.get("provider_session_id")
+                        if isinstance(psid, str) and psid.strip():
+                            known_child_ids.add(psid.strip())
+            elif kind == "tool.intent":
+                tci = payload.get("tool_call_id")
+                if isinstance(tci, str) and tci.strip():
+                    parent_tool_call_ids.add(tci.strip())
+                intent_items = payload.get("items")
+                if isinstance(intent_items, list):
+                    for entry in intent_items:
+                        if isinstance(entry, Mapping):
+                            etci = entry.get("tool_call_id")
+                            if isinstance(etci, str) and etci.strip():
+                                parent_tool_call_ids.add(etci.strip())
+        delegation_state = getattr(getattr(session, "session_state", None), "delegation", None)
+        if delegation_state is not None:
+            for d_item in (delegation_state.items or []) + (delegation_state.recent_items or []):
+                if getattr(d_item, "kind", None) in {"subagent", "teammate"} and getattr(d_item, "id", None):
+                    known_child_ids.add(str(d_item.id))
+
+        has_subagents = bool(known_child_ids)
+        if has_subagents:
+            owned_items: list[dict[str, object]] = []
+            for item in items:
+                ev = item.get("event")
+                tn = ev.get("task_notification") if isinstance(ev, Mapping) else None
+                if isinstance(tn, Mapping) and tn.get("source") == "queue_operation":
+                    entries = task_notification_entries(tn)
+                    if entries and all(
+                        isinstance(entry.get("tool_use_id"), str)
+                        and entry["tool_use_id"].strip()
+                        and entry["tool_use_id"].strip() not in parent_tool_call_ids
+                        and str(entry.get("stream_kind") or "").strip().lower() != "agent"
+                        and str(entry.get("task_id") or "").strip() not in known_child_ids
+                        for entry in entries
+                    ):
+                        continue
+                owned_items.append(item)
+            items = owned_items
+
     return items, turn_ends
 
 

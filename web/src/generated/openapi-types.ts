@@ -4744,6 +4744,11 @@ export interface components {
              * @enum {string}
              */
             outcome: "completed" | "aborted" | "interrupted";
+            /**
+             * Pending Background Agents
+             * @description Count of background agents still running when this turn ended, when reported
+             */
+            pending_background_agents?: number | null;
         };
         /**
          * Lifecycle
@@ -7265,6 +7270,10 @@ export interface components {
             tool_calls?: number | null;
             /** Registered At */
             registered_at?: string | null;
+            /** Last Live Observed At */
+            last_live_observed_at?: string | null;
+            /** Internal */
+            internal?: boolean | null;
             native_progress?: components["schemas"]["SessionDelegationProgress"] | null;
             /** Ended At */
             ended_at?: string | null;
@@ -10419,6 +10428,11 @@ export interface components {
              * @description Signal source that closed the turn (e.g. turn_duration, stop_hook_summary)
              */
             source?: string | null;
+            /**
+             * Pending Background Agents
+             * @description Count of background agents still running when this turn ended, when reported by the provider
+             */
+            pending_background_agents?: number | null;
         };
         /**
          * UnrecognizedShape
@@ -10474,6 +10488,11 @@ export interface components {
              * @description How context_window was resolved: 'native' when provider telemetry supplies it or 'derived' from a non-ambiguous lookup, else null
              */
             context_window_source?: ("native" | "derived") | null;
+            /**
+             * Compaction Threshold
+             * @description Provider auto-compaction token threshold when natively reported, distinct from model context_window
+             */
+            compaction_threshold?: number | null;
             /**
              * Output Tokens
              * @description Output tokens on that response

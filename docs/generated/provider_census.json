@@ -1519,6 +1519,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_delegation_reconciliation.py",
+      "providers": [
+        "claude",
+        "cursor"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_dense_index.py",
       "providers": [
         "claude",
@@ -3024,6 +3031,13 @@
       "providers": [
         "claude",
         "codex"
+      ]
+    },
+    {
+      "path": "server/zerg/services/storage_v2_workspace.py",
+      "providers": [
+        "claude",
+        "cursor"
       ]
     },
     {

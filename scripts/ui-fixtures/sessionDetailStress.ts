@@ -3034,6 +3034,7 @@ export function buildSessionClaudeFidelityFixture(): SessionDetailFixture {
       effort: "high",
       context_tokens: 130_000,
       context_window: 1_000_000,
+      compaction_threshold: 500_000,
       used_percent: 13,
       cost_usd: 53.89,
       cumulative_duration_ms: 28_860_000,
@@ -3290,6 +3291,15 @@ export function buildSessionClaudeFidelityFixture(): SessionDetailFixture {
         result: "Uploaded internal TestFlight build 0.1.81 without warnings.",
       },
     } as Partial<AgentEvent>),
+    makeEvent(nextId++, "system", at("16:09:50"), {
+      interaction_kind: "provider_notification",
+      content_text: 'Background command "for i in $(seq 1 9); do s=$(gh run view 47703970893 -R cipher982/longhouse --json status -q .status); [ "$s" = completed ] &amp;&amp; break; sleep 60; done" completed (exit code 0)',
+      task_notification: {
+        task_id: "b4pdwhypv",
+        status: "completed",
+        summary: 'Background command "for i in $(seq 1 9); do s=$(gh run view 47703970893 -R cipher982/longhouse --json status -q .status); [ "$s" = completed ] &amp;&amp; break; sleep 60; done" completed (exit code 0)',
+      },
+    } as Partial<AgentEvent>),
     makeEvent(nextId++, "system", at("16:10:00"), {
       interaction_kind: "provider_notification",
       content_text: "API error (retry 1/4): Overloaded",
@@ -3314,6 +3324,7 @@ export function buildSessionClaudeFidelityFixture(): SessionDetailFixture {
         ended_at: at("16:11:40"),
         message_count: 10,
         outcome: "completed",
+        pending_background_agents: 3,
         stop_hook_summary: "Stop hook passed",
       },
     } as Partial<AgentEvent>),

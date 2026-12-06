@@ -72,7 +72,7 @@ describe("BackgroundTaskRoster", () => {
     };
 
     expect(summarizeBackgroundRoster(delegation.items!, 2)).toBe(
-      "2 agents (1 running, 1 waiting) · 1 shell · 1 monitor",
+      "2 agents (1 running, 1 waiting) · 1 command · 1 monitor",
     );
 
     render(
@@ -82,7 +82,7 @@ describe("BackgroundTaskRoster", () => {
     );
 
     const toggle = screen.getByTestId("session-background-roster-toggle");
-    expect(toggle).toHaveTextContent("2 agents (1 running, 1 waiting) · 1 shell · 1 monitor");
+    expect(toggle).toHaveTextContent("2 agents (1 running, 1 waiting) · 1 command · 1 monitor");
     expect(screen.queryByTestId("session-background-roster-list")).not.toBeInTheDocument();
 
     fireEvent.click(toggle);
@@ -97,11 +97,59 @@ describe("BackgroundTaskRoster", () => {
     expect(rows[1]).toHaveAttribute("data-spawn-depth", "1");
     expect(rows[1]).toHaveTextContent("fork");
     expect(rows[1]).toHaveTextContent("Searching");
-    expect(rows[2]).toHaveAttribute("data-task-kind", "shell");
+    expect(rows[2]).toHaveAttribute("data-task-kind", "command");
     expect(rows[3]).toHaveAttribute("data-task-kind", "monitor");
 
     const link = within(rows[0]).getByRole("link", { name: "Waiting on bench terminal output" });
     expect(link).toHaveAttribute("href", "/timeline/sess-child-1");
+  });
+
+  it("hides internal tasks and nests child commands under their owning agent", () => {
+    const nowMs = Date.parse("2026-04-15T16:12:00Z");
+    const delegation: SessionStateFacts["delegation"] = {
+      state: "pending",
+      count: 1,
+      items: [
+        {
+          id: "agent-w2",
+          kind: "subagent",
+          status: "waiting",
+          agent_type: "general-purpose",
+          description: "W2: normalizer own binary",
+          started_at: "2026-04-15T16:10:00Z",
+          session_id: "sess-w2",
+        },
+        {
+          id: "cmd-nested",
+          kind: "shell",
+          status: "running",
+          parent_agent_id: "w2",
+          description: "gh run view 47703970893",
+          started_at: "2026-04-15T16:11:00Z",
+        },
+        {
+          id: "internal-prompt-suggestion",
+          kind: "subagent",
+          status: "running",
+          description: "prompt_suggestion",
+          internal: true,
+        } as NonNullable<NonNullable<SessionStateFacts["delegation"]>["items"]>[number],
+      ],
+    };
+
+    expect(summarizeBackgroundRoster(delegation.items!, 0)).toBe("1 agent (waiting)");
+    render(
+      <MemoryRouter>
+        <BackgroundTaskRoster delegation={delegation} pendingBackgroundAgentCount={0} nowMs={nowMs} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByTestId("session-background-roster-toggle"));
+    const rows = within(screen.getByTestId("session-background-roster-list")).getAllByTestId("session-background-roster-item");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("W2: normalizer own binary");
+    expect(rows[0]).toHaveTextContent("Waiting on 1 command");
+    expect(rows[1]).toHaveAttribute("data-spawn-depth", "1");
+    expect(rows[1]).toHaveAttribute("data-task-kind", "command");
   });
 
   it("shows fallback count when only pendingBackgroundAgentCount is present", () => {

@@ -582,11 +582,33 @@ def claude_provider_system_record(raw_json: Any) -> bool:
     return raw.get("isMeta") is True and not _claude_native_local_command_meta_record(raw)
 
 
+_XML_ENTITY_RE = re.compile(r"&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);")
+_XML_NAMED_ENTITIES = {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'"}
+
+
+def _decode_xml_entities(text: str) -> str:
+    """Single-pass decode of standard XML entities; leaves unknown entities verbatim."""
+    if "&" not in text:
+        return text
+
+    def _replace(match: re.Match[str]) -> str:
+        token = match.group(1)
+        if token in _XML_NAMED_ENTITIES:
+            return _XML_NAMED_ENTITIES[token]
+        try:
+            code = int(token[2:], 16) if token.startswith(("#x", "#X")) else int(token[1:])
+            return chr(code) if 0 < code <= 0x10FFFF and not (0xD800 <= code <= 0xDFFF) else match.group(0)
+        except ValueError:
+            return match.group(0)
+
+    return _XML_ENTITY_RE.sub(_replace, text)
+
+
 def _claude_task_tag_value(body: str, tag: str) -> str | None:
     match = re.search(rf"<{tag}>\s*(.*?)\s*</{tag}>", body, re.DOTALL)
     if match is None:
         return None
-    value = " ".join(match.group(1).split())
+    value = " ".join(_decode_xml_entities(match.group(1)).split())
     return value[:2_000] or None
 
 

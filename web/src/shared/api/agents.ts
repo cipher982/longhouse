@@ -118,6 +118,8 @@ export interface AgentSession {
     context_window?: number | null;
     /** How context_window was resolved: native provider telemetry or derived lookup. */
     context_window_source?: "native" | "derived" | null;
+    /** Provider auto-compaction token threshold when natively reported, distinct from context_window. */
+    compaction_threshold?: number | null;
     output_tokens: number;
     thinking_tokens?: number | null;
     used_percent?: number | null;
@@ -554,6 +556,8 @@ export interface AgentEventTurnEnd {
   /** Codex and Claude report how the turn ended. */
   outcome?: "completed" | "aborted" | "interrupted" | "error" | (string & {});
   stop_hook_summary?: string | null;
+  /** Background agents still running when this turn ended, when reported. */
+  pending_background_agents?: number | null;
 }
 
 export interface AgentSessionLastTurn {
@@ -562,6 +566,7 @@ export interface AgentSessionLastTurn {
   event_id?: string | null;
   outcome?: "completed" | "aborted" | "interrupted" | "error" | (string & {});
   stop_hook_summary?: string | null;
+  pending_background_agents?: number | null;
 }
 
 export interface AgentEventInputOrigin {

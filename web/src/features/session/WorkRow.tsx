@@ -42,7 +42,9 @@ export function WorkRow({
             ? plural(calls.length, "action")
             : thoughts > 0
               ? plural(thoughts, "thought")
-              : plural(stretch.items.length, "item")}
+              : stretch.taskNotices > 0
+                ? plural(stretch.taskNotices, "background update")
+                : plural(stretch.items.length, "item")}
         </span>
         {failed > 0 ? <span className="tl-work__failed">{failed} failed</span> : null}
         {running.length > 0 ? <span className="tl-work__running">{running.length} running</span> : null}

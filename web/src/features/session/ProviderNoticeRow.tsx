@@ -204,7 +204,7 @@ function SingleNoticeRow({
         data-row-kind="provider-notification"
       >
         <div className="tl-reasoning__head">
-          <span className="tl-reasoning__chev tl-waiting-agents__glyph" aria-hidden="true">*</span>
+          <span className="tl-task-notice__dot tl-task-notice__dot--waiting" aria-hidden="true" />
           <span className="tl-reasoning__label">{label}</span>
           <span className="tl-reasoning__summary" />
           <span className="tl-reasoning__time" title={formatTime(event.timestamp)}>{formatTime(event.timestamp)}</span>
@@ -255,6 +255,7 @@ function SingleNoticeRow({
       >
         <span className={`tl-reasoning__chev${expanded ? " is-open" : ""}`} aria-hidden="true">›</span>
         <span className="tl-task-notice__dot" aria-hidden="true" />
+        {summary.kind ? <span className="tl-task-stream__kind">{summary.kind}</span> : null}
         <span className="tl-reasoning__label">{summary.title}</span>
         {summary.meta ? <span className="tl-task-notice__meta">{summary.meta}</span> : null}
         {summary.note ? <span className="tl-task-notice__note">{summary.note}</span> : null}
@@ -262,8 +263,8 @@ function SingleNoticeRow({
       </button>
     ) : (
       <div className="tl-reasoning__head">
-        <span className="tl-reasoning__chev" aria-hidden="true">•</span>
         <span className="tl-task-notice__dot" aria-hidden="true" />
+        {summary.kind ? <span className="tl-task-stream__kind">{summary.kind}</span> : null}
         <span className="tl-reasoning__label">{summary.title}</span>
         {summary.meta ? <span className="tl-task-notice__meta">{summary.meta}</span> : null}
         {summary.note ? <span className="tl-task-notice__note">{summary.note}</span> : null}

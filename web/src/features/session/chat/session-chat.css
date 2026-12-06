@@ -1003,7 +1003,8 @@
   background: rgba(255, 255, 255, 0.048);
 }
 
-.session-background-roster__row-button {
+.session-background-roster__row-button,
+.session-background-roster__row-link {
   appearance: none;
   display: flex;
   flex-direction: column;
@@ -1015,14 +1016,17 @@
   color: inherit;
   font: inherit;
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
 }
 
-.session-background-roster__row-button:focus {
+.session-background-roster__row-button:focus,
+.session-background-roster__row-link:focus {
   outline: none;
 }
 
-.session-background-roster__row-button:focus-visible {
+.session-background-roster__row-button:focus-visible,
+.session-background-roster__row-link:focus-visible {
   outline: 1px solid rgba(240, 168, 84, 0.45);
   outline-offset: 2px;
   border-radius: 6px;
@@ -1382,9 +1386,9 @@
   padding: 2px 9px;
   border-radius: 999px;
 }
-/* Opened detail floats over the transcript. */
+/* Opened detail floats over the transcript whether mounted in the lead slot or chips. */
 .session-chat-live__panel,
-.session-chat-composer__chips .session-background-roster__list {
+.session-chat-composer__head .session-background-roster__list {
   position: absolute;
   right: 0;
   bottom: calc(100% + 10px);
