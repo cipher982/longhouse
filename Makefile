@@ -434,6 +434,9 @@ test-engine: test-engine-omp-helm ## Rust engine tests (~20s; TEST=filter runs o
 	@# on a 4-CPU CI guest). The integration tests need the binaries, so this
 	@# leaves longhouse-engine in place for the projection-failure proof below.
 	$(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) --bins --tests --no-run
+	@# The hosted normalizer bin compiles no tests (its module list cannot hold them); this fails when a
+	@# module the render path needs is missing from engine/src/normalizer.rs, before the image build does.
+	python3 scripts/build/cargo.py exec -- check --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) --bin longhouse-normalizer
 	@# --bins is load-bearing: engine/src/longhouse.rs is a second bin
 	@# target holding launch_managed_claude/opencode/codex, and every cargo test
 	@# in this repo passed only --bin longhouse-engine, so its tests -- including

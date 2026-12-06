@@ -91,8 +91,8 @@ echo "Resolving authenticated storage-v2 machine identity..." >&2
 SHIP_MACHINE_ID="$(resolve_ship_machine_id "$API_URL" "$LONGHOUSE_DEVICE_TOKEN")"
 
 echo "Running hosted mixed live/archive shipper bench against $API_URL" >&2
-# Hosted Live QA passes the engine from the runtime image under test (built at
-# the same commit); a local run builds one.
+# A caller may pass an engine; otherwise this builds one from the checkout (the runtime
+# image carries only longhouse-normalizer).
 if [[ -n "${LONGHOUSE_ENGINE_BIN:-}" ]]; then
   engine_binary="$LONGHOUSE_ENGINE_BIN"
   [[ -x "$engine_binary" ]] || { echo "LONGHOUSE_ENGINE_BIN is not executable: $engine_binary" >&2; exit 1; }

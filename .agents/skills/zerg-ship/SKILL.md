@@ -37,7 +37,7 @@ dogfood deploy is schema-affecting: the control plane stops the tenant, takes a
 recovery point of the databases (content-addressed object stores are referenced,
 not copied), runs migrations, and if the candidate fails before reopen it restores
 the recovery point and restarts the old image. The
-planner decides this from the diff; an agent never has to. A schema deploy stops david010
+planner decides this from the diff; an agent never has to. A schema deploy stops the dogfood tenant
 for the recovery point and migration, so it never starts during working hours: outside the
 quiet window (repository variable `DOGFOOD_SCHEMA_WINDOW`, default
 `02:00-06:00 America/Chicago`) the run summary says "Schema deploy to dogfood is WAITING",

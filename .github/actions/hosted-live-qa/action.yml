@@ -154,34 +154,17 @@ runs:
           fi
         } >> "$GITHUB_STEP_SUMMARY"
         rm -f "$RUNNER_TEMP/qa-live.log"
-    # The bench runs the longhouse-engine the runtime image under test ships (docker/runtime.dockerfile,
-    # engine-builder stage, same commit), not a fresh cargo build.
+    # The runtime image carries only longhouse-normalizer, so the bench compiles the engine from the
+    # checkout under test (the same commit as the image) instead of copying one out of it.
     - name: Run hosted mixed live/archive shipper bench
       id: hosted_shipper_bench
       continue-on-error: true
       if: always() && steps.qa_live.outcome == 'success'
       env:
         QA_IMAGE: ${{ steps.prepare.outputs.image }}
-        IMAGE_UNDER_TEST: ${{ inputs.image_ref }}
-        EXPECTED_SHA: ${{ inputs.sha }}
       shell: bash
       run: |
-        set -euo pipefail
-        engine="$(mktemp -d "$RUNNER_TEMP/engine-under-test.XXXXXX")"
-        container="$(docker create --platform linux/amd64 "$IMAGE_UNDER_TEST")"
-        trap 'docker rm --force "$container" >/dev/null; rm -rf "$engine"' EXIT
-        docker cp "$container:/usr/local/bin/longhouse-engine" "$engine/longhouse-engine"
-        commit="$(docker run --rm --network none --entrypoint /usr/local/bin/longhouse-engine "$IMAGE_UNDER_TEST" build-identity --json | jq -r .commit)"
-        [[ "$commit" == "$EXPECTED_SHA" ]] || { echo "::error::The image's engine was built from $commit, not $EXPECTED_SHA" >&2; exit 1; }
-        # The tests come from the commit under test, which may predate --engine-binary
-        # (d52ac3cab): a rollback target's test-isolation.py rejects unknown flags, and
-        # the bench then measured its own build of the engine anyway.
-        engine_args=()
-        if grep -q -- '"--engine-binary"' scripts/qa/test-isolation.py; then
-          engine_args=(--engine-binary "$engine/longhouse-engine")
-        fi
-        .qa-tools/scripts/qa/run-hosted-target.sh hosted-shipper-mixed-bench "CONTROL_PLANE_ADMIN_TOKEN SMOKE_RUNTIME_TOKEN" \
-          "${engine_args[@]}"
+        .qa-tools/scripts/qa/run-hosted-target.sh hosted-shipper-mixed-bench "CONTROL_PLANE_ADMIN_TOKEN SMOKE_RUNTIME_TOKEN"
     - name: Validate cohort journey contracts
       id: cohort_contracts
       # Never touches the QA instance.
