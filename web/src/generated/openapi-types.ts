@@ -424,11 +424,14 @@ export interface paths {
         post?: never;
         /**
          * Delete User Session
-         * @description Delete one of the caller's sessions from every store that can be reached.
+         * @description Delete one of the caller's sessions from every store.
          *
          *     A caller who cannot prove ownership gets 404 whether the session never
          *     existed, belongs to someone else, or was already deleted. Distinguishing
          *     those would turn a guessed UUID into an existence oracle.
+         *
+         *     Existing export archives are removed too: each is a full copy of the
+         *     caller's transcripts, including this session.
          */
         delete: operations["delete_user_session_user_data_sessions__session_id__delete"];
         options?: never;
@@ -448,9 +451,76 @@ export interface paths {
         post?: never;
         /**
          * Delete User Account Data
-         * @description Delete every session of the caller's that can be reached owner-scoped.
+         * @description Delete everything the caller has, then ask for the hosted workspace to be removed.
+         *
+         *     Needs a sign-in from the last 10 minutes (``reauth_required``), and the
+         *     account email typed exactly. Every store is purged before the control plane
+         *     is asked to remove the workspace, so a slow or failed removal never leaves
+         *     transcripts behind; retrying after a failure is safe.
          */
         delete: operations["delete_user_account_data_user_data_account_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/user-data/exports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List User Exports */
+        get: operations["list_user_exports_user_data_exports_get"];
+        put?: never;
+        /**
+         * Start User Export
+         * @description Start building a zip of everything the caller has. One runs at a time.
+         *
+         *     A full copy of every transcript is a credential-grade secret, so this needs
+         *     a recent sign-in like minting a device token does.
+         */
+        post: operations["start_user_export_user_data_exports_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/user-data/exports/{export_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get User Export */
+        get: operations["get_user_export_user_data_exports__export_id__get"];
+        put?: never;
+        post?: never;
+        /** Delete User Export */
+        delete: operations["delete_user_export_user_data_exports__export_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/user-data/exports/{export_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download User Export
+         * @description The finished zip. Owner-only; gone once it expires (24 hours after it is ready).
+         */
+        get: operations["download_user_export_user_data_exports__export_id__download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3535,6 +3605,11 @@ export interface components {
              * @description Must be true. Account data deletion is immediate and irreversible.
              */
             confirm: boolean;
+            /**
+             * Confirmation
+             * @description The account email, typed by the person. Must match the signed-in account.
+             */
+            confirmation: string;
         };
         /** AccountDeletionResponse */
         AccountDeletionResponse: {
@@ -3568,6 +3643,23 @@ export interface components {
             live_rows_removed: number;
             /** Search Indexes Removed */
             search_indexes_removed: number;
+            /** Archive Rows Deleted */
+            archive_rows_deleted: number;
+            /** Archive Files Removed */
+            archive_files_removed: number;
+            /** Tiers */
+            tiers: components["schemas"]["TierStatusResponse"][];
+            /** Exports Removed */
+            exports_removed: number;
+            /** Device Tokens Revoked */
+            device_tokens_revoked: number;
+            /**
+             * Workspace Removal
+             * @description requested, not_applicable, or failed
+             */
+            workspace_removal: string;
+            /** Workspace Removal Detail */
+            workspace_removal_detail: string;
         };
         /**
          * ActivityRecency
@@ -4325,6 +4417,39 @@ export interface components {
              * @default false
              */
             has_more: boolean;
+        };
+        /** ExportStatusResponse */
+        ExportStatusResponse: {
+            /** Export Id */
+            export_id: string;
+            /**
+             * State
+             * @description queued, running, ready, failed or expired
+             */
+            state: string;
+            /** Created At */
+            created_at: string;
+            /** Sessions Total */
+            sessions_total: number;
+            /** Sessions Done */
+            sessions_done: number;
+            /** Files Written */
+            files_written: number;
+            /** Bytes Written */
+            bytes_written: number;
+            /** Finished At */
+            finished_at?: string | null;
+            /** Expires At */
+            expires_at?: string | null;
+            /** Zip Bytes */
+            zip_bytes?: number | null;
+            /** Error */
+            error?: string | null;
+            /**
+             * Download Url
+             * @description Present only while the archive is ready and unexpired. Owner-only.
+             */
+            download_url?: string | null;
         };
         /**
          * FactHeadDiagnostic
@@ -7040,6 +7165,12 @@ export interface components {
             live_rows_removed: number;
             /** Search Index Removed */
             search_index_removed: boolean;
+            /** Archive Rows Deleted */
+            archive_rows_deleted: number;
+            /** Archive Files Removed */
+            archive_files_removed: number;
+            /** Tiers */
+            tiers: components["schemas"]["TierStatusResponse"][];
         };
         /** SessionDispositionFacts */
         SessionDispositionFacts: {
@@ -9771,6 +9902,24 @@ export interface components {
          * @enum {string}
          */
         TerminalReason: "session_ended" | "user_closed" | "bridge_stop" | "provider_exit" | "process_gone" | "owner_gone" | "host_expired" | "provider_signal" | "unknown";
+        /** TierStatusResponse */
+        TierStatusResponse: {
+            /**
+             * Name
+             * @description live_catalog, search_index, object_store, media_objects, archive_database, archive_files or backups
+             */
+            name: string;
+            /**
+             * State
+             * @description deleted, nothing_there, incomplete, or ages_out (backups only)
+             */
+            state: string;
+            /**
+             * Detail
+             * @default
+             */
+            detail: string;
+        };
         /** TimelineBadgePresentationResponse */
         TimelineBadgePresentationResponse: {
             /**
@@ -11313,6 +11462,137 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountDeletionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_user_exports_user_data_exports_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportStatusResponse"][];
+                };
+            };
+        };
+    };
+    start_user_export_user_data_exports_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportStatusResponse"];
+                };
+            };
+        };
+    };
+    get_user_export_user_data_exports__export_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                export_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_user_export_user_data_exports__export_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                export_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_user_export_user_data_exports__export_id__download_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                export_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

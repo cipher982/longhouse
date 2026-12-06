@@ -17,10 +17,13 @@ every object that will ever exist for the session; enumerating before it (what
 this service used to do) leaves anything committed in the gap on disk forever,
 fenced from serving but never removed.
 
-*Say what is still there.* Stores this process cannot reach owner-scoped are
-named in the report's ``partial`` list and drop ``complete`` to false, rather
-than being skipped quietly. A deletion endpoint that leaves data behind without
-saying so is worse than none.
+*Say what is still there.* Anything left behind is named in the report's
+``partial`` list and drops ``complete`` to false, rather than being skipped
+quietly. Each store also gets a row in ``tiers`` so a caller can show progress
+per store. The archive tier (``archive_purge``) re-reads its stores after
+deleting and reports what it still finds. Backups are the one tier that is not
+purged here: they age out by retention policy, and the report says so instead of
+claiming they are gone.
 """
 
 from __future__ import annotations
@@ -38,6 +41,8 @@ from uuid import uuid4
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.client import CatalogUnavailable
+from zerg.services.archive_purge import ArchivePurgeResult
+from zerg.services.archive_purge import purge_archive_sessions
 from zerg.services.catalogd_supervisor import get_catalogd_client
 from zerg.services.raw_object_workers import storage_v2_root
 from zerg.services.searchd_supervisor import get_searchd_client
@@ -54,19 +59,13 @@ DELETION_RPC_TIMEOUT_SECONDS = 10.0
 _PURGE_PAGE = 500
 _SESSION_PAGE = 500
 
-# The Runtime Host keeps a second, older copy of the same transcripts: the
-# archive database (``events``, ``source_lines``, ``archive_chunks`` and the
-# other session-keyed tables under ``zerg.models.agents``), its content-addressed
-# archive media blobs, and the per-session archive chunk directory. Nothing
-# writes it any more -- ``POST /agents/ingest`` answers 426 and transcripts land
-# through storage-v2 -- but nothing in this service or in
-# ``storage.session.delete.v2`` removes what is already there either: catalogd
-# owns the live database only. Until an archive purge exists, every deletion of
-# a pre-storage-v2 session is incomplete and has to say so.
-_ARCHIVE_TIER_UNREACHABLE = (
-    "your transcript rows in the archive database were not deleted: events, source_lines, "
-    "archive_chunks, the archive media blobs, and the per-session archive chunk directory are a "
-    "separate store that this endpoint does not yet purge"
+# Off-site backups are encrypted snapshots this process cannot edit. They keep
+# a deleted transcript until retention rotates the snapshot out. The numbers come
+# from control-plane/docs/specs/backup-posture.md; change both together.
+BACKUP_RETENTION_NOTE = (
+    "Encrypted off-site backups of hosted workspaces are not edited. Snapshots keep 14 daily, 8 weekly, "
+    "12 monthly and 2 annual copies, so deleted data can remain in a backup for up to about two years. "
+    "Deleted data is never restored into the service."
 )
 
 
@@ -89,6 +88,15 @@ class SessionNotFound(DataDeletionError):
 
 
 @dataclass
+class TierStatus:
+    """One store's state after a deletion: ``deleted``, ``nothing_there``, ``incomplete`` or ``ages_out``."""
+
+    name: str
+    state: str
+    detail: str = ""
+
+
+@dataclass
 class SessionDeletionReport:
     """What actually went away for one session. Counts only, never content."""
 
@@ -102,8 +110,11 @@ class SessionDeletionReport:
     manifest_rows_retired: int = 0
     live_rows_removed: int = 0
     search_index_removed: bool = False
+    archive_rows_deleted: int = 0
+    archive_files_removed: int = 0
     complete: bool = False
     partial: list[str] = field(default_factory=list)
+    tiers: list[TierStatus] = field(default_factory=list)
 
 
 @dataclass
@@ -120,8 +131,11 @@ class AccountDeletionReport:
     manifest_rows_retired: int = 0
     live_rows_removed: int = 0
     search_indexes_removed: int = 0
+    archive_rows_deleted: int = 0
+    archive_files_removed: int = 0
     complete: bool = False
     partial: list[str] = field(default_factory=list)
+    tiers: list[TierStatus] = field(default_factory=list)
 
 
 async def delete_session_data(*, session_id: UUID, owner_id: int) -> SessionDeletionReport:
@@ -176,6 +190,7 @@ async def delete_account_data(*, owner_id: int) -> AccountDeletionReport:
                 session_id=str(row["session_id"]),
                 owner_id=owner_id,
                 already_deleted=bool(row.get("deleted")),
+                purge_archive=False,
             )
             report.sessions_deleted += 1
             report.raw_objects_deleted += session_report.raw_objects_deleted
@@ -192,10 +207,13 @@ async def delete_account_data(*, owner_id: int) -> AccountDeletionReport:
         after_session_id = str(rows[-1]["session_id"])
         if page.get("has_more") is not True:
             break
-    if _ARCHIVE_TIER_UNREACHABLE not in partial:
-        partial.append(_ARCHIVE_TIER_UNREACHABLE)
+    # Whole-account: sweep the archive tier for everything, including rows and
+    # directories no session id names any more.
+    archive = await asyncio.to_thread(purge_archive_sessions, None)
+    _fold_archive(report, archive, partial)
     report.partial = partial
     report.complete = not partial
+    report.tiers = _build_tiers(report, archive, partial=partial)
     logger.warning(
         "Deleted account data owner=%s sessions=%d raw_objects=%d render_objects=%d media_objects=%d "
         "bytes=%d manifests_retired=%d live_rows=%d search_indexes=%d complete=%s partial=%d",
@@ -212,6 +230,66 @@ async def delete_account_data(*, owner_id: int) -> AccountDeletionReport:
         len(report.partial),
     )
     return report
+
+
+def _archive_owner_ids(session_id: str) -> set[str]:
+    from zerg.database import get_session_factory
+    from zerg.services.archive_transcript import archive_owning_session_ids
+
+    try:
+        with get_session_factory()() as db:
+            return archive_owning_session_ids(db, session_id) | {session_id}
+    except Exception:  # noqa: BLE001 - the session itself is always purged
+        logger.exception("could not resolve child sessions for archive purge session=%s", session_id)
+        return {session_id}
+
+
+def _fold_archive(report: Any, archive: ArchivePurgeResult, partial: list[str]) -> None:
+    report.archive_rows_deleted += archive.total_rows_deleted
+    report.archive_files_removed += archive.chunk_directories_removed + archive.attachment_directories_removed + archive.media_blobs_deleted
+    report.object_bytes_deleted += archive.bytes_freed
+    for error in archive.errors:
+        if error not in partial:
+            partial.append(error)
+    for name, count in sorted(archive.remaining.items()):
+        note = f"the archive store still holds {count} {name.replace('_', ' ')} after deletion"
+        if note not in partial:
+            partial.append(note)
+    if archive.media_blobs_retained_shared:
+        note = (
+            f"{archive.media_blobs_retained_shared} archive media blob(s) are still referenced by another session, so their bytes were kept"
+        )
+        if note not in partial:
+            partial.append(note)
+
+
+def _build_tiers(report: Any, archive: ArchivePurgeResult, *, partial: list[str]) -> list[TierStatus]:
+    """One row per store, so a caller can show progress and name what is left."""
+
+    def state(done: bool, touched: bool, *, markers: tuple[str, ...]) -> tuple[str, str]:
+        notes = [note for note in partial if any(marker in note for marker in markers)]
+        if notes:
+            return "incomplete", "; ".join(notes)
+        return ("deleted" if touched else "nothing_there"), ""
+
+    live_state, live_detail = state(True, bool(report.live_rows_removed or report.manifest_rows_retired), markers=("catalog",))
+    search_flag = report.search_index_removed if isinstance(report, SessionDeletionReport) else bool(report.search_indexes_removed)
+    search_state, search_detail = state(True, search_flag, markers=("search index",))
+    object_touched = bool(report.raw_objects_deleted or report.render_objects_deleted)
+    object_state, object_detail = state(True, object_touched, markers=("object file",))
+    media_state, media_detail = state(True, bool(report.media_objects_deleted), markers=("media object", "media file"))
+    db_state, db_detail = state(True, bool(archive.total_rows_deleted), markers=("archive database", "archive store still holds"))
+    files_touched = bool(archive.chunk_directories_removed or archive.attachment_directories_removed or archive.media_blobs_deleted)
+    files_state, files_detail = state(True, files_touched, markers=("archive files", "archive media", "directories"))
+    return [
+        TierStatus("live_catalog", live_state, live_detail),
+        TierStatus("search_index", search_state, search_detail),
+        TierStatus("object_store", object_state, object_detail),
+        TierStatus("media_objects", media_state, media_detail),
+        TierStatus("archive_database", db_state, db_detail),
+        TierStatus("archive_files", files_state, files_detail),
+        TierStatus("backups", "ages_out", BACKUP_RETENTION_NOTE),
+    ]
 
 
 def _require_catalog() -> CatalogClient:
@@ -244,8 +322,13 @@ async def _delete_owned_session(
     session_id: str,
     owner_id: int,
     already_deleted: bool,
+    purge_archive: bool = True,
 ) -> SessionDeletionReport:
-    """Delete one already-owner-proven session: fence, then remove the bytes."""
+    """Delete one already-owner-proven session: fence, then remove the bytes.
+
+    ``purge_archive`` is off for the account walk, which sweeps the whole
+    archive tier once at the end instead of once per session.
+    """
 
     report = SessionDeletionReport(session_id=session_id, already_deleted=already_deleted)
 
@@ -316,8 +399,16 @@ async def _delete_owned_session(
         if media_unverifiable:
             report.partial.append(f"{media_unverifiable} media file(s) did not match their content hash and were left in place")
 
-    report.partial.append(_ARCHIVE_TIER_UNREACHABLE)
+    # 4. The archive tier: the older transcript store (database rows, chunk
+    #    directories, archive media, attachments). Resolve child sessions whose
+    #    archive chunks are still keyed by their own id before rows disappear.
+    archive = ArchivePurgeResult()
+    if purge_archive:
+        archive_ids = await asyncio.to_thread(_archive_owner_ids, session_id)
+        archive = await asyncio.to_thread(purge_archive_sessions, archive_ids)
+        _fold_archive(report, archive, report.partial)
     report.complete = not report.partial
+    report.tiers = _build_tiers(report, archive, partial=report.partial)
     logger.warning(
         "Deleted session data session=%s owner=%s raw_objects=%d render_objects=%d media_objects=%d "
         "bytes=%d manifests_retired=%d live_rows=%d search_index=%s complete=%s partial=%d",
@@ -473,6 +564,8 @@ __all__ = [
     "DataDeletionUnavailable",
     "SessionDeletionReport",
     "SessionNotFound",
+    "TierStatus",
+    "BACKUP_RETENTION_NOTE",
     "delete_account_data",
     "delete_session_data",
 ]

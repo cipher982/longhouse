@@ -152,35 +152,50 @@ export default function PrivacyPage() {
             expires on a timer today.
           </p>
           <p>
-            Deleting removes data from the live service. Copies can survive in off-site backups
-            until those backups rotate out, and we don't restore deleted data from them.
+            Deleting removes data from the live service right away. Encrypted off-site backups are
+            the exception. We keep 14 daily, 8 weekly, 12 monthly and 2 annual snapshots, so
+            deleted data can stay in a backup for up to about two years. We don't restore deleted
+            data into the service.
           </p>
           <p>
             Account and billing records are kept while the account exists, and billing records for
             as long as Stripe and tax rules require after it closes.
           </p>
 
-          <h2>Deleting Your Data</h2>
-          <p>Deletion is partly manual right now. Concretely:</p>
+          <h2>Exporting and Deleting Your Data</h2>
+          <p>Both are in the app under Settings, on the Your data page.</p>
           <ul>
             <li>
-              <strong>In the app</strong> — revoke device tokens under Settings, and delete any share
-              links you created.
+              <strong>Export</strong>: builds one zip of your session transcripts, images and
+              session details. It runs in the background and shows its progress. The download is
+              only for you, and we delete it 24 hours after it is ready.
             </li>
             <li>
-              <strong>By email</strong> — to delete a session, your whole history, or your entire
-              account, email <a href="mailto:support@longhouse.ai">support@longhouse.ai</a> from the
-              address on the account. We do it and confirm back within 7 days.
+              <strong>Delete your account</strong>: you sign in again and type your account email.
+              We then delete every session, transcript, image and search entry, and check each
+              store is empty. Your connected machines are cut off, so none can send sessions back.
+              On hosted Longhouse we also cancel your subscription and remove your workspace and its
+              data folder. The page shows the result for each store. If a store could not be
+              emptied, it says so and you can run the deletion again.
+            </li>
+            <li>
+              <strong>A single session</strong>: the app has no button for this yet. Email{" "}
+              <a href="mailto:support@longhouse.ai">support@longhouse.ai</a> from the address on the
+              account. We delete that session the same way and confirm back within 7 days.
+            </li>
+            <li>
+              <strong>Devices and share links</strong>: revoke device tokens under Settings, and
+              delete any share links you created.
             </li>
           </ul>
           <p>
-            There is no self-serve "delete my account" button yet. We would rather tell you that
-            than point you at a settings page that doesn't have one.
+            Backups are covered above: they are not edited, and they expire on the schedule given
+            there.
           </p>
 
           <h2>Your Other Rights</h2>
           <ul>
-            <li><strong>Access</strong> your data through the timeline</li>
+            <li><strong>Access</strong> your data in the timeline, and <strong>export</strong> all of it from Settings</li>
             <li><strong>Revoke</strong> a machine's device tokens at any time in Settings &rarr; Devices</li>
           </ul>
 

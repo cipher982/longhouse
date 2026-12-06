@@ -96,15 +96,16 @@ export default function TermsPage() {
 
           <h2>Data Retention and Deletion</h2>
           <p>
-            We keep your sessions until you delete them or ask us to. Nothing expires on a timer.
-            There is no delete button in the app yet, so requests go to{" "}
+            We keep your sessions until you delete them. Nothing expires on a timer. You can delete
+            your whole account in Settings, on the Your data page. For a single session, email{" "}
             <a href="mailto:support@longhouse.ai">support@longhouse.ai</a> from the account's email
-            address, and we run them within 7 days.
+            address and we run it within 7 days.
           </p>
           <p>
-            The deletion itself is immediate. It removes the session from the live service — the
-            catalog rows, the search index and its embeddings, and the stored transcript bytes —
-            and it reports anything it could not reach rather than claiming everything is gone.
+            The deletion itself is immediate. It removes the data from the live service: the
+            catalog rows, the search index and its embeddings, and the stored transcript bytes and
+            images. It reports anything it could not remove rather than claiming everything
+            is gone.
             Off-site backups are the exception: a snapshot taken before you deleted still holds
             the data until that snapshot rotates out, and we don't restore deleted data. Because
             transcripts routinely capture live credentials, rotate any secret that appeared in one
@@ -139,8 +140,8 @@ export default function TermsPage() {
           <h2>Ending It</h2>
           <p>
             You can stop using the service at any time, and close your account whenever you want by
-            emailing us — there is no self-serve close button yet, so the request goes through{" "}
-            <a href="mailto:support@longhouse.ai">support@longhouse.ai</a>. We can suspend or
+            deleting it in Settings, on the Your data page. On hosted Longhouse that also cancels
+            your subscription and removes your workspace. You can export your data there first. We can suspend or
             close an account that breaks these terms, or that puts the service or other users at
             risk. Except for abuse severe enough to need an immediate stop, we will tell you why and
             give you a chance to get your data out.

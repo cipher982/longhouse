@@ -38,6 +38,7 @@ export const QUERY_KEY_ROOTS = [
   "session-lock",
   "session-subagents",
   "speed",
+  "user-data",
 ] as const;
 
 export type QueryKeyRoot = (typeof QUERY_KEY_ROOTS)[number];

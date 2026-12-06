@@ -199,6 +199,9 @@ export default function DevicesPage() {
         title="Device Tokens"
         description="Manage tokens that authenticate CLI tools with this Longhouse instance."
       />
+      <p>
+        <a href="/settings/data">Export or delete your data</a>
+      </p>
 
       {connectOutcome && (
         <div className="token-reveal" role="status">

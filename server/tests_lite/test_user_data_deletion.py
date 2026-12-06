@@ -36,8 +36,17 @@ from zerg.storage_v2.render_objects import RenderObjectSpec
 from zerg.storage_v2.render_objects import RenderRecord
 from zerg.storage_v2.render_objects import seal_render_object
 
+from tests_lite._archive_tier_fixture import make_archive_tier
+
 DELETION_TEST_RPC_TIMEOUT_SECONDS = 5.0
 TENANT = "tenant-a"
+
+
+@pytest.fixture(autouse=True)
+def archive_tier(tmp_path, monkeypatch):
+    """Every deletion here also runs the archive purge, against an empty archive unless a test seeds it."""
+
+    return make_archive_tier(tmp_path / "archive-tier", monkeypatch)
 
 
 def _socket_root(prefix: str) -> Path:
@@ -46,7 +55,15 @@ def _socket_root(prefix: str) -> Path:
     return root
 
 
-def _commit_params(object_root: Path, *, session_id: UUID, owner_id: str, now: datetime) -> tuple[dict, object, object]:
+def _commit_params(
+    object_root: Path,
+    *,
+    session_id: UUID,
+    owner_id: str,
+    now: datetime,
+    text: str = "delete me",
+    thread_id: str | None = None,
+) -> tuple[dict, object, object]:
     source_epoch = uuid4()
     generation_id = uuid4()
     opaque_source_id = f"machine-agent/{source_epoch}.jsonl"
@@ -62,7 +79,7 @@ def _commit_params(object_root: Path, *, session_id: UUID, owner_id: str, now: d
             range_kind="record_ordinal",
             range_start=0,
             range_end=1,
-            records=(RawRecord(source_position=0, data=b"delete me"),),
+            records=(RawRecord(source_position=0, data=text.encode()),),
         ),
     )
     sealed_render = seal_render_object(
@@ -84,8 +101,8 @@ def _commit_params(object_root: Path, *, session_id: UUID, owner_id: str, now: d
                     source_position=0,
                     event_subordinal=0,
                     role="user",
-                    content_text="delete me",
-                    thread_id=str(uuid4()),
+                    content_text=text,
+                    thread_id=thread_id or str(uuid4()),
                     branch_kind="head",
                     raw_record_ordinal=0,
                 ),
@@ -253,7 +270,13 @@ async def test_session_deletion_removes_media_bytes_and_reports_what_it_left(tmp
         assert report.complete is False
         assert any("media object(s) are still referenced" in note for note in report.partial)
         assert any("search index" in note for note in report.partial)
-        assert any("archive database" in note for note in report.partial)
+        # The archive tier is purged and re-read now, so it never shows up as unreachable.
+        assert not any("archive" in note for note in report.partial)
+        tiers = {tier.name: tier.state for tier in report.tiers}
+        assert tiers["archive_database"] == "nothing_there"
+        assert tiers["object_store"] == "deleted"
+        assert tiers["search_index"] == "incomplete"
+        assert tiers["backups"] == "ages_out"
 
         # Repeating the delete is safe and says so; nothing is left to remove.
         again = await delete_session_data(session_id=session_id, owner_id=42)

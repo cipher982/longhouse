@@ -885,6 +885,16 @@ class RevokeAllResponse(BaseModel):
     revoked: int = Field(..., description="How many valid tokens were revoked")
 
 
+async def revoke_all_owner_tokens(*, owner_id: int, db: Session | None) -> int:
+    """Revoke every live device token of one owner. Returns how many."""
+    live = [token for token in await _load_owner_tokens(owner_id=owner_id, include_revoked=False, db=db) if token.is_valid]
+    revoked = 0
+    for token in live:
+        if await _revoke_owned_token(owner_id=owner_id, token_id=UUID(token.id), db=db):
+            revoked += 1
+    return revoked
+
+
 @router.post("/tokens/revoke-all", response_model=RevokeAllResponse)
 async def revoke_all_device_tokens(
     db: Session | None = Depends(_auth_compat_db),
@@ -897,11 +907,7 @@ async def revoke_all_device_tokens(
     """
     refuse_device_credential(current_user, action="revoke all device tokens")
     owner_id = int(current_user.id)
-    live = [token for token in await _load_owner_tokens(owner_id=owner_id, include_revoked=False, db=db) if token.is_valid]
-    revoked = 0
-    for token in live:
-        if await _revoke_owned_token(owner_id=owner_id, token_id=UUID(token.id), db=db):
-            revoked += 1
+    revoked = await revoke_all_owner_tokens(owner_id=owner_id, db=db)
     logger.warning("Revoked all %s live device token(s) of user %s", revoked, owner_id)
     return RevokeAllResponse(revoked=revoked)
 

@@ -27,6 +27,7 @@ import { loadDocsRoutes, loadMachinesPage, loadSessionDetailPage } from "./route
 const ProfilePage = lazy(() => import("@/features/auth/ProfilePage"));
 const SettingsPage = lazy(() => import("@/features/auth/SettingsPage"));
 const DevicesPage = lazy(() => import("@/features/machines/DevicesPage"));
+const DataSettingsPage = lazy(() => import("@/features/auth/DataSettingsPage"));
 const MachinesPage = lazy(loadMachinesPage);
 const MachineDetailPage = lazy(() => import("@/features/machines/MachineDetailPage"));
 const SessionsPage = lazy(() => import("@/features/timeline/SessionsPage"));
@@ -290,6 +291,14 @@ export function buildAppRoutes({ demoMode, singleTenant: _singleTenant }: Routin
                 element: (
                   <ErrorBoundary>
                     <DevicesPage />
+                  </ErrorBoundary>
+                ),
+              },
+              {
+                path: "/settings/data",
+                element: (
+                  <ErrorBoundary>
+                    <DataSettingsPage />
                   </ErrorBoundary>
                 ),
               },
