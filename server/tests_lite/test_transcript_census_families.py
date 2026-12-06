@@ -316,7 +316,7 @@ def test_cursor_store_catalog_holds_every_block_combination_both_readers_have_a_
     from tests_lite.test_cursor_transcript import _write_store
     from zerg.services.cursor_transcript import decode_store_db
 
-    engine_arms = _arms("storage_v2_shipper/cursor_store_source.rs", "render_cursor_records")
+    engine_arms = _arms("normalize/cursor.rs", "render_cursor_records")
     assert engine_arms == set(CURSOR_STORE_BLOCKS)
     assert _store_reader_arms() == engine_arms
     family = _catalog("cursor")["families"][0]
@@ -325,7 +325,7 @@ def test_cursor_store_catalog_holds_every_block_combination_both_readers_have_a_
     assert set(family["segments"][2]) == engine_arms | {STRING}
 
     # A message with no content has no blocks, and both readers then render nothing.
-    assert "_ => Vec::new()," in _rust_function("storage_v2_shipper/cursor_store_source.rs", "cursor_message_blocks")
+    assert "_ => Vec::new()," in _rust_function("normalize/cursor.rs", "cursor_message_blocks")
     assert set(_catalog("cursor")["families"][2]["segments"][1]) == roles
 
     messages = []

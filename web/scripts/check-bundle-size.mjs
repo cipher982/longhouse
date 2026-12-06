@@ -56,11 +56,19 @@ const distAssetsDir = path.join(distDir, 'assets');
 // cap). Zero web/package.json dependency changes since f59d3c311; growth sits
 // in lazy app chunks. Same margin rule: jsTotalGzip 505.0 + 16.6 = 521.6 ->
 // 525 KiB; totalGzip 565.4 + 16.6 = 582.0 -> 585 KiB.
+//
+// Re-measured 2026-12-06 (CI run 47705020630, 09125e694): 524.0 KiB JS total
+// gzip (+19.0 KiB since 2026-11-28), 148.2 KiB entry JS (+5.8 KiB), 63.0 KiB
+// CSS (+2.7 KiB), 587.0 KiB combined (+21.6 KiB, 2.0 KiB over the 585 KiB
+// cap) after the lazy data export/delete settings page and import status.
+// No dependency added since the last re-measure. Same margin rule:
+// jsTotalGzip 524.0 + 16.6 = 540.6 -> 545 KiB; totalGzip 587.0 + 16.6 =
+// 603.6 -> 605 KiB.
 const budgets = {
-  jsTotalGzip: 525 * 1024,
+  jsTotalGzip: 545 * 1024,
   entryGzip: 160 * 1024,
   cssTotalGzip: 70 * 1024,
-  totalGzip: 585 * 1024,
+  totalGzip: 605 * 1024,
   largestJsGzip: 280 * 1024,
 };
 

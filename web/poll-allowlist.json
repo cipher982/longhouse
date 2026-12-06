@@ -22,6 +22,11 @@
       "reason": "iOS transcript web view (submitted breathe, running dot). Not yet moved to a heartbeat; ships through the iOS lane."
     },
     {
+      "file": "src/features/auth/DataSettingsPage.tsx",
+      "refetchInterval": 1,
+      "reason": "Bounded wait: re-lists exports every 2 s only while an export zip is building, then stops."
+    },
+    {
       "file": "src/features/auth/ServiceUnavailable.tsx",
       "infiniteAnimation": 1,
       "reason": "Error page shown while the host is unreachable; nothing else is on screen."
