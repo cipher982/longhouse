@@ -17,6 +17,13 @@ from zerg.services.session_pubsub import publish_machines_update
 
 logger = logging.getLogger(__name__)
 
+# How long a user action waits for a Machine Agent that is not connected right
+# now. A Runtime Host restart drops every control channel, and the engine is
+# back within a second or so (2026-12-06: a Console send landed in the 0.4 s
+# between cube-ws reconnecting twice and failed "does not advertise
+# codex.turn_start"). Short enough that an offline machine still fails fast.
+CAPABILITY_RECONNECT_GRACE_SECONDS = 5.0
+
 
 @dataclass(frozen=True)
 class MachineControlConnectionInfo:
@@ -99,6 +106,34 @@ class MachineControlChannelRegistry:
         self._connections: dict[tuple[int, str], _MachineControlConnection] = {}
         self._pending: dict[str, _PendingCommand] = {}
         self._lock = asyncio.Lock()
+        self._changed = asyncio.Event()
+
+    def _notify_changed(self) -> None:
+        changed, self._changed = self._changed, asyncio.Event()
+        changed.set()
+
+    async def wait_supports(
+        self,
+        *,
+        owner_id: int,
+        device_id: str,
+        capability: str,
+        timeout: float = CAPABILITY_RECONNECT_GRACE_SECONDS,
+    ) -> bool:
+        """``supports``, but riding out a Machine Agent reconnect of up to ``timeout`` seconds."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            if self.supports(owner_id=owner_id, device_id=device_id, capability=capability):
+                return True
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return False
+            changed = self._changed
+            try:
+                await asyncio.wait_for(changed.wait(), remaining)
+            except TimeoutError:
+                return self.supports(owner_id=owner_id, device_id=device_id, capability=capability)
 
     async def register(
         self,
@@ -132,6 +167,7 @@ class MachineControlChannelRegistry:
                 websocket=websocket,
                 send_lock=asyncio.Lock(),
             )
+        self._notify_changed()
         logger.info("Registered machine control channel for owner=%s device=%s", owner_id, device_id)
         publish_machines_update(owner_id=owner_id, device_id=device_id, reason="connected")
 
@@ -173,6 +209,7 @@ class MachineControlChannelRegistry:
         # An engine repeats its readiness when nothing moved; only a real
         # change is worth rebuilding every open directory for.
         if changed:
+            self._notify_changed()
             publish_machines_update(owner_id=owner_id, device_id=device_id, reason="capabilities")
         return True
 
@@ -410,3 +447,11 @@ def get_machine_control_channel_registry() -> MachineControlChannelRegistry:
     if _registry is None:
         _registry = MachineControlChannelRegistry()
     return _registry
+
+
+async def capability_ready(registry: Any, *, owner_id: int, device_id: str, capability: str) -> bool:
+    """Whether ``device_id`` serves ``capability``, waiting out a brief reconnect when the registry can."""
+    wait = getattr(registry, "wait_supports", None)
+    if wait is None:
+        return bool(registry.supports(owner_id=owner_id, device_id=device_id, capability=capability))
+    return bool(await wait(owner_id=owner_id, device_id=device_id, capability=capability))

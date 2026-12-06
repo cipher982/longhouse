@@ -3293,6 +3293,36 @@ fn retain_surviving_codex_invocation(launch_id: &str) {
     }
 }
 
+/// `(pid, launch_id)` of every live Codex Console invocation whose claim
+/// already records its spawned process, so restart recovery can adopt it.
+fn adoptable_codex_worker_pids() -> HashSet<(u32, String)> {
+    let claims = match crate::turn_claims::default_registry().and_then(|r| r.list_all_shared()) {
+        Ok(claims) => claims,
+        Err(error) => {
+            tracing::warn!(%error, "Cannot read Codex claims at shutdown; stopping active workers");
+            return HashSet::new();
+        }
+    };
+    adoptable_codex_claims(claims.iter().map(|claim| claim.as_ref()))
+}
+
+fn adoptable_codex_claims<'a>(
+    claims: impl IntoIterator<Item = &'a crate::turn_claims::TurnClaim>,
+) -> HashSet<(u32, String)> {
+    claims
+        .into_iter()
+        .filter(|claim| {
+            claim.provider == "codex"
+                && claim.adapter.as_deref() == Some(CODEX_EXEC_ADAPTER)
+                && claim.state == "spawned"
+                && claim.invocation_close_event.is_none()
+                && claim.invocation_state.as_deref() != Some("closed")
+                && claim.process_group_id.is_some()
+        })
+        .filter_map(|claim| Some((claim.pid?, claim.launch_id.clone()?)))
+        .collect()
+}
+
 async fn shutdown_worker_process_group(child: &mut Child, pgid: Option<i32>) -> Result<()> {
     let outcome = crate::process_group::shutdown_owned_child(
         child,
@@ -3363,6 +3393,26 @@ async fn shutdown_codex_console_worker_pool_within(budget: Duration) {
     }
     let (workers, active_process_groups) = {
         let mut pool = console_worker_pool().lock().await;
+        // A Machine Agent restart is invisible to a running turn
+        // (console-session-lifecycle.md, item 5): a worker its claim already
+        // records as spawned is left running for the next engine to adopt by
+        // PID, start time and boot identity. The 2026-12-06 dogfood refresh
+        // killed a 30-minute Codex turn here while the new engine stood ready
+        // to adopt it. Only a worker no claim can name yet is stopped, since
+        // nothing could ever adopt or close it.
+        let adoptable = adoptable_codex_worker_pids();
+        pool.active_process_groups
+            .retain(|pid, (_, launch_id)| match launch_id.as_deref() {
+                Some(launch_id) if adoptable.contains(&(*pid, launch_id.to_string())) => {
+                    tracing::info!(
+                        pid,
+                        launch_id,
+                        "Leaving Codex Console worker running for the next Machine Agent to adopt"
+                    );
+                    false
+                }
+                _ => true,
+            });
         (
             std::mem::take(&mut pool.workers),
             pool.active_process_groups
@@ -6889,6 +6939,51 @@ for line in sys.stdin:
                 json!({"transport": CODEX_EXEC_RUNTIME_SOURCE}),
             )
             .unwrap();
+    }
+
+    #[test]
+    fn shutdown_leaves_only_claimed_spawned_workers_for_adoption() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = crate::turn_claims::TurnClaimRegistry::new(temp.path().join("claims"));
+        let spawned = "22222222-2222-4222-8222-222222222222";
+        let closed = "33333333-3333-4333-8333-333333333333";
+        let unbound = "66666666-6666-4666-8666-666666666666";
+        for (run_id, pid) in [(spawned, 4101), (closed, 4102), (unbound, 4103)] {
+            seed_codex_claim(&registry, run_id, Some(pid), Some("birth".into()));
+        }
+        for (run_id, pid, launch_id) in [
+            (spawned, 4101, "launch-live"),
+            (closed, 4102, "launch-closed"),
+        ] {
+            registry
+                .mark_spawned_invocation(
+                    run_id,
+                    pid,
+                    pid as i32,
+                    Some("birth".into()),
+                    CODEX_EXEC_ADAPTER,
+                    launch_id,
+                    None,
+                    "",
+                    "",
+                    json!({}),
+                )
+                .unwrap();
+        }
+        registry
+            .record_invocation_state(closed, "closed", 0)
+            .unwrap();
+        let claims: Vec<_> = [spawned, closed, unbound]
+            .iter()
+            .map(|run_id| registry.read(run_id).unwrap())
+            .collect();
+        let adoptable = adoptable_codex_claims(claims.iter());
+        assert!(adoptable.contains(&(4101, "launch-live".to_string())));
+        assert_eq!(
+            adoptable.len(),
+            1,
+            "only the live bound invocation survives: {adoptable:?}"
+        );
     }
 
     #[test]

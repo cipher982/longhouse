@@ -53,6 +53,7 @@ from zerg.services.directed_input_envelope import render_directed_input_envelope
 from zerg.services.live_catalog_timeline import list_live_catalog_sessions
 from zerg.services.live_catalog_timeline import read_live_catalog_session
 from zerg.services.live_catalog_timeline import stream_live_catalog_machine_sessions
+from zerg.services.machine_control_channel import capability_ready
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
 from zerg.services.machines_directory import provider_not_ready_detail
 from zerg.services.raw_object_workers import RawObjectWorkerError
@@ -904,7 +905,7 @@ async def create_console_session(
     provider = body.provider.strip().lower()
     capability = f"{provider}.turn_start"
     registry = get_machine_control_channel_registry()
-    if not registry.supports(owner_id=owner_id, device_id=body.device_id, capability=capability):
+    if not await capability_ready(registry, owner_id=owner_id, device_id=body.device_id, capability=capability):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={"code": "adapter_unavailable", "message": f"Machine Agent does not advertise {capability}"},

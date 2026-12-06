@@ -342,3 +342,31 @@ def test_machine_readiness_preserves_last_auth_failure_and_probe_state():
         }
 
     asyncio.run(_run())
+
+
+def test_capability_wait_rides_out_a_machine_agent_reconnect():
+    # 2026-12-06: a Console send landed in the 0.4 s between cube-ws dropping
+    # its control channel and registering again after a Runtime Host restart.
+    async def _run():
+        registry = MachineControlChannelRegistry()
+
+        async def reconnect():
+            await asyncio.sleep(0.05)
+            await registry.register(
+                owner_id=7,
+                device_id="cube-ws",
+                machine_name="cube-ws",
+                engine_build="abc123",
+                supports=["codex.turn_start"],
+                websocket=_FakeWebSocket(),
+            )
+
+        reconnecting = asyncio.create_task(reconnect())
+        ready = await registry.wait_supports(owner_id=7, device_id="cube-ws", capability="codex.turn_start", timeout=2)
+        await reconnecting
+        assert ready is True
+        # A machine that does not come back, or never serves the capability, still fails within the grace.
+        assert await registry.wait_supports(owner_id=7, device_id="cinder", capability="codex.turn_start", timeout=0.05) is False
+        assert await registry.wait_supports(owner_id=7, device_id="cube-ws", capability="pi.turn_start", timeout=0.05) is False
+
+    asyncio.run(_run())

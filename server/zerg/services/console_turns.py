@@ -216,6 +216,7 @@ async def interrupt_console_turn(
     """Interrupt the exact active Console invocation, never a Helm control path."""
 
     from zerg.services.catalogd_supervisor import get_catalogd_client
+    from zerg.services.machine_control_channel import capability_ready
     from zerg.services.machine_control_channel import get_machine_control_channel_registry
 
     turn: dict[str, object] | None
@@ -238,7 +239,7 @@ async def interrupt_console_turn(
         run_id = UUID(str(parked["run_id"]))
         capability = f"{provider}.invocation_close"
         control = registry or get_machine_control_channel_registry()
-        if not control.supports(owner_id=owner_id, device_id=device_id, capability=capability):
+        if not await capability_ready(control, owner_id=owner_id, device_id=device_id, capability=capability):
             raise ConsoleTurnUnavailable("no_active_turn", "Session has no active Console turn")
         response = await control.send_command(
             owner_id=owner_id,
@@ -305,7 +306,7 @@ async def interrupt_console_turn(
     run_id = UUID(str(turn["run_id"]))
     capability = f"{provider}.turn_interrupt"
     control = registry or get_machine_control_channel_registry()
-    if not control.supports(owner_id=owner_id, device_id=device_id, capability=capability):
+    if not await capability_ready(control, owner_id=owner_id, device_id=device_id, capability=capability):
         raise ConsoleTurnUnavailable("adapter_unavailable", f"Machine Agent does not advertise {capability}")
     response = await control.send_command(
         owner_id=owner_id,
@@ -362,6 +363,7 @@ async def console_steer_target(*, owner_id: int, session_id: UUID, registry=None
     """The running Console turn a steer would enter, or why there is none."""
 
     from zerg.services.catalogd_supervisor import get_catalogd_client
+    from zerg.services.machine_control_channel import capability_ready
     from zerg.services.machine_control_channel import get_machine_control_channel_registry
 
     client = get_catalogd_client()
@@ -382,7 +384,7 @@ async def console_steer_target(*, owner_id: int, session_id: UUID, registry=None
         raise ConsoleTurnUnavailable("steer_unsupported", f"{provider} Console cannot enter a running turn yet; nothing was sent.")
     control = registry or get_machine_control_channel_registry()
     capability = f"{provider}.turn_steer"
-    if not control.supports(owner_id=owner_id, device_id=device_id, capability=capability):
+    if not await capability_ready(control, owner_id=owner_id, device_id=device_id, capability=capability):
         raise ConsoleTurnUnavailable("adapter_unavailable", f"Machine Agent does not advertise {capability}")
     if with_attachments and not control.supports(owner_id=owner_id, device_id=device_id, capability=CONSOLE_STEER_ATTACHMENTS_CAPABILITY):
         raise ConsoleTurnUnavailable(
@@ -429,6 +431,7 @@ async def answer_console_pause_request(
     """Send an answer to the Machine Agent running the Console turn that asked."""
 
     from zerg.services.catalogd_supervisor import get_catalogd_client
+    from zerg.services.machine_control_channel import capability_ready
     from zerg.services.machine_control_channel import get_machine_control_channel_registry
 
     client = get_catalogd_client()
@@ -450,7 +453,7 @@ async def answer_console_pause_request(
     device_id = str(turn.get("device_id") or "").strip()
     control = registry or get_machine_control_channel_registry()
     capability = f"{provider}.answer_pause"
-    if not control.supports(owner_id=owner_id, device_id=device_id, capability=capability):
+    if not await capability_ready(control, owner_id=owner_id, device_id=device_id, capability=capability):
         return ConsolePauseAnswer(failure=("adapter_unavailable", f"Machine Agent does not advertise {capability}"))
     payload: dict[str, object] = {
         "provider": provider,
@@ -595,6 +598,7 @@ async def enqueue_catalog_console_turn(
             raise ConsoleTurnUnavailable("report_not_found", "The staged bug report was not found") from exc
 
     from zerg.services.catalogd_supervisor import get_catalogd_client
+    from zerg.services.machine_control_channel import capability_ready
     from zerg.services.machine_control_channel import get_machine_control_channel_registry
 
     client = get_catalogd_client()
@@ -703,7 +707,7 @@ async def enqueue_catalog_console_turn(
     capability = f"{provider}.turn_start"
     error_code = None
     error = None
-    if not control.supports(owner_id=owner_id, device_id=device_id, capability=capability):
+    if not await capability_ready(control, owner_id=owner_id, device_id=device_id, capability=capability):
         error_code = "adapter_unavailable"
         error = f"Machine Agent does not advertise {capability}"
     elif async_accept:
@@ -1027,6 +1031,7 @@ async def dispatch_catalog_claimed_turn(
     """Dispatch a turn already claimed by catalogd, used for FIFO wakeups."""
 
     from zerg.services.catalogd_supervisor import get_catalogd_client
+    from zerg.services.machine_control_channel import capability_ready
     from zerg.services.machine_control_channel import get_machine_control_channel_registry
 
     turn_id = UUID(str(turn["turn_id"]))
@@ -1044,7 +1049,7 @@ async def dispatch_catalog_claimed_turn(
     error_code = None
     error = None
     replayed_terminal_state = None
-    if not control.supports(owner_id=owner_id, device_id=device_id, capability=capability):
+    if not await capability_ready(control, owner_id=owner_id, device_id=device_id, capability=capability):
         error_code = "adapter_unavailable"
         error = f"Machine Agent does not advertise {capability}"
     else:
