@@ -67,7 +67,7 @@ import { useHeaderSlot } from "@/app/headerSlot";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
 import { useStoredState } from "@/shared/hooks/useStoredState";
 import { GaugeIcon } from "@/shared/ui/icons";
-import { SessionRailFrame } from "./rail/SessionRail";
+import { SESSION_RAIL_EMPTY_PATH } from "./rail/SessionRailEmptyPane";
 import { DisplaySettingsPopover } from "./display/DisplaySettingsPopover";
 import { displaySettingsStyle } from "./display/displaySettings";
 import { useDisplaySettings } from "./display/useDisplaySettings";
@@ -268,6 +268,7 @@ function SessionDetailWorkspaceRoute({
   const { markDone, reopenSession } = useMarkSessionDone();
   const [hidingSession, setHidingSession] = useState(false);
   const [markingDone, setMarkingDone] = useState(false);
+  const railBesidePage = !useMediaQuery("(max-width: 767px)");
   const [resumeLoading, setResumeLoading] = useState(false);
   const [resumeIntent, setResumeIntent] = useState<SessionResumeIntent | null>(
     null,
@@ -300,11 +301,19 @@ function SessionDetailWorkspaceRoute({
     setMarkingDone(true);
     try {
       const ok = await markDone(session.id, session.session_state.last_result_at ?? null);
-      if (ok) handleBack();
+      // Wherever the rail sits beside the page, close the session but stay
+      // put: the rail keeps its place and the user picks the next session
+      // from it. On a phone the rail lives in the menu drawer, so go back to
+      // the list instead.
+      if (ok && railBesidePage) {
+        navigate(SESSION_RAIL_EMPTY_PATH, { replace: true, state: { from: returnTo } });
+      } else if (ok) {
+        handleBack();
+      }
     } finally {
       setMarkingDone(false);
     }
-  }, [consoleBusyReason, handleBack, markDone, markingDone, session]);
+  }, [consoleBusyReason, handleBack, markDone, markingDone, navigate, railBesidePage, returnTo, session]);
 
   const handleReopenSession = useCallback(async () => {
     if (!session || markingDone) return;
@@ -1421,7 +1430,8 @@ export default function SessionDetailPage() {
 
   // Key the workspace by session ID so filters, selection, and scroll state reset
   // through remount semantics instead of a session-sync effect inside the hook.
-  const workspaceRoute = (
+  // The rail around it comes from SessionRailLayout, which stays mounted.
+  return (
     <SessionDetailWorkspaceRoute
       key={sessionId ?? "__missing-session__"}
       sessionId={sessionId ?? null}
@@ -1429,11 +1439,5 @@ export default function SessionDetailPage() {
       returnTo={returnTo}
       debugTelemetry={debugTelemetry}
     />
-  );
-  // The rail stays mounted across session switches.
-  return (
-    <SessionRailFrame activeSessionId={sessionId ?? null} returnTo={returnTo}>
-      {workspaceRoute}
-    </SessionRailFrame>
   );
 }

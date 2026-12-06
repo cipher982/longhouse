@@ -32,6 +32,8 @@ const MachineDetailPage = lazy(() => import("@/features/machines/MachineDetailPa
 const SessionsPage = lazy(() => import("@/features/timeline/SessionsPage"));
 const SessionDetailPage = lazy(loadSessionDetailPage);
 const NewSessionPage = lazy(() => import("@/features/launch/NewSessionPage"));
+const SessionRailLayout = lazy(() => import("@/features/session/rail/SessionRailLayout"));
+const SessionRailEmptyPane = lazy(() => import("@/features/session/rail/SessionRailEmptyPane"));
 const SpeedPage = lazy(() => import("@/features/speed/SpeedPage"));
 // The docs are public and prerendered, but most visitors never open them, so
 // they are one chunk of their own rather than part of every page's entry.
@@ -188,21 +190,36 @@ export function buildAppRoutes({ demoMode, singleTenant: _singleTenant }: Routin
             </ErrorBoundary>
           ),
         },
+        // Pages beside the session rail share one layout so the rail stays
+        // mounted (rows and scroll hold still) as the user moves between them.
         {
-          path: "/timeline/new",
-          element: (
-            <ErrorBoundary>
-              <NewSessionPage />
-            </ErrorBoundary>
-          ),
-        },
-        {
-          path: "/timeline/:sessionId",
-          element: (
-            <ErrorBoundary>
-              <SessionDetailPage />
-            </ErrorBoundary>
-          ),
+          element: <SessionRailLayout />,
+          children: [
+            {
+              path: "/timeline/new",
+              element: (
+                <ErrorBoundary>
+                  <NewSessionPage />
+                </ErrorBoundary>
+              ),
+            },
+            {
+              path: "/timeline/done",
+              element: (
+                <ErrorBoundary>
+                  <SessionRailEmptyPane />
+                </ErrorBoundary>
+              ),
+            },
+            {
+              path: "/timeline/:sessionId",
+              element: (
+                <ErrorBoundary>
+                  <SessionDetailPage />
+                </ErrorBoundary>
+              ),
+            },
+          ],
         },
         {
           path: "/demo",
@@ -317,33 +334,48 @@ export function buildAppRoutes({ demoMode, singleTenant: _singleTenant }: Routin
                   </ErrorBoundary>
                 ),
               },
+              // Pages beside the session rail share one layout so the rail stays
+              // mounted (rows and scroll hold still) as the user moves between them.
               {
-                path: "/timeline/new",
-                element: (
-                  <ErrorBoundary>
-                    <NewSessionPage />
-                  </ErrorBoundary>
-                ),
-              },
-              {
-                path: "/timeline/:sessionId",
-                element: (
-                  <ErrorBoundary>
-                    <SessionDetailPage />
-                  </ErrorBoundary>
-                ),
+                element: <SessionRailLayout />,
+                children: [
+                  {
+                    path: "/timeline/new",
+                    element: (
+                      <ErrorBoundary>
+                        <NewSessionPage />
+                      </ErrorBoundary>
+                    ),
+                  },
+                  {
+                    path: "/timeline/done",
+                    element: (
+                      <ErrorBoundary>
+                        <SessionRailEmptyPane />
+                      </ErrorBoundary>
+                    ),
+                  },
+                  {
+                    path: "/timeline/:sessionId",
+                    element: (
+                      <ErrorBoundary>
+                        <SessionDetailPage />
+                      </ErrorBoundary>
+                    ),
+                  },
+                  {
+                    path: "/sessions/:sessionId",
+                    element: (
+                      <ErrorBoundary>
+                        <SessionDetailPage />
+                      </ErrorBoundary>
+                    ),
+                  },
+                ],
               },
               {
                 path: "/sessions",
                 element: <Navigate to="/timeline" replace />,
-              },
-              {
-                path: "/sessions/:sessionId",
-                element: (
-                  <ErrorBoundary>
-                    <SessionDetailPage />
-                  </ErrorBoundary>
-                ),
               },
             ],
           },

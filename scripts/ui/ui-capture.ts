@@ -123,6 +123,8 @@ export const PAGE_DEFINITIONS = {
   "session-detail": { path: `/timeline/${SESSION_DETAIL_STRESS_SESSION_ID}` },
   // The new-session composer beside the rail (SCENE=new-session).
   "new-session": { path: "/timeline/new" },
+  // The empty pane beside the rail that Done leaves (SCENE=new-session).
+  "session-rail-empty": { path: "/timeline/done" },
   machines: { path: "/machines" },
   "machine-detail": { path: "/machines/cinder" },
   speed: { path: "/speed" },
@@ -146,7 +148,11 @@ const PAGES = Object.keys(PAGE_DEFINITIONS) as PageName[];
 const PUBLIC_PAGES: readonly PageName[] = ["landing", "security", "privacy", "docs"];
 const ALL_CAPTURE_PAGES = PAGES.filter(
   (pageName) =>
-    pageName !== "session-detail" && pageName !== "new-session" && pageName !== "login" && !PUBLIC_PAGES.includes(pageName),
+    pageName !== "session-detail" &&
+    pageName !== "new-session" &&
+    pageName !== "session-rail-empty" &&
+    pageName !== "login" &&
+    !PUBLIC_PAGES.includes(pageName),
 );
 
 const SCENES = [

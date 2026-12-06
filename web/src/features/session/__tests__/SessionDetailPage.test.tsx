@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { openWork } from "./openWork";
 import userEvent from "@testing-library/user-event";
+import * as reactRouter from "react-router";
 import { Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "react-hot-toast";
@@ -30,6 +31,7 @@ const wallClockMocks = vi.hoisted(() => ({
 const agentApiMocks = vi.hoisted(() => ({
   createSessionResumeIntent: vi.fn(),
   respondToPauseRequest: vi.fn(),
+  setSessionDone: vi.fn(),
 }));
 const authMocks = vi.hoisted(() => ({
   useAuth: vi.fn(),
@@ -84,6 +86,7 @@ vi.mock("@/shared/api/agents", async (importOriginal) => {
     ...actual,
     createSessionResumeIntent: agentApiMocks.createSessionResumeIntent,
     respondToPauseRequest: agentApiMocks.respondToPauseRequest,
+    setSessionDone: agentApiMocks.setSessionDone,
     fetchSessionTurnIndex: vi.fn(async (sessionId: string) => ({
       session_id: sessionId,
       generation_id: null,
@@ -591,6 +594,28 @@ describe("SessionDetailPage", () => {
     expect(clipboardMocks.copyToClipboard).toHaveBeenCalledWith(
       "longhouse codex --cwd /Users/example/git/zerg --resume-session session-codex",
     );
+  });
+
+  it("Done closes a Console session and leaves an empty pane beside the rail", async () => {
+    const user = userEvent.setup();
+    const navigate = vi.fn();
+    const navigateSpy = vi.spyOn(reactRouter, "useNavigate").mockReturnValue(navigate);
+    agentApiMocks.setSessionDone.mockResolvedValue(undefined);
+    const base = makeSession({ ended_at: null, status: "idle" });
+    const session = {
+      ...base,
+      session_state: makeSessionStateFacts({ mode: "console", activity: "quiescent", access: "live_control" }),
+    };
+    mockWorkspaceState({ session, model: buildTimelineModel([]) });
+
+    renderSessionDetailPage();
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    expect(agentApiMocks.setSessionDone).toHaveBeenCalledWith("session-codex", true, null);
+    await waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith("/timeline/done", { replace: true, state: { from: "/timeline" } }),
+    );
+    navigateSpy.mockRestore();
   });
 
   describe("branching an ended Helm session", () => {
