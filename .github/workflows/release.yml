@@ -131,8 +131,6 @@ jobs:
           [[ "$DOGFOOD" != true ]] || args+=(--dogfood)
           [[ "$ROLLBACK" != true ]] || args+=(--rollback)
           [[ "$SCHEMA_NOW" != true ]] || args+=(--schema-now)
-          # A push waits a few minutes for a newer push and stands down for it, so a burst is one restart.
-          [[ "$GITHUB_EVENT_NAME" != push ]] || args+=(--settle 300)
           python3 scripts/ops/release_plan.py "${args[@]}" | tee "$RUNNER_TEMP/plan.json"
           {
             echo "## Release plan"

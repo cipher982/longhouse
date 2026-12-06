@@ -48,8 +48,8 @@ range is unserved, newer fast-lane commits wait behind it too (dogfood never mov
 unserved schema change). The control plane
 rolls back an image that fails readiness. A red main after a fast deploy is fixed
 forward. One release runs at a time and is never cancelled; a newer push replaces
-a waiting one, and a running release that is still settling ends as "superseded"
-when a newer push has its own run. After dogfood reopens, the deploy job polls
+a waiting one. A push deploys as soon as its image is built: no settle wait, because a
+dogfood restart now costs seconds. After dogfood reopens, the deploy job polls
 `/api/health/served` (the reads a timeline and session page run) for 5 minutes and
 fails with an ops alert if the session list does not come back; it never rolls back
 by itself. An engine change restarts the tenant only when it touches a file the hosted
