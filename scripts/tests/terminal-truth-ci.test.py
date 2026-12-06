@@ -109,6 +109,51 @@ class PinsTests(unittest.TestCase):
         finally:
             providers.install = real_install
 
+    def test_the_cache_keeps_only_the_most_recently_used_archives_and_no_npm_download_cache(self):
+        # Every pin bump and provider subset is a new key; keeping them all filled cube-proof (54 GB, 2026-12-05).
+        import os
+        import shutil
+
+        sys.path.insert(0, str(ROOT / "scripts" / "ci"))
+        import terminal_truth_providers as providers
+
+        pins = providers.load_pins()
+
+        def fake_install(_pins, _names, root: Path, home: Path) -> None:
+            (root / "node_modules" / ".bin").mkdir(parents=True, exist_ok=True)
+            (root / "node_modules" / ".bin" / "codex").write_text("#!/bin/sh\n")
+            (home / ".npm" / "_cacache").mkdir(parents=True, exist_ok=True)
+            (home / ".npm" / "_cacache" / "blob").write_text("download")
+
+        real_install, providers.install = providers.install, fake_install
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                cache = base / "cache"
+                subsets = [[name] for name in pins] + [list(pins)]  # seven keys, more than the cache keeps
+                self.assertGreater(len(subsets), providers.KEEP_ARCHIVES)
+                archives: list[Path] = []
+                for age, names in enumerate(subsets):
+                    root, home = base / "providers" / "root", base / "providers" / "home"
+                    self.assertEqual(providers.install_cached(pins, names, root, home, cache), "miss")
+                    archive = cache / f"providers-{providers.cache_key(names, root, home)}.tar"
+                    os.utime(archive, (1_000_000 + age, 1_000_000 + age))  # distinct last-use times, oldest first
+                    archives.append(archive)
+                    self.assertLessEqual(len(list(cache.glob("providers-*.tar"))), providers.KEEP_ARCHIVES)
+                self.assertFalse(archives[0].exists())  # the least recently used went
+                self.assertTrue(all(a.exists() for a in archives[1:]))
+                listing = subprocess.run(["tar", "-tPf", str(archives[-1])], capture_output=True, text=True, check=True).stdout
+                self.assertIn("node_modules/.bin/codex", listing)
+                self.assertNotIn(".npm", listing)
+                # A hit counts as a use: the oldest kept archive, once unpacked, outlives a newer one.
+                shutil.rmtree(base / "providers")
+                root, home = base / "providers" / "root", base / "providers" / "home"
+                self.assertEqual(providers.install_cached(pins, subsets[1], root, home, cache), "hit")
+                self.assertEqual(providers.prune(cache, providers.KEEP_ARCHIVES - 1), [archives[2]])
+                self.assertTrue(archives[1].exists())
+        finally:
+            providers.install = real_install
+
 
 class WorkflowTests(unittest.TestCase):
     def test_the_push_filter_is_the_one_list_and_covers_everything_the_result_is_made_from(self):

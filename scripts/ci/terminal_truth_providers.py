@@ -12,12 +12,15 @@ library only. Linux x86_64 is the lane's platform (the agy tarball is the Linux 
 `--cache DIR` keeps the installed ROOT and HOME as one archive per (pins file, providers, ROOT, HOME) and unpacks it
 instead of installing: the install was 32 seconds to 2.5 minutes of every run and needs three download hosts to be up
 (2026-11-13). ROOT and HOME are part of the key because installers may write their own absolute paths, so the lane
-installs to a fixed path. `verify` runs after either way.
+installs to a fixed path. `verify` runs after either way. The cache keeps the KEEP_ARCHIVES most recently used archives:
+every pin bump and every provider subset is a new key, and keeping them all filled the proof host's disk (26 archives,
+54 GB on cube-proof, 2026-12-05). npm's download cache under HOME is not archived (it was 1.4 GB of each one).
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import os
 import shutil
@@ -33,6 +36,7 @@ except ModuleNotFoundError:  # pragma: no cover - the lane runs Python 3.12
     sys.exit("Python 3.11 or newer is required")
 
 PINS = Path(__file__).with_name("terminal-truth-providers.toml")
+KEEP_ARCHIVES = 6  # provider sets in recent use; a prove run installs only the providers its cells need
 
 
 def load_pins() -> dict[str, dict[str, str]]:
@@ -110,6 +114,8 @@ def install_cached(pins: dict[str, dict[str, str]], names: list[str], root: Path
     if archive.is_file():
         unpacked = subprocess.run(["tar", "-xPf", str(archive)], check=False)
         if unpacked.returncode == 0:
+            with contextlib.suppress(OSError):  # a concurrent prune may have removed it after tar finished
+                os.utime(archive)  # last use, which prune() keeps by
             return "hit"
         print(f"::warning::could not unpack {archive}; installing", file=sys.stderr)
         for directory in (root, home):
@@ -117,17 +123,34 @@ def install_cached(pins: dict[str, dict[str, str]], names: list[str], root: Path
     install(pins, names, root, home)
     try:
         cache.mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(home / ".npm", ignore_errors=True)  # npm's download cache: nothing runs from it
         staging = archive.with_name(f".{archive.name}.{os.getpid()}")
         # Absolute member names: the archive is only ever unpacked to the paths it was made from (they are in its key).
         subprocess.run(["tar", "-cf", str(staging), "-P", str(root), str(home)], check=True)
         os.replace(staging, archive)  # a reader sees a whole archive or none
-        if names == list(pins):  # the whole set: older archives are of other pins. A narrowed run removes nothing.
-            for other in cache.glob("providers-*.tar"):
-                if other != archive:
-                    other.unlink(missing_ok=True)
+        prune(cache, KEEP_ARCHIVES)
     except (OSError, subprocess.CalledProcessError) as exc:
         print(f"::warning::provider install not cached: {exc}", file=sys.stderr)
     return "miss"
+
+
+def prune(cache: Path, keep: int) -> list[Path]:
+    """Delete all but the `keep` most recently used archives; returns what it deleted.
+
+    Deleting an archive another run is unpacking is safe: tar holds it open, and Linux frees an unlinked file only on
+    its last close. A run that found the file just before it went gets a failed unpack, which install_cached treats as
+    a miss and installs."""
+
+    def last_use(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except FileNotFoundError:
+            return 0.0
+
+    archives = sorted(cache.glob("providers-*.tar"), key=last_use, reverse=True)
+    for old in archives[keep:]:
+        old.unlink(missing_ok=True)
+    return archives[keep:]
 
 
 def first_line(binary: str) -> str:
