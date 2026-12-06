@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""Decisions for the Promote Machine Release workflow (.github/workflows/promote-machine-release.yml).
+
+Cut Release publishes every release as a GitHub *prerelease*. `releases/latest` never names a prerelease, so the
+installer (pinned to latest) and every Machine Agent on the stable channel keep the previous release, while a
+machine with `"channel": "candidate"` in update-control.json takes the prerelease at once (engine/src/update.rs).
+After the soak this promotes it: `gh release edit vX --prerelease=false --latest`, which moves `releases/latest`.
+The assets are the same bytes the candidate machines ran; nothing is rebuilt.
+
+  promote_machine_release.py plan [--version vX.Y.Z]            what is soaking, the commit, the oldest serving server
+  promote_machine_release.py promote [--version vX.Y.Z] [--soak-hours 24] [--dry-run] [--signal-override REASON]
+
+`promote` refuses unless all of these hold for the candidate:
+  - it is a prerelease newer than the newest stable release;
+  - it has been installable (checksum manifest uploaded, last of its assets) for at least --soak-hours;
+  - a passed engine-compat receipt in the other direction (the candidate's engine and facade against the oldest
+    server still serving users, `make engine-compat ARGS="--engine-tag vX --server-sha SHA"`), stamped by a run of
+    this workflow, for this exact release and the oldest server serving users now;
+  - the candidate machines' health says no regression (machine_signal_problems): each is reporting, not broken, not
+    erroring on updates, not pinned below the candidate (a pin below the candidate is the rollback lever, so it holds
+    the release), and one that applies releases runs the candidate.
+The machine signal is read from the maintainer's Runtime Host (MACHINE_SUMMARY_URL, MACHINE_SUMMARY_TOKEN). Without
+it the gate fails closed; `--signal-override REASON` is the recorded human decision to promote without one.
+
+Exit 0 when promoted (or, with --dry-run, promotable), 1 on a refusal.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.request
+from datetime import datetime
+from datetime import timezone
+from pathlib import Path
+from typing import Any
+from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ci_receipts  # noqa: E402
+import release_plan as plan  # noqa: E402
+
+REPO = plan.REPO
+WORKFLOW_PATH = ".github/workflows/promote-machine-release.yml"
+RECEIPT_KIND = "engine-compat-candidate"
+STABLE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+COMPLETE_MARKER = "local-runtime-checksums.txt"  # uploaded last by local-runtime-release.yml
+DEFAULT_SOAK_HOURS = 24.0
+# A machine that has not reported for this long is not evidence of anything.
+MAX_REPORT_AGE_SECONDS = 3600
+RETRY_AFTER_HOURS = 6
+
+
+class Refused(Exception):
+    pass
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def parse_time(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def version_key(tag: str) -> tuple[int, int, int]:
+    match = STABLE_TAG.match(tag.strip())
+    if not match:
+        match = STABLE_TAG.match("v" + tag.strip().lstrip("v"))
+    if not match:
+        raise Refused(f"{tag!r} is not a release version (vX.Y.Z)")
+    return int(match[1]), int(match[2]), int(match[3])
+
+
+# --- the candidate -----------------------------------------------------------------------------------------------
+
+
+def pick_candidate(releases: list[dict[str, Any]], version: str = "") -> tuple[dict[str, Any] | None, str]:
+    """(the release to promote, why there is none). The newest complete prerelease that is newer than the newest
+    stable release; a prerelease older than it was superseded and is left alone."""
+    live = [r for r in releases if not r.get("isDraft") and STABLE_TAG.match(r.get("tagName") or "")]
+    stable = [r for r in live if not r.get("isPrerelease")]
+    newest_stable = max((version_key(r["tagName"]) for r in stable), default=(0, 0, 0))
+    pre = [r for r in live if r.get("isPrerelease") and version_key(r["tagName"]) > newest_stable]
+    if version:
+        pre = [r for r in pre if r["tagName"] == version]
+        if not pre:
+            return None, f"{version} is not a prerelease newer than the newest stable release"
+    if not pre:
+        return None, "no prerelease is waiting"
+    return max(pre, key=lambda r: version_key(r["tagName"])), ""
+
+
+def complete_since(release: dict[str, Any]) -> str | None:
+    """When the release became installable: its checksum manifest is uploaded last, so that asset's creation time.
+    The prerelease exists hours earlier (macOS notarization), and a machine on the candidate channel cannot take it
+    before this moment, so the soak starts here. None while it is still being built."""
+    for asset in release.get("assets") or []:
+        if asset.get("name") == COMPLETE_MARKER:
+            return asset.get("createdAt") or asset.get("updatedAt")
+    return None
+
+
+def soak_problems(release: dict[str, Any], now: datetime, soak_hours: float) -> list[str]:
+    since = complete_since(release)
+    if since is None:
+        return [f"{release['tagName']} is still being built (no {COMPLETE_MARKER} yet)"]
+    hours = (now - parse_time(since)).total_seconds() / 3600
+    if hours < soak_hours:
+        return [f"installable for {hours:.1f} h; the soak is {soak_hours:g} h"]
+    return []
+
+
+# --- the machines' signal ----------------------------------------------------------------------------------------
+
+
+def machine_signal_problems(
+    summary: dict[str, Any] | None, version: str, candidate_machines: set[str], now: datetime
+) -> list[str]:
+    """Reasons the candidate machines' health says "hold". `summary` is the Runtime Host's machines summary
+    (MachinesSummaryResponse). `candidate_machines` are the machine names that follow the candidate channel."""
+    if summary is None:
+        return ["no machine signal: MACHINE_SUMMARY_URL and MACHINE_SUMMARY_TOKEN are not set or the host did not answer"]
+    if not candidate_machines:
+        return ["no candidate machines are named (repository variable CANDIDATE_MACHINES)"]
+    bare = version.lstrip("v")
+    by_name = {}
+    for entry in summary.get("machines") or []:
+        directory = entry.get("machine") or {}
+        for key in ("machine_name", "device_id"):
+            if directory.get(key):
+                by_name[str(directory[key]).lower()] = entry
+    problems: list[str] = []
+    for name in sorted(candidate_machines):
+        entry = by_name.get(name.lower())
+        if entry is None:
+            problems.append(f"{name}: not in the machines list")
+            continue
+        sync = entry.get("sync")
+        if not sync:
+            problems.append(f"{name}: no shipping heartbeat on record")
+            continue
+        if sync.get("stale") or (sync.get("report_age_seconds") or 0) > MAX_REPORT_AGE_SECONDS:
+            problems.append(f"{name}: last heartbeat is {sync.get('report_age_seconds')} s old")
+        if sync.get("status") in ("broken", "offline", "unknown"):
+            problems.append(f"{name}: machine health is {sync.get('status')} ({sync.get('status_reason')})")
+        update = sync.get("update")
+        if update is None:
+            problems.append(f"{name}: reports no update state")
+            continue
+        if update.get("last_error") or update.get("last_apply_error"):
+            problems.append(f"{name}: update error: {update.get('last_error') or update.get('last_apply_error')}")
+        pinned = update.get("pinned_version")
+        if pinned and version_key(pinned) < version_key(bare):
+            problems.append(f"{name}: pinned to {pinned}, below the candidate (a rollback in force)")
+        # A dev build follows main and never applies a release: its health above is the signal. Any machine that
+        # does apply releases must have taken the candidate and still be running it.
+        if update.get("blocked_reason") != "non_release_build":
+            installed = update.get("installed_version")
+            if update.get("policy") != "apply":
+                problems.append(f"{name}: update policy is {update.get('policy')}, so it has not run the candidate")
+            elif not installed or version_key(installed) < version_key(bare):
+                problems.append(f"{name}: runs {installed}, has not taken {version}")
+    return problems
+
+
+def fetch_machine_summary(environ: dict[str, str]) -> dict[str, Any] | None:
+    url, token = environ.get("MACHINE_SUMMARY_URL"), environ.get("MACHINE_SUMMARY_TOKEN")
+    if not url or not token:
+        return None
+    request = urllib.request.Request(url, headers={"X-Agents-Token": token, "User-Agent": "longhouse-release/1"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 - fixed Runtime Host URL
+            return json.load(response)
+    except (OSError, ValueError) as exc:
+        print(f"promote-machine: cannot read the machines summary: {exc}", file=sys.stderr)
+        return None
+
+
+# --- the other-direction compatibility receipt -------------------------------------------------------------------
+
+
+def oldest_server(shas: list[str], is_ancestor: Callable[[str, str], bool]) -> str | None:
+    """The commit that is an ancestor of the others (they all contain it), or the first when none is comparable."""
+    unique = list(dict.fromkeys(shas))
+    for candidate in unique:
+        if all(other == candidate or is_ancestor(candidate, other) for other in unique):
+            return candidate
+    return unique[0] if unique else None
+
+
+def serving_shas(environ: dict[str, str], served: Callable[[str], str | None], get: Callable[[str], Any]) -> list[str]:
+    """What the servers users depend on run now: dogfood, and every active user tenant when the production control
+    plane is reachable (its absence is not an error while there are no users)."""
+    shas = [s for s in [served(plan.HEALTH_URL)] if s]
+    if environ.get("PRODUCTION_CONTROL_PLANE_ADMIN_TOKEN"):
+        instances = get("/api/instances").get("instances", [])
+        for inst in instances:
+            if inst.get("status") == "active" and inst.get("runtime_mode") != "demo" and inst["subdomain"].lower() != plan.DOGFOOD.lower():
+                url = inst["url"].rstrip("/") if inst.get("url") else f"https://{inst['subdomain']}.longhouse.ai"
+                sha = served(url + "/api/health")
+                if sha:
+                    shas.append(sha)
+    return shas
+
+
+def compat_problems(receipt: dict[str, Any] | None, version: str, sha: str, server_sha: str | None) -> list[str]:
+    if server_sha is None:
+        return ["cannot tell which server is the oldest one serving users"]
+    hint = f"`gh workflow run promote-machine-release.yml -f version={version}` records it"
+    if receipt is None:
+        return [f"no engine-compat receipt of {version} against the server at {server_sha[:12]}: {hint}"]
+    problems = []
+    if receipt.get("result") != "passed":
+        problems.append(f"the candidate-engine compatibility check said {receipt.get('result')} ({receipt.get('reason', 'see the run')})")
+    if receipt.get("direction") != "new-engine-old-server":
+        problems.append("the receipt is for the other direction")
+    if receipt.get("engine_release_tag") != version or receipt.get("source_sha") != sha:
+        problems.append(f"the receipt is not for {version} at {sha[:12]}")
+    if receipt.get("server_sha") != server_sha:
+        problems.append(f"the receipt ran against server {str(receipt.get('server_sha'))[:12]}, the oldest serving now is {server_sha[:12]}")
+    return problems
+
+
+def compat_is_current(receipt: dict[str, Any] | None, sha: str, server_sha: str | None, now: datetime) -> bool:
+    """True when the compatibility job need not run again: a passed receipt for this release and server, or a failed
+    one recorded within RETRY_AFTER_HOURS (so a broken candidate is not retried every hour, and a flaky run is)."""
+    if receipt is None or server_sha is None:
+        return False
+    same = receipt.get("source_sha") == sha and receipt.get("server_sha") == server_sha
+    if not same:
+        return False
+    if receipt.get("result") == "passed":
+        return True
+    recorded = receipt.get("recorded_at")
+    return bool(recorded) and (now - parse_time(recorded)).total_seconds() / 3600 < RETRY_AFTER_HOURS
+
+
+def candidate_receipt(sha: str, *, store: Any, github: Callable[..., Any]) -> dict[str, Any] | None:
+    """The newest receipt for `sha` whose stamping run is a run of this workflow in this repository."""
+    for receipt in store.instances(RECEIPT_KIND, sha):  # newest first
+        run = github("api", f"repos/{REPO}/actions/runs/{receipt.run_id}")
+        if (run or {}).get("path") == WORKFLOW_PATH and ((run or {}).get("repository") or {}).get("full_name") == REPO:
+            return receipt.json("receipt.json")
+    return None
+
+
+# --- the gate ----------------------------------------------------------------------------------------------------
+
+
+def gate(
+    release: dict[str, Any],
+    *,
+    sha: str,
+    now: datetime,
+    soak_hours: float,
+    receipt: dict[str, Any] | None,
+    server_sha: str | None,
+    summary: dict[str, Any] | None,
+    candidate_machines: set[str],
+    signal_override: str = "",
+) -> list[str]:
+    """Every reason the candidate may not be promoted (empty: it may)."""
+    version = release["tagName"]
+    problems = soak_problems(release, now, soak_hours)
+    problems += compat_problems(receipt, version, sha, server_sha)
+    if signal_override.strip():
+        print(f"promote-machine: machine signal overridden by a person: {signal_override.strip()}")
+    else:
+        problems += machine_signal_problems(summary, version, candidate_machines, now)
+    return problems
+
+
+def gh_json(*args: str) -> Any:
+    return plan.gh_json(*args)
+
+
+def list_releases() -> list[dict[str, Any]]:
+    return gh_json("release", "list", "-R", REPO, "--exclude-drafts", "--limit", "30", "--json", "tagName,isPrerelease,isDraft,publishedAt") or []
+
+
+def release_with_assets(tag: str) -> dict[str, Any]:
+    return gh_json("release", "view", tag, "-R", REPO, "--json", "tagName,isPrerelease,isDraft,publishedAt,assets")
+
+
+def candidate_from_github(version: str) -> tuple[dict[str, Any] | None, str]:
+    chosen, why = pick_candidate(list_releases(), version)
+    return (release_with_assets(chosen["tagName"]), "") if chosen else (None, why)
+
+
+def production_get(path: str) -> Any:
+    request = urllib.request.Request(
+        os.environ.get("PRODUCTION_CONTROL_PLANE_URL", "https://control.longhouse.ai").rstrip("/") + path,
+        headers={"X-Admin-Token": os.environ["PRODUCTION_CONTROL_PLANE_ADMIN_TOKEN"], "User-Agent": "longhouse-release/1"},
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 - fixed control plane URL
+        return json.load(response)
+
+
+def release_sha(tag: str) -> str:
+    return subprocess.run(["git", "-C", str(plan.ROOT), "rev-parse", f"{tag}^{{commit}}"], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def write_outputs(values: dict[str, str]) -> None:
+    path = os.environ.get("GITHUB_OUTPUT")
+    for key, value in values.items():
+        print(f"{key}={value}")
+        if path:
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(f"{key}={value}\n")
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    release, why = candidate_from_github(args.version)
+    if release is None:
+        print(f"promote-machine: {why}")
+        write_outputs({"candidate": ""})
+        return 0
+    tag = release["tagName"]
+    sha = release_sha(tag)
+    server = oldest_server(serving_shas(dict(os.environ), plan.served_commit, production_get), plan.is_ancestor)
+    problems = soak_problems(release, utcnow(), args.soak_hours)
+    receipt = candidate_receipt(sha, store=ci_receipts.store_from_environment(), github=gh_json)
+    compat_done = compat_is_current(receipt, sha, server, utcnow())
+    print(f"promote-machine: candidate {tag} at {sha[:12]}; oldest serving server {server and server[:12]}; "
+          + ("soaked" if not problems else problems[0]) + ("; compatibility already proven" if compat_done else ""))
+    write_outputs({"candidate": tag, "sha": sha, "server_sha": server or "", "soaked": "false" if problems else "true",
+                   "compat_done": "true" if compat_done else "false"})
+    return 0
+
+
+def cmd_promote(args: argparse.Namespace) -> int:
+    release, why = candidate_from_github(args.version)
+    if release is None:
+        print(f"promote-machine: nothing to promote: {why}")
+        return 0
+    tag = release["tagName"]
+    sha = release_sha(tag)
+    server = oldest_server(serving_shas(dict(os.environ), plan.served_commit, production_get), plan.is_ancestor)
+    problems = gate(
+        release,
+        sha=sha,
+        now=utcnow(),
+        soak_hours=args.soak_hours,
+        receipt=candidate_receipt(sha, store=ci_receipts.store_from_environment(), github=gh_json),
+        server_sha=server,
+        summary=fetch_machine_summary(dict(os.environ)),
+        candidate_machines={n.strip() for n in (os.environ.get("CANDIDATE_MACHINES") or "").split(",") if n.strip()},
+        signal_override=args.signal_override,
+    )
+    if problems:
+        print(f"promote-machine: {tag} stays a candidate:", file=sys.stderr)
+        for problem in problems:
+            print(f"  - {problem}", file=sys.stderr)
+        return 1
+    if args.dry_run:
+        print(f"promote-machine: dry run: {tag} would become the latest release")
+        return 0
+    subprocess.run(["gh", "release", "edit", tag, "-R", REPO, "--prerelease=false", "--latest"], check=True)
+    print(f"promote-machine: {tag} is now the latest release: https://github.com/{REPO}/releases/tag/{tag}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("plan")
+    p.add_argument("--version", default="")
+    p.add_argument("--soak-hours", type=float, default=DEFAULT_SOAK_HOURS)
+    p.set_defaults(run=cmd_plan)
+    p = sub.add_parser("promote")
+    p.add_argument("--version", default="")
+    p.add_argument("--soak-hours", type=float, default=DEFAULT_SOAK_HOURS)
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--signal-override", default="", help="Promote without the machine signal; the reason is recorded.")
+    p.set_defaults(run=cmd_promote)
+    args = parser.parse_args(argv)
+    try:
+        return args.run(args)
+    except Refused as refused:
+        print(f"promote-machine: {refused}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

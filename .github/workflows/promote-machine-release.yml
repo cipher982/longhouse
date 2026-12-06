@@ -1,0 +1,166 @@
+name: Promote Machine Release
+
+# Moves a soaked CLI and Machine Agent release from candidate to latest. Spec: control-plane
+# docs/specs/release-rings.md, "Machines".
+#
+# Cut Release publishes each release as a GitHub prerelease. `releases/latest` (the installer, every Machine Agent on
+# the stable channel) does not name it; a machine with {"channel": "candidate"} in ~/.longhouse/agent/update-control.json
+# takes it on its next check. This workflow runs hourly and promotes the newest candidate, `gh release edit --latest`,
+# once all of these hold (scripts/ops/promote_machine_release.py):
+#   - the soak has passed (soak_hours, default 24, counted from when the release became installable);
+#   - the candidate's engine and facade passed engine-compat against the oldest server still serving users (this
+#     workflow's Compatibility job runs it and records the receipt `engine-compat-candidate/<commit>`);
+#   - the candidate machines' health shows no regression (broken, update errors, a pin below the candidate).
+# The machine signal is read from the maintainer's Runtime Host with the secret MACHINE_SUMMARY_TOKEN (a device token)
+# and variables MACHINE_SUMMARY_URL (https://<tenant>.longhouse.ai/api/agents/machines/summary) and CANDIDATE_MACHINES
+# (comma-separated machine names). Without them the gate fails closed and the release stays a candidate; a person can
+# promote anyway with signal_override, whose reason is printed in the run.
+#
+#   gh workflow run promote-machine-release.yml                          dry run of the newest candidate
+#   gh workflow run promote-machine-release.yml -f dry_run=false         promote it now if the gates hold
+#   gh workflow run promote-machine-release.yml -f dry_run=false -f signal_override="<why>"
+#
+# To hold a candidate back, pin the candidate machines below it (`pin_version` in update-control.json) or do nothing:
+# an unpromoted prerelease never reaches anyone else. To retract one, delete the prerelease.
+
+run-name: >-
+  ${{ github.event_name == 'schedule' && 'Promote Machine Release (hourly)'
+      || format('Promote Machine Release {0}{1}', inputs.version || 'newest', inputs.dry_run && ' (dry run)' || '') }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "vX.Y.Z prerelease to promote (default: the newest)"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Check the gates; promote nothing"
+        required: false
+        type: boolean
+        default: true
+      soak_hours:
+        description: "Hours the release must have been installable"
+        required: false
+        type: string
+        default: "24"
+      signal_override:
+        description: "Promote without the machine signal; say why (printed in the run)"
+        required: false
+        default: ""
+        type: string
+  schedule:
+    - cron: "23 * * * *"
+
+permissions:
+  actions: read
+  contents: write # gh release edit
+
+concurrency:
+  group: promote-machine-release-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  CI_RECEIPTS_S3_ENDPOINT: ${{ secrets.CI_RECEIPTS_S3_ENDPOINT }}
+  CI_RECEIPTS_S3_BUCKET: ${{ secrets.CI_RECEIPTS_S3_BUCKET }}
+  CI_RECEIPTS_S3_PREFIX: ${{ secrets.CI_RECEIPTS_S3_PREFIX }}
+  CI_RECEIPTS_S3_ACCESS_KEY_ID: ${{ secrets.CI_RECEIPTS_S3_ACCESS_KEY_ID }}
+  CI_RECEIPTS_S3_SECRET_ACCESS_KEY: ${{ secrets.CI_RECEIPTS_S3_SECRET_ACCESS_KEY }}
+  LONGHOUSE_DEFAULT_SUBDOMAIN: ${{ vars.LONGHOUSE_DEFAULT_SUBDOMAIN }}
+  PRODUCTION_CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.CONTROL_PLANE_ADMIN_TOKEN }}
+  SOAK_HOURS: ${{ inputs.soak_hours || '24' }}
+
+jobs:
+  plan:
+    name: Plan
+    if: github.repository == 'cipher982/longhouse'
+    runs-on: ci-gate
+    timeout-minutes: 15
+    outputs:
+      candidate: ${{ steps.plan.outputs.candidate }}
+      sha: ${{ steps.plan.outputs.sha }}
+      server_sha: ${{ steps.plan.outputs.server_sha }}
+      soaked: ${{ steps.plan.outputs.soaked }}
+      compat_done: ${{ steps.plan.outputs.compat_done }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          show-progress: false
+      - uses: ./.github/actions/setup-gh
+      - name: Find the candidate and the oldest serving server
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet --force --tags origin
+          python3 scripts/ops/promote_machine_release.py plan --version "$VERSION" --soak-hours "$SOAK_HOURS" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
+  compat:
+    name: Compatibility (candidate engine, oldest server)
+    needs: plan
+    # Only once the soak has passed and only until a passed receipt exists for this release and server, so the hourly
+    # schedule does not rerun a 40-minute job while the machine signal is the thing holding the release.
+    if: needs.plan.outputs.candidate != '' && needs.plan.outputs.soaked == 'true' && needs.plan.outputs.compat_done != 'true'
+    runs-on: ci-fast
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LONGHOUSE_TEST_CPUS: "4"
+      LONGHOUSE_TEST_MEMORY: "8g"
+      TAG: ${{ needs.plan.outputs.candidate }}
+      SHA: ${{ needs.plan.outputs.sha }}
+      SERVER_SHA: ${{ needs.plan.outputs.server_sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          show-progress: false
+      - uses: ./.github/actions/setup-gh
+      - name: The candidate's engine against the oldest serving server
+        run: |
+          set -euo pipefail
+          [[ "$SERVER_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "no oldest serving server could be determined" >&2; exit 1; }
+          git fetch --quiet --force --tags origin
+          make engine-compat ARGS="--engine-tag $TAG --server-sha $SERVER_SHA"
+      # `passed` is the only result the promotion accepts; a failed run still records why.
+      - name: Record the receipt
+        if: always() && hashFiles('.build/engine-compat/receipt.json') != ''
+        run: |
+          python3 scripts/ops/ci_receipts.py put engine-compat-candidate "$SHA" .build/engine-compat/receipt.json
+          jq -c '{result, direction, engine_release_tag, server_sha, counts}' .build/engine-compat/receipt.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    name: Promote
+    needs: [plan, compat]
+    if: >-
+      !cancelled() && needs.plan.outputs.candidate != '' && needs.plan.outputs.soaked == 'true' &&
+      (needs.compat.result == 'success' || needs.compat.result == 'skipped')
+    runs-on: ci-gate
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          show-progress: false
+      - uses: ./.github/actions/setup-gh
+      - name: Promote when the gates hold
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.candidate }}
+          DRY_RUN: ${{ github.event_name != 'schedule' && inputs.dry_run }}
+          SIGNAL_OVERRIDE: ${{ inputs.signal_override }}
+          MACHINE_SUMMARY_URL: ${{ vars.MACHINE_SUMMARY_URL }}
+          MACHINE_SUMMARY_TOKEN: ${{ secrets.MACHINE_SUMMARY_TOKEN }}
+          CANDIDATE_MACHINES: ${{ vars.CANDIDATE_MACHINES }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet --force --tags origin
+          args=(promote --version "$TAG" --soak-hours "$SOAK_HOURS" --signal-override "$SIGNAL_OVERRIDE")
+          [[ "$DRY_RUN" != true ]] || args+=(--dry-run)
+          python3 scripts/ops/promote_machine_release.py "${args[@]}" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

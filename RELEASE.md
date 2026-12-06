@@ -97,6 +97,13 @@ binaries it installs. To install from `main` or an older tag, ask the control
 plane directly: `curl -fsSL 'https://control.longhouse.ai/install.sh?ref=main' | bash`
 (`ref` is `main` or a tag such as `v0.1.94`; `get.longhouse.ai` drops the query).
 
+A release is cut as a GitHub **prerelease** and promoted after a soak
+(`promote-machine-release.yml`, hourly: 24 h installable, the candidate's engine
+passed against the oldest server still serving users, the candidate machines
+healthy). Until then `releases/latest`, the installer and every stable Machine Agent
+keep the previous release. `"channel": "candidate"` in `update-control.json` makes
+a machine take the newest release, prerelease included, at its next check.
+
 A release-build Machine Agent updates itself (default policy `apply`): it checks
 every 6 hours, installs the latest release, and restarts only when no session is
 mid-turn. Opt out with `~/.longhouse/agent/update-control.json`

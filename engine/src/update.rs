@@ -59,6 +59,11 @@ use crate::build_identity;
 /// Where published native releases live.
 const RELEASES_LATEST_URL: &str = "https://github.com/cipher982/longhouse/releases/latest";
 
+/// The release list, newest first, prereleases included. Only the `candidate` channel reads it: `/releases/latest`
+/// never names a prerelease, which is the point of a candidate (release-rings.md, "Machines").
+const RELEASES_LIST_URL: &str =
+    "https://api.github.com/repos/cipher982/longhouse/releases?per_page=30";
+
 /// How often the daemon re-checks. Releases are a human-paced event; a tighter
 /// interval would spend requests to learn nothing.
 pub const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -122,6 +127,34 @@ impl UpdatePolicy {
     }
 }
 
+/// Which published releases a machine follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UpdateChannel {
+    /// The latest release, the one the installer serves. The default.
+    #[default]
+    Stable,
+    /// The newest release including a prerelease that is still soaking. Set on the maintainer's own
+    /// machines so a release meets them before it is promoted to everyone.
+    Candidate,
+}
+
+impl UpdateChannel {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "stable" | "latest" => Some(Self::Stable),
+            "candidate" | "prerelease" => Some(Self::Candidate),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Candidate => "candidate",
+        }
+    }
+}
+
 /// Operator override read from `~/.longhouse/agent/update-control.json`.
 ///
 /// Modelled on `ArchiveRepairControl` in `daemon/archive_repair.rs`, including its expiry
@@ -136,6 +169,9 @@ pub struct UpdateControl {
     /// Pin to an exact release version instead of latest. Used by rollback and
     /// by staged rollout cohorts.
     pub pin_version: Option<String>,
+    /// `stable` (default) or `candidate`: follow releases that are still soaking. A standing choice about
+    /// this machine, so it holds without `policy`; `expires_at`, when present, ends it like any directive.
+    pub channel: Option<String>,
     pub actor: Option<String>,
     pub reason: Option<String>,
     pub updated_at: Option<String>,
@@ -177,6 +213,23 @@ impl UpdateControl {
             .as_deref()
             .and_then(UpdatePolicy::parse)
             .unwrap_or(default_policy)
+    }
+
+    /// The channel this machine follows. An unknown word is the stable channel: a typo must never move a
+    /// machine onto unsoaked releases.
+    pub fn effective_channel(&self) -> UpdateChannel {
+        let expired = self
+            .expires_at
+            .as_deref()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .is_some_and(|at| at.with_timezone(&chrono::Utc) <= chrono::Utc::now());
+        if expired {
+            return UpdateChannel::Stable;
+        }
+        self.channel
+            .as_deref()
+            .and_then(UpdateChannel::parse)
+            .unwrap_or_default()
     }
 
     pub fn effective_pin(&self) -> Option<String> {
@@ -234,6 +287,9 @@ pub struct UpdateStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update_available: Option<bool>,
     pub policy: String,
+    /// `stable` or `candidate` (see [`UpdateChannel`]).
+    #[serde(default)]
+    pub update_channel: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -275,6 +331,7 @@ impl UpdateStatus {
             latest_version: None,
             update_available: None,
             policy: policy.as_str().to_string(),
+            update_channel: UpdateChannel::default().as_str().to_string(),
             pinned_version: None,
             checked_at: None,
             last_error: None,
@@ -359,6 +416,42 @@ pub async fn resolve_latest_version(client: &reqwest::Client) -> Result<String> 
     Ok(version)
 }
 
+/// The newest published release in a GitHub release-list response, prereleases included, drafts never.
+/// Newest by version, not by list order, so a late-published patch of an older line cannot win.
+pub fn newest_release_in_list(body: &[u8]) -> Result<String> {
+    let releases: Vec<serde_json::Value> =
+        serde_json::from_slice(body).context("parse the GitHub release list")?;
+    releases
+        .iter()
+        .filter(|release| release.get("draft").and_then(|v| v.as_bool()) != Some(true))
+        .filter_map(|release| release.get("tag_name").and_then(|v| v.as_str()))
+        .map(normalize_version)
+        .filter_map(|version| version_tuple(&version).map(|tuple| (tuple, version)))
+        .max_by_key(|(tuple, _)| *tuple)
+        .map(|(_, version)| version)
+        .context("the GitHub release list has no published release")
+}
+
+/// Resolve the newest release for the candidate channel (see [`RELEASES_LIST_URL`]).
+pub async fn resolve_candidate_version(client: &reqwest::Client) -> Result<String> {
+    let body = client
+        .get(RELEASES_LIST_URL)
+        .header(
+            "User-Agent",
+            concat!("longhouse-engine/", env!("CARGO_PKG_VERSION")),
+        )
+        .header("Accept", "application/vnd.github+json")
+        .timeout(CHECK_TIMEOUT)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .context("list Longhouse native releases")?
+        .bytes()
+        .await
+        .context("read the release list")?;
+    newest_release_in_list(&body)
+}
+
 /// Run one check and produce the status to publish.
 ///
 /// Never returns `Err`: a check failure is a recorded fact about this machine,
@@ -367,8 +460,10 @@ pub async fn check(
     client: &reqwest::Client,
     policy: UpdatePolicy,
     pin: Option<String>,
+    channel: UpdateChannel,
 ) -> UpdateStatus {
     let mut status = UpdateStatus::unchecked(policy);
+    status.update_channel = channel.as_str().to_string();
     status.pinned_version = pin.clone();
     if !policy.checks_enabled() {
         return status;
@@ -377,7 +472,10 @@ pub async fn check(
 
     let target = match pin {
         Some(pinned) => pinned,
-        None => match resolve_latest_version(client).await {
+        None => match match channel {
+            UpdateChannel::Stable => resolve_latest_version(client).await,
+            UpdateChannel::Candidate => resolve_candidate_version(client).await,
+        } {
             Ok(version) => version,
             Err(error) => {
                 status.last_error = Some(format!("{error:#}"));
@@ -483,6 +581,7 @@ async fn check_and_stage(client: &reqwest::Client) -> Option<(String, UpdateStat
         // last `notify`/`apply` status on disk, so heartbeats kept publishing a
         // policy the machine was no longer running.
         let mut status = UpdateStatus::unchecked(policy).with_control_provenance(&control);
+        status.update_channel = control.effective_channel().as_str().to_string();
         carry_pending_restart(&mut status, previous.as_ref());
         if let Err(error) = write_status(&status) {
             tracing::warn!(error = %format!("{error:#}"), "could not persist update status");
@@ -490,9 +589,14 @@ async fn check_and_stage(client: &reqwest::Client) -> Option<(String, UpdateStat
         return None;
     }
 
-    let mut status = check(client, policy, control.effective_pin())
-        .await
-        .with_control_provenance(&control);
+    let mut status = check(
+        client,
+        policy,
+        control.effective_pin(),
+        control.effective_channel(),
+    )
+    .await
+    .with_control_provenance(&control);
     carry_pending_restart(&mut status, previous.as_ref());
 
     // A restart already owed means the new binaries are on disk and this
@@ -1902,6 +2006,59 @@ mod tests {
                 UpdatePolicy::parse(word).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn the_candidate_channel_is_opt_in_and_a_typo_is_stable() {
+        let channel = |word: &str, expires_at: Option<&str>| {
+            UpdateControl {
+                channel: Some(word.to_string()),
+                expires_at: expires_at.map(str::to_string),
+                ..UpdateControl::default()
+            }
+            .effective_channel()
+        };
+        assert_eq!(
+            UpdateControl::default().effective_channel(),
+            UpdateChannel::Stable
+        );
+        assert_eq!(channel("candidate", None), UpdateChannel::Candidate);
+        assert_eq!(
+            channel("Candidate", Some("2999-01-01T00:00:00Z")),
+            UpdateChannel::Candidate
+        );
+        assert_eq!(channel("canidate", None), UpdateChannel::Stable);
+        assert_eq!(
+            channel("candidate", Some("2020-01-01T00:00:00Z")),
+            UpdateChannel::Stable
+        );
+    }
+
+    #[test]
+    fn the_candidate_channel_takes_the_newest_release_prerelease_or_not() {
+        let list = br#"[
+            {"tag_name": "v0.1.96", "draft": false, "prerelease": true},
+            {"tag_name": "v0.1.95", "draft": false, "prerelease": false},
+            {"tag_name": "v0.1.97", "draft": true, "prerelease": true},
+            {"tag_name": "nightly-2026-12-06", "draft": false, "prerelease": true}
+        ]"#;
+        assert_eq!(newest_release_in_list(list).unwrap(), "0.1.96");
+    }
+
+    #[test]
+    fn candidate_is_by_version_not_list_order() {
+        let list = br#"[
+            {"tag_name": "v0.1.9", "draft": false},
+            {"tag_name": "v0.1.10", "draft": false}
+        ]"#;
+        assert_eq!(newest_release_in_list(list).unwrap(), "0.1.10");
+    }
+
+    #[test]
+    fn an_empty_or_unreadable_release_list_is_an_error_not_a_version() {
+        assert!(newest_release_in_list(b"[]").is_err());
+        assert!(newest_release_in_list(br#"[{"tag_name": "v1.0.0", "draft": true}]"#).is_err());
+        assert!(newest_release_in_list(b"not json").is_err());
     }
 
     #[test]

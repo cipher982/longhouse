@@ -35,6 +35,8 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA = "longhouse.engine-compat.v2"
+# The candidate engine against the oldest server still serving users (promote-machine-release.yml).
+REVERSE_DIRECTION = "new-engine-old-server"
 # What the smoke runs; recorded so a reader knows what "passed" covers.
 TEST = "server/tests/integration/test_shipper_e2e.py (shipping) + scripts/ci/managed-launch-lifecycle-smoke.sh (control)"
 # A shipping test for each launch-tier provider (schemas/managed_providers.yml support_tier: launch) must have run and
@@ -93,7 +95,10 @@ def build_receipt(
     source_sha: str,
     now: datetime,
     environ: dict[str, str],
+    server_sha: str | None = None,
 ) -> dict[str, Any]:
+    """`server_sha` set means the other direction: the released engine in the metadata (a candidate still soaking)
+    against the oldest server still serving users, built from that commit. `source_sha` is then the release's commit."""
     receipt: dict[str, Any] = {
         "schema": SCHEMA,
         "source_sha": source_sha,
@@ -107,6 +112,9 @@ def build_receipt(
             "attempt": environ.get("GITHUB_RUN_ATTEMPT"),
         },
     }
+    if server_sha:
+        receipt["direction"] = REVERSE_DIRECTION
+        receipt["server_sha"] = server_sha
     if "skipped" in metadata:
         return {**receipt, "result": "skipped", "reason": metadata["skipped"]}
     for key in ("previous_release_tag", "asset", "platform", "engine_sha256"):
@@ -127,6 +135,19 @@ def build_receipt(
     missing = [name for name, line in LIFECYCLE_SCENARIOS.items() if line not in log]
     if missing or LIFECYCLE_DONE not in log:
         raise NotPassed(f"the lifecycle smoke did not prove: {', '.join(missing) or 'its final line'}")
+    if server_sha:
+        return {
+            **receipt,
+            "result": "passed",
+            "direction": REVERSE_DIRECTION,
+            "engine_release_tag": metadata["previous_release_tag"],
+            "server_sha": server_sha,
+            "engine": {key: metadata[key] for key in ("asset", "platform", "engine_sha256")},
+            "facade_sha256": metadata.get("facade_sha256"),
+            "counts": counts,
+            "shipping_providers": sorted(SHIPPING_COVERAGE),
+            "lifecycle_scenarios": sorted(LIFECYCLE_SCENARIOS),
+        }
     return {
         **receipt,
         "result": "passed",
@@ -146,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--lifecycle-log", type=Path, help="Output of the lifecycle smoke (not needed when it was skipped).")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source-sha", help="Defaults to the checkout's HEAD.")
+    parser.add_argument("--server-sha", help="The other direction: the server the metadata's engine ran against (engine_compat.py --engine-tag).")
     args = parser.parse_args(argv)
     source_sha = args.source_sha or subprocess.run(
         ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
@@ -158,6 +180,7 @@ def main(argv: list[str] | None = None) -> int:
             source_sha=source_sha,
             now=datetime.now(timezone.utc),
             environ=dict(os.environ),
+            server_sha=args.server_sha,
         )
     except NotPassed as exc:
         print(f"engine-compat: {exc}", file=sys.stderr)

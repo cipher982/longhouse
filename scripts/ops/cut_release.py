@@ -12,6 +12,9 @@ GitHub Actions from start to finish; nobody keeps a laptop open for it. RELEASE.
   cut_release.py record-version --version vX.Y.Z [--dry-run]
   cut_release.py dispatch [--version vX.Y.Z] [--sha SHA] [--dry-run] [--watch]     (make release)
 
+A release is created as a GitHub prerelease: the installer and stable Machine Agents keep the previous one until
+promote_machine_release.py (Promote Machine Release) makes it the latest after a soak and a compatibility check.
+
 The version comes from the tag. Main's manifests are not bumped before a release: that bump commit
 had to pass CI again on a busy main and failed releases on races (a superseded CI, a skipped
 Release). Release builds stamp the tag's version into their own checkout
@@ -280,8 +283,10 @@ def ensure_release(version: str, sha: str, prev_tag: str, run_url: str) -> None:
     notes = f"Cut by {run_url}"
     if prev_tag:
         notes = f"**Full Changelog**: https://github.com/{REPO}/compare/{prev_tag}...{version}\n\n{notes}"
-    gh_retry("release", "create", version, "-R", REPO, "--verify-tag", "--title", version, "--notes", notes)
-    print(f"Created release https://github.com/{REPO}/releases/tag/{version}")
+    # A prerelease: `releases/latest` (the installer, every stable Machine Agent) does not name it. Machines on the
+    # candidate channel take it at once; promote-machine-release.yml makes it the latest after the soak.
+    gh_retry("release", "create", version, "-R", REPO, "--verify-tag", "--prerelease", "--title", version, "--notes", notes)
+    print(f"Created prerelease https://github.com/{REPO}/releases/tag/{version}")
 
 
 def wait_for_run(

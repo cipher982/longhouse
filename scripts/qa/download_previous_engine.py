@@ -189,6 +189,11 @@ def main() -> int:
         type=Path,
         help="Write what was downloaded (or why nothing was) here as JSON; engine_compat_receipt.py turns it into the per-commit receipt.",
     )
+    parser.add_argument(
+        "--tag",
+        help="Download this exact release instead of the previous stable one, prerelease or not: the candidate-engine "
+        "check (engine_compat.py --engine-tag) tests the release that is still soaking.",
+    )
     args = parser.parse_args()
 
     if shutil.which("gh") is None:
@@ -198,8 +203,13 @@ def main() -> int:
     try:
         engine_platform = args.platform or detect_platform()
         asset_name = PLATFORM_ASSETS[engine_platform]
-        candidate_version = read_candidate_version(PYPROJECT_PATH)
-        tag = previous_release_tag(repo=args.repo, candidate_version=candidate_version)
+        if args.tag:
+            if not STABLE_TAG_RE.match(args.tag):
+                raise RuntimeError(f"--tag {args.tag!r} is not a release tag (vX.Y.Z)")
+            tag = args.tag
+        else:
+            candidate_version = read_candidate_version(PYPROJECT_PATH)
+            tag = previous_release_tag(repo=args.repo, candidate_version=candidate_version)
         download_asset(repo=args.repo, tag=tag, asset_name=asset_name, output=args.output)
         if args.facade_output:
             download_asset(repo=args.repo, tag=tag, asset_name=FACADE_ASSETS[engine_platform], output=args.facade_output)
@@ -214,6 +224,7 @@ def main() -> int:
             json.dumps(
                 {
                     "previous_release_tag": tag,
+                    "release_tag": tag,
                     "asset": asset_name,
                     "platform": engine_platform,
                     "engine_sha256": sha256_of(args.output),

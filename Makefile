@@ -599,8 +599,8 @@ test-shipper-e2e: ## Shipper pipeline E2E (engine → API → DB)
 # release-rings.md: prove the candidate server still works for the engine that is actually running on users' machines
 # right now (the newest published release that isn't the candidate's own already-tagged version). The host downloads
 # the release (the test guest has no network); the guest runs it (test-engine-compat).
-engine-compat: ## Previous released engine and facade against the candidate server: shipping for each launch-tier provider, send/interrupt, Console turn (writes .build/engine-compat/receipt.json; skips when no previous release exists for this platform)
-	@python3 scripts/qa/engine_compat.py
+engine-compat: ## Previous released engine and facade against the candidate server (ARGS="--engine-tag vX --server-sha SHA": that release's engine against an older server): shipping for each launch-tier provider, send/interrupt, Console turn (writes .build/engine-compat/receipt.json; skips when no previous release exists for this platform)
+	@python3 scripts/qa/engine_compat.py $(ARGS)
 
 test-engine-compat: ## @internal Guest half of engine-compat; run `make engine-compat`
 	@./scripts/qa/engine-compat-suite.sh
@@ -935,6 +935,7 @@ validate-ops-scripts: ## @internal Ops script contracts (backup/restore retentio
 	@python3 scripts/tests/hosted-qa-verdict.test.py
 	@python3 scripts/tests/release-qa-isolation.test.py
 	@python3 scripts/tests/engine-compat-receipt.test.py
+	@python3 scripts/tests/promote-machine-release.test.py
 	@python3 scripts/tests/promote-user-tenants.test.py
 	@cd server && uv run python ../scripts/tests/testflight.test.py
 	@python3 scripts/tests/ios-upload-preconditions.test.py

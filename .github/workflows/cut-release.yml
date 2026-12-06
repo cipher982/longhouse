@@ -10,6 +10,11 @@ name: Cut Release
 #                     ─> Launch Gate install check of the published release ─> launch readiness
 #                     ─> "Record released version X" on main
 #
+# The release is created as a prerelease. `releases/latest`, which the installer and every Machine Agent on the stable
+# channel follow, does not name it; machines on the candidate channel (update-control.json) take it at once. Promote
+# Machine Release (promote-machine-release.yml) makes it the latest after the soak. The Launch Gate install check below
+# pins the tag, so it needs no promotion.
+#
 # The version comes from the tag (default: the next patch after the newest vX.Y.Z tag). Main's manifests are not
 # bumped first; release builds stamp the tag's version (scripts/build/stamp_release_version.py).
 #
@@ -211,7 +216,7 @@ jobs:
             if [[ "$DRY_RUN" == true ]]; then
               echo "Dry run for $VERSION at $SHA: ${{ job.status }}. Nothing was tagged, released or pushed."
             else
-              echo "Release $VERSION at $SHA: ${{ job.status }}."
+              echo "Release $VERSION at $SHA: ${{ job.status }}. It is a prerelease until Promote Machine Release makes it the latest."
               echo "https://github.com/${{ github.repository }}/releases/tag/$VERSION"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
