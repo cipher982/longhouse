@@ -13,6 +13,7 @@ from typing import Any
 from uuid import UUID
 from uuid import uuid4
 
+from sqlalchemy import or_
 from sqlalchemy import select
 from sqlalchemy import update
 from sqlalchemy.orm import Session
@@ -27,6 +28,7 @@ from zerg.catalogd.store import CONSOLE_TURN_TERMINAL_STATES
 from zerg.catalogd.store import _as_aware_utc
 from zerg.catalogd.store import _assemble_session_facts
 from zerg.catalogd.store import _console_turn_attachments
+from zerg.catalogd.store import _console_turn_state_is_fresh
 from zerg.catalogd.store import _console_turns_with_reporting_run
 from zerg.catalogd.store import _create_console_turn_rows
 from zerg.catalogd.store import _decode_json_object
@@ -816,7 +818,7 @@ class LaunchMixin:
                         provider=parent.provider,
                         host_id=parent_thread.device_id,
                         cwd=parent_thread.cwd,
-                        launch_origin="longhouse_spawned",
+                        launch_origin="console_turn",
                         started_at=now,
                     )
                 )
@@ -881,25 +883,72 @@ class LaunchMixin:
                 ):
                     orm.rollback()
                     return {"found": False}
-                if str(session.origin_kind or "").strip().lower() != "console":
+                if session.closed_at is not None:
                     orm.rollback()
-                    return {"found": True, "unavailable": "not_console_session"}
+                    return {"found": True, "unavailable": "session_closed"}
+                is_console_origin = str(session.origin_kind or "").strip().lower() == "console"
                 thread = orm.get(LiveSessionThread, str(session.primary_thread_id))
                 if thread is None or not thread.device_id or not thread.cwd:
                     orm.rollback()
                     return {"found": True, "unavailable": "execution_target_missing"}
-                # Console has one posture (bypass) and no per-session choice:
-                # drop any permission_mode an older thread stored, so it is
-                # never spread into the turn the Machine Agent runs.
-                from zerg.services.live_catalog_launch import CONSOLE_PERMISSION_MODE
-                from zerg.services.live_catalog_launch import normalize_console_provider_config
-
-                thread.provider_config_json = json.dumps(
-                    normalize_console_provider_config(_decode_json_object(thread.provider_config_json)),
-                    sort_keys=True,
+                latest_run = (
+                    orm.query(LiveSessionRun)
+                    .filter(LiveSessionRun.thread_id == thread.id)
+                    .order_by(LiveSessionRun.started_at.desc(), LiveSessionRun.id.desc())
+                    .first()
                 )
-                session.permission_mode = CONSOLE_PERMISSION_MODE
-                session.permission_mode_source = "console_default"
+                if not is_console_origin:
+                    # Only managed conversations (prior Helm or Console run) can continue via Console.
+                    is_managed = latest_run is not None and str(latest_run.launch_origin or "") in {
+                        "longhouse_spawned",
+                        "longhouse_continued",
+                        "console_turn",
+                    }
+                    if not is_managed:
+                        orm.rollback()
+                        return {"found": True, "unavailable": "not_console_session"}
+                    # Never collide with a live or unknown-liveness Helm run (e.g. sleeping laptop).
+                    if str(latest_run.launch_origin or "") != "console_turn" and latest_run.ended_at is None:
+                        orm.rollback()
+                        return {"found": True, "unavailable": "execution_owner_conflict"}
+                    pending_helm_launch = (
+                        orm.query(LiveSessionLaunchAttempt.id)
+                        .filter(
+                            LiveSessionLaunchAttempt.session_id == session.session_id,
+                            LiveSessionLaunchAttempt.execution_lifetime == "live_control",
+                            LiveSessionLaunchAttempt.state.in_(("pending", "dispatched")),
+                            or_(
+                                LiveSessionLaunchAttempt.expires_at.is_(None),
+                                LiveSessionLaunchAttempt.expires_at > now,
+                            ),
+                        )
+                        .first()
+                    )
+                    if pending_helm_launch is not None:
+                        orm.rollback()
+                        return {"found": True, "unavailable": "execution_owner_conflict"}
+                    # Never silently start a blank thread when continuing a Helm conversation.
+                    native_alias = (
+                        orm.query(LiveSessionThreadAlias.alias_value)
+                        .filter(
+                            LiveSessionThreadAlias.thread_id == thread.id,
+                            LiveSessionThreadAlias.provider == session.provider,
+                            LiveSessionThreadAlias.alias_kind == "provider_session_id",
+                        )
+                        .first()
+                    )
+                    if native_alias is None or not str(native_alias[0] or "").strip():
+                        orm.rollback()
+                        return {"found": True, "unavailable": "native_thread_missing"}
+                    if str(session.provider or "").strip().lower() in {"pi", "omp"} and not _live_thread_source_path(
+                        orm, thread_id=thread.id, provider=session.provider
+                    ):
+                        orm.rollback()
+                        return {"found": True, "unavailable": "native_thread_missing"}
+                # Console always runs in bypass posture (engine/src/console_permission.rs)
+                # and strips permission_mode when projecting the turn payload. Do not
+                # overwrite session.permission_mode, permission_mode_source, or
+                # thread.provider_config_json here so Helm resume retains its own posture.
                 thread_provider_config = _decode_json_object(thread.provider_config_json)
                 requested_model = data["model"] if "model" in data else thread_provider_config.get("model")
                 turn_model = requested_model if isinstance(requested_model, str) else None
@@ -995,6 +1044,29 @@ class LaunchMixin:
                 if execution_owner is not None:
                     orm.rollback()
                     return {"found": True, "unavailable": "execution_owner_conflict"}
+                # Cancel any leftover queued Helm inputs on this session so they cannot
+                # deliver out of order if the user later resumes the session in Helm.
+                if not is_console_origin:
+                    console_receipt_ids = select(LiveConsoleTurn.receipt_id).where(LiveConsoleTurn.session_id == session.session_id)
+                    stale_helm_queued = (
+                        orm.query(LiveSessionInputReceipt)
+                        .filter(
+                            LiveSessionInputReceipt.session_id == session.session_id,
+                            LiveSessionInputReceipt.status == "queued",
+                            LiveSessionInputReceipt.id.notin_(console_receipt_ids),
+                        )
+                        .all()
+                    )
+                    for helm_receipt in stale_helm_queued:
+                        helm_receipt.status = "cancelled"
+                        helm_receipt.error_json = json.dumps(
+                            {
+                                "code": "superseded_by_console_turn",
+                                "message": "Queued terminal input was cancelled when the conversation continued in Console.",
+                            },
+                            sort_keys=True,
+                        )
+                        helm_receipt.updated_at = now
                 turn, receipt, source_path = _create_console_turn_rows(
                     orm,
                     session=session,
@@ -1656,6 +1728,84 @@ class LaunchMixin:
                 if primary_thread is not None:
                     primary_thread.hidden_from_default_timeline = int(policy_hidden)
                     primary_thread.updated_at = observed_at
+                # 1. Check Console turn ownership BEFORE inspecting open runs:
+                #    a freshly enqueued Console turn has no Helm connection or runtime
+                #    signal yet and would otherwise look orphaned to Helm's lease check.
+                nonterminal_turns = (
+                    orm.query(LiveConsoleTurn)
+                    .filter(
+                        LiveConsoleTurn.thread_id == thread_id,
+                        LiveConsoleTurn.state.in_(("queued", "starting", "active", "draining")),
+                    )
+                    .order_by(LiveConsoleTurn.created_at.asc(), LiveConsoleTurn.id.asc())
+                    .all()
+                )
+                if nonterminal_turns:
+                    reporting_ids = _console_turns_with_reporting_run(orm, nonterminal_turns, observed_at=observed_at)
+                    fresh_turns = [
+                        t
+                        for t in nonterminal_turns
+                        if _console_turn_state_is_fresh(t, reporting_turn_ids=reporting_ids, observed_at=observed_at)
+                    ]
+                    if fresh_turns:
+                        orm.rollback()
+                        return {"conflict": "console_turn_active"}
+                    # Every nonterminal Console turn is stale/abandoned past its freshness
+                    # horizon; settle them cleanly so Resume is never deadlocked by zombies.
+                    for stale_turn in nonterminal_turns:
+                        stale_turn.state = "failed"
+                        stale_turn.terminal_at = observed_at
+                        stale_turn.updated_at = observed_at
+                        stale_turn.error = "superseded_by_helm_resume"
+                        stale_receipt = orm.get(LiveSessionInputReceipt, stale_turn.receipt_id)
+                        if stale_receipt is not None and stale_receipt.status in {"queued", "delivering"}:
+                            stale_receipt.status = "failed"
+                            stale_receipt.updated_at = observed_at
+                        if stale_turn.run_id:
+                            stale_run = orm.get(LiveSessionRun, str(stale_turn.run_id))
+                            if stale_run is not None and stale_run.ended_at is None:
+                                stale_run.ended_at = observed_at
+                                stale_run.exit_status = "stale_run_superseded"
+
+                # 2. Refuse Helm resume while a parked Console invocation still owns
+                #    pending background work (monitors/subagents) on the same conversation.
+                latest_thread_run = (
+                    orm.query(LiveSessionRun)
+                    .filter(LiveSessionRun.thread_id == thread_id)
+                    .order_by(LiveSessionRun.started_at.desc(), LiveSessionRun.id.desc())
+                    .first()
+                )
+                if (
+                    latest_thread_run is not None
+                    and latest_thread_run.ended_at is not None
+                    and (
+                        str(latest_thread_run.launch_origin or "") == "console_turn"
+                        or str(catalog.origin_kind or "").strip().lower() == "console"
+                    )
+                ):
+                    snapshots = _assemble_session_facts(connection, session_ids=[session_id], observed_at=observed_at, compact=False)
+                    if snapshots:
+                        commit_seq_now, heads_now = read_session_fact_heads(connection, session_id=session_id)
+                        from zerg.services.session_state_facts_projector import project_shadow_session_state_facts
+
+                        projected_now = project_shadow_session_state_facts(
+                            session_id=session_id,
+                            commit_seq=commit_seq_now,
+                            catalog_facts=snapshots[0],
+                            heads=heads_now,
+                            now=observed_at,
+                        )
+                        if (
+                            projected_now.mode == "console"
+                            and projected_now.delegation.state == "pending"
+                            and projected_now.delegation.count > 0
+                        ):
+                            orm.rollback()
+                            return {
+                                "conflict": "console_invocation_parked",
+                                "message": "Stop background work in Console before resuming this session in a terminal.",
+                            }
+
                 open_run = (
                     orm.query(LiveSessionRun).filter(LiveSessionRun.thread_id == thread_id, LiveSessionRun.ended_at.is_(None)).first()
                 )
@@ -1670,15 +1820,16 @@ class LaunchMixin:
                     # retire the orphan here rather than refusing it forever.
                     _retire_orphaned_open_run(orm, run=open_run, observed_at=observed_at)
 
-                # A receipt claimed by the ended run may have reached the
+                # A receipt claimed by the ended Helm run may have reached the
                 # provider even when its acknowledgement did not. Settle that
-                # uncertainty explicitly. Unclaimed queued input remains
-                # queued, but Resume itself does not claim or deliver it.
+                # uncertainty explicitly, skipping Console turn receipts.
+                console_receipt_ids = select(LiveConsoleTurn.receipt_id).where(LiveConsoleTurn.session_id == session_id)
                 stale_receipts = (
                     orm.query(LiveSessionInputReceipt)
                     .filter(
                         LiveSessionInputReceipt.session_id == session_id,
                         LiveSessionInputReceipt.status == "delivering",
+                        LiveSessionInputReceipt.id.notin_(console_receipt_ids),
                     )
                     .all()
                 )
@@ -1692,6 +1843,15 @@ class LaunchMixin:
                         sort_keys=True,
                     )
                     receipt.updated_at = observed_at
+
+                # Hand desk-open ownership back from Console to the terminal: once this
+                # Helm run later exits, the session returns to History instead of
+                # re-opening as an unacknowledged Console result. Do not bump last_read_at.
+                last_console_result = _as_aware_utc(catalog.last_console_result_at)
+                if last_console_result is not None:
+                    current_done = _as_aware_utc(catalog.done_at)
+                    if current_done is None or last_console_result > current_done:
+                        catalog.done_at = last_console_result
 
                 run = LiveSessionRun(
                     id=run_id,

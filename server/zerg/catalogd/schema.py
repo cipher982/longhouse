@@ -61,6 +61,7 @@ SUBAGENT_PARENT_GENERATION = "subagent-parent-retired-v1"
 HUMAN_ROOT_WORKER_FLAG_GENERATION = "human-root-worker-flag-v1"
 VOCABULARY_GENERATION = "turn-step-follow-up-v1"
 CONSOLE_DONE_GENERATION = "console-done-v1"
+CONSOLE_RUN_ORIGIN_GENERATION = "console-run-origin-v1"
 
 
 class CatalogSchemaError(RuntimeError):
@@ -127,6 +128,8 @@ catalog_meta = Table(
     Column("vocabulary_generation", Text, nullable=True),
     # One-shot Console done_at backfill + user_state/storage-unread retirement; additive.
     Column("console_done_generation", Text, nullable=True),
+    # One-shot backfill of launch_origin='console_turn' on Console-turn runs; additive.
+    Column("console_run_origin_generation", Text, nullable=True),
     # JSON {table: ISO time} of each table's last statistics refresh.
     # Additive; startup refreshes only tables whose entry is old (server.py).
     Column("planner_statistics_json", Text, nullable=True),
@@ -1243,6 +1246,45 @@ def _reconcile_console_done_and_drop_user_state(engine: Engine) -> None:
         connection.commit()
 
 
+def _reconcile_console_run_origins(engine: Engine) -> None:
+    """One-shot backfill: mark runs owned by a Console turn with launch_origin='console_turn'.
+
+    Mode is run-scoped (`latest_run.launch_origin == 'console_turn'`), so older
+    Console runs created with `launch_origin = 'longhouse_spawned'` are stamped
+    once here. Gated on `catalog_meta.console_run_origin_generation`.
+    """
+
+    with engine.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            meta_row = connection.execute(select(catalog_meta.c.console_run_origin_generation).where(catalog_meta.c.singleton == 1)).first()
+            if meta_row is None or meta_row[0] == CONSOLE_RUN_ORIGIN_GENERATION:
+                connection.rollback()
+                return
+
+            inspector = inspect(connection)
+            tables = set(inspector.get_table_names())
+            if "live_session_runs" in tables and "live_console_turns" in tables:
+                connection.exec_driver_sql(
+                    "UPDATE live_session_runs "
+                    "SET launch_origin = 'console_turn' "
+                    "WHERE COALESCE(launch_origin, '') != 'console_turn' "
+                    "  AND id IN ("
+                    "    SELECT DISTINCT run_id FROM live_console_turns WHERE run_id IS NOT NULL"
+                    "  )"
+                )
+
+            connection.execute(
+                catalog_meta.update()
+                .where(catalog_meta.c.singleton == 1)
+                .values(console_run_origin_generation=CONSOLE_RUN_ORIGIN_GENERATION)
+            )
+        except BaseException:
+            connection.rollback()
+            raise
+        connection.commit()
+
+
 def _reconcile_session_render_state(engine: Engine) -> None:
     """Once per catalog, re-derive ``sessions.render_state`` that raw-only commits demoted.
 
@@ -1610,6 +1652,7 @@ def initialize_catalog_schema(engine: Engine) -> CatalogMeta:
         _safe_additive_columns(engine, _catalog_metadata)
         if has_meta_table:
             _reconcile_console_done_and_drop_user_state(engine)
+            _reconcile_console_run_origins(engine)
         retire_abandoned_console_turns(engine)
         mirror_user_hides_from_catalog(engine)
         retire_cursor_transcript_twins(engine)
@@ -1634,6 +1677,7 @@ def initialize_catalog_schema(engine: Engine) -> CatalogMeta:
                     updated_at=now.isoformat(),
                     fact_reducer_generation=FACT_REDUCER_GENERATION,
                     console_done_generation=CONSOLE_DONE_GENERATION,
+                    console_run_origin_generation=CONSOLE_RUN_ORIGIN_GENERATION,
                 )
             )
             connection.exec_driver_sql(f"PRAGMA user_version={CATALOG_SCHEMA_VERSION}")

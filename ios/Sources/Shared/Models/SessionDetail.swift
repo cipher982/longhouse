@@ -8,10 +8,29 @@ struct SessionCapabilities: Codable, Sendable {
     let canSteerActiveTurn: Bool?
     let defaultInputIntent: String?
     let composerPlaceholder: String?
+    let composerNotice: String?
     /// The server's sentence for why sending is unavailable
     /// (`_control_unavailable_sentence`). Rendered verbatim.
     let composerDisabledReason: String?
     let attachImages: Bool?
+
+    init(
+        canFollowUp: Bool? = nil,
+        canSteerActiveTurn: Bool? = nil,
+        defaultInputIntent: String? = nil,
+        composerPlaceholder: String? = nil,
+        composerNotice: String? = nil,
+        composerDisabledReason: String? = nil,
+        attachImages: Bool? = nil
+    ) {
+        self.canFollowUp = canFollowUp
+        self.canSteerActiveTurn = canSteerActiveTurn
+        self.defaultInputIntent = defaultInputIntent
+        self.composerPlaceholder = composerPlaceholder
+        self.composerNotice = composerNotice
+        self.composerDisabledReason = composerDisabledReason
+        self.attachImages = attachImages
+    }
 }
 
 
@@ -98,10 +117,20 @@ struct SessionDetail: Codable, Identifiable, Sendable {
 
     var canSendLive: Bool {
         if isClosed { return false }
-        if stateFacts.mode == "console" {
-            return stateFacts.startTurn?.isAvailable == true
-        }
-        return stateFacts.sendInput.isAvailable
+        if stateFacts.sendInput.isAvailable { return true }
+        if stateFacts.startTurn?.isAvailable == true { return true }
+        return false
+    }
+
+    var sendsViaConsole: Bool {
+        stateFacts.mode == "console"
+            || (!stateFacts.sendInput.isAvailable && stateFacts.startTurn?.isAvailable == true)
+    }
+
+    var composerNotice: String? {
+        guard canSendLive else { return nil }
+        let trimmed = capabilities.composerNotice?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// The archive is still converging with a live/catalog session. This is a
@@ -186,7 +215,7 @@ struct SessionDetail: Codable, Identifiable, Sendable {
             switch stateFacts.startTurn?.reason {
             case "machine_offline": return .machineOffline
             case "adapter_unavailable": return .noTurnPath
-            case "execution_target_missing": return .noExecutionTarget
+            case "execution_target_missing", "native_thread_missing": return .noExecutionTarget
             // Never .readOnly: Console has no typed-input path to be read-only
             // about, and the server declines to label an unrecognized blocker
             // rather than guessing. Match that instead of inventing a claim.

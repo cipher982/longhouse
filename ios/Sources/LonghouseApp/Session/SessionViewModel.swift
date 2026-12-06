@@ -1508,7 +1508,7 @@ final class SessionViewModel: ObservableObject {
             queuedElsewhereCount = response.queuedElsewhereCount(excluding: ownClientRequestIds)
             queuedInputCount = Self.queuedLineTotal(
                 (response.pendingInputCount, queuedElsewhereCount),
-                isConsole: detail?.stateFacts.mode == "console"
+                isConsole: detail?.sendsViaConsole == true
             )
             failedInputCount = response.visibleFailedInputCount(ownClientRequestIds: ownClientRequestIds)
             switch response.disposition {
@@ -3783,7 +3783,7 @@ final class SessionViewModel: ObservableObject {
                 submittedInputs.filter { $0.phase == .queued && $0.turnId == nil }.map(\.clientRequestId)
             )
         )
-        let total = Self.queuedLineTotal(counts, isConsole: detail.stateFacts.mode == "console")
+        let total = Self.queuedLineTotal(counts, isConsole: detail.sendsViaConsole)
         if queuedInputCount != total { queuedInputCount = total }
         if queuedElsewhereCount != counts.elsewhere { queuedElsewhereCount = counts.elsewhere }
     }

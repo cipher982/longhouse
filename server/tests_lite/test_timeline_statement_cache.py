@@ -512,11 +512,12 @@ def test_time_dependent_admission_moves_with_the_clock_in_both_builds(seeded, mo
         for row in bound["rows"]
         if row["facts"]["catalog"]["last_activity_at"] < (T0 - timedelta(days=2)).isoformat()
     ]
-    # The unread Console result always holds. With every lease open the
-    # attached, running, asking, delegating and Console sessions join it; after
-    # 10 minutes only the control lease and the Console turn still hold; after
-    # 20 none does.
-    assert len(open_now) == {CLOCKS[0]: 6, CLOCKS[1]: 3, CLOCKS[2]: 1}[clock]
+    # Both un-done Console results hold (the Console-origin one and the
+    # Helm-origin one with a newer Console result). With every lease open the
+    # attached, running, asking, delegating and Console sessions join them;
+    # after 10 minutes only the control lease and the Console turn still hold;
+    # after 20 none does.
+    assert len(open_now) == {CLOCKS[0]: 7, CLOCKS[1]: 4, CLOCKS[2]: 2}[clock]
 
 
 def test_title_and_machine_activity_modes_match(seeded, monkeypatch):

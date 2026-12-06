@@ -409,6 +409,12 @@ pub async fn start_claude_print_turn(
         None => (Uuid::new_v4().to_string(), false),
     };
     let launch_id = Uuid::new_v4().to_string();
+    let conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+        &crate::config::get_longhouse_home()?,
+        "claude",
+        &config.session_id,
+        Some(&provider_thread_id),
+    )?;
     let lock = acquire_conversation_lock(&claude_managed_root()?, &provider_thread_id)?;
     let run_dir = crate::config::get_agent_dir()?
         .join("claude-console")
@@ -521,6 +527,7 @@ pub async fn start_claude_print_turn(
             let _ = registry.record_shutdown_survived(&config.run_id, invocation.pending_count());
         }
         drop(lock);
+        drop(conversation_lock);
         invocation.process_exited();
         crate::console_lifecycle::unregister(&launch_id);
         return Err(error).context("writing Claude Console input");
@@ -542,6 +549,7 @@ pub async fn start_claude_print_turn(
     #[cfg(test)]
     let test_monitor_launch_id = launch_id.clone();
     let monitor_task = tokio::spawn(async move {
+        let _conversation_lock = conversation_lock;
         monitor_claude_print(child, stdout_path, stderr_path, sink, invocation, lock).await;
         drop(monitor);
     });

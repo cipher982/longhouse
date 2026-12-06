@@ -30,6 +30,7 @@ class SendAffordance:
     composer_placeholder: str
     composer_disabled_reason: str | None
     send_disabled_reason: SendDisabledReason | None
+    composer_notice: str | None = None
 
 
 def _provider_session_label(provider_label: str | None) -> str:
@@ -64,6 +65,7 @@ def project_send_affordance(
     *,
     read_only_reason: str,
     provider_label: str | None = None,
+    host_label: str | None = None,
     session_mode: str | None = None,
     lifecycle: str | None = None,
     is_executing: bool = False,
@@ -131,6 +133,21 @@ def project_send_affordance(
             ),
             composer_disabled_reason=None,
             send_disabled_reason=None,
+        )
+
+    # An ended Helm session whose machine can run Console turns accepts a normal
+    # message in place and discloses the headless auto-approve posture up front.
+    if can_start_turn:
+        target_machine = (host_label or "").strip()
+        notice = f"Continues in Console on {target_machine} · auto-approve" if target_machine else "Continues in Console · auto-approve"
+        return SendAffordance(
+            input_mode="console",
+            default_input_intent="auto",
+            composer_enabled=True,
+            composer_placeholder="Message",
+            composer_disabled_reason=None,
+            send_disabled_reason=None,
+            composer_notice=notice,
         )
 
     if (runtime_offline and has_managed_control_path) or (not live and bool(capability_flags.host_reattach_available)):

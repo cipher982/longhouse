@@ -120,6 +120,7 @@ def build_session_capabilities_response(
         capability_flags,
         read_only_reason=capability_display.detail,
         provider_label=_provider_label(session),
+        host_label=host_label,
         session_mode=session_mode,
         lifecycle=lifecycle,
         is_executing=session_state.activity.state in STEERABLE_ACTIVITY_STATES,
@@ -152,6 +153,7 @@ def build_session_capabilities_response(
         default_input_intent=input_presentation.default_input_intent,
         composer_enabled=composer_enabled,
         composer_placeholder=input_presentation.composer_placeholder,
+        composer_notice=None if launch_failed else input_presentation.composer_notice,
         composer_disabled_reason=composer_disabled_reason,
         send_disabled_reason=send_disabled_reason,
         control_label=(kernel_capabilities.control_label if kernel_capabilities is not None else None),
@@ -169,9 +171,8 @@ def build_session_capabilities_response(
         can_interrupt_active_turn=(bool(kernel_capabilities.can_interrupt_active_turn) if kernel_capabilities is not None else False),
         attach_images=_attach_images_capability(
             provider=str(getattr(session, "provider", "") or ""),
-            session_mode=session_mode,
-            live_control_available=effective_live_control,
-            can_start_turn=bool(kernel_capabilities.can_start_turn) if kernel_capabilities is not None else False,
+            input_mode=input_presentation.input_mode,
+            composer_enabled=composer_enabled,
         ),
     )
 
@@ -179,24 +180,20 @@ def build_session_capabilities_response(
 def _attach_images_capability(
     *,
     provider: str,
-    session_mode: str | None,
-    live_control_available: bool,
-    can_start_turn: bool,
+    input_mode: str,
+    composer_enabled: bool,
 ) -> bool:
     """True when this session can accept image attachments right now.
 
-    Support is the explicit (provider, mode) table in
-    ``input_attachments_support``; availability is the mode's own send
-    action: a Helm session needs live control, a Console session needs a
-    startable turn. Console never has live control, so the two are not
-    interchangeable.
+    Derived directly from the resolved send affordance (`input_mode`), so photo
+    availability, placeholder, and send routing share one predicate.
     """
-    mode = str(session_mode or "").strip().lower()
-    if not attachments_supported(provider, mode):
+    if not composer_enabled:
         return False
-    if mode == "console":
-        return can_start_turn
-    return live_control_available
+    mode = "console" if input_mode == "console" else "helm" if input_mode == "live" else ""
+    if not mode:
+        return False
+    return attachments_supported(provider, mode)
 
 
 def _provider_label(session: AgentSession | None) -> str | None:
@@ -348,6 +345,8 @@ def _control_unavailable_sentence(session_state: SessionStateFacts) -> str:
             return "This session's machine isn't accepting new turns."
         if reason == "execution_target_missing":
             return "Longhouse has no machine and folder recorded to run this in."
+        if reason == "native_thread_missing":
+            return "Longhouse has no native conversation ID recorded to resume this session."
         return "Longhouse cannot start a new turn on this session right now."
     # Machine reachability before reattach. Reattach eligibility is projected
     # from a durable connection row that never consults host state, so an
@@ -370,6 +369,7 @@ def project_compat_capabilities_from_state(
     session_state: SessionStateFacts,
     *,
     provider: str | None = None,
+    host_label: str | None = None,
 ) -> SessionCapabilitiesResponse:
     """Keep old capability aliases read-only and derived from action facts."""
 
@@ -381,15 +381,21 @@ def project_compat_capabilities_from_state(
     console = session_state.mode == "console"
     launch = session_state.launch
     launch_blocked = launch is not None and launch.state in {"pending", "dispatched", "failed", "abandoned"}
-    send_available = (actions.start_turn if console else actions.send_input).state == "available"
-    if launch_blocked or (console and session_state.disposition.state == "closed"):
+    live_send_available = actions.send_input.state == "available"
+    start_turn_available = actions.start_turn.state == "available"
+    console_send = console or (not live_send_available and start_turn_available)
+    send_available = start_turn_available if console else (live_send_available or start_turn_available)
+    if launch_blocked or session_state.disposition.state == "closed":
         send_available = False
     start_turn_blocked_by = capabilities.start_turn_blocked_by
-    if console and actions.start_turn.state != "available":
+    if (
+        console or (session_state.mode == "helm" and session_state.run is not None and session_state.run.lifecycle == "ended")
+    ) and not start_turn_available:
         candidate = actions.start_turn.reason
         start_turn_blocked_by = (
             candidate
-            if candidate in {"session_closed", "machine_offline", "adapter_unavailable", "execution_target_missing"}
+            if candidate
+            in {"session_closed", "machine_offline", "adapter_unavailable", "execution_target_missing", "native_thread_missing"}
             else "adapter_unavailable"
         )
     reattach_available = actions.reattach.state == "available"
@@ -399,7 +405,7 @@ def project_compat_capabilities_from_state(
     # machine channel is connected — `execution_target_missing` is exactly that
     # — and must reach the typed explanation rather than the generic
     # "cannot accept typed input" line meant for a read-only Helm path.
-    control_offline = owned and (session_state.control.connection != "connected" or (console and actions.start_turn.state != "available"))
+    control_offline = owned and (session_state.control.connection != "connected" or (console and not start_turn_available))
     disabled_reason: SendDisabledReason | None
     if send_available:
         disabled_reason = None
@@ -432,11 +438,20 @@ def project_compat_capabilities_from_state(
         compatibility_label = primary.label
     elif access is None and primary is not None and primary.key in {"starting", "launch_failed", "ended"}:
         compatibility_label = primary.label
-    if console and send_available:
+    if console_send and send_available:
         compatibility_label = "Send"
+    resolved_input_mode = (
+        "console" if console_send and send_available else "live" if send_available else "offline" if control_offline else "read_only"
+    )
+    resolved_composer_notice = capabilities.composer_notice if send_available else None
+    if send_available and console_send and not console and not resolved_composer_notice:
+        target_machine = (host_label or "").strip()
+        resolved_composer_notice = (
+            f"Continues in Console on {target_machine} · auto-approve" if target_machine else "Continues in Console · auto-approve"
+        )
     return capabilities.model_copy(
         update={
-            "live_control_available": False if console else send_available,
+            "live_control_available": False if console_send else send_available,
             "host_reattach_available": reattach_available,
             "reply_to_live_session_available": send_available,
             "can_follow_up": send_available,
@@ -450,31 +465,32 @@ def project_compat_capabilities_from_state(
             "can_steer_active_turn": (
                 send_available
                 and session_state.activity.state in STEERABLE_ACTIVITY_STATES
-                and (console_provider_supports_steer(provider) if console else capabilities.can_steer_active_turn)
+                and (console_provider_supports_steer(provider) if console_send else capabilities.can_steer_active_turn)
             ),
             "display_label": compatibility_label,
             "display_detail": (
-                "Messages start or queue a turn on the selected machine." if console and send_available else capabilities.display_detail
+                "Messages start or queue a turn on the selected machine."
+                if console_send and send_available
+                else capabilities.display_detail
             ),
             "display_tone": (
                 primary.tone
                 if launch_blocked and primary is not None
                 else "success"
-                if console and send_available
+                if console_send and send_available
                 else access.tone
                 if access is not None
                 else "neutral"
             ),
-            "input_mode": (
-                "console" if console and send_available else "live" if send_available else "offline" if control_offline else "read_only"
-            ),
+            "input_mode": resolved_input_mode,
             "default_input_intent": "auto" if send_available else "none",
             "composer_enabled": send_available,
+            "composer_notice": resolved_composer_notice,
             "composer_disabled_reason": composer_disabled_reason,
             "send_disabled_reason": capabilities.send_disabled_reason if launch_blocked else disabled_reason,
             "control_label": (
                 "console"
-                if console
+                if console_send
                 else "live"
                 if access_key == "live_control"
                 else "reattach"
@@ -486,7 +502,7 @@ def project_compat_capabilities_from_state(
             "observe_only": access_key == "observe_only",
             "search_only": access_key == "search_only",
             "can_send_input": send_available,
-            "can_start_turn": actions.start_turn.state == "available",
+            "can_start_turn": start_turn_available and not launch_blocked and not closed,
             "start_turn_blocked_by": (
                 "session_closed" if console and session_state.disposition.state == "closed" else start_turn_blocked_by
             ),
@@ -504,7 +520,11 @@ def project_compat_capabilities_from_state(
                 else actions.send_input.reason
             ),
             "can_interrupt_active_turn": actions.interrupt.state == "available",
-            "attach_images": capabilities.attach_images and send_available,
+            "attach_images": _attach_images_capability(
+                provider=str(provider or ""),
+                input_mode=resolved_input_mode,
+                composer_enabled=send_available,
+            ),
         }
     )
 
@@ -553,6 +573,10 @@ class SessionCapabilitiesResponse(BaseModel):
     )
     composer_enabled: bool = Field(False, description="True when clients should render an enabled composer")
     composer_placeholder: str = Field("Type a message...", description="Default composer placeholder text")
+    composer_notice: Optional[str] = Field(
+        None,
+        description="Optional server-authored posture note shown beside an enabled composer (e.g. continuing a Helm session in Console).",
+    )
     composer_disabled_reason: Optional[str] = Field(None, description="User-facing reason the composer is disabled")
     send_disabled_reason: Optional[SendDisabledReason] = Field(
         None,

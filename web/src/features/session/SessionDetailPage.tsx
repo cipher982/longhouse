@@ -468,9 +468,11 @@ function SessionDetailWorkspaceRoute({
     ? activePauseRequest.can_respond
       ? "Answer the provider question above before sending another prompt."
       : "Answer the provider question in the terminal before sending another prompt."
-    : resumeAvailable
-      ? `This run has ended. To continue the same conversation, run the resume command in a terminal on ${resumeHostLabel}.`
-      : interaction.composerDisabledReason;
+    : interaction.mode === "managed_local"
+      ? null
+      : resumeAvailable
+        ? `This run has ended. To continue the same conversation, run the resume command in a terminal on ${resumeHostLabel}.`
+        : interaction.composerDisabledReason;
 
   const sessionChatTarget: SessionChatTarget = {
     id: branchSourceSession.id,
@@ -981,6 +983,20 @@ function SessionDetailWorkspaceRoute({
             opensDialog: true,
             onSelect: () => setDrawerOpen(true),
           },
+          ...(resumeAvailable
+            ? [
+                {
+                  key: "resume",
+                  label: resumeLoading ? "Checking…" : "Show resume command",
+                  disabled: resumeLoading,
+                  testId: "session-resume-menu-item",
+                  opensDialog: true,
+                  onSelect: () => {
+                    void handleResume();
+                  },
+                },
+              ]
+            : []),
           ...(isConsoleSession && !isConsoleOpen && session.session_state.disposition.state !== "closed"
             ? [
                 {

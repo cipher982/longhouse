@@ -1,0 +1,538 @@
+"""Run-scoped execution mode: seamless Helm <-> Console continuity on one session."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC
+from datetime import datetime
+from datetime import timedelta
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from zerg.catalogd.schema import CONSOLE_RUN_ORIGIN_GENERATION
+from zerg.catalogd.schema import _reconcile_console_run_origins
+from zerg.catalogd.schema import catalog_meta
+from zerg.catalogd.schema import create_catalog_engine
+from zerg.catalogd.schema import initialize_catalog_schema
+from zerg.catalogd.store import CatalogStore
+from zerg.models.live_store import LiveConsoleTurn
+from zerg.models.live_store import LiveSessionCatalog
+from zerg.models.live_store import LiveSessionInputReceipt
+from zerg.models.live_store import LiveSessionRun
+from zerg.models.live_store import LiveSessionThread
+from zerg.models.live_store import LiveSessionThreadAlias
+from zerg.services.live_catalog_launch import attach_live_catalog_control
+from zerg.services.live_catalog_timeline import project_catalog_session_facts
+from zerg.services.live_control_catalog import load_live_control_session
+from zerg.services.machine_control_channel import MachineControlChannelRegistry
+from zerg.services.machine_control_channel import get_machine_control_channel_registry
+from zerg.services.session_state_facts_projector import project_served_session_state_facts
+
+
+def _make_store(tmp_path) -> tuple[CatalogStore, object]:
+    from zerg.models.live_store import LiveUser
+
+    engine = create_catalog_engine(f"sqlite:///{tmp_path / 'run-scoped.db'}")
+    initialize_catalog_schema(engine)
+    with Session(bind=engine) as orm:
+        orm.add(LiveUser(id=1, email="owner@example.com", is_active=True))
+        orm.commit()
+    return CatalogStore(engine), engine
+
+
+def _seed_helm_session(
+    store: CatalogStore,
+    *,
+    owner_id: int = 1,
+    provider: str = "antigravity",
+    device_id: str = "cinder",
+    cwd: str = "/Users/davidrose/git/zerg",
+    provider_session_id: str | None = None,
+    source_path: str | None = None,
+    permission_mode: str = "provider_local",
+    ended: bool = True,
+    now: datetime | None = None,
+) -> dict[str, str]:
+    now = now or datetime.now(UTC)
+    session_id = str(uuid4())
+    native_id = provider_session_id if provider_session_id is not None else str(uuid4())
+    created = store.create_local_launch(
+        launch={
+            "owner_id": owner_id,
+            "git_repo": None,
+            "git_branch": None,
+            "started_at": now,
+            "expires_at": now + timedelta(minutes=15),
+            "plan": {
+                "session_id": session_id,
+                "provider": provider,
+                "provider_session_id": native_id or None,
+                "device_id": device_id,
+                "cwd": cwd,
+                "project": "zerg",
+                "display_name": "ai",
+                "managed_session_name": f"{provider}-helm-1",
+                "permission_mode": permission_mode,
+                "launch_actor": "human_shell",
+                "launch_surface": "terminal",
+                "managed_transport": f"{provider}_helm_channel",
+                "attach_command": "",
+                "provider_config": {"permission_mode": permission_mode},
+            },
+        }
+    )
+    assert created.get("created") is True
+    run_id = str(created["run_id"])
+
+    with Session(bind=store.engine) as orm:
+        run = orm.get(LiveSessionRun, run_id)
+        assert run is not None
+        thread_id = str(run.thread_id)
+        if source_path:
+            orm.add(
+                LiveSessionThreadAlias(
+                    thread_id=thread_id,
+                    provider=provider,
+                    alias_kind="source_path",
+                    alias_value=source_path,
+                    first_seen_at=now,
+                    last_seen_at=now,
+                )
+            )
+        if not native_id:
+            orm.query(LiveSessionThreadAlias).filter(
+                LiveSessionThreadAlias.thread_id == thread_id,
+                LiveSessionThreadAlias.alias_kind == "provider_session_id",
+            ).delete()
+        from zerg.models.live_store import LiveLaunchReadiness
+        from zerg.models.live_store import LiveSessionConnection
+        from zerg.models.live_store import LiveSessionLaunchAttempt
+
+        for launch_row in orm.query(LiveLaunchReadiness).filter(LiveLaunchReadiness.session_id == session_id).all():
+            launch_row.state = "ready"
+            launch_row.updated_at = now + timedelta(seconds=1)
+        for attempt_row in orm.query(LiveSessionLaunchAttempt).filter(LiveSessionLaunchAttempt.session_id == session_id).all():
+            attempt_row.state = "completed"
+            attempt_row.updated_at = now + timedelta(seconds=1)
+        if ended:
+            run.ended_at = now + timedelta(seconds=5)
+            run.exit_status = "user_closed"
+            for conn in orm.query(LiveSessionConnection).filter(LiveSessionConnection.run_id == run_id).all():
+                conn.state = "ended"
+                conn.released_at = now + timedelta(seconds=5)
+        orm.commit()
+
+    return {
+        "session_id": session_id,
+        "thread_id": thread_id,
+        "run_id": run_id,
+        "provider_session_id": native_id,
+    }
+
+
+def _register_online_machine(monkeypatch, *, owner_id: int = 1, device_id: str = "cinder", capabilities: list[str]):
+    import asyncio
+
+    from zerg.services.machine_control_channel import MachineControlConnectionInfo
+    from zerg.services.machine_control_channel import _MachineControlConnection
+
+    registry = MachineControlChannelRegistry()
+    now = datetime.now(UTC)
+    info = MachineControlConnectionInfo(
+        owner_id=owner_id,
+        device_id=device_id,
+        machine_name=device_id,
+        engine_build="test",
+        supports=frozenset(capabilities),
+        provider_readiness={},
+        connected_at=now,
+        last_seen_at=now,
+    )
+    registry._connections[(owner_id, device_id)] = _MachineControlConnection(
+        info=info,
+        websocket=None,  # type: ignore[arg-type]
+        send_lock=asyncio.Lock(),
+    )
+    monkeypatch.setattr("zerg.services.live_catalog_timeline.get_machine_control_channel_registry", lambda: registry)
+    return registry
+
+
+def test_ended_helm_projects_idle_composer_enabled_and_stays_in_history(tmp_path, monkeypatch):
+    store, _engine = _make_store(tmp_path)
+    now = datetime.now(UTC)
+    ids = _seed_helm_session(store, provider="antigravity", device_id="cinder", ended=True, now=now)
+    _register_online_machine(
+        monkeypatch,
+        owner_id=1,
+        device_id="cinder",
+        capabilities=["antigravity.turn_start", "antigravity.turn_interrupt"],
+    )
+
+    snapshot = store.read_session(session_id=ids["session_id"], owner_id=1)
+    assert snapshot["found"] is True
+    response = project_catalog_session_facts(
+        snapshot["facts"],
+        observed_at=now + timedelta(seconds=10),
+        canonical_heads=snapshot.get("heads") or [],
+        commit_seq=int(snapshot.get("commit_seq") or 0),
+    )
+
+    # Stays Helm + History until the user actually sends (no Open-sidebar flood),
+    # while exposing a live composer with honest auto-approve posture notice.
+    assert response.session_state.mode == "helm"
+    assert response.session_state.working_set == "history"
+    assert response.session_state.control.actions.start_turn.state == "available", (
+        f"start_turn={response.session_state.control.actions.start_turn!r} "
+        f"owner_id={snapshot['facts'].get('owner_id')!r} "
+        f"resume={snapshot['facts'].get('resume')!r} "
+        f"run={response.session_state.run!r}"
+    )
+    assert response.session_state.presentation.primary is not None
+    assert response.session_state.presentation.primary.key == "idle"
+    assert response.capabilities.composer_enabled is True
+    assert response.capabilities.input_mode == "console"
+    assert response.capabilities.can_start_turn is True
+    assert response.capabilities.composer_notice == "Continues in Console on cinder · auto-approve"
+
+    # Command routing resolves to console_turn for the ended Helm session.
+    with Session(bind=store.engine) as db:
+        live_ctrl = load_live_control_session(db, ids["session_id"])
+        assert live_ctrl is not None
+        assert live_ctrl.command_family == "console_turn"
+
+
+def test_helm_to_console_turn_preserves_provenance_and_permissions_and_opens_sidebar(tmp_path, monkeypatch):
+    store, engine = _make_store(tmp_path)
+    now = datetime.now(UTC)
+    ids = _seed_helm_session(
+        store,
+        provider="claude",
+        device_id="cinder",
+        permission_mode="remote_approve",
+        ended=True,
+        now=now,
+    )
+    _register_online_machine(
+        monkeypatch,
+        owner_id=1,
+        device_id="cinder",
+        capabilities=["claude.turn_start", "claude.turn_interrupt", "claude.invocation_close"],
+    )
+
+    # Seed a stale queued Helm input that must be cancelled when Console takes over.
+    stale_helm_receipt_id = str(uuid4())
+    with Session(bind=engine) as orm:
+        orm.add(
+            LiveSessionInputReceipt(
+                id=stale_helm_receipt_id,
+                owner_id=1,
+                session_id=ids["session_id"],
+                thread_id=ids["thread_id"],
+                provider="claude",
+                device_id="cinder",
+                client_request_id=str(uuid4()),
+                intent="follow_up",
+                status="queued",
+                text="stale helm message",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        orm.commit()
+
+    enqueued = store.enqueue_console_turn(
+        data={
+            "session_id": ids["session_id"],
+            "owner_id": 1,
+            "message": "Continue from web",
+            "client_request_id": str(uuid4()),
+            "created_at": now + timedelta(seconds=10),
+        }
+    )
+    assert enqueued["found"] is True
+    assert enqueued["created"] is True
+    turn = enqueued["turn"]
+    assert turn["state"] == "starting"
+    assert turn["resume_provider_thread_id"] == ids["provider_session_id"]
+    assert "permission_mode" not in (turn.get("provider_config") or {})
+
+    # Verify DB invariants: run stamped console_turn, birth provenance and Helm
+    # permission_mode untouched, stale Helm queued receipt cancelled.
+    with Session(bind=engine) as orm:
+        cat = orm.get(LiveSessionCatalog, ids["session_id"])
+        assert cat is not None
+        assert cat.origin_kind is None
+        assert cat.launch_actor == "human_shell"
+        assert cat.launch_surface == "terminal"
+        assert cat.permission_mode == "remote_approve"
+        assert cat.permission_mode_source == "launch_plan"
+        console_run = orm.get(LiveSessionRun, turn["run_id"])
+        assert console_run is not None
+        assert console_run.launch_origin == "console_turn"
+        stale_receipt = orm.get(LiveSessionInputReceipt, stale_helm_receipt_id)
+        assert stale_receipt is not None
+        assert stale_receipt.status == "cancelled"
+
+    # Served state immediately flips to Console + Open.
+    snapshot = store.read_session(session_id=ids["session_id"], owner_id=1)
+    response = project_catalog_session_facts(
+        snapshot["facts"],
+        observed_at=now + timedelta(seconds=12),
+        canonical_heads=snapshot.get("heads") or [],
+        commit_seq=int(snapshot.get("commit_seq") or 0),
+    )
+    assert response.session_state.mode == "console"
+    assert response.session_state.working_set == "open"
+    assert response.session_state.run is not None
+    assert response.session_state.run.lifecycle == "starting"
+
+    # Heartbeat lease attach refuses to attach Helm control onto the console_turn run.
+    with Session(bind=engine) as orm:
+        attached = attach_live_catalog_control(
+            orm,
+            session_id=ids["session_id"],
+            provider="claude",
+            device_id="cinder",
+            state="attached",
+            observed_at=now + timedelta(seconds=13),
+        )
+        assert attached is None
+
+    # Settle the Console turn -> stamps last_console_result_at -> stays Open until Done.
+    t_done = now + timedelta(seconds=20)
+    with Session(bind=engine) as orm:
+        from zerg.catalogd.store import _settle_console_turn
+
+        turn_row = orm.get(LiveConsoleTurn, turn["turn_id"])
+        assert turn_row is not None
+        receipt_row = orm.get(LiveSessionInputReceipt, turn_row.receipt_id)
+        _settle_console_turn(
+            orm,
+            turn_row,
+            receipt_row,
+            next_state="completed",
+            error=None,
+            error_code=None,
+            now=t_done,
+        )
+        orm.commit()
+
+    snapshot2 = store.read_session(session_id=ids["session_id"], owner_id=1)
+    resp2 = project_catalog_session_facts(
+        snapshot2["facts"],
+        observed_at=t_done + timedelta(seconds=1),
+        canonical_heads=snapshot2.get("heads") or [],
+        commit_seq=int(snapshot2.get("commit_seq") or 0),
+    )
+    assert resp2.session_state.mode == "console"
+    assert resp2.session_state.working_set == "open"
+    assert resp2.session_state.unread is True
+
+    # Mark Done -> moves to History.
+    store.update_session_preferences(
+        session_id=ids["session_id"],
+        owner_id=1,
+        done=True,
+        done_through=t_done,
+        observed_at=t_done + timedelta(seconds=2),
+    )
+    snapshot3 = store.read_session(session_id=ids["session_id"], owner_id=1)
+    resp3 = project_catalog_session_facts(
+        snapshot3["facts"],
+        observed_at=t_done + timedelta(seconds=3),
+        canonical_heads=snapshot3.get("heads") or [],
+        commit_seq=int(snapshot3.get("commit_seq") or 0),
+    )
+    assert resp3.session_state.mode == "console"
+    assert resp3.session_state.working_set == "history"
+    assert resp3.capabilities.composer_enabled is True
+
+
+def test_helm_to_console_refuses_live_or_unknown_helm_and_missing_native_thread(tmp_path):
+    store, _engine = _make_store(tmp_path)
+    now = datetime.now(UTC)
+
+    # 1. Unended Helm run (e.g. sleeping laptop) must refuse Console enqueue.
+    live_ids = _seed_helm_session(store, provider="claude", ended=False, now=now)
+    res_live = store.enqueue_console_turn(
+        data={
+            "session_id": live_ids["session_id"],
+            "owner_id": 1,
+            "message": "should refuse",
+            "client_request_id": str(uuid4()),
+            "created_at": now + timedelta(seconds=5),
+        }
+    )
+    assert res_live["unavailable"] == "execution_owner_conflict"
+
+    # 2. Missing native provider_session_id must refuse rather than spawn a blank thread.
+    no_native_ids = _seed_helm_session(store, provider="antigravity", provider_session_id="", ended=True, now=now)
+    res_missing = store.enqueue_console_turn(
+        data={
+            "session_id": no_native_ids["session_id"],
+            "owner_id": 1,
+            "message": "should refuse",
+            "client_request_id": str(uuid4()),
+            "created_at": now + timedelta(seconds=5),
+        }
+    )
+    assert res_missing["unavailable"] == "native_thread_missing"
+
+    # 3. Pi/OMP without source_path alias must refuse with native_thread_missing.
+    omp_no_path = _seed_helm_session(store, provider="omp", source_path=None, ended=True, now=now)
+    res_omp = store.enqueue_console_turn(
+        data={
+            "session_id": omp_no_path["session_id"],
+            "owner_id": 1,
+            "message": "should refuse",
+            "client_request_id": str(uuid4()),
+            "created_at": now + timedelta(seconds=5),
+        }
+    )
+    assert res_omp["unavailable"] == "native_thread_missing"
+
+    # 4. OMP with source_path succeeds and carries resume_session_file.
+    omp_ok = _seed_helm_session(
+        store,
+        provider="omp",
+        source_path="/tmp/omp/session-1.jsonl",
+        ended=True,
+        now=now,
+    )
+    res_omp_ok = store.enqueue_console_turn(
+        data={
+            "session_id": omp_ok["session_id"],
+            "owner_id": 1,
+            "message": "continue omp",
+            "client_request_id": str(uuid4()),
+            "created_at": now + timedelta(seconds=5),
+        }
+    )
+    assert res_omp_ok["created"] is True
+    assert res_omp_ok["turn"]["resume_session_file"] == "/tmp/omp/session-1.jsonl"
+
+
+def test_console_to_helm_roundtrip_blocks_active_console_turn_and_hands_back_ownership(tmp_path):
+    store, engine = _make_store(tmp_path)
+    now = datetime.now(UTC)
+    ids = _seed_helm_session(store, provider="claude", device_id="cinder", ended=True, now=now)
+
+    # Start a Console turn on the ended Helm session.
+    enq = store.enqueue_console_turn(
+        data={
+            "session_id": ids["session_id"],
+            "owner_id": 1,
+            "message": "Turn on phone",
+            "client_request_id": str(uuid4()),
+            "created_at": now + timedelta(seconds=10),
+        }
+    )
+    assert enq["created"] is True
+    turn_id = enq["turn"]["turn_id"]
+
+    # Attempting Helm resume while the Console turn is active/starting MUST be refused.
+    resume_payload = {
+        "session_id": ids["session_id"],
+        "run_id": str(uuid4()),
+        "provider": "claude",
+        "device_id": "cinder",
+        "cwd": "/Users/davidrose/git/zerg",
+        "owner_id": 1,
+        "provider_thread_id": ids["provider_session_id"],
+        "resume_attempt_id": str(uuid4()),
+        "command_id": str(uuid4()),
+        "launch_actor": "human_shell",
+        "launch_surface": "terminal",
+        "started_at": now + timedelta(seconds=15),
+        "expires_at": now + timedelta(minutes=20),
+    }
+    blocked = store.resume_local_launch(resume=resume_payload)
+    assert blocked["conflict"] == "console_turn_active"
+
+    # Settle the Console turn -> now Helm resume succeeds and flips mode back to helm.
+    t_settle = now + timedelta(seconds=20)
+    with Session(bind=engine) as orm:
+        from zerg.catalogd.store import _settle_console_turn
+
+        turn_row = orm.get(LiveConsoleTurn, turn_id)
+        assert turn_row is not None
+        receipt_row = orm.get(LiveSessionInputReceipt, turn_row.receipt_id)
+        _settle_console_turn(
+            orm,
+            turn_row,
+            receipt_row,
+            next_state="completed",
+            error=None,
+            error_code=None,
+            now=t_settle,
+        )
+        orm.commit()
+
+    resume_payload["resume_attempt_id"] = str(uuid4())
+    resume_payload["run_id"] = str(uuid4())
+    resume_payload["started_at"] = t_settle + timedelta(seconds=5)
+    resumed = store.resume_local_launch(resume=resume_payload)
+    assert resumed.get("conflict") is None
+    assert resumed["created"] is True
+
+    # Verify done_at was bumped to last_console_result_at without touching last_read_at,
+    # and served mode is back to "helm".
+    with Session(bind=engine) as orm:
+        cat = orm.get(LiveSessionCatalog, ids["session_id"])
+        assert cat is not None
+        assert cat.done_at is not None
+        assert cat.last_console_result_at is not None
+        assert cat.done_at >= cat.last_console_result_at
+        assert cat.last_read_at is None
+
+    snapshot = store.read_session(session_id=ids["session_id"], owner_id=1)
+    resp = project_catalog_session_facts(
+        snapshot["facts"],
+        observed_at=t_settle + timedelta(seconds=6),
+        canonical_heads=snapshot.get("heads") or [],
+        commit_seq=int(snapshot.get("commit_seq") or 0),
+    )
+    assert resp.session_state.mode == "helm"
+
+
+def test_reconcile_console_run_origins_backfills_legacy_console_runs_and_index_exists(tmp_path):
+    store, engine = _make_store(tmp_path)
+    now = datetime.now(UTC)
+
+    # Confirm the new partial index exists in SQLite.
+    with engine.connect() as conn:
+        indexes = {row[0] for row in conn.execute(text("SELECT name FROM sqlite_master WHERE type='index'")).all()}
+        assert "ix_live_session_catalog_console_result_open" in indexes
+
+    # Simulate a pre-migration legacy Console run with launch_origin='longhouse_spawned'.
+    ids = _seed_helm_session(store, provider="codex", ended=True, now=now)
+    enq = store.enqueue_console_turn(
+        data={
+            "session_id": ids["session_id"],
+            "owner_id": 1,
+            "message": "hello",
+            "client_request_id": str(uuid4()),
+            "created_at": now + timedelta(seconds=5),
+        }
+    )
+    run_id = enq["turn"]["run_id"]
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE live_session_runs SET launch_origin = 'longhouse_spawned' WHERE id = :rid"),
+            {"rid": run_id},
+        )
+        conn.execute(catalog_meta.update().where(catalog_meta.c.singleton == 1).values(console_run_origin_generation=None))
+
+    _reconcile_console_run_origins(engine)
+
+    with engine.connect() as conn:
+        origin = conn.execute(
+            text("SELECT launch_origin FROM live_session_runs WHERE id = :rid"),
+            {"rid": run_id},
+        ).scalar_one()
+        gen = conn.execute(text("SELECT console_run_origin_generation FROM catalog_meta WHERE singleton = 1")).scalar_one()
+        assert origin == "console_turn"
+        assert gen == CONSOLE_RUN_ORIGIN_GENERATION

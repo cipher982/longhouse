@@ -530,6 +530,7 @@ class MachinesMixin:
                 or_(
                     catalog.c.launch_actor.isnot(None),
                     func.coalesce(catalog.c.origin_kind, "") == "console",
+                    catalog.c.last_console_result_at.isnot(None),
                 )
             )
             session_ids = [
@@ -554,6 +555,7 @@ class MachinesMixin:
                         catalog.c.device_id == device_id,
                         catalog.c.launch_actor.is_(None),
                         func.coalesce(catalog.c.origin_kind, "") != "console",
+                        catalog.c.last_console_result_at.is_(None),
                         catalog.c.session_id.in_(select(live_only.c.session_id).where(live_only.c.owner_id == str(owner_id))),
                         catalog.c.session_id.notin_(select(storage.c.session_id)),
                     )

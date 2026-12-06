@@ -360,20 +360,25 @@ def _empty_human_helm_is_open(
 
 
 def _console_session_is_desk_open(*, session_id, prefix: str) -> Any:
-    """Console sessions stay in Open until explicitly marked Done covering the latest result."""
+    """Console sessions (born or continued via Console) stay in Open until Done covers the latest result."""
 
     catalog = LiveSessionCatalog.__table__.alias(f"{prefix}_console_desk")
     return (
         select(catalog.c.session_id)
         .where(
             catalog.c.session_id == session_id,
-            catalog.c.origin_kind == "console",
             catalog.c.closed_at.is_(None),
             or_(
-                catalog.c.done_at.is_(None),
+                and_(
+                    catalog.c.origin_kind == "console",
+                    catalog.c.done_at.is_(None),
+                ),
                 and_(
                     catalog.c.last_console_result_at.is_not(None),
-                    catalog.c.last_console_result_at > catalog.c.done_at,
+                    or_(
+                        catalog.c.done_at.is_(None),
+                        catalog.c.last_console_result_at > catalog.c.done_at,
+                    ),
                 ),
             ),
         )
@@ -485,6 +490,7 @@ def _timeline_possibly_open_session_ids(
     interaction = LiveInteractionRequest.__table__.alias("timeline_possibly_open_interaction")
     turn = LiveConsoleTurn.__table__.alias("timeline_possibly_open_turn")
     console_desk = LiveSessionCatalog.__table__.alias("timeline_possibly_open_console_desk")
+    console_result_desk = LiveSessionCatalog.__table__.alias("timeline_possibly_open_console_result")
     control_valid_until = func.julianday(control.c.observed_at) + (
         cast(func.json_extract(control.c.value_json, "$.lease_ttl_ms"), Float) / 86_400_000.0
     )
@@ -531,12 +537,15 @@ def _timeline_possibly_open_session_ids(
             only(console_desk),
             console_desk.c.origin_kind == "console",
             console_desk.c.closed_at.is_(None),
+            console_desk.c.done_at.is_(None),
+        ),
+        select(console_result_desk.c.session_id).where(
+            only(console_result_desk),
+            console_result_desk.c.last_console_result_at.is_not(None),
+            console_result_desk.c.closed_at.is_(None),
             or_(
-                console_desk.c.done_at.is_(None),
-                and_(
-                    console_desk.c.last_console_result_at.is_not(None),
-                    console_desk.c.last_console_result_at > console_desk.c.done_at,
-                ),
+                console_result_desk.c.done_at.is_(None),
+                console_result_desk.c.last_console_result_at > console_result_desk.c.done_at,
             ),
         ),
     )
@@ -867,6 +876,9 @@ def _live_console_turn_dto(
 ) -> dict[str, Any]:
     config = _decode_json_object(provider_config)
     config.pop("model", None)
+    # Console always uses its own bypass posture (engine/src/console_permission.rs);
+    # strip any Helm permission_mode here instead of mutating thread.provider_config_json.
+    config.pop("permission_mode", None)
     if model is not None:
         config["model"] = model
     return {
@@ -1056,7 +1068,7 @@ def _create_console_turn_rows(
                 provider=session.provider,
                 host_id=thread.device_id,
                 cwd=thread.cwd,
-                launch_origin="longhouse_spawned",
+                launch_origin="console_turn",
                 started_at=now,
             )
         )
@@ -1097,7 +1109,7 @@ def _enqueue_console_wake_turn(orm: Session, event: Any, *, observed_at: datetim
     elif not provider_thread_id or len(provider_thread_id) > 1024:
         reason = "provider_thread_missing"
     session = orm.get(LiveSessionCatalog, session_id) if session_id else None
-    if reason is None and (session is None or str(session.origin_kind or "").strip().lower() != "console"):
+    if reason is None and session is None:
         reason = "session_not_console"
     thread = orm.get(LiveSessionThread, str(session.primary_thread_id)) if session is not None and session.primary_thread_id else None
     if reason is None and (
@@ -1107,6 +1119,15 @@ def _enqueue_console_wake_turn(orm: Session, event: Any, *, observed_at: datetim
         or str(thread.id) != str(session.primary_thread_id)
     ):
         reason = "console_thread_missing_or_mismatched"
+    if reason is None and str(session.origin_kind or "").strip().lower() != "console":
+        latest_run_for_wake = (
+            orm.query(LiveSessionRun)
+            .filter(LiveSessionRun.thread_id == str(thread.id))
+            .order_by(LiveSessionRun.started_at.desc(), LiveSessionRun.id.desc())
+            .first()
+        )
+        if latest_run_for_wake is None or str(latest_run_for_wake.launch_origin or "") != "console_turn":
+            reason = "session_not_console"
     provider = str(event.provider or "").strip().lower()
     if reason is None and (
         provider != str(session.provider or "").strip().lower()
@@ -1276,13 +1297,12 @@ def _record_console_invocation_closed_notice(orm: Session, event: Any, *, observ
     if len(stopped) != len(raw_stopped):
         return
     session = orm.get(LiveSessionCatalog, session_id) if session_id else None
-    if (
-        session is None
-        or str(session.origin_kind or "").strip().lower() != "console"
-        or session.closed_at is not None
-        or str(session.primary_thread_id or "") != str(event.thread_id)
-    ):
+    if session is None or session.closed_at is not None or str(session.primary_thread_id or "") != str(event.thread_id):
         return
+    if str(session.origin_kind or "").strip().lower() != "console":
+        run_for_notice = orm.get(LiveSessionRun, str(event.run_id))
+        if run_for_notice is None or str(run_for_notice.launch_origin or "") != "console_turn":
+            return
     thread = orm.get(LiveSessionThread, str(event.thread_id))
     provider = str(event.provider or "").strip().lower()
     if (
@@ -1471,7 +1491,7 @@ def _settle_console_turn(
             provider=next_turn.provider,
             host_id=next_turn.device_id,
             cwd=next_turn.cwd,
-            launch_origin="longhouse_spawned",
+            launch_origin="console_turn",
             started_at=now,
         )
     )
@@ -2699,6 +2719,24 @@ def _retire_orphaned_open_run(orm: Session, *, run: LiveSessionRun, observed_at:
 
     run.ended_at = observed_at
     run.exit_status = "stale_run_superseded"
+    # Defense-in-depth: if an orphaned Console turn run is retired, settle its
+    # turn row so it cannot remain non-terminal while its run is ended.
+    for turn in (
+        orm.query(LiveConsoleTurn)
+        .filter(
+            LiveConsoleTurn.run_id == str(run.id),
+            LiveConsoleTurn.state.in_(("queued", "starting", "active", "draining")),
+        )
+        .all()
+    ):
+        turn.state = "failed"
+        turn.terminal_at = observed_at
+        turn.updated_at = observed_at
+        turn.error = "superseded_by_helm_resume"
+        receipt = orm.get(LiveSessionInputReceipt, turn.receipt_id)
+        if receipt is not None and receipt.status in {"queued", "delivering"}:
+            receipt.status = "failed"
+            receipt.updated_at = observed_at
     for connection in (
         orm.query(LiveSessionConnection)
         .filter(
@@ -3056,6 +3094,13 @@ def _session_fact_statements() -> SimpleNamespace:
         owners=select(live_session_table.c.session_id, live_session_table.c.owner_id).where(
             live_session_table.c.session_id.in_(session_ids)
         ),
+        launch_owners=select(
+            LiveSessionLaunchAttempt.__table__.c.session_id,
+            LiveSessionLaunchAttempt.__table__.c.owner_id,
+        ).where(
+            LiveSessionLaunchAttempt.__table__.c.session_id.in_(bindparam("launch_owner_session_ids", expanding=True)),
+            LiveSessionLaunchAttempt.__table__.c.owner_id.is_not(None),
+        ),
         console_owners=select(
             outbox_table.c.idempotency_key,
             func.json_extract(outbox_table.c.payload_json, "$.session.owner_id").label("owner_id"),
@@ -3161,6 +3206,15 @@ def _assemble_session_facts(
     for session_id, row in storage_rows.items():
         if row.get("owner_id") is not None:
             owner_by_session.setdefault(session_id, int(row["owner_id"]))
+    missing_launch_owner_ids = [session_id for session_id in catalogs if session_id not in owner_by_session]
+    if missing_launch_owner_ids:
+        launch_owners_by_session: dict[str, set[int]] = {}
+        for row in connection.execute(statements.launch_owners, {"launch_owner_session_ids": missing_launch_owner_ids}).mappings():
+            if row["owner_id"] is not None:
+                launch_owners_by_session.setdefault(str(row["session_id"]), set()).add(int(row["owner_id"]))
+        for session_id, owners in launch_owners_by_session.items():
+            if len(owners) == 1:
+                owner_by_session.setdefault(session_id, next(iter(owners)))
     missing_console_owner_ids = [
         session_id for session_id, row in catalogs.items() if session_id not in owner_by_session and row.get("origin_kind") == "console"
     ]
@@ -3249,7 +3303,18 @@ def _assemble_session_facts(
             console_turn_by_session[session_id] = row
 
     console_session_ids = [
-        session_id for session_id in session_ids if str(catalogs.get(session_id, {}).get("origin_kind") or "").strip().lower() == "console"
+        session_id
+        for session_id in session_ids
+        if (
+            str(catalogs.get(session_id, {}).get("origin_kind") or "").strip().lower() == "console"
+            or catalogs.get(session_id, {}).get("last_console_result_at") is not None
+            or session_id in console_turn_by_session
+            or (
+                (primary_thread := primary_by_session.get(session_id)) is not None
+                and (latest_run := latest_run_by_thread.get(str(primary_thread["id"]))) is not None
+                and str(latest_run.get("launch_origin") or "") == "console_turn"
+            )
+        )
     ]
     console_prompt_by_session: dict[str, str] = {}
     if console_session_ids:
@@ -3270,12 +3335,13 @@ def _assemble_session_facts(
     provider_alias_by_thread: dict[str, Any] = {}
     source_alias_by_thread: dict[str, Any] = {}
     ever_managed_threads: set[str] = set()
-    if not compact and thread_ids:
+    if thread_ids:
         for row in connection.execute(statements.aliases, {"thread_ids": thread_ids}).mappings():
             target = provider_alias_by_thread if row["alias_kind"] == "provider_session_id" else source_alias_by_thread
             if row["alias_kind"] in {"provider_session_id", "source_path"}:
                 target.setdefault(str(row["thread_id"]), row)
-        ever_managed_threads = {str(row[0]) for row in connection.execute(statements.ever_managed_threads, {"thread_ids": thread_ids})}
+        if not compact:
+            ever_managed_threads = {str(row[0]) for row in connection.execute(statements.ever_managed_threads, {"thread_ids": thread_ids})}
 
     runtime_meta_by_session: dict[str, dict[str, Any]] = {}
     for row in connection.execute(statements.runtime_meta, by_session).mappings():
@@ -3301,6 +3367,7 @@ def _assemble_session_facts(
             if (
                 catalog_row.get("ended_at") is None
                 or (latest_run is not None and latest_run.get("ended_at") is None)
+                or (latest_run is not None and str(latest_run.get("launch_origin") or "") == "console_turn")
                 or bool(connections_by_run.get(rid))
             ):
                 open_compact_session_ids.append(sid)
@@ -3402,9 +3469,9 @@ def _assemble_session_facts(
                             if thread_id in source_alias_by_thread
                             else None
                         ),
-                        "ever_managed": thread_id in ever_managed_threads,
+                        "ever_managed": thread_id in ever_managed_threads if not compact else False,
                     }
-                    if thread_id is not None and not compact
+                    if thread_id is not None
                     else None
                 ),
             }
@@ -5425,7 +5492,8 @@ def _attach_delegation_children(connection, *, facts: list[dict[str, Any]], head
         catalog = fact.get("catalog") or {}
         readiness = fact.get("readiness") or {}
         is_console = (
-            catalog.get("origin_kind") == "console"
+            str(latest_run.get("launch_origin") or "") == "console_turn"
+            or catalog.get("origin_kind") == "console"
             or readiness.get("execution_lifetime") == "one_shot"
             or catalog.get("launch_surface") in {"web", "ios", "api"}
         )

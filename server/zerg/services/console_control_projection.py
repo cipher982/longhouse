@@ -11,6 +11,7 @@ ConsoleTurnState = Literal["idle", "queued", "starting", "active", "draining"]
 ConsoleStartBlocker = Literal[
     "session_closed",
     "execution_target_missing",
+    "native_thread_missing",
     "machine_offline",
     "adapter_unavailable",
 ]
@@ -86,6 +87,7 @@ class ConsoleControlProjection:
             None,
             "session_closed",
             "execution_target_missing",
+            "native_thread_missing",
             "machine_offline",
             "adapter_unavailable",
         }:
@@ -111,6 +113,7 @@ def project_console_control(
     adapter_available: bool,
     interrupt_adapter_available: bool,
     invocation_close_adapter_available: bool = False,
+    native_thread_available: bool = True,
 ) -> ConsoleControlProjection:
     """Project Console reachability and independent actions without I/O."""
 
@@ -118,6 +121,8 @@ def project_console_control(
     blocked_by: ConsoleStartBlocker | None = "session_closed" if closed else None
     if blocked_by is None and not execution_target_available:
         blocked_by = "execution_target_missing"
+    if blocked_by is None and not native_thread_available:
+        blocked_by = "native_thread_missing"
     if blocked_by is None and not machine_online:
         blocked_by = "machine_offline"
     if blocked_by is None and not adapter_available:

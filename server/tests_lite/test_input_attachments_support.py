@@ -46,15 +46,19 @@ def test_every_provider_has_a_console_and_a_helm_row():
 
 
 def test_attach_capability_follows_the_modes_own_send_action():
-    # Helm: live control is the send action.
-    assert _attach_images_capability(provider="claude", session_mode="helm", live_control_available=True, can_start_turn=False)
-    assert not _attach_images_capability(provider="claude", session_mode="helm", live_control_available=False, can_start_turn=True)
-    # Console never has live control; a startable turn is its send action.
-    assert _attach_images_capability(provider="claude", session_mode="console", live_control_available=False, can_start_turn=True)
-    assert not _attach_images_capability(provider="claude", session_mode="console", live_control_available=False, can_start_turn=False)
-    # Unsupported cells stay off regardless of availability.
-    assert _attach_images_capability(provider="antigravity", session_mode="helm", live_control_available=True, can_start_turn=False)
-    assert not _attach_images_capability(provider="codex", session_mode="shadow", live_control_available=True, can_start_turn=True)
+    # Live Helm delivery uses the Helm attachment contract.
+    assert _attach_images_capability(provider="claude", input_mode="live", composer_enabled=True)
+    assert _attach_images_capability(provider="antigravity", input_mode="live", composer_enabled=True)
+    assert not _attach_images_capability(provider="claude", input_mode="live", composer_enabled=False)
+    # Console delivery (both Console-mode and ended-Helm continuing in Console)
+    # uses the Console attachment contract.
+    assert _attach_images_capability(provider="claude", input_mode="console", composer_enabled=True)
+    assert _attach_images_capability(provider="antigravity", input_mode="console", composer_enabled=True)
+    assert not _attach_images_capability(provider="claude", input_mode="console", composer_enabled=False)
+    # Offline and read-only composers never advertise attachment support.
+    assert not _attach_images_capability(provider="claude", input_mode="offline", composer_enabled=False)
+    assert not _attach_images_capability(provider="codex", input_mode="read_only", composer_enabled=False)
+    assert not _attach_images_capability(provider=None, input_mode="console", composer_enabled=True)
 
 
 def test_normalize_strips_the_engine_attachment_block_so_receipts_still_link():

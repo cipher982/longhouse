@@ -1556,6 +1556,12 @@ pub async fn start_codex_exec_once(config: CodexExecRunConfig) -> Result<CodexEx
 }
 
 async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRunSummary> {
+    let conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+        &crate::config::get_longhouse_home()?,
+        "codex",
+        &config.session_id,
+        config.resume_thread_id.as_deref(),
+    )?;
     let starting = ConsoleStartingGuard::new(&config.run_id);
     let warm_compatible = warm_pool_compatible(&config);
     let (mut worker, warm_hit) = start_console_worker_by(
@@ -1608,6 +1614,7 @@ async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRun
     #[cfg(test)]
     let monitor_launch_id = launch_id.clone();
     let monitor_task = tokio::spawn(async move {
+        let _conversation_lock = conversation_lock;
         let mut worker = worker;
         if let Err(error) = run_codex_invocation(
             &mut worker.rpc,

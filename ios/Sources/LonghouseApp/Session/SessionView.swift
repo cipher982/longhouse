@@ -341,7 +341,7 @@ struct SessionView: View {
 
     private func loadRecentComposerModels() async {
         guard let detail = viewModel.detail,
-              detail.stateFacts.mode == "console",
+              detail.sendsViaConsole,
               let deviceId = detail.deviceId,
               !deviceId.isEmpty,
               !detail.provider.isEmpty,
@@ -400,6 +400,18 @@ struct SessionView: View {
     // the blurred ghost controls seen in the cold-open transition.
     private var overflowMenu: some View {
         Menu {
+            if let detail = viewModel.detail, detail.stateFacts.resume.isAvailable {
+                Button {
+                    Task {
+                        await viewModel.prepareResume(sessionId: detail.id, appState: appState)
+                    }
+                } label: {
+                    Label("Show resume command", systemImage: "terminal")
+                }
+                .disabled(viewModel.isPreparingResume)
+                .accessibilityIdentifier("session-resume-menu-item")
+                Divider()
+            }
             if let detail = viewModel.detail, detail.stateFacts.mode == "console" {
                 if detail.stateFacts.workingSet == "open" {
                     Button {

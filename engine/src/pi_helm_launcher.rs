@@ -1491,6 +1491,14 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
         .clone()
         .or_else(|| resume_state.as_ref().and_then(|state| state.model.clone()));
     let _owner_lock = launch_lock(&session_id)?;
+    let _conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+        &crate::config::get_longhouse_home()?,
+        "pi",
+        &session_id,
+        resume_state
+            .as_ref()
+            .map(|state| state.provider_session_id.as_str()),
+    )?;
     let target = if let Some(old) = &resume_state {
         let provider_id = old.provider_session_id.clone();
         let file = PathBuf::from(

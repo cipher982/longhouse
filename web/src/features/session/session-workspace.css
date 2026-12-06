@@ -3829,6 +3829,13 @@ button.timeline-pane__status-chip:hover {
   align-self: stretch;
 }
 
+.session-chat-composer-notice {
+  font-size: 0.75rem;
+  line-height: 1.3;
+  color: var(--color-text-secondary);
+  padding: 0 var(--space-1) var(--space-1);
+}
+
 .branch-session-card {
   display: flex;
   flex-direction: column;

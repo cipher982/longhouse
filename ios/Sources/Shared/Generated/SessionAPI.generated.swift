@@ -106,6 +106,7 @@ struct APISessionCapabilitiesResponse: Codable, Hashable, Sendable {
     let defaultInputIntent: String?
     let composerEnabled: Bool?
     let composerPlaceholder: String?
+    let composerNotice: String?
     let composerDisabledReason: String?
     let sendDisabledReason: String?
     let controlLabel: String?

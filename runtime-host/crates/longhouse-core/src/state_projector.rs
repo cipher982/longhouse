@@ -779,6 +779,7 @@ impl ConsoleControlProj {
             Some(
                 b @ ("session_closed"
                 | "execution_target_missing"
+                | "native_thread_missing"
                 | "machine_offline"
                 | "adapter_unavailable"),
             ) => Some(b.to_string()),
@@ -1173,30 +1174,35 @@ pub fn project_catalog_session_facts(
     let provider = str_field(catalog, "provider");
     let supported_ops = supported_operations(provider.as_deref());
 
-    // 1. Mode
+    // 1. Mode (run-scoped: latest run owns current mode; birth provenance is fallback)
     let origin_kind = str_field(catalog, "origin_kind");
     let launch_surface = str_field(catalog, "launch_surface");
     let execution_lifetime = str_field(readiness, "execution_lifetime");
     let launch_origin = str_field(latest_run, "launch_origin");
+    let has_run = str_field(latest_run, "id").is_some();
     let owns_control = connections.iter().any(|c| {
         matches!(
             str_field(c.as_object(), "acquisition_kind").as_deref(),
             Some("spawned_control" | "adopted_control")
         )
     });
-    let mode = if origin_kind.as_deref() == Some("console")
+    let mode = if has_run && launch_origin.as_deref() == Some("console_turn") {
+        "console"
+    } else if has_run && launch_origin.as_deref() == Some("longhouse_continued") {
+        "helm"
+    } else if has_run && launch_origin.as_deref() == Some("longhouse_spawned") {
+        if origin_kind.as_deref() == Some("console") {
+            "console"
+        } else {
+            "helm"
+        }
+    } else if execution_lifetime.as_deref() == Some("live_control") || owns_control {
+        "helm"
+    } else if origin_kind.as_deref() == Some("console")
         || execution_lifetime.as_deref() == Some("one_shot")
         || matches!(launch_surface.as_deref(), Some("web" | "ios" | "api"))
     {
         "console"
-    } else if execution_lifetime.as_deref() == Some("live_control")
-        || owns_control
-        || matches!(
-            launch_origin.as_deref(),
-            Some("longhouse_spawned" | "longhouse_continued")
-        )
-    {
-        "helm"
     } else {
         "shadow"
     }
@@ -1231,19 +1237,31 @@ pub fn project_catalog_session_facts(
         _ => None,
     };
 
-    // 4. Console control projection (when origin_kind == console and not pre-injected, default to offline)
+    // 4. Console control projection (when not pre-injected, default to offline for Console or ended Helm)
     let console_control_map = as_obj(facts.and_then(|f| f.get("console_control")));
     let cp = if console_control_map.is_some() {
         ConsoleControlProj::from_catalog_facts(console_control_map)
-    } else if origin_kind.as_deref() == Some("console") {
+    } else if mode == "console"
+        || (mode == "helm" && opt_wire_dt(latest_run.and_then(|r| r.get("ended_at"))).is_some())
+    {
         let device_id =
             str_field(primary_thread, "device_id").or_else(|| str_field(catalog, "device_id"));
         let cwd = str_field(primary_thread, "cwd").or_else(|| str_field(catalog, "cwd"));
         let target_ok = device_id.is_some() && cwd.is_some();
+        let resume_obj = as_obj(facts.and_then(|f| f.get("resume")));
+        let native_ok = if origin_kind.as_deref() == Some("console") {
+            true
+        } else {
+            let has_pid = str_field(resume_obj, "provider_session_id").is_some();
+            let needs_source = matches!(provider.as_deref(), Some("pi" | "omp"));
+            has_pid && (!needs_source || str_field(resume_obj, "source_path").is_some())
+        };
         let blocked_by = if closed_at.is_some() {
             Some("session_closed".to_string())
         } else if !target_ok {
             Some("execution_target_missing".to_string())
+        } else if !native_ok {
+            Some("native_thread_missing".to_string())
         } else {
             Some("machine_offline".to_string())
         };
@@ -1577,6 +1595,8 @@ pub fn project_catalog_session_facts(
         &mode,
         &supported_ops,
         run.as_ref(),
+        &shadow_delegation,
+        &cp,
         &host,
         heads,
         &session_id,
@@ -1609,16 +1629,20 @@ pub fn project_catalog_session_facts(
         connections,
     );
 
-    let start_turn_action = if mode == "console" && cp.can_start_turn {
+    let ended_helm_continuable = mode == "helm"
+        && run.as_ref().is_some_and(|r| r.lifecycle == "ended")
+        && disposition.state == "open";
+    let start_turn_eligible = mode == "console" || ended_helm_continuable;
+    let start_turn_action = if start_turn_eligible && cp.can_start_turn {
         SessionActionAvailability::available()
     } else {
-        SessionActionAvailability::unavailable(cp.start_turn_blocked_by.as_deref().unwrap_or(
-            if mode != "console" {
-                "not_console"
-            } else {
-                "start_turn_unavailable"
-            },
-        ))
+        SessionActionAvailability::unavailable(if start_turn_eligible {
+            cp.start_turn_blocked_by
+                .as_deref()
+                .unwrap_or("start_turn_unavailable")
+        } else {
+            "not_console"
+        })
     };
 
     let durable_control_plane = connections
@@ -1963,6 +1987,8 @@ fn compute_resume_action(
     mode: &str,
     supported_ops: &HashSet<&str>,
     run: Option<&SessionRunFacts>,
+    delegation: &SessionDelegationFacts,
+    cp: &ConsoleControlProj,
     host: &SessionHostFacts,
     heads: &[Value],
     session_id: &str,
@@ -1971,7 +1997,7 @@ fn compute_resume_action(
     resume_obj: Option<&Map<String, Value>>,
     now: DateTime<Utc>,
 ) -> SessionActionAvailability {
-    if mode != "helm" {
+    if !matches!(mode, "helm" | "console") {
         return SessionActionAvailability::unavailable("not_helm");
     }
     if !supported_ops.contains("resume") {
@@ -1979,6 +2005,17 @@ fn compute_resume_action(
     }
     if run.is_some_and(|r| matches!(r.lifecycle.as_str(), "starting" | "running")) {
         return SessionActionAvailability::unavailable("run_active");
+    }
+    if mode == "console" {
+        if cp.turn_state != "idle" {
+            return SessionActionAvailability::unavailable("run_active");
+        }
+        if run.is_some_and(|r| r.lifecycle == "ended")
+            && delegation.state == "pending"
+            && delegation.count > 0
+        {
+            return SessionActionAvailability::unavailable("console_invocation_parked");
+        }
     }
     if matches!(host.state.as_str(), "offline" | "stale") {
         return SessionActionAvailability::unavailable("machine_offline");
@@ -2343,7 +2380,9 @@ fn assemble_presentation(
             "idle",
             activity.observed_at.clone(),
         ))
-    } else if mode == "console" && run.is_some_and(|r| r.lifecycle == "ended") {
+    } else if (mode == "console" || control.actions.start_turn.state == "available")
+        && run.is_some_and(|r| r.lifecycle == "ended")
+    {
         Some(badge(
             "idle",
             "Idle".to_string(),
@@ -2494,6 +2533,12 @@ fn assemble_presentation(
                 Some("execution_target_missing") => Some(badge(
                     "console_no_target",
                     "No target".to_string(),
+                    "inactive",
+                    control.observed_at.clone(),
+                )),
+                Some("native_thread_missing") => Some(badge(
+                    "console_no_target",
+                    "No thread".to_string(),
                     "inactive",
                     control.observed_at.clone(),
                 )),

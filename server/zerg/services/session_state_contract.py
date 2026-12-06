@@ -1303,7 +1303,7 @@ def _primary(
         )
     if activity.state == "quiescent":
         return SessionPresentationLabel(key="idle", label="Idle", tone="idle", observed_at=activity.observed_at)
-    if mode == "console" and run is not None and run.lifecycle == "ended":
+    if (mode == "console" or control.actions.start_turn.state == "available") and run is not None and run.lifecycle == "ended":
         return SessionPresentationLabel(key="idle", label="Idle", tone="idle", observed_at=run.ended_at)
     if run is not None and run.lifecycle == "ended":
         return SessionPresentationLabel(
@@ -1458,6 +1458,13 @@ def _console_access(control: SessionControlFacts) -> SessionPresentationLabel | 
         return SessionPresentationLabel(
             key="console_no_target",
             label="No target",
+            tone="inactive",
+            observed_at=control.observed_at,
+        )
+    if reason == "native_thread_missing":
+        return SessionPresentationLabel(
+            key="console_no_target",
+            label="No thread",
             tone="inactive",
             observed_at=control.observed_at,
         )

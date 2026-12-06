@@ -83,6 +83,7 @@ import {
   buildSessionProseIdleFixture,
   buildSessionConsoleFixture,
   buildSessionConsoleRunningFixture,
+  buildSessionHelmConsoleContinueFixture,
   buildSessionResearchTurnFixture,
   buildSessionClaudeNarrationFixture,
   buildSessionAgyImageResultFixture,
@@ -185,6 +186,7 @@ const SCENES = [
   "session-omp-goal",
   "session-console",
   "session-console-running",
+  "session-helm-console-continue",
   "session-input-outbox",
   "session-remote-image-outbox",
   "session-wake-origin",
@@ -278,6 +280,7 @@ const SESSION_DETAIL_SCENES: readonly SceneName[] = [
   "session-omp-goal",
   "session-console",
   "session-console-running",
+  "session-helm-console-continue",
   "session-input-outbox",
   "session-remote-image-outbox",
   "session-wake-origin",
@@ -476,6 +479,7 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === "session-omp-goal" ||
     scene === "session-console" ||
     scene === "session-console-running" ||
+    scene === "session-helm-console-continue" ||
     scene === "session-input-outbox" ||
     scene === "session-remote-image-outbox" ||
     scene === "session-wake-origin" ||
@@ -666,6 +670,8 @@ export async function installSceneMocks(
           ? buildSessionConsoleFixture()
         : scene === "session-console-running"
           ? buildSessionConsoleRunningFixture()
+        : scene === "session-helm-console-continue"
+          ? buildSessionHelmConsoleContinueFixture()
         : scene === "session-unrecorded-inputs"
           ? buildSessionUnrecordedInputsFixture()
         : scene === "session-question"
@@ -799,7 +805,7 @@ export async function installSceneMocks(
         return;
       }
 
-      if ((scene === "session-console" || scene === "session-console-running") && pathname.includes("/providers/") && pathname.endsWith("/models")) {
+      if ((scene === "session-console" || scene === "session-console-running" || scene === "session-helm-console-continue") && pathname.includes("/providers/") && pathname.endsWith("/models")) {
         await route.fulfill({
           status: 200,
           contentType: "application/json",
@@ -831,7 +837,7 @@ export async function installSceneMocks(
         return;
       }
 
-      if (pathname === `/api/sessions/${fixture.session.id}/inputs` && (scene === "landing-session" || scene === "session-prose-idle" || scene === DEMO_SHELL_SCENE || scene === "session-research-turn" || scene === "session-claude-narration" || scene === "session-console" || scene === "session-console-running")) {
+      if (pathname === `/api/sessions/${fixture.session.id}/inputs` && (scene === "landing-session" || scene === "session-prose-idle" || scene === DEMO_SHELL_SCENE || scene === "session-research-turn" || scene === "session-claude-narration" || scene === "session-console" || scene === "session-console-running" || scene === "session-helm-console-continue")) {
         await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
         return;
       }

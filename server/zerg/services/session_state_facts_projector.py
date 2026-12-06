@@ -283,6 +283,8 @@ def project_served_session_state_facts(
             provider_session_id=_text(_mapping(catalog_facts.get("resume")).get("provider_session_id")),
             mode=served_mode,
             run=shadow.run,
+            delegation=shadow.delegation,
+            console_control=_mapping(catalog_facts.get("console_control")),
             host=host,
             heads=heads,
             supported_operations=set(supported_operations),
@@ -505,9 +507,13 @@ def _served_control(
     interrupt_unavailable_reason = console_projection.interrupt_unavailable_reason
     if parked_invocation_pending and console_projection.machine_online and not console_projection.invocation_close_adapter_available:
         interrupt_unavailable_reason = "unsupported"
+    ended_helm_continuable = (
+        mode == "helm" and run is not None and run.lifecycle == "ended" and _project_disposition(catalog_facts).state == "open"
+    )
+    start_turn_eligible = mode == "console" or ended_helm_continuable
     start_turn = availability(
-        mode == "console" and console_projection.can_start_turn,
-        console_projection.start_turn_blocked_by or ("not_console" if mode != "console" else "start_turn_unavailable"),
+        start_turn_eligible and console_projection.can_start_turn,
+        (console_projection.start_turn_blocked_by or "start_turn_unavailable" if start_turn_eligible else "not_console"),
     )
     reattach_available, reattach_reason = _durable_action_availability(
         catalog_facts,
@@ -650,8 +656,10 @@ def _resume_action_availability(
     heads: Collection[Mapping[str, Any]],
     supported_operations: set[str],
     now: datetime,
+    delegation: SessionDelegationFacts | None = None,
+    console_control: Mapping[str, Any] | None = None,
 ) -> SessionActionAvailability:
-    if mode != "helm":
+    if mode not in {"helm", "console"}:
         return SessionActionAvailability(state="unavailable", reason="not_helm")
     if "resume" not in supported_operations:
         return SessionActionAvailability(state="unavailable", reason="unsupported")
@@ -659,6 +667,18 @@ def _resume_action_availability(
     # Native Resume admission still revalidates the contract and ownership.
     if run is not None and run.lifecycle in ("starting", "running"):
         return SessionActionAvailability(state="unavailable", reason="run_active")
+    if mode == "console":
+        turn_state = _text(_mapping(console_control).get("turn_state")) or "idle"
+        if turn_state != "idle":
+            return SessionActionAvailability(state="unavailable", reason="run_active")
+        if (
+            run is not None
+            and run.lifecycle == "ended"
+            and delegation is not None
+            and delegation.state == "pending"
+            and delegation.count > 0
+        ):
+            return SessionActionAvailability(state="unavailable", reason="console_invocation_parked")
     if host.state in {"offline", "stale"}:
         return SessionActionAvailability(state="unavailable", reason="machine_offline")
     if host.state == "unknown":
@@ -748,15 +768,25 @@ def _project_mode(catalog_facts: Mapping[str, Any]) -> SessionMode:
     launch_surface = _text(catalog.get("launch_surface"))
     execution_lifetime = _text(readiness.get("execution_lifetime"))
     launch_origin = _text(run.get("launch_origin"))
+    has_run = _text(run.get("id")) is not None
     connections = catalog_facts.get("connections")
     owns_control = isinstance(connections, list) and any(
         _text(_mapping(connection).get("acquisition_kind")) in {"spawned_control", "adopted_control"} for connection in connections
     )
 
+    # Mode is a property of the latest run when one exists, with birth provenance
+    # as fallback for empty Console sessions or legacy un-backfilled rows.
+    if has_run:
+        if launch_origin == "console_turn":
+            return "console"
+        if launch_origin == "longhouse_continued":
+            return "helm"
+        if launch_origin == "longhouse_spawned":
+            return "console" if origin_kind == "console" else "helm"
+    if execution_lifetime == "live_control" or owns_control:
+        return "helm"
     if origin_kind == "console" or execution_lifetime == "one_shot" or launch_surface in {"web", "ios", "api"}:
         return "console"
-    if execution_lifetime == "live_control" or owns_control or launch_origin in {"longhouse_spawned", "longhouse_continued"}:
-        return "helm"
     return "shadow"
 
 

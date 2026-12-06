@@ -201,6 +201,12 @@ pub async fn start_antigravity_acp_turn(
     if let Some(id) = resume_id.as_deref() {
         validate_uuid(id, "conversation_id")?;
     }
+    let mut conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+        &crate::config::get_longhouse_home()?,
+        "antigravity",
+        &config.session_id,
+        resume_id.as_deref(),
+    )?;
 
     let run_dir = crate::config::get_agent_dir()?
         .join("antigravity-console")
@@ -321,12 +327,17 @@ pub async fn start_antigravity_acp_turn(
             return Err(error.context(format!("agy acp handshake failed{tail}")));
         }
     };
+    if let Err(error) = conversation_lock.bind_native(&session_id) {
+        abandon_turn(&mut child, Some(process_group_id), &fifo).await;
+        return Err(error);
+    }
     sink.bind_session(&session_id, false).await;
 
     let monitor_stderr = stderr_path.clone();
     #[cfg(test)]
     let monitor_launch_id = launch_id.clone();
     let monitor_task = tokio::spawn(async move {
+        let _conversation_lock = conversation_lock;
         monitor_acp_turn(
             MonitorProcess::Live(&mut child),
             &monitor_stderr,

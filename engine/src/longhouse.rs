@@ -14,6 +14,9 @@ mod claude_owner_input;
 #[path = "codex_config.rs"]
 mod codex_config;
 #[allow(dead_code)]
+#[path = "conversation_lock.rs"]
+mod conversation_lock;
+#[allow(dead_code)]
 #[path = "qa_fault.rs"]
 mod qa_fault;
 // The import scope reads compressed Codex rollouts through it; the rest is
@@ -1931,6 +1934,12 @@ fn launch_managed_antigravity(args: AntigravityLaunchArgs) -> anyhow::Result<()>
         .map(|response| response.session_id.clone())
         .or(expected_session_id)
         .context("degraded Antigravity launch has no session identity")?;
+    let _conversation_lock = conversation_lock::ConversationLock::acquire(
+        &longhouse_home()?,
+        "antigravity",
+        &session_id,
+        None,
+    )?;
     let run_id = response
         .as_ref()
         .map(|response| response.run_id.clone())
@@ -2454,6 +2463,17 @@ fn launch_managed_claude(args: ClaudeLaunchArgs) -> anyhow::Result<()> {
         .as_ref()
         .map(|target| acquire_provider_session_lock("claude", &target.session_id))
         .transpose()?;
+    let _resume_conversation_lock = resume_target
+        .as_ref()
+        .map(|target| {
+            conversation_lock::ConversationLock::acquire(
+                &longhouse_home()?,
+                "claude",
+                &target.session_id,
+                Some(&target.provider_session_id),
+            )
+        })
+        .transpose()?;
     let mut payload = if let Some(target) = &resume_target {
         cwd = target.cwd.clone();
         let resume_attempt_id = Uuid::new_v4().to_string();
@@ -2617,6 +2637,16 @@ fn launch_managed_claude(args: ClaudeLaunchArgs) -> anyhow::Result<()> {
     let provider_session_id =
         resolve_claude_provider_session_id(response.as_ref(), resume_target.as_ref(), &payload)
             .context("Longhouse did not return a Claude provider session")?;
+    let _fresh_conversation_lock = if resume_target.is_none() {
+        Some(conversation_lock::ConversationLock::acquire(
+            &longhouse_home()?,
+            "claude",
+            &session_id,
+            Some(&provider_session_id),
+        )?)
+    } else {
+        None
+    };
     let mut launch_transaction = response.as_ref().map(|response| {
         ManagedLaunchTransaction::new(
             &runtime,
@@ -2875,6 +2905,17 @@ fn launch_managed_opencode(args: OpencodeLaunchArgs) -> anyhow::Result<()> {
         .as_ref()
         .map(|target| acquire_provider_session_lock("opencode", &target.session_id))
         .transpose()?;
+    let _resume_conversation_lock = resume_target
+        .as_ref()
+        .map(|target| {
+            conversation_lock::ConversationLock::acquire(
+                &longhouse_home()?,
+                "opencode",
+                &target.session_id,
+                Some(&target.provider_session_id),
+            )
+        })
+        .transpose()?;
     let extra = match &resume_target {
         Some(target) => vec![
             ("session_id", json!(target.session_id)),
@@ -2947,6 +2988,16 @@ fn launch_managed_opencode(args: OpencodeLaunchArgs) -> anyhow::Result<()> {
         .map(|response| response.session_id.clone())
         .or(expected_session_id)
         .context("degraded OpenCode launch has no session identity")?;
+    let _fresh_conversation_lock = if resume_target.is_none() {
+        Some(conversation_lock::ConversationLock::acquire(
+            &longhouse_home()?,
+            "opencode",
+            &session_id,
+            None,
+        )?)
+    } else {
+        None
+    };
     let run_id = response
         .as_ref()
         .map(|response| response.run_id.clone())
@@ -3879,6 +3930,12 @@ fn launch_managed_codex(args: CodexLaunchArgs) -> anyhow::Result<()> {
         .map(|response| response.session_id.clone())
         .or(expected_session_id)
         .context("degraded Codex launch has no session identity")?;
+    let _conversation_lock = conversation_lock::ConversationLock::acquire(
+        &longhouse_home()?,
+        "codex",
+        &session_id,
+        None,
+    )?;
     let run_id = response
         .as_ref()
         .map(|response| response.run_id.clone())
@@ -4097,6 +4154,12 @@ fn launch_managed_codex_resume(
         anyhow::bail!("managed Codex resume currently requires an interactive attached terminal");
     }
     let target = validate_codex_resume_target(args, session_id, cwd, codex_bin)?;
+    let _conversation_lock = conversation_lock::ConversationLock::acquire(
+        &longhouse_home()?,
+        "codex",
+        session_id,
+        Some(&target.thread_id),
+    )?;
     let resume_attempt_id = Uuid::new_v4().to_string();
     let payload = ManagedLaunchRegistration {
         provider: "codex",

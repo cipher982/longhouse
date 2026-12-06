@@ -1528,7 +1528,11 @@ async def test_session_timeline_and_read_return_assembled_snapshot_facts(daemon_
         # machine's heartbeat history.
         assert all("limit" in statement and "live_heartbeat_stamps.device_id =" in statement for statement in heartbeat_statements)
         assert facts["provider_alias"] is None
-        assert facts["resume"] is None
+        assert facts["resume"] == {
+            "provider_session_id": f"provider-{first_id}",
+            "source_path": f"/sessions/{first_id}.jsonl",
+            "ever_managed": False,
+        }
         assert "display_phase" not in facts and "status" not in facts
 
         read = await client.call("session.read.v2", {"session_id": first_id})

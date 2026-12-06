@@ -41,6 +41,7 @@ mod console_sink;
 mod console_sink_golden;
 mod control_channel;
 mod control_wait;
+mod conversation_lock;
 mod cursor_helm_control;
 mod cursor_helm_launcher;
 mod cursor_hooks;

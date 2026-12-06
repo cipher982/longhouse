@@ -267,7 +267,11 @@ export function useSessionWorkspace(
         // durable workspace mutation, so it does not wake the session SSE
         // stream. Keep a focused Console workspace polling until that state
         // has its own fanout contract; back off when the window is ambient.
-        if (currentSession.session_state.mode === "console") {
+        if (
+          currentSession.session_state.mode === "console" ||
+          (currentSession.session_state.mode === "helm" &&
+            currentSession.session_state.run?.lifecycle === "ended")
+        ) {
           return windowActivityRef.current === "ambient"
             ? CONSOLE_AMBIENT_REFRESH_MS
             : WORKSPACE_FALLBACK_REFRESH_MS;

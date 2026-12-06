@@ -3089,11 +3089,15 @@ export function SessionChat({
       ? "Message to continue"
       : composerPlaceholder || "Message";
 
-  // Console sessions pick a model per turn, so their dock composer is two
-  // rows: the text, then a toolbar holding attach, the model chip and the
-  // actions. Helm keeps the one-row composer; a second row appears only for a
-  // control the user can change.
-  const hasComposerToolbar = session.session_state.mode === "console";
+  // Console sessions (and ended Helm sessions continuing via Console) pick a
+  // model per turn, so their dock composer is two rows: the text, then a
+  // toolbar holding attach, the model chip and the actions. Live Helm keeps
+  // the one-row composer; a second row appears only for a control the user can change.
+  const hasComposerToolbar =
+    session.session_state.mode === "console" ||
+    (session.session_state.control.actions.send_input.state !== "available" &&
+      session.session_state.control.actions.start_turn?.state === "available");
+  const composerNotice = session.capabilities?.composer_notice?.trim() || null;
   // The dock's status line is always there, so nothing the agent does moves
   // it. With a toolbar and room beside it, it rides in the toolbar row instead
   // of a row of its own; at phone width, and when there is no toolbar, it
@@ -3400,6 +3404,14 @@ export function SessionChat({
           )
         ) : (
           <>
+            {composerNotice ? (
+              <div
+                className="session-chat-composer-notice"
+                data-testid="session-composer-notice"
+              >
+                {composerNotice}
+              </div>
+            ) : null}
             {blockedKeyboardSubmit ? (
               <div
                 className="session-chat-confirmation"

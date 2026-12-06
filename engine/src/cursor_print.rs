@@ -113,6 +113,12 @@ pub async fn start_cursor_print_turn(
         config.prompt.clone()
     };
     let launch_id = Uuid::new_v4().to_string();
+    let conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+        &crate::config::get_longhouse_home()?,
+        "cursor",
+        &config.session_id,
+        Some(&provider_thread_id),
+    )?;
     let state_root = cursor_managed_root()?;
     let runtime_events_outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
     let lock = acquire_conversation_lock(&state_root, &provider_thread_id)?;
@@ -237,6 +243,7 @@ pub async fn start_cursor_print_turn(
     #[cfg(test)]
     let monitor_launch_id = launch_id.clone();
     let monitor_task = tokio::spawn(async move {
+        let _conversation_lock = conversation_lock;
         monitor_cursor_print(&mut child, &monitor_path, &monitor_stderr, sink, lock).await;
     });
     #[cfg(test)]

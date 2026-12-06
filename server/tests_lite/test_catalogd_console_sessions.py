@@ -848,7 +848,7 @@ def test_helm_launch_cannot_acquire_a_console_execution_owner(tmp_path):
             "created_at": now,
         }
     )
-    assert turn == {"found": True, "unavailable": "not_console_session"}
+    assert turn == {"found": True, "unavailable": "execution_owner_conflict"}
 
 
 def _seed_branch_parent(engine, *, owner_id: int = 1):

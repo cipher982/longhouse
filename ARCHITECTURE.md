@@ -52,25 +52,36 @@ These add to the product invariants in `VISION.md`.
 
 ## Session modes
 
-Every session has exactly one mode. This section is the canonical definition;
-other docs link here and do not redefine it.
+Mode is a property of the session's current (or latest) execution run, not an
+immutable birth stamp. A managed conversation can alternate between Helm runs
+and Console runs over its lifetime while keeping one session, one primary
+thread, one native provider conversation, and at most one execution owner at a
+time (enforced by catalogd admission and the machine-wide
+`engine/src/conversation_lock.rs` lock). This section is the canonical
+definition; other docs link here and do not redefine it.
 
 - **Shadow** - unmanaged, observe-only. The Machine Agent found a session it
   did not launch (for example a bare `claude` run). It is searchable and
   sometimes partly live, but Longhouse never owned its control path.
-- **Helm** - managed, interactive, remote-steerable. A human starts it from a
-  physical terminal with `longhouse claude`, `longhouse codex`, or another
-  provider wrapper. Longhouse keeps the provider's normal TUI and owns its
-  control path. Once the terminal-originated session exists, web and iOS may
-  steer it; they never originate a headless Helm session. The provider process
-  may persist while the TUI stays open.
-- **Console** - managed, headless, UI-dispatched. Web or iOS sends one-shot work
-  through the Machine Agent. The provider process runs one turn and exits, and
-  state persists to disk. Longhouse picks the provider's flags here, so every
-  Console provider runs in its most permissive permission mode with no
-  per-session choice (`engine/src/console_permission.rs` is the one table).
-  Helm adds no permission flag of its own: it passes through the user's own
-  flags and settings. Shadow only observes.
+- **Helm** - managed, interactive, remote-steerable. A human starts or resumes
+  it from a physical terminal with `longhouse claude`, `longhouse codex`, or
+  another provider wrapper. Longhouse keeps the provider's normal TUI and owns
+  its control path. Once the terminal run exists, web and iOS may steer it;
+  they never originate a headless Helm run. The provider process may persist
+  while the TUI stays open. When the terminal exits (`run.lifecycle == ended`),
+  the conversation remains in History and its composer stays usable to continue
+  headlessly via Console on the same machine.
+- **Console** - managed, headless, UI-dispatched. Web or iOS sends turn-scoped
+  work through the Machine Agent (either on a Console-born conversation or to
+  continue an ended Helm conversation). Each Console run carries
+  `launch_origin = console_turn`, runs in the provider's most permissive
+  permission mode (`engine/src/console_permission.rs` is the one table), and
+  exits when work drains while state persists to disk. Helm adds no permission
+  flag of its own: it passes through the user's own flags and settings, and
+  Console turns never overwrite the session's Helm permission record. Shadow
+  only observes. When idle with no parked Console background work, a
+  Helm-originated conversation can still be resumed back into a terminal via
+  `longhouse <provider> --resume`.
 
 "Unmanaged" means Shadow and "managed" means Helm or Console. The two
 vocabularies answer different questions: can Longhouse steer this at all, and

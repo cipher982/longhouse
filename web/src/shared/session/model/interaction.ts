@@ -36,9 +36,18 @@ export function getSessionInteractionCapabilities({
   const launchState = facts.launch?.state ?? null;
   const launchInFlight = launchState === "pending" || launchState === "dispatched";
   const launchFailed = launchState === "failed" || launchState === "abandoned";
-  const inputAction = facts.mode === "console"
-    ? facts.control.actions.start_turn
-    : facts.control.actions.send_input;
+  // Prefer live Helm send when connected; otherwise accept Console start_turn
+  // (including continuing an ended Helm session in place).
+  const sendInputAction = facts.control.actions.send_input;
+  const startTurnAction = facts.control.actions.start_turn;
+  const inputAction =
+    sendInputAction?.state === "available"
+      ? sendInputAction
+      : startTurnAction?.state === "available"
+        ? startTurnAction
+        : facts.mode === "console"
+          ? startTurnAction
+          : sendInputAction;
   const liveControlAvailable = inputAction?.state === "available";
   const hostReattachAvailable = facts.control.actions.reattach.state === "available";
   const isManagedLocalSession = facts.control.ownership === "owned";
@@ -52,7 +61,9 @@ export function getSessionInteractionCapabilities({
   // — `execution_target_missing` is exactly that — so connection alone does not
   // decide this. Treat any owned-but-blocked Console session as unavailable so
   // it reaches the typed blocker copy instead of the generic read-only text.
-  const consoleTurnBlocked = facts.mode === "console" && !liveControlAvailable;
+  const consoleTurnBlocked =
+    (facts.mode === "console" || (facts.mode === "helm" && facts.run?.lifecycle === "ended")) &&
+    !liveControlAvailable;
   // Launch outranks ownership deliberately. A session whose launch is still in
   // flight may not have been claimed by a control path yet, and "unsupported"
   // tells the user Longhouse cannot steer their session at the one moment it
@@ -75,6 +86,7 @@ export function getSessionInteractionCapabilities({
   // whose last run ended showed a "Run ended" notice beside a "Closed" chip.
   // An unreachable machine also outranks it — that is the fact the user acts on.
   const runEnded =
+    !liveControlAvailable &&
     facts.mode === "helm" &&
     facts.run?.lifecycle === "ended" &&
     facts.disposition.state !== "closed" &&

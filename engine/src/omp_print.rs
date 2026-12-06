@@ -184,6 +184,12 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         .resume_provider_thread_id
         .clone()
         .filter(|value| !value.trim().is_empty());
+    let conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+        &crate::config::get_longhouse_home()?,
+        "omp",
+        &config.session_id,
+        expected_provider_thread_id.as_deref(),
+    )?;
     let (mut session_dir, mut session_file) = if let Some(path) = config.resume_session_file.clone()
     {
         let expected = expected_provider_thread_id
@@ -610,6 +616,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
     #[cfg(test)]
     let test_monitor_launch_id = launch_id.clone();
     let monitor_task = tokio::spawn(async move {
+        let _conversation_lock = conversation_lock;
         monitor_omp_print(
             &mut child,
             &monitor_stderr_path,

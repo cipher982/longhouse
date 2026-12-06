@@ -96,6 +96,30 @@ class LiveControlGrant:
     last_health_at: datetime | None = None
 
 
+def _resolve_command_family(
+    *,
+    origin_kind: str | None,
+    closed_at: object | None,
+    latest_run_launch_origin: str | None,
+    latest_run_ended_at: object | None,
+    has_active_helm_connection: bool,
+) -> Literal["console_turn", "live_control"]:
+    """Route input to Console when in Console mode or continuing an ended managed Helm run."""
+
+    if str(origin_kind or "").strip().lower() == "console":
+        return "console_turn"
+    if str(latest_run_launch_origin or "").strip() == "console_turn":
+        return "console_turn"
+    if (
+        closed_at is None
+        and not has_active_helm_connection
+        and latest_run_ended_at is not None
+        and str(latest_run_launch_origin or "").strip() in {"longhouse_spawned", "longhouse_continued"}
+    ):
+        return "console_turn"
+    return "live_control"
+
+
 def load_live_control_session(db: Session, session_id: UUID | str) -> LiveControlSession | None:
     key = str(session_id)
     row = db.query(LiveSessionCatalog).filter(LiveSessionCatalog.session_id == key).first()
@@ -111,6 +135,33 @@ def load_live_control_session(db: Session, session_id: UUID | str) -> LiveContro
             thread_id = UUID(str(row.primary_thread_id))
         except ValueError:
             thread_id = None
+    latest_run = None
+    has_active_helm_connection = False
+    if row.primary_thread_id:
+        latest_run = (
+            db.query(LiveSessionRun)
+            .filter(LiveSessionRun.thread_id == str(row.primary_thread_id))
+            .order_by(LiveSessionRun.started_at.desc(), LiveSessionRun.id.desc())
+            .first()
+        )
+        if latest_run is not None and latest_run.ended_at is None:
+            has_active_helm_connection = (
+                db.query(LiveSessionConnection.id)
+                .filter(
+                    LiveSessionConnection.run_id == str(latest_run.id),
+                    LiveSessionConnection.acquisition_kind.in_(_CONTROL_ACQUISITION_KINDS),
+                    LiveSessionConnection.released_at.is_(None),
+                )
+                .first()
+                is not None
+            )
+    command_family = _resolve_command_family(
+        origin_kind=row.origin_kind,
+        closed_at=row.closed_at,
+        latest_run_launch_origin=latest_run.launch_origin if latest_run is not None else None,
+        latest_run_ended_at=latest_run.ended_at if latest_run is not None else None,
+        has_active_helm_connection=has_active_helm_connection,
+    )
     return LiveControlSession(
         id=parsed_id,
         provider=str(row.provider or "unknown"),
@@ -123,7 +174,7 @@ def load_live_control_session(db: Session, session_id: UUID | str) -> LiveContro
         ended_at=row.ended_at,
         closed_at=row.closed_at,
         close_reason=str(row.close_reason).strip() if row.close_reason else None,
-        command_family="console_turn" if str(row.origin_kind or "").strip() == "console" else "live_control",
+        command_family=command_family,
         permission_mode=str(row.permission_mode or "bypass"),
         primary_thread_id=thread_id,
     )
@@ -156,6 +207,22 @@ def load_live_control_session_snapshot(session_id: UUID | str, *, owner_id: int)
         return normalize_utc(datetime.fromisoformat(value)) if isinstance(value, str) and value else None
 
     primary_thread_id = catalog.get("primary_thread_id")
+    latest_run = facts.get("latest_run") if isinstance(facts.get("latest_run"), dict) else None
+    connections = facts.get("connections") if isinstance(facts.get("connections"), list) else []
+    has_active_helm_connection = any(
+        isinstance(conn, dict)
+        and conn.get("released_at") is None
+        and str(conn.get("acquisition_kind") or "") in _CONTROL_ACQUISITION_KINDS
+        and str(conn.get("state") or "").lower() not in {"released", "ended"}
+        for conn in connections
+    )
+    command_family = _resolve_command_family(
+        origin_kind=catalog.get("origin_kind"),
+        closed_at=_datetime(catalog.get("closed_at")),
+        latest_run_launch_origin=latest_run.get("launch_origin") if latest_run is not None else None,
+        latest_run_ended_at=_datetime(latest_run.get("ended_at")) if latest_run is not None else None,
+        has_active_helm_connection=has_active_helm_connection,
+    )
     return LiveControlSession(
         id=UUID(str(catalog["session_id"])),
         provider=str(catalog.get("provider") or "unknown"),
@@ -168,7 +235,7 @@ def load_live_control_session_snapshot(session_id: UUID | str, *, owner_id: int)
         ended_at=_datetime(catalog.get("ended_at")),
         closed_at=_datetime(catalog.get("closed_at")),
         close_reason=str(catalog["close_reason"]) if catalog.get("close_reason") else None,
-        command_family="console_turn" if str(catalog.get("origin_kind") or "").strip() == "console" else "live_control",
+        command_family=command_family,
         permission_mode=str(catalog.get("permission_mode") or "bypass"),
         primary_thread_id=UUID(str(primary_thread_id)) if primary_thread_id else None,
         catalog_facts=facts,

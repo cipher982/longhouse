@@ -1462,6 +1462,12 @@ pub fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
     if fs2_lock(&lock).is_err() {
         anyhow::bail!("Cursor Helm session {session_id} is already attached");
     }
+    let _conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+        &crate::config::get_longhouse_home()?,
+        "cursor",
+        &session_id,
+        resume_conversation.as_deref(),
+    )?;
     let launch_id = Uuid::new_v4().to_string();
     // A resumed session keeps its id, and a launcher that crashed left its
     // phase behind: that file would stop the idle seed's hard link while the

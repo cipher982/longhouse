@@ -2481,7 +2481,8 @@ class CatalogDaemon:
         result = await self._run_store(self._store.create_local_launch, launch=launch)
         conflict = str(result.get("conflict") or "").strip()
         if conflict:
-            return self._error(request, "conflict", conflict)
+            message = str(result.get("message") or conflict).strip()
+            return self._error(request, "conflict", message, details={"reason": conflict})
         if result.get("idempotency_conflict") is True:
             return self._error(request, "conflict", "local launch identity was reused with different attributes")
         return CatalogRpcResponse(id=request.id, result=result)
@@ -2495,7 +2496,8 @@ class CatalogDaemon:
         result = await self._run_store(self._store.resume_local_launch, resume=resume)
         conflict = str(result.get("conflict") or "").strip()
         if conflict:
-            return self._error(request, "conflict", conflict)
+            message = str(result.get("message") or conflict).strip()
+            return self._error(request, "conflict", message, details={"reason": conflict})
         return CatalogRpcResponse(id=request.id, result=result)
 
     async def _finish_local_launch(self, request: CatalogRpcRequest) -> CatalogRpcResponse:

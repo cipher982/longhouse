@@ -6578,6 +6578,11 @@ export interface components {
              */
             composer_placeholder: string;
             /**
+             * Composer Notice
+             * @description Optional server-authored posture note shown beside an enabled composer (e.g. continuing a Helm session in Console).
+             */
+            composer_notice?: string | null;
+            /**
              * Composer Disabled Reason
              * @description User-facing reason the composer is disabled
              */

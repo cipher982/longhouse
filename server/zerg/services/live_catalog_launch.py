@@ -327,7 +327,11 @@ def attach_live_catalog_control(
     if run is None and not force_new_run:
         run = (
             db.query(LiveSessionRun)
-            .filter(LiveSessionRun.thread_id == thread_id, LiveSessionRun.ended_at.is_(None))
+            .filter(
+                LiveSessionRun.thread_id == thread_id,
+                LiveSessionRun.ended_at.is_(None),
+                LiveSessionRun.launch_origin != "console_turn",
+            )
             .order_by(LiveSessionRun.started_at.desc(), LiveSessionRun.id.desc())
             .first()
         )
@@ -347,11 +351,22 @@ def attach_live_catalog_control(
             and not _run_holds_current_claim(db, run=run, observed_at=now)
         ):
             return None
+    if run is not None and str(run.launch_origin or "") == "console_turn":
+        # A Helm lease/heartbeat must never attach onto a Console turn run.
+        return None
     if run is None and observing_request:
         return None
     if run is None:
         if force_new_run:
-            open_runs = db.query(LiveSessionRun).filter(LiveSessionRun.thread_id == thread_id, LiveSessionRun.ended_at.is_(None)).all()
+            open_runs = (
+                db.query(LiveSessionRun)
+                .filter(
+                    LiveSessionRun.thread_id == thread_id,
+                    LiveSessionRun.ended_at.is_(None),
+                    LiveSessionRun.launch_origin != "console_turn",
+                )
+                .all()
+            )
             for open_run in open_runs:
                 open_run.ended_at = now
                 for old_connection in (

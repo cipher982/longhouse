@@ -456,11 +456,23 @@ export function getRowControlPresentation(facts: SessionStateFacts): RowControlP
   // because access and continuation are separate axes. Falling through to
   // "Imported transcript ... not steerable" would misdescribe a managed session
   // that Longhouse owns and can resume.
-  if (!access && facts.mode === "helm" && facts.run?.lifecycle === "ended") {
+  if (
+    !access &&
+    facts.mode === "helm" &&
+    facts.run?.lifecycle === "ended" &&
+    facts.control.actions.start_turn?.state !== "available"
+  ) {
     return {
       label: "Ended",
       tone: "search",
       title: "This managed session's run has ended",
+    };
+  }
+  if (!access && facts.control.actions.start_turn?.state === "available") {
+    return {
+      label: "Live control",
+      tone: "live",
+      title: "Ready to continue in Console",
     };
   }
   if (!access) return searchOnlyPresentation();

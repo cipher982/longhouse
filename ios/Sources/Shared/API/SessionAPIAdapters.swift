@@ -23,6 +23,7 @@ extension APISessionCapabilitiesResponse {
             canSteerActiveTurn: canSteerActiveTurn,
             defaultInputIntent: defaultInputIntent,
             composerPlaceholder: composerPlaceholder,
+            composerNotice: composerNotice,
             composerDisabledReason: composerDisabledReason,
             attachImages: attachImages
         )

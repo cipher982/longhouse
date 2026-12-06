@@ -3363,6 +3363,14 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
         (None, Uuid::new_v4().to_string())
     };
     let _owner_lock = launch_lock(&session_id)?;
+    let _conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+        &crate::config::get_longhouse_home()?,
+        "omp",
+        &session_id,
+        resume_state
+            .as_ref()
+            .map(|state| state.native_session_id.as_str()),
+    )?;
     let (model, profile) = effective_resume_settings(&config, resume_state.as_ref());
     let SelectedSessionStorage {
         session_dir,

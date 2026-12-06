@@ -954,6 +954,12 @@ pub async fn start_opencode_run_turn(config: OpenCodeRunConfig) -> Result<OpenCo
     }
 
     let launch_id = Uuid::new_v4().to_string();
+    let conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+        &crate::config::get_longhouse_home()?,
+        "opencode",
+        &config.session_id,
+        resume_provider_thread_id.as_deref(),
+    )?;
     let state_root = opencode_console_root()?;
     let lock_key = resume_provider_thread_id
         .as_deref()
@@ -970,7 +976,15 @@ pub async fn start_opencode_run_turn(config: OpenCodeRunConfig) -> Result<OpenCo
         &launch_id,
     )?;
 
-    match start_reserved_turn(&config, resume_provider_thread_id, launch_id.clone(), lock).await {
+    match start_reserved_turn(
+        &config,
+        resume_provider_thread_id,
+        launch_id.clone(),
+        lock,
+        conversation_lock,
+    )
+    .await
+    {
         Ok(summary) => Ok(summary),
         Err(error) => {
             rollback_binding(&state_root, &config.session_id, &launch_id);
@@ -984,6 +998,7 @@ async fn start_reserved_turn(
     resume_provider_thread_id: Option<String>,
     launch_id: String,
     lock: File,
+    conversation_lock: crate::conversation_lock::ConversationLock,
 ) -> Result<OpenCodeRunSummary> {
     let run_dir = crate::config::get_agent_dir()?
         .join("opencode-console")
@@ -1095,6 +1110,7 @@ async fn start_reserved_turn(
             lock,
         )
         .await;
+        drop(conversation_lock);
     });
     #[cfg(test)]
     crate::console_lifecycle::track_test_monitor(test_monitor_launch_id, monitor_task);

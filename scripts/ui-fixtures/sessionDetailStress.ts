@@ -2185,6 +2185,76 @@ export function buildSessionConsoleFixture(): SessionDetailFixture {
   return fixture;
 }
 
+export function buildSessionHelmConsoleContinueFixture(): SessionDetailFixture {
+  const fixture = buildSessionProseIdleFixture();
+  const now = "2026-04-15T16:02:40Z";
+  fixture.session.provider = "antigravity";
+  fixture.session.device_id = "cinder";
+  fixture.session.selected_model = "gemini-4-neon-high";
+  fixture.session.origin_kind = null;
+  fixture.session.ended_at = now;
+  fixture.session.control = {
+    ...(fixture.session.control as JsonObject),
+    managed_transport: "antigravity_helm_channel",
+  };
+  fixture.session.capabilities = {
+    ...(fixture.session.capabilities as JsonObject),
+    control_label: "console",
+    input_mode: "console",
+    composer_enabled: true,
+    composer_placeholder: "Message",
+    composer_notice: "Continues in Console on cinder · auto-approve",
+    composer_disabled_reason: null,
+    send_disabled_reason: null,
+    can_start_turn: true,
+    can_send_input: true,
+    can_resume: true,
+    can_steer_active_turn: false,
+    display_label: "Send",
+    attach_images: true,
+  };
+  fixture.session.session_state = makeSessionState({
+    mode: "helm",
+    run: {
+      id: "helm-run-ended-fixture",
+      lifecycle: "ended",
+      started_at: "2026-04-15T15:39:00Z",
+      ended_at: now,
+      end_reason: "user_closed",
+    },
+    working_set: "history",
+    activity: {
+      state: "quiescent",
+      raw_kind: "idle",
+      tool: null,
+      source: "antigravity_helm",
+      observed_at: now,
+      valid_until: null,
+    },
+    control: {
+      ownership: "owned",
+      connection: "disconnected",
+      actions: {
+        start_turn: { state: "available" },
+        send_input: { state: "unavailable", reason: "run_ended" },
+        interrupt: { state: "unavailable", reason: "run_ended" },
+        terminate: { state: "unavailable", reason: "run_ended" },
+        reattach: { state: "unavailable", reason: "run_ended" },
+        resume: { state: "available" },
+        branch: { state: "unavailable", reason: "not_supported" },
+      },
+    },
+    presentation: {
+      primary: { key: "idle", label: "Idle", tone: "idle", observed_at: now },
+      access: null,
+      transcript: null,
+    },
+  });
+  fixture.thread.sessions = [fixture.session];
+  fixture.workspace = { ...fixture.workspace, session: fixture.session, thread: fixture.thread };
+  return fixture;
+}
+
 /**
  * The console fixture mid-turn: a running call, background agents and Stop,
  * so the console toolbar (attach, live line, model, actions) has a frame with

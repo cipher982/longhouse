@@ -282,6 +282,12 @@ class LiveSessionCatalog(LiveBase):
         Index("ix_live_session_catalog_project_started", "project", "started_at"),
         Index("ix_live_session_catalog_provider_started", "provider", "started_at"),
         Index("ix_live_session_catalog_console_open", "origin_kind", "done_at"),
+        Index(
+            "ix_live_session_catalog_console_result_open",
+            "last_console_result_at",
+            "done_at",
+            sqlite_where=text("last_console_result_at IS NOT NULL"),
+        ),
     )
 
 

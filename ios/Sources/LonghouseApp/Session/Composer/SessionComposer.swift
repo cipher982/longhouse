@@ -359,6 +359,12 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             }
 
             if inputRowVisible {
+                if let notice = detail.composerNotice {
+                    Text(notice)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("session-composer-notice")
+                }
                 let sendIsEnabled = detail.canSendLive
                     && detail.activePauseRequest == nil
                     && hasContent
@@ -367,7 +373,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                     && !isLoadingPickerItems
                 let menu = SessionComposerMenuContext(
                     model: model,
-                    onModelTap: detail.stateFacts.mode == "console" ? onModelTap : nil,
+                    onModelTap: detail.sendsViaConsole ? onModelTap : nil,
                     stopLabel: stopLabel,
                     armStop: armStop
                 )

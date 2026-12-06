@@ -189,11 +189,20 @@ def _console_control_facts(
     thread: LiveSessionThread | None,
     latest_console_turn: dict[str, Any] | None,
     owner_id: int | None,
+    resume_facts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Project Console action gates from catalog identity plus the channel registry."""
 
     device_id = str(thread.device_id or "").strip() if thread is not None else ""
     cwd = str(thread.cwd or "").strip() if thread is not None else ""
+    is_console_origin = str(session.origin_kind or "").strip().lower() == "console"
+    if is_console_origin:
+        native_thread_available = True
+    else:
+        provider_session_id = str((resume_facts or {}).get("provider_session_id") or "").strip()
+        source_path = str((resume_facts or {}).get("source_path") or "").strip()
+        needs_source = str(session.provider or "").strip().lower() in {"pi", "omp"}
+        native_thread_available = bool(provider_session_id) and (not needs_source or bool(source_path))
     registry = get_machine_control_channel_registry()
     machine_online = bool(owner_id is not None and device_id and registry.is_online(owner_id=owner_id, device_id=device_id))
     adapter_available = bool(
@@ -223,6 +232,7 @@ def _console_control_facts(
     return project_console_control(
         closed=session.closed_at is not None,
         execution_target_available=bool(device_id and cwd),
+        native_thread_available=native_thread_available,
         turn_state=(latest_console_turn or {}).get("state"),
         machine_online=machine_online,
         adapter_available=adapter_available,
@@ -299,25 +309,41 @@ def project_catalog_session_facts(
         connections=connections,
         now=observed_at,
     )
-    if str(session.origin_kind or "").strip() == "console":
+    # Build Console control facts unconditionally for any session with a primary
+    # thread (or Console origin) so run-scoped Helm <-> Console transitions always
+    # carry live turn_state, reachability, and adapter availability.
+    if thread is not None or str(session.origin_kind or "").strip() == "console":
         latest_console_turn = facts.get("latest_console_turn")
         owner_id = facts.get("owner_id")
+        resume_facts = facts.get("resume")
         console_control = _console_control_facts(
             session=session,
             thread=thread,
             latest_console_turn=latest_console_turn if isinstance(latest_console_turn, dict) else None,
             owner_id=int(owner_id) if owner_id is not None else None,
+            resume_facts=resume_facts if isinstance(resume_facts, dict) else None,
         )
         facts = {**facts, "console_control": console_control}
-        capabilities = project_console_turn_capabilities(
-            capabilities,
-            closed=session.closed_at is not None,
-            execution_target_available=bool(thread is not None and str(thread.device_id or "").strip() and str(thread.cwd or "").strip()),
-            turn_state=console_control["turn_state"],
-            machine_online=bool(console_control["machine_online"]),
-            adapter_available=bool(console_control["adapter_available"]),
-            interrupt_adapter_available=bool(console_control["interrupt_adapter_available"]),
+        is_console_now = (
+            str(session.origin_kind or "").strip() == "console"
+            or (run is not None and str(run.launch_origin or "") == "console_turn")
+            or (run is not None and run.ended_at is not None and session.closed_at is None)
         )
+        if is_console_now:
+            capabilities = project_console_turn_capabilities(
+                capabilities,
+                closed=session.closed_at is not None,
+                execution_target_available=bool(
+                    thread is not None
+                    and str(thread.device_id or "").strip()
+                    and str(thread.cwd or "").strip()
+                    and console_control.get("start_turn_blocked_by") != "native_thread_missing"
+                ),
+                turn_state=console_control["turn_state"],
+                machine_online=bool(console_control["machine_online"]),
+                adapter_available=bool(console_control["adapter_available"]),
+                interrupt_adapter_available=bool(console_control["interrupt_adapter_available"]),
+            )
     return _response_from_catalog(
         session,
         card,
@@ -470,7 +496,12 @@ def _pending_response_from_catalog(
         pause_request=_pending_interaction(catalog_facts),
         now=now,
     )
-    capabilities = project_compat_capabilities_from_state(capabilities, session_state, provider=session.provider)
+    capabilities = project_compat_capabilities_from_state(
+        capabilities,
+        session_state,
+        provider=session.provider,
+        host_label=str(session.device_id or "") or None,
+    )
     canonical_aliases = _canonical_runtime_aliases(session_state=session_state, runtime_display=runtime_display)
     selected_model = _selected_model_from_thread(_primary_thread_facts(catalog_facts))
     norm_provider_facts = provider_facts_from_rows(catalog_facts.get("provider_facts"))
@@ -621,7 +652,12 @@ def _response_from_catalog(
         kernel_capabilities=capability_flags,
         session_mode=session_state.mode,
     )
-    capabilities = project_compat_capabilities_from_state(capabilities, session_state, provider=session.provider)
+    capabilities = project_compat_capabilities_from_state(
+        capabilities,
+        session_state,
+        provider=session.provider,
+        host_label=str(session.device_id or "") or None,
+    )
     canonical_aliases = _canonical_runtime_aliases(session_state=session_state, runtime_display=runtime_display)
     title, title_state, title_source = _title_projection(session, card, catalog_facts=catalog_facts)
     selected_model = _selected_model_from_thread(_primary_thread_facts(catalog_facts))

@@ -632,7 +632,15 @@ async def enqueue_catalog_console_turn(
             "This report is already being handled by another Console session.",
         )
     if result.get("unavailable"):
-        raise ConsoleTurnUnavailable(str(result["unavailable"]), "Console execution target is unavailable")
+        reason = str(result["unavailable"])
+        message_by_reason = {
+            "execution_owner_conflict": "This session already has a live terminal run. Exit or stop it before sending a Console turn.",
+            "native_thread_missing": "This session has no recorded native provider thread to resume in Console.",
+        }
+        raise ConsoleTurnUnavailable(
+            reason,
+            message_by_reason.get(reason, "Console execution target is unavailable"),
+        )
     turn = dict(result.get("turn") or {})
     turn_id = UUID(str(turn["turn_id"]))
     run_id = UUID(str(turn["run_id"])) if turn.get("run_id") else None

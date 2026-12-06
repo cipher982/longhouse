@@ -201,6 +201,14 @@
       ]
     },
     {
+      "path": "engine/src/conversation_lock.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "engine/src/cursor_helm_launcher.rs",
       "providers": [
         "claude",
@@ -1966,6 +1974,15 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_run_scoped_mode_continuity.py",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "omp"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_runtime_route_guardrails.py",
       "providers": [
         "codex",
@@ -2490,6 +2507,14 @@
       ]
     },
     {
+      "path": "server/zerg/catalogd/store_mixins/launch.py",
+      "providers": [
+        "codex",
+        "omp",
+        "pi"
+      ]
+    },
+    {
       "path": "server/zerg/cli/onboard.py",
       "providers": [
         "antigravity",
@@ -2844,6 +2869,13 @@
         "cursor",
         "omp",
         "opencode",
+        "pi"
+      ]
+    },
+    {
+      "path": "server/zerg/services/live_catalog_timeline.py",
+      "providers": [
+        "omp",
         "pi"
       ]
     },

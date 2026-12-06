@@ -124,6 +124,12 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
         config.resume_session_file.as_deref(),
     )?;
     let provider_thread_id = target.provider_thread_id.clone();
+    let conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+        &crate::config::get_longhouse_home()?,
+        "pi",
+        &config.session_id,
+        Some(&provider_thread_id),
+    )?;
     let exact_session_file = target.session_file.clone();
     let session_dir = target.session_dir.clone();
     std::fs::create_dir_all(&session_dir)?;
@@ -299,6 +305,7 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
     #[cfg(test)]
     let test_monitor_launch_id = launch_id.clone();
     let monitor_task = tokio::spawn(async move {
+        let _conversation_lock = conversation_lock;
         monitor_pi_print(&mut child, &monitor_stderr, sink, monitored_invocation).await;
         drop(monitor);
     });

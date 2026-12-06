@@ -905,7 +905,11 @@ async def _resolve_storage_v2_session(
         if session is None or retired:
             return None
         if storage is None:
-            if not (getattr(session, "origin_kind", None) == "console" or session.capabilities.live_control_available):
+            if not (
+                getattr(session, "origin_kind", None) == "console"
+                or session.capabilities.live_control_available
+                or session.capabilities.can_start_turn
+            ):
                 return None
         elif not isinstance(storage_session, dict) or str(storage_session.get("owner_id")) != str(owner_id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} not found")
