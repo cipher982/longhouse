@@ -7167,7 +7167,12 @@ for line in sys.stdin:
             stop_if_running(started.process_group_id.unwrap());
         }
         let error = second.expect_err("a second OMP was started on a session still in use");
-        assert!(error.to_string().contains("is still running"), "{error:#}");
+        assert!(
+            error
+                .to_string()
+                .contains("already has an active Longhouse owner"),
+            "{error:#}"
+        );
         assert_eq!(starts.lines().count(), 1, "{starts}");
         restore_test_longhouse_home(previous);
     }

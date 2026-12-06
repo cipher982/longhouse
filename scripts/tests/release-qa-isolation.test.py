@@ -88,23 +88,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('--subdomain "$QA_INSTANCE_SUBDOMAIN"', ACTION)
         self.assertIn("python3 .qa-tools/scripts/qa/hosted-qa-verdict.py", ACTION)
 
-    def test_the_shipper_bench_runs_the_image_s_own_engine(self) -> None:
-        # A cold cargo build here cost 5 of the 8 minutes of Hosted Live QA; the image already carries the engine.
+    def test_the_shipper_bench_builds_its_own_engine(self) -> None:
+        # The runtime image carries only longhouse-normalizer, so the bench must not copy an engine out of it.
         bench = re.search(r"- name: Run hosted mixed live/archive shipper bench\n((?:      .*\n)+)", ACTION).group(1)
-        self.assertIn('docker create --platform linux/amd64 "$IMAGE_UNDER_TEST"', bench)
-        self.assertIn("IMAGE_UNDER_TEST: ${{ inputs.image_ref }}", bench)
-        self.assertIn('[[ "$commit" == "$EXPECTED_SHA" ]]', bench)
-        self.assertIn('--engine-binary "$engine/longhouse-engine"', bench)
-        self.assertNotIn("CARGO_PROFILE", bench)
-
-    def test_the_bench_passes_engine_binary_only_to_tests_that_accept_it(self) -> None:
-        # A rollback target older than d52ac3cab rejects the flag, which failed its QA gate.
-        bench = re.search(r"- name: Run hosted mixed live/archive shipper bench\n((?:      .*\n)+)", ACTION).group(1)
-        probe = "grep -q -- '\"--engine-binary\"' scripts/qa/test-isolation.py"
-        self.assertIn(probe, bench)
-        # The probe must keep finding today's flag, or the bench silently builds its own engine again.
-        isolation = (ROOT / "scripts" / "qa" / "test-isolation.py").read_text(encoding="utf-8")
-        self.assertIn('"--engine-binary"', isolation)
+        self.assertNotIn("docker create", bench)
+        self.assertNotIn("usr/local/bin/longhouse-engine", bench)
+        self.assertNotIn("--engine-binary", bench)
 
     def test_every_instance_step_reaches_the_verdict(self) -> None:
         # A step the verdict never hears about cannot fail the release; the render canary sat skipped this way.
