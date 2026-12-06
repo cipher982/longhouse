@@ -348,6 +348,10 @@ async def test_search_projector_reuses_already_indexed_objects_without_reading_t
     # The expensive half never ran: no storage read, no re-index.
     assert workers.calls == []
     assert not any(method == "search.index.object.v2" for method, _ in search.calls)
+    # The one batch covers the whole id range, so searchd can close the
+    # membership of any object no longer listed.
+    reuse_calls = [params for method, params in search.calls if method == "search.index.objects.reuse.v2"]
+    assert [(call["object_ids"], call["after_object_id"], call["through_end"]) for call in reuse_calls] == [([object_id], None, True)]
     # ...and the publish still describes the complete object set, because reuse
     # records membership at the new revision.
     publish_call = next(params for method, params in search.calls if method == "search.index.publish.v2")
@@ -522,3 +526,77 @@ async def test_search_projector_caches_store_binding_ping_within_ttl():
 
     await projector.run_once(now=t0 + timedelta(seconds=STORE_BINDING_RECHECK_SECONDS + 1))
     assert sum(1 for method, _ in search.calls if method == "search.ping.v2") == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("snapshot_size", [0, 5])
+async def test_search_projector_reuse_batches_cover_the_whole_id_range(monkeypatch, snapshot_size):
+    """searchd closes the membership of unlisted objects only inside ranges the batches cover.
+
+    Batches must tile the sorted id list across catalog pages with no gap, and
+    the last one must run to the end, including for an empty snapshot.
+    """
+
+    import zerg.services.search_v2_projector as projector_module
+
+    monkeypatch.setattr(projector_module, "REUSE_BATCH_SIZE", 2)
+    session_id = str(uuid4())
+    generation_id = str(uuid4())
+    object_ids = [f"{index:x}" * 64 for index in range(1, snapshot_size + 1)]
+    pages = [object_ids[:3], object_ids[3:]] if object_ids else [[]]
+
+    def ids_page(params):
+        after = params["after_object_id"]
+        index = 0 if after is None else next(n for n, page in enumerate(pages) if page and page[-1] == after) + 1
+        return {
+            "found": True,
+            "snapshot_revision": "7",
+            "generation_id": generation_id,
+            "snapshot_object_count": snapshot_size,
+            "snapshot_event_count": snapshot_size,
+            "session": {
+                "owner_id": "42",
+                "provider": "claude",
+                "environment": "local",
+                "started_at": "2026-08-01T00:00:00+00:00",
+            },
+            "object_ids": pages[index],
+            "has_more": index < len(pages) - 1,
+        }
+
+    catalog = FakeClient(
+        {
+            "projector.state.claim.v2": {
+                "claimed": [{"projector": "search-v2", "session_id": session_id, "claimed_revision": "7", "failure_count": 0}]
+            },
+            "storage.session.render_objects.ids.v2": ids_page,
+            "projector.state.complete.v2": {"changed": True},
+            "projector.state.fail.v2": {"changed": True},
+            "projector.store.bind.v2": {"bound": True},
+        }
+    )
+    search = FakeClient(
+        {
+            "search.ping.v2": {"ready": True, "schema_generation": "searchd-test-v1", "store_id": str(uuid4())},
+            "search.index.objects.reuse.v2": lambda params: {
+                "reused": {object_id: 1 for object_id in params["object_ids"]},
+                "missing": [],
+            },
+            "search.index.publish.v2": {"published": True},
+        }
+    )
+    projector = SearchV2Projector(catalog=catalog, search=search, render_workers=FakeRenderWorkers({}), worker_id="test-worker")
+
+    assert await projector.run_once(now=datetime(2026, 8, 2, tzinfo=UTC)) == 1
+
+    reuse_calls = [
+        (params["object_ids"], params["after_object_id"], params["through_end"])
+        for method, params in search.calls
+        if method == "search.index.objects.reuse.v2"
+    ]
+    if snapshot_size == 0:
+        assert reuse_calls == [([], None, True)]
+    else:
+        a, b, c, d, e = object_ids
+        assert reuse_calls == [([a, b], None, False), ([c], b, False), ([d, e], c, True)]
+    assert not any(method == "projector.state.fail.v2" for method, _ in catalog.calls)

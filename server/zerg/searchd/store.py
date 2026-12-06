@@ -67,6 +67,27 @@ _SEARCHABLE_INTERACTION_SQL = (
     f"AND (e.role != 'user' OR ({_ELIGIBLE_USER_EVENT_SQL}))"
 )
 
+
+# projection_membership holds one row per (session, object): the object is in
+# the session's projection from added_revision until removed_revision (NULL
+# while still a member). A pass writes only the objects it adds or removes, and
+# publication advances session_index.indexed_through, which is what makes a
+# staged row visible to readers. Before 2026-12-05 the table held one row per
+# object per revision, so every pass rewrote the whole session's membership.
+def _member_at(alias: str, revision: str) -> str:
+    return f"{alias}.added_revision <= {revision} AND ({alias}.removed_revision IS NULL OR {alias}.removed_revision > {revision})"
+
+
+def _published_member_join(alias: str, revision: str) -> str:
+    return (
+        f"projection_membership {alias}\n"
+        f"      ON {alias}.session_id = e.session_id\n"
+        f"     AND {alias}.object_id = e.source_object_id\n"
+        f"     AND {alias}.generation_id = e.generation_id\n"
+        f"     AND {_member_at(alias, revision)}"
+    )
+
+
 _PUBLISH_AGGREGATES_SQL = f"""
     SELECT
         SUM(CASE WHEN e.role = 'user' AND {_ELIGIBLE_USER_EVENT_SQL}
@@ -79,10 +100,9 @@ _PUBLISH_AGGREGATES_SQL = f"""
             WHEN e.branch_kind IS NOT NULL AND e.branch_kind NOT IN ('root', 'primary', 'abandoned', 'reasoning')
             THEN 1 ELSE 0
         END) AS is_sidechain
-    FROM projection_membership m
-    JOIN events e ON e.source_object_id = m.object_id
-    WHERE m.session_id = ? AND m.generation_id = ? AND m.desired_revision = ?
-      AND e.session_id = ? AND e.generation_id = ?
+    FROM events e
+    JOIN {_published_member_join("m", "?")}
+    WHERE e.session_id = ? AND e.generation_id = ?
 """
 
 _ARCHIVE_SEARCH_SQL = f"""
@@ -103,11 +123,7 @@ _ARCHIVE_SEARCH_SQL = f"""
     FROM events_fts
     CROSS JOIN events e ON e.id = events_fts.rowid
     CROSS JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-    CROSS JOIN projection_membership m
-      ON m.session_id = e.session_id
-     AND m.generation_id = e.generation_id
-     AND m.desired_revision = s.indexed_through
-     AND m.object_id = e.source_object_id
+    CROSS JOIN {_published_member_join("m", "s.indexed_through")}
     WHERE events_fts MATCH ? AND s.owner_id = ?
       AND (? IS NULL OR COALESCE(s.device_id, e.machine_id) = ?)
       AND (? = 1 OR COALESCE(s.hidden_from_default_timeline, 0) = 0
@@ -142,11 +158,7 @@ _ARCHIVE_BOUNDED_SEARCH_WITHOUT_SNIPPETS_SQL = f"""
         FROM events_fts
         JOIN events e ON e.id = events_fts.rowid
         JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-        JOIN projection_membership m
-          ON m.session_id = e.session_id
-         AND m.generation_id = e.generation_id
-         AND m.desired_revision = s.indexed_through
-         AND m.object_id = e.source_object_id
+        JOIN {_published_member_join("m", "s.indexed_through")}
         WHERE events_fts MATCH ? AND s.owner_id = ?
           AND (? IS NULL OR COALESCE(s.device_id, e.machine_id) = ?)
           AND (? = 1 OR COALESCE(s.hidden_from_default_timeline, 0) = 0
@@ -282,21 +294,13 @@ _CONTEXT_TARGET_SQL = f"""
                s.event_count, s.indexed_through
         FROM events e
         JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-        JOIN projection_membership m
-          ON m.session_id = e.session_id
-         AND m.generation_id = e.generation_id
-         AND m.desired_revision = s.indexed_through
-         AND m.object_id = e.source_object_id
+        JOIN {_published_member_join("m", "s.indexed_through")}
         WHERE e.id = ? AND e.session_id = ? AND e.generation_id = ? AND s.owner_id = ?
     )
     SELECT e.id AS search_event_id, e.order_time_us, e.event_key, hit.event_count
     FROM hit
     JOIN events e ON e.session_id = hit.session_id AND e.generation_id = hit.generation_id
-    JOIN projection_membership m
-      ON m.session_id = e.session_id
-     AND m.generation_id = e.generation_id
-     AND m.desired_revision = hit.indexed_through
-     AND m.object_id = e.source_object_id
+    JOIN {_published_member_join("m", "hit.indexed_through")}
     WHERE {_CLEAN_RECALL_TURN_PREDICATE}
       AND (e.order_time_us > hit.order_time_us OR (e.order_time_us = hit.order_time_us AND e.event_key >= hit.event_key))
     ORDER BY e.order_time_us ASC, e.event_key ASC
@@ -312,11 +316,7 @@ _CONTEXT_TARGET_BY_POSITION_SQL = f"""
     SELECT e.id AS search_event_id, e.order_time_us, e.event_key, s.event_count
     FROM events e
     JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-    JOIN projection_membership m
-      ON m.session_id = e.session_id
-     AND m.generation_id = e.generation_id
-     AND m.desired_revision = s.indexed_through
-     AND m.object_id = e.source_object_id
+    JOIN {_published_member_join("m", "s.indexed_through")}
     WHERE e.session_id = ? AND e.generation_id = ? AND s.owner_id = ?
       AND e.order_time_us >= ?
       AND {_CLEAN_RECALL_TURN_PREDICATE}
@@ -335,11 +335,7 @@ _CONTEXT_ROWS_SQL = f"""
             e.order_time_us, e.role, e.tool_name
     FROM events e
     JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-    JOIN projection_membership m
-      ON m.session_id = e.session_id
-     AND m.generation_id = e.generation_id
-     AND m.desired_revision = s.indexed_through
-     AND m.object_id = e.source_object_id
+    JOIN {_published_member_join("m", "s.indexed_through")}
     WHERE e.session_id = ? AND e.generation_id = ? AND s.owner_id = ?
       AND {_CLEAN_RECALL_TURN_PREDICATE}
       AND {{position_predicate}}
@@ -536,6 +532,13 @@ WAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024
 # the same on every SQLite (PRAGMA optimize's all-tables flag needs 3.46, and
 # CI's stdlib is 3.45). One ANALYZE of a 96k-row events_fts_data took 130 ms.
 OPTIMIZE_INTERVAL_SECONDS = 86_400
+# A passive checkpoint after every publication copied each pass's pages into
+# the database file at once, so a page touched by consecutive passes (FTS
+# segments, b-tree interiors, session_index) was written once per pass. At most
+# one explicit checkpoint a minute lets those writes coalesce. The WAL stays
+# bounded regardless: SQLite's automatic checkpoint still runs at 1,000 pages
+# and journal_size_limit truncates the file after a checkpoint.
+CHECKPOINT_INTERVAL_SECONDS = 60.0
 FTS_STATISTICS_GROWTH_FACTOR = 2
 
 
@@ -639,7 +642,56 @@ def _discard_derived_store(path: Path) -> None:
         candidate.unlink(missing_ok=True)
 
 
+def _migrate_membership_to_revision_ranges(connection: sqlite3.Connection) -> int | None:
+    """Rewrite per-revision membership rows as one revision range per object.
+
+    The old table copied every object's row at each revision and deleted the
+    previous revision's copies at publish, through a secondary index on a
+    random sha256 key; on david010 that was 51-62% of searchd's WAL frames.
+    Old rows map directly: an object's range starts at the lowest revision it
+    was admitted to and is still open. A pass that was in flight at upgrade
+    fails its hash check at publish and retries, which repairs its rows.
+    The copy is one statement over the membership table only, not a reindex:
+    david010's 304,163 rows took 1.2 s on cube-ws (2026-12-05).
+    """
+
+    columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(projection_membership)").fetchall()}
+    if "desired_revision" not in columns:
+        return None
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        connection.execute("ALTER TABLE projection_membership RENAME TO projection_membership_by_revision")
+        connection.execute(
+            """
+            CREATE TABLE projection_membership (
+                session_id TEXT NOT NULL,
+                object_id TEXT NOT NULL,
+                generation_id TEXT NOT NULL,
+                added_revision INTEGER NOT NULL,
+                removed_revision INTEGER,
+                PRIMARY KEY(session_id, object_id)
+            ) WITHOUT ROWID
+            """
+        )
+        copied = connection.execute(
+            """
+            INSERT INTO projection_membership(session_id, object_id, generation_id, added_revision)
+            SELECT session_id, object_id, MAX(generation_id), MIN(desired_revision)
+            FROM projection_membership_by_revision
+            GROUP BY session_id, object_id
+            """
+        ).rowcount
+        connection.execute("DROP TABLE projection_membership_by_revision")
+        connection.execute("COMMIT")
+    except BaseException:
+        connection.execute("ROLLBACK")
+        raise
+    logger.info("searchd migrated %d projection memberships to revision ranges", copied)
+    return copied
+
+
 def _initialize_schema(connection: sqlite3.Connection) -> None:
+    _migrate_membership_to_revision_ranges(connection)
     connection.executescript(
         """
         CREATE TABLE IF NOT EXISTS search_meta (
@@ -661,13 +713,12 @@ def _initialize_schema(connection: sqlite3.Connection) -> None:
             ON indexed_objects(session_id, generation_id, object_id);
         CREATE TABLE IF NOT EXISTS projection_membership (
             session_id TEXT NOT NULL,
-            generation_id TEXT NOT NULL,
-            desired_revision INTEGER NOT NULL,
             object_id TEXT NOT NULL,
-            PRIMARY KEY(session_id, generation_id, desired_revision, object_id)
-        );
-        CREATE INDEX IF NOT EXISTS ix_projection_membership_object
-            ON projection_membership(object_id);
+            generation_id TEXT NOT NULL,
+            added_revision INTEGER NOT NULL,
+            removed_revision INTEGER,
+            PRIMARY KEY(session_id, object_id)
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             event_key TEXT NOT NULL UNIQUE,
@@ -843,6 +894,7 @@ class SearchStore:
         self._hydrator = RenderHydrator()
         self._worklog_snapshots: dict[str, _WorklogSnapshot] = {}
         self._last_optimize_mono = 0.0
+        self._last_checkpoint_mono: float | None = None
         self._fts_analyzed_pages = 0
 
     def startup_maintenance(self) -> None:
@@ -1024,13 +1076,11 @@ class SearchStore:
                     "UPDATE indexed_objects SET projection_hash = ?, indexed_at = ? WHERE object_id = ?",
                     (projection_hash, now, object_id),
                 )
-                self.connection.execute(
-                    """
-                    INSERT OR IGNORE INTO projection_membership(
-                        session_id, generation_id, desired_revision, object_id
-                    ) VALUES (?, ?, ?, ?)
-                    """,
-                    (session_id, generation_id, desired_revision, object_id),
+                self._admit_member(
+                    session_id=session_id,
+                    generation_id=generation_id,
+                    object_id=object_id,
+                    revision=desired_revision,
                 )
                 self.connection.execute("COMMIT")
                 return {
@@ -1124,12 +1174,11 @@ class SearchStore:
                 """,
                 (object_id, session_id, generation_id, len(records), projection_hash, now),
             )
-            self.connection.execute(
-                """
-                INSERT INTO projection_membership(session_id, generation_id, desired_revision, object_id)
-                VALUES (?, ?, ?, ?)
-                """,
-                (session_id, generation_id, desired_revision, object_id),
+            self._admit_member(
+                session_id=session_id,
+                generation_id=generation_id,
+                object_id=object_id,
+                revision=desired_revision,
             )
             self.connection.execute("COMMIT")
         except BaseException:
@@ -1391,14 +1440,10 @@ class SearchStore:
                     e.event_subordinal, e.record_ordinal, e.role,
                     e.source_object_id, e.interaction_kind, e.tool_name
               FROM session_index s
-              JOIN projection_membership m
-                ON m.session_id = s.session_id
-               AND m.generation_id = s.generation_id
-               AND m.desired_revision = s.desired_revision
-             JOIN events e
-                ON e.session_id = m.session_id
-               AND e.generation_id = m.generation_id
-               AND e.source_object_id = m.object_id
+              JOIN events e
+                ON e.session_id = s.session_id
+               AND e.generation_id = s.generation_id
+              JOIN {_published_member_join("m", "s.indexed_through")}
              WHERE s.session_id = ?
              {cursor_sql}
              ORDER BY e.order_time_us, e.machine_id, e.provider,
@@ -1475,7 +1520,12 @@ class SearchStore:
         provider: str,
         records: list[dict[str, Any]],
     ) -> None:
-        """Apply a semantic correction and sync FTS rows while preserving immutable event rows."""
+        """Apply a semantic correction and sync FTS rows while preserving immutable event rows.
+
+        Only records whose classification changed are written. A changed row
+        that is already in the recent lane is corrected there too, because
+        publication no longer rebuilds that lane from scratch.
+        """
 
         for record in records:
             ordinal = int(record["record_ordinal"])
@@ -1489,7 +1539,7 @@ class SearchStore:
             title_eligible_flag = 1 if interaction["title_eligible"] else 0
             row = self.connection.execute(
                 """
-                SELECT id FROM events
+                SELECT id, interaction_kind, title_eligible FROM events
                  WHERE session_id = ?
                    AND generation_id = ?
                    AND source_object_id = ?
@@ -1497,40 +1547,44 @@ class SearchStore:
                 """,
                 (session_id, generation_id, object_id, ordinal),
             ).fetchone()
-            self.connection.execute(
-                """
-                UPDATE events
-                   SET interaction_kind = ?, title_eligible = ?
-                 WHERE session_id = ?
-                   AND generation_id = ?
-                   AND source_object_id = ?
-                   AND record_ordinal = ?
-                """,
-                (
-                    interaction["interaction_kind"],
-                    title_eligible_flag,
-                    session_id,
-                    generation_id,
-                    object_id,
-                    ordinal,
-                ),
+            if row is None or (row["interaction_kind"], int(row["title_eligible"])) == (
+                interaction["interaction_kind"],
+                title_eligible_flag,
+            ):
+                continue
+            event_id = int(row["id"])
+            indexable = _is_fts_indexable_event(
+                role=str(record.get("role") or ""),
+                interaction_kind=interaction["interaction_kind"],
+                title_eligible=bool(interaction["title_eligible"]),
             )
-            if row is not None:
-                event_id = int(row["id"])
-                self.connection.execute("DELETE FROM events_fts WHERE rowid = ?", (event_id,))
-                if _is_fts_indexable_event(
-                    role=str(record.get("role") or ""),
-                    interaction_kind=interaction["interaction_kind"],
-                    title_eligible=bool(interaction["title_eligible"]),
-                ):
-                    self.connection.execute(
-                        "INSERT INTO events_fts(rowid, content_text, tool_output_text) VALUES (?, ?, ?)",
-                        (
-                            event_id,
-                            record.get("content_text"),
-                            _fts_tool_text(record.get("tool_input_text"), record.get("tool_output_text")),
-                        ),
-                    )
+            self.connection.execute(
+                "UPDATE events SET interaction_kind = ?, title_eligible = ? WHERE id = ?",
+                (interaction["interaction_kind"], title_eligible_flag, event_id),
+            )
+            self.connection.execute("DELETE FROM events_fts WHERE rowid = ?", (event_id,))
+            if indexable:
+                self.connection.execute(
+                    "INSERT INTO events_fts(rowid, content_text, tool_output_text) VALUES (?, ?, ?)",
+                    (
+                        event_id,
+                        record.get("content_text"),
+                        _fts_tool_text(record.get("tool_input_text"), record.get("tool_output_text")),
+                    ),
+                )
+            searchable = self.connection.execute(
+                "SELECT fast_key, source_object_id, record_ordinal FROM searchable_events WHERE source_event_id = ?",
+                (event_id,),
+            ).fetchone()
+            if searchable is None:
+                continue
+            self.connection.execute(
+                "UPDATE searchable_events SET interaction_kind = ?, title_eligible = ? WHERE source_event_id = ?",
+                (interaction["interaction_kind"], title_eligible_flag, event_id),
+            )
+            self.connection.execute("DELETE FROM searchable_fts WHERE rowid = ?", (int(searchable["fast_key"]),))
+            if indexable:
+                self._insert_searchable_fts(int(searchable["fast_key"]), dict(searchable))
 
     def _stored_object_projection_hash(self, *, existing: sqlite3.Row, object_id: str) -> str | None:
         session_id = str(existing["session_id"])
@@ -1595,28 +1649,69 @@ class SearchStore:
         generation_id: str,
         desired_revision: int,
         object_ids: list[str],
+        after_object_id: str | None = None,
+        through_end: bool = True,
     ) -> dict[str, object]:
-        """Admit already-indexed objects into a new revision without re-reading them.
+        """Carry already-indexed objects into a new revision and note which left it.
 
         Render objects are content-addressed: an object_id that this store already
         holds under the same session and generation is byte-identical to the one
-        the projector is about to decode. Re-indexing it produces the same rows and
-        `index_object` short-circuits anyway -- but only *after* the projector has
-        paid to read the object out of storage, decode it, and replay raw
-        interaction kinds. On a session with thousands of objects that cost is the
-        whole pass, repeated from scratch on every revision, which is why large
-        sessions never finished inside their lease and were re-claimed forever.
+        the projector is about to decode, so the projector skips reading it.
 
-        Publishing checks `projection_membership` for the exact object set, so a
-        reused object still needs its membership row at the new revision. That
-        insert is the only work this does.
+        The projector walks the revision's whole object set in ascending id
+        order, one batch per call. ``after_object_id`` is the previous batch's
+        last id (None for the first batch) and ``through_end`` marks the last
+        batch, so each call owns the id range (after_object_id, last id] (or
+        to the end). Within that range an existing member that is not in the
+        batch has left the revision: its range is closed at this revision and
+        publication deletes it. An object that is still a member costs a read
+        and no write; only objects that join or leave write a row.
         """
 
+        if any(not isinstance(object_id, str) for object_id in object_ids) or any(
+            left >= right for left, right in zip(object_ids, object_ids[1:])
+        ):
+            raise ValueError("reuse object ids must be strictly ascending")
+        if after_object_id is not None and object_ids and object_ids[0] <= after_object_id:
+            raise ValueError("reuse object ids must follow after_object_id")
         reused: dict[str, int] = {}
         missing: list[str] = []
+        removed = 0
+        revision = desired_revision
+        bounds = ["m.session_id = ?"]
+        params: list[object] = [session_id]
+        if after_object_id is not None:
+            bounds.append("m.object_id > ?")
+            params.append(after_object_id)
+        if not through_end:
+            if not object_ids:
+                return {"reused": reused, "missing": missing, "removed": removed}
+            bounds.append("m.object_id <= ?")
+            params.append(object_ids[-1])
         self.connection.execute("BEGIN IMMEDIATE")
         try:
+            members = {
+                str(row["object_id"]): row
+                for row in self.connection.execute(
+                    f"""
+                    SELECT m.object_id, m.generation_id, m.added_revision, m.removed_revision,
+                           o.event_count, o.session_id AS indexed_session_id, o.generation_id AS indexed_generation_id
+                    FROM projection_membership m
+                    LEFT JOIN indexed_objects o ON o.object_id = m.object_id
+                    WHERE {" AND ".join(bounds)}
+                    """,
+                    tuple(params),
+                ).fetchall()
+            }
             for object_id in object_ids:
+                member = members.pop(object_id, None)
+                if member is not None and member["indexed_session_id"] == session_id and member["indexed_generation_id"] == generation_id:
+                    added = int(member["added_revision"])
+                    closed = member["removed_revision"]
+                    if added > revision or (closed is not None and int(closed) <= revision) or member["generation_id"] != generation_id:
+                        self._admit_member(session_id=session_id, generation_id=generation_id, object_id=object_id, revision=revision)
+                    reused[object_id] = int(member["event_count"])
+                    continue
                 row = self.connection.execute(
                     """
                     SELECT event_count FROM indexed_objects
@@ -1630,20 +1725,43 @@ class SearchStore:
                     # real work; identity conflicts stay `index_object`'s job.
                     missing.append(object_id)
                     continue
-                self.connection.execute(
-                    """
-                    INSERT OR IGNORE INTO projection_membership(
-                        session_id, generation_id, desired_revision, object_id
-                    ) VALUES (?, ?, ?, ?)
-                    """,
-                    (session_id, generation_id, desired_revision, object_id),
-                )
+                self._admit_member(session_id=session_id, generation_id=generation_id, object_id=object_id, revision=revision)
                 reused[object_id] = int(row["event_count"])
+            # Whatever is left in range was not listed for this revision.
+            for object_id, member in members.items():
+                added = int(member["added_revision"])
+                closed = member["removed_revision"]
+                if added <= revision and (closed is None or int(closed) > revision):
+                    self.connection.execute(
+                        "UPDATE projection_membership SET removed_revision = ? WHERE session_id = ? AND object_id = ?",
+                        (revision, session_id, object_id),
+                    )
+                    removed += 1
             self.connection.execute("COMMIT")
         except BaseException:
             self.connection.execute("ROLLBACK")
             raise
-        return {"reused": reused, "missing": missing}
+        return {"reused": reused, "missing": missing, "removed": removed}
+
+    def _admit_member(self, *, session_id: str, generation_id: str, object_id: str, revision: int) -> None:
+        """Make one object a member at ``revision``; writes nothing if it already is."""
+
+        self.connection.execute(
+            """
+            INSERT INTO projection_membership(session_id, object_id, generation_id, added_revision)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(session_id, object_id) DO UPDATE SET
+                generation_id = excluded.generation_id,
+                added_revision = MIN(added_revision, excluded.added_revision),
+                removed_revision = CASE
+                    WHEN removed_revision <= excluded.added_revision THEN NULL
+                    ELSE removed_revision END
+            WHERE added_revision > excluded.added_revision
+               OR removed_revision <= excluded.added_revision
+               OR generation_id != excluded.generation_id
+            """,
+            (session_id, object_id, generation_id, revision),
+        )
 
     def publish_generation(
         self,
@@ -1678,14 +1796,15 @@ class SearchStore:
         self.connection.execute("BEGIN IMMEDIATE")
         try:
             objects = self.connection.execute(
-                """
-                SELECT o.object_id, o.event_count
+                f"""
+                SELECT m.object_id, o.event_count
                 FROM projection_membership m
-                JOIN indexed_objects o ON o.object_id = m.object_id
-                WHERE m.session_id = ? AND m.generation_id = ? AND m.desired_revision = ?
-                ORDER BY o.object_id ASC
+                JOIN indexed_objects o
+                  ON o.object_id = m.object_id AND o.session_id = m.session_id AND o.generation_id = m.generation_id
+                WHERE m.session_id = ? AND m.generation_id = ? AND {_member_at("m", "?")}
+                ORDER BY m.object_id ASC
                 """,
-                (session_id, generation_id, desired_revision),
+                (session_id, generation_id, desired_revision, desired_revision),
             ).fetchall()
             indexed_event_count = sum(int(row["event_count"]) for row in objects)
             indexed_object_set_hash = _object_set_hash([str(row["object_id"]) for row in objects])
@@ -1700,7 +1819,7 @@ class SearchStore:
                 }
             aggregates = self.connection.execute(
                 _PUBLISH_AGGREGATES_SQL,
-                (session_id, generation_id, desired_revision, session_id, generation_id),
+                (desired_revision, desired_revision, session_id, generation_id),
             ).fetchone()
             self.connection.execute(
                 """
@@ -1783,32 +1902,13 @@ class SearchStore:
                     device_id,
                 ),
             )
-            self.connection.execute(
-                """
-                DELETE FROM projection_membership
-                WHERE session_id = ? AND (generation_id != ? OR desired_revision != ?)
-                """,
-                (session_id, generation_id, desired_revision),
-            )
+            self._drop_departed_objects(session_id=session_id, generation_id=generation_id, revision=desired_revision)
             self.connection.execute(
                 """
                 DELETE FROM embedding_publications
                 WHERE session_id = ? AND (generation_id != ? OR revision != ?)
                 """,
                 (session_id, generation_id, desired_revision),
-            )
-            self._delete_events(
-                "session_id = ? AND source_object_id NOT IN (SELECT object_id FROM projection_membership WHERE session_id = ?)",
-                (session_id, session_id),
-            )
-            self.connection.execute(
-                """
-                DELETE FROM indexed_objects
-                WHERE session_id = ? AND object_id NOT IN (
-                    SELECT object_id FROM projection_membership WHERE session_id = ?
-                )
-                """,
-                (session_id, session_id),
             )
             effective_visibility = self.connection.execute(
                 """
@@ -1818,7 +1918,7 @@ class SearchStore:
                 """,
                 (session_id,),
             ).fetchone()
-            self._replace_searchable_session(
+            self._sync_searchable_session(
                 session_id=session_id,
                 generation_id=generation_id,
                 desired_revision=desired_revision,
@@ -1846,7 +1946,36 @@ class SearchStore:
             "maintenance": maintenance,
         }
 
-    def _replace_searchable_session(
+    def _drop_departed_objects(self, *, session_id: str, generation_id: str, revision: int) -> int:
+        """Delete objects whose membership ended at or before this publication.
+
+        That is every object a pass closed at or before ``revision`` and every
+        object of an older generation. Their events, both full-text indexes
+        and the recent lane go in the same transaction. Nothing is read when no
+        object left, which is the ordinary append.
+        """
+
+        departed = "m.session_id = ? AND (m.removed_revision <= ? OR (m.generation_id != ? AND m.added_revision <= ?))"
+        params = (session_id, revision, generation_id, revision)
+        count = int(self.connection.execute(f"SELECT COUNT(*) FROM projection_membership m WHERE {departed}", params).fetchone()[0])
+        if not count:
+            return 0
+        self._delete_events(
+            f"session_id = ? AND source_object_id IN (SELECT m.object_id FROM projection_membership m WHERE {departed})",
+            (session_id, *params),
+        )
+        self.connection.execute(
+            f"DELETE FROM indexed_objects WHERE object_id IN (SELECT m.object_id FROM projection_membership m WHERE {departed})",
+            params,
+        )
+        self.connection.execute(
+            "DELETE FROM projection_membership "
+            "WHERE session_id = ? AND (removed_revision <= ? OR (generation_id != ? AND added_revision <= ?))",
+            params,
+        )
+        return count
+
+    def _sync_searchable_session(
         self,
         *,
         session_id: str,
@@ -1863,25 +1992,67 @@ class SearchStore:
         source_commit_seq: int = 0,
         tombstoned: bool = False,
     ) -> None:
-        """Atomically replace one session's published, recent discovery corpus."""
+        """Bring one session's recent discovery corpus to this publication, writing only differences.
 
+        The lane must hold exactly the published members' events inside the
+        recent window, with the session's current scope and visibility. Rows
+        of objects that left were deleted with their events. This adds rows for
+        published events that have none (normally just the new objects, but
+        any gap heals the same way), moves session-level columns only on rows
+        whose values differ, and drops rows of another generation.
+
+        ``indexed_through``, ``event_count`` and, unless visibility changed,
+        ``source_commit_seq`` on a row record the publication that inserted
+        it. Nothing reads them from this table; served revision and counts
+        come from ``session_index``. Rewriting them on every publication was
+        the whole-session rewrite this replaces.
+        """
+
+        cutoff = _searchable_cutoff_us()
         self.connection.execute(
-            "DELETE FROM searchable_fts WHERE rowid IN (SELECT fast_key FROM searchable_events WHERE session_id = ?)",
-            (session_id,),
+            "DELETE FROM searchable_fts WHERE rowid IN "
+            "(SELECT fast_key FROM searchable_events WHERE session_id = ? AND generation_id != ?)",
+            (session_id, generation_id),
         )
-        self.connection.execute("DELETE FROM searchable_events WHERE session_id = ?", (session_id,))
-        rows = self.connection.execute(
+        self.connection.execute(
+            "DELETE FROM searchable_events WHERE session_id = ? AND generation_id != ?",
+            (session_id, generation_id),
+        )
+        scope = (
+            owner_id,
+            project,
+            provider,
+            environment,
+            1 if hidden_from_default_timeline else 0,
+            1 if test_scope_visible else 0,
+            1 if user_hidden_from_timeline else 0,
+            1 if tombstoned else 0,
+        )
+        self.connection.execute(
             """
+            UPDATE searchable_events
+               SET owner_id = ?, project = ?, provider = ?, environment = ?,
+                   hidden_from_default_timeline = ?, test_scope_visible = ?,
+                   user_hidden_from_timeline = ?, tombstoned = ?, source_commit_seq = ?
+             WHERE session_id = ?
+               AND (owner_id IS NOT ? OR project IS NOT ? OR provider IS NOT ? OR environment IS NOT ?
+                    OR hidden_from_default_timeline IS NOT ? OR test_scope_visible IS NOT ?
+                    OR user_hidden_from_timeline IS NOT ? OR tombstoned IS NOT ?)
+            """,
+            (*scope, source_commit_seq, session_id, *scope),
+        )
+        rows = self.connection.execute(
+            f"""
             SELECT e.id AS source_event_id, e.order_time_us, e.session_id, e.generation_id,
                    e.source_object_id, e.record_ordinal, e.event_id, e.role, e.tool_name,
                    e.interaction_kind, e.title_eligible
             FROM events e
-            JOIN projection_membership m ON m.object_id = e.source_object_id
-            WHERE m.session_id = ? AND m.generation_id = ? AND m.desired_revision = ?
-              AND e.session_id = ? AND e.generation_id = ?
+            JOIN {_published_member_join("m", "?")}
+            WHERE e.session_id = ? AND e.generation_id = ?
               AND e.order_time_us >= ?
+              AND NOT EXISTS (SELECT 1 FROM searchable_events se WHERE se.source_event_id = e.id)
             """,
-            (session_id, generation_id, desired_revision, session_id, generation_id, _searchable_cutoff_us()),
+            (desired_revision, desired_revision, session_id, generation_id, cutoff),
         ).fetchall()
         for row in rows:
             fast_key = self._allocate_fast_key(int(row["order_time_us"]))
@@ -1918,22 +2089,24 @@ class SearchStore:
                 interaction_kind=row["interaction_kind"],
                 title_eligible=bool(row["title_eligible"]),
             ):
-                hydrated = self._hydrator.hydrate([dict(row)], byte_budget=1 << 60).rows
-                if hydrated:
-                    self.connection.execute(
-                        "INSERT INTO searchable_fts(rowid, content_text, tool_output_text) VALUES (?, ?, ?)",
-                        (
-                            fast_key,
-                            hydrated[0].get("content_text"),
-                            _fts_tool_text(hydrated[0].get("tool_input_text"), hydrated[0].get("tool_output_text")),
-                        ),
-                    )
-        cutoff = _searchable_cutoff_us()
+                self._insert_searchable_fts(fast_key, dict(row))
         self.connection.execute(
             "DELETE FROM searchable_fts WHERE rowid IN (SELECT fast_key FROM searchable_events WHERE order_time_us < ?)",
             (cutoff,),
         )
         self.connection.execute("DELETE FROM searchable_events WHERE order_time_us < ?", (cutoff,))
+
+    def _insert_searchable_fts(self, fast_key: int, row: dict[str, Any]) -> None:
+        hydrated = self._hydrator.hydrate([row], byte_budget=1 << 60).rows
+        if hydrated:
+            self.connection.execute(
+                "INSERT INTO searchable_fts(rowid, content_text, tool_output_text) VALUES (?, ?, ?)",
+                (
+                    fast_key,
+                    hydrated[0].get("content_text"),
+                    _fts_tool_text(hydrated[0].get("tool_input_text"), hydrated[0].get("tool_output_text")),
+                ),
+            )
 
     def _allocate_fast_key(self, order_time_us: int) -> int:
         if order_time_us >= _FAST_KEY_MAX_ORDER_TIME_US:
@@ -2137,7 +2310,11 @@ class SearchStore:
         return fts_query, len(tokens), len(tokens)
 
     def _maintain_after_publish(self) -> dict[str, int]:
-        checkpoint = self.connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+        checkpoint: tuple[int, int, int] | None = None
+        now_mono = time.monotonic()
+        if self._last_checkpoint_mono is None or now_mono - self._last_checkpoint_mono >= CHECKPOINT_INTERVAL_SECONDS:
+            checkpoint = tuple(self.connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone())
+            self._last_checkpoint_mono = now_mono
         if time.monotonic() - self._last_optimize_mono >= OPTIMIZE_INTERVAL_SECONDS:
             self.connection.execute("PRAGMA optimize=0x10002")
             self._last_optimize_mono = time.monotonic()
@@ -2146,7 +2323,10 @@ class SearchStore:
             self.connection.execute("ANALYZE events_fts_data")
             self.connection.execute("ANALYZE searchable_fts_data")
             self._fts_analyzed_pages = pages
+        if checkpoint is None:
+            return {"checkpoint_ran": 0}
         return {
+            "checkpoint_ran": 1,
             "checkpoint_busy": int(checkpoint[0]),
             "checkpoint_log_pages": int(checkpoint[1]),
             "checkpointed_pages": int(checkpoint[2]),
@@ -2294,11 +2474,7 @@ class SearchStore:
                        COUNT(*) AS day_event_count
                 FROM events e
                 JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-                JOIN projection_membership m
-                  ON m.session_id = e.session_id
-                 AND m.generation_id = e.generation_id
-                 AND m.desired_revision = s.indexed_through
-                 AND m.object_id = e.source_object_id
+                JOIN {_published_member_join("m", "s.indexed_through")}
                 WHERE s.owner_id = ?
                   AND e.order_time_us >= ? AND e.order_time_us < ?
                   AND (? = 1 OR s.environment NOT IN ('test', 'e2e'))
@@ -2355,11 +2531,7 @@ class SearchStore:
                    s.indexed_through, s.generation_id
             FROM events e
             JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-            JOIN projection_membership m
-              ON m.session_id = e.session_id
-             AND m.generation_id = e.generation_id
-             AND m.desired_revision = s.indexed_through
-             AND m.object_id = e.source_object_id
+            JOIN {_published_member_join("m", "s.indexed_through")}
             WHERE s.owner_id = ?
               AND e.order_time_us >= ? AND e.order_time_us < ?
                AND {_CLEAN_RECALL_TURN_PREDICATE}
@@ -2452,6 +2624,10 @@ class SearchStore:
                 f")",
                 params,
             )
+            self.connection.execute(
+                f"DELETE FROM searchable_events WHERE source_event_id IN (SELECT id FROM events WHERE {predicate})",
+                params,
+            )
             self.connection.execute(f"DELETE FROM events WHERE {predicate}", params)
         return count
 
@@ -2485,7 +2661,10 @@ class SearchStore:
             stale_source_commit_seq = bool(
                 current_source_commit_seq is not None and int(current_source_commit_seq["source_commit_seq"] or 0) > source_commit_seq
             )
-            for table in ("session_index", "searchable_events"):
+            # session_index carries the session's newest sequence. Recent-lane
+            # rows keep the sequence of their last visibility write, so they
+            # follow session_index's verdict rather than their own.
+            for table in ("session_index",) if stale_source_commit_seq else ("session_index", "searchable_events"):
                 cursor = self.connection.execute(
                     f"""
                     UPDATE {table}
@@ -2538,7 +2717,14 @@ class SearchStore:
         changed_rows = 0
         self.connection.execute("BEGIN IMMEDIATE")
         try:
-            for table in ("session_index", "searchable_events"):
+            current = self.connection.execute(
+                "SELECT source_commit_seq FROM session_index WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            # Recent-lane rows keep the sequence of their last visibility
+            # write; session_index holds the newest one and decides staleness.
+            stale = current is not None and int(current["source_commit_seq"] or 0) > source_commit_seq
+            for table in ("session_index",) if stale else ("session_index", "searchable_events"):
                 cursor = self.connection.execute(
                     f"""
                     UPDATE {table}

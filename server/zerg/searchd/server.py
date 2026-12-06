@@ -830,18 +830,25 @@ REUSE_OBJECT_IDS_LIMIT = 2_000
 
 
 def _reuse_objects_params(value: dict) -> dict:
-    _exact_keys(value, {"session_id", "generation_id", "desired_revision", "object_ids"})
+    _exact_keys(value, {"session_id", "generation_id", "desired_revision", "object_ids", "after_object_id", "through_end"})
     object_ids = value["object_ids"]
     if not isinstance(object_ids, list) or len(object_ids) > REUSE_OBJECT_IDS_LIMIT:
         raise ValueError("object_ids must be a bounded list")
     for object_id in object_ids:
         if not isinstance(object_id, str) or _HASH.fullmatch(object_id) is None:
             raise ValueError("object_ids must be lowercase SHA-256 hashes")
+    after_object_id = value["after_object_id"]
+    if after_object_id is not None and (not isinstance(after_object_id, str) or _HASH.fullmatch(after_object_id) is None):
+        raise ValueError("after_object_id must be null or a lowercase SHA-256 hash")
+    if not isinstance(value["through_end"], bool):
+        raise ValueError("through_end must be a boolean")
     return {
         "session_id": _uuid(value["session_id"], "session_id"),
         "generation_id": _uuid(value["generation_id"], "generation_id"),
         "desired_revision": _revision(value["desired_revision"], "desired_revision"),
         "object_ids": object_ids,
+        "after_object_id": after_object_id,
+        "through_end": value["through_end"],
     }
 
 

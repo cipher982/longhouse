@@ -33,9 +33,9 @@ PAGE_SIZE = 100
 # session on the dogfood catalog, whose largest generation holds 13.9k live
 # objects.
 ID_PAGE_SIZE = 20_000
-# Ids per searchd reuse call, which is one write transaction. Admitting 2,000
-# memberships holds searchd's writer for tens of milliseconds; a whole 14.7k
-# snapshot in one call held it for 0.2-0.6 s in a local measurement.
+# Ids per searchd reuse call, which is one write transaction (it writes only
+# objects that join or leave). When every membership was rewritten per
+# revision, a whole 14.7k snapshot in one call held the writer for 0.2-0.6 s.
 REUSE_BATCH_SIZE = 2_000
 # catalogd is a deliberate single writer. Multiple idle workers each poll the
 # claim ledger twice per second, so a default of four created enough write
@@ -193,6 +193,7 @@ class SearchV2Projector:
         object_ids: list[str] = []
         missing: list[str] = []
         indexed_events = 0
+        reuse_after: str | None = None
         while True:
             page = await self.catalog.call(
                 "storage.session.render_objects.ids.v2",
@@ -223,11 +224,18 @@ class SearchV2Projector:
                     raise SearchProjectionError("invalid_catalog_response", "render object page is not strictly ordered")
                 object_ids.append(object_id)
             # Render objects are content-addressed, so an object searchd already
-            # has under this generation is byte-identical: admitting it costs one
-            # membership row, where re-deriving it costs a storage read and a
-            # decode. Only the remainder needs its manifest.
-            for start in range(0, len(page_object_ids), REUSE_BATCH_SIZE):
-                batch = page_object_ids[start : start + REUSE_BATCH_SIZE]
+            # has under this generation is byte-identical: keeping it costs a
+            # read, where re-deriving it costs a storage read and a decode. Only
+            # the remainder needs its manifest. Batches cover the sorted id
+            # list end to end, so searchd can tell which of its members are no
+            # longer listed: each call owns (after_object_id, last id], and the
+            # final call runs to the end (an empty snapshot sends one empty,
+            # final batch).
+            final_page = page.get("has_more") is not True
+            batches = [page_object_ids[start : start + REUSE_BATCH_SIZE] for start in range(0, len(page_object_ids), REUSE_BATCH_SIZE)]
+            if not batches and final_page:
+                batches = [[]]
+            for number, batch in enumerate(batches):
                 reuse = await self.search.call(
                     "search.index.objects.reuse.v2",
                     {
@@ -235,8 +243,12 @@ class SearchV2Projector:
                         "generation_id": generation_id,
                         "desired_revision": str(claimed_revision),
                         "object_ids": batch,
+                        "after_object_id": reuse_after,
+                        "through_end": final_page and number == len(batches) - 1,
                     },
                 )
+                if batch:
+                    reuse_after = batch[-1]
                 reused = reuse.get("reused")
                 if not isinstance(reused, dict):
                     raise SearchProjectionError("invalid_search_response", "searchd returned an invalid object reuse map")

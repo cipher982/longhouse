@@ -1348,7 +1348,7 @@ def test_publish_aggregate_uses_session_generation_index(tmp_path):
     try:
         plan = connection.execute(
             f"EXPLAIN QUERY PLAN {_PUBLISH_AGGREGATES_SQL}",
-            ("session", "generation", 7, "session", "generation"),
+            (7, 7, "session", "generation"),
         ).fetchall()
         details = [str(row[3]) for row in plan]
         assert not any(detail == "SCAN e" for detail in details)
@@ -2417,6 +2417,25 @@ async def test_searchd_publishes_only_complete_generations_and_serves_search_wor
             "records": _records("replacement projection"),
         }
         await client.call("search.index.object.v2", replacement_params)
+        # The projector lists revision 9's whole set; the original object is
+        # not in it, so its membership closes at 9. (The fixture seals each
+        # alias as a real render object; reuse speaks in real ids.)
+        with sqlite3.connect(f"file:{tmp_path / 'search.db'}?mode=ro", uri=True) as reader:
+            sealed_replacement = reader.execute(
+                "SELECT object_id FROM indexed_objects WHERE session_id = ? AND event_count = 2", (session_id,)
+            ).fetchone()[0]
+        reuse = await client.call(
+            "search.index.objects.reuse.v2",
+            {
+                "session_id": session_id,
+                "generation_id": generation_id,
+                "desired_revision": "9",
+                "object_ids": [sealed_replacement],
+                "after_object_id": None,
+                "through_end": True,
+            },
+        )
+        assert reuse == {"reused": {sealed_replacement: 2}, "missing": [], "removed": 1}
         # Staging revision 9 must not disturb the fully published revision 8.
         assert len((await client.call("search.query.v2", _search_params("speed")))["results"]) == 1
         assert (await client.call("search.query.v2", _search_params("replacement")))["results"] == []
@@ -3667,3 +3686,137 @@ def test_searchd_startup_migrates_legacy_user_state_in_place(tmp_path):
         assert [row["session_id"] for row in hits["results"]] == [sessions["active"]]
     finally:
         migrated.close()
+
+
+def test_per_revision_membership_migrates_in_place_to_revision_ranges(tmp_path):
+    """A store written before 2026-12-05 keeps its index; only membership is rewritten.
+
+    The old layout held one row per object per revision plus a random-key
+    object index. Opening the store rewrites membership as one open range per
+    object starting at its lowest admitted revision, drops the old table and
+    its index, and keeps serving without a reindex.
+    """
+
+    path = tmp_path / "search.db"
+    connection = open_search_database(path)
+    store = SearchStore(connection)
+    session_id = str(uuid4())
+    now_us = int(datetime.now(UTC).timestamp() * 1_000_000)
+    _publish_visibility_fixture(
+        store, session_id=session_id, environment="production", hidden=False, test_scope_visible=False, order_time_us=now_us
+    )
+    (object_id, generation_id) = connection.execute(
+        "SELECT object_id, generation_id FROM projection_membership WHERE session_id = ?", (session_id,)
+    ).fetchone()
+    staged_id = "f" * 64
+    connection.executescript(
+        """
+        DROP TABLE projection_membership;
+        CREATE TABLE projection_membership (
+            session_id TEXT NOT NULL,
+            generation_id TEXT NOT NULL,
+            desired_revision INTEGER NOT NULL,
+            object_id TEXT NOT NULL,
+            PRIMARY KEY(session_id, generation_id, desired_revision, object_id)
+        );
+        CREATE INDEX ix_projection_membership_object ON projection_membership(object_id);
+        """
+    )
+    connection.executemany(
+        "INSERT INTO projection_membership(session_id, generation_id, desired_revision, object_id) VALUES (?, ?, ?, ?)",
+        [
+            (session_id, generation_id, 1, object_id),
+            # A pass in flight at upgrade: revision 2 re-admitted the object and staged another.
+            (session_id, generation_id, 2, object_id),
+            (session_id, generation_id, 2, staged_id),
+        ],
+    )
+    connection.close()
+
+    reopened = open_search_database(path)
+    try:
+        rows = reopened.execute(
+            "SELECT object_id, generation_id, added_revision, removed_revision FROM projection_membership WHERE session_id = ? ORDER BY object_id",
+            (session_id,),
+        ).fetchall()
+        assert sorted(tuple(row) for row in rows) == sorted([(object_id, generation_id, 1, None), (staged_id, generation_id, 2, None)])
+        names = {str(row[0]) for row in reopened.execute("SELECT name FROM sqlite_master")}
+        assert "ix_projection_membership_object" not in names
+        assert "projection_membership_by_revision" not in names
+        results = SearchStore(reopened).search(**_search_params("scope needle"))["results"]
+        assert {row["session_id"] for row in results} == {session_id}
+        # A second open is a no-op.
+        reopened.close()
+        reopened = open_search_database(path)
+        assert reopened.execute("SELECT COUNT(*) FROM projection_membership").fetchone()[0] == 2
+    finally:
+        reopened.close()
+
+
+def test_reclassifying_an_indexed_object_updates_the_recent_lane_in_place(tmp_path):
+    """A replayed object whose records changed class must change in both lanes.
+
+    Publication no longer rebuilds the recent lane, so the replay itself has to
+    correct an event that is already there, and leave unchanged events alone.
+    """
+
+    connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
+    session_id = str(uuid4())
+    generation_id = str(uuid4())
+    now_us = int(datetime.now(UTC).timestamp() * 1_000_000)
+    records = [{**record, "order_time_us": now_us + index} for index, record in enumerate(_records("reclassify needle"))]
+    records[0] = {**records[0], "interaction_kind": "provider_notification"}
+    params = {
+        "session_id": session_id,
+        "generation_id": generation_id,
+        "object_id": "reclassified-object",
+        "provider": "codex",
+        "machine_id": "cinder",
+        "project": "longhouse",
+        "environment": "production",
+        "cwd": "/workspace/longhouse",
+        "git_repo": "cipher982/longhouse",
+        "opaque_source_id": "codex/reclassify.jsonl",
+        "source_epoch": str(uuid4()),
+        "records": records,
+    }
+    publication = {
+        "session_id": session_id,
+        "generation_id": generation_id,
+        "owner_id": "42",
+        "object_count": 1,
+        "event_count": len(records),
+        "project": "longhouse",
+        "provider": "codex",
+        "environment": "production",
+        "cwd": "/workspace/longhouse",
+        "git_repo": "cipher982/longhouse",
+        "started_at": datetime.now(UTC).isoformat(),
+    }
+    try:
+        store.index_object(**params, desired_revision=1)
+        # The fixture seals the alias as a real render object on first index.
+        publication["object_set_hash"] = object_set_hash(["reclassified-object"])
+        assert store.publish_generation(**publication, desired_revision=1)["published"] is True
+        assert store.search(**_search_params("reclassify"))["results"] == []
+        assert store.search(**{**_search_params("reclassify"), "window_start_us": now_us - 86_400_000_000})["results"] == []
+        assert store.index_object(**{**params, "records": _records_with_kind(records, "durable_user_message")}, desired_revision=2)[
+            "exact_replay"
+        ]
+        assert store.publish_generation(**publication, desired_revision=2)["published"] is True
+        kinds = connection.execute(
+            "SELECT interaction_kind FROM searchable_events WHERE session_id = ? ORDER BY record_ordinal", (session_id,)
+        ).fetchall()
+        assert [row[0] for row in kinds] == ["durable_user_message", "provider_system"]
+        hits = store.search(**_search_params("reclassify"))["results"]
+        assert [(hit["session_id"], hit["record_ordinal"]) for hit in hits] == [(session_id, 0)]
+        recent = store.search(**{**_search_params("reclassify"), "window_start_us": now_us - 86_400_000_000})
+        assert recent["search_scope"] == "published_recent"
+        assert [(hit["session_id"], hit["record_ordinal"]) for hit in recent["results"]] == [(session_id, 0)]
+    finally:
+        connection.close()
+
+
+def _records_with_kind(records: list[dict], kind: str) -> list[dict]:
+    return [{**records[0], "interaction_kind": kind}, *records[1:]]
