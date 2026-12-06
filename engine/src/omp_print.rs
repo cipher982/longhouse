@@ -7157,8 +7157,17 @@ for line in sys.stdin:
         let first = first.unwrap();
         wait_for_active_response(&first).await;
         // A restarted Machine Agent follows this turn from its claim alone: no
-        // invocation is registered for the next message to join.
+        // invocation is registered for the next message to join, and the kernel
+        // dropped the old process's conversation lock. This process still holds
+        // that flock, so unlinking the lock files stands in for the restart.
         crate::console_lifecycle::unregister(&first.launch_id);
+        std::fs::remove_dir_all(
+            crate::config::get_longhouse_home()
+                .unwrap()
+                .join("managed-local")
+                .join("conversation-locks"),
+        )
+        .unwrap();
 
         let (second, _) = start_fake_turn(temp.path(), "again", Some(&first)).await;
 
@@ -7167,12 +7176,7 @@ for line in sys.stdin:
             stop_if_running(started.process_group_id.unwrap());
         }
         let error = second.expect_err("a second OMP was started on a session still in use");
-        assert!(
-            error
-                .to_string()
-                .contains("already has an active Longhouse owner"),
-            "{error:#}"
-        );
+        assert!(error.to_string().contains("is still running"), "{error:#}");
         assert_eq!(starts.lines().count(), 1, "{starts}");
         restore_test_longhouse_home(previous);
     }
