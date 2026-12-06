@@ -441,10 +441,14 @@ class LiveCatalog:
         )
         return token
 
-    def browser_cookie(self, *, owner_id: int, email: str) -> str:
-        """A ``longhouse_session`` cookie value for browser-authenticated routes."""
+    def browser_cookie(self, *, owner_id: int, email: str, login: bool = True) -> str:
+        """A ``longhouse_session`` cookie value for browser-authenticated routes.
 
-        return session_tokens._issue_access_token(owner_id, email)
+        ``login=True`` is a session that just signed in (carries ``auth_time``);
+        ``login=False`` is what a refresh mints, which cannot create credentials.
+        """
+
+        return session_tokens._issue_access_token(owner_id, email, login=login)
 
     # -- transcripts -----------------------------------------------------
 

@@ -46,6 +46,8 @@ class CPTokenClaims:
     expires_at: int
     token_id: str
     device_session_id: str
+    # Set only on a token the control plane minted at sign-in, never on a refresh.
+    auth_time: int | None = None
 
 
 _jwks_cache: OrderedDict[str, tuple[float, dict[str, dict[str, Any]]]] = OrderedDict()
@@ -238,6 +240,9 @@ def verify_runtime_token(token: str, *, audience: str) -> CPTokenClaims:
     device_session_id = payload.get("sid")
     if not isinstance(device_session_id, str) or not device_session_id:
         raise CPTokenError("CP token sid is invalid")
+    auth_time = payload.get("auth_time")
+    if not isinstance(auth_time, int) or isinstance(auth_time, bool):
+        auth_time = None
 
     return CPTokenClaims(
         cp_user_id=int(sub),
@@ -250,4 +255,5 @@ def verify_runtime_token(token: str, *, audience: str) -> CPTokenClaims:
         expires_at=int(payload["exp"]),
         token_id=token_id,
         device_session_id=device_session_id,
+        auth_time=auth_time,
     )

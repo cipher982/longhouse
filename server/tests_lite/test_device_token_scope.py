@@ -71,22 +71,16 @@ def _assert_device_token_refused(response) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_device_token_can_mint_a_per_run_token_that_revokes_itself(live_catalog, live_catalog_client):  # noqa: F811
+def test_device_token_cannot_mint_another_token(live_catalog, live_catalog_client):  # noqa: F811
+    """A stolen machine token must not be able to mint a replacement that outlives its revocation."""
+
     owner = _owner(live_catalog)
     token = live_catalog.create_device_token(owner_id=owner, device_id="laptop")
 
     minted = live_catalog_client.post("/devices/tokens", json={"device_id": "qa-run"}, headers=_bearer(token))
-    assert minted.status_code == 201, minted.text
-    child = minted.json()
 
-    by_parent = live_catalog_client.delete(f"/devices/tokens/{child['id']}", headers=_bearer(token))
-    _assert_device_token_refused(by_parent)
-
-    by_itself = live_catalog_client.delete(f"/devices/tokens/{child['id']}", headers=_bearer(child["token"]))
-    assert by_itself.status_code == 204, by_itself.text
-    tokens = _tokens(live_catalog, owner)
-    assert tokens["laptop"]["is_valid"] is True
-    assert tokens["qa-run"]["is_valid"] is False
+    _assert_device_token_refused(minted)
+    assert "qa-run" not in _tokens(live_catalog, owner)
 
 
 def test_device_token_cannot_approve_a_device_connection(live_catalog, live_catalog_client):  # noqa: F811

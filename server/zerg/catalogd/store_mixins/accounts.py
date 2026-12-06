@@ -15,6 +15,7 @@ from sqlalchemy import or_
 from sqlalchemy import select
 from sqlalchemy import update
 
+from zerg.auth.device_token_policy import device_token_expired
 from zerg.catalogd.fact_reducer import _advance_commit_seq
 from zerg.catalogd.fact_reducer import _current_commit_seq
 from zerg.catalogd.schema import catalog_meta
@@ -47,7 +48,11 @@ class AccountsMixin:
             if row is None:
                 hmac.compare_digest(token_hash, "0" * 64)
                 return {"valid": False, "commit_seq": str(_current_commit_seq(connection))}
-            if not hmac.compare_digest(token_hash, str(row["token_hash"])) or row["revoked_at"] is not None:
+            if (
+                not hmac.compare_digest(token_hash, str(row["token_hash"]))
+                or row["revoked_at"] is not None
+                or device_token_expired(row["created_at"], row["last_used_at"])
+            ):
                 return {"valid": False, "commit_seq": str(_current_commit_seq(connection))}
 
             commit_seq = _current_commit_seq(connection)
@@ -530,7 +535,11 @@ class AccountsMixin:
                 .mappings()
                 .first()
             )
-            if row is None or not hmac.compare_digest(token_hash, str(row["device_token_hash"])):
+            if (
+                row is None
+                or not hmac.compare_digest(token_hash, str(row["device_token_hash"]))
+                or device_token_expired(row["device_created_at"], row["device_last_used_at"])
+            ):
                 hmac.compare_digest(token_hash, "0" * 64)
                 return {"valid": False, "changed": False, "commit_seq": str(_current_commit_seq(connection))}
 
@@ -1076,7 +1085,7 @@ class AccountsMixin:
                         "created_at": _encode_datetime(row["created_at"]),
                         "last_used_at": _encode_datetime(row["last_used_at"]),
                         "revoked_at": _encode_datetime(row["revoked_at"]),
-                        "is_valid": row["revoked_at"] is None,
+                        "is_valid": row["revoked_at"] is None and not device_token_expired(row["created_at"], row["last_used_at"]),
                     }
                     for row in rows
                 ],

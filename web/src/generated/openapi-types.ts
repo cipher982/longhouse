@@ -3027,6 +3027,10 @@ export interface paths {
          *
          *     The plain token is returned only once during creation. Store it securely.
          *     Subsequent API calls will use this token in the X-Agents-Token header.
+         *
+         *     The owner must be signed in, and must have signed in recently
+         *     (``reauth_required`` otherwise): a device token outlives the session that
+         *     minted it. A device token cannot mint another one.
          */
         post: operations["create_device_token_devices_tokens_post"];
         delete?: never;
@@ -3162,6 +3166,29 @@ export interface paths {
          *     engine retires a token it redeemed but could not store this way.
          */
         delete: operations["revoke_device_token_devices_tokens__token_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/devices/tokens/revoke-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke All Device Tokens
+         * @description Revoke every live device token the owner has: the panic button.
+         *
+         *     Every connected machine stops shipping until it runs `longhouse auth`
+         *     again. Needs the owner signed in; a device token cannot do it.
+         */
+        post: operations["revoke_all_device_tokens_devices_tokens_revoke_all_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -6111,6 +6138,17 @@ export interface components {
              * @default bearer
              */
             token_type: string;
+        };
+        /**
+         * RevokeAllResponse
+         * @description Result of revoking every live device token the owner has.
+         */
+        RevokeAllResponse: {
+            /**
+             * Revoked
+             * @description How many valid tokens were revoked
+             */
+            revoked: number;
         };
         /** RuntimeEventBatchIngest */
         RuntimeEventBatchIngest: {
@@ -16531,6 +16569,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_all_device_tokens_devices_tokens_revoke_all_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevokeAllResponse"];
                 };
             };
         };

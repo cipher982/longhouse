@@ -128,6 +128,7 @@ async def _issue_session(
         user.email,
         display_name=display_name or getattr(user, "display_name", None),
         avatar_url=avatar_url or getattr(user, "avatar_url", None),
+        login=True,
     )
 
     raw_rt = refresh_tokens._generate_token()
@@ -834,6 +835,7 @@ async def cli_login(
         user.id,
         user.email,
         expires_delta=timedelta(minutes=5),
+        login=True,
     )
     return {"token": access_token}
 

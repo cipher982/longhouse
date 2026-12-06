@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/shared/ui/confirm";
+import { ApiError } from "@/shared/api/base";
 import DevicesPage from "../DevicesPage";
 import { connectServerCommand } from "../connectCommands";
 
@@ -128,6 +129,25 @@ describe("DevicesPage device-auth callback", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("asks for a fresh sign-in when the session only refreshed", async () => {
+    deviceApiMocks.createDeviceConnectCode.mockRejectedValue(
+      new ApiError({
+        url: "/api/devices/connect-codes",
+        status: 403,
+        body: { detail: { code: "reauth_required", message: "Sign in again to connect a device." } },
+      }),
+    );
+    const user = userEvent.setup();
+    renderDevicesPage(connectSearch());
+    captureNavigation();
+
+    await user.click(await screen.findByRole("button", { name: /connect this device/i }));
+    expect(await screen.findByText(/sign in again to connect this mac/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /sign in again/i })).toBeInTheDocument();
+    expect(screen.queryByText(/could not approve this device/i)).toBeNull();
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it("shows why approval failed instead of doing nothing", async () => {

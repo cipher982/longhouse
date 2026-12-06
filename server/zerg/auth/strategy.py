@@ -290,6 +290,7 @@ class JWTAuthStrategy(AuthStrategy):
             user = _resolve_device_token_user(token, db, touch=True)
             if user is None:
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or revoked device token")
+            request.state.auth_time = None
             return user
 
         try:
@@ -301,6 +302,10 @@ class JWTAuthStrategy(AuthStrategy):
             user_id_int = int(payload.get("sub"))
         except Exception:  # noqa: BLE001
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token subject")
+
+        # Only a token minted by a login carries auth_time; see auth/recent_login.py.
+        auth_time = payload.get("auth_time")
+        request.state.auth_time = auth_time if isinstance(auth_time, int) and not isinstance(auth_time, bool) else None
 
         if not _legacy_auth_allowed(db):
             from zerg.auth.catalog_gateway import resolve_user
@@ -449,11 +454,13 @@ class HostedCPAuthStrategy(AuthStrategy):
             db.refresh(user)
         return user
 
-    def _user_from_token(self, token: str, db: Session | None):
+    def _user_from_token(self, token: str, db: Session | None, request: Request | None = None):
         if token.startswith("zdt_"):
             user = _resolve_device_token_user(token, db, touch=True)
             if user is None:
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or revoked device token")
+            if request is not None:
+                request.state.auth_time = None
             return user
         try:
             claims = verify_runtime_token(token, audience=self._audience)
@@ -464,6 +471,9 @@ class HostedCPAuthStrategy(AuthStrategy):
             ) from exc
         except CPTokenError:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+        if request is not None:
+            # Only a token minted at sign-in carries auth_time; see auth/recent_login.py.
+            request.state.auth_time = claims.auth_time
         if not _legacy_auth_allowed(db):
             from zerg.auth.catalog_gateway import resolve_control_plane_user
 
@@ -478,7 +488,7 @@ class HostedCPAuthStrategy(AuthStrategy):
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Missing bearer token or session cookie",
             )
-        user = self._user_from_token(token, db)
+        user = self._user_from_token(token, db, request=request)
         # Name the caller for the access log. Device tokens stamp themselves on
         # the machine surface; without this the hosted browser path -- the one a
         # person actually reads transcripts through -- logged "unattributed" on

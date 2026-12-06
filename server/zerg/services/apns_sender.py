@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import timedelta
@@ -908,154 +909,215 @@ def prepare_session_live_activity_pushes(
     return tuple(notifications)
 
 
-async def send_session_attention_push(notification: SessionAttentionPush) -> bool:
+def _push_transport_ready() -> bool:
     settings = get_settings()
-    if settings.testing or not settings.apns_enabled:
+    return not settings.testing and settings.push_enabled
+
+
+def _new_apns_client() -> httpx.AsyncClient:
+    # APNs speaks HTTP/2 only; the control-plane relay is plain HTTP/1.1.
+    return httpx.AsyncClient(http2=get_settings().apns_enabled, timeout=10.0)
+
+
+async def _post_apns(
+    client: httpx.AsyncClient,
+    *,
+    provider_token: str | None,
+    push_type: str,
+    device_token: str,
+    environment: Literal["sandbox", "production"],
+    payload: dict,
+    collapse_id: str,
+    expiration_seconds: int,
+    priority: int,
+    time_sensitive: bool = False,
+) -> tuple[bool, str]:
+    """Deliver one push. Returns ``(accepted, detail)``; raises on transport errors.
+
+    With APNs credentials in this process (self-hosted) the push goes straight to
+    Apple. A hosted tenant has none: the control plane holds the key, so the
+    request goes there, authenticated with this tenant's own secret.
+    """
+    settings = get_settings()
+    if provider_token is not None:
+        topic = str(settings.apns_topic or "ai.longhouse.ios").strip() or "ai.longhouse.ios"
+        if push_type in ("widgets", "liveactivity"):
+            topic = f"{topic}.push-type.{push_type}"
+        headers = {
+            "authorization": f"bearer {provider_token}",
+            "apns-topic": topic,
+            "apns-push-type": push_type,
+            "apns-priority": str(priority),
+            "apns-collapse-id": collapse_id,
+            "apns-expiration": str(int((datetime.now(timezone.utc) + timedelta(seconds=expiration_seconds)).timestamp())),
+        }
+        if time_sensitive:
+            headers["apns-interruption-level"] = "time-sensitive"
+        response = await client.post(
+            f"https://{_apns_host(environment)}/3/device/{device_token}",
+            headers=headers,
+            json=payload,
+        )
+        return response.status_code < 300, f"{response.status_code} {response.text}"
+
+    control_plane_url = str(settings.control_plane_url or "").rstrip("/")
+    tenant = os.getenv("INSTANCE_ID", "").strip()
+    response = await client.post(
+        f"{control_plane_url}/api/tenant/{tenant}/push/apns",
+        headers={"X-Internal-Token": settings.internal_api_secret},
+        json={
+            "push_type": push_type,
+            "device_token": device_token,
+            "environment": environment,
+            "payload": payload,
+            "collapse_id": collapse_id,
+            "expiration_seconds": expiration_seconds,
+            "priority": priority,
+            "time_sensitive": time_sensitive,
+        },
+    )
+    if response.status_code >= 300:
+        return False, f"relay {response.status_code} {response.text[:200]}"
+    body = response.json()
+    return bool(body.get("accepted")), f"apns {body.get('apns_status')} {body.get('reason')}"
+
+
+def _provider_token_if_direct() -> str | None:
+    return _provider_token() if get_settings().apns_enabled else None
+
+
+async def send_session_attention_push(notification: SessionAttentionPush) -> bool:
+    if not _push_transport_ready():
         return False
 
-    provider_token = _provider_token()
-    topic = str(settings.apns_topic or "ai.longhouse.ios").strip() or "ai.longhouse.ios"
+    provider_token = _provider_token_if_direct()
     payload = build_session_attention_payload(notification)
-    expiration = str(int((datetime.now(timezone.utc) + timedelta(hours=1)).timestamp()))
     accepted = False
 
-    async with httpx.AsyncClient(http2=True, timeout=10.0) as client:
+    async with _new_apns_client() as client:
         for target in notification.targets:
-            host = _apns_host(target.push_environment)
-            headers = {
-                "authorization": f"bearer {provider_token}",
-                "apns-topic": topic,
-                "apns-push-type": "alert",
-                "apns-priority": "10",
-                "apns-collapse-id": notification.collapse_id,
-                "apns-expiration": expiration,
-            }
-            if notification.time_sensitive:
-                headers["apns-interruption-level"] = "time-sensitive"
-            url = f"https://{host}/3/device/{target.device_token}"
             try:
-                response = await client.post(url, headers=headers, json=payload)
+                ok, detail = await _post_apns(
+                    client,
+                    provider_token=provider_token,
+                    push_type="alert",
+                    device_token=target.device_token,
+                    environment=target.push_environment,
+                    payload=payload,
+                    collapse_id=notification.collapse_id,
+                    expiration_seconds=3600,
+                    priority=10,
+                    time_sensitive=bool(notification.time_sensitive),
+                )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("APNs send failed for session %s: %s", notification.session_id, exc)
                 continue
-            if response.status_code >= 300:
+            if ok:
+                accepted = True
+            else:
                 logger.warning(
-                    "APNs rejected push for session %s (%s): %s %s",
+                    "APNs rejected push for session %s (%s): %s",
                     notification.session_id,
                     target.push_environment,
-                    response.status_code,
-                    response.text,
+                    detail,
                 )
-            else:
-                accepted = True
     return accepted
 
 
 async def send_session_attention_resolution_push(notification: SessionAttentionResolutionPush) -> bool:
-    settings = get_settings()
-    if settings.testing or not settings.apns_enabled:
+    if not _push_transport_ready():
         return False
 
-    provider_token = _provider_token()
-    topic = str(settings.apns_topic or "ai.longhouse.ios").strip() or "ai.longhouse.ios"
+    provider_token = _provider_token_if_direct()
     payload = build_session_attention_resolution_payload(notification)
-    expiration = str(int((datetime.now(timezone.utc) + timedelta(minutes=30)).timestamp()))
     accepted = False
 
-    async with httpx.AsyncClient(http2=True, timeout=10.0) as client:
+    async with _new_apns_client() as client:
         for target in notification.targets:
-            host = _apns_host(target.push_environment)
-            headers = {
-                "authorization": f"bearer {provider_token}",
-                "apns-topic": topic,
-                "apns-push-type": "background",
-                "apns-priority": "5",
-                "apns-collapse-id": notification.collapse_id,
-                "apns-expiration": expiration,
-            }
-            url = f"https://{host}/3/device/{target.device_token}"
             try:
-                response = await client.post(url, headers=headers, json=payload)
+                ok, detail = await _post_apns(
+                    client,
+                    provider_token=provider_token,
+                    push_type="background",
+                    device_token=target.device_token,
+                    environment=target.push_environment,
+                    payload=payload,
+                    collapse_id=notification.collapse_id,
+                    expiration_seconds=1800,
+                    priority=5,
+                )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("APNs resolution push failed for session %s: %s", notification.session_id, exc)
                 continue
-            if response.status_code >= 300:
+            if ok:
+                accepted = True
+            else:
                 logger.warning(
-                    "APNs rejected resolution push for session %s (%s): %s %s",
+                    "APNs rejected resolution push for session %s (%s): %s",
                     notification.session_id,
                     target.push_environment,
-                    response.status_code,
-                    response.text,
+                    detail,
                 )
-            else:
-                accepted = True
     return accepted
 
 
 async def send_widget_timeline_push(notification: WidgetTimelinePush) -> bool:
-    settings = get_settings()
-    if settings.testing or not settings.apns_enabled:
+    if not _push_transport_ready():
         return False
 
-    provider_token = _provider_token()
-    topic = f"{str(settings.apns_topic or 'ai.longhouse.ios').strip() or 'ai.longhouse.ios'}.push-type.widgets"
+    provider_token = _provider_token_if_direct()
     payload = build_widget_timeline_payload()
-    expiration = str(int((datetime.now(timezone.utc) + timedelta(minutes=30)).timestamp()))
     accepted = False
 
-    async with httpx.AsyncClient(http2=True, timeout=10.0) as client:
+    async with _new_apns_client() as client:
         for target in notification.targets:
-            host = _apns_host(target.push_environment)
-            headers = {
-                "authorization": f"bearer {provider_token}",
-                "apns-topic": topic,
-                "apns-push-type": "widgets",
-                "apns-priority": "5",
-                "apns-collapse-id": notification.collapse_id,
-                "apns-expiration": expiration,
-            }
-            url = f"https://{host}/3/device/{target.device_token}"
             try:
-                response = await client.post(url, headers=headers, json=payload)
+                ok, detail = await _post_apns(
+                    client,
+                    provider_token=provider_token,
+                    push_type="widgets",
+                    device_token=target.device_token,
+                    environment=target.push_environment,
+                    payload=payload,
+                    collapse_id=notification.collapse_id,
+                    expiration_seconds=1800,
+                    priority=5,
+                )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("APNs widget push failed for user %s: %s", notification.owner_id, exc)
                 continue
-            if response.status_code >= 300:
+            if ok:
+                accepted = True
+            else:
                 logger.warning(
-                    "APNs rejected widget push for user %s (%s): %s %s",
+                    "APNs rejected widget push for user %s (%s): %s",
                     notification.owner_id,
                     target.push_environment,
-                    response.status_code,
-                    response.text,
+                    detail,
                 )
-            else:
-                accepted = True
     return accepted
 
 
 async def send_session_live_activity_push(notification: LiveActivityPush) -> bool:
-    settings = get_settings()
-    if settings.testing or not settings.apns_enabled:
+    if not _push_transport_ready():
         return False
 
-    provider_token = _provider_token()
-    topic = f"{str(settings.apns_topic or 'ai.longhouse.ios').strip() or 'ai.longhouse.ios'}.push-type.liveactivity"
+    provider_token = _provider_token_if_direct()
     payload = build_session_live_activity_payload(notification)
-    expiration = str(int((datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp()))
-    headers = {
-        "authorization": f"bearer {provider_token}",
-        "apns-topic": topic,
-        "apns-push-type": "liveactivity",
-        "apns-priority": "10" if notification.is_attention else "5",
-        "apns-collapse-id": _collapse_id("lh-live", notification.activity_id),
-        "apns-expiration": expiration,
-    }
-    host = _apns_host(notification.push_environment)
-    url = f"https://{host}/3/device/{notification.push_token}"
 
-    async with httpx.AsyncClient(http2=True, timeout=10.0) as client:
+    async with _new_apns_client() as client:
         try:
-            response = await client.post(url, headers=headers, json=payload)
+            ok, detail = await _post_apns(
+                client,
+                provider_token=provider_token,
+                push_type="liveactivity",
+                device_token=notification.push_token,
+                environment=notification.push_environment,
+                payload=payload,
+                collapse_id=_collapse_id("lh-live", notification.activity_id),
+                expiration_seconds=300,
+                priority=10 if notification.is_attention else 5,
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "APNs Live Activity push failed for session %s activity %s: %s",
@@ -1064,14 +1126,13 @@ async def send_session_live_activity_push(notification: LiveActivityPush) -> boo
                 exc,
             )
             return False
-        if response.status_code >= 300:
+        if not ok:
             logger.warning(
-                "APNs rejected Live Activity push for session %s activity %s (%s): %s %s",
+                "APNs rejected Live Activity push for session %s activity %s (%s): %s",
                 notification.session_id,
                 notification.activity_id,
                 notification.push_environment,
-                response.status_code,
-                response.text,
+                detail,
             )
             return False
     return True

@@ -20,7 +20,9 @@ import { SectionHeader, EmptyState, Button, Badge, PageShell, Spinner } from "@/
 import { useConfirm } from "@/shared/ui/confirm";
 import { useEscapeKey } from "@/shared/hooks/useEscapeKey";
 import { parseUTC } from "@/shared/lib/dateUtils";
+import { useAuth } from "@/features/auth/auth";
 import { connectMachineCommand, connectServerCommand } from "./connectCommands";
+import { isReauthRequired, reauthReturnTo } from "./reauth";
 import "./DevicesPage.css";
 import { errorDetails } from "@/shared/ui/errorDetails";
 
@@ -65,6 +67,7 @@ export default function DevicesPage() {
 
   const { data, isLoading, error } = useDeviceTokens();
   const createToken = useCreateDeviceToken();
+  const auth = useAuth();
   const revokeMachine = useRevokeMachine();
   const confirm = useConfirm();
   // `longhouse auth` opens this page with a loopback callback, a state and a
@@ -127,6 +130,14 @@ export default function DevicesPage() {
       window.setTimeout(() => setHandoffStalled(true), HANDOFF_STALL_MS);
     },
   });
+
+  // A fresh sign-in is what proves the owner is here. Sign out, then come back
+  // to this exact page (the `longhouse auth` query included) through login.
+  const signInAgain = async () => {
+    const returnTo = reauthReturnTo(window.location);
+    if (!(await auth.logout())) return;
+    window.location.assign(`/login?return_to=${encodeURIComponent(returnTo)}`);
+  };
 
   const handleCreate = (e: FormEvent) => {
     e.preventDefault();
@@ -230,10 +241,16 @@ export default function DevicesPage() {
               your terminal; if it exited, run it again. No token was created.
             </p>
           )}
-          {connectDevice.isError && (
+          {connectDevice.isError && !isReauthRequired(connectDevice.error) && (
             <p className="token-reveal-hint" role="alert">
               Could not approve this device: {connectDevice.error.message}. Try again, or run longhouse auth again.
             </p>
+          )}
+          {connectDevice.isError && isReauthRequired(connectDevice.error) && (
+            <div className="token-reveal-hint" role="alert">
+              <p>Sign in again to connect {connectRequest.device}. This keeps a stolen browser session from adding a device.</p>
+              <Button onClick={signInAgain}>Sign in again</Button>
+            </div>
           )}
         </div>
       )}

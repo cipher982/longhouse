@@ -7,9 +7,9 @@ that machine's work and is not a stand-in for the owner signing in:
 * it cannot list device tokens or revoke any token but itself;
 * it can answer a provider prompt only on a session that runs on its own machine.
 
-It can still create a device token. Hosted QA bootstraps a per-run token
-that way and each run revokes its own; closing this needs automation to hold
-a credential of its own first.
+It cannot create a device token either: minting needs the owner signed in
+recently (``auth/recent_login``). Automation that needs a token of its own
+signs in as the owner (hosted QA does) rather than holding another token.
 
 A request reaches these checks with one of two device principals: the
 ``DeviceToken`` row on the machine surface (``X-Agents-Token``), or the

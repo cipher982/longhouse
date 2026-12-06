@@ -111,8 +111,13 @@ def _issue_access_token(
     display_name: Optional[str] = None,
     avatar_url: Optional[str] = None,
     expires_delta: timedelta = ACCESS_TOKEN_LIFETIME,
+    login: bool = False,
 ) -> str:
-    """Return signed HS256 access token including optional profile fields."""
+    """Return signed HS256 access token including optional profile fields.
+
+    ``login=True`` marks a token minted at sign-in (``auth_time`` claim). A
+    refresh never sets it, which is what lets ``recent_login`` tell them apart.
+    """
     expiry = datetime.now(timezone.utc) + expires_delta
     payload: dict[str, Any] = {
         "sub": str(user_id),
@@ -120,6 +125,9 @@ def _issue_access_token(
         "typ": SESSION_TOKEN_KIND,
         "exp": int(expiry.timestamp()),
     }
+
+    if login:
+        payload["auth_time"] = int(datetime.now(timezone.utc).timestamp())
 
     if display_name is not None:
         payload["display_name"] = display_name

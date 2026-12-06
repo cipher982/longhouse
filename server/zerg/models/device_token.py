@@ -4,10 +4,8 @@ Per-device tokens enable secure, revocable authentication for CLI tools
 like the shipper. Each token is scoped to a user and can be individually
 revoked if a device is compromised.
 
-Note on expiry: Tokens do not time-expire. They remain valid indefinitely
-until explicitly revoked via the API. This simplifies CLI UX (no re-auth
-needed) while still allowing security response via revocation. Time-based
-expiry can be added later if compliance or security policy requires it.
+Expiry: a token dies after 90 days without use and renews on every use
+(``zerg.auth.device_token_policy``). It can also be revoked at any time.
 """
 
 from uuid import uuid4
@@ -64,6 +62,13 @@ class DeviceToken(Base):
         return self.revoked_at is not None
 
     @property
+    def is_expired(self) -> bool:
+        """Return True if this token has gone unused past the idle limit."""
+        from zerg.auth.device_token_policy import device_token_expired
+
+        return device_token_expired(self.created_at, self.last_used_at)
+
+    @property
     def is_valid(self) -> bool:
-        """Return True if this token is valid (not revoked)."""
-        return not self.is_revoked
+        """Return True if this token is neither revoked nor expired."""
+        return not self.is_revoked and not self.is_expired

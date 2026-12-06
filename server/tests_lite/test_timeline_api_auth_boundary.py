@@ -327,6 +327,9 @@ def test_timeline_and_agents_session_workspace_return_same_body(live_catalog, li
     token = live_catalog.create_device_token(owner_id=owner, device_id="cinder")
     seeded = live_catalog.commit_session(owner_id=owner, device_id="cinder", project="timeline-auth")
     _set_browser_cookie(live_catalog_client, live_catalog, owner_id=owner)
+    # A token's first use stamps last_used_at (a catalog commit); do that before
+    # comparing so the stamp cannot land between the two reads.
+    live_catalog_client.get("/agents/sessions", headers={"X-Agents-Token": token})
 
     timeline_response = live_catalog_client.get(
         f"/timeline/sessions/{seeded.session_id}/workspace",

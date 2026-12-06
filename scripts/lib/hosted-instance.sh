@@ -897,6 +897,14 @@ lh_hosted_create_device_token() {
     return 1
   fi
 
+  # A device token cannot mint another (minting needs a recent sign-in). The
+  # standing QA credential is itself a device token, so it is used as is:
+  # prints "standing<TAB>token", and revoking "standing" is a no-op.
+  if [[ "$access_token" == zdt_* ]]; then
+    printf 'standing\t%s\n' "$access_token"
+    return 0
+  fi
+
   payload="$(_lh_hosted_json_object device_id "$device_id")" || return 1
   while [[ "$attempt" -le "$max_attempts" ]]; do
     response_file="$(mktemp)"
@@ -948,6 +956,9 @@ lh_hosted_revoke_device_token() {
   if [[ -z "$access_token" || -z "$token_id" || -z "$api_url" ]]; then
     echo "Usage: lh_hosted_revoke_device_token <access_token> <token_id> <api_url>" >&2
     return 1
+  fi
+  if [[ "$token_id" == "standing" ]]; then
+    return 0
   fi
 
   response_file="$(mktemp)"

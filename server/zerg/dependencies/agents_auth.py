@@ -262,7 +262,9 @@ def _validate_device_token_through_catalogd(token: str) -> DeviceToken | None:
     if payload is None:
         with _device_token_cache_lock:
             generation = _device_token_cache_generation
-        resolved = resolve_device_record(token, touch_last_used=False)
+        # Stamp last_used_at (hourly): idle expiry renews on use, and the machine
+        # surface is where almost every device token is used.
+        resolved = resolve_device_record(token, touch_last_used=True)
         if resolved is None:
             return None
         payload = dict(resolved)

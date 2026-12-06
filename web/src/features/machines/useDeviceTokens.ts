@@ -43,6 +43,8 @@ export function useCreateDeviceToken() {
       queryClient.invalidateQueries({ queryKey: deviceTokenKeys.list() });
     },
     onError: (error) => {
+      // For a session that only refreshed the server's message says to sign in
+      // again; the Devices page offers the button for the connect flow.
       toast.error(error.message || "Failed to create device token");
     },
   });

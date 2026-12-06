@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 
 from zerg.auth.device_scope import device_credential
 from zerg.auth.device_scope import refuse_device_credential
+from zerg.auth.recent_login import require_recent_login
 from zerg.config import get_settings
 from zerg.database import archive_database_is_read_only
 from zerg.database import live_store_configured
@@ -197,6 +198,7 @@ class APNSLiveActivityEndRequest(BaseModel):
 @router.post("/tokens", response_model=CreateTokenResponse, status_code=status.HTTP_201_CREATED)
 async def create_device_token(
     request: CreateTokenRequest,
+    http_request: Request,
     db: Session | None = Depends(_auth_compat_db),
     current_user=Depends(get_current_user),
 ) -> CreateTokenResponse:
@@ -204,7 +206,13 @@ async def create_device_token(
 
     The plain token is returned only once during creation. Store it securely.
     Subsequent API calls will use this token in the X-Agents-Token header.
+
+    The owner must be signed in, and must have signed in recently
+    (``reauth_required`` otherwise): a device token outlives the session that
+    minted it. A device token cannot mint another one.
     """
+    refuse_device_credential(current_user, action="create device tokens")
+    require_recent_login(http_request, action="create a device token")
     return await _mint_device_token(owner_id=int(current_user.id), device_id=request.device_id, db=db)
 
 
@@ -364,10 +372,12 @@ class ConnectCodeRedeemRequest(BaseModel):
 @router.post("/connect-codes", response_model=ConnectCodeResponse, status_code=status.HTTP_201_CREATED)
 async def create_connect_code(
     request: ConnectCodeRequest,
+    http_request: Request,
     current_user=Depends(get_current_user),
 ) -> ConnectCodeResponse:
     """Approve a waiting `longhouse auth` without minting anything yet."""
     refuse_device_credential(current_user, action="approve a device connection")
+    require_recent_login(http_request, action="connect a device")
     now = time.monotonic()
     for key in [key for key, pending in _pending_connects.items() if pending.expires_at <= now]:
         _pending_connects.pop(key, None)
@@ -869,6 +879,33 @@ class MachineRevokeResponse(BaseModel):
     revoked: int = Field(..., description="How many valid tokens were revoked (0 when none were live)")
 
 
+class RevokeAllResponse(BaseModel):
+    """Result of revoking every live device token the owner has."""
+
+    revoked: int = Field(..., description="How many valid tokens were revoked")
+
+
+@router.post("/tokens/revoke-all", response_model=RevokeAllResponse)
+async def revoke_all_device_tokens(
+    db: Session | None = Depends(_auth_compat_db),
+    current_user=Depends(get_current_user),
+) -> RevokeAllResponse:
+    """Revoke every live device token the owner has: the panic button.
+
+    Every connected machine stops shipping until it runs `longhouse auth`
+    again. Needs the owner signed in; a device token cannot do it.
+    """
+    refuse_device_credential(current_user, action="revoke all device tokens")
+    owner_id = int(current_user.id)
+    live = [token for token in await _load_owner_tokens(owner_id=owner_id, include_revoked=False, db=db) if token.is_valid]
+    revoked = 0
+    for token in live:
+        if await _revoke_owned_token(owner_id=owner_id, token_id=UUID(token.id), db=db):
+            revoked += 1
+    logger.warning("Revoked all %s live device token(s) of user %s", revoked, owner_id)
+    return RevokeAllResponse(revoked=revoked)
+
+
 @router.post("/machines/{device_id}/revoke", response_model=MachineRevokeResponse)
 async def revoke_machine(
     device_id: str,
@@ -1045,7 +1082,7 @@ def validate_device_token(token: str, db: Session) -> DeviceToken | None:
     if not secrets.compare_digest(token_hash, device_token.token_hash):
         return None
 
-    if device_token.is_revoked:
+    if device_token.is_revoked or device_token.is_expired:
         return None
 
     # Debounce last_used_at writes — at most once per hour per token.

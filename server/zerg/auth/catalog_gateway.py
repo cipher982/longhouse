@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import HTTPException
 from fastapi import status
 from zerg.auth.cp_jwks import CPTokenClaims
+from zerg.auth.device_token_policy import DEVICE_TOKEN_TOUCH_INTERVAL_SECONDS
 from zerg.auth.principal import AuthenticatedUser
 from zerg.auth.principal import DeviceTokenUser
 from zerg.catalogd.client import CatalogRemoteError
@@ -65,7 +66,7 @@ def _resolve_device(token: str, *, touch_last_used: bool) -> dict[str, Any] | No
         {
             "token_hash": hashlib.sha256(token.encode("utf-8")).hexdigest(),
             "touch_last_used": touch_last_used,
-            "touch_interval_seconds": 300,
+            "touch_interval_seconds": DEVICE_TOKEN_TOUCH_INTERVAL_SECONDS,
         },
     )
     if result.get("valid") is not True:

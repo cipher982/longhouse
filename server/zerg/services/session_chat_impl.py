@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from zerg.auth.client_ip import get_client_ip
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.client import CatalogUnavailable
 from zerg.metrics import managed_turn_wait_seconds
@@ -45,6 +46,7 @@ from zerg.services.session_turns import mark_session_turn_terminal
 from zerg.utils.time import normalize_utc
 
 logger = logging.getLogger(__name__)
+_audit_logger = logging.getLogger("zerg.audit")
 
 _CURRENT_SESSION_HEADER = "X-Longhouse-Session-Id"
 MANAGED_LOCAL_LOCK_RELEASE_TIMEOUT_SECS = 300.0
@@ -571,6 +573,20 @@ def _authorize_live_send(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Machine live send requires a device token",
+        )
+    if device_token is not None:
+        # One audit line per remote input: which machine credential, from where.
+        # The access log already carries the token id and address; this adds the
+        # device name and the owner so "who steered what" reads from one line.
+        _audit_logger.warning(
+            "remote_input device_id=%s token_id=%s owner_id=%s ip=%s %s %s",
+            str(getattr(device_token, "device_id", "") or "-"),
+            str(getattr(device_token, "id", "") or "-"),
+            getattr(device_token, "owner_id", "-"),
+            get_client_ip(request),
+            request.method,
+            request.url.path,
+            extra={"tag": "audit", "audit_event": "remote_input"},
         )
 
 
