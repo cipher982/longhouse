@@ -106,6 +106,7 @@ guest_probe() {
 # Same recipe as bench.sh: git decides what is ignored, not rsync. `.git` is never sent: the guest builds a
 # one-commit repository of the mirrored tree, which is all `git ls-files`-driven tooling needs. (`add -f`:
 # a tracked file that also matches an ignore pattern, like server/tests_lite/*_legacy*, must stay in it.)
+# The run's guest program arrives on stdin and is written to /work/agents/<run>/program.sh by the first ssh call.
 sync_tree() {
   local run="$1" excludes started=$SECONDS
   excludes="$(mktemp)"
@@ -115,14 +116,23 @@ sync_tree() {
   } > "$excludes"
   # Seed the run directory from the last mirror (local copy in the guest, ~1 s), so rsync sends only the delta;
   # then publish the synced tree as the new mirror before the command can modify it.
-  g "mkdir -p /ci-cache/agents/mirror/$NAME /work/agents/$run/src && flock -s /ci-cache/agents/mirror-$NAME.lock cp -a /ci-cache/agents/mirror/$NAME/. /work/agents/$run/src/ 2>/dev/null || true"
+  g "mkdir -p /ci-cache/agents/mirror/$NAME /work/agents/$run/src && cat > /work/agents/$run/program.sh && { flock -s /ci-cache/agents/mirror-$NAME.lock cp -a /ci-cache/agents/mirror/$NAME/. /work/agents/$run/src/ 2>/dev/null || true; }" \
+    || die "could not create /work/agents/$run in the guest"
   rsync -az --delete --exclude-from="$excludes" -e "ssh -F $SSH_CONFIG" "$ROOT_DIR/" "remote-build:/work/agents/$run/src/"
   rm -f "$excludes"
   g "flock /ci-cache/agents/mirror-$NAME.lock rsync -a --delete /work/agents/$run/src/ /ci-cache/agents/mirror/$NAME/ && touch /ci-cache/agents/mirror/$NAME"
   echo "remote: synced $NAME to the guest in $((SECONDS - started))s" >&2
 }
 
-# The guest half of a run, as one bash program. It reads no stdin: stdin is the ssh channel, and EOF on it
+# The guest half of a run, with this run's settings on its first line. It is written into the run directory and run
+# from there, so the ssh command line stays short: Tailscale SSH on `ci` copies every command line into the journal,
+# and this program sent inline was 35% of ci's journal lines (2026-12-05).
+guest_program() {
+  printf 'run=%q slots=%q timeout_s=%q cmd=%q extra_env=%q\n' "$1" "$SLOTS" "$TIMEOUT" "$2" "$3"
+  remote_program
+}
+
+# The guest program's body. It reads no stdin: stdin is the ssh channel, and EOF on it
 # (this client killed, the network gone) is the signal to stop the run's process group. `timeout` bounds it
 # either way, and a `make test*` container also carries its own deadline.
 remote_program() {
@@ -195,7 +205,7 @@ cmd_run() {
 
   write_ssh_config
   guest_probe
-  sync_tree "$run"
+  sync_tree "$run" < <(guest_program "$run" "$cmd" "$extra_env")
   local synced=$SECONDS
   # The guest stops the run when this ssh's stdin reaches EOF (client killed, network gone). A caller with no
   # stdin (a background job, CI) would read as EOF at once, so give ssh a FIFO this shell also holds open for
@@ -203,7 +213,8 @@ cmd_run() {
   local stdin_fifo="$OUT_ROOT/stdin-$run"
   mkfifo "$stdin_fifo"
   exec 7<>"$stdin_fifo"
-  g "run=$(printf %q "$run") slots=$SLOTS timeout_s=$TIMEOUT cmd=$(printf %q "$cmd") extra_env=$(printf %q "$extra_env"); $(remote_program)" < "$stdin_fifo" || code=$?
+  # `exec` keeps the login shell's pid, the process group the program's watchdog stops.
+  g "exec bash /work/agents/$run/program.sh" < "$stdin_fifo" || code=$?
   exec 7>&-
   rm -f "$stdin_fifo"
   local ran=$SECONDS

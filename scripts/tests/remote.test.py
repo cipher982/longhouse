@@ -21,9 +21,13 @@ SCRIPT = Path(__file__).resolve().parents[1] / "ops" / "remote.sh"
 
 
 class RemoteSettingsTests(unittest.TestCase):
-    def run_remote(self, *args: str, env: dict | None = None) -> tuple[subprocess.CompletedProcess, list[str]]:
+    def run_remote(
+        self, *args: str, env: dict | None = None, guest_ok: bool = False
+    ) -> tuple[subprocess.CompletedProcess, list[str]]:
+        """With guest_ok the stubs succeed, and the ssh stub saves what it is fed on stdin to write program.sh."""
         with tempfile.TemporaryDirectory(prefix="longhouse-remote-test-") as directory:
             root = Path(directory)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
             (root / "scripts" / "ops").mkdir(parents=True)
             source = SCRIPT.read_text().replace("OUT_ROOT=/tmp/agents/remote", f"OUT_ROOT={root / 'out'}", 1)
             self.assertIn(str(root / "out"), source)
@@ -37,7 +41,8 @@ class RemoteSettingsTests(unittest.TestCase):
             calls = root / "calls"
             for name in ("ssh", "rsync"):
                 stub = bin_dir / name
-                stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\nexit 255\n')
+                save = f'case "$*" in *program.sh*"&&"*) cat > "{root / "program"}";; esac\n' if name == "ssh" else ""
+                stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n{save}exit {0 if guest_ok else 255}\n')
                 stub.chmod(0o755)
             environment = {
                 "PATH": f"{bin_dir}:{os.environ['PATH']}",
@@ -49,6 +54,7 @@ class RemoteSettingsTests(unittest.TestCase):
                 ["bash", str(script), *args], env=environment, capture_output=True, text=True, timeout=60, cwd=root
             )
             recorded = calls.read_text().splitlines() if calls.exists() else []
+            self.program = (root / "program").read_text() if (root / "program").exists() else ""
             return result, recorded
 
     def assert_refused(self, result: subprocess.CompletedProcess, calls: list[str], needle: str) -> None:
@@ -80,6 +86,32 @@ class RemoteSettingsTests(unittest.TestCase):
         self.assertNotIn("--out needs", result.stderr)
         self.assertTrue(calls, "an ordinary --out path should get as far as the guest")
 
+    def test_the_guest_program_goes_on_stdin_and_every_ssh_command_line_stays_short(self) -> None:
+        # Tailscale SSH on `ci` journals each command line; the program sent inline was 35% of its journal lines.
+        result, calls = self.run_remote("run", "--env", "A=1", "echo hello; exit 3", guest_ok=True)
+        self.assertEqual(result.returncode, 0, result.stderr)  # the stub guest "ran" it and exited 0
+        ssh_lines = [line for line in calls if line.startswith("ssh ")]
+        self.assertTrue(any(line.endswith(".sh") and "exec bash /work/agents/" in line for line in ssh_lines), ssh_lines)
+        for line in ssh_lines:
+            command = line.partition(" remote-build ")[2]
+            self.assertLess(len(command), 600, command)  # the run directory's paths, nothing per command
+            self.assertNotIn("watchdog", line)
+            self.assertNotIn("echo hello", line)
+        self.assertIn("watchdog", self.program)
+        self.assertIn("cmd=echo\\ hello\\;\\ exit\\ 3", self.program.splitlines()[0])
+        self.assertIn("export\\ A=1", self.program.splitlines()[0])
+
+
+def guest_program(run: str, cmd: str, extra_env: str = "") -> str:
+    """The program remote.sh writes to /work/agents/<run>/program.sh, from its own functions."""
+    functions = f'source <(sed -n "/^guest_program()/,/^}}/p; /^remote_program()/,/^}}/p" {SCRIPT})'
+    return subprocess.run(
+        ["bash", "-c", f'{functions}; SLOTS=1 TIMEOUT=30; guest_program "$@"', "_", run, cmd, extra_env],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
 
 @unittest.skipUnless(shutil.which("setsid") and shutil.which("flock"), "the guest program needs util-linux")
 class RemoteGuestProgramTests(unittest.TestCase):
@@ -87,22 +119,17 @@ class RemoteGuestProgramTests(unittest.TestCase):
         """The client hung for an hour after a finished run: the stdin watchdog's
         `cat` outlived the trap that killed only its parent shell, held the ssh
         channel's stdout open, and ssh waited for EOF that never came."""
-        program = subprocess.run(
-            ["bash", "-c", f'source <(sed -n "/^remote_program()/,/^}}/p" {SCRIPT}); remote_program'],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
+        run = "guest-test"
+        program = guest_program(run, "true")
         self.assertIn("watchdog", program)
         with tempfile.TemporaryDirectory(prefix="longhouse-remote-guest-") as directory:
             work = Path(directory) / "work"
-            run = "guest-test"
             (work / "agents" / run / "src").mkdir(parents=True)
-            body = program.replace("/work/", f"{work}/")
-            script = f"run={run} slots=1 timeout_s=30 cmd=true extra_env=''; {body}"
+            script = work / "agents" / run / "program.sh"
+            script.write_text(program.replace("/work/", f"{work}/"))
             # stdin stays open the way an ssh channel does while the client waits.
             process = subprocess.Popen(
-                ["bash", "-c", script],
+                ["bash", str(script)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
