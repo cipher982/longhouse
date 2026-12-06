@@ -56,7 +56,10 @@ by itself. An engine change restarts the tenant only when it touches a file the 
 `longhouse-normalizer` compiles: the `mod` list in `engine/src/normalizer.rs` and
 what those modules reach (`scripts/ops/normalizer_closure.py` prints it). Daemon,
 CLI commands, launchers, tests and docs do not restart it. The compiler proves the
-list: a module the normalizer needs but the list lacks fails the image build. Sauron pages when David's machines stop shipping after a dogfood
+list: a module the normalizer needs but the list lacks fails the image build. Code the
+normalizer runs belongs in `engine/src/normalize/` or `engine/src/pipeline/`; when the
+build asks for a shipper, bridge, daemon or control-channel module, move the code it uses
+into those trees rather than adding the module to the list. Sauron pages when David's machines stop shipping after a dogfood
 cutover.
 
 ## Which lane a change needs
