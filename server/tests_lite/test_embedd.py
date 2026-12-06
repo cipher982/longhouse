@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import shutil
 import socket
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -57,6 +59,17 @@ def _make_stub_embedder(dims: int = 4) -> LocalEmbedder:
     return embedder
 
 
+@pytest.fixture
+def sock_dir():
+    # pytest's tmp_path on CI runners is longer than the AF_UNIX path limit
+    # (108 bytes on Linux, 104 on macOS), so bind the daemon socket under /tmp.
+    path = Path(tempfile.mkdtemp(prefix="lhe-", dir="/tmp"))
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
 def _free_tcp_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -84,8 +97,8 @@ def _stop_uvicorn(server: uvicorn.Server, thread: threading.Thread) -> None:
     thread.join(timeout=5.0)
 
 
-def test_remote_embedder_unix_socket_round_trip_matches_local_exact(tmp_path: Path):
-    sock_path = tmp_path / "embedd.sock"
+def test_remote_embedder_unix_socket_round_trip_matches_local_exact(sock_dir: Path):
+    sock_path = sock_dir / "embedd.sock"
     local = _make_stub_embedder(dims=4)
     app = create_embedd_app(local, model_name="stub-embed")
     server, thread = _start_uvicorn_in_thread(app, uds=str(sock_path))
@@ -141,11 +154,11 @@ def test_remote_embedder_tcp_round_trip_and_503_unavailability():
 
 
 @pytest.mark.asyncio
-async def test_env_url_initializes_remote_embedder_without_provisioning_local_model(monkeypatch, tmp_path: Path):
+async def test_env_url_initializes_remote_embedder_without_provisioning_local_model(monkeypatch, sock_dir: Path):
     import zerg.services.local_embedder as mod
     from zerg.models_config import EmbeddingSpaceConfig
 
-    sock_path = tmp_path / "embedd-env.sock"
+    sock_path = sock_dir / "embedd-env.sock"
     local = _make_stub_embedder(dims=4)
     app = create_embedd_app(local, model_name="stub-embed")
     server, thread = _start_uvicorn_in_thread(app, uds=str(sock_path))

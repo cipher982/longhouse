@@ -179,6 +179,9 @@ class _PerCallSupervisor:
     a byte of the RPC path.
     """
 
+    # The harness runs no separate catalog reader; background reads go to catalogd.
+    reader_enabled = False
+
     def __init__(self, socket_path: Path) -> None:
         self._socket_path = socket_path
 
