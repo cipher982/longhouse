@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Iterable
+from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import UTC
@@ -44,6 +46,14 @@ from zerg.catalogd.store import storage_projectors_for_provider
 MAX_SHADOW_RAW_OBJECTS = 20_000
 # Leaves headroom under the 8 MiB catalogd frame for the response envelope.
 MAX_REBUILD_INPUT_BYTES = 6 * 1024 * 1024
+# Envelopes listed in one too-large answer. A listed row (envelope id, provider,
+# epoch, range start) is about 185 JSON bytes and its `checked` entry at most
+# about 240 (a 128-char normalizer revision), so 5,000 rows is about 2.1 MB,
+# under a third of MAX_REBUILD_INPUT_BYTES. The answer once listed every envelope
+# and every shadow row: 23,688 envelopes and 26,741 rows on david010 overflowed
+# the 8 MiB frame, and the sweep retried it every 4 s. The rest of a bigger
+# backlog is listed on the next pass, after the session cooldown.
+MAX_TOO_LARGE_ROWS = 5_000
 SHADOW_SESSION_COOLDOWN = timedelta(minutes=30)
 # Full-scan resync cadence for the incremental candidate cache; tiny DBs
 # (unit tests) always run the exact full scan.
@@ -88,6 +98,39 @@ SHADOW_OUTCOMES = (
 # not comparable until one of them moves.
 # `host_rendered`: the host replaced the laptop render with its own (Phase 4).
 REVISION_BOUND_OUTCOMES = ("match", "mismatch", "revision_skew", "host_rendered")
+
+
+def _too_large_answer(rows: Iterable[Mapping[str, Any]], checked: dict[str, dict[str, Any]], raw_count: int) -> dict[str, Any]:
+    """A session the shadow cannot rebuild: the envelopes it may still have to answer.
+
+    Lists only envelopes with no settled outcome (never checked, an error, or a
+    revision-bound outcome a newer normalizer may reopen), unchecked ones first,
+    at most MAX_TOO_LARGE_ROWS of them, with the `checked` entries of just those.
+    Settled envelopes are left out, so the answer stays far under one frame
+    however long the session grows.
+    """
+    fresh: list[dict[str, Any]] = []
+    reopenable: list[dict[str, Any]] = []
+    for row in rows:
+        envelope = str(row["envelope_id"])
+        previous = checked.get(envelope)
+        if previous is not None and previous["outcome"] != "error" and previous["outcome"] not in REVISION_BOUND_OUTCOMES:
+            continue
+        listed = {
+            "envelope_id": row["envelope_id"],
+            "provider": row["provider"],
+            "source_epoch": row["source_epoch"],
+            "range_start": int(row["range_start"]),
+        }
+        (fresh if previous is None or previous["outcome"] == "error" else reopenable).append(listed)
+    listed_rows = (fresh + reopenable)[:MAX_TOO_LARGE_ROWS]
+    return {
+        "found": True,
+        "too_large": True,
+        "raw_object_count": raw_count,
+        "checked": {str(row["envelope_id"]): checked[str(row["envelope_id"])] for row in listed_rows if str(row["envelope_id"]) in checked},
+        "raw_objects": listed_rows,
+    }
 
 
 class RenderShadowMixin:
@@ -169,12 +212,7 @@ class RenderShadowMixin:
                         raw.c.session_id == session_id, raw.c.retired_at.is_(None)
                     )
                 ).mappings()
-                return {
-                    "found": True,
-                    "too_large": True,
-                    "checked": checked,
-                    "raw_objects": [{**dict(row), "range_start": int(row["range_start"])} for row in envelopes],
-                }
+                return _too_large_answer(envelopes, checked, raw_count)
             raw_rows = (
                 connection.execute(
                     select(
@@ -279,20 +317,7 @@ class RenderShadowMixin:
         # not fit is answered as too large, like one over the object cap,
         # rather than as a reply the server cannot send.
         if len(json.dumps(result, default=str).encode("utf-8")) > MAX_REBUILD_INPUT_BYTES:
-            return {
-                "found": True,
-                "too_large": True,
-                "checked": checked,
-                "raw_objects": [
-                    {
-                        "envelope_id": row["envelope_id"],
-                        "provider": row["provider"],
-                        "source_epoch": row["source_epoch"],
-                        "range_start": int(row["range_start"]),
-                    }
-                    for row in raw_rows
-                ],
-            }
+            return _too_large_answer(raw_rows, checked, len(raw_rows))
         return result
 
     def commit_host_render_objects(

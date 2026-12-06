@@ -324,6 +324,93 @@ async def test_a_session_too_large_to_rebuild_is_recorded_and_leaves_the_queue(m
 
 
 @pytest.mark.asyncio
+async def test_a_too_large_answer_lists_only_unsettled_envelopes_a_page_at_a_time(monkeypatch, tmp_path):
+    """On david010 a 23,688-envelope session's too-large answer listed every
+    envelope and every shadow row, overflowed the 8 MiB catalogd frame, and was
+    retried every 4 s. The answer now skips settled envelopes and is paged."""
+    from zerg.catalogd.store_mixins import render_shadow as shadow_store
+
+    monkeypatch.setattr(shadow_store, "MAX_SHADOW_RAW_OBJECTS", 0)
+    monkeypatch.setattr(shadow_store, "MAX_TOO_LARGE_ROWS", 1)
+    monkeypatch.setattr(shadow_store, "SHADOW_SESSION_COOLDOWN", shadow_store.timedelta(0))
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-shadow-page-") as stack:
+        session_id, first = await _commit(stack, witnessed=True)
+        await _append(stack, first)
+
+        inputs = await stack.catalog.call("storage.session.rebuild_inputs.v2", {"session_id": session_id})
+        assert inputs["too_large"] is True
+        assert inputs["raw_object_count"] == 2
+        assert len(inputs["raw_objects"]) == 1
+        assert inputs["checked"] == {}
+
+        worker = NormalizerWorker(_fake_normalizer(tmp_path, monkeypatch, mode="die", render=[]))
+        try:
+            page_one = await _shadow(stack, worker, session_id)
+            await stack.catalog.call("render.shadow.record.v2", {"results": page_one})
+            # The recorded envelope is settled and no longer listed; the next page is.
+            inputs = await stack.catalog.call("storage.session.rebuild_inputs.v2", {"session_id": session_id})
+            assert [row["envelope_id"] for row in inputs["raw_objects"]] != [page_one[0]["envelope_id"]]
+            assert inputs["checked"] == {}
+            page_two = await _shadow(stack, worker, session_id)
+            await stack.catalog.call("render.shadow.record.v2", {"results": page_two})
+        finally:
+            await worker.close()
+        assert [(row["outcome"], row["detail"]) for row in page_one + page_two] == [("too_large", "session has 2 raw objects")] * 2
+        assert len({row["envelope_id"] for row in page_one + page_two}) == 2
+        inputs = await stack.catalog.call("storage.session.rebuild_inputs.v2", {"session_id": session_id})
+        assert inputs["raw_objects"] == [] and inputs["checked"] == {}
+        listed = await stack.catalog.call("render.shadow.candidates.v2", {"limit": 10, "revision": None})
+        assert listed["sessions"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_reply_over_the_frame_limit_backs_the_session_off_instead_of_retrying_at_once(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from zerg.catalogd.client import CatalogRemoteError
+    from zerg.services import render_shadow
+
+    calls: list[tuple[str, dict]] = []
+
+    class _Catalog:
+        async def call(self, method, params):
+            if method == "ping.v2":
+                return {"writer_admission": {"depth": 0, "derived_depth": 0}}
+            calls.append((method, params))
+            if method == "render.shadow.candidates.v2":
+                if sum(1 for name, _ in calls if name == method) > 2:
+                    raise asyncio.CancelledError
+                return {"sessions": [{"session_id": "huge"}, {"session_id": "good"}]}
+            if method == "storage.session.rebuild_inputs.v2":
+                if params["session_id"] == "huge":
+                    raise CatalogRemoteError(
+                        SimpleNamespace(
+                            code="resource_exhausted",
+                            message="response exceeds the catalogd frame limit",
+                            retryable=False,
+                            retry_after_ms=None,
+                            details=None,
+                        )
+                    )
+                return {"found": False}
+            raise AssertionError(method)
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(render_shadow.asyncio, "sleep", no_sleep)
+    worker = NormalizerWorker(_fake_normalizer(tmp_path, monkeypatch, mode="match", render=[]))
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await render_shadow._sweep(_Catalog(), None, None, worker)
+    finally:
+        await worker.close()
+    inputs = [params["session_id"] for method, params in calls if method == "storage.session.rebuild_inputs.v2"]
+    # Not ["huge", "huge"]: the answer cannot change by asking again.
+    assert inputs == ["huge", "good", "good"]
+
+
+@pytest.mark.asyncio
 async def test_the_worker_learns_its_revision_from_a_probe(monkeypatch, tmp_path):
     worker = NormalizerWorker(_fake_normalizer(tmp_path, monkeypatch, mode="match", render=[]))
     try:

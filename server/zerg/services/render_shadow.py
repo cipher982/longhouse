@@ -395,9 +395,10 @@ async def shadow_session(
     if inputs.get("too_large") is True:
         # Every unanswered envelope, errors and stale revisions included, or
         # the session would stay a candidate forever.
+        raw_count = inputs["raw_object_count"]
         for row in inputs["raw_objects"]:
             if unanswered(row["envelope_id"]):
-                result(row, "too_large", f"session has {len(inputs['raw_objects'])} raw objects")
+                result(row, "too_large", f"session has {raw_count} raw objects")
         return results
 
     capture: dict[tuple[str, int], dict[str, Any]] = {}
@@ -733,9 +734,11 @@ async def _sweep(
                 except (asyncio.CancelledError, NormalizerUnavailable):
                     raise
                 except CatalogRemoteError as exc:
-                    if exc.code in {"resource_exhausted", "admission_closed", "deadline_exceeded"}:
+                    if exc.retryable and exc.code in {"resource_exhausted", "admission_closed", "deadline_exceeded"}:
                         # Derived work yields to a full or fenced writer; it is
-                        # not this session's fault, so no long backoff.
+                        # not this session's fault, so no long backoff. A
+                        # non-retryable answer (a reply over the frame limit)
+                        # would fail the same way again: back off this session.
                         wait = max(SWEEP_PACE_SECONDS, min((exc.retry_after_ms or 0) / 1000.0, 30.0))
                         logger.info(
                             "render shadow session=%s yielded to the catalog writer (%s); retrying in %.0fs", session_id, exc.code, wait
