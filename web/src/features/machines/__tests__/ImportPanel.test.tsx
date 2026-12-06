@@ -1,0 +1,97 @@
+import { render, screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ImportStatusResponse, MachineImportStatus } from "@/shared/api/index";
+import ImportPanel from "../ImportPanel";
+
+const api = vi.hoisted(() => ({ getImportStatus: vi.fn() }));
+vi.mock("@/shared/api/index", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/api/index")>()),
+  getImportStatus: api.getImportStatus,
+}));
+
+const GB = 1024 ** 3;
+
+function machine(overrides: Partial<MachineImportStatus> = {}): MachineImportStatus {
+  return {
+    device_id: "cinder",
+    machine_name: "cinder",
+    state: "running",
+    sessions_found: 25_000,
+    sessions_shipped: 5_800,
+    bytes_total: 8.5 * GB,
+    bytes_shipped: 2 * GB,
+    bytes_remaining: 6.5 * GB,
+    percent: 23.5,
+    rate_bytes_per_second: 10 * 1024 ** 2,
+    eta_seconds: 3 * 3600,
+    last_error: null,
+    last_seen_at: new Date().toISOString(),
+    report_age_seconds: 20,
+    ...overrides,
+  };
+}
+
+function status(machines: MachineImportStatus[], overrides: Partial<ImportStatusResponse> = {}): ImportStatusResponse {
+  return {
+    generated_at: new Date().toISOString(),
+    active: machines.some((item) => item.state !== "current"),
+    machines,
+    indexing: { indexed_sessions: 4_000, lagging_sessions: 1_800, complete: false },
+    ...overrides,
+  };
+}
+
+function renderPanel() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <ImportPanel />
+    </QueryClientProvider>,
+  );
+}
+
+describe("ImportPanel", () => {
+  beforeEach(() => api.getImportStatus.mockReset());
+
+  it("shows sessions found and shipped, bytes left, the time left and search catching up", async () => {
+    api.getImportStatus.mockResolvedValue(status([machine()]));
+    renderPanel();
+    const row = await screen.findByTestId("import-machine-cinder");
+    expect(within(row).getByText("5,800 of 25,000 sessions")).toBeInTheDocument();
+    expect(within(row).getByText("6.5 GB to go · about 3 hours left")).toBeInTheDocument();
+    expect(within(row).getByRole("progressbar", { name: "Import from cinder" })).toHaveAttribute("aria-valuenow", "23.5");
+    expect(screen.getByText("Search is catching up: 4,000 of 5,800 sessions searchable.")).toBeInTheDocument();
+    expect(screen.getByText(/newest sessions are already here/)).toBeInTheDocument();
+  });
+
+  it("says a sleeping laptop will resume, instead of looking stuck", async () => {
+    api.getImportStatus.mockResolvedValue(
+      status([machine({ state: "waiting_for_machine", eta_seconds: null, rate_bytes_per_second: null, last_seen_at: new Date(Date.now() - 3 * 3600_000).toISOString() })]),
+    );
+    renderPanel();
+    const row = await screen.findByTestId("import-machine-cinder");
+    expect(row).toHaveAttribute("data-state", "waiting_for_machine");
+    expect(row).toHaveTextContent("cinder is asleep or offline. The import picks up where it stopped when it is back. Last heard from 3 hours ago.");
+    expect(row).not.toHaveTextContent("left");
+  });
+
+  it("estimates quietly until a rate is known", async () => {
+    api.getImportStatus.mockResolvedValue(status([machine({ eta_seconds: null, rate_bytes_per_second: null })]));
+    renderPanel();
+    expect(await screen.findByText("6.5 GB to go · Estimating the time left")).toBeInTheDocument();
+  });
+
+  it("names a blocked file and its reason", async () => {
+    api.getImportStatus.mockResolvedValue(status([machine({ state: "blocked", last_error: "source_unreadable" })]));
+    renderPanel();
+    expect(await screen.findByText("A history file on cinder could not be read. (source_unreadable)")).toBeInTheDocument();
+  });
+
+  it("renders nothing once every machine is current", async () => {
+    api.getImportStatus.mockResolvedValue(status([machine({ state: "current", percent: 100 })], { active: false }));
+    const { container } = renderPanel();
+    await vi.waitFor(() => expect(api.getImportStatus).toHaveBeenCalled());
+    expect(container).toBeEmptyDOMElement();
+  });
+});

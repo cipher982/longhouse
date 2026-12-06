@@ -200,3 +200,14 @@ export function updateNotice(sync: MachineSync | null | undefined): UpdateNotice
   }
   return { text: `Update${latest} is available. This machine installs it on its next check.`, tone: "plain" };
 }
+
+/** "about 3 hours": a remaining time a person can plan around, never a countdown. */
+export function formatEta(seconds: number): string {
+  const unit = (value: number, word: string) => `about ${value} ${word}${value === 1 ? "" : "s"}`;
+  if (seconds < 90) return "about a minute";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 55) return unit(minutes, "minute");
+  const hours = Math.round(seconds / 3600);
+  if (hours < 36) return unit(hours, "hour");
+  return unit(Math.round(seconds / 86_400), "day");
+}

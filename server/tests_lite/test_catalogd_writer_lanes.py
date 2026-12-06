@@ -19,6 +19,7 @@ from zerg.catalogd.server import CatalogWriterBusy
 from zerg.catalogd.server import CatalogWriterStats
 from zerg.catalogd.writer_lanes import DERIVED
 from zerg.catalogd.writer_lanes import FAIR_SHARE
+from zerg.catalogd.writer_lanes import HISTORY
 from zerg.catalogd.writer_lanes import INTERACTIVE
 from zerg.catalogd.writer_lanes import PRIMARY
 from zerg.catalogd.writer_lanes import WriterLanes
@@ -54,6 +55,64 @@ def test_primary_work_runs_before_queued_derived_work_with_a_fair_share():
     assert order[: FAIR_SHARE - 1] == [f"p{i}" for i in range(FAIR_SHARE - 1)]
     assert order[FAIR_SHARE - 1] == "d0"
     assert sorted(order) == sorted([f"d{i}" for i in range(3)] + [f"p{i}" for i in range(FAIR_SHARE + 2)])
+
+
+def test_backfill_ingest_yields_to_live_commits_but_never_starves():
+    """A twenty-thousand-session import must not delay a live session's commit."""
+    lanes = WriterLanes(thread_name="test-lanes")
+    gate = threading.Event()
+    order: list[str] = []
+    try:
+        blocker = lanes.submit(PRIMARY, lambda: gate.wait(5))
+        history = [lanes.submit(HISTORY, lambda i=i: order.append(f"h{i}")) for i in range(30)]
+        live = [lanes.submit(PRIMARY, lambda i=i: order.append(f"live{i}")) for i in range(FAIR_SHARE + 3)]
+        gate.set()
+        for future in [blocker, *history, *live]:
+            future.result(timeout=5)
+    finally:
+        lanes.shutdown()
+    # Live commits queued behind the import still go first...
+    assert order[: FAIR_SHARE - 1] == [f"live{i}" for i in range(FAIR_SHARE - 1)]
+    # ...the import gets a turn after each fair share, and then drains.
+    assert order[FAIR_SHARE - 1] == "h0"
+    assert sorted(order) == sorted([f"h{i}" for i in range(30)] + [f"live{i}" for i in range(FAIR_SHARE + 3)])
+
+
+def test_history_and_derived_work_alternate_so_projectors_keep_up_with_an_import():
+    lanes = WriterLanes(thread_name="test-lanes")
+    gate = threading.Event()
+    order: list[str] = []
+    try:
+        blocker = lanes.submit(PRIMARY, lambda: gate.wait(5))
+        history = [lanes.submit(HISTORY, lambda i=i: order.append(f"h{i}")) for i in range(3)]
+        derived = [lanes.submit(DERIVED, lambda i=i: order.append(f"d{i}")) for i in range(3)]
+        gate.set()
+        for future in [blocker, *history, *derived]:
+            future.result(timeout=5)
+    finally:
+        lanes.shutdown()
+    assert order == ["h0", "d0", "h1", "d1", "h2", "d2"]
+
+
+def test_backfill_flood_cannot_take_live_commit_capacity():
+    stats = CatalogWriterStats()
+    accepted = [stats.admit(128, lane=HISTORY) for _ in range(200)]
+    # History holds at most half the queue; the other half is for live work.
+    assert accepted.count("accepted") == 64
+    assert [stats.admit(128, lane=PRIMARY) for _ in range(64)] == ["accepted"] * 64
+    assert stats.admit(128, lane=PRIMARY) == "busy"
+    for _ in range(64):
+        stats.record_dequeue(HISTORY)
+    assert stats.snapshot()["history_depth"] == 0
+
+
+def test_backfill_backs_off_while_live_work_fills_half_the_queue():
+    stats = CatalogWriterStats()
+    for _ in range(64):
+        assert stats.admit(128, lane=PRIMARY) == "accepted"
+    assert stats.admit(128, lane=HISTORY) == "busy"
+    stats.record_dequeue(PRIMARY)
+    assert stats.admit(128, lane=HISTORY) == "accepted"
 
 
 def test_interactive_work_runs_before_queued_commits():

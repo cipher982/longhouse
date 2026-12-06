@@ -40,6 +40,15 @@ export async function listMachineSummaries(days = 14): Promise<MachinesSummaryRe
   return request<MachinesSummaryResponse>(`/timeline/machines/summary?${params.toString()}`);
 }
 
+export type ImportStatusResponse = components["schemas"]["ImportStatusResponse"];
+export type MachineImportStatus = components["schemas"]["MachineImportStatus"];
+export type ImportIndexing = components["schemas"]["ImportIndexing"];
+
+/** Each machine's history import: sessions found and shipped, rate, ETA, and what is still being indexed. */
+export async function getImportStatus(): Promise<ImportStatusResponse> {
+  return request<ImportStatusResponse>("/timeline/machines/import-status");
+}
+
 export type WorkspaceSuggestion = {
   path: string;
   label: string;

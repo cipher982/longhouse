@@ -1457,6 +1457,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/timeline/machines/import-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Browser Import Status
+         * @description Browser import panel. Same body shape as ``/api/agents/machines/import-status``.
+         */
+        get: operations["get_browser_import_status_timeline_machines_import_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/timeline/machines/{device_id}/workspaces": {
         parameters: {
             query?: never;
@@ -1955,6 +1975,26 @@ export interface paths {
          * @description Directory, activity and sync for every enrolled machine.
          */
         get: operations["list_machine_summaries_agents_machines_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/machines/import-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Import Status
+         * @description How far each machine's history import has got, how fast, and what is still being indexed.
+         */
+        get: operations["get_import_status_agents_machines_import_status_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4540,6 +4580,35 @@ export interface components {
          * @enum {string}
          */
         HostState: "online" | "stale" | "offline" | "unknown";
+        /**
+         * ImportIndexing
+         * @description Host-side catch-up after shipping: sessions searchable now, and how many are still queued.
+         */
+        ImportIndexing: {
+            /** Indexed Sessions */
+            indexed_sessions: number;
+            /** Lagging Sessions */
+            lagging_sessions: number;
+            /** Complete */
+            complete: boolean;
+        };
+        /** ImportStatusResponse */
+        ImportStatusResponse: {
+            /**
+             * Generated At
+             * Format: date-time
+             */
+            generated_at: string;
+            /**
+             * Active
+             * @description True while any machine is still importing, waiting, paused or blocked.
+             */
+            active: boolean;
+            /** Machines */
+            machines: components["schemas"]["MachineImportStatus"][];
+            /** @description Null when the search index could not be read; shipping progress above stays valid. */
+            indexing?: components["schemas"]["ImportIndexing"] | null;
+        };
         /** IngestHealthResponse */
         IngestHealthResponse: {
             /** Status */
@@ -4917,6 +4986,62 @@ export interface components {
             remaining_records?: number | null;
             /** Acknowledged Records */
             acknowledged_records?: number | null;
+        };
+        /**
+         * MachineImportStatus
+         * @description One machine's history import, in the words the web and iOS show.
+         */
+        MachineImportStatus: {
+            /** Device Id */
+            device_id: string;
+            /** Machine Name */
+            machine_name: string;
+            /**
+             * State
+             * @description discovering: the Machine Agent is still listing its history. running: shipping now. waiting_for_machine: the machine has stopped reporting (asleep or offline), progress resumes when it wakes. paused: archive import was paused on purpose. backpressured: the host asked it to slow down. blocked: a source file cannot be shipped. current: everything is imported.
+             * @enum {string}
+             */
+            state: "discovering" | "running" | "waiting_for_machine" | "paused" | "backpressured" | "blocked" | "current" | "unknown";
+            /**
+             * Sessions Found
+             * @description Session files the Machine Agent found on this machine.
+             */
+            sessions_found?: number | null;
+            /**
+             * Sessions Shipped
+             * @description Of those, how many are fully on this host.
+             */
+            sessions_shipped?: number | null;
+            /** Bytes Total */
+            bytes_total?: number | null;
+            /** Bytes Shipped */
+            bytes_shipped?: number | null;
+            /** Bytes Remaining */
+            bytes_remaining?: number | null;
+            /**
+             * Percent
+             * @description Shipped share of bytes, 0 to 100; null until a byte total is known.
+             */
+            percent?: number | null;
+            /**
+             * Rate Bytes Per Second
+             * @description Recent shipping rate; null until two reports have been seen.
+             */
+            rate_bytes_per_second?: number | null;
+            /**
+             * Eta Seconds
+             * @description Remaining bytes at the recent rate; null when unknown or not moving.
+             */
+            eta_seconds?: number | null;
+            /**
+             * Last Error
+             * @description The latest thing that held the import back, or null.
+             */
+            last_error?: string | null;
+            /** Last Seen At */
+            last_seen_at?: string | null;
+            /** Report Age Seconds */
+            report_age_seconds?: number | null;
         };
         /** MachineLaunchProjection */
         MachineLaunchProjection: {
@@ -13129,6 +13254,26 @@ export interface operations {
             };
         };
     };
+    get_browser_import_status_timeline_machines_import_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportStatusResponse"];
+                };
+            };
+        };
+    };
     list_browser_machine_workspaces_timeline_machines__device_id__workspaces_get: {
         parameters: {
             query?: {
@@ -14163,6 +14308,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_import_status_agents_machines_import_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportStatusResponse"];
                 };
             };
         };

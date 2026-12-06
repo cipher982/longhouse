@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MachineDirectoryEntry, MachineSync } from "@/shared/api/index";
-import { UPDATE_COMMAND, historyLine, isImporting, machineAgents, updateNotice } from "../machinePresentation";
+import { UPDATE_COMMAND, formatEta, historyLine, isImporting, machineAgents, updateNotice } from "../machinePresentation";
 
 function machine(overrides: Partial<MachineDirectoryEntry> = {}): MachineDirectoryEntry {
   return {
@@ -127,5 +127,15 @@ describe("updateNotice", () => {
 
   it("never nags a dev build", () => {
     expect(updateNotice(syncWith({ latest_version: "0.1.95", policy: "apply", blocked_reason: "non_release_build" }))).toBeNull();
+  });
+});
+
+describe("formatEta", () => {
+  it("reads as a rough time a person can plan around", () => {
+    expect(formatEta(40)).toBe("about a minute");
+    expect(formatEta(20 * 60)).toBe("about 20 minutes");
+    expect(formatEta(3 * 3600 + 600)).toBe("about 3 hours");
+    expect(formatEta(5400 * 2)).toBe("about 3 hours");
+    expect(formatEta(2 * 86_400)).toBe("about 2 days");
   });
 });

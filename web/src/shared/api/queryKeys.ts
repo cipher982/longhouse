@@ -27,6 +27,7 @@ export const QUERY_KEY_ROOTS = [
   "client-render-beacons",
   "current-user",
   "device-tokens",
+  "import-status",
   "launch-workspaces",
   "machine-directory",
   "machine-summaries",

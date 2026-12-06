@@ -30,7 +30,6 @@ import { plural } from "@/shared/lib/plural";
 import { useReadinessFlag } from "@/shared/lib/readiness-contract";
 import {
   type AgentSessionFilters,
-  type TimelineHistoryImport,
   type TimelineSessionCard,
 } from "@/shared/api/agents";
 import {
@@ -47,6 +46,7 @@ import { InboxTuner } from "./InboxTuner";
 import { FilterChip, FilterPopover } from "./SessionsFilter";
 import { NEW_SESSION_PATH } from "@/features/launch/newSessionPath";
 import ConnectMachine from "@/features/machines/ConnectMachine";
+import ImportPanel from "@/features/machines/ImportPanel";
 import { Sparkline } from "@/shared/instruments/Sparkline";
 import { bucketTimestamps } from "@/shared/instruments/activityBuckets";
 import { buildSessionDetailPath } from "@/shared/session/sessionLabels";
@@ -73,27 +73,6 @@ const TIMELINE_RECONCILIATION_MS = 120_000;
 const DEFAULT_SORT_ORDER = "relevant";
 const SESSION_WORKSPACE_PREFETCH_LIMIT = 200;
 const SESSION_CARD_SCROLL_SUPPRESSION_MS = 250;
-
-/**
- * A machine's first history import is still running. Show a percentage only
- * when every provider reports an exact, fully inventoried byte total.
- */
-function HistoryImportNotice({ imports }: { imports: TimelineHistoryImport[] | undefined }) {
-  const active = imports?.find((item) => item.history_import.state === "importing");
-  if (!active) return null;
-  const providers = active.history_import.progress?.providers ?? [];
-  const exact =
-    providers.length > 0 &&
-    providers.every((p) => p.unit === "bytes" && p.exact_total && p.inventory_coverage_complete);
-  const total = providers.reduce((sum, p) => sum + p.observed_units, 0);
-  const done = providers.reduce((sum, p) => sum + p.acknowledged_units, 0);
-  const percent = exact && total > 0 ? Math.floor((done / total) * 100) : null;
-  return (
-    <div className="sessions-history-import" role="status">
-      Importing history{percent !== null ? ` (${percent}%)` : ""} · sessions appear as they arrive
-    </div>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Main Component
@@ -523,7 +502,7 @@ export default function SessionsPage() {
           </div>
         )}
 
-        <HistoryImportNotice imports={data?.history_imports} />
+        <ImportPanel variant="inline" />
 
         {/* Compact Toolbar */}
         <div className="sessions-toolbar">

@@ -23,6 +23,7 @@ from zerg.routers.backpressure import catalog_read_unavailable
 from zerg.schemas.machines import ArchiveBacklogControlRequest
 from zerg.schemas.machines import ArchiveBacklogControlResponse
 from zerg.schemas.machines import ArchiveBacklogResponse
+from zerg.schemas.machines import ImportStatusResponse
 from zerg.schemas.machines import MachineDirectoryResponse
 from zerg.schemas.machines import MachinesSummaryResponse
 from zerg.schemas.machines import RecentModel
@@ -39,6 +40,7 @@ from zerg.services.catalog_read_gateway import enrolled_machines
 from zerg.services.catalog_read_gateway import machine_heartbeats
 from zerg.services.catalog_read_gateway import machine_models
 from zerg.services.catalog_read_gateway import machine_workspaces
+from zerg.services.import_status import read_import_status
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
 from zerg.services.machine_status import directory_entry_response
 from zerg.services.machines_directory import build_machines_directory
@@ -101,6 +103,19 @@ def list_machine_summaries(
     """Directory, activity and sync for every enrolled machine."""
     try:
         return build_machines_summary(owner_id=_request_owner_id(db, device_token), days=days, utc_offset_minutes=utc_offset_minutes)
+    except CatalogReadError as exc:
+        raise catalog_read_unavailable(exc) from exc
+
+
+@router.get("/import-status", response_model=ImportStatusResponse)
+async def get_import_status(
+    db: Session | None = Depends(no_request_db),
+    device_token: DeviceToken | None = Depends(verify_agents_caller),
+    _single: None = Depends(require_single_tenant),
+) -> ImportStatusResponse:
+    """How far each machine's history import has got, how fast, and what is still being indexed."""
+    try:
+        return await read_import_status(owner_id=_request_owner_id(db, device_token))
     except CatalogReadError as exc:
         raise catalog_read_unavailable(exc) from exc
 

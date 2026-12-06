@@ -49,6 +49,7 @@ from zerg.catalogd.store import adopt_orphan_subagents_once
 from zerg.catalogd.store import prepare_heartbeat_evidence
 from zerg.catalogd.store import release_human_roots_from_worker_flag_once
 from zerg.catalogd.writer_lanes import DERIVED
+from zerg.catalogd.writer_lanes import HISTORY
 from zerg.catalogd.writer_lanes import INTERACTIVE
 from zerg.catalogd.writer_lanes import PRIMARY
 from zerg.catalogd.writer_lanes import WriterLanes
@@ -121,6 +122,8 @@ class CatalogWriterStats:
         self._depth = 0
         self._derived_depth = 0
         self._derived_rejected = 0
+        self._history_depth = 0
+        self._history_rejected = 0
         self._peak_depth = 0
         self._active_label: str | None = None
         self._active_since: float | None = None
@@ -166,6 +169,15 @@ class CatalogWriterStats:
                     self._derived_rejected += 1
                     return "busy"
                 self._derived_depth += 1
+            elif lane == HISTORY:
+                # Backfill ingest may hold at most half the primary queue, and
+                # is refused while live primary work fills the other half, so
+                # an import can never crowd out a live session's commit.
+                if self._history_depth >= max(1, max_depth // 2) or (primary_depth - self._history_depth) * 2 >= max_depth:
+                    self._rejected_busy += 1
+                    self._history_rejected += 1
+                    return "busy"
+                self._history_depth += 1
             elif primary_depth >= max_depth:
                 self._rejected_busy += 1
                 return "busy"
@@ -210,6 +222,8 @@ class CatalogWriterStats:
             "depth": self._depth,
             "derived_depth": self._derived_depth,
             "derived_rejected": self._derived_rejected,
+            "history_depth": self._history_depth,
+            "history_rejected": self._history_rejected,
             "peak_depth": self._peak_depth,
             "active_label": self._active_label,
             "active_age_ms": active_age_ms,
@@ -234,6 +248,8 @@ class CatalogWriterStats:
             self._depth = max(0, self._depth - 1)
             if lane == DERIVED:
                 self._derived_depth = max(0, self._derived_depth - 1)
+            elif lane == HISTORY:
+                self._history_depth = max(0, self._history_depth - 1)
 
     @property
     def primary_depth(self) -> int:
@@ -3533,11 +3549,14 @@ class CatalogDaemon:
         # and no provider facts. `input_link_candidates` asks the commit to link
         # delivered sends to this envelope's user events in the same
         # transaction, instead of a second writer round trip after it.
-        optional = {"conversation_resets", "provider_facts", "input_link_candidates"}
+        # `ingest_lane` is "repair" for a machine's backfill and "live" otherwise;
+        # it only picks the writer lane and never reaches the store.
+        optional = {"conversation_resets", "provider_facts", "input_link_candidates", "ingest_lane"}
         provided = set(request.params)
         if provided - expected - optional or expected - provided:
             return self._error(request, "invalid_request", "storage.raw_object.commit.v2 has invalid parameters")
         params = dict(request.params)
+        writer_lane = HISTORY if params.pop("ingest_lane", "live") == "repair" else PRIMARY
         params.setdefault("conversation_resets", [])
         params.setdefault("provider_facts", [])
         try:
@@ -3557,7 +3576,7 @@ class CatalogDaemon:
                 "; ".join(dropped_facts[:5]),
             )
         assert self._store is not None
-        result = await self._run_store(self._store.commit_raw_object, **params)
+        result = await self._run_store(self._store.commit_raw_object, lane=writer_lane, **params)
         if isinstance(result, dict):
             result["provider_facts_dropped"] = len(dropped_facts)
         if result.get("identity_mismatch") is True:

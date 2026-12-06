@@ -9,12 +9,12 @@ import { getProviderLabel } from "@/shared/lib/providers";
 import { ActivityBars } from "./ActivityBars";
 import {
   connectionLine,
-  isImporting,
   machineAgents,
   relativeTime,
   updateNotice,
 } from "./machinePresentation";
 import ConnectMachineModal from "./ConnectMachineModal";
+import ImportPanel from "./ImportPanel";
 import { useMachineDirectoryForSummary, useMachineSummaries } from "./useMachines";
 import "./MachinesPage.css";
 import { errorDetails } from "@/shared/ui/errorDetails";
@@ -82,7 +82,6 @@ function MachineRow({ summary }: { summary: MachineSummary }) {
   const status = summary.status;
   const href = `/machines/${encodeURIComponent(machine.device_id)}`;
   const extraLive = activity.live_count - Math.min(LIVE_SHOWN, activity.live_sessions.length);
-  const importing = isImporting(sync);
   const update = updateNotice(sync);
   return (
     <li className="machine-row" data-testid={`machine-row-${machine.device_id}`} data-tone={status.tone}>
@@ -134,14 +133,12 @@ function MachineRow({ summary }: { summary: MachineSummary }) {
           )}
         </p>
       )}
-      {(status.hint || importing) && (
+      {status.hint && (
         <p className={`machine-note machine-note--${status.tone}`}>
-          {status.hint ?? "Importing history from this machine. Sessions appear as they arrive."}
-          {status.hint && (
-            <Link to={href} className="machine-note-action">
-              Fix
-            </Link>
-          )}
+          {status.hint}
+          <Link to={href} className="machine-note-action">
+            Fix
+          </Link>
         </p>
       )}
     </li>
@@ -335,6 +332,7 @@ export default function MachinesPage() {
           </button>
         </p>
       )}
+      <ImportPanel variant="page" />
       {body}
       {showConnect && <ConnectMachineModal isOpen={showConnect} onClose={() => setShowConnect(false)} />}
     </PageShell>

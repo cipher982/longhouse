@@ -284,3 +284,59 @@ class ArchiveBacklogControlResponse(UTCBaseModel):
     device_id: str = Field(..., description="Machine that received the archive control command.")
     command_id: str = Field(..., description="Machine-control command id.")
     result: dict[str, Any] = Field(default_factory=dict)
+
+
+ImportState = Literal[
+    "discovering",
+    "running",
+    "waiting_for_machine",
+    "paused",
+    "backpressured",
+    "blocked",
+    "current",
+    "unknown",
+]
+
+
+class MachineImportStatus(UTCBaseModel):
+    """One machine's history import, in the words the web and iOS show."""
+
+    device_id: str
+    machine_name: str
+    state: ImportState = Field(
+        ...,
+        description=(
+            "discovering: the Machine Agent is still listing its history. running: shipping now. "
+            "waiting_for_machine: the machine has stopped reporting (asleep or offline), progress resumes when it wakes. "
+            "paused: archive import was paused on purpose. backpressured: the host asked it to slow down. "
+            "blocked: a source file cannot be shipped. current: everything is imported."
+        ),
+    )
+    sessions_found: int | None = Field(default=None, description="Session files the Machine Agent found on this machine.")
+    sessions_shipped: int | None = Field(default=None, description="Of those, how many are fully on this host.")
+    bytes_total: int | None = None
+    bytes_shipped: int | None = None
+    bytes_remaining: int | None = None
+    percent: float | None = Field(default=None, description="Shipped share of bytes, 0 to 100; null until a byte total is known.")
+    rate_bytes_per_second: float | None = Field(default=None, description="Recent shipping rate; null until two reports have been seen.")
+    eta_seconds: int | None = Field(default=None, description="Remaining bytes at the recent rate; null when unknown or not moving.")
+    last_error: str | None = Field(default=None, description="The latest thing that held the import back, or null.")
+    last_seen_at: datetime | None = None
+    report_age_seconds: int | None = None
+
+
+class ImportIndexing(UTCBaseModel):
+    """Host-side catch-up after shipping: sessions searchable now, and how many are still queued."""
+
+    indexed_sessions: int
+    lagging_sessions: int
+    complete: bool
+
+
+class ImportStatusResponse(UTCBaseModel):
+    generated_at: datetime
+    active: bool = Field(..., description="True while any machine is still importing, waiting, paused or blocked.")
+    machines: list[MachineImportStatus]
+    indexing: ImportIndexing | None = Field(
+        default=None, description="Null when the search index could not be read; shipping progress above stays valid."
+    )

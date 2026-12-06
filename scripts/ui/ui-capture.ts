@@ -107,6 +107,7 @@ import { captureWheelMap } from "./wheel-map";
 import { SPEED_FIXTURE } from "../../web/src/features/speed/__tests__/speedFixture";
 import { buildFirstRunMachineFixture, FIRST_RUN_NOW } from "../ui-fixtures/firstRun";
 import { buildFirstRunMachinesSummary, buildMachinesFleetFixture } from "../ui-fixtures/machinesFleet";
+import { buildImportStatusFixture, type ImportScene } from "../ui-fixtures/importStatus";
 import { buildTimelineCardStressFixture } from "../ui-fixtures/timelineCardStress";
 import { buildTimelineHearthFixture, buildTimelineHearthStreamBatch } from "../ui-fixtures/timelineHearth";
 import {
@@ -214,6 +215,8 @@ const SCENES = [
   "devices-list",
   "machines-fleet",
   "machines-unavailable",
+  "import-mid",
+  "import-asleep",
 ] as const;
 type SceneName = (typeof SCENES)[number];
 
@@ -249,6 +252,10 @@ const DEVICES_SCENES: readonly SceneName[] = [DEVICES_REVOKE_SCENE, DEVICES_LIST
 // live connection, quiet machines) for PAGE=machines and PAGE=machine-detail;
 // machines-unavailable serves the same directory but fails the summary read.
 const MACHINES_SCENES: readonly SceneName[] = ["machines-fleet", "machines-unavailable"];
+// A first import of a large history, mid-flight (shipping) or with the laptop
+// asleep: PAGE=timeline shows the inline panel above the newest sessions,
+// PAGE=machines the full one above the fleet.
+const IMPORT_SCENES: readonly SceneName[] = ["import-mid", "import-asleep"];
 const HOST_LINK_SCENES: readonly SceneName[] = [
   "host-link-updating",
   "host-link-slow-update",
@@ -500,7 +507,8 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === FIRST_RUN_MACHINE_SCENE ||
     scene === LOGIN_SCENE ||
     DEVICES_SCENES.includes(scene) ||
-    MACHINES_SCENES.includes(scene)
+    MACHINES_SCENES.includes(scene) ||
+    IMPORT_SCENES.includes(scene)
   );
 }
 
@@ -533,6 +541,9 @@ function validateOptions(opts: Options): void {
   }
   if (MACHINES_SCENES.includes(opts.scene) && opts.page !== "machines" && opts.page !== "machine-detail") {
     throw new Error(`--scene=${opts.scene} captures PAGE=machines or PAGE=machine-detail.`);
+  }
+  if (IMPORT_SCENES.includes(opts.scene) && opts.page !== "timeline" && opts.page !== "machines") {
+    throw new Error(`--scene=${opts.scene} captures PAGE=timeline or PAGE=machines.`);
   }
   if (HOST_LINK_SCENES.includes(opts.scene) && opts.page !== "timeline") {
     throw new Error(`--scene=${opts.scene} captures PAGE=timeline only.`);
@@ -1103,6 +1114,26 @@ export async function installSceneMocks(
           }),
         });
         return;
+      }
+      await sealOrFallback(route, scene, pathname);
+    });
+    return;
+  }
+
+  if (IMPORT_SCENES.includes(scene)) {
+    const fleet = buildMachinesFleetFixture();
+    const timeline = buildTimelineCardStressFixture();
+    const importStatus = buildImportStatusFixture(scene as ImportScene);
+    const json = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    await context.route(`${appOrigin}/api/**`, async (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === "/api/timeline/machines/import-status") return route.fulfill(json(importStatus));
+      if (pathname === "/api/timeline/machines") return route.fulfill(json(fleet.directory));
+      if (pathname === "/api/timeline/machines/summary") return route.fulfill(json(fleet.summary));
+      if (pathname === "/api/timeline/sessions") return route.fulfill(json(timeline.sessions));
+      if (pathname === "/api/timeline/filters") return route.fulfill(json(timeline.filters));
+      if (pathname === "/api/timeline/sessions/stream" || pathname === "/api/timeline/machines/stream") {
+        return route.fulfill({ status: 204, body: "" });
       }
       await sealOrFallback(route, scene, pathname);
     });
@@ -1843,6 +1874,10 @@ async function captureBundle(
 
   if (cssVariant) {
     await page.addStyleTag({ content: readFileSync(cssVariantPath(cssVariant), "utf-8") });
+  }
+
+  if (IMPORT_SCENES.includes(scene)) {
+    await page.waitForSelector("[data-testid='import-panel']", { timeout: 10_000 });
   }
 
   // Let CSS apply

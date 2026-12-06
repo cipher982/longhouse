@@ -27,6 +27,11 @@
       "reason": "Error page shown while the host is unreachable; nothing else is on screen."
     },
     {
+      "file": "src/features/machines/useImportStatus.ts",
+      "refetchInterval": 1,
+      "reason": "History import progress (counts, rate, ETA) moves with each machine heartbeat and is not pushed: 15 s while something imports, 120 s otherwise; paused while the tab is hidden."
+    },
+    {
       "file": "src/features/machines/useMachines.ts",
       "refetchInterval": 4,
       "reason": "120 s reconciliation of the machine directory and summaries behind the machine stream."

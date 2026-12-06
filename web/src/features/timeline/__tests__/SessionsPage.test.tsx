@@ -40,6 +40,10 @@ vi.mock("@/shared/api/useAgentSessions", async (importOriginal) => ({
   useRecallContext: hookMocks.useRecallContext,
 }));
 
+vi.mock("@/features/machines/useImportStatus", () => ({
+  useImportStatus: () => ({ data: undefined }),
+}));
+
 vi.mock("../useTimelineSessionStream", () => ({
   useTimelineSessionStream: timelineStreamMocks.useTimelineSessionStream,
 }));
@@ -317,48 +321,6 @@ describe("SessionsPage", () => {
     });
   });
 
-  it("shows import progress only with an exact byte denominator", () => {
-    const importing = (exact: boolean) => ({
-      device_id: "laptop",
-      history_import: {
-        state: "importing",
-        progress: {
-          providers: [
-            {
-              unit: "bytes" as const,
-              observed_units: 800,
-              acknowledged_units: 344,
-              exact_total: exact,
-              inventory_coverage_complete: true,
-            },
-          ],
-        },
-      },
-    });
-    mockUseAgentSessions.mockReturnValue({
-      data: { ...makeSessionsResponse(), history_imports: [importing(true)] },
-      isLoading: false,
-      error: null,
-      refetch: vi.fn(),
-    });
-    const { unmount } = renderSessionsPage();
-    expect(screen.getByText(/Importing history/)).toHaveTextContent(
-      "Importing history (43%) · sessions appear as they arrive",
-    );
-    unmount();
-
-    mockUseAgentSessions.mockReturnValue({
-      data: { ...makeSessionsResponse(), history_imports: [importing(false)] },
-      isLoading: false,
-      error: null,
-      refetch: vi.fn(),
-    });
-    renderSessionsPage();
-    expect(screen.getByText(/Importing history/)).toHaveTextContent(
-      "Importing history · sessions appear as they arrive",
-    );
-  });
-
   it("explains a failed timeline in plain words and keeps the server's code under Details", async () => {
     const refetch = vi.fn();
     mockUseAgentSessions.mockReturnValue({
@@ -418,20 +380,6 @@ describe("SessionsPage", () => {
 
     expect(screen.getByRole("heading", { name: "Catching up" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Couldn't load your sessions" })).not.toBeInTheDocument();
-  });
-
-  it("does not show import progress without an active import", () => {
-    mockUseAgentSessions.mockReturnValue({
-      data: {
-        ...makeSessionsResponse(),
-        history_imports: [{ device_id: "laptop", history_import: { state: "current" } }],
-      },
-      isLoading: false,
-      error: null,
-      refetch: vi.fn(),
-    });
-    renderSessionsPage();
-    expect(screen.queryByText(/Importing history/)).not.toBeInTheDocument();
   });
 
   it("does not nag about an LLM provider: a host without one is healthy and titles fall back to the prompt", () => {

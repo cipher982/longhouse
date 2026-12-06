@@ -41,6 +41,7 @@ from zerg.middleware.request_timeout import ARCHIVE_READ_TIMEOUT_SECONDS
 from zerg.routers import agents_search as _search_router
 from zerg.routers import agents_sessions as _sessions_router
 from zerg.routers.backpressure import catalog_read_unavailable
+from zerg.schemas.machines import ImportStatusResponse
 from zerg.schemas.machines import MachineDirectoryResponse
 from zerg.schemas.machines import MachinesSummaryResponse
 from zerg.schemas.machines import RecentModel
@@ -54,6 +55,7 @@ from zerg.services.catalog_read_gateway import machine_heartbeats
 from zerg.services.catalog_read_gateway import machine_models
 from zerg.services.catalog_read_gateway import machine_workspaces
 from zerg.services.catalogd_supervisor import get_catalogd_client
+from zerg.services.import_status import read_import_status
 from zerg.services.live_catalog_timeline import list_live_catalog_sessions
 from zerg.services.live_catalog_timeline import list_live_catalog_timeline
 from zerg.services.live_catalog_timeline import read_live_catalog_session
@@ -296,6 +298,15 @@ def list_browser_machine_summaries(
     """Browser Machines surface. Same body shape as ``/api/agents/machines/summary``."""
     try:
         return build_machines_summary(owner_id=int(current_user.owner_id), days=days, utc_offset_minutes=utc_offset_minutes)
+    except CatalogReadError as exc:
+        raise catalog_read_unavailable(exc) from exc
+
+
+@router.get("/machines/import-status", response_model=ImportStatusResponse)
+async def get_browser_import_status(current_user=Depends(get_current_browser_caller)) -> ImportStatusResponse:
+    """Browser import panel. Same body shape as ``/api/agents/machines/import-status``."""
+    try:
+        return await read_import_status(owner_id=int(current_user.owner_id))
     except CatalogReadError as exc:
         raise catalog_read_unavailable(exc) from exc
 

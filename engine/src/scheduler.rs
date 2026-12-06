@@ -1527,6 +1527,32 @@ mod tests {
         assert_eq!(scheduler.pop_launchable().unwrap().path, old);
     }
 
+    /// A first import of years of history: discovery lists newest first, and
+    /// each provider's queue ships in that order, so the sessions a person is
+    /// most likely to open arrive before the ones from last year.
+    #[test]
+    fn a_backlog_discovered_newest_first_ships_newest_first() {
+        let mut scheduler = PathScheduler::new(16);
+        let base = now_ms() - RECENT_SCAN_WINDOW_MS - 10_000_000;
+        let discovered: Vec<PathBuf> = (0..6)
+            .map(|age| PathBuf::from(format!("/tmp/history-{age}.jsonl")))
+            .collect();
+        for (age, path) in discovered.iter().enumerate() {
+            scheduler.enqueue_observed(
+                path.clone(),
+                "claude",
+                WorkPriority::Scan,
+                "scan",
+                base - (age as i64) * 1_000_000,
+            );
+        }
+        for expected in &discovered {
+            let job = scheduler.pop_launchable().unwrap();
+            assert_eq!(&job.path, expected);
+            scheduler.complete(&job.path, None);
+        }
+    }
+
     #[test]
     fn live_work_preempts_recent_and_old_scan_work() {
         let mut scheduler = PathScheduler::new(16);

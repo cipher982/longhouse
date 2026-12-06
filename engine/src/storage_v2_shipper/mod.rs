@@ -4858,6 +4858,69 @@ mod tests {
         );
     }
 
+    /// A laptop that sleeps or restarts in the middle of a first import: what
+    /// was acknowledged is never re-prepared, what was prepared but not
+    /// acknowledged is sent again under the same envelope identity (which the
+    /// host answers as an exact replay), and every session lands exactly once.
+    #[test]
+    fn a_restart_mid_import_resumes_without_duplicates_or_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("state.db");
+        let sources: Vec<PathBuf> = (0..4)
+            .map(|index| {
+                let path = dir
+                    .path()
+                    .join(format!("018f0c3a-7b2d-7f10-8a11-12345678900{index}.jsonl"));
+                let line = format!(
+                    "{{\"type\":\"user\",\"uuid\":\"u{index}\",\"timestamp\":\"2026-07-12T12:0{index}:00Z\",\"message\":{{\"content\":\"session {index}\"}}}}\n"
+                );
+                fs::write(&path, line).unwrap();
+                path
+            })
+            .collect();
+
+        let mut conn = open_db(Some(&db_path)).unwrap();
+        let mut landed: Vec<String> = Vec::new();
+        // Sources 0 and 1 are shipped and acknowledged.
+        for path in &sources[..2] {
+            let prepared = prepare_next_envelope(&mut conn, &capabilities(), path, "claude", None)
+                .unwrap()
+                .unwrap();
+            acknowledge_prepared(&mut conn, &prepared);
+            landed.push(prepared.envelope.expected_envelope_id.clone());
+        }
+        // Source 2 is sent, but the lid closes before the host's receipt is recorded.
+        let in_flight =
+            prepare_next_envelope(&mut conn, &capabilities(), &sources[2], "claude", None)
+                .unwrap()
+                .unwrap();
+        drop(conn);
+
+        // The engine restarts and walks the whole history again, newest first.
+        let mut conn = open_db(Some(&db_path)).unwrap();
+        let mut replayed: Vec<String> = Vec::new();
+        for path in sources.iter().rev() {
+            while let Some(prepared) =
+                prepare_next_envelope(&mut conn, &capabilities(), path, "claude", None).unwrap()
+            {
+                replayed.push(prepared.envelope.expected_envelope_id.clone());
+                acknowledge_prepared(&mut conn, &prepared);
+            }
+        }
+
+        // Acknowledged sources produced nothing more; the in-flight one came
+        // back under its original identity; the unshipped one is new.
+        assert_eq!(replayed.len(), 2, "replayed: {replayed:?}");
+        assert!(replayed.contains(&in_flight.envelope.expected_envelope_id));
+        assert!(landed.iter().all(|id| !replayed.contains(id)));
+        landed.extend(replayed);
+        let mut unique = landed.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), 4, "each of four sessions lands exactly once");
+        assert_eq!(pending_source_envelope::count(&conn).unwrap(), 0);
+    }
+
     #[test]
     fn receipt_acknowledgement_updates_cursor_and_deletes_intent_atomically() {
         let dir = tempfile::tempdir().unwrap();

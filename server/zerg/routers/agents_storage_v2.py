@@ -1456,6 +1456,8 @@ async def _commit_admitted_envelope(
             "storage.raw_object.commit.v2",
             {
                 "protocol_version": 2,
+                # A machine's backfill yields to live commits in the catalog writer.
+                "ingest_lane": lane,
                 "tenant_id": tenant_id,
                 "owner_id": str(owner_value) if owner_value is not None else None,
                 "session_id": str(spec.session_id),
