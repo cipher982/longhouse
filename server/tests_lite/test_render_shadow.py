@@ -37,7 +37,7 @@ from zerg.storage_v2.render_objects import read_render_object
 FAKE_NORMALIZER = r"""
 import base64, json, os, sys
 
-assert sys.argv[1:] == ["normalize-worker"], sys.argv
+assert sys.argv[1:] == [], sys.argv
 mode = os.environ["FAKE_NORMALIZER_MODE"]
 render = json.loads(os.environ["FAKE_NORMALIZER_RENDER"])
 for line in sys.stdin:

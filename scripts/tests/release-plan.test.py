@@ -46,8 +46,15 @@ class PlanTests(unittest.TestCase):
         commit("plain-store", "server/zerg/catalogd/store.py")
         (self.repo / "server/zerg/catalogd/store.py").write_text('FOO_PASS_GENERATION = "foo-v1"\n')
         commit("generation")
+        commit("engine-base", "engine/Cargo.toml", "engine/src/daemon/mod.rs", "engine/src/storage_v2_shipper/mod.rs")
+        (self.repo / "engine/src/normalizer.rs").write_text("mod storage_v2_shipper;\nfn main() {}\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "normalizer root")
+        self.shas["engine-base"] = self.git("rev-parse", "HEAD")
         commit("engine-tests", "engine/tests/a.rs", "engine/README.md")
-        commit("engine-src", "engine/src/codex_exec.rs")
+        commit("engine-agent", "engine/src/daemon/mod.rs", "engine/src/codex_exec.rs")
+        commit("engine-src", "engine/src/storage_v2_shipper/render.rs")
+        commit("engine-manifest", "engine/Cargo.toml")
         patches = [
             mock.patch.object(rp, "ROOT", self.repo),
             mock.patch.object(rp, "FILTERS", ROOT / ".github" / "path-filters.yml"),
@@ -130,18 +137,33 @@ class PlanTests(unittest.TestCase):
         result = rp.plan(self.shas["auth"], True, False)
         self.assertEqual((result["deploy"], result["sensitive"], result["gated"]), ("true", "true", "false"))
 
-    def test_engine_files_outside_the_image_binary_restart_nothing(self):
-        self.served = self.shas["generation"]
-        result = rp.plan(self.shas["engine-tests"], True, False)
-        self.assertEqual(result["deploy"], "false")
-        self.assertIn("no runtime input changed", result["reason"])
+    def plan_engine(self, served, sha):
+        self.served = self.shas[served]
+        return rp.plan(self.shas[sha], True, False)
 
-    def test_engine_source_still_restarts_because_the_normalizer_cannot_be_narrowed(self):
-        self.served = self.shas["engine-tests"]
-        self.assertEqual(rp.plan(self.shas["engine-src"], True, False)["deploy"], "true")
-        # tests-only plus source in one range: the source decides.
-        self.served = self.shas["generation"]
-        self.assertEqual(rp.plan(self.shas["engine-src"], True, False)["deploy"], "true")
+    def test_engine_files_outside_the_normalizer_restart_nothing(self):
+        for served, sha in (("engine-base", "engine-tests"), ("engine-tests", "engine-agent"), ("engine-base", "engine-agent")):
+            result = self.plan_engine(served, sha)
+            self.assertEqual(result["deploy"], "false", (served, sha))
+            self.assertIn("no runtime input changed", result["reason"])
+
+    def test_engine_files_the_normalizer_compiles_restart(self):
+        self.assertEqual(self.plan_engine("engine-agent", "engine-src")["deploy"], "true")
+        self.assertEqual(self.plan_engine("engine-src", "engine-manifest")["deploy"], "true")
+        # An agent-only commit in the same range as a normalizer one: the normalizer one decides.
+        self.assertEqual(self.plan_engine("engine-tests", "engine-src")["deploy"], "true")
+
+    def test_changing_the_normalizers_module_list_restarts(self):
+        (self.repo / "engine/src/normalizer.rs").write_text("mod storage_v2_shipper;\nmod daemon;\nfn main() {}\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "widen")
+        widen = self.git("rev-parse", "HEAD")
+        self.served = self.shas["engine-manifest"]
+        self.assertEqual(rp.plan(widen, True, False)["deploy"], "true")
+
+    def test_when_the_normalizers_inputs_cannot_be_read_an_engine_change_restarts(self):
+        # served predates engine/src/normalizer.rs: unsure, so restart.
+        self.assertEqual(self.plan_engine("generation", "engine-agent")["deploy"], "true")
 
     def test_a_web_only_range_still_deploys(self):
         self.served = self.shas["docs"]
@@ -184,7 +206,7 @@ class PlanTests(unittest.TestCase):
         with mock.patch.object(rp, "gh_json", lambda *a: {"workflow_runs": [{"conclusion": "cancelled"}]}):
             self.assertIsNone(rp.newer_release_commit(self.shas["generation"]))
         with mock.patch.object(rp, "gh_json", lambda *a: {"workflow_runs": [{"conclusion": None}]}):
-            self.assertEqual(rp.newer_release_commit(self.shas["generation"]), self.shas["engine-tests"])
+            self.assertEqual(rp.newer_release_commit(self.shas["generation"]), self.git("rev-parse", self.shas["engine-base"] + "~1"))
 
     def test_runtime_image_globs_come_from_the_path_filters(self):
         globs = rp.runtime_image_globs()

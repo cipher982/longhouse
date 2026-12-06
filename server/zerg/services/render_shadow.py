@@ -2,7 +2,7 @@
 
 Host-normalized transcripts, Phase 3 (control-plane
 `docs/specs/host-normalized-transcripts.md`). The Runtime Host runs the
-engine's normalizer (`longhouse-engine normalize-worker`, built into the image
+engine's normalizer (`longhouse-normalizer`, built into the image
 at this commit) as one long-lived child process. A paced sweep takes sessions
 with envelopes it has not compared yet, rebuilds each source epoch from stored
 raw records plus the envelopes' capture witnesses, and records per envelope
@@ -34,7 +34,7 @@ from zerg.services.render_object_workers import RenderObjectWorkerPool
 logger = logging.getLogger(__name__)
 
 CAPTURE_WITNESS = "capture.witness"
-DEFAULT_BINARY = "/usr/local/bin/longhouse-engine"
+DEFAULT_BINARY = "/usr/local/bin/longhouse-normalizer"
 # One epoch's request and answer each fit in one line; a large epoch is many MiB.
 MAX_LINE_BYTES = 512 * 1024 * 1024
 REQUEST_TIMEOUT_SECONDS = 300.0
@@ -116,7 +116,7 @@ def normalizer_binary() -> str | None:
 
 
 class NormalizerWorker:
-    """One `longhouse-engine normalize-worker` child; one request at a time."""
+    """One `longhouse-normalizer` child; one request at a time."""
 
     def __init__(self, binary: str | None = None, *, timeout_seconds: float = REQUEST_TIMEOUT_SECONDS) -> None:
         self.binary = binary or normalizer_binary()
@@ -129,11 +129,10 @@ class NormalizerWorker:
 
     async def _ensure(self) -> asyncio.subprocess.Process:
         if self.binary is None:
-            raise NormalizerUnavailable("longhouse-engine is not installed; set LONGHOUSE_NORMALIZER_BIN")
+            raise NormalizerUnavailable("longhouse-normalizer is not installed; set LONGHOUSE_NORMALIZER_BIN")
         if self._process is None or self._process.returncode is not None:
             self._process = await asyncio.create_subprocess_exec(
                 self.binary,
-                "normalize-worker",
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
@@ -831,7 +830,7 @@ def start_render_shadow() -> bool:
         logger.info("Render shadow disabled by LONGHOUSE_RENDER_SHADOW")
         return False
     if normalizer_binary() is None:
-        logger.error("Render shadow cannot start: longhouse-engine is not installed in this image")
+        logger.error("Render shadow cannot start: longhouse-normalizer is not installed in this image")
         return False
     from zerg.services.catalogd_supervisor import get_catalogd_projector_client
     from zerg.services.raw_object_workers import get_raw_object_worker_pool

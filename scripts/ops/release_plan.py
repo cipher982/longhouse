@@ -61,6 +61,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dogfood_sensitive_paths as paths  # noqa: E402
+import normalizer_closure  # noqa: E402
 import terminal_truth_cover as cover  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -119,21 +120,26 @@ def runtime_image_globs(filters: Path = FILTERS) -> list[str]:
     return globs
 
 
-# Under engine/ (a runtime_image input only because the image builds the engine as the Runtime Host's normalizer),
-# these cannot change that binary: tests and docs are not compiled into it and the helm assets' own tests do not run
-# in it. Everything else under engine/ restarts dogfood. The binary is one crate and the normalizer reaches 107 of its
-# 134 top-level modules (measured 2026-12-06), and its build identity embeds the commit, so no narrower path list or
-# binary comparison is both safe and useful; coalescing (--settle) is what absorbs engine-only bursts.
-ENGINE_NOT_IN_IMAGE_BINARY = ["engine/tests/**", "engine/**/*.md", "engine/assets/*.test.ts"]
+def normalizer_inputs(base: str, head: str) -> set[str] | None:
+    """Engine paths that can change the image's normalizer at base or head (normalizer_closure.py), or None when
+    they cannot be told: then every engine path counts."""
+    try:
+        return normalizer_closure.closure(ROOT, base) | normalizer_closure.closure(ROOT, head)
+    except normalizer_closure.Unresolvable as exc:
+        log(f"cannot read the normalizer's inputs ({exc}); engine changes restart dogfood")
+        return None
 
 
 def runtime_changed(base: str, head: str) -> bool:
+    """True when base..head changes an input of the runtime image. engine/ is an input only because the image
+    builds `longhouse-normalizer` from a listed subset of it (engine/src/normalizer.rs); the rest of the engine
+    (daemon, CLI, launchers) is the Machine Agent and cannot change the hosted binary."""
     patterns = [paths.compile_glob(g) for g in runtime_image_globs()]
-    skip = [paths.compile_glob(g) for g in ENGINE_NOT_IN_IMAGE_BINARY]
-    return any(
-        any(p.fullmatch(name) for p in patterns) and not any(p.fullmatch(name) for p in skip)
-        for name in paths.changed_paths(ROOT, base, head)
-    )
+    changed = [name for name in paths.changed_paths(ROOT, base, head) if any(p.fullmatch(name) for p in patterns)]
+    if not any(name.startswith("engine/") for name in changed):
+        return bool(changed)
+    inputs = normalizer_inputs(base, head)
+    return any(not name.startswith("engine/") or inputs is None or name in inputs for name in changed)
 
 
 def newer_release_commit(sha: str) -> str | None:

@@ -176,8 +176,9 @@ RUN MODELS_CONFIG_PATH=/config/models.json \
     && find /out -exec touch -h -d @0 {} +
 
 # =============================================================================
-# Normalizer: the engine binary, built at this image's commit. The Runtime Host
-# runs `longhouse-engine normalize-worker` to turn stored raw provider records
+# Normalizer: `longhouse-normalizer`, built at this image's commit from only the
+# engine modules listed in engine/src/normalizer.rs. The Runtime Host
+# runs it to turn stored raw provider records
 # into render rows with the same code laptops run (host-normalized-transcripts
 # spec). Dependencies build in a layer keyed only by the manifests; cache
 # mounts keep the registry and target between builds on the same builder.
@@ -193,8 +194,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     mkdir -p engine/src \
     && printf 'fn main() {}\n' > engine/src/main.rs \
     && cp engine/src/main.rs engine/src/longhouse.rs \
+    && cp engine/src/main.rs engine/src/normalizer.rs \
     && CARGO_TARGET_DIR=/src/target cargo build --manifest-path engine/Cargo.toml \
-        --locked --profile ci --bin longhouse-engine \
+        --locked --profile ci --bin longhouse-normalizer \
     && rm -r engine/src
 COPY engine/ engine/
 COPY config/native_device_entrypoints.json config/
@@ -208,9 +210,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
     find engine -type f \( -name '*.rs' -o -name Cargo.toml \) -exec touch {} + \
     && CARGO_TARGET_DIR=/src/target cargo build --manifest-path engine/Cargo.toml \
-        --locked --profile ci --bin longhouse-engine \
-    && install -D -m 0755 target/ci/longhouse-engine /out/longhouse-engine \
-    && /out/longhouse-engine build-identity --json
+        --locked --profile ci --bin longhouse-normalizer \
+    && install -D -m 0755 target/ci/longhouse-normalizer /out/longhouse-normalizer
 
 # =============================================================================
 # Rust Runtime Host strangler front-end (`longhouse-runtime`).
@@ -285,10 +286,10 @@ COPY --link --chown=1000:1000 scripts/qa/transcript_census.py /schemas/transcrip
 COPY --link --chown=1000:1000 server/ /app/
 # 5. The frontend dist, where the backend expects it.
 COPY --link --chown=1000:1000 --from=frontend-builder /app/web/dist /app/web/dist
-COPY --link --from=engine-builder /out/longhouse-engine /usr/local/bin/longhouse-engine
+COPY --link --from=engine-builder /out/longhouse-normalizer /usr/local/bin/longhouse-normalizer
 COPY --link --from=runtime-host-builder /out/longhouse-runtime /usr/local/bin/longhouse-runtime
 # Prove both Rust binaries run on this base image (glibc, loader), not only in the builders.
-RUN echo '{}' | /usr/local/bin/longhouse-engine normalize-worker | grep -q '"error":"bad request' \
+RUN echo '{}' | /usr/local/bin/longhouse-normalizer | grep -q '"error":"bad request' \
     && /usr/local/bin/longhouse-runtime --help > /dev/null
 
 # Create the durable Runtime Host data root. User uploads live below this

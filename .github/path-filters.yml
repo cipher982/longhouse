@@ -88,7 +88,7 @@ runtime_image:
   - 'config/**'
   - 'docker/entrypoint.sh'
   - 'docker/runtime.dockerfile'
-  - 'engine/**'
+  - 'engine/**'  # release_plan.py narrows this to the normalizer's modules (scripts/ops/normalizer_closure.py)
   - 'runtime-host/**'
   - 'schemas/**'
   - 'server/**'

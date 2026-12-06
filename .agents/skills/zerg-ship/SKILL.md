@@ -44,8 +44,11 @@ a waiting one, and a running release that is still settling ends as "superseded"
 when a newer push has its own run. After dogfood reopens, the deploy job polls
 `/api/health/served` (the reads a timeline and session page run) for 5 minutes and
 fails with an ops alert if the session list does not come back; it never rolls back
-by itself. Engine changes still restart the tenant, except `engine/tests`, docs and
-helm asset tests. Sauron pages when David's machines stop shipping after a dogfood
+by itself. An engine change restarts the tenant only when it touches a file the hosted
+`longhouse-normalizer` compiles: the `mod` list in `engine/src/normalizer.rs` and
+what those modules reach (`scripts/ops/normalizer_closure.py` prints it). Daemon,
+CLI commands, launchers, tests and docs do not restart it. The compiler proves the
+list: a module the normalizer needs but the list lacks fails the image build. Sauron pages when David's machines stop shipping after a dogfood
 cutover.
 
 ## Which lane a change needs
