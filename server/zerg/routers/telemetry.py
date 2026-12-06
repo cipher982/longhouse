@@ -725,18 +725,18 @@ def _histogram_percentile(samples: list[float], p: float) -> float:
 async def telemetry_selfcheck(window_s: int = 900) -> dict:
     """Report required-hop liveness, sequence correlation, recent SSE SLA, and the speed verdict.
 
-    Sauron polls this canary-token-protected endpoint. ``speed`` fails when a
-    non-diagnostic SLO in config/speed-slos.toml is over target over the last
-    hour with at least 20 samples (zerg/speed/query.py). ``unserved_rows`` is
-    its own verdict, not part of ``ok``: it is not a realtime fault, and Sauron
-    pages it under its own key.
+    Sauron polls this canary-token-protected endpoint. ``ok`` means the realtime
+    path works: hops alive, sequences correlated, SSE p95 in target. ``speed``
+    and ``unserved_rows`` are their own verdicts and never change ``ok``; Sauron
+    pages each under its own key. ``speed.ok`` fails when a non-diagnostic SLO
+    in config/speed-slos.toml is over target over the last hour with at least
+    20 samples (zerg/speed/query.py); some page misses its target most hours,
+    which says nothing about whether the service works.
     """
     from zerg.speed.report import speed_selfcheck
 
     result = canary_selfcheck(window_s)
-    speed = await asyncio.to_thread(speed_selfcheck)
-    result["speed"] = speed
-    result["ok"] = bool(result["ok"] and speed["ok"])
+    result["speed"] = await asyncio.to_thread(speed_selfcheck)
     result["unserved_rows"] = await asyncio.to_thread(unserved_rows_selfcheck)
     return result
 

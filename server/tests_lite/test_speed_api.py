@@ -142,15 +142,19 @@ def test_speed_report_over_http(live_catalog, speed_store):  # noqa: F811
     assert body["catalog_writer"]["max_depth"] > 0
 
 
-def test_selfcheck_carries_the_speed_verdict(speed_store, monkeypatch):
+def test_selfcheck_carries_the_speed_verdict_without_failing_health(speed_store, monkeypatch):
     from zerg.routers import telemetry
 
     _seed(speed_store, time.time())
+    monkeypatch.setattr(telemetry, "canary_selfcheck", lambda window_s=900: {"ok": True})
+    monkeypatch.setattr(telemetry, "unserved_rows_selfcheck", lambda: {"ok": True, "available": True})
     result = asyncio.run(telemetry.telemetry_selfcheck())
 
     assert result["speed"]["available"] is True
+    assert result["speed"]["ok"] is False
     assert [failure["id"] for failure in result["speed"]["failures"]] == ["state_push", "hot_api", "timeline_first_page"]
-    assert result["ok"] is False
+    # A missed page-speed target is its own verdict; health still means the service works.
+    assert result["ok"] is True
 
 
 def test_selfcheck_speed_verdict_passes_without_a_ledger(monkeypatch):

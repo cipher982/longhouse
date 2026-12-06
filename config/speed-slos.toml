@@ -1,7 +1,8 @@
 # Longhouse speed SLOs: the one registry. The server loads it (zerg/speed/slos.py),
 # GET /api/speed reports each entry over 1 h / 24 h / 7 d from speed.db, and
-# /api/telemetry/selfcheck fails when a non-diagnostic entry's 1 h p95 is over
-# target with at least min_samples samples.
+# /api/telemetry/selfcheck's `speed` verdict fails when a non-diagnostic entry's
+# 1 h p95 is over target with at least min_samples samples. That verdict is its
+# own field: it never fails the selfcheck's `ok`.
 #
 # Fields:
 #   id           stable key
@@ -12,7 +13,7 @@
 #   percentile   50, 95 or 99
 #   target_ms    pass when the percentile is at or under this
 #   min_samples  fewer samples in the window read as "no data", not pass or fail
-#   diagnostic   shown, never a selfcheck failure (clock-skewed or advisory hops)
+#   diagnostic   shown, never a speed-verdict failure (clock-skewed or advisory hops)
 #   description  what the number is, in a sentence
 #
 # Route groups sort http_request_seconds routes for SLOs and the /speed route

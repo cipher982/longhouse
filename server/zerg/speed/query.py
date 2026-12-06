@@ -147,5 +147,14 @@ def speed_verdict(slos: Iterable[SpeedSlo], rows: list[Row]) -> dict:
         "ok": not failures,
         "window": SELFCHECK_WINDOW,
         "failures": failures,
-        "slos": [{"id": result["id"], "status": result["status"], "value_ms": result["value_ms"], "n": result["n"]} for result in results],
+        "slos": [
+            {
+                "id": result["id"],
+                "status": result["status"],
+                "value_ms": result["value_ms"],
+                "target_ms": result["target_ms"],
+                "n": result["n"],
+            }
+            for result in results
+        ],
     }

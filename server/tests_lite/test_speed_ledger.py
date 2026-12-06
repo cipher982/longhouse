@@ -335,6 +335,9 @@ def test_selfcheck_verdict_fails_only_non_diagnostic_slos_over_target_with_twent
     assert [failure["id"] for failure in verdict["failures"]] == ["probe", "thin"]
     # Fewer than 20 samples never fails the selfcheck, whatever min_samples says.
     assert speed_verdict(slos, _rows(10, 0.5))["ok"] is True
+    # Each SLO row carries its target, so a pager can judge how far over it is.
+    probe = next(slo for slo in verdict["slos"] if slo["id"] == "probe")
+    assert probe["status"] == "fail" and probe["target_ms"] == _slo().target_ms and probe["value_ms"] > probe["target_ms"]
 
 
 def test_the_shipped_slo_registry_loads_and_names_real_metrics():

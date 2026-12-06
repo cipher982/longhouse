@@ -179,7 +179,9 @@ cross-host hops carry the hosts' NTP offset in opposite directions.
 The authenticated `/api/telemetry/selfcheck` requires fresh ingest and SSE observations,
 an absolute sequence gap below ten, and actual SSE latency samples with p95 at most 300 ms.
 Render observations are optional. Its sample summary is bounded to fifteen minutes;
-missing samples are unhealthy, not zero latency.
+missing samples are unhealthy, not zero latency. Its `ok` means only that: the
+realtime path works. The page-speed verdict (`speed`, from `config/speed-slos.toml`)
+and `unserved_rows` ride in the same response as separate verdicts and never change `ok`.
 
 `bash scripts/canary/deploy_cube.sh` installs the source-owned producer/observer units
 using the existing `~/.config/longhouse-canary/env` and preserves the stable session-id
