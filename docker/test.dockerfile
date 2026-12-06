@@ -44,7 +44,7 @@ ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
 ENV PATH=/usr/local/cargo/bin:$PATH
 COPY engine/Cargo.toml engine/Cargo.lock engine/
 COPY .cargo/config.toml .cargo/
-RUN mkdir -p engine/src && touch engine/src/main.rs engine/src/longhouse.rs \
+RUN mkdir -p engine/src && touch engine/src/main.rs engine/src/longhouse.rs engine/src/normalizer.rs \
     && cargo fetch --manifest-path engine/Cargo.toml --locked \
     && rm -rf engine/src
 # Self-contained: inputs are engine/Cargo.toml + Cargo.lock + .cargo/config.toml
@@ -68,6 +68,7 @@ RUN set -eu; \
     mkdir -p engine/src; \
     printf 'fn main() {}\n' > engine/src/main.rs; \
     cp engine/src/main.rs engine/src/longhouse.rs; \
+    cp engine/src/main.rs engine/src/normalizer.rs; \
     CARGO_TARGET_DIR="$target" cargo build --manifest-path engine/Cargo.toml \
       --locked --offline --profile ci-test --bins; \
     CARGO_TARGET_DIR="$target" cargo test --manifest-path engine/Cargo.toml \
