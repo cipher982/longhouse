@@ -51,11 +51,12 @@ def gates(*, receipts=None, ci="success", deployments=None, served=SHA, runs=Non
     receipts = receipts if receipts is not None else {
         "hosted-qa": [FakeReceipt(11, {"verdict": "passed"})],
         "engine-compat": [FakeReceipt(12, {"result": "passed"})],
+        "canary": [FakeReceipt(13, {"verdict": "passed"})],
     }
     deployments = deployments if deployments is not None else [
         {"source_sha": SHA, "status": "success", "completed_at": (NOW - timedelta(hours=30)).isoformat()}
     ]
-    runs_by_id = runs_by_id if runs_by_id is not None else {11: RELEASE_RUN, 12: RELEASE_RUN}
+    runs_by_id = runs_by_id if runs_by_id is not None else {11: RELEASE_RUN, 12: RELEASE_RUN, 13: RELEASE_RUN}
 
     def github(*args: str):
         path = args[1]
@@ -87,18 +88,31 @@ class GateTests(unittest.TestCase):
         problems = gates(receipts={"hosted-qa": [FakeReceipt(11, {"verdict": "superseded"})], "engine-compat": [FakeReceipt(12, {"result": "skipped"})]})
         self.assertTrue(any("Hosted Live QA" in p and "-f qa=true" in p for p in problems))
         self.assertTrue(any("engine-compat" in p and "-f engine_compat=true" in p and "skipped" in p for p in problems))
-        self.assertEqual(len(gates(receipts={})), 2)
+        self.assertEqual(len(gates(receipts={})), 3)
+
+    def test_the_canary_deploy_and_smoke_receipt_is_required_and_must_have_passed(self) -> None:
+        both = {"hosted-qa": [FakeReceipt(11, {"verdict": "passed"})], "engine-compat": [FakeReceipt(12, {"result": "passed"})]}
+        missing = gates(receipts=both)
+        self.assertEqual(len(missing), 1)
+        self.assertIn("no passed canary deploy and smoke receipt", missing[0])
+        self.assertIn("gh workflow run release.yml -f sha=" + SHA, missing[0])
+        failed = gates(receipts={**both, "canary": [FakeReceipt(13, {"verdict": "failed"})]})
+        self.assertTrue(any("canary" in p for p in failed))
+        # A passing Hosted Live QA does not stand in for the canary, and the other way round.
+        only_canary = gates(receipts={"canary": [FakeReceipt(13, {"verdict": "passed"})], "engine-compat": [FakeReceipt(12, {"result": "passed"})]})
+        self.assertTrue(any("Hosted Live QA" in p for p in only_canary))
 
     def test_a_receipt_not_stamped_by_a_release_run_does_not_count(self) -> None:
         foreign = {"path": ".github/workflows/other.yml", "repository": {"full_name": promote.REPO}}
         forked = {"path": ".github/workflows/release.yml", "repository": {"full_name": "someone/else"}}
-        self.assertEqual(len(gates(runs_by_id={11: foreign, 12: forked})), 2)
-        self.assertEqual(len(gates(runs_by_id={})), 2)
+        self.assertEqual(len(gates(runs_by_id={11: foreign, 12: forked, 13: foreign})), 3)
+        self.assertEqual(len(gates(runs_by_id={})), 3)
 
     def test_an_older_passing_receipt_is_not_used_when_the_newest_release_stamped_one_failed(self) -> None:
         receipts = {
             "hosted-qa": [FakeReceipt(21, {"verdict": "superseded"}), FakeReceipt(11, {"verdict": "passed"})],
             "engine-compat": [FakeReceipt(12, {"result": "passed"})],
+            "canary": [FakeReceipt(13, {"verdict": "passed"})],
         }
         # Newest first: the superseded verdict is the one that counts.
         self.assertTrue(any("Hosted Live QA" in p for p in gates(receipts=receipts, runs_by_id={11: RELEASE_RUN, 12: RELEASE_RUN, 21: RELEASE_RUN})))
@@ -166,8 +180,46 @@ class RolloutTests(unittest.TestCase):
         ]
         chosen = promote.select_tenants(instances, ring="production", excluded={"david010"}, allowed=set())
         self.assertEqual([t["subdomain"] for t in chosen], ["real", "late"])
-        qa = promote.select_tenants(instances, ring="canary-qa", excluded={"david010"}, allowed={"late"})
+        qa = promote.select_tenants(instances, ring="canary", excluded={"david010"}, allowed={"late"})
         self.assertEqual([t["subdomain"] for t in qa], ["late"])
+
+
+class DefaultPointerTests(unittest.TestCase):
+    def move(self, status: int = 200, body: dict | None = None):
+        sent: list = []
+
+        def post(path: str, payload: dict, key: str):
+            sent.append((path, payload, key))
+            return status, body if body is not None else {"status": "success"}
+
+        image = "ghcr.io/cipher982/longhouse-runtime@sha256:" + "b" * 64
+        result = promote.move_default_pointer(SHA, post=post, resolve=lambda sha: image, run_id="7", attempt="1", run_number=9)
+        return result, sent, image
+
+    def test_a_pointer_only_production_promotion_of_the_promoted_digest_is_sent(self) -> None:
+        result, sent, image = self.move()
+        self.assertEqual(result, image)
+        path, payload, replay_name = sent[0]
+        self.assertEqual(path, "/api/deployments")
+        self.assertEqual(payload["image"], image)
+        self.assertIs(payload["production_promotion"], True)
+        self.assertIs(payload["ready"], True)
+        self.assertEqual(payload["target_subdomains"], [], "an explicit empty selection is what makes it pointer-only")
+        self.assertEqual(payload["source_sha"], SHA)
+        self.assertEqual(replay_name, "promote-7-1-default-pointer")
+
+    def test_a_refusal_from_the_control_plane_fails_the_run(self) -> None:
+        with self.assertRaises(RuntimeError) as caught:
+            self.move(status=409, body={"detail": "soak"})
+        self.assertIn("409", str(caught.exception))
+
+    def test_only_a_fully_moved_production_rollout_moves_the_pointer(self) -> None:
+        source = (ROOT / "scripts/ops/promote_user_tenants.py").read_text(encoding="utf-8")
+        body = source.split("def cmd_roll", 1)[1]
+        self.assertIn('moves_default = args.ring == "production"', body)
+        self.assertRegex(body, r"if failed:(?:.*\n)*?    elif moves_default:\n        image = move_default_pointer")
+        # A dry run returns before anything is sent.
+        self.assertLess(body.index("if args.dry_run:"), body.index("move_default_pointer("))
 
 
 class WorkflowTests(unittest.TestCase):
@@ -188,12 +240,18 @@ class WorkflowTests(unittest.TestCase):
     def test_release_never_deploys_user_tenants_and_records_both_receipts(self) -> None:
         self.assertIn("ci_receipts.py put engine-compat", self.release_yml)
         self.assertIn("ci_receipts.py put hosted-qa", self.release_yml)
+        self.assertIn("ci_receipts.py put canary", self.release_yml)
         self.assertNotIn("promote_user_tenants", self.release_yml)
         engine_job = self.release_yml.split("\n  engine-compat:\n", 1)[1].split("\n  # The fast lane", 1)[0]
         self.assertIn("make engine-compat", engine_job)
         # Required for a promotion, not for dogfood: no deploy job waits for it.
         for job in re.findall(r"\n  (dogfood[\w-]*|canary):\n(?:.*\n)*?    needs: (.*)", self.release_yml):
             self.assertNotIn("engine-compat", job[1])
+
+    def test_the_canary_ring_resolves_the_one_canary_tenant_and_no_qa_tenant_remains(self) -> None:
+        self.assertIn("canary_tenant.py resolve", self.promote_yml)
+        self.assertNotIn("HOSTED_QA_SUBDOMAIN", self.promote_yml)
+        self.assertIn("options: [production, canary]", self.promote_yml)
 
     def test_the_run_name_marks_dry_runs_the_daily_limit_ignores(self) -> None:
         self.assertIn("(dry run)", self.promote_yml)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Decisions for the Release workflow (.github/workflows/release.yml).
 
-  release_plan.py plan --sha SHA [--dogfood] [--rollback] [--schema-now] [--wait-ci SECONDS] [--settle SECONDS]
+  release_plan.py plan --sha SHA [--dogfood] [--rollback] [--schema-now --schema-now-confirm YYYY-MM-DD] [--wait-ci SECONDS] [--settle SECONDS]
   release_plan.py window-dispatch
   release_plan.py terminal-truth --commit COMMIT [--wait SECONDS]
 
@@ -47,7 +47,8 @@ by itself during working hours: a push-triggered or by-hand release of a schema 
 (DOGFOOD_SCHEMA_WINDOW, default "02:00-06:00 America/Chicago"; "always" turns the rule off) sets hold=true and the
 schema lane stays out of it. The `window-dispatch` command, run on a schedule by schema-window.yml, dispatches the
 release for main's head once the window is open (and at least an hour of it is left). `--schema-now` (the
-`schema_now` workflow input) is the explicit manual override; rollback ignores the window. Fast-lane ranges never wait.
+`schema_now` workflow input) is the explicit manual override and only David uses it: it also needs
+`--schema-now-confirm` (the `schema_now_confirm` input) equal to today's UTC date, or Plan fails; rollback ignores the window. Fast-lane ranges never wait.
 
 Dogfood holds irreplaceable history, so these gates are the contract the deploy keeps:
   - never move dogfood sideways or backwards (rollback is explicit: --rollback, which always takes the gated lane
@@ -249,7 +250,21 @@ def wait_ci_green(sha: str, wait: int) -> bool:
         time.sleep(60)
 
 
-def plan(sha: str, dogfood: bool, rollback: bool, wait_ci: int = 0, settle: int = 0, schema_now: bool = False) -> dict:
+def require_schema_now_confirmation(schema_now: bool, confirm: str, today: str | None = None) -> None:
+    """schema_now stops david010 outside the quiet window, so it takes a second input: today's UTC date, typed by hand."""
+    if not schema_now:
+        return
+    today = today or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if (confirm or "").strip() != today:
+        raise ValueError(
+            f"schema_now=true needs schema_now_confirm set to today's UTC date ({today}); got {confirm!r}. "
+            "Only David dispatches schema_now: it stops david010 outside the quiet window."
+        )
+
+
+def plan(sha: str, dogfood: bool, rollback: bool, wait_ci: int = 0, settle: int = 0, schema_now: bool = False,
+         schema_now_confirm: str = "") -> dict:
+    require_schema_now_confirmation(schema_now, schema_now_confirm)
     sha = paths.resolve(ROOT, sha)
     result = {"sha": sha, "deploy": "true", "gated": "false", "hold": "false", "schema": "", "sensitive": "false",
               "tt_commit": "", "served": "", "window": window_text()}
@@ -387,6 +402,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dogfood", action="store_true")
     p.add_argument("--rollback", action="store_true")
     p.add_argument("--schema-now", action="store_true", help="deploy a schema range outside the quiet window")
+    p.add_argument("--schema-now-confirm", default="", help="today's UTC date, YYYY-MM-DD, required with --schema-now")
     p.add_argument("--wait-ci", type=int, default=0, help="seconds a gated range waits for green CI on SHA")
     p.add_argument("--settle", type=int, default=0, help="seconds a push-triggered release waits for a newer push")
     sub.add_parser("window-dispatch")
@@ -396,7 +412,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "plan":
-            emit(plan(args.sha, args.dogfood, args.rollback, args.wait_ci, args.settle, args.schema_now))
+            emit(plan(args.sha, args.dogfood, args.rollback, args.wait_ci, args.settle, args.schema_now, args.schema_now_confirm))
             return 0
         if args.command == "window-dispatch":
             outcome = window_dispatch()

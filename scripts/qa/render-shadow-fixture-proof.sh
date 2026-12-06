@@ -13,7 +13,7 @@
 #
 #   SMOKE_RUNTIME_TOKEN=<QA access token> scripts/qa/render-shadow-fixture-proof.sh
 #
-# Never point it at david010: QA_INSTANCE_SUBDOMAIN defaults to hosted-qa-a
+# Never point it at david010: QA_INSTANCE_SUBDOMAIN defaults to release-canary-a
 # and the script refuses the dogfood tenant.
 set -euo pipefail
 if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
@@ -25,7 +25,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck disable=SC1091
 . "$ROOT_DIR/scripts/lib/hosted-instance.sh"
 
-SUBDOMAIN="${QA_INSTANCE_SUBDOMAIN:-hosted-qa-a}"
+SUBDOMAIN="${QA_INSTANCE_SUBDOMAIN:-release-canary-a}"
 if [[ "$SUBDOMAIN" == "david010" ]]; then
   echo "render-shadow-fixture-proof refuses david010: it carries no test traffic" >&2
   exit 2

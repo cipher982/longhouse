@@ -7,9 +7,9 @@ name: Promote User Tenants
 #   gh workflow run promote-user-tenants.yml -f sha=<full sha>                       dry run first: gates + plan, sends nothing
 #   gh workflow run promote-user-tenants.yml -f sha=<full sha> -f dry_run=false      the real promotion
 #
-# Gates (scripts/ops/promote_user_tenants.py gates), all for the exact SHA: green CI; a passed Hosted Live QA receipt
-# and a passed engine-compat receipt, both recorded by a Release run (`gh workflow run release.yml -f sha=<sha> -f
-# qa=true -f engine_compat=true` makes them); a successful dogfood deployment of the SHA at least soak_hours old with
+# Gates (scripts/ops/promote_user_tenants.py gates), all for the exact SHA: green CI; a passed canary deploy and smoke
+# receipt, a passed Hosted Live QA receipt and a passed engine-compat receipt, all recorded by a Release run
+# (`gh workflow run release.yml -f sha=<sha> -f qa=true -f engine_compat=true` makes them); a successful dogfood deployment of the SHA at least soak_hours old with
 # dogfood still serving it or a descendant; and fewer than max_per_day real promotion runs in the last 24 hours, because
 # every real run restarts user tenants.
 #
@@ -17,7 +17,11 @@ name: Promote User Tenants
 # session list answers, and the first failed deploy or failed health check stops the rollout (tenants not reached stay
 # where they are; moved ones are not rolled back by this workflow, which is a person's call). A failure raises an ops alert.
 #
-# ring=canary-qa is the stand-in while there are no user tenants: the canary and QA tenants on the canary control plane.
+# ring=canary is the stand-in while there are no user tenants: the one canary tenant on the canary control plane.
+#
+# After a production rollout succeeds, the control plane's default image for new signups moves to the promoted digest
+# (a pointer-only production promotion, POST /api/deployments with no targets); the control plane's own 24 h dogfood
+# soak still applies there.
 
 run-name: Promote ${{ inputs.sha }} to ${{ inputs.ring }}${{ inputs.dry_run && ' (dry run)' || '' }}
 
@@ -29,10 +33,10 @@ on:
         required: true
         type: string
       ring:
-        description: "production = every user tenant; canary-qa = the canary and QA tenants (stand-in while there are no user tenants)"
+        description: "production = every user tenant, then the new-signup default image; canary = the canary tenant (stand-in while there are no user tenants)"
         required: true
         type: choice
-        options: [production, canary-qa]
+        options: [production, canary]
         default: production
       dry_run:
         description: "Check the gates and print the plan; send nothing"
@@ -114,7 +118,6 @@ jobs:
     env:
       CONTROL_PLANE_URL: ${{ inputs.ring == 'production' && 'https://control.longhouse.ai' || vars.HOSTED_CANARY_CONTROL_PLANE_URL }}
       CONTROL_PLANE_ADMIN_TOKEN: ${{ inputs.ring == 'production' && secrets.CONTROL_PLANE_ADMIN_TOKEN || secrets.HOSTED_CANARY_CONTROL_PLANE_ADMIN_TOKEN }}
-      RING_TENANTS: ${{ vars.HOSTED_CANARY_SUBDOMAIN }},${{ vars.HOSTED_QA_SUBDOMAIN }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -129,6 +132,9 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      - name: Resolve the canary tenant
+        if: inputs.ring == 'canary'
+        run: echo "RING_TENANTS=$(python3 scripts/ops/canary_tenant.py resolve --default '${{ vars.HOSTED_CANARY_SUBDOMAIN }}')" >> "$GITHUB_ENV"
       - name: Roll the tenants
         env:
           GH_TOKEN: ${{ github.token }}
@@ -149,7 +155,7 @@ jobs:
           SHA: ${{ needs.gates.outputs.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           # The alert row hangs off a tenant of the control plane that ran the rollout.
-          ALERT_SUBDOMAIN: ${{ inputs.ring == 'production' && vars.LONGHOUSE_DEFAULT_SUBDOMAIN || vars.HOSTED_CANARY_SUBDOMAIN }}
+          ALERT_SUBDOMAIN: ${{ inputs.ring == 'production' && vars.LONGHOUSE_DEFAULT_SUBDOMAIN || env.RING_TENANTS }}
         run: |
           python3 scripts/ops/release_health.py alert --subdomain "$ALERT_SUBDOMAIN" --check release_promote \
             --title "User-tenant promotion of ${SHA:0:12} stopped" \

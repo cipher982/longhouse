@@ -10,8 +10,9 @@
 #   terminal-truth-mutations   the 43 checks that put each known defect back and require the Terminal Truth gate to fail it
 #                              (only here and on a manual terminal-truth.yml run); the cells themselves run on every push
 #                              that changes what they measure (terminal-truth.yml)
-#   hosted-live-qa             Hosted Live QA of the newest published runtime image on the dedicated QA instance (Release
-#                              runs it only before a deploy of a dogfood-sensitive range)
+#   hosted-live-qa             Hosted Live QA of the newest published runtime image on its own disposable rh-* tenant of the
+#                              canary control plane, created for the run and deprovisioned after it (Release runs it on the
+#                              canary tenant, before a deploy of a dogfood-sensitive range)
 #   ui-sweep                   every menu on every fixture scene at desktop, wide and mobile
 #   console-served-state       stock provider CLIs against a loopback fake model, asserted on the browser-served surface
 #   lighthouse                 Lighthouse (image sizes and bundle size run in CI on every web change)
@@ -107,8 +108,9 @@ jobs:
         working-directory: web
   hosted-live-qa:
     # The newest published runtime image (`latest` moves to main's head on every release that builds one), deployed to
-    # the dedicated QA instance and put through the same checks Release runs before a sensitive deploy
-    # (.github/actions/hosted-live-qa). It fences under its own name so it never blocks a Release deployment.
+    # a tenant created for this run and put through the same checks Release runs before a sensitive deploy
+    # (.github/actions/hosted-live-qa). This job runs outside Release's concurrency group, so it never shares the
+    # canary tenant: it creates an rh-* tenant on the canary control plane and deprovisions it at the end.
     if: github.repository == 'cipher982/longhouse'
     runs-on: ci-browser
     timeout-minutes: 30
@@ -118,13 +120,7 @@ jobs:
     env:
       CONTROL_PLANE_URL: ${{ vars.HOSTED_CANARY_CONTROL_PLANE_URL }}
       CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.HOSTED_CANARY_CONTROL_PLANE_ADMIN_TOKEN }}
-      SMOKE_RUNTIME_TOKEN: ${{ secrets.HOSTED_QA_RUNTIME_TOKEN }}
-      LONGHOUSE_MACHINE_TOKEN: ${{ secrets.HOSTED_QA_RUNTIME_TOKEN }}
-      LONGHOUSE_CANARY_TOKEN: ${{ secrets.HOSTED_QA_TELEMETRY_TOKEN }}
       LONGHOUSE_TEST_PULL_TOKEN: ${{ github.token }}
-      QA_INSTANCE_SUBDOMAIN: ${{ vars.HOSTED_QA_SUBDOMAIN }}
-      QA_ARGS_BASE: "https://${{ vars.HOSTED_QA_SUBDOMAIN }}.longhouse.ai"
-      DEPLOY_CANARY_SUBDOMAIN: ${{ vars.HOSTED_CANARY_SUBDOMAIN }}
       IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/longhouse-runtime
     steps:
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
@@ -153,6 +149,7 @@ jobs:
             .github/actions/hosted-live-qa
             scripts/lib/hosted-instance.sh
             scripts/ci/wait-for-http.sh
+            scripts/ops/canary_tenant.py
             scripts/ops/image-build-identity.py
             scripts/ops/release-artifacts.py
             scripts/ops/runtime-deploy.sh
@@ -161,22 +158,45 @@ jobs:
           sparse-checkout-cone-mode: false
           fetch-depth: 1
           show-progress: false
+      # A tenant of this run alone: created on the canary control plane (host agent allows rh-*), deprovisioned in the
+      # last step whatever happened. Its device token is minted through the control plane's CI route.
+      - name: Create this run's tenant and mint its device token
+        id: tenant
+        run: |
+          set -euo pipefail
+          sub="$(python3 .qa-tools/scripts/ops/canary_tenant.py create --prefix rh)"
+          echo "NIGHTLY_TENANT=$sub" >> "$GITHUB_ENV"
+          {
+            echo "QA_INSTANCE_SUBDOMAIN=$sub"
+            echo "QA_ARGS_BASE=https://$sub.longhouse.ai"
+          } >> "$GITHUB_ENV"
+          python3 .qa-tools/scripts/ops/canary_tenant.py mint --subdomain "$sub" --device-id "ci-nightly-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --github-env LONGHOUSE_MACHINE_TOKEN
+          echo "SMOKE_RUNTIME_TOKEN=$LONGHOUSE_MACHINE_TOKEN" >> "$GITHUB_ENV"
+          echo "Nightly Hosted Live QA tenant: $sub" >> "$GITHUB_STEP_SUMMARY"
       - uses: ./.qa-tools/.github/actions/hosted-live-qa
         with:
           sha: ${{ steps.image.outputs.sha }}
           image_ref: ${{ steps.image.outputs.ref }}
           source_workflow: Provider Nightly
+      # The tenant exists for this run only. Deprovision asks the control plane worker to erase it; the job does not wait.
+      - name: Deprovision this run's tenant
+        if: always() && env.NIGHTLY_TENANT != ''
+        run: python3 .qa-tools/scripts/ops/canary_tenant.py deprovision --subdomain "$NIGHTLY_TENANT"
   smoke:
     if: github.repository == 'cipher982/longhouse'
     runs-on: ci-deploy
     timeout-minutes: 10
     env:
       CONTROL_PLANE_URL: ${{ vars.HOSTED_CANARY_CONTROL_PLANE_URL }}
-      INSTANCE_SUBDOMAIN: ${{ vars.HOSTED_CANARY_SUBDOMAIN }}
-      SMOKE_RUNTIME_TOKEN: ${{ secrets.HOSTED_CANARY_RUNTIME_TOKEN }}
       CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.HOSTED_CANARY_CONTROL_PLANE_ADMIN_TOKEN }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Resolve the canary tenant and mint a device token
+        run: |
+          set -euo pipefail
+          sub="$(python3 scripts/ops/canary_tenant.py resolve --default '${{ vars.HOSTED_CANARY_SUBDOMAIN }}')"
+          echo "INSTANCE_SUBDOMAIN=$sub" >> "$GITHUB_ENV"
+          python3 scripts/ops/canary_tenant.py mint --subdomain "$sub" --device-id "ci-nightly-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --github-env SMOKE_RUNTIME_TOKEN
       - name: Resolve hosted instance
         run: ./scripts/ci/export-hosted-instance-env.sh
       - name: Wait for the instance
@@ -188,6 +208,10 @@ jobs:
           . scripts/lib/hosted-instance.sh
           lh_hosted_require_env CONTROL_PLANE_URL CONTROL_PLANE_ADMIN_TOKEN INSTANCE_SUBDOMAIN SMOKE_RUNTIME_TOKEN
           ./scripts/qa/smoke-prod.sh
+      - name: Revoke the device token
+        if: always() && env.SMOKE_RUNTIME_TOKEN_ID != ''
+        continue-on-error: true
+        run: python3 scripts/ops/canary_tenant.py revoke --subdomain "$INSTANCE_SUBDOMAIN" --token-id "$SMOKE_RUNTIME_TOKEN_ID"
   perf:
     # Weekly. It ran daily until 2026-11-12 and every run that reached a runner in the two weeks before was green.
     needs: plan
@@ -287,12 +311,21 @@ jobs:
     if: github.repository == 'cipher982/longhouse'
     timeout-minutes: 60
     env:
-      LONGHOUSE_MACHINE_TOKEN: ${{ secrets.HOSTED_CANARY_RUNTIME_TOKEN }}
-      INSTANCE_SUBDOMAIN: ${{ vars.HOSTED_CANARY_SUBDOMAIN }}
-      LONGHOUSE_API_URL: https://${{ vars.HOSTED_CANARY_SUBDOMAIN }}.longhouse.ai
-      LONGHOUSE_QA_HOSTED_TARGET: https://${{ vars.HOSTED_CANARY_SUBDOMAIN }}.longhouse.ai
+      CONTROL_PLANE_URL: ${{ vars.HOSTED_CANARY_CONTROL_PLANE_URL }}
+      CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.HOSTED_CANARY_CONTROL_PLANE_ADMIN_TOKEN }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Resolve the canary tenant and mint a device token
+        run: |
+          set -euo pipefail
+          sub="$(python3 scripts/ops/canary_tenant.py resolve --default '${{ vars.HOSTED_CANARY_SUBDOMAIN }}')"
+          {
+            echo "INSTANCE_SUBDOMAIN=$sub"
+            echo "LONGHOUSE_API_URL=https://$sub.longhouse.ai"
+            echo "LONGHOUSE_QA_HOSTED_TARGET=https://$sub.longhouse.ai"
+          } >> "$GITHUB_ENV"
+          python3 scripts/ops/canary_tenant.py mint --subdomain "$sub" --device-id "ci-nightly-console-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --github-env LONGHOUSE_MACHINE_TOKEN
 
       - name: Validate isolated canary configuration
         run: |
@@ -304,7 +337,7 @@ jobs:
               ;;
           esac
           if [[ -z "$LONGHOUSE_MACHINE_TOKEN" ]]; then
-            echo "::error::Missing HOSTED_CANARY_RUNTIME_TOKEN; refusing unauthenticated Console coverage." >&2
+            echo "::error::No canary device token minted; refusing unauthenticated Console coverage." >&2
             exit 1
           fi
 
@@ -654,6 +687,10 @@ jobs:
               fi
             fi
           fi
+      - name: Revoke the device token
+        if: always() && env.LONGHOUSE_MACHINE_TOKEN_ID != ''
+        continue-on-error: true
+        run: python3 scripts/ops/canary_tenant.py revoke --subdomain "$INSTANCE_SUBDOMAIN" --token-id "$LONGHOUSE_MACHINE_TOKEN_ID"
       - name: Remove owned fixture state
         if: always()
         run: |

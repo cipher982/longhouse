@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""The Release workflow's QA job runs on its own instance and holds it: the invariants that keep it isolated.
+"""The Release workflow's canary and QA share one tenant, and nothing else may deploy to it meanwhile.
 
-Hosted Live QA once ran on the canary every push redeployed, and 19 of 100 runs failed because a newer commit
-replaced it mid-run. The fix is a property of the workflow, not of any script: QA targets a dedicated instance
-no other job touches, deploys the commit under test there itself, and holds it for the whole run because one
-release runs at a time and is never cancelled mid-run. A refactor that points QA back at the deploy canary, or
-lets a running release be cancelled, brings the failures back without breaking any other test, so it is pinned
-here, together with the dogfood gate order.
+Hosted Live QA once ran on a canary every push redeployed, and 19 of 100 runs failed because a newer commit
+replaced it mid-run; the fix (2026-09-30) was a second tenant. Since releases are serialized (one at a time, never
+cancelled) that reason is gone, and the two tenants are one again (2026-12-06). What keeps it safe is a property of the
+workflow, not of any script: QA runs only after the canary job of the same release, deploys the commit under test
+itself, and a running release is never cancelled; the nightly, which runs outside the release group, gets a tenant of
+its own. A refactor that lets QA start beside the canary, shares the tenant with the nightly, or lets a running release
+be cancelled, brings the failures back without breaking any other test, so it is pinned here, together with the dogfood
+gate order, the canary's self-heal and the schema_now confirmation.
 """
 
 from __future__ import annotations
@@ -51,24 +53,85 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("github.sha", concurrency, "a group that varies per commit or run excludes nothing")
         self.assertNotIn("run_id", concurrency)
 
-    def test_qa_targets_the_qa_instance_and_never_the_deploy_canary(self) -> None:
-        self.assertRegex(QA, r"QA_INSTANCE_SUBDOMAIN: \$\{\{ vars\.HOSTED_QA_SUBDOMAIN \}\}")
-        self.assertRegex(QA, r"SMOKE_RUNTIME_TOKEN: \$\{\{ secrets\.HOSTED_QA_RUNTIME_TOKEN \}\}")
-        self.assertRegex(QA, r"LONGHOUSE_MACHINE_TOKEN: \$\{\{ secrets\.HOSTED_QA_RUNTIME_TOKEN \}\}")
-        self.assertNotIn("HOSTED_CANARY_RUNTIME_TOKEN", QA)
-        # The one legitimate mention of the deploy canary is the guard that refuses to run against it.
-        mentions = re.findall(r".*HOSTED_CANARY_SUBDOMAIN.*", QA)
-        self.assertEqual(len(mentions), 1, mentions)
-        self.assertIn("DEPLOY_CANARY_SUBDOMAIN", mentions[0])
-        self.assertIn('== "${DEPLOY_CANARY_SUBDOMAIN,,}"', ACTION)
+    def test_qa_runs_after_the_canary_on_the_one_canary_tenant(self) -> None:
+        self.assertIn("needs: [plan, build, canary]", QA)
+        self.assertIn("needs.canary.result == 'success'", QA)
+        for retired in ("HOSTED_QA_SUBDOMAIN", "HOSTED_QA_RUNTIME_TOKEN", "HOSTED_QA_TELEMETRY_TOKEN", "HOSTED_CANARY_RUNTIME_TOKEN"):
+            self.assertNotIn(retired, WORKFLOW)
+        self.assertIn("canary_tenant.py resolve", QA)
+        self.assertIn("--github-env LONGHOUSE_MACHINE_TOKEN", QA)
+        self.assertIn("canary_tenant.py revoke", QA)
         self.assertIn("uses: ./.qa-tools/.github/actions/hosted-live-qa", QA)
         self.assertIn("source_workflow: Release", QA)
+        # The action only ever runs on a test tenant of the canary control plane.
+        self.assertIn("release-canary-*|rh-*) ;;", ACTION)
+        self.assertNotIn("DEPLOY_CANARY_SUBDOMAIN", ACTION)
 
-    def test_the_canary_job_never_targets_dogfood_or_the_qa_instance(self) -> None:
+    def test_a_qa_or_canary_failure_raises_an_ops_alert(self) -> None:
+        self.assertIn("--check release_qa", QA)
+        self.assertIn("--check release_canary", job("canary"))
+        self.assertRegex(QA, r"Report a QA failure\n\s+if: failure\(\)")
+        self.assertRegex(job("canary"), r"Report a canary failure\n\s+if: failure\(\)")
+
+    def test_the_canary_job_never_targets_dogfood_and_resolves_its_tenant(self) -> None:
         canary = job("canary")
-        self.assertRegex(canary, r"INSTANCE_SUBDOMAIN: \$\{\{ vars\.HOSTED_CANARY_SUBDOMAIN \}\}")
+        self.assertIn("canary_tenant.py resolve", canary)
         self.assertNotIn("LONGHOUSE_DEFAULT_SUBDOMAIN", canary)
-        self.assertNotIn("HOSTED_QA_RUNTIME_TOKEN", canary)
+        self.assertNotIn("control.longhouse.ai", canary)
+        self.assertIn("HOSTED_CANARY_CONTROL_PLANE_URL", canary)
+        tool = (ROOT / "scripts" / "ops" / "canary_tenant.py").read_text(encoding="utf-8")
+        self.assertIn("david010", tool.split("NEVER = ", 1)[1].split("\n", 1)[0])
+        self.assertIn('TEST_TENANT = re.compile(r"^(release-canary-[a-z0-9-]+|rh-[a-z0-9-]+)$")', tool)
+
+    def test_the_canary_heals_once_and_only_after_recording_why(self) -> None:
+        canary = job("canary")
+        names = step_names(canary)
+        deploy = names.index("Deploy the exact image")
+        heal = names.index("Replace the canary tenant after an infrastructure failure")
+        retry = names.index("Deploy the exact image on the new tenant (the one retry)")
+        smoke = names.index("Smoke")
+        self.assertLess(deploy, heal)
+        self.assertLess(heal, retry)
+        self.assertLess(retry, smoke)
+        # The first deploy may fail without failing the job; the heal decides, and a failed heal fails the job.
+        self.assertRegex(canary, r"id: deploy\n\s+continue-on-error: true")
+        self.assertIn("if: steps.deploy.outcome == 'failure'", canary)
+        self.assertIn("if: steps.heal.outcome == 'success'", canary)
+        # Exactly one retry: the retry step has no continue-on-error, so its failure is the job's.
+        retry_block = canary.split("id: redeploy", 1)[1].split("      # Each job mints", 1)[0]
+        self.assertNotIn("continue-on-error", retry_block)
+        self.assertIn("-canary-healed", retry_block)
+        # The smoke runs only after a deploy that worked, never after a failed heal.
+        self.assertIn("steps.deploy.outcome == 'success' || steps.redeploy.outcome == 'success'", canary)
+        # The evidence step and the alert are in the tool the heal step calls.
+        tool = (ROOT / "scripts" / "ops" / "canary_tenant.py").read_text(encoding="utf-8")
+        heal_fn = tool.split("def heal(", 1)[1].split("# --- command line", 1)[0]
+        self.assertLess(heal_fn.index("summary("), heal_fn.index("raise_alert(args)"))
+        self.assertLess(heal_fn.index("raise_alert(args)"), heal_fn.index("deprovision(name"))
+        self.assertIn("startswith(CANARY_PREFIX)", heal_fn)
+
+    def test_the_canary_records_a_receipt_the_promotion_reads(self) -> None:
+        canary = job("canary")
+        self.assertIn("ci_receipts.py put canary", canary)
+        self.assertIn("longhouse.canary-deploy.v1", canary)
+        self.assertIn("job.status == 'success' && 'passed' || 'failed'", canary)
+
+    def test_the_nightly_gets_its_own_disposable_tenant_and_never_the_canary(self) -> None:
+        nightly = (ROOT / ".github" / "workflows" / "provider-nightly.yml").read_text(encoding="utf-8")
+        qa = re.search(r"^  hosted-live-qa:\n((?:    .*\n|\n)+)", nightly, re.MULTILINE).group(1)
+        self.assertIn("canary_tenant.py create --prefix rh", qa)
+        self.assertIn("canary_tenant.py deprovision", qa)
+        self.assertRegex(qa, r"Deprovision this run's tenant\n\s+if: always\(\)")
+        self.assertNotIn("HOSTED_CANARY_SUBDOMAIN", qa)
+        self.assertNotIn("HOSTED_QA", nightly)
+
+    def test_schema_now_needs_todays_date_as_a_second_input(self) -> None:
+        self.assertIn("schema_now_confirm:", WORKFLOW)
+        self.assertIn('--schema-now --schema-now-confirm "$SCHEMA_NOW_CONFIRM"', WORKFLOW)
+        plan = (ROOT / "scripts" / "ops" / "release_plan.py").read_text(encoding="utf-8")
+        self.assertIn("require_schema_now_confirmation(schema_now, schema_now_confirm)", plan)
+        skill = (ROOT / ".agents" / "skills" / "zerg-ship" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Agents never dispatch `schema_now`", skill)
 
     def test_qa_deploys_the_exact_commit_before_it_measures_anything(self) -> None:
         names = ACTION_STEPS

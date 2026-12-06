@@ -937,6 +937,7 @@ validate-ops-scripts: ## @internal Ops script contracts (backup/restore retentio
 	@python3 scripts/tests/engine-compat-receipt.test.py
 	@python3 scripts/tests/promote-machine-release.test.py
 	@python3 scripts/tests/promote-user-tenants.test.py
+	@python3 scripts/tests/canary-tenant.test.py
 	@cd server && uv run python ../scripts/tests/testflight.test.py
 	@python3 scripts/tests/ios-upload-preconditions.test.py
 	@python3 scripts/tests/ci-profile.test.py
@@ -1237,7 +1238,7 @@ qa-live: ## Authenticated hosted browser smoke plus the separate binding audit
 hosted-shipper-mixed-bench: ## Hosted mixed live/archive ingest bench
 	@./scripts/qa/hosted-shipper-mixed-bench.sh
 
-render-shadow-proof: ## Ship every engine transcript fixture to a hosted QA host and require its render shadow to match (SMOKE_RUNTIME_TOKEN; QA_INSTANCE_SUBDOMAIN=hosted-qa-a)
+render-shadow-proof: ## Ship every engine transcript fixture to a hosted QA host and require its render shadow to match (SMOKE_RUNTIME_TOKEN; QA_INSTANCE_SUBDOMAIN=release-canary-a)
 	@./scripts/qa/render-shadow-fixture-proof.sh
 
 cold-open-probe: ## Time a cold first click from Timeline into a session (production build, fixture API, throttled link; ARGS="--runs=5 --settle-ms=0")

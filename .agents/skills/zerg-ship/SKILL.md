@@ -21,8 +21,8 @@ except for a schema range.
 |---|---|---|
 | Dogfood | the maintainer's own tenant | every `main` push that changes a runtime input, as soon as its image is built (fast lane). A schema range waits for green CI and the canary first (schema lane) |
 | Machines | the engine and CLI on cube-ws and cinder | follow the commit dogfood serves within a minute (`make dogfood-autorefresh`), rebuilding only when something a CLI release ships changed |
-| Canary | `release-canary-a` | every push that changes a runtime input, beside dogfood |
-| QA (not a ring) | `hosted-qa-a` | Release runs Hosted Live QA there when the range touches a dogfood-sensitive path |
+| Canary | the one canary tenant (newest active `release-canary-*` on the canary control plane; `canary_tenant.py resolve`) | every push that changes a runtime input, beside dogfood |
+| QA (not a ring) | the same canary tenant, after the canary job of the same release | Release runs Hosted Live QA there when the range touches a dogfood-sensitive path. The nightly QA gets its own disposable `rh-*` tenant instead |
 | User tenants | every tenant except dogfood and demo | only the manual Promote User Tenants workflow (below); Release never moves them |
 | Packages | PyPI, binaries, notarized DMG | Cut Release, nightly, when something that ships changed. Nobody waits on it |
 
@@ -43,7 +43,9 @@ quiet window (repository variable `DOGFOOD_SCHEMA_WINDOW`, default
 `02:00-06:00 America/Chicago`) the run summary says "Schema deploy to dogfood is WAITING",
 the canary still runs, the schema-lane job is skipped, and `schema-window.yml` dispatches the
 release inside the window. To deploy one now:
-`gh workflow run release.yml -f sha=<sha> -f dogfood=true -f schema_now=true`. While such a
+`gh workflow run release.yml -f sha=<sha> -f dogfood=true -f schema_now=true -f schema_now_confirm=<today's UTC date, YYYY-MM-DD>`
+(without the date Plan fails). **Agents never dispatch `schema_now`; only David does**, because it stops david010
+outside the quiet window. While such a
 range is unserved, newer fast-lane commits wait behind it too (dogfood never moves past an
 unserved schema change). The control plane
 rolls back an image that fails readiness. A red main after a fast deploy is fixed
@@ -152,14 +154,21 @@ no `pgrep`/`curl` loops. `gh api rate_limit` is free.
   `-f qa=true`). It records passed, superseded or failed; dogfood proceeds only on
   `passed`.
 - `make qa-live` is not a developer command; it refuses personal and dogfood
-  targets and needs a dedicated QA instance and token.
+  targets and needs a canary-control-plane test tenant and a device token for it.
+- If the canary deploy fails for an infrastructure reason (paused or ineligible target, host-agent or read timeout),
+  the Release job records the evidence in its summary, raises an ops alert, replaces the canary tenant once
+  (`scripts/ops/canary_tenant.py heal`) and retries the deploy once; a second failure, or a failure that looks like
+  the image's, fails the job. The replacement has a new `release-canary-<stamp>` name (names are never reused);
+  every workflow resolves the newest active one itself. Set the repository variable `HOSTED_CANARY_SUBDOMAIN` to it
+  afterwards so `make deploy-status` and the ship monitor read the right host. It never applies to david010.
 
 ## Promoting to user tenants
 
 `gh workflow run promote-user-tenants.yml -f sha=<full sha>` is a dry run (gates and plan);
-add `-f dry_run=false` to move tenants, `-f ring=canary-qa` to run the same machinery
-over the canary and QA tenants while there are no user tenants. It refuses unless the
-exact SHA has green CI, a passed Hosted Live QA receipt, a passed engine-compat receipt,
+add `-f dry_run=false` to move tenants (a production run then also moves the control plane's default image for new
+signups to the promoted digest), `-f ring=canary` to run the same machinery
+over the canary tenant while there are no user tenants. It refuses unless the
+exact SHA has green CI, a passed canary deploy and smoke receipt, a passed Hosted Live QA receipt, a passed engine-compat receipt,
 a 24 h soak on dogfood (`soak_hours`) and fewer than two real promotion runs in the last
 24 h (`max_per_day`). The receipts come from `gh workflow run release.yml -f sha=<sha> -f
 qa=true -f engine_compat=true`; the refusal prints the command. It moves tenants two at a

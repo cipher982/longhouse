@@ -1,6 +1,7 @@
-# ROLE: Hosted Live QA of one runtime image on the dedicated QA instance (HOSTED_QA_SUBDOMAIN, a tenant of the canary
-# control plane that only this check deploys to). Deploys the exact image, runs the live QA (with the rail
-# state-propagation gate, e2e/tests/live/state-propagation.spec.ts), the shipper bench (on the image's own engine) and
+# ROLE: Hosted Live QA of one runtime image on a test tenant of the canary control plane: the canary tenant itself in
+# Release (the canary job deploys first and a release is one at a time, so nothing else deploys to it meanwhile), or a
+# disposable `rh-*` tenant of its own in the nightly (which runs outside the release group). Deploys the exact image,
+# runs the live QA (with the rail state-propagation gate, e2e/tests/live/state-propagation.spec.ts), the shipper bench (on the image's own engine) and
 # the cohort journey, and decides passed, superseded or failed against the instance's deployment receipts
 # (scripts/qa/hosted-qa-verdict.py). A failed verdict fails the step.
 #
@@ -11,9 +12,9 @@
 # current tooling checked out at `.qa-tools` (sparse, including this action), the job env below (a composite action
 # sees no `secrets` or `vars`), and then `uses: ./.qa-tools/.github/actions/hosted-live-qa`.
 #   env: CONTROL_PLANE_URL, CONTROL_PLANE_ADMIN_TOKEN, SMOKE_RUNTIME_TOKEN, LONGHOUSE_MACHINE_TOKEN (the QA token),
-#        LONGHOUSE_TEST_PULL_TOKEN, QA_INSTANCE_SUBDOMAIN, QA_ARGS_BASE, DEPLOY_CANARY_SUBDOMAIN
+#        LONGHOUSE_TEST_PULL_TOKEN, QA_INSTANCE_SUBDOMAIN, QA_ARGS_BASE
 name: Hosted Live QA
-description: Deploy an image to the QA instance, run the hosted live QA against it and decide a verdict
+description: Deploy an image to a canary-control-plane test tenant, run the hosted live QA against it and decide a verdict
 inputs:
   sha:
     description: "Full SHA of the commit the image was built from (the tests come from it)"
@@ -31,19 +32,16 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Validate the dedicated QA instance
-      env:
-        DEPLOY_CANARY_SUBDOMAIN: ${{ env.DEPLOY_CANARY_SUBDOMAIN }}
+    - name: Validate the QA tenant
       shell: bash
       run: |
         set -euo pipefail
+        # Only a test tenant of the canary control plane: never dogfood, demo or a user's tenant.
         case "${QA_INSTANCE_SUBDOMAIN,,}" in
-          ""|david010|demo|dogfood|personal)
-            echo "::error::Configure a dedicated HOSTED_QA_SUBDOMAIN; refusing personal dogfood or demo." >&2; exit 1 ;;
+          release-canary-*|rh-*) ;;
+          *)
+            echo "::error::QA runs on a release-canary-* or rh-* tenant, not '${QA_INSTANCE_SUBDOMAIN}'; refusing." >&2; exit 1 ;;
         esac
-        if [[ "${QA_INSTANCE_SUBDOMAIN,,}" == "${DEPLOY_CANARY_SUBDOMAIN,,}" ]]; then
-          echo "::error::HOSTED_QA_SUBDOMAIN is the deploy canary ($DEPLOY_CANARY_SUBDOMAIN); QA needs its own instance." >&2; exit 1
-        fi
         for name in CONTROL_PLANE_URL CONTROL_PLANE_ADMIN_TOKEN SMOKE_RUNTIME_TOKEN LONGHOUSE_MACHINE_TOKEN; do
           [[ -n "${!name}" ]] || { echo "::error::Missing required QA configuration: $name" >&2; exit 1; }
         done
@@ -74,8 +72,8 @@ runs:
       shell: bash
       run: echo "image=$(python3 scripts/qa/test-isolation.py --prepare)" >> "$GITHUB_OUTPUT"
 
-    # Deploy the exact image under test to the QA instance and hold it for the run: this job is the only thing
-    # that deploys here, one release at a time.
+    # Deploy the exact image under test to the QA tenant and hold it for the run: in Release the canary job has just
+    # deployed the same image (this is then a no-op receipt) and nothing else deploys here, one release at a time.
     - name: Deploy the image under test to the QA instance
       id: deploy_qa
       env:

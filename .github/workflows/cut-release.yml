@@ -126,6 +126,8 @@ jobs:
       DRY_RUN: ${{ inputs.dry_run == true }}
       CANDIDATE_REF: cut-release/${{ needs.plan.outputs.version }}
       CANARY_HEALTH_URL: https://${{ vars.HOSTED_CANARY_SUBDOMAIN || 'release-canary-a' }}.longhouse.ai/api/health
+      CONTROL_PLANE_URL: ${{ vars.HOSTED_CANARY_CONTROL_PLANE_URL }}
+      CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.HOSTED_CANARY_CONTROL_PLANE_ADMIN_TOKEN }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -134,6 +136,13 @@ jobs:
           show-progress: false
       - uses: ./.github/actions/setup-gh
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+
+      # The canary is the newest active release-canary-* tenant (the Release workflow replaces it after an
+      # infrastructure failure); the variable is only the fallback.
+      - name: Resolve the canary tenant
+        run: |
+          sub="$(python3 scripts/ops/canary_tenant.py resolve --default '${{ vars.HOSTED_CANARY_SUBDOMAIN }}')"
+          echo "CANARY_HEALTH_URL=https://${sub}.longhouse.ai/api/health" >> "$GITHUB_ENV"
 
       # A branch at exactly the candidate: Launch Gate is dispatched on it when the candidate has no run of its own
       # (its push trigger is path-filtered). Pushed with this run's token, so it starts nothing by itself.

@@ -2,11 +2,12 @@
 """Decisions and the rollout for the Promote User Tenants workflow (.github/workflows/promote-user-tenants.yml).
 
   promote_user_tenants.py gates --sha SHA [--soak-hours 24] [--max-per-day 2] [--run-id N]
-  promote_user_tenants.py roll  --sha SHA --ring production|canary-qa [--batch-size 2] [--dry-run]
+  promote_user_tenants.py roll  --sha SHA --ring production|canary [--batch-size 2] [--dry-run]
 
 `gates` refuses unless SHA has, all on exactly this commit:
   - green CI (contract-first-ci.yml);
-  - a passed Hosted Live QA verdict (receipt `hosted-qa`, written by the Release run);
+  - a passed canary deploy and smoke (receipt `canary`) and a passed Hosted Live QA verdict (receipt `hosted-qa`), both
+    written by the Release run, both on the one canary tenant;
   - a passed engine-compat receipt (previous released engine and facade against this server);
   - a successful dogfood deployment of SHA on the production control plane at least --soak-hours old, and dogfood
     still serving SHA or a descendant of it;
@@ -17,10 +18,14 @@ vouch for who wrote an object (ci_receipts.py).
 `roll` moves the user tenants of one ring to SHA's image, `--batch-size` at a time, and after each tenant's switch
 polls GET /api/health/served (release_health.py) until the session list answers. The first failed deploy or failed
 health check stops the rollout: tenants not yet reached stay on their image, tenants already moved are left where
-they are (a rollback is `make rollback` or a Release rollback, a person's decision). It touches only the control
+they are (a rollback is `make rollback` or a Release rollback, a person's decision). When every tenant of the
+`production` ring moved (or there were none), it then moves the control plane's default image for new signups to
+SHA's digest: a pointer-only production promotion, POST /api/deployments with `production_promotion` and an
+explicitly empty target list (the control plane enforces its own 24 h dogfood soak there). It touches only the control
 plane in CONTROL_PLANE_URL. Rings:
   production   every active tenant on the production control plane except dogfood and demo tenants
-  canary-qa    the canary and QA tenants on the canary control plane (the stand-in while there are no user tenants)
+  canary    the canary tenant on the canary control plane (the stand-in while there are no user tenants); the
+               default image for new signups is not moved
 --dry-run lists the plan and sends nothing.
 
 Exit 0 on success, 1 on a refusal or a failed rollout.
@@ -31,8 +36,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from datetime import datetime
 from datetime import timedelta
@@ -122,6 +129,11 @@ def check_gates(
     problems: list[str] = []
     if plan.ci_state(sha) != "success":
         problems.append(f"CI is not green on {sha[:12]}")
+    canary = receipt_from_release("canary", sha, store=store, github=github)
+    if not canary or (canary["body"] or {}).get("verdict") != "passed":
+        problems.append(
+            f"no passed canary deploy and smoke receipt for {sha[:12]}: run `gh workflow run release.yml -f sha={sha}`"
+        )
     qa = receipt_from_release("hosted-qa", sha, store=store, github=github)
     if not qa or (qa["body"] or {}).get("verdict") != "passed":
         problems.append(
@@ -213,6 +225,71 @@ def roll(
     return moved, []
 
 
+def control_plane_post(path: str, body: dict[str, Any], key: str) -> tuple[int, Any]:
+    request = urllib.request.Request(
+        os.environ["CONTROL_PLANE_URL"].rstrip("/") + path,
+        data=json.dumps(body).encode(),
+        method="POST",
+        headers={
+            "X-Admin-Token": os.environ["CONTROL_PLANE_ADMIN_TOKEN"],
+            "Content-Type": "application/json",
+            "Idempotency-Key": key,
+            "User-Agent": "longhouse-release/1",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310 - fixed control plane URL
+            return response.status, json.load(response)
+    except urllib.error.HTTPError as exc:
+        try:
+            return exc.code, json.load(exc)
+        except ValueError:
+            return exc.code, {}
+
+
+def image_digest(sha: str) -> str:
+    """IMAGE@sha256:... of the image Release built for SHA (the tag is looked up once; the pointer stores the digest)."""
+    out = subprocess.run(
+        ["docker", "buildx", "imagetools", "inspect", f"{IMAGE}:{sha}", "--format", "{{.Manifest.Digest}}"],
+        capture_output=True, text=True,
+    )
+    digest = out.stdout.strip()
+    if out.returncode != 0 or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise RuntimeError(f"cannot resolve {IMAGE}:{sha} to a digest: {out.stderr.strip()[:200]}")
+    return f"{IMAGE}@{digest}"
+
+
+def move_default_pointer(
+    sha: str,
+    *,
+    post: Callable[[str, dict[str, Any], str], tuple[int, Any]],
+    resolve: Callable[[str], str],
+    run_id: str,
+    attempt: str,
+    run_number: int,
+) -> str:
+    """Point new signups at SHA's image: a pointer-only production promotion (no targets). Returns the image moved to."""
+    image = resolve(sha)
+    status, body = post(
+        "/api/deployments",
+        {
+            "image": image,
+            "production_promotion": True,
+            "ready": True,
+            "target_subdomains": [],
+            "source_sha": sha,
+            "source_workflow": "Promote User Tenants",
+            "source_order": run_number,
+            "qualification_id": f"promote-{run_id}-{attempt}",
+            "reason": f"default image for new signups moves to the promoted {sha}",
+        },
+        f"promote-{run_id}-{attempt}-default-pointer",
+    )
+    if status != 200 or body.get("status") != "success":
+        raise RuntimeError(f"the control plane did not move the new-signup default to {image}: HTTP {status} {body}")
+    return image
+
+
 def deploy_tenant(subdomain: str, sha: str) -> bool:
     env = {
         **os.environ,
@@ -274,7 +351,7 @@ def cmd_gates(args: argparse.Namespace) -> int:
         for problem in problems:
             print(f"  - {problem}", file=sys.stderr)
         return 1
-    print(f"promote: {sha} has green CI, Hosted Live QA and engine-compat, has soaked {args.soak_hours:g} h on dogfood, and the daily limit allows it")
+    print(f"promote: {sha} has green CI, a passed canary deploy and smoke, Hosted Live QA and engine-compat, has soaked {args.soak_hours:g} h on dogfood, and the daily limit allows it")
     return 0
 
 
@@ -282,30 +359,46 @@ def cmd_roll(args: argparse.Namespace) -> int:
     sha = plan.paths.resolve(ROOT, args.sha)
     excluded = {plan.DOGFOOD.lower()}
     allowed = {name.lower() for name in (os.environ.get("RING_TENANTS") or "").split(",") if name.strip()}
-    if args.ring == "canary-qa" and not allowed:
-        print("promote: ring canary-qa needs RING_TENANTS (the canary and QA subdomains)", file=sys.stderr)
+    if args.ring == "canary" and not allowed:
+        print("promote: ring canary needs RING_TENANTS (the canary subdomain)", file=sys.stderr)
         return 1
     instances = control_plane_get("/api/instances").get("instances", [])
     tenants = select_tenants(instances, ring=args.ring, excluded=excluded, allowed=allowed)
     print(f"promote: {sha} to ring {args.ring}: {len(tenants)} tenant(s) in batches of {args.batch_size}: "
           f"{', '.join(t['subdomain'] for t in tenants) or 'none'}")
+    moves_default = args.ring == "production"
     if args.dry_run:
+        if moves_default:
+            print(f"promote: after the last tenant moves, the default image for new signups would move to {IMAGE}:{sha[:12]} "
+                  "(pointer-only production promotion)")
         print("promote: dry run, nothing sent")
         return 0
+    moved: list[str] = []
+    failed: list[str] = []
     if not tenants:
         print("promote: no tenants in this ring; nothing to move")
-        return 0
-    moved, failed = roll(
-        tenants,
-        batch_size=args.batch_size,
-        deploy=lambda subdomain: deploy_tenant(subdomain, sha),
-        healthy=lambda tenant: tenant_healthy(tenant, sha, args.health_budget),
-    )
+    else:
+        moved, failed = roll(
+            tenants,
+            batch_size=args.batch_size,
+            deploy=lambda subdomain: deploy_tenant(subdomain, sha),
+            healthy=lambda tenant: tenant_healthy(tenant, sha, args.health_budget),
+        )
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     lines = [f"### Promoted {sha[:12]} to {args.ring}", f"- moved and healthy: {', '.join(moved) or 'none'}"]
     if failed:
         left = [t["subdomain"] for t in tenants if t["subdomain"] not in moved and t["subdomain"] not in failed]
         lines += [f"- STOPPED at: {', '.join(failed)}", f"- not reached: {', '.join(left) or 'none'}"]
+    elif moves_default:
+        image = move_default_pointer(
+            sha,
+            post=control_plane_post,
+            resolve=image_digest,
+            run_id=os.environ.get("GITHUB_RUN_ID", "local"),
+            attempt=os.environ.get("GITHUB_RUN_ATTEMPT", "1"),
+            run_number=int(os.environ.get("GITHUB_RUN_NUMBER", "1")),
+        )
+        lines.append(f"- new signups now start on `{image}`")
     print("\n".join(lines))
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
@@ -324,7 +417,7 @@ def main(argv: list[str] | None = None) -> int:
     gates.set_defaults(run=cmd_gates)
     rolling = sub.add_parser("roll")
     rolling.add_argument("--sha", required=True)
-    rolling.add_argument("--ring", choices=("production", "canary-qa"), required=True)
+    rolling.add_argument("--ring", choices=("production", "canary"), required=True)
     rolling.add_argument("--batch-size", type=int, default=2)
     rolling.add_argument("--health-budget", type=int, default=300)
     rolling.add_argument("--dry-run", action="store_true")

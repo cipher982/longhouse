@@ -243,9 +243,21 @@ class SchemaWindowTests(RepoFixture):
         self.assertEqual(result["window"], rp.SCHEMA_WINDOW_DEFAULT)
 
     def test_the_explicit_flag_and_the_open_window_deploy_it(self):
-        self.assertEqual(self.plan_outside_window("schema", schema_now=True)["hold"], "false")
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        self.assertEqual(self.plan_outside_window("schema", schema_now=True, schema_now_confirm=today)["hold"], "false")
         with mock.patch.object(rp, "ci_state", lambda s: "success"):  # setUp's window_open says open
             self.assertEqual(rp.plan(self.shas["schema"], True, False, wait_ci=600)["hold"], "false")
+
+    def test_schema_now_without_todays_utc_date_fails_plan_with_a_clear_message(self):
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        for confirm in ("", "2020-01-01", "yes", today[:-1]):
+            with self.assertRaises(ValueError) as caught:
+                self.plan_outside_window("schema", schema_now=True, schema_now_confirm=confirm)
+            self.assertIn(f"schema_now_confirm set to today's UTC date ({today})", str(caught.exception))
+            self.assertIn("Only David dispatches schema_now", str(caught.exception))
+        # Without schema_now the confirmation is irrelevant, and a stray one is harmless.
+        self.assertEqual(self.plan_outside_window("schema", schema_now_confirm="junk")["hold"], "true")
+        self.assertEqual(rp.main(["plan", "--sha", self.shas["schema"], "--dogfood", "--schema-now"]), 1)
 
     def test_a_fast_range_and_a_rollback_never_wait_for_the_window(self):
         self.served = self.shas["docs"]
