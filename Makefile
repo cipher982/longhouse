@@ -890,6 +890,7 @@ validate-dogfood-runtime: ## @internal Dogfood runtime helper regression tests
 	@python3 scripts/tests/ci-receipts.test.py
 	@python3 scripts/tests/terminal-truth-cover.test.py
 	@python3 scripts/tests/release-plan.test.py
+	@python3 scripts/tests/release-health.test.py
 	@python3 scripts/tests/remote.test.py
 
 validate-terminal-truth-ci: ## @internal Terminal-truth CI lane: pinned provider versions, verdict script, workflow shape

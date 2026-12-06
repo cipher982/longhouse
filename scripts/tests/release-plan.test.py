@@ -46,6 +46,8 @@ class PlanTests(unittest.TestCase):
         commit("plain-store", "server/zerg/catalogd/store.py")
         (self.repo / "server/zerg/catalogd/store.py").write_text('FOO_PASS_GENERATION = "foo-v1"\n')
         commit("generation")
+        commit("engine-tests", "engine/tests/a.rs", "engine/README.md")
+        commit("engine-src", "engine/src/codex_exec.rs")
         patches = [
             mock.patch.object(rp, "ROOT", self.repo),
             mock.patch.object(rp, "FILTERS", ROOT / ".github" / "path-filters.yml"),
@@ -127,6 +129,62 @@ class PlanTests(unittest.TestCase):
     def test_a_sensitive_path_runs_qa_beside_a_fast_deploy(self):
         result = rp.plan(self.shas["auth"], True, False)
         self.assertEqual((result["deploy"], result["sensitive"], result["gated"]), ("true", "true", "false"))
+
+    def test_engine_files_outside_the_image_binary_restart_nothing(self):
+        self.served = self.shas["generation"]
+        result = rp.plan(self.shas["engine-tests"], True, False)
+        self.assertEqual(result["deploy"], "false")
+        self.assertIn("no runtime input changed", result["reason"])
+
+    def test_engine_source_still_restarts_because_the_normalizer_cannot_be_narrowed(self):
+        self.served = self.shas["engine-tests"]
+        self.assertEqual(rp.plan(self.shas["engine-src"], True, False)["deploy"], "true")
+        # tests-only plus source in one range: the source decides.
+        self.served = self.shas["generation"]
+        self.assertEqual(rp.plan(self.shas["engine-src"], True, False)["deploy"], "true")
+
+    def test_a_web_only_range_still_deploys(self):
+        self.served = self.shas["docs"]
+        self.assertEqual(rp.plan(self.shas["web"], True, False)["deploy"], "true")
+
+    def test_a_burst_of_pushes_becomes_one_release(self):
+        self.served = self.shas["docs"]
+        # The older push's release sees the newer push's release and stands down; the newest finds none and deploys.
+        with mock.patch.object(rp, "newer_release_commit", lambda sha: self.shas["auth"]), mock.patch.object(rp.time, "sleep"):
+            old = rp.plan(self.shas["web"], True, False, settle=300)
+        self.assertEqual(old["deploy"], "false")
+        self.assertIn("superseded", old["reason"])
+        clock = iter([0, 100, 200, 300])
+        with mock.patch.object(rp, "newer_release_commit", lambda sha: None), mock.patch.object(rp.time, "sleep") as sleep, \
+             mock.patch.object(rp.time, "monotonic", lambda: next(clock)):
+            newest = rp.plan(self.shas["auth"], True, False, settle=300)
+        self.assertEqual(newest["deploy"], "true")
+        self.assertTrue(sleep.called)
+
+    def test_nothing_to_settle_for_and_nothing_settled_by_hand(self):
+        self.served = self.shas["base"]
+        with mock.patch.object(rp, "newer_release_commit", lambda sha: self.fail("no deploy, no settle")):
+            self.assertEqual(rp.plan(self.shas["docs"], True, False, settle=300)["deploy"], "false")
+        # A rollback is explicit and never waits.
+        with mock.patch.object(rp, "newer_release_commit", lambda sha: self.fail("a rollback never settles")):
+            self.assertEqual(rp.plan(self.shas["web"], True, True, settle=300)["deploy"], "true")
+
+    def test_a_failed_lookup_releases_rather_than_stalls(self):
+        self.served = self.shas["docs"]
+        def boom(sha):
+            raise RuntimeError("gh down")
+        with mock.patch.object(rp, "newer_release_commit", boom):
+            self.assertEqual(rp.plan(self.shas["web"], True, False, settle=300)["deploy"], "true")
+
+    def test_a_bot_commit_without_a_release_run_does_not_supersede(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.shas["engine-src"])
+        with mock.patch.object(rp.subprocess, "run", wraps=subprocess.run), \
+             mock.patch.object(rp, "gh_json", lambda *a: {"workflow_runs": []}):
+            self.assertIsNone(rp.newer_release_commit(self.shas["generation"]))
+        with mock.patch.object(rp, "gh_json", lambda *a: {"workflow_runs": [{"conclusion": "cancelled"}]}):
+            self.assertIsNone(rp.newer_release_commit(self.shas["generation"]))
+        with mock.patch.object(rp, "gh_json", lambda *a: {"workflow_runs": [{"conclusion": None}]}):
+            self.assertEqual(rp.newer_release_commit(self.shas["generation"]), self.shas["engine-tests"])
 
     def test_runtime_image_globs_come_from_the_path_filters(self):
         globs = rp.runtime_image_globs()

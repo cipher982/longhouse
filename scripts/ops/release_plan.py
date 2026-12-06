@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Decisions for the Release workflow (.github/workflows/release.yml).
 
-  release_plan.py plan --sha SHA [--dogfood] [--rollback] [--wait-ci SECONDS]
+  release_plan.py plan --sha SHA [--dogfood] [--rollback] [--wait-ci SECONDS] [--settle SECONDS]
   release_plan.py terminal-truth --commit COMMIT [--wait SECONDS]
 
 `plan` decides, for one exact commit, whether a release has anything to do and which gates apply. It reads
@@ -24,6 +24,11 @@ $GITHUB_OUTPUT (or stdout) and prints the same as JSON:
 Without --dogfood the release is canary-only and needs green CI: deploy is true, no gate applies.
 --wait-ci waits up to SECONDS for CI on SHA to go green when the range is gated (a push-triggered release); a
 failed CI run ends the wait at once.
+
+--settle (push-triggered releases only) holds a release that would deploy for up to SECONDS and ends it as
+"superseded" the moment a newer main commit has a Release run of its own: that run diffs from what dogfood serves,
+so it carries this commit, and a burst of pushes becomes one deploy and one restart. Manual dispatch and rollback
+never settle. If the lookup fails the release goes ahead.
 
 Exit 0 on a decision (including "nothing to do"), 1 when it could not decide (dogfood unreadable, a lookup failed):
 a red run is worth a look, a skipped deploy is not.
@@ -114,9 +119,49 @@ def runtime_image_globs(filters: Path = FILTERS) -> list[str]:
     return globs
 
 
+# Under engine/ (a runtime_image input only because the image builds the engine as the Runtime Host's normalizer),
+# these cannot change that binary: tests and docs are not compiled into it and the helm assets' own tests do not run
+# in it. Everything else under engine/ restarts dogfood. The binary is one crate and the normalizer reaches 107 of its
+# 134 top-level modules (measured 2026-12-06), and its build identity embeds the commit, so no narrower path list or
+# binary comparison is both safe and useful; coalescing (--settle) is what absorbs engine-only bursts.
+ENGINE_NOT_IN_IMAGE_BINARY = ["engine/tests/**", "engine/**/*.md", "engine/assets/*.test.ts"]
+
+
 def runtime_changed(base: str, head: str) -> bool:
     patterns = [paths.compile_glob(g) for g in runtime_image_globs()]
-    return any(p.fullmatch(name) for name in paths.changed_paths(ROOT, base, head) for p in patterns)
+    skip = [paths.compile_glob(g) for g in ENGINE_NOT_IN_IMAGE_BINARY]
+    return any(
+        any(p.fullmatch(name) for p in patterns) and not any(p.fullmatch(name) for p in skip)
+        for name in paths.changed_paths(ROOT, base, head)
+    )
+
+
+def newer_release_commit(sha: str) -> str | None:
+    """A main commit after `sha` that has a Release run of its own (a bot commit pushed with GITHUB_TOKEN starts none)."""
+    subprocess.run(["git", "-C", str(ROOT), "fetch", "--quiet", "origin", "main"], capture_output=True)
+    newer = paths.git(ROOT, "rev-list", "--reverse", f"{sha}..origin/main", check=False).split()
+    for commit in newer[:50]:
+        runs = (gh_json("api", f"repos/{REPO}/actions/workflows/release.yml/runs?head_sha={commit}&event=push&per_page=5")
+                or {}).get("workflow_runs") or []
+        if any(run.get("conclusion") != "cancelled" for run in runs):
+            return commit
+    return None
+
+
+def settle_superseded(sha: str, seconds: int) -> str | None:
+    """Wait up to `seconds` for a newer main commit with its own Release run; return it, or None when none came."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            newer = newer_release_commit(sha)
+        except RuntimeError as exc:
+            log(f"cannot look for a newer push ({exc}); releasing {sha[:12]}")
+            return None
+        if newer:
+            return newer
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(30)
 
 
 def ci_green(sha: str) -> bool:
@@ -148,7 +193,7 @@ def wait_ci_green(sha: str, wait: int) -> bool:
         time.sleep(60)
 
 
-def plan(sha: str, dogfood: bool, rollback: bool, wait_ci: int = 0) -> dict:
+def plan(sha: str, dogfood: bool, rollback: bool, wait_ci: int = 0, settle: int = 0) -> dict:
     sha = paths.resolve(ROOT, sha)
     result = {"sha": sha, "deploy": "true", "gated": "false", "schema": "", "sensitive": "false", "tt_commit": "",
               "served": ""}
@@ -174,6 +219,11 @@ def plan(sha: str, dogfood: bool, rollback: bool, wait_ci: int = 0) -> dict:
                 "reason": f"{sha[:12]} does not contain {served[:12]}, which {DOGFOOD} serves; never moves dogfood backwards or sideways"}
     if not runtime_changed(served, sha):
         return {**result, "deploy": "false", "reason": f"no runtime input changed in {served[:12]}..{sha[:12]}"}
+    if settle:
+        newer = settle_superseded(sha, settle)
+        if newer:
+            return {**result, "deploy": "false",
+                    "reason": f"superseded: main has moved to {newer[:12]}, whose release carries {sha[:12]}"}
     sensitive = paths.has_sensitive_paths(ROOT, served, sha)
     tt = paths.newest_live_preview_commit(ROOT, served, sha) or ""
     schema = paths.schema_changes(ROOT, served, sha)
@@ -244,13 +294,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dogfood", action="store_true")
     p.add_argument("--rollback", action="store_true")
     p.add_argument("--wait-ci", type=int, default=0, help="seconds a gated range waits for green CI on SHA")
+    p.add_argument("--settle", type=int, default=0, help="seconds a push-triggered release waits for a newer push")
     t = sub.add_parser("terminal-truth")
     t.add_argument("--commit", required=True)
     t.add_argument("--wait", type=int, default=0)
     args = parser.parse_args(argv)
     try:
         if args.command == "plan":
-            emit(plan(args.sha, args.dogfood, args.rollback, args.wait_ci))
+            emit(plan(args.sha, args.dogfood, args.rollback, args.wait_ci, args.settle))
             return 0
         return wait_terminal_truth(paths.resolve(ROOT, args.commit), args.wait)
     except (RuntimeError, ValueError) as exc:

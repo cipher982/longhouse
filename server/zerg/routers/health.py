@@ -4,8 +4,10 @@ Extracted from main.py — these probe endpoints are logically separate
 from the app factory and router registration.
 """
 
+import asyncio
 import hmac
 import os
+import time
 from pathlib import Path
 
 from fastapi import APIRouter
@@ -158,6 +160,47 @@ def health_db(request: Request):
         return {"status": "ready", "catalog": ping} if trusted else {"status": "ready"}
     except Exception:
         return JSONResponse(status_code=503, content={"status": "error", "detail": "Catalog connection failed"})
+
+
+_SERVED_HEALTH_TTL_SECONDS = 5.0
+_served_health_lock: asyncio.Lock | None = None
+_served_health_cache: tuple[float, int, dict] | None = None
+
+
+@router.get("/health/served", operation_id="health_served_check", include_in_schema=False)
+async def health_served():
+    """Run the reads a timeline page and a session page run, and say only whether they worked.
+
+    /health can say healthy while the catalog is still repairing and every session list answers 503 (the window
+    after a cutover). The Release workflow polls this after dogfood reopens. It reads one session in-process, as
+    its owner, and returns a verdict and a duration only: no ids, counts or titles. One read at a time, and an
+    answer is reused for a few seconds, so polling it cannot load the tenant.
+    """
+    global _served_health_lock, _served_health_cache
+    if _served_health_lock is None:
+        _served_health_lock = asyncio.Lock()
+    async with _served_health_lock:
+        cached = _served_health_cache
+        if cached and time.monotonic() - cached[0] < _SERVED_HEALTH_TTL_SECONDS:
+            return JSONResponse(status_code=cached[1], content=cached[2])
+        started = time.monotonic()
+        try:
+            from zerg.catalogd.schema import catalogd_ping_is_compatible
+            from zerg.routers.internal_deployments import _catalog_consistency_read
+            from zerg.routers.internal_deployments import _served_reads
+            from zerg.services.catalogd_supervisor import catalogd_paths
+
+            _database_path, catalog_socket = catalogd_paths()
+            snapshot = await _catalog_consistency_read(catalog_socket)
+            if not catalogd_ping_is_compatible(snapshot):
+                raise RuntimeError("catalog not ready")
+            await _served_reads(snapshot.get("probe_session"))
+            status, body = 200, {"status": "pass"}
+        except Exception as exc:  # noqa: BLE001 - any failure is the verdict; the detail stays in the log
+            status, body = 503, {"status": "fail", "error": type(exc).__name__}
+        body["elapsed_ms"] = round((time.monotonic() - started) * 1000)
+        _served_health_cache = (time.monotonic(), status, body)
+        return JSONResponse(status_code=status, content=body)
 
 
 @router.get("/livez", operation_id="livez_check_get")

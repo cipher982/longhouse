@@ -86,3 +86,22 @@ runs:
         [[ "$got" == "$EXPECTED_SHA" ]] || { echo "dogfood serves $got, not the released commit" >&2; exit 1; }
         jq -c '{status, build}' "$RUNNER_TEMP/after.json"
         echo "- after: \`$got\`" >> "$GITHUB_STEP_SUMMARY"
+    # /api/health says healthy while catalogd is still repairing after the switch and every session list answers
+    # 503. This polls the reads a timeline and a session page run (GET /api/health/served: verdict and duration
+    # only) for up to five minutes and reports how long the list took to come back. A failure fails the job and
+    # raises an ops alert; it never rolls back by itself (the image swap would not heal a catalog repair).
+    - name: Session list health after cutover
+      shell: bash
+      env:
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        SHA: ${{ inputs.sha }}
+      run: |
+        set -uo pipefail
+        echo "- served reads after the cutover:" >> "$GITHUB_STEP_SUMMARY"
+        if python3 scripts/ops/release_health.py served --url "https://${INSTANCE_SUBDOMAIN}.longhouse.ai" --budget 300; then
+          exit 0
+        fi
+        python3 scripts/ops/release_health.py alert --subdomain "$INSTANCE_SUBDOMAIN" --check release_health \
+          --title "Dogfood session list not healthy after release of ${SHA:0:12}" \
+          --body "The timeline and session reads did not pass within 5 minutes of the deploy returning. Not rolled back. $RUN_URL"
+        exit 1

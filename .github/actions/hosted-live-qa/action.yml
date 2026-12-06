@@ -91,7 +91,18 @@ runs:
         REGISTRY_PASSWORD: ${{ github.token }}
         IMAGE_UNDER_TEST: ${{ inputs.image_ref }}
       shell: bash
-      run: .qa-tools/scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "$IMAGE_UNDER_TEST"
+      # One retry: a deploy can fail in prepare on a read timeout while the host agent is busy (2026-12-06,
+      # d-20261206-174535-7691d1), which says nothing about the image. The retry is a new deployment, so it
+      # gets its own idempotency key.
+      run: |
+        set -uo pipefail
+        if .qa-tools/scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "$IMAGE_UNDER_TEST"; then
+          exit 0
+        fi
+        echo "QA deploy failed; retrying once after 30s..." >&2
+        sleep 30
+        RUNTIME_DEPLOYMENT_IDEMPOTENCY_KEY="${RUNTIME_DEPLOYMENT_IDEMPOTENCY_KEY}-retry" \
+          .qa-tools/scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "$IMAGE_UNDER_TEST"
     - name: Verify the QA instance serves the commit under test
       id: runtime_before
       env:

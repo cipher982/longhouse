@@ -109,6 +109,8 @@ jobs:
           args=(plan --sha "$SHA" --wait-ci 1800)
           [[ "$DOGFOOD" != true ]] || args+=(--dogfood)
           [[ "$ROLLBACK" != true ]] || args+=(--rollback)
+          # A push waits a few minutes for a newer push and stands down for it, so a burst is one restart.
+          [[ "$GITHUB_EVENT_NAME" != push ]] || args+=(--settle 300)
           python3 scripts/ops/release_plan.py "${args[@]}" | tee "$RUNNER_TEMP/plan.json"
           {
             echo "## Release plan"
@@ -359,6 +361,7 @@ jobs:
             scripts/ci/wait-for-http.sh
             scripts/ops/image-build-identity.py
             scripts/ops/release-artifacts.py
+            scripts/ops/release_health.py
             scripts/ops/runtime-deploy.sh
             scripts/qa/hosted-qa-verdict.py
             scripts/qa/run-hosted-target.sh
@@ -372,6 +375,20 @@ jobs:
           sha: ${{ needs.plan.outputs.sha }}
           image_ref: ${{ needs.build.outputs.ref }}
           source_workflow: Release
+      # QA gates nothing on the fast lane, so a failure would otherwise sit in a red job nobody opens. Say so in the
+      # run summary and raise an ops alert row (best effort).
+      - name: Report a QA failure
+        if: failure()
+        run: |
+          {
+            echo "### Hosted Live QA failed for ${{ needs.plan.outputs.sha }}"
+            echo "Dogfood is not held for it on the fast lane; a schema range stays on the old image."
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 .qa-tools/scripts/ops/release_health.py alert --subdomain "$QA_INSTANCE_SUBDOMAIN" --check release_qa \
+            --title "Hosted Live QA failed for ${NEEDS_SHA:0:12}" \
+            --body "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+        env:
+          NEEDS_SHA: ${{ needs.plan.outputs.sha }}
 
   # The fast lane: a range that leaves dogfood's database alone deploys as soon as its image exists.
   dogfood:

@@ -164,3 +164,41 @@ def test_health_reports_archive_wal_pressure_as_degraded(monkeypatch):
     assert response["checks"]["sqlite_wal"]["wal_bytes"] == 100
     assert response["checks"]["sqlite_wal"]["threshold_bytes"] == 100
     assert response["checks"]["sqlite_wal"]["live_wal_bytes"] == 12
+
+
+def test_health_served_reports_only_a_verdict_and_reuses_a_recent_answer(monkeypatch):
+    import asyncio
+    import json
+
+    from zerg.routers import internal_deployments as dep
+
+    calls = []
+
+    async def snapshot(_socket):
+        calls.append(1)
+        return {"probe_session": {"session_id": "secret-id", "owner_id": 1}, "ready": True}
+
+    async def reads(_probe):
+        return "served reads passed: detail 11111111-secret"
+
+    monkeypatch.setattr(dep, "_catalog_consistency_read", snapshot)
+    monkeypatch.setattr(dep, "_served_reads", reads)
+    monkeypatch.setattr("zerg.catalogd.schema.catalogd_ping_is_compatible", lambda _s: True)
+    monkeypatch.setattr("zerg.services.catalogd_supervisor.catalogd_paths", lambda: ("db", "sock"))
+    health_router._served_health_cache = None
+
+    first = asyncio.run(health_router.health_served())
+    again = asyncio.run(health_router.health_served())
+    body = json.loads(first.body)
+    assert first.status_code == 200 and body["status"] == "pass" and set(body) == {"status", "elapsed_ms"}
+    assert again.body == first.body and len(calls) == 1
+
+    async def broken(_probe):
+        raise RuntimeError("503 from catalog with secret-id")
+
+    monkeypatch.setattr(dep, "_served_reads", broken)
+    health_router._served_health_cache = None
+    failed = asyncio.run(health_router.health_served())
+    fail_body = json.loads(failed.body)
+    assert failed.status_code == 503 and fail_body["status"] == "fail" and "secret" not in failed.body.decode()
+    health_router._served_health_cache = None

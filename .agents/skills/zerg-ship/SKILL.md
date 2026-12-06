@@ -12,8 +12,9 @@ which surface and how to read the result. The CLI release procedure is
 
 ## Rings
 
-A push to `main` is live on dogfood in about 5 minutes, and on the machines that run
-agents a minute or two after that. Qualification runs beside it and gates nothing,
+A push to `main` waits in Plan up to 5 minutes for a newer push (a burst becomes one
+release and one restart), then is live on dogfood in about 5 more, and on the machines
+that run agents a minute or two after that. Qualification runs beside it and gates nothing,
 except for a schema range.
 
 | Ring | Surface | Moves when |
@@ -39,7 +40,12 @@ the recovery point and restarts the old image. The
 planner decides this from the diff; an agent never has to. The control plane
 rolls back an image that fails readiness. A red main after a fast deploy is fixed
 forward. One release runs at a time and is never cancelled; a newer push replaces
-a waiting one. Sauron pages when David's machines stop shipping after a dogfood
+a waiting one, and a running release that is still settling ends as "superseded"
+when a newer push has its own run. After dogfood reopens, the deploy job polls
+`/api/health/served` (the reads a timeline and session page run) for 5 minutes and
+fails with an ops alert if the session list does not come back; it never rolls back
+by itself. Engine changes still restart the tenant, except `engine/tests`, docs and
+helm asset tests. Sauron pages when David's machines stop shipping after a dogfood
 cutover.
 
 ## Which lane a change needs
