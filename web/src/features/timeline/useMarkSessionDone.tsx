@@ -96,11 +96,11 @@ export function useMarkSessionDone() {
         void queryClient.invalidateQueries({ queryKey: ["agent-session-workspace", sessionId] });
         toast(
           (t) => (
-            <span className="session-hide-toast">
+            <span className="toast-action">
               <span>Moved to History</span>
               <button
                 type="button"
-                className="session-hide-undo-btn"
+                className="toast-action__btn"
                 onClick={async (event) => {
                   event.stopPropagation();
                   toast.dismiss(t.id);

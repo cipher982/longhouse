@@ -181,11 +181,11 @@ export const SessionRow = memo(function SessionRow({
         if (nextHidden) {
           toast(
             (t) => (
-              <span className="session-hide-toast">
+              <span className="toast-action">
                 <span>Session hidden from timeline</span>
                 <button
                   type="button"
-                  className="session-hide-undo-btn"
+                  className="toast-action__btn"
                   onClick={async (event) => {
                     event.stopPropagation();
                     toast.dismiss(t.id);

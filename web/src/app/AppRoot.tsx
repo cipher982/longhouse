@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { Toaster } from "react-hot-toast";
+import "./styles/toast.css";
 import { AuthProvider } from "@/features/auth/auth";
 import { ConfirmProvider } from "@/shared/ui/confirm";
 import { TranscriptPersistence } from "./TranscriptPersistence";

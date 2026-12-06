@@ -493,28 +493,6 @@
     border-color: var(--color-border-primary);
   }
 
-  .session-hide-toast {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-  }
-
-  .session-hide-undo-btn {
-    background: none;
-    border: none;
-    color: var(--color-brand-primary, #60a5fa);
-    cursor: pointer;
-    font-weight: 600;
-    padding: 2px 6px;
-    border-radius: var(--radius-xs);
-    text-decoration: underline;
-  }
-
-  .session-hide-undo-btn:hover {
-    opacity: 0.85;
-  }
-
-
   /* ---------- Activity column ----------
    * The row's one status instrument: the Hearth fire plus its state label
    * (HearthLamp, styled in instruments.css). Every row keeps the fire and
