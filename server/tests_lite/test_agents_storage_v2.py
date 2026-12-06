@@ -1857,6 +1857,7 @@ async def test_storage_v2_repair_disk_watermark_returns_typed_backpressure(monke
     assert response.status_code == 503
     assert response.json()["detail"]["code"] == "historical_admission_paused"
     assert response.json()["detail"]["details"]["reason"] == "disk_watermark"
+    assert "disk is nearly full" in response.json()["detail"]["message"]
     assert response.headers["x-longhouse-storage-admission-state"] == "disk_watermark"
     assert response.headers["x-longhouse-storage-lane"] == "repair"
 
@@ -2810,3 +2811,21 @@ def test_media_blob_response_is_inert_for_every_stored_type(stored, served, disp
     assert response.headers.get("content-disposition") == disposition
     assert response.headers["content-length"] == "4"
     assert response.headers["cache-control"] == "private, max-age=31536000, immutable"
+
+
+def test_stored_byte_ceiling_message_names_usage_and_limit():
+    from zerg.routers.agents_storage_v2 import _storage_pause_message
+    from zerg.services.historical_admission import HistoricalAdmissionDecision
+
+    message = _storage_pause_message(
+        HistoricalAdmissionDecision(
+            False,
+            "stored_byte_ceiling",
+            300,
+            stored_bytes=5 * 1024**3,
+            stored_ceiling_bytes=5 * 1024**3,
+        )
+    )
+
+    assert "5.0 GiB of 5.0 GiB" in message
+    assert "existing sessions stay readable" in message

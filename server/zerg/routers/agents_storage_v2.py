@@ -156,6 +156,25 @@ def _http_error(
     )
 
 
+def _storage_pause_message(decision) -> str:
+    """What a person reads when an upload is refused; the reason code stays in details."""
+    if decision.reason == "stored_byte_ceiling":
+        used = _gib(decision.stored_bytes)
+        limit = _gib(decision.stored_ceiling_bytes)
+        return (
+            f"This workspace is at its storage limit ({used} of {limit}). "
+            "New session history is paused and existing sessions stay readable. "
+            "Ask the operator to raise the limit, or move to a machine you own."
+        )
+    if decision.reason in {"disk_watermark", "disk_sample_unavailable"}:
+        return "The hosting disk is nearly full, so new session history is paused. Existing sessions stay readable."
+    return "Historical storage work is paused; live traffic remains reserved."
+
+
+def _gib(value) -> str:
+    return "unknown" if value is None else f"{value / 1024**3:.1f} GiB"
+
+
 def _raise_historical_storage_backpressure(decision, *, path: str, lane: str) -> None:
     from zerg.metrics import historical_admission_rejections_total
 
@@ -169,7 +188,7 @@ def _raise_historical_storage_backpressure(decision, *, path: str, lane: str) ->
     raise _http_error(
         status.HTTP_503_SERVICE_UNAVAILABLE,
         "historical_admission_paused",
-        "Historical storage work is paused; live traffic remains reserved.",
+        _storage_pause_message(decision),
         details={
             "reason": decision.reason,
             "disk_free_bytes": decision.disk_free_bytes,
