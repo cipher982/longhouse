@@ -3128,3 +3128,50 @@ def test_live_catalog_timeline_reconnect_across_restart_replays_the_page(monkeyp
     # though the original URL asked to skip it.
     assert subscribed == [40]
     assert [event["event"] for event in events if event["event"].startswith("session_")] == ["session_upsert"]
+
+
+@pytest.mark.asyncio
+async def test_lexical_session_search_ranks_strong_bm25_and_title_matches_first(monkeypatch):
+    # bm25() is negative and more negative is stronger. Searchd returns rows in
+    # that order; the lexical lane must not invert it when it scores them.
+    weak, strong, titled, title_only = (str(uuid4()) for _ in range(4))
+
+    class _Searchd:
+        async def call(self, method, params, *, timeout_seconds=None):
+            assert method == "search.query.v2"
+            return {
+                "results": [
+                    {"session_id": titled, "content_snippet": "titled hit", "rank": -27.0},
+                    {"session_id": strong, "content_snippet": "strong hit", "rank": -20.0},
+                    {"session_id": weak, "content_snippet": "weak hit", "rank": -0.5},
+                ]
+            }
+
+    async def titles(**_kwargs):
+        return [
+            {"session_id": weak, "content_snippet": "Weak title", "rank": 0.0, "title_match": True},
+            {"session_id": title_only, "content_snippet": "Title only", "rank": 0.0, "title_match": True},
+            {"session_id": titled, "content_snippet": "Titled", "rank": 0.0, "title_match": True},
+        ]
+
+    monkeypatch.setattr(agents_search, "get_searchd_client", lambda: _Searchd())
+    monkeypatch.setattr(agents_search, "_session_title_search", titles)
+
+    matches, lanes = await agents_search.search_session_matches(
+        owner_id=7,
+        query="nomad",
+        project=None,
+        provider=None,
+        environment=None,
+        days_back=None,
+        include_test=False,
+        include_automation=False,
+        mode="lexical",
+        limit=10,
+        timeout_seconds=5.0,
+        degraded=[],
+    )
+
+    assert lanes == ["lexical"]
+    assert [match.session_id for match in matches] == [titled, weak, title_only, strong]
+    assert matches[0].evidence == "titled hit"

@@ -358,6 +358,19 @@ def _catalog_owner_id(auth: object) -> int:
     return int(owner_id)
 
 
+def lexical_match_score(row: dict[str, object]) -> float:
+    """Higher is better, so callers can sort lexical hits by score descending.
+
+    FTS5 ``bm25()`` is negative and more negative means a stronger match, so
+    strength is its magnitude, squashed into [0, 1). A session whose current
+    title contains the query gets +1 on top, which keeps title matches ahead of
+    transcript-only matches whatever their transcript strength.
+    """
+
+    strength = abs(float(row.get("rank") or 0.0))
+    return (1.0 if row.get("title_match") else 0.0) + strength / (1.0 + strength)
+
+
 async def search_storage_v2_rows(
     *,
     owner_id: int,
@@ -452,10 +465,12 @@ async def search_storage_v2_rows(
         transcript_by_session.setdefault(str(row.get("session_id") or ""), row)
     title_ids = {str(row["session_id"]) for row in title_rows}
     # Titles prioritize session discovery, but a matching transcript still owns
-    # its source locator, snippet and lexical score.
-    return [transcript_by_session.get(str(row["session_id"]), row) for row in title_rows] + [
-        row for row in transcript_rows if str(row.get("session_id") or "") not in title_ids
-    ]
+    # its source locator, snippet and lexical score. The title flag survives the
+    # swap so ranking can still put title matches first.
+    return [
+        {**transcript_by_session[str(row["session_id"])], "title_match": True} if str(row["session_id"]) in transcript_by_session else row
+        for row in title_rows
+    ] + [row for row in transcript_rows if str(row.get("session_id") or "") not in title_ids]
 
 
 async def _session_title_search(
@@ -511,7 +526,7 @@ async def _session_title_search(
             degraded.append(failure)
         return []
     return [
-        {**row, "content_snippet": row["title"], "rank": 0.0}
+        {**row, "content_snippet": row["title"], "rank": 0.0, "title_match": True}
         for row in result.get("matches", [])
         if isinstance(row, dict) and row.get("session_id") and row.get("title")
     ]
@@ -782,12 +797,11 @@ async def search_storage_v2_sessions(
         if device_id is not None and session.device_id is not None and session.device_id != device_id:
             continue
         snippet = str(row.get("content_snippet") or row.get("tool_output_snippet") or "") or None
-        rank = abs(float(row.get("rank") or 0.0))
         # The fallback row projection already names the matched role; the
         # catalog projection must too, or a caller cannot tell an assistant
         # reply from a user prompt that merely quoted the same words.
         role = str(row["role"]) if row.get("role") is not None else None
-        sessions.append(session.model_copy(update={"match_snippet": snippet, "match_role": role, "match_score": 1.0 / (1.0 + rank)}))
+        sessions.append(session.model_copy(update={"match_snippet": snippet, "match_role": role, "match_score": lexical_match_score(row)}))
         if len(sessions) >= limit:
             break
     return sessions
@@ -821,7 +835,6 @@ def _machine_session_from_search_row(row: dict[str, object]) -> MachineSessionRe
         started_at = datetime.fromisoformat(raw_started_at)
     except ValueError:
         return None
-    rank = abs(float(row.get("rank") or 0.0))
     return MachineSessionResponse(
         id=str(row.get("session_id") or ""),
         provider=str(row.get("provider") or "unknown"),
@@ -840,7 +853,7 @@ def _machine_session_from_search_row(row: dict[str, object]) -> MachineSessionRe
         match_event_id=int(row["search_event_id"]) if row.get("search_event_id") is not None else None,
         match_snippet=str(row.get("content_snippet") or row.get("tool_output_snippet") or "") or None,
         match_role=str(row["role"]) if row.get("role") is not None else None,
-        match_score=1.0 / (1.0 + rank),
+        match_score=lexical_match_score(row),
     )
 
 
@@ -1268,7 +1281,7 @@ async def _lexical_recall_matches(
                 provider=str(row.get("provider") or "") or None,
                 started_at=str(row.get("started_at") or "") or None,
                 chunk_index=int(row.get("record_ordinal") or 0),
-                score=1.0 / (1.0 + abs(float(row.get("rank") or 0.0))),
+                score=lexical_match_score(row),
                 evidence=snippet or None,
                 total_events=int(row.get("event_count") or 0),
                 context=[],
@@ -1673,7 +1686,7 @@ def _rrf_merge_recall_matches(
     for sid in ordered_ids[:limit]:
         match = best_rank[sid][1]
         # Report the value the ordering was actually made from. The lanes score
-        # on incomparable scales — lexical is 1/(1+|bm25|), semantic is cosine —
+        # on incomparable scales — lexical is lexical_match_score(), semantic is cosine —
         # so passing the winner's raw lane score through made a fused list look
         # arbitrarily ordered to anyone reading the numbers.
         match.score = scores[sid]

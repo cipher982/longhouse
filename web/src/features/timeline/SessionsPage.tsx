@@ -239,9 +239,12 @@ export default function SessionsPage() {
   const timelineStreamBootstrapKey = useMemo(() => JSON.stringify(filters), [filters]);
 
   // Single unified query — use SSE for live rows and keep a slow polling backstop.
+  // Search results never poll: a re-run reorders the list under someone reading it.
   const timelineResult = useAgentSessions(filters, {
     refetchInterval: timelineStreamEligible
       ? TIMELINE_RECONCILIATION_MS
+      : debouncedQuery
+      ? false
       : (query) => {
           const pendingSessions = query.state.data?.sessions?.some(
             (session) => !session.head.summary_title && !session.head.summary

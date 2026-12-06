@@ -610,4 +610,4 @@ def test_machine_search_hit_carries_the_matched_event_role(monkeypatch):
         )
     )
 
-    assert result == [{"match_snippet": "joined marker", "match_role": "assistant", "match_score": 1.0}]
+    assert result == [{"match_snippet": "joined marker", "match_role": "assistant", "match_score": 0.0}]
