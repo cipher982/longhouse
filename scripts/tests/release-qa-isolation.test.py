@@ -204,6 +204,13 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertIn("INSTANCE_SUBDOMAIN: ${{ vars.LONGHOUSE_DEFAULT_SUBDOMAIN }}", lane)
         self.assertIn("david010) ;;", DEPLOY_ACTION)
 
+    def test_receipts_are_stored_under_the_name_the_promote_gate_reads(self):
+        # The store keeps a file under its own name and promote_user_tenants reads `receipt.json`.
+        for kind in ("canary", "hosted-qa"):
+            m = re.search(r"ci_receipts\.py put " + kind + r" \"\$SHA\" (\S+)", WORKFLOW)
+            self.assertIsNotNone(m, kind)
+            self.assertTrue(m.group(1).strip('"').endswith("/receipt.json"), m.group(1))
+
 
 if __name__ == "__main__":
     unittest.main()

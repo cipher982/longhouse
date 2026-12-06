@@ -405,9 +405,10 @@ jobs:
           SHA: ${{ needs.plan.outputs.sha }}
           VERDICT: ${{ job.status == 'success' && 'passed' || 'failed' }}
         run: |
+          mkdir -p "$RUNNER_TEMP/canary"
           jq -n --arg sha "$SHA" --arg verdict "$VERDICT" --arg subdomain "$INSTANCE_SUBDOMAIN" \
-            '{schema: "longhouse.canary-deploy.v1", sha: $sha, verdict: $verdict, subdomain: $subdomain}' > "$RUNNER_TEMP/canary-receipt.json"
-          python3 scripts/ops/ci_receipts.py put canary "$SHA" "$RUNNER_TEMP/canary-receipt.json"
+            '{schema: "longhouse.canary-deploy.v1", sha: $sha, verdict: $verdict, subdomain: $subdomain}' > "$RUNNER_TEMP/canary/receipt.json"
+          python3 scripts/ops/ci_receipts.py put canary "$SHA" "$RUNNER_TEMP/canary/receipt.json"
       # The canary gates nothing on the fast lane, so a failure would otherwise sit in a red job nobody opens.
       - name: Report a canary failure
         if: failure()
