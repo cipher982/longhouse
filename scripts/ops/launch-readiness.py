@@ -387,6 +387,7 @@ def check_live_surface(name: str, url: str, sha: str, *, accept_covering: bool =
 def latest_release(repo: str, tag: str | None = None) -> tuple[str, str]:
     """The release to check and its commit: `tag`, or the latest. A release is a prerelease until Promote Machine
     Release moves `releases/latest`, so the release being cut names its tag."""
+    tag = (tag or "").strip() or None
     if tag is None:
         release = run(["gh", "release", "view", "-R", repo, "--json", "tagName"])
         tag = json.loads(release.stdout)["tagName"]
@@ -551,9 +552,10 @@ def run_checks(
             checks.append(check_live_surface("demo", args.demo_url, sha))
         checks.append(check_live_surface("canary", args.canary_url, sha,
                                          accept_covering=getattr(args, "accept_covering", False), repo=args.repo))
-    release_tag: str | None = None
+    named_tag = (getattr(args, "release_tag", None) or "").strip() or None
+    release_tag: str | None = named_tag
     if not args.skip_release:
-        release_check, release_tag = check_latest_release(args.repo, sha, args.release_tag)
+        release_check, release_tag = check_latest_release(args.repo, sha, named_tag)
         checks.append(release_check)
     if not args.skip_public_package and release_tag:
         checks.append(

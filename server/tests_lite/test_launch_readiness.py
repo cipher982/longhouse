@@ -377,7 +377,7 @@ def test_run_checks_memoizes_successful_immutable_release_checks(monkeypatch):
     monkeypatch.setattr(
         mod,
         "check_latest_release",
-        lambda repo, target: (
+        lambda repo, target, tag=None: (
             mod.Check("release:latest", "succeeded", f"v0.1.30 commit={target}"),
             "v0.1.30",
         ),
@@ -803,3 +803,49 @@ def test_wait_mode_passes_once_a_rerun_succeeds(monkeypatch, capsys):
 
     assert rc == 0, capsys.readouterr().err
     assert reruns == ["37650853995"]
+
+
+def test_release_tag_checks_the_named_prerelease_not_latest(monkeypatch):
+    """A release is a prerelease until Promote Machine Release makes it latest; Cut Release names its tag."""
+    mod = _load_module()
+    sha = "3b40315871558fe77984c90423851d0194337923"
+    asked = []
+
+    def fake_run(cmd, *a, **k):
+        asked.append(cmd)
+        out = json.dumps({"tagName": "v9.9.9"}) if cmd[:3] == ["gh", "release", "view"] else sha + "\n"
+        return SimpleNamespace(stdout=out)
+
+    monkeypatch.setattr(mod, "run", fake_run)
+    check, tag = mod.check_latest_release("cipher982/longhouse", sha, "v0.1.96")
+    assert tag == "v0.1.96" and check.state == "succeeded"
+    assert not any(cmd[:3] == ["gh", "release", "view"] for cmd in asked)
+    _, latest = mod.check_latest_release("cipher982/longhouse", sha)
+    assert latest == "v9.9.9"
+
+
+def test_run_checks_forwards_a_named_release_tag_to_every_release_check(monkeypatch):
+    mod = _load_module()
+    sha = "3b40315871558fe77984c90423851d0194337923"
+    seen = {}
+    ok = lambda name: mod.Check(name, "succeeded", "ok")  # noqa: E731
+    monkeypatch.setattr(mod, "check_latest_release", lambda repo, target, tag=None: (ok("release:latest"), tag))
+    monkeypatch.setattr(mod, "check_public_package", lambda tag, target: seen.setdefault("package", tag) and ok("package"))
+    monkeypatch.setattr(mod, "runtime_artifact_components", lambda: ["engine"])
+    monkeypatch.setattr(
+        mod, "check_runtime_artifact", lambda root, tag, target, component: seen.setdefault("artifact", tag) and ok("artifact")
+    )
+    args = SimpleNamespace(
+        repo="r/x",
+        skip_workflows=True,
+        skip_live=True,
+        skip_release=False,
+        skip_public_package=False,
+        skip_runtime_artifacts=False,
+        release_tag="v0.1.96",
+    )
+    mod.run_checks(args, sha, ())
+    assert seen == {"package": "v0.1.96", "artifact": "v0.1.96"}
+    seen.clear()
+    mod.run_checks(SimpleNamespace(**{**vars(args), "skip_release": True}), sha, ())
+    assert seen == {"package": "v0.1.96", "artifact": "v0.1.96"}
