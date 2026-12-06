@@ -23,12 +23,36 @@ logger = logging.getLogger(__name__)
 
 MAX_BATCH_TEXTS = 512
 MAX_BODY_BYTES = 8 * 1024 * 1024  # 8 MiB
+MAX_TEXT_CHARS = 256 * 1024  # 256 KiB per text
+MAX_BATCH_CHARS = 2 * 1024 * 1024  # 2 MiB total text chars per batch
+DEFAULT_MAX_CONCURRENCY = 2
+DEFAULT_MAX_QUEUE = 16
+
+
+class _PayloadTooLargeError(ValueError):
+    """Raised when a request body exceeds MAX_BODY_BYTES."""
 
 
 async def _read_json_body(request: Request) -> dict[str, Any]:
-    raw = await request.body()
-    if len(raw) > MAX_BODY_BYTES:
-        raise ValueError(f"request body exceeds {MAX_BODY_BYTES} bytes")
+    raw_content_length = request.headers.get("content-length")
+    if raw_content_length is not None:
+        try:
+            declared = int(raw_content_length)
+        except ValueError as exc:
+            raise ValueError("invalid Content-Length header") from exc
+        if declared > MAX_BODY_BYTES:
+            raise _PayloadTooLargeError(f"request body exceeds {MAX_BODY_BYTES} bytes")
+
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > MAX_BODY_BYTES:
+            raise _PayloadTooLargeError(f"request body exceeds {MAX_BODY_BYTES} bytes")
+        chunks.append(chunk)
+    raw = b"".join(chunks)
     import json
 
     try:
@@ -46,14 +70,60 @@ def _extract_texts(payload: dict[str, Any]) -> list[str]:
         raise ValueError("'texts' must be a list of strings")
     if len(texts) > MAX_BATCH_TEXTS:
         raise ValueError(f"'texts' exceeds max batch size {MAX_BATCH_TEXTS}")
+    total_chars = 0
     for item in texts:
         if not isinstance(item, str):
             raise ValueError("every entry in 'texts' must be a string")
+        if len(item) > MAX_TEXT_CHARS:
+            raise ValueError(f"text entry exceeds max length {MAX_TEXT_CHARS} chars")
+        total_chars += len(item)
+        if total_chars > MAX_BATCH_CHARS:
+            raise ValueError(f"total batch length exceeds {MAX_BATCH_CHARS} chars")
     return texts
 
 
-def create_embedd_app(embedder: LocalEmbedder, *, model_name: str = "") -> Starlette:
+def _configured_positive_int(env_var: str, default: int) -> int:
+    raw = os.getenv(env_var, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return default
+
+
+def create_embedd_app(
+    embedder: LocalEmbedder,
+    *,
+    model_name: str = "",
+    max_concurrency: int | None = None,
+    max_queue: int | None = None,
+) -> Starlette:
     """Build the Starlette ASGI app serving one shared ``LocalEmbedder``."""
+    concurrency = (
+        max(1, max_concurrency)
+        if max_concurrency is not None
+        else _configured_positive_int("LONGHOUSE_EMBEDD_MAX_CONCURRENCY", DEFAULT_MAX_CONCURRENCY)
+    )
+    queue_limit = max(1, max_queue) if max_queue is not None else _configured_positive_int("LONGHOUSE_EMBEDD_MAX_QUEUE", DEFAULT_MAX_QUEUE)
+    inference_sem = asyncio.Semaphore(concurrency)
+    in_flight = 0
+
+    async def _run_bounded(fn, *args):
+        nonlocal in_flight
+        if in_flight >= concurrency + queue_limit:
+            return None, JSONResponse(
+                {"error": "embedd overloaded", "retryable": True},
+                status_code=429,
+                headers={"Retry-After": "1"},
+            )
+        in_flight += 1
+        try:
+            async with inference_sem:
+                result = await asyncio.to_thread(fn, *args)
+            return result, None
+        finally:
+            in_flight = max(0, in_flight - 1)
 
     async def health(_request: Request) -> JSONResponse:
         if not embedder.ready:
@@ -75,6 +145,8 @@ def create_embedd_app(embedder: LocalEmbedder, *, model_name: str = "") -> Starl
         try:
             payload = await _read_json_body(request)
             texts = _extract_texts(payload)
+        except _PayloadTooLargeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=413)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         if not embedder.ready:
@@ -82,7 +154,9 @@ def create_embedd_app(embedder: LocalEmbedder, *, model_name: str = "") -> Starl
         if not texts:
             return JSONResponse({"dims": embedder.dims, "count": 0, "vectors_f32_b64": ""})
         try:
-            vectors = await asyncio.to_thread(embedder.embed_queries, texts)
+            vectors, overload = await _run_bounded(embedder.embed_queries, texts)
+            if overload is not None:
+                return overload
         except LocalEmbedderUnavailable as exc:
             return JSONResponse({"error": str(exc), "retryable": exc.retryable}, status_code=503)
         encoded = base64.b64encode(vectors.astype("<f4", copy=False).tobytes()).decode("ascii")
@@ -98,6 +172,8 @@ def create_embedd_app(embedder: LocalEmbedder, *, model_name: str = "") -> Starl
         try:
             payload = await _read_json_body(request)
             texts = _extract_texts(payload)
+        except _PayloadTooLargeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=413)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         if not embedder.ready:
@@ -105,7 +181,9 @@ def create_embedd_app(embedder: LocalEmbedder, *, model_name: str = "") -> Starl
         if not texts:
             return JSONResponse({"dims": embedder.dims, "count": 0, "vectors_f32_b64": ""})
         try:
-            vectors = await asyncio.to_thread(embedder.embed_documents, texts)
+            vectors, overload = await _run_bounded(embedder.embed_documents, texts)
+            if overload is not None:
+                return overload
         except LocalEmbedderUnavailable as exc:
             return JSONResponse({"error": str(exc), "retryable": exc.retryable}, status_code=503)
         encoded = base64.b64encode(vectors.astype("<f4", copy=False).tobytes()).decode("ascii")
@@ -122,6 +200,8 @@ def create_embedd_app(embedder: LocalEmbedder, *, model_name: str = "") -> Starl
             return JSONResponse({"error": "embedding model is not loaded", "retryable": True}, status_code=503)
         try:
             payload = await _read_json_body(request)
+        except _PayloadTooLargeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=413)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         if "texts" in payload:
@@ -130,12 +210,14 @@ def create_embedd_app(embedder: LocalEmbedder, *, model_name: str = "") -> Starl
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
             try:
-                items = await asyncio.to_thread(
+                items, overload = await _run_bounded(
                     lambda: [
                         {"text": out_text, "truncated": was_truncated}
                         for out_text, was_truncated in (embedder.truncate_document(t) for t in texts)
                     ]
                 )
+                if overload is not None:
+                    return overload
             except LocalEmbedderUnavailable as exc:
                 return JSONResponse({"error": str(exc), "retryable": exc.retryable}, status_code=503)
             return JSONResponse({"items": items})
@@ -143,8 +225,13 @@ def create_embedd_app(embedder: LocalEmbedder, *, model_name: str = "") -> Starl
         text = payload.get("text")
         if not isinstance(text, str):
             return JSONResponse({"error": "'text' must be a string"}, status_code=400)
+        if len(text) > MAX_TEXT_CHARS:
+            return JSONResponse({"error": f"'text' exceeds max length {MAX_TEXT_CHARS} chars"}, status_code=400)
         try:
-            out_text, was_truncated = await asyncio.to_thread(embedder.truncate_document, text)
+            result, overload = await _run_bounded(embedder.truncate_document, text)
+            if overload is not None:
+                return overload
+            out_text, was_truncated = result
         except LocalEmbedderUnavailable as exc:
             return JSONResponse({"error": str(exc), "retryable": exc.retryable}, status_code=503)
         return JSONResponse({"text": out_text, "truncated": was_truncated})

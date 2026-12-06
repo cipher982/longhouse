@@ -100,6 +100,8 @@ class SearchDaemon:
         self._embedding_source_worker: _ReadWorker | None = None
         self._embedding_source_lock = asyncio.Lock()
         self._server: asyncio.AbstractServer | None = None
+        self._idle_connections: set[asyncio.StreamWriter] = set()
+        self._closing_connections = False
         self._published_inode: tuple[int, int] | None = None
 
     @property
@@ -176,8 +178,15 @@ class SearchDaemon:
         async with self._server:
             await self._server.serve_forever()
 
+    def drop_idle_connections(self) -> None:
+        self._closing_connections = True
+        for writer in list(self._idle_connections):
+            writer.close()
+        self._idle_connections.clear()
+
     async def close(self) -> None:
         self._closing = True
+        self.drop_idle_connections()
         if self._server is not None:
             self._server.close()
             await self._server.wait_closed()
@@ -252,8 +261,12 @@ class SearchDaemon:
 
     async def _handle_connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
-            while True:
-                request = await read_frame(reader)
+            while not self._closing_connections:
+                self._idle_connections.add(writer)
+                try:
+                    request = await read_frame(reader)
+                finally:
+                    self._idle_connections.discard(writer)
                 if not isinstance(request, CatalogRpcRequest):
                     raise ProtocolError("invalid_request", "searchd accepts request frames only")
                 response = await self._dispatch(request)
@@ -261,6 +274,7 @@ class SearchDaemon:
         except (EOFError, asyncio.IncompleteReadError, ConnectionError, ProtocolError):
             pass
         finally:
+            self._idle_connections.discard(writer)
             writer.close()
             try:
                 await writer.wait_closed()

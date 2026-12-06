@@ -337,9 +337,11 @@ class EmbeddingsV2Projector:
         for index, record in enumerate(records):
             record["id"] = index
         # Budget with the model's own tokenizer so the text hashed here is
-        # exactly the text the model reads. Anything else re-truncates inside
-        # the encoder and drops the episode's tail without a trace.
-        chunks = list(iter_turn_chunks(records, provider=provider, truncate_to_budget=embedder.truncate_document))
+        # exactly the text the model reads. Run off the event loop so remote
+        # embedder truncation calls never stall concurrent API requests.
+        chunks = await asyncio.to_thread(
+            lambda: list(iter_turn_chunks(records, provider=provider, truncate_to_budget=embedder.truncate_document))
+        )
         hashes_result = await self.search.call(
             "search.embedding.hashes.v2", {"session_id": session_id, "model": config.model, "dims": config.dims}
         )

@@ -279,6 +279,7 @@ class RemoteEmbedder:
         url: str,
         *,
         dims: int,
+        expected_model: str | None = None,
         query_timeout_seconds: float = 10.0,
         document_timeout_seconds: float = 60.0,
     ) -> None:
@@ -289,6 +290,7 @@ class RemoteEmbedder:
             raise ValueError("remote embedder URL cannot be empty")
         self._raw_url = raw_url
         self._dims = dims
+        self._expected_model = (expected_model or "").strip() or None
         self._query_timeout = query_timeout_seconds
         self._document_timeout = document_timeout_seconds
         self._ready = False
@@ -342,8 +344,15 @@ class RemoteEmbedder:
                 f"remote embedder dims {remote_dims!r} incompatible with required {self._dims}",
                 retryable=False,
             )
+        remote_model = str(payload.get("model") or "").strip()
+        if self._expected_model and remote_model and remote_model != self._expected_model:
+            self._ready = False
+            raise LocalEmbedderUnavailable(
+                f"remote embedder model {remote_model!r} does not match expected {self._expected_model!r}",
+                retryable=False,
+            )
         self._ready = True
-        logger.info("Remote embedder connected url=%s dims=%d", self._raw_url, self._dims)
+        logger.info("Remote embedder connected url=%s dims=%d model=%s", self._raw_url, self._dims, remote_model or "unspecified")
 
     def _post_json(self, path: str, payload: dict[str, object], *, timeout: float) -> dict[str, object]:
         import httpx
@@ -353,7 +362,7 @@ class RemoteEmbedder:
         except httpx.HTTPError as exc:
             self._ready = False
             raise LocalEmbedderUnavailable(f"remote embedder request failed: {exc}", retryable=True) from exc
-        if response.status_code >= 500:
+        if response.status_code == 429 or response.status_code >= 500:
             retryable = True
             detail = f"HTTP {response.status_code}"
             try:
@@ -365,7 +374,7 @@ class RemoteEmbedder:
                         retryable = body["retryable"]
             except ValueError:
                 pass
-            if retryable:
+            if retryable and response.status_code >= 500:
                 self._ready = False
             raise LocalEmbedderUnavailable(f"remote embedder error: {detail}", retryable=retryable)
         if response.status_code != 200:
@@ -405,6 +414,10 @@ class RemoteEmbedder:
         return vectors / norms
 
     def truncate_document(self, text: str) -> tuple[str, bool]:
+        # Fast path: short texts cannot exceed EMBED_MAX_TOKENS (1024 tokens,
+        # conservatively <= 1 token per char even on dense symbols/CJK).
+        if len(text) <= EMBED_MAX_TOKENS:
+            return text, False
         data = self._post_json("/v1/truncate", {"text": text}, timeout=self._query_timeout)
         out_text = data.get("text")
         was_truncated = data.get("truncated")
@@ -452,9 +465,16 @@ def initialize_local_embedder(config: "EmbeddingSpaceConfig", model_dir: str | P
 
 def initialize_remote_embedder(config: "EmbeddingSpaceConfig", url: str) -> RemoteEmbedder:
     global _embedder
-    embedder = RemoteEmbedder(url, dims=config.dims)
-    embedder.load()
+    embedder = RemoteEmbedder(url, dims=config.dims, expected_model=config.model)
+    try:
+        embedder.load()
+    except BaseException:
+        embedder.close()
+        raise
+    previous = _embedder
     _embedder = embedder
+    if isinstance(previous, RemoteEmbedder):
+        previous.close()
     return embedder
 
 

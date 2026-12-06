@@ -187,3 +187,44 @@ async def test_env_url_initializes_remote_embedder_without_provisioning_local_mo
         mod._embedder = None
         await mod.stop_local_embedder_initialization()
         _stop_uvicorn(server, thread)
+
+
+def test_embedd_rejects_oversized_payload_and_model_mismatch():
+    from zerg.embedd.server import MAX_BODY_BYTES
+
+    port = _free_tcp_port()
+    local = _make_stub_embedder(dims=4)
+    app = create_embedd_app(local, model_name="expected-model-v1")
+    server, thread = _start_uvicorn_in_thread(app, host="127.0.0.1", port=port)
+    try:
+        # Declared Content-Length above MAX_BODY_BYTES is rejected immediately with 413 without reading body
+        with socket.create_connection(("127.0.0.1", port), timeout=5.0) as sock:
+            raw_req = (
+                f"POST /v1/embed/queries HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                f"Content-Type: application/json\r\n"
+                f"Content-Length: {MAX_BODY_BYTES + 1024}\r\n"
+                f"Connection: close\r\n\r\n"
+            ).encode("ascii")
+            sock.sendall(raw_req)
+            head = sock.recv(1024).decode("latin-1")
+        assert head.startswith("HTTP/1.1 413")
+
+        # Wrong expected_model fails load with retryable=False
+        mismatched = RemoteEmbedder(f"http://127.0.0.1:{port}", dims=4, expected_model="different-model-v2")
+        try:
+            with pytest.raises(LocalEmbedderUnavailable) as exc_info:
+                mismatched.load()
+            assert exc_info.value.retryable is False
+        finally:
+            mismatched.close()
+
+        # Matching expected_model succeeds
+        matched = RemoteEmbedder(f"http://127.0.0.1:{port}", dims=4, expected_model="expected-model-v1")
+        try:
+            matched.load()
+            assert matched.ready is True
+        finally:
+            matched.close()
+    finally:
+        _stop_uvicorn(server, thread)

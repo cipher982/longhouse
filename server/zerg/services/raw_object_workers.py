@@ -261,11 +261,11 @@ class _OwnedProcessPool:
         and ``retire`` kills the children, which releases the lock.
         """
 
+        self._active_calls += 1
+        self._last_used_monotonic = monotonic()
         return asyncio.ensure_future(self._submit_and_wait(executor, fn, args))
 
     async def _submit_and_wait(self, executor: ProcessPoolExecutor, fn: Callable[..., Any], args: tuple[Any, ...]) -> Any:
-        self._active_calls += 1
-        self._last_used_monotonic = monotonic()
         try:
             try:
                 submitted = await asyncio.get_running_loop().run_in_executor(self._dispatcher, executor.submit, fn, *args)

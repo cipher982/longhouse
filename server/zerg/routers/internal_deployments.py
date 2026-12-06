@@ -626,7 +626,7 @@ async def runtime_readiness(
     with _timed_stage("evidence"):
         evidence = await asyncio.to_thread(_runtime_evidence)
     schema_version = evidence["schema_version"]
-    schema_ok = expected_schema_version is None or str(schema_version) == str(expected_schema_version)
+    schema_ok = not expected_schema_version or str(schema_version) == str(expected_schema_version)
     ready = bool(
         schema_ok
         and evidence["outcome"] == "ready"

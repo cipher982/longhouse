@@ -17,18 +17,31 @@ from zerg.services.runtime_activity import runtime_activity_snapshot
 def test_probe_paths_never_reset_idle_timer():
     reset_runtime_activity_for_tests(now=100.0)
     assert is_probe_path("/api/health") is True
+    assert is_probe_path("/api/health/") is True
     assert is_probe_path("/api/readyz") is True
+    assert is_probe_path("/api/livez") is True
     assert is_probe_path("/metrics") is True
     assert is_probe_path("/api/internal/deployments/drain") is True
-    assert is_probe_path("/api/agents/heartbeat") is False
+    # Background Machine Agent keepalives / idle control socket must not keep tenant awake
+    assert is_probe_path("/api/agents/heartbeat") is True
+    assert is_probe_path("/api/agents/presence") is True
+    assert is_probe_path("/api/agents/machine-presence") is True
+    assert is_probe_path("/api/agents/machine-presence/policy") is True
+    assert is_probe_path("/api/agents/control/ws") is True
+    assert is_probe_path("/api/users/me/client-presence") is True
+    # Real interactive and transcript shipping endpoints MUST count as activity
+    assert is_probe_path("/api/agents/storage/v2/envelopes") is False
     assert is_probe_path("/api/timeline/stream") is False
+    assert is_probe_path("/api/sessions") is False
 
-    tracked = begin_runtime_activity("/api/health")
-    assert tracked is False
-    end_runtime_activity(tracked)
+    for ignored in ("/api/health", "/api/agents/heartbeat", "/api/agents/control/ws"):
+        tracked = begin_runtime_activity(ignored)
+        assert tracked is False
+        end_runtime_activity(tracked)
     snap = runtime_activity_snapshot(now=250.0)
     assert snap["active_requests"] == 0
     assert snap["idle_seconds"] == 150.0
+    assert isinstance(snap["runtime_boot_id"], str) and snap["runtime_boot_id"]
 
 
 def test_inflight_stream_keeps_idle_at_zero_until_closed():

@@ -148,8 +148,8 @@ class SearchdSupervisor:
         self._write_status("stopped", ownership="none")
 
     async def _stop_inprocess_daemon(self) -> None:
-        stop_fn, self._inprocess_stop_fn = self._inprocess_stop_fn, None
-        thread, self._inprocess_thread = self._inprocess_thread, None
+        stop_fn = self._inprocess_stop_fn
+        thread = self._inprocess_thread
         if stop_fn is not None:
             try:
                 stop_fn()
@@ -157,6 +157,11 @@ class SearchdSupervisor:
                 pass
         if thread is not None and thread.is_alive():
             await asyncio.to_thread(thread.join, 10.0)
+        if thread is not None and thread.is_alive():
+            logger.error("In-process searchd thread did not exit within 10s; retaining thread handle")
+            return
+        self._inprocess_stop_fn = None
+        self._inprocess_thread = None
 
     async def _run_inprocess_once(self) -> None:
         """Run SearchDaemon on a dedicated thread+loop so sync callers never deadlock."""
@@ -192,6 +197,7 @@ class SearchdSupervisor:
                     if serve_task in done:
                         await serve_task
                 finally:
+                    daemon.drop_idle_connections()
                     for task in (serve_task, stop_task):
                         task.cancel()
                     for task in (serve_task, stop_task):
