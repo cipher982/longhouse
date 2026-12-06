@@ -217,7 +217,9 @@ class DefaultPointerTests(unittest.TestCase):
         source = (ROOT / "scripts/ops/promote_user_tenants.py").read_text(encoding="utf-8")
         body = source.split("def cmd_roll", 1)[1]
         self.assertIn('moves_default = args.ring == "production"', body)
-        self.assertRegex(body, r"if failed:(?:.*\n)*?    elif moves_default:\n        image = move_default_pointer")
+        self.assertIn("if not failed and moves_default:", body)
+        # The tenants' outcome is on record before the pointer is attempted.
+        self.assertLess(body.index('print("\\n".join(lines))'), body.index("move_default_pointer("))
         # A dry run returns before anything is sent.
         self.assertLess(body.index("if args.dry_run:"), body.index("move_default_pointer("))
 

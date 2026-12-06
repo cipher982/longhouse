@@ -4,9 +4,10 @@
   canary_tenant.py resolve [--default NAME]                    print the canary tenant's subdomain
   canary_tenant.py create --prefix release-canary|rh           create a tenant, wait until it serves, print its subdomain
   canary_tenant.py deprovision --subdomain S [--wait SECONDS]  ask for the tenant to be removed
-  canary_tenant.py mint --subdomain S --device-id D [--github-env NAME]
+  canary_tenant.py mint --subdomain S --device-id D [--github-env NAME [--also NAME2 ...]]
                                                                mint a device token (printed as "<id><TAB><token>"; with
-                                                               --github-env it is masked and exported as NAME and NAME_ID)
+                                                               --github-env it is masked and exported to the NEXT step as
+                                                               NAME (and each --also name) and NAME_ID)
   canary_tenant.py revoke --subdomain S --token-id ID
   canary_tenant.py heal --subdomain S --log FILE [--run-url URL]
                                                                the canary deploy failed: record the evidence, raise an
@@ -137,23 +138,34 @@ def row_for(subdomain: str) -> dict[str, Any] | None:
 
 
 def create(prefix: str, timeout: float = 600.0, sleep: float = 5.0) -> str:
+    """Create a test tenant and wait until it serves. The name is exported (CREATED_TENANT) the moment the control plane
+    accepted it, so a caller's cleanup step can find a tenant that never became ready; one that does not become ready
+    is deprovisioned here as well."""
     if prefix not in ("release-canary", "rh"):
         raise ToolError("prefix must be release-canary or rh")
     name = refuse_unless_test_tenant(new_name(prefix))
     status, body = api("POST", "/api/instances", {"email": f"{name}@{EMAIL_DOMAIN}", "subdomain": name, "plan": "starter"})
     if status not in (200, 201):
         raise ToolError(f"create {name}: HTTP {status} {body}")
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        row = row_for(name)
-        if row and row.get("status") == "active":
-            status, _ = fetch_status(f"https://{name}.longhouse.ai/api/readyz")
-            if status == 200:
-                return name
-        if row and row.get("status") in ("failed", "deprovisioned"):
-            raise ToolError(f"{name} ended {row['status']}: {row.get('provisioning_error')}")
-        time.sleep(sleep)
-    raise ToolError(f"{name} did not become ready within {timeout:.0f}s")
+    export_env({"CREATED_TENANT": name})
+    try:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            row = row_for(name)
+            if row and row.get("status") == "active":
+                status, _ = fetch_status(f"https://{name}.longhouse.ai/api/readyz")
+                if status == 200:
+                    return name
+            if row and row.get("status") in ("failed", "deprovisioned"):
+                raise ToolError(f"{name} ended {row['status']}: {row.get('provisioning_error')}")
+            time.sleep(sleep)
+        raise ToolError(f"{name} did not become ready within {timeout:.0f}s")
+    except ToolError:
+        try:
+            deprovision(name)
+        except ToolError:
+            pass
+        raise
 
 
 def fetch_status(url: str, timeout: float = 10.0) -> tuple[int, str]:
@@ -248,7 +260,8 @@ def heal(subdomain: str, log_path: str, run_url: str = "") -> str:
     if deployment_id:
         status, body = api("GET", f"/api/deployments/{deployment_id}")
         detail = body if status == 200 and isinstance(body, dict) else {}
-    text = failure_text(detail, log)
+    # The control plane's own record decides; the log is only the evidence when no deployment was ever recorded.
+    text = failure_text(detail, "" if detail else log)
     excerpt = "\n".join(log.strip().splitlines()[-30:])
     errors = "; ".join(str(e.get("error")) for e in detail.get("target_evidence", []) or [] if e.get("error"))
     summary(f"### Canary deploy to {name} failed\n- deployment: `{deployment_id or 'none was submitted'}` "
@@ -269,10 +282,11 @@ def heal(subdomain: str, log_path: str, run_url: str = "") -> str:
         summary("- not replacing the tenant: the failure does not look like the infrastructure's (the image, a rollback or a "
                 "newer deployment); the job fails")
         raise ToolError("canary deploy failed for a reason other than the infrastructure")
-    summary(f"- infrastructure failure: deprovisioning {name} and creating a new canary tenant, once")
-    deprovision(name, wait=600)
+    # Create and verify the replacement first: a failure here leaves the old canary in place, never none at all.
+    summary(f"- infrastructure failure: creating a new canary tenant, then deprovisioning {name}, once")
     fresh = create("release-canary")
-    summary(f"- new canary tenant: `{fresh}`; the deploy is retried once on it")
+    deprovision(name)  # asks for removal; the worker erases it, nothing here waits on that
+    summary(f"- new canary tenant: `{fresh}` (set the repository variable HOSTED_CANARY_SUBDOMAIN to it); the deploy is retried once on it")
     return fresh
 
 
@@ -301,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--subdomain", required=True)
     p.add_argument("--device-id", required=True)
     p.add_argument("--github-env", default="")
+    p.add_argument("--also", action="append", default=[])
     p = sub.add_parser("revoke")
     p.add_argument("--subdomain", required=True)
     p.add_argument("--token-id", required=True)
@@ -320,7 +335,7 @@ def main(argv: list[str] | None = None) -> int:
             token_id, token = mint(args.subdomain, args.device_id)
             if args.github_env:
                 print(f"::add-mask::{token}")
-                export_env({args.github_env: token, f"{args.github_env}_ID": token_id})
+                export_env({args.github_env: token, f"{args.github_env}_ID": token_id, **{name: token for name in args.also}})
             else:
                 print(f"{token_id}\t{token}")
         elif args.command == "revoke":

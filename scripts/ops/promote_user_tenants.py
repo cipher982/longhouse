@@ -389,7 +389,12 @@ def cmd_roll(args: argparse.Namespace) -> int:
     if failed:
         left = [t["subdomain"] for t in tenants if t["subdomain"] not in moved and t["subdomain"] not in failed]
         lines += [f"- STOPPED at: {', '.join(failed)}", f"- not reached: {', '.join(left) or 'none'}"]
-    elif moves_default:
+    print("\n".join(lines))
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+    if not failed and moves_default:
+        # After the tenants' result is on record: a refusal here leaves a complete rollout and a red run.
         image = move_default_pointer(
             sha,
             post=control_plane_post,
@@ -398,11 +403,11 @@ def cmd_roll(args: argparse.Namespace) -> int:
             attempt=os.environ.get("GITHUB_RUN_ATTEMPT", "1"),
             run_number=int(os.environ.get("GITHUB_RUN_NUMBER", "1")),
         )
-        lines.append(f"- new signups now start on `{image}`")
-    print("\n".join(lines))
-    if summary:
-        with open(summary, "a", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
+        done = f"- new signups now start on `{image}`"
+        print(done)
+        if summary:
+            with open(summary, "a", encoding="utf-8") as handle:
+                handle.write(done + "\n")
     return 1 if failed else 0
 
 

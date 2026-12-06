@@ -141,6 +141,7 @@ jobs:
       # infrastructure failure); the variable is only the fallback.
       - name: Resolve the canary tenant
         run: |
+          set -euo pipefail
           sub="$(python3 scripts/ops/canary_tenant.py resolve --default '${{ vars.HOSTED_CANARY_SUBDOMAIN }}')"
           echo "CANARY_HEALTH_URL=https://${sub}.longhouse.ai/api/health" >> "$GITHUB_ENV"
 

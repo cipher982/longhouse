@@ -59,7 +59,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for retired in ("HOSTED_QA_SUBDOMAIN", "HOSTED_QA_RUNTIME_TOKEN", "HOSTED_QA_TELEMETRY_TOKEN", "HOSTED_CANARY_RUNTIME_TOKEN"):
             self.assertNotIn(retired, WORKFLOW)
         self.assertIn("canary_tenant.py resolve", QA)
-        self.assertIn("--github-env LONGHOUSE_MACHINE_TOKEN", QA)
+        # The token reaches SMOKE_RUNTIME_TOKEN through --also: a step cannot read what it just exported to GITHUB_ENV.
+        self.assertIn("--github-env LONGHOUSE_MACHINE_TOKEN --also SMOKE_RUNTIME_TOKEN", QA)
+        self.assertNotIn('echo "SMOKE_RUNTIME_TOKEN=$LONGHOUSE_MACHINE_TOKEN"', WORKFLOW)
         self.assertIn("canary_tenant.py revoke", QA)
         self.assertIn("uses: ./.qa-tools/.github/actions/hosted-live-qa", QA)
         self.assertIn("source_workflow: Release", QA)
@@ -107,7 +109,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         tool = (ROOT / "scripts" / "ops" / "canary_tenant.py").read_text(encoding="utf-8")
         heal_fn = tool.split("def heal(", 1)[1].split("# --- command line", 1)[0]
         self.assertLess(heal_fn.index("summary("), heal_fn.index("raise_alert(args)"))
-        self.assertLess(heal_fn.index("raise_alert(args)"), heal_fn.index("deprovision(name"))
+        self.assertLess(heal_fn.index("raise_alert(args)"), heal_fn.index('create("release-canary")'))
+        self.assertLess(heal_fn.index('create("release-canary")'), heal_fn.index("deprovision(name"))
         self.assertIn("startswith(CANARY_PREFIX)", heal_fn)
 
     def test_the_canary_records_a_receipt_the_promotion_reads(self) -> None:
@@ -122,6 +125,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("canary_tenant.py create --prefix rh", qa)
         self.assertIn("canary_tenant.py deprovision", qa)
         self.assertRegex(qa, r"Deprovision this run's tenant\n\s+if: always\(\)")
+        self.assertIn("env.CREATED_TENANT", qa)
+        self.assertIn("--github-env LONGHOUSE_MACHINE_TOKEN --also SMOKE_RUNTIME_TOKEN", qa)
         self.assertNotIn("HOSTED_CANARY_SUBDOMAIN", qa)
         self.assertNotIn("HOSTED_QA", nightly)
 

@@ -159,4 +159,4 @@ jobs:
         run: |
           python3 scripts/ops/release_health.py alert --subdomain "$ALERT_SUBDOMAIN" --check release_promote \
             --title "User-tenant promotion of ${SHA:0:12} stopped" \
-            --body "A deploy or a session-list health check failed; tenants not reached stayed on their image. $RUN_URL"
+            --body "A deploy, a session-list health check or the new-signup default move failed; see the run summary for which tenants moved. $RUN_URL"

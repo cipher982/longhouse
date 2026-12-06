@@ -363,7 +363,7 @@ jobs:
         env:
           RUNTIME_DEPLOYMENT_IDEMPOTENCY_KEY: release-${{ github.run_id }}-${{ github.run_attempt }}-canary
         run: |
-          set -o pipefail
+          set -eo pipefail
           ./scripts/ci/wait-for-http.sh "$CONTROL_PLANE_URL/health" "Control plane"
           ./scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "${{ needs.build.outputs.ref }}" 2>&1 | tee "$RUNNER_TEMP/canary-deploy.log"
       # Self-heal, once. A failed deploy is recorded (deployment id, the control plane's error, the log tail) in this
@@ -400,7 +400,7 @@ jobs:
       # The canary deploy and smoke for this exact commit, read by the Promote User Tenants workflow (a user-tenant
       # promotion needs `passed`). Recorded for a failed run too, so the newest receipt is never a stale pass.
       - name: Record the canary receipt
-        if: always() && !cancelled() && steps.deploy.outcome != 'skipped'
+        if: always() && !cancelled()
         env:
           SHA: ${{ needs.plan.outputs.sha }}
           VERDICT: ${{ job.status == 'success' && 'passed' || 'failed' }}
@@ -475,8 +475,7 @@ jobs:
             echo "QA_INSTANCE_SUBDOMAIN=$sub"
             echo "QA_ARGS_BASE=https://$sub.longhouse.ai"
           } >> "$GITHUB_ENV"
-          python3 .qa-tools/scripts/ops/canary_tenant.py mint --subdomain "$sub" --device-id "ci-qa-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --github-env LONGHOUSE_MACHINE_TOKEN
-          echo "SMOKE_RUNTIME_TOKEN=$LONGHOUSE_MACHINE_TOKEN" >> "$GITHUB_ENV"
+          python3 .qa-tools/scripts/ops/canary_tenant.py mint --subdomain "$sub" --device-id "ci-qa-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --github-env LONGHOUSE_MACHINE_TOKEN --also SMOKE_RUNTIME_TOKEN
       - name: Hosted Live QA of the image under test
         id: qa
         uses: ./.qa-tools/.github/actions/hosted-live-qa

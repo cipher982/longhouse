@@ -110,13 +110,13 @@ class HealTests(unittest.TestCase):
     INFRA = {"status": "failure", "failed_instances": [{"subdomain": "release-canary-a"}],
              "target_evidence": [{"disposition": "failure", "error": "The read operation timed out", "phase": "prepare"}]}
 
-    def test_an_infrastructure_failure_records_evidence_alerts_then_replaces_the_tenant_once(self) -> None:
+    def test_an_infrastructure_failure_records_evidence_alerts_creates_the_replacement_then_retires_the_old_one_once(self) -> None:
         result, error, events, summary = self.run_heal(self.INFRA, "Submitted durable deployment d-9 for instance 2.\nTimed out")
         self.assertEqual((result, error), ("release-canary-new", None))
-        self.assertEqual(events, ["alert release_canary_heal", "deprovision release-canary-a", "create release-canary"])
+        self.assertEqual(events, ["alert release_canary_heal", "create release-canary", "deprovision release-canary-a"])
         self.assertIn("d-9", summary)
         self.assertIn("The read operation timed out", summary)
-        self.assertIn("deprovisioning release-canary-a", summary)
+        self.assertIn("then deprovisioning release-canary-a", summary)
 
     def test_an_image_failure_alerts_and_fails_without_touching_the_tenant(self) -> None:
         detail = {"status": "rolled_back", "target_evidence": [{"disposition": "rolled_back", "error": "readiness check failed"}]}
@@ -125,6 +125,39 @@ class HealTests(unittest.TestCase):
         self.assertIsNotNone(error)
         self.assertEqual(events, ["alert release_canary_heal"])
         self.assertIn("not replacing the tenant", summary)
+
+    def test_a_failed_replacement_leaves_the_old_canary_alone(self) -> None:
+        events: list[str] = []
+
+        def failing_create(prefix, **kw):
+            events.append("create")
+            raise ct.ToolError("never became ready")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "deploy.log"
+            log.write_text("Submitted durable deployment d-9 for instance 2.", encoding="utf-8")
+            with mock.patch.object(ct, "api", lambda *a, **k: (200, self.INFRA)), \
+                 mock.patch.object(ct, "deprovision", lambda name, **kw: events.append(f"deprovision {name}")), \
+                 mock.patch.object(ct, "create", failing_create), \
+                 mock.patch.dict(sys.modules, {"release_health": mock.Mock(alert=lambda args: 0)}):
+                with self.assertRaises(ct.ToolError):
+                    ct.heal("release-canary-a", str(log))
+        self.assertEqual(events, ["create"])
+
+    def test_a_tenant_that_never_serves_is_deprovisioned_by_create_and_its_name_is_exported(self) -> None:
+        calls: list = []
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / "env"
+            responses = iter([(200, {}), ])
+            with mock.patch.dict(os.environ, {"GITHUB_ENV": str(env_file)}), \
+                 mock.patch.object(ct, "api", lambda m, p, b=None, timeout=60: (calls.append((m, p)) or next(responses))), \
+                 mock.patch.object(ct, "row_for", lambda name: {"status": "failed", "provisioning_error": "x"}), \
+                 mock.patch.object(ct, "deprovision", lambda name, **kw: calls.append(("deprovision", name))):
+                with self.assertRaises(ct.ToolError):
+                    ct.create("rh")
+            exported = env_file.read_text(encoding="utf-8").strip()
+        self.assertRegex(exported, r"^CREATED_TENANT=rh-")
+        self.assertEqual(calls[-1][0], "deprovision")
 
     def test_it_only_ever_replaces_a_canary_tenant(self) -> None:
         for name in ("david010", "rh-abc", "hosted-qa-a"):
@@ -157,6 +190,16 @@ class MintTests(unittest.TestCase):
             with self.assertRaises(ct.ToolError):
                 ct.mint("release-canary-a", "ci-1")
         self.assertEqual(slept, [])
+
+    def test_one_mint_can_be_exported_under_a_second_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / "env"
+            with mock.patch.dict(os.environ, {"GITHUB_ENV": str(env_file), "CONTROL_PLANE_URL": "https://canary.example", "CONTROL_PLANE_ADMIN_TOKEN": "x"}), \
+                 mock.patch.object(ct, "mint", lambda sub, dev: ("tok-1", "zdt_secret")), mock.patch("sys.stdout"):
+                ct.main(["mint", "--subdomain", "release-canary-a", "--device-id", "d", "--github-env", "A", "--also", "B"])
+            lines = env_file.read_text(encoding="utf-8").splitlines()
+        self.assertIn("A=zdt_secret", lines)
+        self.assertIn("B=zdt_secret", lines)
 
     def test_github_env_export_masks_the_token_and_never_prints_it_as_a_value(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

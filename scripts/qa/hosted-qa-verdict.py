@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Decide a Hosted Live QA verdict: passed, superseded, or failed.
 
-QA runs against a dedicated hosted instance (`HOSTED_QA_SUBDOMAIN`) that only
+QA runs against a test tenant of the canary control plane (the canary tenant; formerly a dedicated `HOSTED_QA_SUBDOMAIN`) that only
 the Hosted Live QA workflow deploys to, one run at a time (a `queue: max`
 concurrency group), and each run deploys the exact commit under test there
 itself. So this verdict judges a target nothing else moves. It used to judge the

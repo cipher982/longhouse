@@ -165,13 +165,11 @@ jobs:
         run: |
           set -euo pipefail
           sub="$(python3 .qa-tools/scripts/ops/canary_tenant.py create --prefix rh)"
-          echo "NIGHTLY_TENANT=$sub" >> "$GITHUB_ENV"
           {
             echo "QA_INSTANCE_SUBDOMAIN=$sub"
             echo "QA_ARGS_BASE=https://$sub.longhouse.ai"
           } >> "$GITHUB_ENV"
-          python3 .qa-tools/scripts/ops/canary_tenant.py mint --subdomain "$sub" --device-id "ci-nightly-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --github-env LONGHOUSE_MACHINE_TOKEN
-          echo "SMOKE_RUNTIME_TOKEN=$LONGHOUSE_MACHINE_TOKEN" >> "$GITHUB_ENV"
+          python3 .qa-tools/scripts/ops/canary_tenant.py mint --subdomain "$sub" --device-id "ci-nightly-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --github-env LONGHOUSE_MACHINE_TOKEN --also SMOKE_RUNTIME_TOKEN
           echo "Nightly Hosted Live QA tenant: $sub" >> "$GITHUB_STEP_SUMMARY"
       - uses: ./.qa-tools/.github/actions/hosted-live-qa
         with:
@@ -180,8 +178,8 @@ jobs:
           source_workflow: Provider Nightly
       # The tenant exists for this run only. Deprovision asks the control plane worker to erase it; the job does not wait.
       - name: Deprovision this run's tenant
-        if: always() && env.NIGHTLY_TENANT != ''
-        run: python3 .qa-tools/scripts/ops/canary_tenant.py deprovision --subdomain "$NIGHTLY_TENANT"
+        if: always() && env.CREATED_TENANT != ''
+        run: python3 .qa-tools/scripts/ops/canary_tenant.py deprovision --subdomain "$CREATED_TENANT"
   smoke:
     if: github.repository == 'cipher982/longhouse'
     runs-on: ci-deploy
