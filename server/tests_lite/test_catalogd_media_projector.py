@@ -17,6 +17,7 @@ from zerg.catalogd.models import StorageSession
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.server import CatalogDaemon
+from zerg.catalogd.store import SEARCH_REPROJECT_SETTLE
 from zerg.catalogd.store import _session_media_ref_dto
 from zerg.embedding_space import EMBEDDING_PROJECTOR_ID
 
@@ -413,7 +414,8 @@ async def test_catalog_restart_releases_projector_claim_without_losing_completed
                 "projector": projector,
                 "worker_id": old_worker_id,
                 "claim_token": second_token,
-                "now": (now + timedelta(seconds=2)).isoformat(),
+                # search-v2 settles after a completed pass before it can be reclaimed.
+                "now": (now + timedelta(seconds=2) + SEARCH_REPROJECT_SETTLE).isoformat(),
                 "lease_seconds": 3_600,
                 "limit": 1,
             },
@@ -1216,6 +1218,65 @@ async def test_a_preview_a_live_image_still_names_cannot_be_retired(daemon_paths
                 "storage.media.commit.v2",
                 _media_params(media_hash=preview_hash, state="deleted", observed_at=now),
             )
+    finally:
+        await client.close()
+        await daemon.close()
+
+
+@pytest.mark.asyncio
+async def test_search_projection_settles_before_reclaiming_a_session(daemon_paths):
+    """A completed search-v2 pass rebuilds the whole session, so new revisions
+    coalesce for SEARCH_REPROJECT_SETTLE instead of reclaiming at once."""
+    database_path, socket_path = daemon_paths
+    now = datetime.now(UTC).replace(microsecond=0)
+    session_id = str(uuid4())
+    worker_id = f"search-v2:{uuid4()}"
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path, runtime_boot_id=str(uuid4()))
+    await daemon.start()
+    client = CatalogClient(socket_path)
+
+    async def advance(revision: int, at: datetime) -> None:
+        await client.call(
+            "projector.state.advance.v2",
+            {"projector": "search-v2", "session_id": session_id, "desired_revision": revision, "observed_at": at.isoformat()},
+        )
+
+    async def claim(at: datetime) -> dict:
+        return await client.call(
+            "projector.state.claim.v2",
+            {
+                "projector": "search-v2",
+                "worker_id": worker_id,
+                "claim_token": str(uuid4()),
+                "now": at.isoformat(),
+                "lease_seconds": 3_600,
+                "limit": 1,
+            },
+        )
+
+    try:
+        await advance(5, now)
+        first = await claim(now)
+        assert [row["session_id"] for row in first["claimed"]] == [session_id]
+        completed_at = now + timedelta(seconds=1)
+        await client.call(
+            "projector.state.complete.v2",
+            {
+                "projector": "search-v2",
+                "session_id": session_id,
+                "claim_token": first["claimed"][0]["claim_token"],
+                "completed_revision": 5,
+                "completed_at": completed_at.isoformat(),
+            },
+        )
+        await advance(6, completed_at + timedelta(seconds=1))
+        await advance(9, completed_at + timedelta(seconds=2))
+
+        assert (await claim(completed_at + SEARCH_REPROJECT_SETTLE - timedelta(seconds=1)))["claimed"] == []
+
+        settled = await claim(completed_at + SEARCH_REPROJECT_SETTLE)
+        assert [row["session_id"] for row in settled["claimed"]] == [session_id]
+        assert settled["claimed"][0]["claimed_revision"] == "9"
     finally:
         await client.close()
         await daemon.close()

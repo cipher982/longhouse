@@ -1876,6 +1876,17 @@ ACTIVE_PROJECTORS = ("render-v2", SEMANTIC_PROJECTOR_ID, "search-v2", EMBEDDING_
 # short enough that a fix deployed today heals it today.
 PERMANENT_FAILURE_RETRY_INTERVAL = timedelta(hours=1)
 
+# A search-v2 pass rebuilds the whole session's membership and recent-text rows,
+# so its disk cost scales with session length, not with what changed. Measured on
+# david010 (2026-12-05): a 1,366-object session was republished every ~13 s at
+# ~5.5 MB of WAL per pass, and search writes were 84% of the tenant's ~6 MiB/s,
+# amplified ~12x again by btrfs metadata. After a completed pass, a session waits
+# this long before it can be claimed again; revisions that arrive meanwhile
+# coalesce into the next pass (desired_revision only advances). The first pass of
+# a session is never delayed, deletes and replacements reset retry_at, and no
+# spec promises sub-minute search freshness. 60 s cuts a hot session's passes ~4.6x.
+SEARCH_REPROJECT_SETTLE = timedelta(seconds=60)
+
 
 def _provider_fact_dto(row: Any) -> dict[str, Any]:
     return {

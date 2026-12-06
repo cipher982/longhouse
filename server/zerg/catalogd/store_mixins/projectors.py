@@ -38,6 +38,7 @@ from zerg.catalogd.store import KNOWN_PROJECTORS
 from zerg.catalogd.store import PERMANENT_FAILURE_RETRY_INTERVAL
 from zerg.catalogd.store import SEARCH_CLAIM_WALK_BACKLOG
 from zerg.catalogd.store import SEARCH_CLAIM_WALK_RESTART_SECONDS
+from zerg.catalogd.store import SEARCH_REPROJECT_SETTLE
 from zerg.catalogd.store import SEMANTIC_PROJECTOR_ID
 from zerg.catalogd.store import ProjectorRepairPlan
 from zerg.catalogd.store import _as_aware_utc
@@ -788,7 +789,8 @@ class ProjectorsMixin:
                     failure_count=0,
                     last_error_code=None,
                     last_error_message=None,
-                    retry_at=None,
+                    # search-v2 settles before its next pass (SEARCH_REPROJECT_SETTLE).
+                    retry_at=completed_at + SEARCH_REPROJECT_SETTLE if projector == "search-v2" else None,
                     last_completion_token=claim_token,
                     commit_seq=commit_seq,
                     updated_at=commit_time,

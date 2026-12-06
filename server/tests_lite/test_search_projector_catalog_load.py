@@ -26,6 +26,7 @@ import pytest
 
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.server import CatalogDaemon
+from zerg.catalogd.store import SEARCH_REPROJECT_SETTLE
 from zerg.searchd.server import SearchDaemon
 from zerg.services.search_v2_projector import SearchV2Projector
 from zerg.storage_v2.raw_objects import RawObjectSpec
@@ -277,7 +278,8 @@ async def test_appending_one_object_to_a_large_session_costs_two_catalog_reads(t
         counted_catalog.calls.clear()
         counted_search.calls.clear()
         reader.reads = 0
-        assert await projector.run_once(limit=1, now=now + timedelta(seconds=1)) == 1
+        # A completed search-v2 pass settles (wall-clock completed_at) before the session is reclaimable.
+        assert await projector.run_once(limit=1, now=datetime.now(UTC) + SEARCH_REPROJECT_SETTLE) == 1
 
         render_reads = {
             method: count for method, count in counted_catalog.calls.items() if method.startswith("storage.session.render_objects")
