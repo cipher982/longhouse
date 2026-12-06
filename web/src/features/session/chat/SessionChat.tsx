@@ -33,6 +33,7 @@ import {
   type SessionLockInfo,
 } from "@/shared/api/index";
 import type { AgentSession } from "@/shared/api/agents";
+import { isTransientCatalogCode } from "@/shared/api/catalogRetry";
 import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
 import { hostLinkStore } from "@/shared/hostLink/store";
 import { refreshAgentSessionProjectionTail } from "@/shared/api/useAgentSessions";
@@ -146,7 +147,7 @@ interface ManagedSendOptions {
 }
 
 // A send that never reached the server (network drop, a deploy restart's
-// 502/503/504, a draining runtime) is re-sent under the same request ID, so
+// 502/503/504, a draining runtime, a catalog that is still starting) is re-sent under the same request ID, so
 // the server's idempotency makes it land at most once. The ladder only gets
 // the request to Longhouse; once the server has it, the server owns delivery.
 // The row says "Sending…" throughout; when the budget is spent the row waits
@@ -165,9 +166,13 @@ function sendRequestSignal(): AbortSignal | undefined {
     : undefined;
 }
 
-function isTransientSendFailure(error: unknown, structured: { error_code?: string } | null): boolean {
-  const code = structured?.error_code;
-  if (code === "runtime_draining" || code === "runtime_restarting") return true;
+export function isTransientSendFailure(
+  error: unknown,
+  structured: { error_code?: string; code?: string } | null,
+): boolean {
+  // Read routes name the code `code`; the send path names it `error_code`.
+  const code = structured?.error_code ?? structured?.code;
+  if (code === "runtime_draining" || code === "runtime_restarting" || isTransientCatalogCode(code)) return true;
   // Any other structured answer came from Longhouse itself and says what it
   // knows about the operation (for example input_receipt_unknown): the row
   // follows the receipt from here, as the iOS app does, instead of re-sending

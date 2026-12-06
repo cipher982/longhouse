@@ -3,6 +3,8 @@ import { InfiniteQueryObserver, QueryClient, QueryObserver, type InfiniteData } 
 
 import type { AgentSessionProjectionResponse, AgentSessionWorkspaceResponse } from "@/shared/api/agents";
 import {
+  readCachedList,
+  writeCachedList,
   readCachedTranscript,
   setTranscriptCacheBackendForTests,
   setTranscriptCacheUser,
@@ -224,5 +226,54 @@ describe("transcript persistence", () => {
     cleanups.push(observer.subscribe(() => undefined));
     await vi.waitFor(() => expect(client.getQueryData(workspaceKey)).toBe(network));
     await expect(persistence.paintRecentSessions()).resolves.toBeUndefined();
+  });
+
+  describe("last session list", () => {
+    const listKey = ["agent-sessions", { limit: 50 }] as const;
+    const list = (label: string) => ({ sessions: [{ thread_id: label }], total: 1 }) as never;
+
+    it("paints the saved list on a reload while the read is still open, then the network replaces it", async () => {
+      await writeCachedList(JSON.stringify({ limit: 50 }), list("from disk"));
+      let answer!: (value: unknown) => void;
+      const queryFn = vi.fn(() => new Promise((resolve) => (answer = resolve)));
+      const observer = new QueryObserver(client, { queryKey: listKey, queryFn, staleTime: 30_000 });
+      cleanups.push(observer.subscribe(() => undefined));
+
+      await vi.waitFor(() =>
+        expect(client.getQueryData<{ sessions: { thread_id: string }[] }>(listKey)?.sessions[0].thread_id).toBe("from disk"),
+      );
+      answer(list("from network"));
+      await vi.waitFor(() =>
+        expect(client.getQueryData<{ sessions: { thread_id: string }[] }>(listKey)?.sessions[0].thread_id).toBe("from network"),
+      );
+    });
+
+    it("writes a network list back, capped, and never a search result", async () => {
+      const many = { sessions: Array.from({ length: 150 }, (_, n) => ({ thread_id: `t${n}` })), total: 150 };
+      await client.fetchQuery({ queryKey: listKey, queryFn: async () => many });
+      await vi.waitFor(async () => {
+        const record = await readCachedList<{ sessions: unknown[] }>(JSON.stringify({ limit: 50 }));
+        expect(record?.value.sessions).toHaveLength(100);
+      });
+
+      const searchKey = ["agent-sessions", { limit: 50, query: "auth" }] as const;
+      await client.fetchQuery({ queryKey: searchKey, queryFn: async () => many });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(await readCachedList(JSON.stringify({ limit: 50, query: "auth" }))).toBeNull();
+    });
+
+    it("is gone after sign-out", async () => {
+      await writeCachedList(JSON.stringify({ limit: 50 }), list("x"));
+      const { wipeTranscriptCache } = await import("@/shared/api/transcriptCache");
+      await wipeTranscriptCache();
+      await setTranscriptCacheUser(1, "https://a.example");
+      expect(await readCachedList(JSON.stringify({ limit: 50 }))).toBeNull();
+    });
+
+    it("is not readable by another account", async () => {
+      await writeCachedList(JSON.stringify({ limit: 50 }), list("mine"));
+      await setTranscriptCacheUser(2, "https://a.example");
+      expect(await readCachedList(JSON.stringify({ limit: 50 }))).toBeNull();
+    });
   });
 });

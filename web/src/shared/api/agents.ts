@@ -781,6 +781,8 @@ export interface TimelineSessionStreamConnected {
 
 export interface TimelineSessionStreamHandlers {
   onConnected?: (data: TimelineSessionStreamConnected) => void;
+  /** The stream opened again after a gap; frames in between may be missing. */
+  onReconnected?: () => void;
   onHeartbeat?: (timestamp: string) => void;
   onHostLifecycle?: (data: HostLifecycle) => void;
   onSessionUpsert?: (event: TimelineSessionUpsertEvent) => void;
@@ -832,6 +834,7 @@ export function getTimelineCardAnchor(
  */
 export async function fetchAgentSessions(
   filters: AgentSessionFilters = {},
+  signal?: AbortSignal,
 ): Promise<TimelineSessionsListResponse> {
   const params = new URLSearchParams();
 
@@ -857,6 +860,7 @@ export async function fetchAgentSessions(
   if (groupedQueryMode) {
     const response = await request<TimelineSessionsListResponse>(path, {
       method: "GET",
+      signal: withReadDeadline(signal, LIST_READ_DEADLINE_MS),
     });
     return {
       ...response,
@@ -867,7 +871,10 @@ export async function fetchAgentSessions(
     };
   }
 
-  return request<TimelineSessionsListResponse>(path, { method: "GET" });
+  return request<TimelineSessionsListResponse>(path, {
+    method: "GET",
+    signal: withReadDeadline(signal, LIST_READ_DEADLINE_MS),
+  });
 }
 
 function buildTimelineSessionsParams(
@@ -900,14 +907,37 @@ export function parseStreamEventData<T>(event: MessageEvent): T | null {
   }
 }
 
+/** Streams waiting out a retry delay, so evidence that the server is back can end the wait. */
+const streamsWaitingToRetry = new Set<() => void>();
+
+/**
+ * The server just answered a read: connect every stream that is sitting out a
+ * retry delay now, instead of after the rest of a backoff grown during an
+ * outage. A stream that is connected is untouched.
+ */
+export function nudgeEventStreams(): void {
+  for (const reconnectNow of Array.from(streamsWaitingToRetry)) reconnectNow();
+}
+
 export function connectEventStream(
   url: string,
   configure: (eventSource: EventSource) => void,
+  options: { onReconnected?: () => void } = {},
 ): () => void {
   let eventSource: EventSource | null = null;
   let retryTimer: number | null = null;
   let retryDelay = 1_000;
   let disposed = false;
+  let hasOpened = false;
+
+  const reconnectNow = () => {
+    if (retryTimer === null) return;
+    window.clearTimeout(retryTimer);
+    retryTimer = null;
+    streamsWaitingToRetry.delete(reconnectNow);
+    retryDelay = 1_000;
+    connect();
+  };
 
   const connect = () => {
     if (disposed) return;
@@ -916,6 +946,11 @@ export function connectEventStream(
     configure(source);
     source.addEventListener("open", () => {
       retryDelay = 1_000;
+      // Every open after the first follows a gap in which frames may have been
+      // missed, whether the browser reconnected by itself or this code did, and
+      // the server only replays within its buffer: the caller reads again.
+      if (hasOpened) options.onReconnected?.();
+      hasOpened = true;
     });
     source.addEventListener("error", () => {
       // EventSource retries network drops, but an HTTP error during a deploy
@@ -927,8 +962,10 @@ export function connectEventStream(
       )
         return;
       source.close();
+      streamsWaitingToRetry.add(reconnectNow);
       retryTimer = window.setTimeout(() => {
         retryTimer = null;
+        streamsWaitingToRetry.delete(reconnectNow);
         connect();
       }, retryDelay);
       retryDelay = Math.min(retryDelay * 2, 30_000);
@@ -939,6 +976,7 @@ export function connectEventStream(
   return () => {
     disposed = true;
     if (retryTimer !== null) window.clearTimeout(retryTimer);
+    streamsWaitingToRetry.delete(reconnectNow);
     eventSource?.close();
   };
 }
@@ -1012,7 +1050,7 @@ export function connectTimelineSessionsStream(
     eventSource.onerror = (error) => {
       handlers.onError?.(error);
     };
-  });
+  }, { onReconnected: handlers.onReconnected });
 }
 
 // ---------------------------------------------------------------------------
@@ -1331,8 +1369,14 @@ export async function fetchSessionSubagents(
  */
 export const PROJECTION_READ_DEADLINE_MS = 20_000;
 
-function withReadDeadline(signal: AbortSignal | undefined): AbortSignal {
-  const deadline = AbortSignal.timeout(PROJECTION_READ_DEADLINE_MS);
+/**
+ * The same bound for the session list: a hung list read would otherwise sit
+ * "loading" forever, where a timeout becomes a retry.
+ */
+export const LIST_READ_DEADLINE_MS = 20_000;
+
+function withReadDeadline(signal: AbortSignal | undefined, deadlineMs: number = PROJECTION_READ_DEADLINE_MS): AbortSignal {
+  const deadline = AbortSignal.timeout(deadlineMs);
   return signal ? AbortSignal.any([signal, deadline]) : deadline;
 }
 

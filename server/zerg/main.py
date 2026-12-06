@@ -439,6 +439,7 @@ async def short_session_link(
     """
     from fastapi.responses import RedirectResponse
 
+    from zerg.routers.backpressure import catalog_read_unavailable
     from zerg.services.catalog_read_gateway import CatalogReadError
     from zerg.services.catalog_read_gateway import resolve_session_prefix
 
@@ -449,7 +450,7 @@ async def short_session_link(
     try:
         resolution = await asyncio.to_thread(resolve_session_prefix, cleaned, owner_id=owner_id)
     except CatalogReadError as exc:
-        raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
+        raise catalog_read_unavailable(exc) from exc
     if resolution.get("status") == "unique":
         session = resolution.get("session") or {}
         return RedirectResponse(url=f"/timeline/{session.get('session_id')}", status_code=302)
@@ -472,6 +473,7 @@ async def short_session_link_preview(
     """
     from fastapi.responses import JSONResponse
 
+    from zerg.routers.backpressure import catalog_read_unavailable
     from zerg.services.catalog_read_gateway import CatalogReadError
     from zerg.services.catalog_read_gateway import resolve_session_prefix
 
@@ -482,7 +484,7 @@ async def short_session_link_preview(
     try:
         resolution = await asyncio.to_thread(resolve_session_prefix, cleaned, owner_id=owner_id)
     except CatalogReadError as exc:
-        raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
+        raise catalog_read_unavailable(exc) from exc
     if resolution.get("status") != "unique":
         raise HTTPException(status_code=404, detail="Session not found")
     session = resolution.get("session") or {}

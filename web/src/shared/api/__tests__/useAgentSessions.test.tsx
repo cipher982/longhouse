@@ -12,6 +12,7 @@ import type { AgentSessionProjectionResponse } from "../index";
 
 const apiMocks = vi.hoisted(() => ({
   fetchAgentSessions: vi.fn(),
+  nudgeEventStreams: vi.fn(),
   fetchAgentSessionProjection: vi.fn(),
   fetchAgentSessionWorkspace: vi.fn(),
   fetchAgentSessionSummaries: vi.fn(),

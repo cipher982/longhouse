@@ -383,6 +383,43 @@ describe("SessionsPage", () => {
     expect(refetch).toHaveBeenCalled();
   });
 
+  const catalogWait = () =>
+    new ApiError({
+      url: "/api/timeline/sessions",
+      status: 503,
+      body: { detail: { code: "catalog_unavailable", message: "starting", retryable: true } },
+      retryAfterSeconds: 5,
+    });
+
+  it("keeps the cached rows and says it is catching up while the catalog starts", () => {
+    mockUseAgentSessions.mockReturnValue({
+      data: makeSessionsResponse(),
+      isLoading: false,
+      error: null,
+      failureReason: catalogWait(),
+      refetch: vi.fn(),
+    });
+    renderSessionsPage();
+
+    expect(screen.getByTestId("sessions-catching-up")).toHaveTextContent("Catching up");
+    expect(screen.queryByText(/Unable to refresh/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Couldn't load your sessions" })).not.toBeInTheDocument();
+  });
+
+  it("shows a calm waiting page, not an error, when there are no rows yet", () => {
+    mockUseAgentSessions.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      error: null,
+      failureReason: catalogWait(),
+      refetch: vi.fn(),
+    });
+    renderSessionsPage();
+
+    expect(screen.getByRole("heading", { name: "Catching up" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Couldn't load your sessions" })).not.toBeInTheDocument();
+  });
+
   it("does not show import progress without an active import", () => {
     mockUseAgentSessions.mockReturnValue({
       data: {

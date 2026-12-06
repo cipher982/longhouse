@@ -17,6 +17,7 @@ from zerg.dependencies.agents_auth import owner_id_from_caller
 from zerg.dependencies.agents_auth import require_single_tenant
 from zerg.dependencies.agents_auth import verify_agents_caller
 from zerg.provider_contract.managed_provider_contracts import contract_for_provider
+from zerg.routers.backpressure import catalog_read_unavailable
 from zerg.services.catalog_facts import decode_catalog_datetime
 from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.catalog_read_gateway import shadow_session_state_health
@@ -168,10 +169,7 @@ def get_session_state_reducer_health(
     try:
         snapshot = shadow_session_state_health(owner_id=owner_id_from_caller(auth))
     except CatalogReadError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"code": exc.code, "message": exc.message},
-        ) from exc
+        raise catalog_read_unavailable(exc) from exc
     if snapshot.get("found") is not True:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Owner not found")
     try:
@@ -219,10 +217,7 @@ def get_session_state_diagnostics(
     try:
         snapshot = shadow_session_state_snapshot(str(session_id), owner_id=owner_id_from_caller(auth))
     except CatalogReadError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"code": exc.code, "message": exc.message},
-        ) from exc
+        raise catalog_read_unavailable(exc) from exc
     if snapshot.get("found") is not True:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
     if snapshot.get("heads_truncated") is True:

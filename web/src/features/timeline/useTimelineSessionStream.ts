@@ -124,6 +124,11 @@ export function useTimelineSessionStream(
             });
           }
         },
+        onReconnected: () => {
+          // Frames sent while the stream was down are gone, and a reconnect in
+          // the same epoch replays nothing the list can rely on.
+          void queryClient.invalidateQueries({ queryKey: ["agent-sessions", filters] });
+        },
         onSessionUpsert: (event) => {
           const changed = applyToList((current) => upsertTimelineSession(current, event, filters.limit));
           if (paintView && changed) {

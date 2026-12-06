@@ -14,6 +14,8 @@ client caps it per lane and its own backlog limiter shrinks work underneath it.
 
 from __future__ import annotations
 
+from fastapi import HTTPException
+
 CATALOG_BACKPRESSURE_RETRY_AFTER_SECONDS = 5
 
 
@@ -21,3 +23,22 @@ def catalog_backpressure_headers(
     seconds: int = CATALOG_BACKPRESSURE_RETRY_AFTER_SECONDS,
 ) -> dict[str, str]:
     return {"Retry-After": str(seconds)}
+
+
+def catalog_read_unavailable(exc: Exception) -> HTTPException:
+    """The 503 for a ``CatalogReadError`` on a user read route.
+
+    Carries ``Retry-After`` so a browser or phone paces its own retries
+    instead of waiting for a click, and ``retryable`` in the body so a client
+    can tell a catalog that is coming back from a request that will never work.
+    """
+    code = str(getattr(exc, "code", "") or "catalog_unavailable")
+    return HTTPException(
+        status_code=503,
+        detail={
+            "code": code,
+            "message": str(getattr(exc, "message", "") or exc),
+            "retryable": code == "catalog_unavailable",
+        },
+        headers=catalog_backpressure_headers(),
+    )

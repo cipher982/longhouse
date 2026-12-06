@@ -40,6 +40,7 @@ from zerg.dependencies.request_db import no_request_db
 from zerg.middleware.request_timeout import ARCHIVE_READ_TIMEOUT_SECONDS
 from zerg.routers import agents_search as _search_router
 from zerg.routers import agents_sessions as _sessions_router
+from zerg.routers.backpressure import catalog_read_unavailable
 from zerg.schemas.machines import MachineDirectoryResponse
 from zerg.schemas.machines import MachinesSummaryResponse
 from zerg.schemas.machines import RecentModel
@@ -258,7 +259,7 @@ def list_browser_machines(
     try:
         enrollments = enrolled_machines(owner_id).get("enrollments", [])
     except CatalogReadError as exc:
-        raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
+        raise catalog_read_unavailable(exc) from exc
     return machines_directory_response(
         owner_id=owner_id,
         enrollments=enrollments,
@@ -296,7 +297,7 @@ def list_browser_machine_summaries(
     try:
         return build_machines_summary(owner_id=int(current_user.owner_id), days=days, utc_offset_minutes=utc_offset_minutes)
     except CatalogReadError as exc:
-        raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
+        raise catalog_read_unavailable(exc) from exc
 
 
 @router.get("/machines/{device_id}/workspaces", response_model=WorkspaceSuggestionsResponse)
@@ -316,7 +317,7 @@ def list_browser_machine_workspaces(
             days_back=days_back,
         )
     except CatalogReadError as exc:
-        raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
+        raise catalog_read_unavailable(exc) from exc
     return WorkspaceSuggestionsResponse(
         device_id=device_id,
         workspaces=[WorkspaceSuggestion(**item) for item in payload.get("workspaces", [])],
@@ -342,7 +343,7 @@ def list_browser_machine_models(
             days_back=days_back,
         )
     except CatalogReadError as exc:
-        raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
+        raise catalog_read_unavailable(exc) from exc
     return RecentModelsResponse(
         device_id=device_id,
         provider=provider,
@@ -533,10 +534,7 @@ async def list_timeline_sessions(
         timing.apply(response)
         return result
     except CatalogReadError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail={"code": exc.code, "message": exc.message},
-        ) from exc
+        raise catalog_read_unavailable(exc) from exc
     except ValueError:
         raise
 
@@ -2073,7 +2071,7 @@ async def stream_session_workspace(
             owner_id=caller.owner_id,
         )
     except CatalogReadError as exc:
-        raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
+        raise catalog_read_unavailable(exc) from exc
     if owned_session is None:
         raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
     return EventSourceResponse(

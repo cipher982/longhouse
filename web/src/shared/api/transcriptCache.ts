@@ -269,3 +269,51 @@ async function evict(db: TranscriptCacheBackend, scope: string, keepSessionId: s
     count -= 1;
   }
 }
+
+/**
+ * The last session list, so a reload while Longhouse is restarting paints rows
+ * instead of an empty page. Same scope, same wipe on sign-out or account switch
+ * (the scope is the second key part, which `deleteWhere` matches). Only plain
+ * browse views are kept: a search result is never a "last list".
+ */
+export const MAX_CACHED_LISTS = 4;
+export const MAX_CACHED_LIST_ROWS = 100;
+const listKey = (scope: string, viewKey: string) => ["list", scope, viewKey].join(SEP);
+
+type ListRecord<T> = { value: T; savedAt: number };
+
+export async function readCachedList<T>(viewKey: string): Promise<{ value: T; savedAt: number } | null> {
+  const scope = currentScope;
+  if (!scope) return null;
+  return safely<ListRecord<T> | null>(null, async (db) => {
+    const record = (await db.get(listKey(scope, viewKey))) as ListRecord<T> | undefined;
+    return record ?? null;
+  });
+}
+
+export async function writeCachedList(viewKey: string, value: unknown): Promise<void> {
+  const scope = currentScope;
+  if (!scope) return;
+  const epoch = scopeEpoch;
+  await safely(undefined, async (db) => {
+    const key = listKey(scope, viewKey);
+    await db.put(key, { value, savedAt: Date.now() } satisfies ListRecord<unknown>);
+    if (scopeEpoch !== epoch) {
+      await db.delete(key);
+      return;
+    }
+    const prefix = ["list", scope, ""].join(SEP);
+    const keys = (await db.keys()).filter((candidate) => candidate.startsWith(prefix));
+    if (keys.length <= MAX_CACHED_LISTS) return;
+    const records = await Promise.all(
+      keys.map(async (candidate) => ({
+        candidate,
+        savedAt: ((await db.get(candidate)) as ListRecord<unknown> | undefined)?.savedAt ?? 0,
+      })),
+    );
+    records.sort((a, b) => a.savedAt - b.savedAt);
+    for (const { candidate } of records.slice(0, keys.length - MAX_CACHED_LISTS)) {
+      if (candidate !== key) await db.delete(candidate);
+    }
+  });
+}

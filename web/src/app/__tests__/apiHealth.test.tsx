@@ -154,6 +154,17 @@ describe("classifyApiHealthError", () => {
     expect(problem).toBeNull();
   });
 
+  it("suppresses the error pill while the catalog is catching up", () => {
+    const problem = classifyApiHealthError(
+      new ApiError({
+        url: "/api/timeline/sessions",
+        status: 503,
+        body: { detail: { code: "catalog_unavailable", message: "starting", retryable: true } },
+      }),
+    );
+    expect(problem).toBeNull();
+  });
+
   it("treats a network failure as unreachable", () => {
     const problem = classifyApiHealthError(new TypeError("Failed to fetch"));
     expect(problem?.kind).toBe("unreachable");

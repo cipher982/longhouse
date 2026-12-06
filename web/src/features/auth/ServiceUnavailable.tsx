@@ -121,3 +121,42 @@ export function ServiceUnavailable({ retryCount, onRetry }: ServiceUnavailablePr
     </div>
   );
 }
+
+/**
+ * Thin strip over the running app while Longhouse restarts. Someone signed in
+ * keeps their page; the full-screen ServiceUnavailable is for a first load
+ * that has nothing to show.
+ */
+export function ReconnectingBanner({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div
+      role="status"
+      data-testid="service-reconnecting"
+      style={{
+        position: 'fixed',
+        top: 0,
+        left: 0,
+        right: 0,
+        zIndex: 9000,
+        display: 'flex',
+        justifyContent: 'center',
+        alignItems: 'center',
+        gap: '12px',
+        padding: '6px 12px',
+        fontSize: '13px',
+        background: '#2A2118',
+        color: 'rgba(243, 234, 217, 0.9)',
+        borderBottom: '1px solid rgba(243, 234, 217, 0.15)',
+      }}
+    >
+      <span>Longhouse is restarting. What you were looking at stays here while it reconnects.</span>
+      <button
+        type="button"
+        onClick={onRetry}
+        style={{ background: 'none', border: 'none', color: '#8FC47A', cursor: 'pointer', textDecoration: 'underline', padding: 0, font: 'inherit' }}
+      >
+        Check now
+      </button>
+    </div>
+  );
+}

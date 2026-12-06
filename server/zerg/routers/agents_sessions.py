@@ -38,6 +38,7 @@ from zerg.routers.agents_search import read_search_coverage
 from zerg.routers.agents_search import search_storage_v2_semantic_sessions
 from zerg.routers.agents_search import search_storage_v2_sessions
 from zerg.routers.backpressure import catalog_backpressure_headers
+from zerg.routers.backpressure import catalog_read_unavailable
 from zerg.services.archive_transcript import ArchiveTranscriptUnavailable
 from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.catalog_read_gateway import canonical_timeline_snapshot
@@ -320,10 +321,7 @@ def _resolve_directed_input_actor(
             owner_id=int(token.owner_id),
         )
     except CatalogReadError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"code": exc.code, "message": exc.message},
-        ) from exc
+        raise catalog_read_unavailable(exc) from exc
     if session is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -522,10 +520,7 @@ async def list_sessions(
     except SessionListingError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except CatalogReadError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"code": exc.code, "message": exc.message},
-        ) from exc
+        raise catalog_read_unavailable(exc) from exc
     except HTTPException:
         raise
     except Exception:
@@ -578,10 +573,7 @@ def list_archive_manifest(
     except HTTPException:
         raise
     except CatalogReadError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"code": exc.code, "message": exc.message},
-        ) from exc
+        raise catalog_read_unavailable(exc) from exc
     except Exception:
         logger.exception("Failed to list archive manifest")
         raise HTTPException(
@@ -1214,6 +1206,8 @@ def session_detail_payload(
                 "canonical_owner_required": status.HTTP_401_UNAUTHORIZED,
                 "shadow_fact_head_limit_exceeded": status.HTTP_409_CONFLICT,
             }.get(exc.code, status.HTTP_503_SERVICE_UNAVAILABLE)
+            if response_status == status.HTTP_503_SERVICE_UNAVAILABLE:
+                raise catalog_read_unavailable(exc) from exc
             raise HTTPException(
                 status_code=response_status,
                 detail={"code": exc.code, "message": exc.message},
@@ -1843,10 +1837,7 @@ async def issue_session_coordination_token(
     try:
         session = load_live_control_session_snapshot(session_id, owner_id=owner_id)
     except CatalogReadError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"code": exc.code, "message": exc.message},
-        ) from exc
+        raise catalog_read_unavailable(exc) from exc
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
     if not provider_supports_coordination_tools(getattr(session, "provider", None)):
@@ -2084,10 +2075,7 @@ async def _create_directed_input_for_actor(
     try:
         target_session = load_live_control_session_snapshot(target_session_id, owner_id=owner_id)
     except CatalogReadError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"code": exc.code, "message": exc.message},
-        ) from exc
+        raise catalog_read_unavailable(exc) from exc
     if target_session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target session not found")
     created = await _directed_input_call(

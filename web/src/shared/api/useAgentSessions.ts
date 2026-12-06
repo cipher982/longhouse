@@ -16,6 +16,7 @@ import {
 } from "@tanstack/react-query";
 import {
   fetchAgentSessions,
+  nudgeEventStreams,
   fetchAgentSessionProjection,
   fetchAgentSessionWorkspace,
   fetchAgentSessionSummaries,
@@ -35,6 +36,7 @@ import {
   type RecallResponse,
   type RecallContextResponse,
 } from "./index";
+import { retryDelayAcrossRestart, shouldRetryAcrossRestart } from "./catalogRetry";
 
 /**
  * Hook to fetch sessions for the timeline page.
@@ -50,8 +52,18 @@ export function useAgentSessions(
 ) {
   return useQuery<TimelineSessionsListResponse>({
     queryKey: ["agent-sessions", filters],
-    queryFn: () => fetchAgentSessions(filters),
+    queryFn: async ({ signal }) => {
+      const list = await fetchAgentSessions(filters, signal);
+      // The server answered: a stream still waiting out a backoff grown during
+      // the outage connects now.
+      nudgeEventStreams();
+      return list;
+    },
     meta: { apiHealth: true },
+    // The list outlasts a restart: a catalog that is still starting answers 503
+    // with Retry-After, and the page keeps its rows and asks again on that pace.
+    retry: shouldRetryAcrossRestart,
+    retryDelay: retryDelayAcrossRestart,
     enabled: options.enabled !== false,
     refetchInterval: options.refetchInterval,
     staleTime: 30_000,

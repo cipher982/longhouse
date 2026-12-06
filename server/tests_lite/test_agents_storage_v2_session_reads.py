@@ -235,6 +235,8 @@ def test_machine_session_detail_maps_fail_closed_catalog_errors(monkeypatch, cod
 
     assert raised.value.status_code == expected_status
     assert raised.value.detail["code"] == code
+    if expected_status == 503:
+        assert raised.value.headers == {"Retry-After": "5"}
 
 
 @pytest.mark.asyncio

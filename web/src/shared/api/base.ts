@@ -22,14 +22,27 @@ export class ApiError extends Error {
   readonly status: number;
   readonly url: string;
   readonly body: unknown;
+  /** The server's Retry-After hint in seconds, when it sent one. */
+  readonly retryAfterSeconds: number | null;
 
-  constructor({ url, status, body }: { url: string; status: number; body: unknown }) {
+  constructor({
+    url,
+    status,
+    body,
+    retryAfterSeconds = null,
+  }: {
+    url: string;
+    status: number;
+    body: unknown;
+    retryAfterSeconds?: number | null;
+  }) {
     const detailMessage = formatApiErrorMessage(status, body);
     super(detailMessage);
     this.name = "ApiError";
     this.status = status;
     this.url = url;
     this.body = body;
+    this.retryAfterSeconds = retryAfterSeconds;
 
     logger.error(`[API] ${detailMessage}`, { url, status, body });
   }
@@ -92,6 +105,13 @@ function formatValidationDetail(detail: unknown): string | null {
   return path ? `${path}: ${message}` : message;
 }
 
+/** Retry-After as whole seconds; the HTTP-date form is not used by Longhouse. */
+function parseRetryAfterSeconds(value: string | null): number | null {
+  if (!value) return null;
+  const seconds = Number(value);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+}
+
 export function buildUrl(path: string): string {
   let normalizedPath = path.startsWith("/") ? path : `/${path}`;
   const base = config.apiBaseUrl.replace(/\/+$/, "");
@@ -151,7 +171,12 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     observeHostLinkApiError(response.status, data);
-    throw new ApiError({ url, status: response.status, body: data });
+    throw new ApiError({
+      url,
+      status: response.status,
+      body: data,
+      retryAfterSeconds: parseRetryAfterSeconds(response.headers.get("retry-after")),
+    });
   }
 
   const method = (init?.method ?? "GET").toUpperCase();

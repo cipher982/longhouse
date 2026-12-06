@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { connectSessionWorkspaceStream, connectTimelineSessionsStream } from "../agents";
+import { connectEventStream, connectSessionWorkspaceStream, connectTimelineSessionsStream, nudgeEventStreams } from "../agents";
 import { hostLinkStore } from "@/shared/hostLink/store";
 
 type EventListener = (event: MessageEvent) => void;
@@ -264,5 +264,55 @@ describe("Timeline session stream", () => {
       claim: null,
     });
     disconnectWorkspace();
+  });
+});
+
+describe("connectEventStream recovery", () => {
+  class ClosableEventSource extends MockEventSource {
+    static CLOSED = 2;
+    readyState = 0;
+  }
+
+  beforeEach(() => {
+    MockEventSource.instances = [];
+    vi.useFakeTimers();
+    vi.stubGlobal("EventSource", ClosableEventSource as unknown as typeof EventSource);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const fail = (source: MockEventSource) => {
+    (source as ClosableEventSource).readyState = 2;
+    source.emit("error", {});
+  };
+
+  it("tells the caller each time the stream opens after the first", () => {
+    const onReconnected = vi.fn();
+    const stop = connectEventStream("/s", () => undefined, { onReconnected });
+    const first = MockEventSource.instances[0];
+    first.emit("open", {});
+    expect(onReconnected).not.toHaveBeenCalled();
+    // The browser's own reconnect re-fires open on the same source.
+    first.emit("open", {});
+    expect(onReconnected).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it("ends a grown backoff when the server is seen answering", () => {
+    const stop = connectEventStream("/s", () => undefined);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      fail(MockEventSource.instances.at(-1)!);
+      vi.advanceTimersByTime(30_000);
+    }
+    const before = MockEventSource.instances.length;
+    fail(MockEventSource.instances.at(-1)!);
+    vi.advanceTimersByTime(1_000);
+    expect(MockEventSource.instances.length).toBe(before); // still waiting on a 16 s delay
+    nudgeEventStreams();
+    expect(MockEventSource.instances.length).toBe(before + 1);
+    stop();
   });
 });

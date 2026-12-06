@@ -19,6 +19,7 @@ import {
   useAgentSessions,
   useAgentFilters,
 } from "@/shared/api/useAgentSessions";
+import { isTransientCatalogError } from "@/shared/api/catalogRetry";
 import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
 import { useResumeRevalidation } from "@/shared/hooks/useResumeRevalidation";
 import { useWallClock } from "@/shared/hooks/useWallClock";
@@ -255,6 +256,9 @@ export default function SessionsPage() {
   const data = timelineResult.data;
   const isLoading = timelineResult.isLoading;
   const error = timelineResult.error;
+  // A catalog that is still starting is a wait, not a failure: React Query keeps
+  // asking on Retry-After's pace and the error stays unset until it gives up.
+  const catchingUp = isTransientCatalogError(error ?? timelineResult.failureReason);
   const refetch = timelineResult.refetch;
   const resumeRevalidating = useResumeRevalidation(documentVisible, refetch, {
     enabled: !isLoading && !!data,
@@ -420,15 +424,19 @@ export default function SessionsPage() {
       <PageShell size="wide" className="sessions-page-container" onScrollActivity={handleScrollActivity}>
         <EmptyState
           icon={<Spinner size="lg" />}
-          title="Loading timeline..."
-          description="Fetching your timeline sessions."
+          title={catchingUp ? "Catching up" : "Loading timeline..."}
+          description={
+            catchingUp
+              ? "Longhouse is still starting. Your sessions appear here as soon as it answers."
+              : "Fetching your timeline sessions."
+          }
         />
       </PageShell>
     );
   }
 
   // Error state — full-page only when there's no cached data to fall back on
-  if (error && sessions.length === 0) {
+  if (error && sessions.length === 0 && !catchingUp) {
     return (
       <PageShell size="wide" className="sessions-page-container" onScrollActivity={handleScrollActivity}>
         <EmptyState
@@ -476,7 +484,16 @@ export default function SessionsPage() {
   return (
     <PageShell size="wide" className="sessions-page-container" onScrollActivity={handleScrollActivity}>
       <div className="sessions-page">
-        {error && sessions.length > 0 && (
+        {catchingUp && sessions.length > 0 && (
+          <div className="sessions-stale-banner" role="status" data-testid="sessions-catching-up">
+            <span>Catching up. This is the list from before the restart, and it refreshes on its own.</span>
+            <button type="button" className="sessions-stale-retry" onClick={() => refetch()}>
+              Check now
+            </button>
+          </div>
+        )}
+
+        {error && !catchingUp && sessions.length > 0 && (
           <div className="sessions-stale-banner" role="status">
             <span>Unable to refresh — showing cached data.</span>
             <button type="button" className="sessions-stale-retry" onClick={() => refetch()}>

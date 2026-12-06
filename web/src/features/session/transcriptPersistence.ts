@@ -23,13 +23,17 @@ import type {
   AgentSessionProjectionResponse,
   AgentSessionWorkspaceResponse,
   SessionEventBodiesResponse,
+  TimelineSessionsListResponse,
 } from "@/shared/api/agents";
 import {
   BODIES_PER_SESSION,
   PAGES_PER_SESSION,
   forgetCachedSession,
+  MAX_CACHED_LIST_ROWS,
   listCachedSessions,
+  readCachedList,
   readCachedTranscript,
+  writeCachedList,
   writeCachedTranscript,
 } from "@/shared/api/transcriptCache";
 
@@ -201,7 +205,36 @@ export function startTranscriptPersistence(
     }
   };
 
+  /** Plain browse views only; a search is a question, not a last list. */
+  const listViewKey = (queryKey: readonly unknown[]): string | null => {
+    if (queryKey[0] !== "agent-sessions") return null;
+    const filters = queryKey[1] as Record<string, unknown> | undefined;
+    if (!filters || filters.query || filters.mode) return null;
+    return JSON.stringify(filters);
+  };
+
+  const paintListFromDisk = async (queryKey: QueryKey, viewKey: string): Promise<void> => {
+    const record = await readCachedList<TimelineSessionsListResponse>(viewKey);
+    if (!record?.value || queryClient.getQueryData(queryKey) !== undefined) return;
+    // Never fresh, however recently it was saved: the page's own read must run,
+    // since this list is what the user last saw, not what Longhouse says now.
+    seed(queryKey, record.value, 0);
+  };
+
   const onQuery = (query: Query, eventType: "added" | "updated") => {
+    const viewKey = listViewKey(query.queryKey);
+    if (viewKey) {
+      const data = query.state.data as TimelineSessionsListResponse | undefined;
+      if (eventType === "added" && data === undefined) void paintListFromDisk(query.queryKey, viewKey);
+      if (data && query.state.status === "success" && !fromDisk(query.queryKey)) {
+        scheduleWrite(`list:${viewKey}`, async () => {
+          const latest = queryClient.getQueryData<TimelineSessionsListResponse>(query.queryKey);
+          if (!latest || fromDisk(query.queryKey)) return;
+          await writeCachedList(viewKey, { ...latest, sessions: latest.sessions.slice(0, MAX_CACHED_LIST_ROWS) });
+        });
+      }
+      return;
+    }
     const kind = persistedKind(query.queryKey);
     if (!kind) return;
     const sessionId = query.queryKey[1] as string;
@@ -245,6 +278,16 @@ export function startTranscriptPersistence(
         .findAll({ queryKey: ["agent-session-workspace"] })
         .filter((query) => persistedKind(query.queryKey) === "workspace" && query.state.data === undefined)
         .map((query) => query.queryKey[1] as string);
+      await Promise.all(
+        queryClient
+          .getQueryCache()
+          .findAll({ queryKey: ["agent-sessions"] })
+          .filter((query) => query.state.data === undefined)
+          .map((query) => {
+            const viewKey = listViewKey(query.queryKey);
+            return viewKey ? paintListFromDisk(query.queryKey, viewKey) : undefined;
+          }),
+      );
       const recent = (await listCachedSessions()).slice(0, STARTUP_PAINT_COUNT);
       await Promise.all(Array.from(new Set([...waiting, ...recent])).map((sessionId) => paintFromDisk(sessionId)));
     },

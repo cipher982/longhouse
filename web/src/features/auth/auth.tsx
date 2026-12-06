@@ -12,7 +12,7 @@ import {
 import { buildLoginUrl } from './loginRedirect';
 import { requestNativeAuth, supportsNativeAuthBridge } from './nativeAuthBridge';
 import { useServiceHealth, isServiceUnavailable } from './useServiceHealth';
-import { ServiceUnavailable } from './ServiceUnavailable';
+import { ReconnectingBanner, ServiceUnavailable } from './ServiceUnavailable';
 
 // Types from our API
 interface User {
@@ -489,6 +489,21 @@ export function AuthGuard({ children }: AuthGuardProps) {
 
   // Skip auth guard if authentication is not real (dev/demo modes)
   if (!config.authEnabled || config.demoMode) {
+    return <>{children}</>;
+  }
+
+  // Someone already signed in keeps the app they were using through a restart:
+  // the pages hold their rows and retry on their own, so a failed health check
+  // or a failed session refresh shows a banner instead of replacing everything.
+  if (isAuthenticated && (serviceStatus === 'unavailable' || authUnavailable)) {
+    return (
+      <>
+        <ReconnectingBanner onRetry={() => { retry(); void refreshAuth(); }} />
+        {children}
+      </>
+    );
+  }
+  if (isAuthenticated && serviceStatus === 'checking') {
     return <>{children}</>;
   }
 

@@ -19,6 +19,7 @@ from zerg.dependencies.agents_auth import require_single_tenant
 from zerg.dependencies.agents_auth import verify_agents_caller
 from zerg.dependencies.request_db import no_request_db
 from zerg.models.device_token import DeviceToken
+from zerg.routers.backpressure import catalog_read_unavailable
 from zerg.schemas.machines import ArchiveBacklogControlRequest
 from zerg.schemas.machines import ArchiveBacklogControlResponse
 from zerg.schemas.machines import ArchiveBacklogResponse
@@ -80,7 +81,7 @@ def list_machines(
         owner_id = _request_owner_id(db, device_token)
         enrollments = enrolled_machines(owner_id).get("enrollments", [])
     except CatalogReadError as exc:
-        raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
+        raise catalog_read_unavailable(exc) from exc
     entries = build_machines_directory(
         owner_id=owner_id,
         enrollments=enrollments,
@@ -101,7 +102,7 @@ def list_machine_summaries(
     try:
         return build_machines_summary(owner_id=_request_owner_id(db, device_token), days=days, utc_offset_minutes=utc_offset_minutes)
     except CatalogReadError as exc:
-        raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
+        raise catalog_read_unavailable(exc) from exc
 
 
 @router.get("/health", response_model=MachineHealthListResponse)
@@ -127,7 +128,7 @@ def list_machine_health(
             limit=100,
         )
     except CatalogReadError as exc:
-        raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
+        raise catalog_read_unavailable(exc) from exc
     summaries, total = machine_transport_health_from_catalog_rows(
         payload.get("heartbeats", []),
         status=status,
@@ -156,7 +157,7 @@ def list_machine_workspaces(
             days_back=days_back,
         )
     except CatalogReadError as exc:
-        raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
+        raise catalog_read_unavailable(exc) from exc
     entries = [WorkspaceSuggestion(**item) for item in payload.get("workspaces", [])]
     return WorkspaceSuggestionsResponse(device_id=device_id, workspaces=entries)
 
@@ -182,7 +183,7 @@ def list_machine_models(
             days_back=days_back,
         )
     except CatalogReadError as exc:
-        raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
+        raise catalog_read_unavailable(exc) from exc
     return RecentModelsResponse(
         device_id=device_id,
         provider=provider,
@@ -206,7 +207,7 @@ def get_machine_archive_backlog(
             limit=1,
         )
     except CatalogReadError as exc:
-        raise HTTPException(status_code=503, detail={"code": exc.code, "message": exc.message}) from exc
+        raise catalog_read_unavailable(exc) from exc
     summaries, _total = machine_transport_health_from_catalog_rows(
         payload.get("heartbeats", []),
         limit=1,

@@ -164,6 +164,7 @@ const SCENES = [
   "missing-api-key",
   "timeline-card-stress",
   "timeline-error",
+  "timeline-catching-up",
   "timeline-hearth",
   "host-link-updating",
   "host-link-slow-update",
@@ -445,11 +446,15 @@ function parseViewport(value: string | undefined): ViewportConfig {
   };
 }
 
+/** The catalog state the timeline-catching-up scene flips while it runs. */
+const catchingUpScene = { down: false };
+
 function sceneUsesMockApi(scene: SceneName): boolean {
   return (
     scene === "speed" ||
     scene === "timeline-card-stress" ||
     scene === "timeline-error" ||
+    scene === "timeline-catching-up" ||
     scene === "timeline-hearth" ||
     HOST_LINK_SCENES.includes(scene) ||
     scene === "launch-unavailable" ||
@@ -1224,6 +1229,19 @@ export async function installSceneMocks(
       return;
     }
 
+    // A restart: the catalog answers 503 with Retry-After until the scene says it is back.
+    if (scene === "timeline-catching-up" && pathname === "/api/timeline/sessions" && catchingUpScene.down) {
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        headers: { "Retry-After": "2" },
+        body: JSON.stringify({
+          detail: { code: "catalog_unavailable", message: "Catalog read is temporarily unavailable.", retryable: true },
+        }),
+      });
+      return;
+    }
+
     // The page a one-session catalog overflow used to produce (2026-10-06).
     if (scene === "timeline-error" && pathname === "/api/timeline/sessions") {
       await route.fulfill({
@@ -1634,6 +1652,7 @@ async function installScenePageOverrides(page: Page, scene: SceneName, pageName:
   if (
     scene === "timeline-card-stress" ||
     scene === "timeline-error" ||
+    scene === "timeline-catching-up" ||
     scene === "launch-unavailable" ||
     scene === "launch-no-machines" ||
     scene === FIRST_RUN_SCENE ||
@@ -1869,6 +1888,21 @@ async function captureBundle(
   if (scene === "session-resume" && pageName === "session-detail") {
     await page.getByRole("button", { name: /Show resume command/ }).click();
     await page.getByRole("dialog").waitFor();
+  }
+
+  if (scene === "timeline-catching-up") {
+    // Rows from the first (healthy) load are written to disk a moment after they land.
+    await page.waitForSelector("[data-testid='timeline-inbox']", { timeout: 10_000 });
+    await page.waitForTimeout(2_500);
+    catchingUpScene.down = true;
+    await page.reload();
+    await page.waitForSelector("[data-testid='sessions-catching-up']", { timeout: 15_000 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(outputDir, `${frameName}-1-restarting-cached-rows.png`), fullPage: false });
+    console.log("  Screenshot: catalog down, cached rows and calm copy");
+    catchingUpScene.down = false;
+    await page.waitForSelector("[data-testid='sessions-catching-up']", { state: "detached", timeout: 20_000 });
+    await page.waitForTimeout(300);
   }
 
   for (const step of actions) {
