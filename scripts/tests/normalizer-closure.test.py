@@ -20,12 +20,14 @@ class RealEngineTests(unittest.TestCase):
 
     def test_the_render_path_is_in(self):
         for path in ("engine/src/normalizer.rs", "engine/Cargo.lock", "engine/build.rs",
-                     "engine/src/storage_v2_shipper/rebuild.rs", "engine/src/pipeline/parser.rs"):
+                     "engine/src/normalize/rebuild.rs", "engine/src/normalize/render.rs", "engine/src/pipeline/parser.rs",
+                     "engine/src/state/file_identity.rs"):
             self.assertIn(path, self.files)
 
     def test_the_machine_agent_is_out(self):
         for path in ("engine/src/main.rs", "engine/src/longhouse.rs", "engine/src/daemon/mod.rs",
-                     "engine/src/commands/mod.rs", "engine/src/watcher.rs", "engine/tests/x.rs", "engine/README.md"):
+                     "engine/src/commands/mod.rs", "engine/src/watcher.rs", "engine/src/storage_v2_shipper/mod.rs",
+                     "engine/src/heartbeat.rs", "engine/src/control_channel/mod.rs", "engine/src/state/db.rs", "engine/tests/x.rs", "engine/README.md"):
             self.assertNotIn(path, self.files)
 
     def test_every_listed_path_exists_in_the_tree(self):

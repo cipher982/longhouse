@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn storage_v2_media_refs(media_objects: &[ParsedMediaObject]) -> Vec<StorageV2MediaRef> {
+pub(crate) fn storage_v2_media_refs(media_objects: &[ParsedMediaObject]) -> Vec<StorageV2MediaRef> {
     media_objects
         .iter()
         .enumerate()
@@ -18,7 +18,7 @@ pub(super) fn storage_v2_media_refs(media_objects: &[ParsedMediaObject]) -> Vec<
         .collect()
 }
 
-pub(super) fn bounded_record_ordinal_end(
+pub(crate) fn bounded_record_ordinal_end(
     records: &[Vec<u8>],
     range_start: u64,
     max_records: u64,
@@ -48,7 +48,7 @@ pub(super) fn bounded_record_ordinal_end(
     ))
 }
 
-pub(super) fn render_records_for_batch(
+pub(crate) fn render_records_for_batch(
     parse_result: &ParseResult,
     batch: &RawRecordBatch,
 ) -> Result<Vec<StorageV2RenderRecord>> {
@@ -90,7 +90,7 @@ pub(super) fn render_records_for_batch(
     Ok(records)
 }
 
-pub(super) fn opencode_render_records_for_range(
+pub(crate) fn opencode_render_records_for_range(
     parse_result: &ParseResult,
     source_ordinals: &[(u64, u64)],
     range_start: u64,
@@ -136,7 +136,7 @@ pub(super) fn opencode_render_records_for_range(
     Ok(records)
 }
 
-pub(super) fn render_record(
+pub(crate) fn render_record(
     event: &ParsedEvent,
     source_position: u64,
     event_subordinal: u32,
@@ -174,7 +174,7 @@ pub(super) fn render_record(
     })
 }
 
-pub(super) fn insert_conversation_reset_boundary(
+pub(crate) fn insert_conversation_reset_boundary(
     records: &mut Vec<StorageV2RenderRecord>,
     source_epoch: Uuid,
     source_position: u64,
@@ -260,7 +260,7 @@ fn shipped_provider_version(provider: &str, metadata: &SessionMetadata) -> Optio
     }
 }
 
-pub(super) fn session_facts(
+pub(crate) fn session_facts(
     provider: &str,
     metadata: &SessionMetadata,
     records: &[StorageV2RenderRecord],
@@ -348,14 +348,14 @@ pub(super) fn session_facts(
     })
 }
 
-pub(super) fn routes_as_provider_head(metadata: &SessionMetadata) -> bool {
+pub(crate) fn routes_as_provider_head(metadata: &SessionMetadata) -> bool {
     !metadata.is_sidechain
         && metadata.subagent_id.is_none()
         && metadata.parent_provider_session_id.is_none()
         && metadata.forked_from_session_id.is_none()
 }
 
-pub(super) fn record_time(record: &StorageV2RenderRecord) -> Option<DateTime<Utc>> {
+pub(crate) fn record_time(record: &StorageV2RenderRecord) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_micros(record.order_time_us)
 }
 
@@ -373,14 +373,14 @@ pub(super) fn record_time(record: &StorageV2RenderRecord) -> Option<DateTime<Utc
 /// Only ids that actually parse as a UUID are rewritten. Provider-native ids
 /// are not all UUIDs (OpenCode uses `ses_…`), and lowercasing an opaque
 /// identifier would silently change which session it names.
-pub(super) fn canonical_session_id(session_id: String) -> String {
+pub(crate) fn canonical_session_id(session_id: String) -> String {
     match Uuid::parse_str(&session_id) {
         Ok(parsed) => parsed.to_string(),
         Err(_) => session_id,
     }
 }
 
-pub(super) fn resolve_session_id(
+pub(crate) fn resolve_session_id(
     provider: &str,
     parse_result: &ParseResult,
     override_id: Option<&str>,
@@ -407,7 +407,7 @@ pub(super) fn resolve_session_id(
     canonical_session_id(resolved)
 }
 
-pub(super) fn render_generation_id(session_id: Uuid) -> Uuid {
+pub(crate) fn render_generation_id(session_id: Uuid) -> Uuid {
     Uuid::new_v5(
         &Uuid::NAMESPACE_URL,
         format!("longhouse-render-v2\0{session_id}\0{PARSER_REVISION}\0{ORDERING_REVISION}")
@@ -415,7 +415,7 @@ pub(super) fn render_generation_id(session_id: Uuid) -> Uuid {
     )
 }
 
-pub(super) fn cursor_render_generation_id(session_id: &str) -> Uuid {
+pub(crate) fn cursor_render_generation_id(session_id: &str) -> Uuid {
     Uuid::new_v5(
         &Uuid::NAMESPACE_URL,
         format!(

@@ -1792,7 +1792,7 @@ mod tests {
             .iter()
             .any(|root| root.starts_with(dir.path().join("pi"))));
 
-        let capabilities = crate::shipping::storage_v2::StorageV2Capabilities {
+        let capabilities = crate::storage_v2_wire::StorageV2Capabilities {
             protocol_version: 2,
             cutover: true,
             tenant_id: "tenant-a".to_string(),

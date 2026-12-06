@@ -661,8 +661,7 @@ pub fn run_benchmark_ship(
     })?;
     // One gate, shared with the daemon. A private copy here would drift from the
     // real refusal -- it already had, naming no minimum host version.
-    let capabilities =
-        crate::shipping::storage_v2::require_storage_v2_cutover(capabilities, api_url)?;
+    let capabilities = crate::storage_v2_wire::require_storage_v2_cutover(capabilities, api_url)?;
 
     let encoding = capabilities.envelope_body_encoding();
     eprintln!(
@@ -1042,7 +1041,7 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    use crate::shipping::storage_v2::{StorageV2Envelope, STORAGE_V2_LANE_HEADER};
+    use crate::storage_v2_wire::{StorageV2Envelope, STORAGE_V2_LANE_HEADER};
 
     fn ship_bench_result(
         mixed_live_count: usize,

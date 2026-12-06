@@ -7,7 +7,7 @@ compiler proves the list is sufficient: a module the normalizer needs but the li
 a file outside the list cannot change the binary's behaviour. A Machine Agent change (daemon, CLI commands,
 launchers, watcher) must not restart the hosted server; a change to anything in the list must.
 
-closure() returns that list as repo paths: normalizer.rs, the files of each module it declares, files those
+closure() returns that list as repo paths (an inline `mod state { pub mod file_identity; }` contributes just the files it names): normalizer.rs, the files of each module it declares, files those
 modules name by #[path] or include!/include_str!, and the build inputs (Cargo.toml, Cargo.lock, build.rs).
 Anything it cannot follow (an include with a computed path, a module file it cannot read) raises Unresolvable
 and the caller restarts. Unsure means restart.
@@ -133,7 +133,7 @@ def closure(repo, rev: str = "HEAD") -> set[str]:
     if ROOT_FILE not in tree:
         raise Unresolvable(f"{ROOT_FILE} not found at {rev}")
     root = _strip_comments(_git(repo, "show", f"{rev}:{ROOT_FILE}"))
-    declared = re.findall(r"^\s*(?:pub\s+)?mod\s+(\w+)\s*;", root, flags=re.M)
+    declared = re.findall(r"^(?:pub\s+)?mod\s+(\w+)\s*;", root, flags=re.M)
     if not declared or re.search(r"#\[path", root):
         raise Unresolvable("normalizer.rs declares no modules, or uses #[path]")
     files: set[str] = {ROOT_FILE, *(f for f in ALWAYS if f in tree)}
@@ -142,6 +142,14 @@ def closure(repo, rev: str = "HEAD") -> set[str]:
         if not own:
             raise Unresolvable(f"module {name} has no file")
         files.update(own)
+    # `mod state { pub mod file_identity; }`: an inline parent that names only some of its directory's files.
+    for parent, inner in re.findall(r"^\s*(?:pub\s+)?mod\s+(\w+)\s*\{([^{}]*)\}", root, flags=re.M):
+        for name in re.findall(r"\bmod\s+(\w+)\s*;", inner):
+            base = f"{SRC}/{parent}/{name}"
+            own = [f for f in tree if f == f"{base}.rs" or (f.startswith(f"{base}/") and f.endswith(".rs"))]
+            if not own:
+                raise Unresolvable(f"module {parent}::{name} has no file")
+            files.update(own)
     for f in list(files):
         if not f.endswith(".rs"):
             continue

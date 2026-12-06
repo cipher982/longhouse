@@ -139,7 +139,7 @@ fn derive_preview_blocking(bytes: &[u8]) -> Option<DerivedPreview> {
 
 use crate::pipeline::parser::ParsedMediaObject;
 use crate::shipping::client::ShipperClient;
-use crate::shipping::storage_v2::{StorageV2Capabilities, STORAGE_V2_LANE_HEADER};
+use crate::storage_v2_wire::{StorageV2Capabilities, STORAGE_V2_LANE_HEADER};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MediaUploadSummary {

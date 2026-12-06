@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline::source::CAPTURE_WITNESS_FACT_KIND;
-use crate::shipping::storage_v2::{StorageV2Envelope, StorageV2SessionFacts};
+use crate::storage_v2_wire::{StorageV2Envelope, StorageV2SessionFacts};
 
 /// The capture witness key that carries the label, for every provider.
 pub const WITNESS_KEY: &str = "launch_label";

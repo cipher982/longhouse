@@ -45,11 +45,11 @@ use crate::scheduler::{
     shipping_max_in_flight, ObservationTrace, PathJob, PathScheduler, WorkPriority,
 };
 use crate::shipping::client::ShipperClient;
-use crate::shipping::storage_v2::{require_storage_v2_cutover, StorageV2Capabilities};
 use crate::shipping_stats::{RecentShipStatsTracker, ShipAttemptOutcome, ShipLane};
 use crate::state::db::open_db;
 use crate::state::db_pool::ConnectionPool;
 use crate::state::file_state::FileState;
+use crate::storage_v2_wire::{require_storage_v2_cutover, StorageV2Capabilities};
 use crate::unmanaged_bindings;
 use crate::watcher::{SessionWatcher, WatcherEvent};
 
@@ -1000,7 +1000,7 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
     {
         Ok(negotiated) => negotiated,
         Err(error) => {
-            let reason = if error.is::<crate::shipping::storage_v2::MachineIdentityMismatch>() {
+            let reason = if error.is::<crate::storage_v2_wire::MachineIdentityMismatch>() {
                 "machine_identity_mismatch"
             } else {
                 "runtime_unavailable"

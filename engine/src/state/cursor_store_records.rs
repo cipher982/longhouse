@@ -11,6 +11,8 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+pub use crate::normalize::cursor::{cursor_record_hash, CursorRawRecord};
+
 /// Keep each receipt-backed payload cleanup small enough that it cannot hold
 /// SQLite's writer for the lifetime of the store. The next invocation starts
 /// after rows already cleared, so repeated batches make forward progress.
@@ -56,12 +58,6 @@ fn record_bytes_for(conn: &Connection, hash: &str, blob: &[u8], len: i64) -> Res
         &crate::state::payload_store::relative_path_for(hash, "rec"),
         hash,
     )
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CursorRawRecord {
-    pub source_position: u64,
-    pub bytes: Vec<u8>,
 }
 
 /// Add unseen raw records to an epoch's durable local spool. A byte-identical
@@ -443,10 +439,6 @@ struct CursorDrainCandidate {
     source_position: i64,
     record_hash: String,
     record_bytes_len: i64,
-}
-
-pub fn cursor_record_hash(bytes: &[u8]) -> String {
-    hex_hash(bytes)
 }
 
 pub fn cursor_record_exists(

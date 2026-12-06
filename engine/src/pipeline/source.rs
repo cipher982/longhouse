@@ -110,8 +110,8 @@ pub trait SourceBytes {
         Ok(out)
     }
     /// The OMP session header at the start of the transcript.
-    fn omp_header(&self) -> Result<crate::omp_session::OmpSessionHeader> {
-        crate::omp_session::read_session_header_from(
+    fn omp_header(&self) -> Result<crate::pipeline::omp_header::OmpSessionHeader> {
+        crate::pipeline::omp_header::read_session_header_from(
             self.reader(0, u64::MAX)?,
             Path::new(&self.identity().label),
         )
@@ -170,9 +170,9 @@ impl SourceBytes for FileSource<'_> {
         Ok(Box::new(file.take(end - start)))
     }
 
-    fn omp_header(&self) -> Result<crate::omp_session::OmpSessionHeader> {
+    fn omp_header(&self) -> Result<crate::pipeline::omp_header::OmpSessionHeader> {
         // The cached file read: header lookups run on every transcript write.
-        crate::omp_session::read_session_header(self.path)
+        crate::pipeline::omp_header::read_session_header(self.path)
     }
 }
 

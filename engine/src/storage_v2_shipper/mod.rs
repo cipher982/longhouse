@@ -17,21 +17,14 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::cursor_store;
+#[cfg(test)]
+use crate::normalize::normalizer_revision;
 use crate::opencode_db;
-use crate::pipeline::parser::{
-    self, ParseResult, ParsedEvent, ParsedMediaObject, Role, SessionMetadata,
-};
+use crate::pipeline::parser::{self, ParsedMediaObject, Role};
 use crate::raw_records::{
     read_next_raw_batch_with_limits, RawRecordBatch, RawSourceFraming, MAX_RAW_BATCH_BYTES,
 };
 use crate::shipping::client::ShipperClient;
-use crate::shipping::storage_v2::{
-    StorageV2BodyEncoding, StorageV2Capabilities, StorageV2Envelope, StorageV2MediaRef,
-    StorageV2ProviderFact, StorageV2Record, StorageV2SourceManifest,
-};
-use crate::shipping::storage_v2::{
-    StorageV2Render, StorageV2RenderRecord, StorageV2ResumeQuery, StorageV2SessionFacts,
-};
 use crate::state::cursor_store_records;
 use crate::state::cursor_store_root;
 use crate::state::file_identity::{
@@ -42,16 +35,22 @@ use crate::state::file_state::FileState;
 use crate::state::pending_source_envelope::{self, PendingSourceEnvelope};
 use crate::state::source_epoch::{self, SourceChangeHint, SourceLane};
 use crate::storage_v2_contract::{self, EnvelopeIdentity, RangeKind};
+#[cfg(test)]
+use crate::storage_v2_wire::StorageV2RenderRecord;
+use crate::storage_v2_wire::{
+    StorageV2BodyEncoding, StorageV2Capabilities, StorageV2Envelope, StorageV2ProviderFact,
+    StorageV2Record, StorageV2SourceManifest,
+};
+use crate::storage_v2_wire::{StorageV2Render, StorageV2ResumeQuery, StorageV2SessionFacts};
 
 mod cursor_acp_source;
 mod cursor_store_source;
 mod opencode_source;
 mod pending;
 mod prepare;
-mod rebuild;
-pub(crate) use rebuild::serve_normalize_worker;
+#[cfg(test)]
+mod rebuild_tests;
 mod reconcile;
-mod render;
 mod resume;
 mod ship;
 
@@ -61,20 +60,12 @@ pub(crate) use self::opencode_source::*;
 pub(crate) use self::pending::*;
 pub(crate) use self::prepare::*;
 use self::reconcile::*;
-use self::render::*;
 use self::resume::*;
 pub(crate) use self::ship::*;
-
-// v5: reasoning rows carry `item.kind = reasoning` and no longer prefix their
-// text with "Thinking:". Hosts rebuild every render from raw.
-// v6: Antigravity hook injections are system rows, task notices are their own
-// rows with background-task facts, and failed or backgrounded tool results
-// carry `item.outcome`.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v8";
-pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
-// v7: failed/aborted managed prose remains inspectable as abandoned output,
-// without authorizing it as a committed head reply. Replay historical sources.
-const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v10-clocks";
+use crate::normalize::cursor::*;
+use crate::normalize::opencode::*;
+use crate::normalize::render::*;
+use crate::normalize::{CURSOR_PARSER_REVISION, ORDERING_REVISION, PARSER_REVISION};
 
 /// The code a settled-database rest (`cursor_store_rest`, OpenCode's rest)
 /// vouches for: a rest taken under other read revisions is not trusted, so a
@@ -86,11 +77,6 @@ const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v10-clocks";
 /// with 1,553 store rests all rewritten in the first 12 s after the restart.
 pub(super) fn settled_read_revision() -> String {
     format!("{CURSOR_PARSER_REVISION}|{PARSER_REVISION}|{ORDERING_REVISION}")
-}
-/// What the host normalizer reports: every parser revision a rebuild can run.
-/// A bump of either makes the host render shadow compare stored envelopes again.
-pub(crate) fn normalizer_revision() -> String {
-    format!("{PARSER_REVISION}+{CURSOR_PARSER_REVISION}")
 }
 /// Blobs one Cursor capture reads from the hash-sorted store before it yields.
 const CURSOR_BLOB_PAGE_ROWS: usize = 256;
@@ -7927,7 +7913,7 @@ mod tests {
         let prefix_id = envelope_id_for_subrange(&prepared.envelope, 0, prefix_end).unwrap();
         let manifest = StorageV2SourceManifest {
             v: 2,
-            source_epoch: crate::shipping::storage_v2::StorageV2SourceEpoch {
+            source_epoch: crate::storage_v2_wire::StorageV2SourceEpoch {
                 source_epoch: prepared.envelope.source_epoch.clone(),
                 tenant_id: prepared.envelope.tenant_id.clone(),
                 machine_id: prepared.envelope.machine_id.clone(),
@@ -7940,7 +7926,7 @@ mod tests {
                 accepted_through: prefix_end.to_string(),
                 opened_at: prepared.envelope.epoch_opened_at.clone(),
             },
-            objects: vec![crate::shipping::storage_v2::StorageV2SourceObject {
+            objects: vec![crate::storage_v2_wire::StorageV2SourceObject {
                 envelope_id: prefix_id,
                 tenant_id: prepared.envelope.tenant_id.clone(),
                 session_id: prepared.envelope.session_id.clone(),
@@ -8102,7 +8088,7 @@ mod tests {
         ) -> StorageV2SourceManifest {
             StorageV2SourceManifest {
                 v: 2,
-                source_epoch: crate::shipping::storage_v2::StorageV2SourceEpoch {
+                source_epoch: crate::storage_v2_wire::StorageV2SourceEpoch {
                     source_epoch: prepared.envelope.source_epoch.clone(),
                     tenant_id: prepared.envelope.tenant_id.clone(),
                     machine_id: prepared.envelope.machine_id.clone(),

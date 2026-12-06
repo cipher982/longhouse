@@ -2428,7 +2428,7 @@ providers:
   - engine/src/storage_v2_shipper/ship.rs
   - engine/src/storage_v2_shipper/reconcile.rs
   - engine/src/storage_v2_shipper/pending.rs
-  - engine/src/storage_v2_shipper/render.rs
+  - engine/src/normalize/render.rs
   - engine/src/storage_v2_shipper/cursor_store_source.rs
   - engine/src/storage_v2_shipper/cursor_acp_source.rs
   - engine/src/storage_v2_shipper/opencode_source.rs
@@ -3354,7 +3354,7 @@ providers:
   - engine/src/storage_v2_shipper/ship.rs
   - engine/src/storage_v2_shipper/reconcile.rs
   - engine/src/storage_v2_shipper/pending.rs
-  - engine/src/storage_v2_shipper/render.rs
+  - engine/src/normalize/render.rs
   - engine/src/storage_v2_shipper/cursor_store_source.rs
   - engine/src/storage_v2_shipper/cursor_acp_source.rs
   - engine/src/storage_v2_shipper/opencode_source.rs

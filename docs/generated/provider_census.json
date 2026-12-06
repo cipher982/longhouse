@@ -407,6 +407,22 @@
       ]
     },
     {
+      "path": "engine/src/normalize/rebuild.rs",
+      "providers": [
+        "cursor",
+        "opencode"
+      ]
+    },
+    {
+      "path": "engine/src/normalize/render.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "omp"
+      ]
+    },
+    {
       "path": "engine/src/omp_session.rs",
       "providers": [
         "omp",
@@ -584,7 +600,7 @@
       ]
     },
     {
-      "path": "engine/src/storage_v2_shipper/rebuild.rs",
+      "path": "engine/src/storage_v2_shipper/rebuild_tests.rs",
       "providers": [
         "antigravity",
         "claude",
@@ -593,15 +609,6 @@
         "omp",
         "opencode",
         "pi"
-      ]
-    },
-    {
-      "path": "engine/src/storage_v2_shipper/render.rs",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "omp"
       ]
     },
     {

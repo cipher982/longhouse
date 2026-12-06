@@ -1167,7 +1167,7 @@ fn parse_source_clocked(
     // The location's session id (Antigravity brain id, UUID stem, or a UUID
     // derived from the full path) unless OMP's header names one.
     let mut session_id = if native_flavor == Some(NativeFlavor::Omp) {
-        crate::omp_session::deterministic_session_id(&source.omp_header()?.native_id)
+        crate::pipeline::omp_header::deterministic_session_id(&source.omp_header()?.native_id)
     } else {
         identity.location_session_id.clone()
     };
@@ -1186,7 +1186,7 @@ fn parse_source_clocked(
     };
     if let Some(scanned) = scanned_pi_header.as_ref() {
         if native_flavor == Some(NativeFlavor::Omp) {
-            session_id = crate::omp_session::deterministic_session_id(&scanned.session_id);
+            session_id = crate::pipeline::omp_header::deterministic_session_id(&scanned.session_id);
         } else if Uuid::parse_str(&scanned.session_id).is_ok() {
             session_id = scanned.session_id.clone();
         }
@@ -7860,7 +7860,7 @@ fn longhouse_steer_event(
     };
     let text = strings
         .into_iter()
-        .find_map(crate::claude_channel_control::steer_text_from_context)?;
+        .find_map(crate::pipeline::steer_text::steer_text_from_context)?;
     Some(ParsedEvent {
         item: Default::default(),
         parent_uuid: obj.parent_uuid.clone(),
@@ -10031,7 +10031,7 @@ mod tests {
         assert_ne!(result.metadata.session_id, "omp-native-18-1-14");
         assert_eq!(
             result.metadata.session_id,
-            crate::omp_session::deterministic_session_id("omp-native-18-1-14")
+            crate::pipeline::omp_header::deterministic_session_id("omp-native-18-1-14")
         );
         assert!(Uuid::parse_str(&result.metadata.session_id).is_ok());
         assert!(result

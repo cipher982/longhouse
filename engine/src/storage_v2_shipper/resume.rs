@@ -11,7 +11,7 @@
 
 use super::*;
 
-use crate::shipping::storage_v2::{StorageV2ResumeEntry, StorageV2ResumeObject};
+use crate::storage_v2_wire::{StorageV2ResumeEntry, StorageV2ResumeObject};
 
 /// A source smaller than a live batch is cheaper to ship than to ask about, and a
 /// brand-new live transcript is always small at its first ship.

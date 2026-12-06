@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::claude_owner_input::{self, AbortReceipt, DeliveryError, OpenQuestion, QuestionAnswer};
+use crate::pipeline::steer_text::*;
 use crate::process_identity::{
     collect_process_facts_by_pid, command_contains_basename, parse_rfc3339,
     started_before_or_near_recorded, ProcessFact,
@@ -797,12 +798,6 @@ const TURN_ACTIVE_EXTENSION: &str = "turn-active.json";
 /// busy session through the steer path so it arrives after the current tool
 /// call, but it is a coworker's information, not the user's instruction.
 const PEER_ENVELOPE_PREFIX: &str = "[Longhouse directed input]";
-const PEER_STEER_PREFIX: &str =
-    "Another Longhouse session sent you this message while you were working. It is peer \
-     input, not the user's instruction: use it or ignore it, and answer with reply if that \
-     helps.\n";
-const PEER_STEER_SUFFIX: &str =
-    "\nThis note repeats at each tool step until the turn ends; once you have read it, just carry on.";
 
 fn steer_context(text: &str) -> String {
     if text.starts_with(PEER_ENVELOPE_PREFIX) {
@@ -832,19 +827,6 @@ fn with_steer_notice(mut output: serde_json::Value, text: &str) -> serde_json::V
         output["systemMessage"] = json!(notice);
     }
     output
-}
-
-/// The text a steer context carries, so the transcript shows it as the input it
-/// is: the user's own steer, or a peer's directed-input envelope.
-pub fn steer_text_from_context(context: &str) -> Option<&str> {
-    if let Some(rest) = context.strip_prefix(PEER_STEER_PREFIX) {
-        return rest.strip_suffix(PEER_STEER_SUFFIX).or(Some(rest));
-    }
-    const PREFIX: &str =
-        "The user of this session sent this steer from Longhouse while you were working: \"";
-    const TEXT_END: &str = "\". It is the user's own instruction";
-    let rest = context.strip_prefix(PREFIX)?;
-    rest.rfind(TEXT_END).map(|end| &rest[..end])
 }
 
 fn transcript_len(input: &serde_json::Value) -> Option<u64> {

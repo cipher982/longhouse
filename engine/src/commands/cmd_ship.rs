@@ -11,8 +11,8 @@ use crate::discovery;
 use crate::opencode_db;
 use crate::pipeline::compressor::CompressionAlgo;
 use crate::shipping::client::ShipperClient;
-use crate::shipping::storage_v2::require_storage_v2_cutover;
 use crate::state::db::open_db;
+use crate::storage_v2_wire::require_storage_v2_cutover;
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -79,7 +79,7 @@ fn backpressure_pause(error: &anyhow::Error, attempt: u32) -> Option<Duration> {
 async fn ship_path_storage_v2(
     conn: &mut rusqlite::Connection,
     client: &ShipperClient,
-    capabilities: &crate::shipping::storage_v2::StorageV2Capabilities,
+    capabilities: &crate::storage_v2_wire::StorageV2Capabilities,
     path: &std::path::Path,
     provider: &str,
     session_id_override: Option<&str>,
@@ -453,7 +453,7 @@ mod tests {
         );
         assert!(message.contains("upgrade the Runtime Host"), "{message}");
         assert!(
-            message.contains(crate::shipping::storage_v2::STORAGE_V2_MINIMUM_RUNTIME_HOST),
+            message.contains(crate::storage_v2_wire::STORAGE_V2_MINIMUM_RUNTIME_HOST),
             "{message}"
         );
         assert!(message.contains("untouched on disk"), "{message}");
@@ -638,10 +638,10 @@ mod tests {
             loop {
                 let result = client
                     .ship_storage_v2_body(
-                        crate::shipping::storage_v2::STORAGE_V2_ENVELOPES_PATH,
+                        crate::storage_v2_wire::STORAGE_V2_ENVELOPES_PATH,
                         "repair",
                         b"{}".to_vec(),
-                        crate::shipping::storage_v2::StorageV2BodyEncoding::Identity,
+                        crate::storage_v2_wire::StorageV2BodyEncoding::Identity,
                         &envelope_id,
                         Some(Duration::from_secs(5)),
                     )

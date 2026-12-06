@@ -38,11 +38,11 @@ pub(crate) const STARTUP_NEGOTIATION_BACKOFF: Duration = Duration::from_secs(5);
 pub(crate) const STARTUP_NEGOTIATION_BACKOFF: Duration = Duration::from_millis(10);
 pub(crate) const STARTUP_NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(5);
 use crate::pipeline::compressor::{content_encoding, CompressionAlgo};
-use crate::shipping::storage_v2::{
+use crate::storage_v2_wire::{
     MachineIdentityMismatch, StorageV2BodyEncoding, StorageV2Capabilities, StorageV2Envelope,
     StorageV2Receipt, StorageV2ResumeQuery, StorageV2SourceManifest, StorageV2SourceResume,
 };
-use crate::shipping::storage_v2::{
+use crate::storage_v2_wire::{
     STORAGE_V2_CAPABILITIES_PATH, STORAGE_V2_LANE_HEADER, STORAGE_V2_SOURCE_EPOCHS_PATH,
 };
 
@@ -1572,10 +1572,10 @@ mod tests {
         .unwrap();
         let _ = client
             .ship_storage_v2_body(
-                crate::shipping::storage_v2::STORAGE_V2_ENVELOPES_PATH,
+                crate::storage_v2_wire::STORAGE_V2_ENVELOPES_PATH,
                 "repair",
                 b"compressed".to_vec(),
-                crate::shipping::storage_v2::StorageV2BodyEncoding::Zstd,
+                crate::storage_v2_wire::StorageV2BodyEncoding::Zstd,
                 "envelope",
                 Some(Duration::from_secs(5)),
             )
