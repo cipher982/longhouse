@@ -266,6 +266,7 @@ def health_check(request: Request):
         from zerg.models_config import _PROVIDER_DEFAULT_API_KEY_ENVS
         from zerg.models_config import get_embedding_space_config
         from zerg.services.local_embedder import LocalEmbedderUnavailable
+        from zerg.services.local_embedder import RemoteEmbedder
         from zerg.services.local_embedder import get_local_embedder
 
         text_provider = next(
@@ -274,8 +275,12 @@ def health_check(request: Request):
         )
         text_avail = text_provider is not None
         embedding_cfg = get_embedding_space_config()
+        emb_source: str | None = None
         try:
-            emb_avail = get_local_embedder().ready
+            embedder = get_local_embedder()
+            emb_avail = embedder.ready
+            if emb_avail:
+                emb_source = "remote-embedd" if isinstance(embedder, RemoteEmbedder) else "local-onnx"
         except LocalEmbedderUnavailable:
             emb_avail = False
 
@@ -284,7 +289,7 @@ def health_check(request: Request):
             "text_available": text_avail,
             "text_source": "environment" if text_avail else None,
             "embeddings_available": emb_avail,
-            "embeddings_source": "local-onnx" if emb_avail else None,
+            "embeddings_source": emb_source,
             "embedding_model": embedding_cfg.model,
             "embedding_dims": embedding_cfg.dims,
         }
@@ -356,14 +361,18 @@ def health_check(request: Request):
             critical_failure = True
 
         # 2b. The read-only catalog reader serves background reads (projectors,
-        # titles, render shadow, search hydration). Without it that work stops
-        # while every user path keeps working, so it degrades, never 503s.
+        # titles, render shadow, search hydration) when enabled. In compact /
+        # in-process mode background reads route straight to catalogd.
+        from zerg.services.catalogd_supervisor import catalog_reader_enabled
         from zerg.services.catalogd_supervisor import catalog_reader_socket_path
 
-        checks["catalog_reader"] = catalog_reader_check(catalog_reader_socket_path())
-        if checks["catalog_reader"]["status"] != "pass" and health_status["status"] == "healthy":
-            health_status["status"] = "degraded"
-            health_status["message"] = "Catalog reader is unavailable; background work is paused"
+        if catalog_reader_enabled():
+            checks["catalog_reader"] = catalog_reader_check(catalog_reader_socket_path())
+            if checks["catalog_reader"]["status"] != "pass" and health_status["status"] == "healthy":
+                health_status["status"] = "degraded"
+                health_status["message"] = "Catalog reader is unavailable; background work is paused"
+        else:
+            checks["catalog_reader"] = {"status": "skip", "reason": "disabled"}
 
     checks["database"] = {"status": "pass", "connection": "catalogd"}
 
@@ -526,7 +535,10 @@ def health_check(request: Request):
     except Exception as e:
         checks["sqlite_wal"] = {"status": "warn", "error": str(e)}
 
+    from zerg.services.runtime_activity import runtime_activity_snapshot
+
     health_status["checks"] = checks
+    health_status["activity"] = runtime_activity_snapshot()
 
     # Public build identity verifies rollouts; the runtime epoch/admission state
     # lets Machine Agents distinguish a planned update from an outage.

@@ -183,3 +183,28 @@ async def test_degraded_status_captures_the_crashing_child_traceback(supervisor_
 
     assert status.get("last_exit_code") == 1
     assert marker in status.get("child_output_tail", "")
+
+
+@pytest.mark.asyncio
+async def test_searchd_supervisor_inprocess_mode_runs_without_subprocess(supervisor_paths):
+    database_path, socket_path = supervisor_paths
+    supervisor = SearchdSupervisor(
+        database_path=database_path,
+        socket_path=socket_path,
+        inprocess=True,
+    )
+    try:
+        ping = await supervisor.start(readiness_timeout_seconds=10)
+        assert ping is not None
+        assert ping["ready"] is True
+        assert ping["pid"] == os.getpid()
+        assert supervisor.ownership == "owned"
+        assert supervisor._process is None
+        assert supervisor._inprocess_thread is not None and supervisor._inprocess_thread.is_alive()
+
+        result = await supervisor.client.call("search.ping.v2")
+        assert result["pid"] == os.getpid()
+    finally:
+        await supervisor.stop()
+        assert supervisor._inprocess_thread is None
+        assert not socket_path.exists()

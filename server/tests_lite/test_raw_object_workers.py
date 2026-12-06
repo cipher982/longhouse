@@ -542,3 +542,71 @@ async def test_admission_is_bounded_and_repair_has_reserved_capacity(tmp_path):
                 pass
     finally:
         await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_lazy_start_and_idle_reap_frees_raw_and_render_workers(tmp_path):
+    raw_pool = RawObjectWorkerPool(
+        tmp_path,
+        live_workers=1,
+        repair_workers=1,
+        user_read_workers=1,
+        queue_multiplier=1,
+        lazy_start=True,
+        idle_timeout_seconds=0.15,
+    )
+    render_pool = RenderObjectWorkerPool(
+        tmp_path,
+        live_workers=1,
+        repair_workers=1,
+        user_read_workers=1,
+        queue_multiplier=1,
+        lazy_start=True,
+        idle_timeout_seconds=0.15,
+    )
+    try:
+        await raw_pool.start()
+        await render_pool.start()
+        # Lazy start: zero OS children spawned at boot
+        assert raw_pool._live_pool.live_worker_count() == 0
+        assert raw_pool._repair_pool.live_worker_count() == 0
+        assert raw_pool._user_read_pool.live_worker_count() == 0
+        assert render_pool._live_pool.live_worker_count() == 0
+        assert render_pool._repair_pool.live_worker_count() == 0
+        assert render_pool._user_read_pool.live_worker_count() == 0
+
+        # Use one lane on each pool -> spawns only that lane
+        raw_spec = _spec()
+        sealed_raw = await raw_pool.seal(raw_spec, lane="live")
+        assert raw_pool._live_pool.live_worker_count() == 1
+        assert raw_pool._repair_pool.live_worker_count() == 0
+        raw_child = next(iter(raw_pool._live_pool.executor._processes.values()))
+
+        render_spec = _render_spec()
+        sealed_render = await render_pool.seal(render_spec, lane="live")
+        assert render_pool._live_pool.live_worker_count() == 1
+        assert render_pool._user_read_pool.live_worker_count() == 0
+        render_child = next(iter(render_pool._live_pool.executor._processes.values()))
+
+        # Wait past idle timeout -> background reaper exits both children cleanly
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if raw_pool._live_pool.live_worker_count() == 0 and render_pool._live_pool.live_worker_count() == 0:
+                break
+            await asyncio.sleep(0.05)
+
+        assert raw_pool._live_pool.live_worker_count() == 0
+        assert render_pool._live_pool.live_worker_count() == 0
+        await asyncio.to_thread(raw_child.join, 3.0)
+        await asyncio.to_thread(render_child.join, 3.0)
+        assert child_is_gone(raw_child)
+        assert child_is_gone(render_child)
+
+        # Subsequent work transparently spawns a fresh worker and succeeds
+        decoded_raw = await raw_pool.read(sealed_raw.object_path, sealed_raw.object_hash, raw_spec.tenant_id)
+        assert decoded_raw.spec == raw_spec
+        decoded_render = await render_pool.read(sealed_render.object_path, sealed_render.object_hash)
+        assert decoded_render.spec == render_spec
+    finally:
+        await raw_pool.close()
+        await render_pool.close()

@@ -25,11 +25,13 @@ Two things here are load-bearing and easy to get wrong:
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import os
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
+from typing import Protocol
 
 import numpy as np
 
@@ -129,6 +131,10 @@ class LocalEmbedder:
         self._tokenizer = tokenizer
         self._budget_tokenizer = budget_tokenizer
         logger.info("Local embedder loaded model=%s threads=%d", model_path, EMBED_INTRA_OP_THREADS)
+
+    @property
+    def dims(self) -> int:
+        return self._dims
 
     @property
     def ready(self) -> bool:
@@ -246,11 +252,189 @@ class LocalEmbedder:
         return restored
 
 
-_embedder: LocalEmbedder | None = None
-_initializer_task: asyncio.Task[LocalEmbedder] | None = None
+class Embedder(Protocol):
+    @property
+    def dims(self) -> int: ...
+
+    @property
+    def ready(self) -> bool: ...
+
+    def truncate_document(self, text: str) -> tuple[str, bool]: ...
+
+    def embed_queries(self, texts: list[str]) -> np.ndarray: ...
+
+    def embed_documents(self, texts: list[str]) -> np.ndarray: ...
 
 
-def get_local_embedder() -> LocalEmbedder:
+class RemoteEmbedder:
+    """Stateless client for a host-shared ``longhouse-embedd`` daemon.
+
+    Accepts either an HTTP URL (``http://host:port``) or a Unix domain socket
+    URL (``unix:///path/to/embedd.sock``). Never imports ``onnxruntime`` or
+    loads model weights into the tenant process.
+    """
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        dims: int,
+        query_timeout_seconds: float = 10.0,
+        document_timeout_seconds: float = 60.0,
+    ) -> None:
+        import httpx
+
+        raw_url = url.strip()
+        if not raw_url:
+            raise ValueError("remote embedder URL cannot be empty")
+        self._raw_url = raw_url
+        self._dims = dims
+        self._query_timeout = query_timeout_seconds
+        self._document_timeout = document_timeout_seconds
+        self._ready = False
+        self._lock = threading.Lock()
+        if raw_url.startswith("unix://"):
+            socket_path = raw_url.removeprefix("unix://")
+            if not socket_path:
+                raise ValueError("unix:// embedder URL must include a socket path")
+            transport = httpx.HTTPTransport(uds=socket_path)
+            self._client = httpx.Client(base_url="http://longhouse-embedd", transport=transport)
+        else:
+            self._client = httpx.Client(base_url=raw_url.rstrip("/"))
+
+    @property
+    def dims(self) -> int:
+        return self._dims
+
+    @property
+    def ready(self) -> bool:
+        return self._ready
+
+    def close(self) -> None:
+        self._ready = False
+        self._client.close()
+
+    def load(self) -> None:
+        import httpx
+
+        try:
+            response = self._client.get("/health", timeout=self._query_timeout)
+        except httpx.HTTPError as exc:
+            self._ready = False
+            raise LocalEmbedderUnavailable(
+                f"remote embedder unreachable at {self._raw_url}: {exc}",
+                retryable=True,
+            ) from exc
+        if response.status_code != 200:
+            self._ready = False
+            raise LocalEmbedderUnavailable(
+                f"remote embedder health returned HTTP {response.status_code}",
+                retryable=response.status_code >= 500,
+            )
+        payload = response.json()
+        if not isinstance(payload, dict) or payload.get("ready") is not True:
+            self._ready = False
+            raise LocalEmbedderUnavailable("remote embedder is not ready", retryable=True)
+        remote_dims = payload.get("dims")
+        if not isinstance(remote_dims, int) or remote_dims < self._dims:
+            self._ready = False
+            raise LocalEmbedderUnavailable(
+                f"remote embedder dims {remote_dims!r} incompatible with required {self._dims}",
+                retryable=False,
+            )
+        self._ready = True
+        logger.info("Remote embedder connected url=%s dims=%d", self._raw_url, self._dims)
+
+    def _post_json(self, path: str, payload: dict[str, object], *, timeout: float) -> dict[str, object]:
+        import httpx
+
+        try:
+            response = self._client.post(path, json=payload, timeout=timeout)
+        except httpx.HTTPError as exc:
+            self._ready = False
+            raise LocalEmbedderUnavailable(f"remote embedder request failed: {exc}", retryable=True) from exc
+        if response.status_code >= 500:
+            retryable = True
+            detail = f"HTTP {response.status_code}"
+            try:
+                body = response.json()
+                if isinstance(body, dict):
+                    if isinstance(body.get("error"), str):
+                        detail = body["error"]
+                    if isinstance(body.get("retryable"), bool):
+                        retryable = body["retryable"]
+            except ValueError:
+                pass
+            if retryable:
+                self._ready = False
+            raise LocalEmbedderUnavailable(f"remote embedder error: {detail}", retryable=retryable)
+        if response.status_code != 200:
+            raise LocalEmbedderUnavailable(
+                f"remote embedder rejected request (HTTP {response.status_code}): {response.text[:200]}",
+                retryable=False,
+            )
+        data = response.json()
+        if not isinstance(data, dict):
+            raise LocalEmbedderUnavailable("remote embedder returned non-object response", retryable=False)
+        return data
+
+    def _decode_vectors(self, data: dict[str, object], expected_count: int) -> np.ndarray:
+        if expected_count == 0:
+            return np.zeros((0, self._dims), dtype="float32")
+        dims = data.get("dims")
+        count = data.get("count")
+        encoded = data.get("vectors_f32_b64")
+        if not isinstance(dims, int) or not isinstance(count, int) or not isinstance(encoded, str):
+            raise LocalEmbedderUnavailable("remote embedder returned malformed vector payload", retryable=False)
+        if count != expected_count or dims < self._dims:
+            raise LocalEmbedderUnavailable(
+                f"remote embedder returned shape ({count}, {dims}), expected ({expected_count}, >={self._dims})",
+                retryable=False,
+            )
+        raw = base64.b64decode(encoded)
+        expected_bytes = count * dims * 4
+        if len(raw) != expected_bytes:
+            raise LocalEmbedderUnavailable(
+                f"remote embedder vector buffer size {len(raw)} != {expected_bytes}",
+                retryable=False,
+            )
+        vectors = np.frombuffer(raw, dtype="<f4").reshape((count, dims))[:, : self._dims].astype("float32", copy=True)
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        if not np.isfinite(vectors).all() or float(norms.min()) <= 1e-6:
+            raise LocalEmbedderUnavailable("remote embedder produced a zero or non-finite embedding", retryable=False)
+        return vectors / norms
+
+    def truncate_document(self, text: str) -> tuple[str, bool]:
+        data = self._post_json("/v1/truncate", {"text": text}, timeout=self._query_timeout)
+        out_text = data.get("text")
+        was_truncated = data.get("truncated")
+        if not isinstance(out_text, str) or not isinstance(was_truncated, bool):
+            raise LocalEmbedderUnavailable("remote embedder returned invalid truncate payload", retryable=False)
+        return out_text, was_truncated
+
+    def embed_queries(self, texts: list[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, self._dims), dtype="float32")
+        data = self._post_json("/v1/embed/queries", {"texts": texts}, timeout=self._query_timeout)
+        return self._decode_vectors(data, len(texts))
+
+    def embed_documents(self, texts: list[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, self._dims), dtype="float32")
+        data = self._post_json("/v1/embed/documents", {"texts": texts}, timeout=self._document_timeout)
+        return self._decode_vectors(data, len(texts))
+
+
+def configured_remote_embedder_url() -> str | None:
+    url = os.getenv("LONGHOUSE_EMBEDDER_URL", "").strip()
+    return url or None
+
+
+_embedder: Embedder | None = None
+_initializer_task: asyncio.Task[Embedder] | None = None
+
+
+def get_local_embedder() -> Embedder:
     """Return the loaded process-wide embedder without starting any work."""
 
     if _embedder is None or not _embedder.ready:
@@ -266,16 +450,29 @@ def initialize_local_embedder(config: "EmbeddingSpaceConfig", model_dir: str | P
     return embedder
 
 
-async def _initialize_local_embedder_once() -> LocalEmbedder:
+def initialize_remote_embedder(config: "EmbeddingSpaceConfig", url: str) -> RemoteEmbedder:
+    global _embedder
+    embedder = RemoteEmbedder(url, dims=config.dims)
+    embedder.load()
+    _embedder = embedder
+    return embedder
+
+
+async def _initialize_local_embedder_once() -> Embedder:
     from zerg.models_config import get_embedding_space_config
-    from zerg.services.embedding_artifact import provision_embedding_artifact
 
     config = get_embedding_space_config()
+    remote_url = configured_remote_embedder_url()
+    if remote_url:
+        return await asyncio.to_thread(initialize_remote_embedder, config, remote_url)
+
+    from zerg.services.embedding_artifact import provision_embedding_artifact
+
     model_dir = await asyncio.to_thread(provision_embedding_artifact)
     return await asyncio.to_thread(initialize_local_embedder, config, model_dir)
 
 
-async def _initialize_local_embedder_with_retries() -> LocalEmbedder:
+async def _initialize_local_embedder_with_retries() -> Embedder:
     delay = EMBED_INITIALIZE_RETRY_INITIAL_SECONDS
     while True:
         try:

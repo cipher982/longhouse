@@ -935,6 +935,26 @@ def rebuild_session(
         raise typer.Exit(code=1)
 
 
+@app.command(name="embedd")
+def embedd_cmd(
+    host: str = typer.Option("127.0.0.1", "--host", help="Host interface to bind when not using --socket."),
+    port: int = typer.Option(8090, "--port", help="TCP port to bind when not using --socket."),
+    socket: str | None = typer.Option(None, "--socket", help="Unix domain socket path (overrides --host/--port)."),
+    socket_mode: str = typer.Option("0666", "--socket-mode", help="Octal permissions for Unix socket."),
+    model_dir: str | None = typer.Option(None, "--model-dir", help="Pre-provisioned ONNX model directory."),
+) -> None:
+    """Run the shared stateless ONNX embedding daemon (longhouse-embedd)."""
+    from zerg.embedd.server import run_embedd
+
+    run_embedd(
+        host=host,
+        port=port,
+        socket_path=socket,
+        socket_mode=int(socket_mode, 8),
+        model_dir=model_dir,
+    )
+
+
 for command in (onboard,):
     app.command()(command)
 

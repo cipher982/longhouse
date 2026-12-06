@@ -66,6 +66,26 @@ def storage_v2_root() -> Path:
     return get_settings().data_dir / "objects-v2"
 
 
+def _env_non_negative_float(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    try:
+        value = float(raw) if raw else default
+    except ValueError:
+        value = default
+    return max(0.0, value)
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
 def _env_positive_int(name: str, default: int) -> int:
     raw = os.getenv(name, "").strip()
     try:
@@ -215,6 +235,8 @@ class _OwnedProcessPool:
         # One dispatcher thread per pool: a wedged submit must not delay the
         # other lanes, and it must never be the event-loop thread (see submit).
         self._dispatcher = ThreadPoolExecutor(max_workers=1, thread_name_prefix="object-worker-submit")
+        self._active_calls = 0
+        self._last_used_monotonic = monotonic()
         self._closed = False
 
     def _new_executor(self) -> ProcessPoolExecutor:
@@ -242,17 +264,50 @@ class _OwnedProcessPool:
         return asyncio.ensure_future(self._submit_and_wait(executor, fn, args))
 
     async def _submit_and_wait(self, executor: ProcessPoolExecutor, fn: Callable[..., Any], args: tuple[Any, ...]) -> Any:
+        self._active_calls += 1
+        self._last_used_monotonic = monotonic()
         try:
-            submitted = await asyncio.get_running_loop().run_in_executor(self._dispatcher, executor.submit, fn, *args)
-        except BrokenProcessPool:
-            raise
-        except RuntimeError as exc:
-            # Either another operation's cleanup already retired this
-            # generation between the caller choosing it and the dispatcher
-            # reaching it, or the pool is closed. Both read as a broken pool:
-            # the caller retries on the current generation or fails typed.
-            raise BrokenProcessPool(str(exc)) from exc
-        return await asyncio.wrap_future(submitted)
+            try:
+                submitted = await asyncio.get_running_loop().run_in_executor(self._dispatcher, executor.submit, fn, *args)
+            except BrokenProcessPool:
+                raise
+            except RuntimeError as exc:
+                # Either another operation's cleanup already retired this
+                # generation between the caller choosing it and the dispatcher
+                # reaching it, or the pool is closed. Both read as a broken pool:
+                # the caller retries on the current generation or fails typed.
+                raise BrokenProcessPool(str(exc)) from exc
+            return await asyncio.wrap_future(submitted)
+        finally:
+            self._active_calls = max(0, self._active_calls - 1)
+            self._last_used_monotonic = monotonic()
+
+    async def reap_if_idle(self, idle_timeout_seconds: float) -> bool:
+        """Retire live worker children after ``idle_timeout_seconds`` of inactivity.
+
+        Swaps in a fresh unstarted ``ProcessPoolExecutor`` (0 OS child processes)
+        before tearing down the idle children so concurrent callers immediately
+        land on the fresh generation.
+        """
+        if self._closed or idle_timeout_seconds <= 0:
+            return False
+        async with self._replace_lock:
+            if self._closed or self._active_calls > 0:
+                return False
+            executor = self.executor
+            if executor in self.retired:
+                return False
+            processes = _executor_processes(executor)
+            if not processes:
+                return False
+            if monotonic() - self._last_used_monotonic < idle_timeout_seconds:
+                return False
+            self.executor = self._new_executor()
+            self.retired[executor] = processes
+        return await self.retire(executor)
+
+    def live_worker_count(self) -> int:
+        return len(_executor_processes(self.executor))
 
     def defer_slot(self, executor: ProcessPoolExecutor, slots: asyncio.Semaphore) -> None:
         """Retain child identities and the permit before any cancellable await.
@@ -349,6 +404,8 @@ class RawObjectWorkerPool:
         repair_workers: int = 1,
         user_read_workers: int = 1,
         queue_multiplier: int = 2,
+        lazy_start: bool = False,
+        idle_timeout_seconds: float | None = None,
     ) -> None:
         if live_workers < 1 or repair_workers < 1 or user_read_workers < 1 or queue_multiplier < 1:
             raise ValueError("raw worker counts and queue multiplier must be positive")
@@ -356,6 +413,8 @@ class RawObjectWorkerPool:
         self.live_workers = live_workers
         self.repair_workers = repair_workers
         self.user_read_workers = user_read_workers
+        self.lazy_start = lazy_start
+        self.idle_timeout_seconds = idle_timeout_seconds if (idle_timeout_seconds or 0.0) > 0.0 else None
         self._live_slots = asyncio.Semaphore(live_workers * queue_multiplier)
         self._repair_slots = asyncio.Semaphore(repair_workers * queue_multiplier)
         self._user_read_slots = asyncio.Semaphore(user_read_workers * queue_multiplier)
@@ -366,6 +425,7 @@ class RawObjectWorkerPool:
         self._user_read_pool = _OwnedProcessPool(user_read_workers)
         self._slot_drainers: set[asyncio.Task[None]] = set()
         self._user_reads: dict[tuple[str, str, str, str, float, float], asyncio.Task[DecodedRawObject]] = {}
+        self._reaper_task: asyncio.Task[None] | None = None
         self._closed = False
         self._cleanup_complete = False
 
@@ -378,9 +438,43 @@ class RawObjectWorkerPool:
             return self._user_read_pool
         raise ValueError("raw worker lane must be live, repair, or user")
 
+    def _ensure_reaper(self) -> None:
+        if self.idle_timeout_seconds is None or self._closed:
+            return
+        if self._reaper_task is not None and not self._reaper_task.done():
+            return
+        interval = min(15.0, max(0.05, self.idle_timeout_seconds / 2.0))
+
+        async def _reap_loop() -> None:
+            while not self._closed:
+                await asyncio.sleep(interval)
+                if self._closed or self.idle_timeout_seconds is None:
+                    return
+                for owner in (self._live_pool, self._repair_pool, self._user_read_pool):
+                    try:
+                        await owner.reap_if_idle(self.idle_timeout_seconds)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.exception("raw idle worker reap failed")
+
+        self._reaper_task = asyncio.create_task(_reap_loop(), name="raw-object-worker-reaper")
+
+    async def reap_idle_workers(self) -> int:
+        if self.idle_timeout_seconds is None:
+            return 0
+        reaped = 0
+        for owner in (self._live_pool, self._repair_pool, self._user_read_pool):
+            if await owner.reap_if_idle(self.idle_timeout_seconds):
+                reaped += 1
+        return reaped
+
     async def start(self) -> None:
         if self._closed:
             raise RawObjectWorkerError("raw worker pool is closed")
+        self._ensure_reaper()
+        if self.lazy_start:
+            return
         await asyncio.gather(
             *(owner.submit(owner.executor, _worker_ping) for owner in (self._live_pool, self._repair_pool, self._user_read_pool))
         )
@@ -928,6 +1022,11 @@ class RawObjectWorkerPool:
         if self._cleanup_complete:
             return
         self._closed = True
+        if self._reaper_task is not None:
+            if not self._reaper_task.done():
+                self._reaper_task.cancel()
+            await asyncio.gather(self._reaper_task, return_exceptions=True)
+            self._reaper_task = None
         for task in tuple(self._user_reads.values()):
             task.cancel()
         if self._user_reads:
@@ -966,6 +1065,8 @@ def get_raw_object_worker_pool() -> RawObjectWorkerPool:
             repair_workers=_env_positive_int("LONGHOUSE_STORAGE_RAW_REPAIR_WORKERS", 2),
             user_read_workers=_env_positive_int("LONGHOUSE_STORAGE_RAW_READ_WORKERS", 1),
             queue_multiplier=_env_positive_int("LONGHOUSE_STORAGE_RAW_QUEUE_MULTIPLIER", 2),
+            lazy_start=_env_bool("LONGHOUSE_OBJECT_WORKERS_LAZY_START", True),
+            idle_timeout_seconds=_env_non_negative_float("LONGHOUSE_OBJECT_WORKER_IDLE_SECONDS", 60.0),
         )
     return _pool
 

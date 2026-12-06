@@ -9,6 +9,7 @@ import logging
 import os
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -78,21 +79,53 @@ def catalogd_paths() -> tuple[Path, Path]:
     return database_path, socket_directory / "catalogd.sock"
 
 
+def catalog_reader_enabled() -> bool:
+    """Return whether the separate read-only catalog reader process is enabled."""
+    if _supervisor is not None:
+        return _supervisor.reader_enabled
+    return _catalog_reader_enabled(inprocess=_catalogd_inprocess_enabled())
+
+
 def catalog_reader_socket_path() -> Path:
     """The read-only catalog reader's socket, beside catalogd's."""
 
     return catalogd_paths()[1].with_name(CATALOG_READER_SOCKET_NAME)
 
 
+def _catalogd_inprocess_enabled() -> bool:
+    return os.getenv("LONGHOUSE_CATALOGD_MODE", "subprocess").strip().lower() == "inprocess"
+
+
+def _catalog_reader_enabled(*, inprocess: bool) -> bool:
+    raw = os.getenv("LONGHOUSE_CATALOG_READER_ENABLED", "").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    # Running catalogd in-process targets compact/low-memory tenants where
+    # spawning a second 100+ MiB reader interpreter defeats the goal.
+    return not inprocess
+
+
 class CatalogdSupervisor:
-    def __init__(self, *, database_path: Path, socket_path: Path, handoff: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        database_path: Path,
+        socket_path: Path,
+        handoff: bool = False,
+        inprocess: bool = False,
+        reader_enabled: bool = True,
+    ) -> None:
         self.database_path = database_path
         self.socket_path = socket_path
+        self.inprocess = inprocess
+        self.reader_enabled = reader_enabled
         self.status_path = socket_path.with_name("catalogd-status.json")
         # Background reads (routing.READER_METHODS) go to the read-only
-        # sibling process; everything else goes to catalogd. Both serve many
-        # requests per connection, so the clients reuse their sockets.
-        self.reader_socket_path = socket_path.with_name(CATALOG_READER_SOCKET_NAME)
+        # sibling process when enabled; otherwise they route straight to
+        # catalogd's own projector read lane with zero extra Python process.
+        self.reader_socket_path = socket_path.with_name(CATALOG_READER_SOCKET_NAME) if reader_enabled else None
         self.reader_status_path = socket_path.with_name("catalogd-reader-status.json")
         self.client = CatalogClient(socket_path, reader_socket_path=self.reader_socket_path, reuse_connections=True)
         self.projector_client = CatalogClient(
@@ -101,9 +134,11 @@ class CatalogdSupervisor:
             reader_socket_path=self.reader_socket_path,
             reuse_connections=True,
         )
-        self.reader_health_client = CatalogClient(self.reader_socket_path)
+        self.reader_health_client = CatalogClient(self.reader_socket_path) if self.reader_socket_path is not None else None
         self._task: asyncio.Task | None = None
         self._process: asyncio.subprocess.Process | None = None
+        self._inprocess_thread: threading.Thread | None = None
+        self._inprocess_stop_fn: Any = None
         self._reader_task: asyncio.Task | None = None
         self._reader_process: asyncio.subprocess.Process | None = None
         self._reader_restart_count = 0
@@ -144,7 +179,11 @@ class CatalogdSupervisor:
 
     @property
     def ownership(self) -> str:
-        return "owned" if self._process is not None and self._process.returncode is None else "adopted"
+        if (self._process is not None and self._process.returncode is None) or (
+            self._inprocess_thread is not None and self._inprocess_thread.is_alive()
+        ):
+            return "owned"
+        return "adopted"
 
     @property
     def reader_ownership(self) -> str:
@@ -157,6 +196,9 @@ class CatalogdSupervisor:
         or failing reader is reported in its status file and retried by its
         loop rather than failing Runtime Host startup.
         """
+
+        if not self.reader_enabled or self.reader_socket_path is None:
+            return None
 
         if self._reader_task is None or self._reader_task.done():
             self._reader_task = asyncio.create_task(self._run_reader(), name="catalog-reader-supervisor")
@@ -177,6 +219,8 @@ class CatalogdSupervisor:
             self._reader_seen_usable = (pid, asyncio.get_running_loop().time())
 
     async def _reader_ping(self) -> dict[str, Any] | None:
+        if self.reader_health_client is None:
+            return None
         try:
             return await self.reader_health_client.call("ping.v2")
         except CatalogUnavailable:
@@ -294,7 +338,8 @@ class CatalogdSupervisor:
         # shutdown does not wait on them.
         await self.client.close()
         await self.projector_client.close()
-        await self.reader_health_client.close()
+        if self.reader_health_client is not None:
+            await self.reader_health_client.close()
         await self._terminate_reader_process()
         if self._reader_task is not None:
             if not self._reader_task.done():
@@ -305,6 +350,7 @@ class CatalogdSupervisor:
                     pass
             self._reader_task = None
             self._write_reader_status("stopped", ownership="none")
+        await self._stop_inprocess_daemon()
         await self._terminate_owned_process()
         if self._task is not None:
             if not self._task.done():
@@ -315,6 +361,99 @@ class CatalogdSupervisor:
                     pass
             self._task = None
         self._write_status("stopped", ownership="none")
+
+    async def _stop_inprocess_daemon(self) -> None:
+        stop_fn, self._inprocess_stop_fn = self._inprocess_stop_fn, None
+        thread, self._inprocess_thread = self._inprocess_thread, None
+        if stop_fn is not None:
+            try:
+                stop_fn()
+            except Exception:
+                pass
+        if thread is not None and thread.is_alive():
+            await asyncio.to_thread(thread.join, 10.0)
+
+    async def _run_inprocess_once(self) -> None:
+        """Run CatalogDaemon on a dedicated thread+loop so sync callers never deadlock."""
+        from contextlib import suppress
+
+        from zerg.catalogd.server import CatalogDaemon
+
+        self._write_status("starting", ownership="owned", pid=os.getpid(), mode="inprocess")
+        stop_flag = threading.Event()
+        thread_loop_holder: list[asyncio.AbstractEventLoop] = []
+        stop_event_holder: list[asyncio.Event] = []
+        error_holder: list[BaseException] = []
+        started_event = threading.Event()
+
+        def _request_stop() -> None:
+            stop_flag.set()
+            if thread_loop_holder and stop_event_holder:
+                with suppress(RuntimeError):
+                    thread_loop_holder[0].call_soon_threadsafe(stop_event_holder[0].set)
+
+        def _thread_main() -> None:
+            async def _serve() -> None:
+                daemon = CatalogDaemon(
+                    database_path=self.database_path,
+                    socket_path=self.socket_path,
+                    runtime_boot_id=RUNTIME_BOOT_ID,
+                    wait_for_handoff=self._handoff_pending,
+                )
+                stop_ev = asyncio.Event()
+                thread_loop_holder.append(asyncio.get_running_loop())
+                stop_event_holder.append(stop_ev)
+                if stop_flag.is_set():
+                    stop_ev.set()
+                await daemon.start()
+                started_event.set()
+                serve_task = asyncio.create_task(daemon.serve_forever(), name="catalogd-inprocess-serve")
+                stop_task = asyncio.create_task(stop_ev.wait(), name="catalogd-inprocess-stop")
+                try:
+                    done, _ = await asyncio.wait({serve_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
+                    if serve_task in done:
+                        await serve_task
+                finally:
+                    daemon.drop_idle_connections()
+                    for task in (serve_task, stop_task):
+                        task.cancel()
+                    for task in (serve_task, stop_task):
+                        with suppress(BaseException):
+                            await task
+                    await daemon.close()
+
+            try:
+                asyncio.run(_serve())
+            except BaseException as exc:  # noqa: BLE001
+                error_holder.append(exc)
+            finally:
+                started_event.set()
+
+        thread = threading.Thread(target=_thread_main, name="catalogd-inprocess-loop", daemon=True)
+        self._inprocess_stop_fn = _request_stop
+        self._inprocess_thread = thread
+        thread.start()
+        try:
+            while thread.is_alive() and not self._stopping:
+                if started_event.is_set() and self._may_ping():
+                    try:
+                        ping = await self.client.call("ping.v2")
+                        if self._accepts(ping):
+                            self._write_status(
+                                "running",
+                                ping=ping,
+                                ownership="owned",
+                                restart_count=self._restart_count,
+                                mode="inprocess",
+                            )
+                    except CatalogUnavailable:
+                        pass
+                await asyncio.sleep(SUPERVISOR_HEALTHY_PING_INTERVAL_SECONDS if started_event.is_set() else 0.05)
+            await asyncio.to_thread(thread.join, 10.0)
+            if error_holder and not self._stopping:
+                raise error_holder[0]
+        finally:
+            await self._stop_inprocess_daemon()
 
     async def _run(self) -> None:
         backoff = 0.1
@@ -336,31 +475,39 @@ class CatalogdSupervisor:
                 continue
 
             try:
-                process = await asyncio.create_subprocess_exec(
-                    sys.executable,
-                    "-m",
-                    "zerg.catalogd",
-                    "--database",
-                    str(self.database_path),
-                    "--socket",
-                    str(self.socket_path),
-                    "--runtime-boot-id",
-                    RUNTIME_BOOT_ID,
-                    *(["--wait-for-handoff"] if self._handoff_pending else []),
-                )
-                self._process = process
-                self._write_status("starting", ownership="owned", pid=process.pid)
-                returncode = await self._monitor_owned_process(process)
-                if self._stopping:
-                    return
-                self._restart_count += 1
-                self._write_status(
-                    "degraded",
-                    ownership="none",
-                    last_exit_code=returncode,
-                    restart_count=self._restart_count,
-                )
+                if self.inprocess:
+                    await self._run_inprocess_once()
+                    if self._stopping:
+                        return
+                    self._restart_count += 1
+                    self._write_status("degraded", ownership="none", restart_count=self._restart_count)
+                else:
+                    process = await asyncio.create_subprocess_exec(
+                        sys.executable,
+                        "-m",
+                        "zerg.catalogd",
+                        "--database",
+                        str(self.database_path),
+                        "--socket",
+                        str(self.socket_path),
+                        "--runtime-boot-id",
+                        RUNTIME_BOOT_ID,
+                        *(["--wait-for-handoff"] if self._handoff_pending else []),
+                    )
+                    self._process = process
+                    self._write_status("starting", ownership="owned", pid=process.pid)
+                    returncode = await self._monitor_owned_process(process)
+                    if self._stopping:
+                        return
+                    self._restart_count += 1
+                    self._write_status(
+                        "degraded",
+                        ownership="none",
+                        last_exit_code=returncode,
+                        restart_count=self._restart_count,
+                    )
             except asyncio.CancelledError:
+                await self._stop_inprocess_daemon()
                 await self._terminate_owned_process()
                 raise
             except Exception as exc:
@@ -546,7 +693,15 @@ async def start_catalogd_supervisor(*, handoff: bool = False, readiness_timeout_
     global _supervisor
     if _supervisor is None:
         database_path, socket_path = catalogd_paths()
-        _supervisor = CatalogdSupervisor(database_path=database_path, socket_path=socket_path, handoff=handoff)
+        inprocess = _catalogd_inprocess_enabled()
+        reader_enabled = _catalog_reader_enabled(inprocess=inprocess)
+        _supervisor = CatalogdSupervisor(
+            database_path=database_path,
+            socket_path=socket_path,
+            handoff=handoff,
+            inprocess=inprocess,
+            reader_enabled=reader_enabled,
+        )
     return await _supervisor.start(
         readiness_timeout_seconds=readiness_timeout_seconds or CATALOGD_COLD_START_READINESS_TIMEOUT_SECONDS,
     )

@@ -21,6 +21,8 @@ from starlette.types import Receive
 from starlette.types import Scope
 from starlette.types import Send
 from zerg.services.funnel_facts import observe_request as observe_funnel_request
+from zerg.services.runtime_activity import begin_runtime_activity
+from zerg.services.runtime_activity import end_runtime_activity
 
 logger = logging.getLogger(__name__)
 
@@ -73,39 +75,47 @@ class AccessLogMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path: str = scope.get("path", "")
-        if scope["type"] not in ("http", "websocket") or path.startswith(_SKIP_PREFIXES):
+        if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
 
-        if scope["type"] == "websocket":
-            await self._websocket(scope, receive, send, path)
-            return
-
-        status_code = 0
-        started = time.monotonic()
-
-        async def send_with_status(message: Message) -> None:
-            nonlocal status_code
-            if message["type"] == "http.response.start":
-                status_code = message["status"]
-            await send(message)
-
+        tracked = begin_runtime_activity(path)
         try:
-            await self.app(scope, receive, send_with_status)
+            if path.startswith(_SKIP_PREFIXES):
+                await self.app(scope, receive, send)
+                return
+
+            if scope["type"] == "websocket":
+                await self._websocket(scope, receive, send, path)
+                return
+
+            status_code = 0
+            started = time.monotonic()
+
+            async def send_with_status(message: Message) -> None:
+                nonlocal status_code
+                if message["type"] == "http.response.start":
+                    status_code = message["status"]
+                await send(message)
+
+            try:
+                await self.app(scope, receive, send_with_status)
+            finally:
+                observe_funnel_request(scope, status_code)
+                logger.info(
+                    "%s %s %s",
+                    scope.get("method", "-"),
+                    path,
+                    status_code,
+                    extra={
+                        "principal": _principal(scope),
+                        "client_ip": _client_ip(scope),
+                        "duration_ms": int((time.monotonic() - started) * 1000),
+                        "tag": "access",
+                    },
+                )
         finally:
-            observe_funnel_request(scope, status_code)
-            logger.info(
-                "%s %s %s",
-                scope.get("method", "-"),
-                path,
-                status_code,
-                extra={
-                    "principal": _principal(scope),
-                    "client_ip": _client_ip(scope),
-                    "duration_ms": int((time.monotonic() - started) * 1000),
-                    "tag": "access",
-                },
-            )
+            end_runtime_activity(tracked)
 
     async def _websocket(self, scope: Scope, receive: Receive, send: Send, path: str) -> None:
         """Log one line per connection, once the handshake resolves.

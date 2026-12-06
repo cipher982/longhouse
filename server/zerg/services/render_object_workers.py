@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from zerg.services.raw_object_workers import _WORKER_CLOSE_TIMEOUT_SECONDS
+from zerg.services.raw_object_workers import _env_bool
+from zerg.services.raw_object_workers import _env_non_negative_float
 from zerg.services.raw_object_workers import _future_completed_normally
 from zerg.services.raw_object_workers import _OwnedProcessPool
 from zerg.services.raw_object_workers import storage_v2_root
@@ -127,6 +129,8 @@ class RenderObjectWorkerPool:
         user_read_workers: int = 1,
         queue_multiplier: int = 2,
         decoded_cache_bytes: int = 16 * 1024 * 1024,
+        lazy_start: bool = False,
+        idle_timeout_seconds: float | None = None,
     ) -> None:
         if live_workers < 1 or repair_workers < 1 or user_read_workers < 1 or queue_multiplier < 1:
             raise ValueError("render worker counts and queue multiplier must be positive")
@@ -134,6 +138,8 @@ class RenderObjectWorkerPool:
         self.live_workers = live_workers
         self.repair_workers = repair_workers
         self.user_read_workers = user_read_workers
+        self.lazy_start = lazy_start
+        self.idle_timeout_seconds = idle_timeout_seconds if (idle_timeout_seconds or 0.0) > 0.0 else None
         self._live_slots = asyncio.Semaphore(live_workers * queue_multiplier)
         self._repair_slots = asyncio.Semaphore(repair_workers * queue_multiplier)
         self._user_read_slots = asyncio.Semaphore(user_read_workers * queue_multiplier)
@@ -145,6 +151,7 @@ class RenderObjectWorkerPool:
         self._slot_drainers: set[asyncio.Task[None]] = set()
         self._user_reads: dict[tuple[str, str, str, float, float], asyncio.Task[DecodedRenderObject]] = {}
         self.decoded_cache = DecodedRenderObjectCache(decoded_cache_bytes)
+        self._reaper_task: asyncio.Task[None] | None = None
         self._closed = False
         self._cleanup_complete = False
 
@@ -157,9 +164,43 @@ class RenderObjectWorkerPool:
             return self._user_read_pool
         raise ValueError("render worker lane must be user, background, live, or repair")
 
+    def _ensure_reaper(self) -> None:
+        if self.idle_timeout_seconds is None or self._closed:
+            return
+        if self._reaper_task is not None and not self._reaper_task.done():
+            return
+        interval = min(15.0, max(0.05, self.idle_timeout_seconds / 2.0))
+
+        async def _reap_loop() -> None:
+            while not self._closed:
+                await asyncio.sleep(interval)
+                if self._closed or self.idle_timeout_seconds is None:
+                    return
+                for owner in (self._live_pool, self._repair_pool, self._user_read_pool):
+                    try:
+                        await owner.reap_if_idle(self.idle_timeout_seconds)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.exception("render idle worker reap failed")
+
+        self._reaper_task = asyncio.create_task(_reap_loop(), name="render-object-worker-reaper")
+
+    async def reap_idle_workers(self) -> int:
+        if self.idle_timeout_seconds is None:
+            return 0
+        reaped = 0
+        for owner in (self._live_pool, self._repair_pool, self._user_read_pool):
+            if await owner.reap_if_idle(self.idle_timeout_seconds):
+                reaped += 1
+        return reaped
+
     async def start(self) -> None:
         if self._closed:
             raise RenderObjectWorkerError("render worker pool is closed")
+        self._ensure_reaper()
+        if self.lazy_start:
+            return
         await asyncio.gather(
             *(owner.submit(owner.executor, _worker_ping) for owner in (self._live_pool, self._repair_pool, self._user_read_pool))
         )
@@ -431,6 +472,11 @@ class RenderObjectWorkerPool:
         if self._cleanup_complete:
             return
         self._closed = True
+        if self._reaper_task is not None:
+            if not self._reaper_task.done():
+                self._reaper_task.cancel()
+            await asyncio.gather(self._reaper_task, return_exceptions=True)
+            self._reaper_task = None
         for task in tuple(self._user_reads.values()):
             task.cancel()
         if self._user_reads:
@@ -469,6 +515,8 @@ def get_render_object_worker_pool() -> RenderObjectWorkerPool:
             repair_workers=_env_positive_int("LONGHOUSE_STORAGE_RENDER_REPAIR_WORKERS", 2),
             user_read_workers=_env_positive_int("LONGHOUSE_STORAGE_RENDER_READ_WORKERS", 4),
             queue_multiplier=_env_positive_int("LONGHOUSE_STORAGE_RENDER_QUEUE_MULTIPLIER", 2),
+            lazy_start=_env_bool("LONGHOUSE_OBJECT_WORKERS_LAZY_START", True),
+            idle_timeout_seconds=_env_non_negative_float("LONGHOUSE_OBJECT_WORKER_IDLE_SECONDS", 60.0),
         )
     return _pool
 

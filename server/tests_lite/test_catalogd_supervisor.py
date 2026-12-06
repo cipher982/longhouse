@@ -373,3 +373,37 @@ def test_external_catalogd_socket_env_gives_a_fresh_client_per_call(monkeypatch,
     assert first is not None and second is not None and first is not second
     assert first.socket_path == socket_path
     assert catalogd_supervisor.get_catalogd_projector_client() is not None
+
+
+@pytest.mark.asyncio
+async def test_catalogd_supervisor_inprocess_mode_runs_without_subprocesses(supervisor_paths):
+    database_path, socket_path = supervisor_paths
+    supervisor = CatalogdSupervisor(
+        database_path=database_path,
+        socket_path=socket_path,
+        inprocess=True,
+        reader_enabled=False,
+    )
+    try:
+        ping = await supervisor.start(readiness_timeout_seconds=10)
+        assert ping["ready"] is True
+        assert ping["pid"] == os.getpid()
+        assert supervisor.ownership == "owned"
+        assert supervisor._process is None
+        assert supervisor._reader_process is None
+        assert supervisor.reader_socket_path is None
+        assert supervisor._inprocess_thread is not None and supervisor._inprocess_thread.is_alive()
+
+        # Both async and sync callers work without deadlocking the event loop
+        from zerg.catalogd.client import call_catalogd_sync
+
+        sync_ping = call_catalogd_sync(socket_path, "ping.v2", timeout_seconds=2.0)
+        assert sync_ping["pid"] == os.getpid()
+
+        # A reader-lane RPC routes straight through catalogd's own socket
+        sessions = await supervisor.projector_client.call("storage.session.title.candidates.v2", {"limit": 5})
+        assert isinstance(sessions, dict)
+    finally:
+        await supervisor.stop()
+        assert supervisor._inprocess_thread is None
+        assert not socket_path.exists()

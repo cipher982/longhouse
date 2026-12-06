@@ -477,6 +477,12 @@ async def _start_runtime_services(
                     logger.info("Live catalog input recovery loop started")
                 except Exception:
                     logger.exception("Failed to start live catalog input recovery loop")
+                try:
+                    from zerg.services.runtime_activity import start_runtime_activity_reporter
+
+                    start_runtime_activity_reporter(_settings.data_dir)
+                except Exception:
+                    logger.exception("Failed to start runtime activity reporter")
                 # Machine-control lease expiry is catalogd's job (checkpoint loop).
                 # The old API-side reaper called get_live_write_serializer(), which
                 # is intentionally never configured on the catalog lane.
@@ -679,6 +685,11 @@ async def _stop_runtime_services(app: FastAPI, shutdown_started: float, *, owns_
 
             await stop_searchd_supervisor()
 
+        async def stop_activity_reporter() -> None:
+            from zerg.services.runtime_activity import stop_runtime_activity_reporter
+
+            await stop_runtime_activity_reporter()
+
         async def stop_catalogd() -> None:
             from zerg.services.catalogd_supervisor import stop_catalogd_supervisor
 
@@ -697,6 +708,7 @@ async def _stop_runtime_services(app: FastAPI, shutdown_started: float, *, owns_
             # finishes the rest of its shutdown.
             await _timed_shutdown_step("catalogd_supervisor", stop_catalogd)
         if not _settings.testing:
+            await _timed_shutdown_step("runtime_activity_reporter", stop_activity_reporter)
             await _timed_shutdown_step("wal_checkpoint_loop", stop_wal_checkpoints)
         await _timed_shutdown_step("websocket_topic_manager", stop_websocket_topic_manager)
         if not _settings.testing or owns_test_catalog:
