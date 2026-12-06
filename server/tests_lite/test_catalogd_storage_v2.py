@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import threading
@@ -5189,6 +5190,9 @@ async def test_startup_raises_search_targets_left_behind_by_a_rerender(daemon_pa
         )
         await client.call("storage.raw_object.commit.v2", later)
         assert not daemon._projector_repair_task.done()
+        # The checkpoint thread is not the scan's thread: a held (or 305 s)
+        # scan must not queue the WAL checkpoint behind it.
+        await asyncio.wait_for(daemon._run_maintenance(daemon._store.checkpoint_passive), timeout=5)
 
         scan_released.set()
         await daemon._projector_repair_task

@@ -32,6 +32,7 @@ from zerg.catalogd.models import StorageSession
 # store.py imports this module after defining these, at its end.
 from zerg.catalogd.store import _PROJECTOR_REPAIR_BATCH
 from zerg.catalogd.store import _PROJECTOR_ROWS_BY_CLAIM_TOKEN
+from zerg.catalogd.store import _PROJECTOR_SCAN_CHUNK
 from zerg.catalogd.store import _SEARCH_CLAIM_NEWEST_FIRST_WALK
 from zerg.catalogd.store import ACTIVE_PROJECTORS
 from zerg.catalogd.store import KNOWN_PROJECTORS
@@ -228,31 +229,59 @@ class ProjectorsMixin:
 
         p = _projector_repair_predicates()
         sessions, states = p.sessions, p.states
-        with _read_snapshot(self.engine) as connection:
 
-            def session_ids(statement) -> tuple[str, ...]:
+        def session_ids(statement) -> tuple[str, ...]:
+            # One snapshot per statement: a snapshot that outlives the scan
+            # pins the WAL, and the scan once ran for 305 s.
+            with _read_snapshot(self.engine) as connection:
                 return tuple(str(session_id) for session_id in connection.execute(statement).scalars())
 
-            def lacks(projector: str, session_id):
-                return ~select(states.c.session_id).where(states.c.projector == projector, states.c.session_id == session_id).exists()
+        def lacks(projector: str, session_id):
+            return ~select(states.c.session_id).where(states.c.projector == projector, states.c.session_id == session_id).exists()
 
-            return ProjectorRepairPlan(
-                eligible_sessions=int(connection.execute(select(func.count()).select_from(sessions).where(*p.eligible)).scalar_one()),
-                irrelevant_semantic=session_ids(select(states.c.session_id).where(*p.irrelevant_semantic)),
-                missing_semantic=session_ids(
-                    select(sessions.c.session_id).where(*p.semantic_candidates, lacks(SEMANTIC_PROJECTOR_ID, sessions.c.session_id))
-                ),
-                missing_search=session_ids(select(sessions.c.session_id).where(*p.eligible, lacks("search-v2", sessions.c.session_id))),
-                missing_embeddings=session_ids(
-                    select(p.search_rows.c.session_id).where(
-                        *p.embedding_seed,
-                        lacks(EMBEDDING_PROJECTOR_ID, p.search_rows.c.session_id),
-                    )
-                ),
-                stale_render=session_ids(select(states.c.session_id).where(*p.stale_render)),
-                misaligned_embeddings=session_ids(select(states.c.session_id).where(*p.alignment)),
-                retired=session_ids(select(states.c.session_id).where(*p.retired).distinct()),
-            )
+        def stale_render() -> tuple[str, ...]:
+            # The costly statement: it reads every render generation of every
+            # session. Run it over session-id ranges, each in its own short
+            # snapshot, so no single read runs for more than a chunk.
+            with _read_snapshot(self.engine) as connection:
+                bounds = [
+                    str(session_id)
+                    for session_id in connection.execute(
+                        select(states.c.session_id).where(states.c.projector == "search-v2").order_by(states.c.session_id)
+                    ).scalars()
+                ][_PROJECTOR_SCAN_CHUNK::_PROJECTOR_SCAN_CHUNK]
+            found: list[str] = []
+            lower = None
+            for upper in [*bounds, None]:
+                statement = select(states.c.session_id).select_from(states.join(sessions, sessions.c.session_id == states.c.session_id))
+                statement = statement.where(*p.stale_render_scan)
+                if lower is not None:
+                    statement = statement.where(states.c.session_id > lower)
+                if upper is not None:
+                    statement = statement.where(states.c.session_id <= upper)
+                found.extend(session_ids(statement))
+                lower = upper
+            return tuple(found)
+
+        with _read_snapshot(self.engine) as connection:
+            eligible_sessions = int(connection.execute(select(func.count()).select_from(sessions).where(*p.eligible)).scalar_one())
+        return ProjectorRepairPlan(
+            eligible_sessions=eligible_sessions,
+            irrelevant_semantic=session_ids(select(states.c.session_id).where(*p.irrelevant_semantic)),
+            missing_semantic=session_ids(
+                select(sessions.c.session_id).where(*p.semantic_candidates, lacks(SEMANTIC_PROJECTOR_ID, sessions.c.session_id))
+            ),
+            missing_search=session_ids(select(sessions.c.session_id).where(*p.eligible, lacks("search-v2", sessions.c.session_id))),
+            missing_embeddings=session_ids(
+                select(p.search_rows.c.session_id).where(
+                    *p.embedding_seed,
+                    lacks(EMBEDDING_PROJECTOR_ID, p.search_rows.c.session_id),
+                )
+            ),
+            stale_render=stale_render(),
+            misaligned_embeddings=session_ids(select(states.c.session_id).where(*p.alignment)),
+            retired=session_ids(select(states.c.session_id).where(*p.retired).distinct()),
+        )
 
     def ensure_known_projector_states(self, plan: ProjectorRepairPlan) -> dict[str, int]:
         """Backfill projector identities and preserve the search-derived chain.

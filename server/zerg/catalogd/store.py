@@ -7665,6 +7665,8 @@ def _encode_datetime(value: datetime | None) -> str | None:
 # bound-parameter limit, so a whole-corpus backfill (a bumped embedding
 # identity) still runs as primary-key probes instead of one oversized IN.
 _PROJECTOR_REPAIR_BATCH = 500
+# Sessions per read snapshot in the render-staleness scan.
+_PROJECTOR_SCAN_CHUNK = 2000
 
 
 @dataclass(frozen=True)
@@ -7772,6 +7774,16 @@ def _projector_repair_predicates() -> SimpleNamespace:
         embedding_seed=(search_rows.c.projector == "search-v2",),
         session_revision=session_revision,
         stale_render=(states.c.projector == "search-v2", session_revision.is_not(None)),
+        # The same rows as ``stale_render``, as a join that computes the
+        # revision once per session. The scalar subquery above evaluates it
+        # for the column and again for its WHERE; the scan uses this form and
+        # the write keeps the subquery because it needs the value.
+        stale_render_scan=(
+            states.c.projector == "search-v2",
+            states.c.session_id == sessions.c.session_id,
+            *eligible,
+            current_generation_revision > states.c.desired_revision,
+        ),
         search_revision=search_revision,
         alignment=(
             states.c.projector == EMBEDDING_PROJECTOR_ID,

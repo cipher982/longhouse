@@ -408,6 +408,7 @@ class CatalogDaemon:
         self._wal_trim_task: asyncio.Task | None = None
         self._projector_repair_task: asyncio.Task | None = None
         self._maintenance_executor: ThreadPoolExecutor | None = None
+        self._repair_executor: ThreadPoolExecutor | None = None
         self._timeline_reads: dict[tuple[tuple[str, object], ...], tuple[asyncio.Task[dict], ReadDeadline]] = {}
         self._session_detail_reads: dict[
             tuple[str, tuple[object, ...], tuple[tuple[str, object], ...]], tuple[asyncio.Task[dict], ReadDeadline]
@@ -479,6 +480,10 @@ class CatalogDaemon:
             # head-of-line blocked every interactive write. One worker keeps
             # checkpoints from overlapping each other.
             self._maintenance_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="catalogd-maintenance")
+            # The deferred projector repair scan reads the whole catalog and
+            # took 305 s on david010 (2026-12-06). It has its own thread so it
+            # can never queue the checkpoint behind it.
+            self._repair_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="catalogd-repair")
             self._store = CatalogStore(self._engine)
             _log_startup_stage("initialize_executors", stage_started)
 
@@ -599,6 +604,9 @@ class CatalogDaemon:
         if self._maintenance_executor is not None:
             self._maintenance_executor.shutdown(wait=True, cancel_futures=True)
             self._maintenance_executor = None
+        if self._repair_executor is not None:
+            self._repair_executor.shutdown(wait=True, cancel_futures=True)
+            self._repair_executor = None
         if self._engine is not None:
             self._engine.dispose()
             self._engine = None
@@ -4896,6 +4904,12 @@ class CatalogDaemon:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._maintenance_executor, lambda: operation(*args, **kwargs))
 
+    async def _run_repair_scan(self, operation, *args, **kwargs):
+        if self._repair_executor is None:
+            raise CatalogDaemonError("catalog repair executor is not ready")
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._repair_executor, lambda: operation(*args, **kwargs))
+
     async def _repair_projector_states(self) -> None:
         """Repair the projector ledger once the socket is published.
 
@@ -4912,7 +4926,7 @@ class CatalogDaemon:
         repair_started = time.perf_counter()
         try:
             stage_started = time.perf_counter()
-            plan = await self._run_maintenance(self._store.scan_projector_repairs)
+            plan = await self._run_repair_scan(self._store.scan_projector_repairs)
             scan_ms = (time.perf_counter() - stage_started) * 1000.0
             write_started = time.perf_counter()
             ensured = await self._run_startup_write(self._store.ensure_known_projector_states, plan)
@@ -5036,9 +5050,14 @@ class CatalogDaemon:
                 # and `reap_stale_control_operations` take BEGIN IMMEDIATE, so
                 # moving them would trade a queue we control for SQLite's write
                 # lock and a busy_timeout we do not.
-                started_at = time.perf_counter()
-                checkpoint = await self._run_maintenance(self._store.checkpoint_passive)
-                elapsed_ms = (time.perf_counter() - started_at) * 1000.0
+                # Time the checkpoint itself, on the worker thread: a timer
+                # around the await also counted the queue wait.
+                def timed_checkpoint() -> tuple[dict, float]:
+                    started_at = time.perf_counter()
+                    result = self._store.checkpoint_passive()
+                    return result, (time.perf_counter() - started_at) * 1000.0
+
+                checkpoint, elapsed_ms = await self._run_maintenance(timed_checkpoint)
                 # The result used to be discarded, which made checkpoint
                 # starvation and cost unobservable: a PASSIVE checkpoint yields
                 # to readers, so `busy=1` with zero frames reclaimed is the

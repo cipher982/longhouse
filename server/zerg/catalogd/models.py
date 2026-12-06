@@ -466,6 +466,10 @@ class RenderObject(CatalogBase):
             "last_source_position",
             "last_event_subordinal",
         ),
+        # Lets the projector repair scan read a generation's newest commit as
+        # one index seek; without it that max() walks every object row of the
+        # generation (305 s over 41,409 sessions on david010).
+        Index("ix_render_objects_generation_commit_seq", "generation_id", "commit_seq"),
     )
 
 
