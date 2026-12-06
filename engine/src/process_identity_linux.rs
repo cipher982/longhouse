@@ -348,12 +348,23 @@ fn format_lstart(epoch_seconds: i64) -> Option<String> {
     )
 }
 
+/// The boot time, read from `/proc/stat` once per process. Every process
+/// identity lookup needs it, and console monitors look a provider up every
+/// 100 ms: on cube-ws (48 cores, a 5 KB `/proc/stat`) the engine read that
+/// file 44 times a second, 7 MB in 30 s, for a value fixed since boot. One
+/// value per process also keeps every start time this process formats on the
+/// same base, where a re-read could move by a second under clock slewing.
 fn boot_time_seconds() -> Option<i64> {
+    static BOOT_TIME: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    if let Some(boot_time) = BOOT_TIME.get() {
+        return Some(*boot_time);
+    }
     let bytes = fs::read(Path::new(PROC_ROOT).join("stat")).ok()?;
-    bytes.split(|byte| *byte == b'\n').find_map(|line| {
+    let boot_time = bytes.split(|byte| *byte == b'\n').find_map(|line| {
         let value = line.strip_prefix(b"btime ")?;
         std::str::from_utf8(value).ok()?.trim().parse().ok()
-    })
+    })?;
+    Some(*BOOT_TIME.get_or_init(|| boot_time))
 }
 
 fn clock_ticks_per_second() -> Option<u64> {

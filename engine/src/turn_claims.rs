@@ -1100,6 +1100,11 @@ impl TurnClaimRegistry {
         Ok(true)
     }
 
+    /// Whether a claim file exists for `run_id`, readable or not.
+    pub fn claim_exists(&self, run_id: &str) -> bool {
+        validate_id(run_id, "run_id").is_ok() && self.claim_path(run_id).exists()
+    }
+
     pub fn read(&self, run_id: &str) -> Result<TurnClaim> {
         validate_id(run_id, "run_id")?;
         let path = self.claim_path(run_id);

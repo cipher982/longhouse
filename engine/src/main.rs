@@ -33,6 +33,7 @@ mod compressed_source;
 mod config;
 mod console_adapter;
 mod console_lifecycle;
+mod console_log_retention;
 mod console_permission;
 mod console_rpc;
 mod console_sink;

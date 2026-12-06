@@ -99,6 +99,7 @@ impl DaemonState {
                 .map(crate::status_slot::status_slot_dir);
             self.daily_maintenance_tasks.spawn_blocking(move || {
                 crate::state::recover::run_daily_storage_maintenance(&db_path);
+                compact_finished_console_logs();
                 if let Some(status_dir) = status_dir {
                     let removed = crate::status_slot::prune_stale_lock_files(
                         &status_dir,
@@ -113,5 +114,29 @@ impl DaemonState {
                 }
             });
         }
+    }
+}
+
+/// Compress finished Console runs' stdout logs (`console_log_retention`).
+fn compact_finished_console_logs() {
+    let (Ok(agent_dir), Ok(claims)) = (
+        crate::config::get_agent_dir(),
+        crate::turn_claims::default_registry(),
+    ) else {
+        return;
+    };
+    let report = crate::console_log_retention::compact_finished_console_logs(
+        &agent_dir,
+        &claims,
+        std::time::SystemTime::now(),
+    );
+    if report.compacted_files > 0 || report.failed_files > 0 {
+        tracing::info!(
+            compacted_files = report.compacted_files,
+            failed_files = report.failed_files,
+            bytes_before = report.bytes_before,
+            bytes_after = report.bytes_after,
+            "Daily maintenance: compressed finished Console run logs"
+        );
     }
 }
