@@ -75,6 +75,18 @@ pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.
 const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v10-clocks";
+
+/// The code a settled-database rest (`cursor_store_rest`, OpenCode's rest)
+/// vouches for: a rest taken under other read revisions is not trusted, so a
+/// change that must re-read settled history bumps one of these.
+///
+/// It was the build commit. Every dogfood update is a new build, so each engine
+/// start re-read every Cursor store (and walked the OpenCode database) to learn
+/// nothing had moved: 3.1 GB of disk reads per start on cinder (2026-12-06),
+/// with 1,553 store rests all rewritten in the first 12 s after the restart.
+pub(super) fn settled_read_revision() -> String {
+    format!("{CURSOR_PARSER_REVISION}|{PARSER_REVISION}|{ORDERING_REVISION}")
+}
 /// What the host normalizer reports: every parser revision a rebuild can run.
 /// A bump of either makes the host render shadow compare stored envelopes again.
 pub(crate) fn normalizer_revision() -> String {
@@ -8747,6 +8759,43 @@ mod tests {
             );
             let cost = window.cost(&conn);
             assert!(cost.is_zero(), "an unchanged OpenCode scan wrote: {cost:?}");
+        });
+    }
+
+    #[test]
+    fn a_restart_does_not_walk_an_opencode_database_that_has_not_moved() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let dir = tempfile::tempdir().unwrap();
+        with_opencode_state_root(&dir.path().join("state-root"), || {
+            let (db_path, mut conn) = settled_opencode_database(dir.path(), "restart-session");
+            // A new process starts with no rest in memory.
+            OPENCODE_AT_REST.lock().unwrap().remove(&db_path);
+
+            let opens = opencode_opens();
+            assert!(
+                prepare_next_opencode_envelope(&mut conn, &capabilities(), &db_path)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                opencode_opens(),
+                opens,
+                "a restart walked an OpenCode database that had not moved"
+            );
+
+            // A rest recorded under other read revisions is not trusted.
+            OPENCODE_AT_REST.lock().unwrap().remove(&db_path);
+            conn.execute(
+                "UPDATE opencode_database_rest SET rest_key = rest_key || '|older-build'",
+                [],
+            )
+            .unwrap();
+            assert!(
+                prepare_next_opencode_envelope(&mut conn, &capabilities(), &db_path)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(opencode_opens() > opens, "a stale rest was trusted");
         });
     }
 

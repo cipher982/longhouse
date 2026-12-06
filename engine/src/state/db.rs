@@ -345,6 +345,16 @@ pub fn open_db(db_path: Option<&Path>) -> Result<Connection> {
             updated_at TEXT NOT NULL
         );
 
+        -- The OpenCode counterpart: the rest key of the last walk over a
+        -- database that found nothing to ship, so a restart does not walk an
+        -- unchanged database again. A projection; absent means walk it.
+        CREATE TABLE IF NOT EXISTS opencode_database_rest (
+            db_path TEXT PRIMARY KEY,
+            rest_key TEXT NOT NULL,
+            wake_ms INTEGER,
+            updated_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS source_inventory (
             singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
             schema_version INTEGER NOT NULL,

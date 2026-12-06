@@ -48,6 +48,11 @@ pub struct SessionWatcher {
     // Must stay alive — dropping stops the watcher.
     _watcher: RecommendedWatcher,
     rx: mpsc::Receiver<WatcherEvent>,
+    /// Times the OS watcher said it may have missed a change: a backend error,
+    /// a rescan flag (FSEvents `MustScanSubDirs`/dropped, inotify queue
+    /// overflow) or an event dropped on a full channel. While it stands still,
+    /// every change under a watched root has been delivered.
+    losses: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// A filesystem change after provider/session filtering.
@@ -64,14 +69,22 @@ impl SessionWatcher {
         let (tx, rx) = mpsc::channel(WATCHER_CHANNEL_CAPACITY);
         let dropped_events = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let dropped_clone = dropped_events.clone();
+        let losses = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let losses_clone = losses.clone();
 
         let watcher_tx = tx.clone();
         let mut watcher = notify::recommended_watcher(
             move |res: notify::Result<notify::Event>| {
                 let event = match res {
                     Ok(e) => e,
-                    Err(_) => return,
+                    Err(_) => {
+                        losses_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        return;
+                    }
                 };
+                if event.need_rescan() {
+                    losses_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
 
                 // Filter to content-change events only
                 match event.kind {
@@ -115,6 +128,7 @@ impl SessionWatcher {
                         latest_observed_at_ms: observed_at_ms,
                     };
                     if watcher_tx.try_send(watcher_event).is_err() {
+                        losses_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let n =
                             dropped_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                         // Warn once per 1000 drops. This used to be an
@@ -162,7 +176,14 @@ impl SessionWatcher {
         Ok(Self {
             _watcher: watcher,
             rx,
+            losses,
         })
+    }
+
+    /// How many possible misses the OS watcher has reported so far
+    /// (see [`SessionWatcher::losses`]).
+    pub fn loss_count(&self) -> u64 {
+        self.losses.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Watch an auxiliary directory non-recursively (e.g. outbox, status slots,

@@ -1104,14 +1104,14 @@ pub(super) fn should_wait_for_unclaimed_cursor_source(
 
 /// Everything outside the database that a pass over a Cursor store depended on:
 /// the store's stamp, the launch claim naming its conversation (a claim that
-/// arrives later rebinds the source with no store write), and the build (a new
-/// build may read a store differently). The same key later means the same
-/// inputs.
+/// arrives later rebinds the source with no store write), and the revisions of
+/// the code that reads it (`settled_read_revision`). The same key later means
+/// the same inputs.
 pub(super) fn cursor_store_rest_key(store_stamp: Option<&str>, launch_binding_key: &str) -> String {
     format!(
         "{}|{launch_binding_key}|{}",
         store_stamp.unwrap_or_default(),
-        crate::build_identity::COMMIT
+        settled_read_revision()
     )
 }
 

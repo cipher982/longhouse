@@ -870,6 +870,10 @@ struct DaemonState {
     /// When a reconciliation scan last started; one is due regardless of Live
     /// work once it is this overdue (see `on_fallback_tick`).
     last_reconciliation_scan_at: Instant,
+    /// The watcher's loss count when the last periodic scan started. While it
+    /// is unchanged the watcher has delivered every change since, so the
+    /// periodic walk waits `WATCHED_RECONCILIATION_INTERVALS` fallback intervals.
+    reconciliation_watcher_losses: u64,
     hot_sources: hot_sources::HotSources,
     hot_recheck_timer: tokio::time::Interval,
     managed_full_reconciliation_not_before: Instant,
@@ -1509,6 +1513,7 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
         provider_roots_timer,
         fallback_timer,
         last_reconciliation_scan_at: Instant::now(),
+        reconciliation_watcher_losses: 0,
         hot_sources: hot_sources::HotSources::default(),
         hot_recheck_timer,
         managed_full_reconciliation_not_before,
@@ -1920,12 +1925,31 @@ fn observe_active_opencode_titles(
     if !db_path.is_file() {
         return;
     }
+    // A session whose server is gone cannot gain a prompt, so it is parsed
+    // once per process, not on every managed scan: 42 retained OpenCode rows
+    // with no title re-parsed the 651 MB OpenCode database every 5 s on an
+    // idle cinder (2026-12-06).
+    static PARSED_WHILE_STOPPED: std::sync::LazyLock<std::sync::Mutex<HashSet<String>>> =
+        std::sync::LazyLock::new(Default::default);
     for observation in observations {
+        let stopped = !observation.server_alive && !observation.has_tui_attachment;
+        if stopped
+            && PARSED_WHILE_STOPPED
+                .lock()
+                .is_ok_and(|parsed| parsed.contains(&observation.session_id))
+        {
+            continue;
+        }
         if matches!(
             crate::state::session_title::get(conn, &observation.session_id),
             Ok(Some(_))
         ) {
             continue;
+        }
+        if stopped {
+            if let Ok(mut parsed) = PARSED_WHILE_STOPPED.lock() {
+                parsed.insert(observation.session_id.clone());
+            }
         }
         let Ok(parsed) =
             crate::opencode_db::parse_opencode_session(&db_path, &observation.provider_session_id)
@@ -6246,6 +6270,64 @@ mod tests {
         }
         let cost = window.cost(&conn);
         assert!(cost.is_zero(), "restating an exit wrote: {cost:?}");
+    }
+
+    #[test]
+    fn a_retained_run_with_no_running_process_lets_the_scan_go_idle() {
+        let mut retained = omp_observation(None, false);
+        retained.launcher_alive = false;
+        retained.provider_alive = false;
+        assert!(
+            retained.run_id.is_some(),
+            "retained rows still name their run"
+        );
+        let idle = ManagedObservationSnapshot {
+            omp: vec![retained.clone(); 3],
+            ..Default::default()
+        };
+        assert!(
+            !idle.has_active_sessions(),
+            "run history alone must not hold the 5 s cadence"
+        );
+
+        // Any running process keeps it: its exit writes no state file.
+        let mut launching = retained;
+        launching.launcher_alive = true;
+        let active = ManagedObservationSnapshot {
+            omp: vec![launching],
+            ..Default::default()
+        };
+        assert!(active.has_active_sessions());
+    }
+
+    #[test]
+    fn binding_liveness_follows_a_session_file_that_was_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("omp-cached.jsonl");
+        std::fs::write(&transcript, b"{}\n").unwrap();
+        let db = tempfile::NamedTempFile::new().unwrap();
+        let conn = open_db(Some(db.path())).unwrap();
+        let canonical = std::fs::canonicalize(&transcript).unwrap();
+        crate::state::session_binding::SessionBinding::new(&conn)
+            .bind(&canonical.to_string_lossy(), "SESSION-OMP", "omp")
+            .unwrap();
+        let stopped = ManagedObservationSnapshot {
+            omp: vec![omp_observation(Some(transcript.clone()), false)],
+            ..Default::default()
+        };
+
+        // The owner match ignores case, as `set_state_for_owner` does.
+        project_binding_liveness(&conn, &stopped);
+        assert_eq!(binding_state(&conn, &transcript), "exited");
+
+        // A remembered resolution is not trusted once its target is gone.
+        std::fs::remove_file(&transcript).unwrap();
+        std::fs::write(&transcript, b"{}\n").unwrap();
+        crate::state::session_binding::SessionBinding::new(&conn)
+            .bind(&canonical.to_string_lossy(), "session-omp", "omp")
+            .unwrap();
+        project_binding_liveness(&conn, &stopped);
+        assert_eq!(binding_state(&conn, &transcript), "exited");
     }
 
     #[test]

@@ -3,11 +3,13 @@
 
 use super::*;
 
-/// OpenCode databases this process last found with nothing left to ship, and
-/// what it depended on then (see `opencode_rest_key`), by path, plus when a row
-/// still being written will be given up on: a walk that held one back is not at
-/// rest past that moment, whatever the file did. Kept in memory: after a
-/// restart the first pass reads the database once, as it always did.
+/// OpenCode databases last found with nothing left to ship, and what that walk
+/// depended on (see `opencode_rest_key`), by path, plus when a row still being
+/// written will be given up on: a walk that held one back is not at rest past
+/// that moment, whatever the file did. Written through to
+/// `opencode_database_rest` and read back on a miss, so a restart does not walk
+/// an unchanged database (a 651 MB database on cinder, 2026-12-06, read in
+/// full at every engine start).
 pub(super) static OPENCODE_AT_REST: std::sync::LazyLock<
     std::sync::Mutex<HashMap<PathBuf, (String, Option<i64>)>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
@@ -15,7 +17,7 @@ pub(super) static OPENCODE_AT_REST: std::sync::LazyLock<
 /// What a walk over an OpenCode database depended on outside the database's own
 /// records: the file's stamp (any change to a session, however silent, changes
 /// the file), the managed-state files that bind a session to a Longhouse one,
-/// and the build; and, from the shipper database rather than the file, how far
+/// and the read revisions (`settled_read_revision`); and, from the shipper database rather than the file, how far
 /// the host has received each session (a lane rewound with no write to the
 /// OpenCode file). `None` when something was written too recently to vouch for.
 pub(super) fn opencode_rest_key(conn: &Connection, db_path: &Path) -> Result<Option<String>> {
@@ -31,7 +33,7 @@ pub(super) fn opencode_rest_key(conn: &Connection, db_path: &Path) -> Result<Opt
     Ok(Some(format!(
         "{stamp}|{managed}|{}|{}|{}",
         source_epoch::active_lane_fingerprint(conn, "opencode")?,
-        crate::build_identity::COMMIT,
+        settled_read_revision(),
         crate::config::import_scope().signature()
     )))
 }
@@ -68,12 +70,13 @@ struct SessionRest {
 type SessionLane = Option<(Uuid, u64, Option<String>)>;
 
 /// What every session's rest depends on beyond its own rows and lane: the
-/// managed-state files that bind sessions, the build, and the import scope.
+/// managed-state files that bind sessions, the read revisions, and the import
+/// scope.
 fn session_rest_context(import_scope: &crate::import_scope::ImportScope) -> Option<String> {
     Some(format!(
         "{}|{}|{}",
         opencode_db::managed_state_signature()?,
-        crate::build_identity::COMMIT,
+        settled_read_revision(),
         import_scope.signature()
     ))
 }
@@ -116,7 +119,12 @@ pub(super) fn opencode_database_is_settled(
         return Ok(false);
     };
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let at_rest = OPENCODE_AT_REST.lock().is_ok_and(|rests| {
+    let at_rest = OPENCODE_AT_REST.lock().is_ok_and(|mut rests| {
+        if !rests.contains_key(db_path) {
+            if let Some(recorded) = load_opencode_rest(conn, db_path) {
+                rests.insert(db_path.to_path_buf(), recorded);
+            }
+        }
         rests.get(db_path).is_some_and(|(known, wake_ms)| {
             known == rest_key && wake_ms.is_none_or(|wake_ms| now_ms < wake_ms)
         })
@@ -149,11 +157,49 @@ pub(crate) fn prepare_next_opencode_envelope(
     // it, so a walk that missed the file must be repeated until it does not.
     let saw_every_binding = crate::dir_cache::unread_files() == unread_before;
     if let (None, false, true, Some(rest_key)) = (&prepared, waited, saw_every_binding, rest_key) {
+        record_opencode_rest(conn, db_path, &rest_key, wake_ms);
         if let Ok(mut rests) = OPENCODE_AT_REST.lock() {
             rests.insert(db_path.to_path_buf(), (rest_key, wake_ms));
         }
     }
     Ok(prepared)
+}
+
+fn load_opencode_rest(conn: &Connection, db_path: &Path) -> Option<(String, Option<i64>)> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT rest_key, wake_ms FROM opencode_database_rest WHERE db_path = ?1",
+        [db_path.to_string_lossy()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+/// Best effort: a rest that is not recorded only costs the next start a walk.
+fn record_opencode_rest(conn: &Connection, db_path: &Path, rest_key: &str, wake_ms: Option<i64>) {
+    if load_opencode_rest(conn, db_path)
+        .is_some_and(|(known, known_wake)| known == rest_key && known_wake == wake_ms)
+    {
+        return;
+    }
+    if let Err(error) = conn.execute(
+        "INSERT INTO opencode_database_rest (db_path, rest_key, wake_ms, updated_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(db_path) DO UPDATE SET
+             rest_key = excluded.rest_key,
+             wake_ms = excluded.wake_ms,
+             updated_at = excluded.updated_at",
+        rusqlite::params![
+            db_path.to_string_lossy(),
+            rest_key,
+            wake_ms,
+            chrono::Utc::now().to_rfc3339()
+        ],
+    ) {
+        tracing::debug!(error = %error, "Could not record the OpenCode database rest");
+    }
 }
 
 pub(super) fn walk_opencode_database(

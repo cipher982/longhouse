@@ -708,7 +708,7 @@ pub fn source_reexamination_is_deferred(
     provider: &str,
     opaque_source_id: &str,
 ) -> Result<bool> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT pending.blocked_at IS NOT NULL AND pending.wake_at > ?3
          FROM pending_source_envelope AS pending
          JOIN source_epoch_registry AS epoch
@@ -716,6 +716,8 @@ pub fn source_reexamination_is_deferred(
          WHERE epoch.provider = ?1 AND epoch.opaque_source_id = ?2
          ORDER BY pending.created_at, pending.source_epoch
          LIMIT 1",
+    )?
+    .query_row(
         params![provider, opaque_source_id, sortable_wake_at(&Utc::now())],
         |row| row.get(0),
     )

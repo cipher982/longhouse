@@ -739,11 +739,12 @@ fn load_lane_position(
     source_epoch: Uuid,
     lane: SourceLane,
 ) -> Result<Option<u64>> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT last_position FROM source_epoch_lane_state WHERE source_epoch = ?1 AND lane = ?2",
-        params![source_epoch.to_string(), lane.as_str()],
-        |row| row.get::<_, i64>(0),
-    )
+    )?
+    .query_row(params![source_epoch.to_string(), lane.as_str()], |row| {
+        row.get::<_, i64>(0)
+    })
     .optional()?
     .map(|value| u64::try_from(value).context("source epoch lane position is negative"))
     .transpose()
@@ -907,28 +908,28 @@ fn load_active_epoch(
     provider: &str,
     opaque_source_id: &str,
 ) -> Result<Option<ActiveEpoch>> {
-    conn.query_row(
+    // Cached: asked per source by every scan, reconcile pass and path job.
+    conn.prepare_cached(
         "SELECT source_epoch, file_incarnation, predecessor_epoch, start_reason,
                 max_observed_len, source_revision, bound_session_id, created_at
          FROM source_epoch_registry
          WHERE provider = ?1 AND opaque_source_id = ?2 AND ended_at IS NULL",
-        params![provider, opaque_source_id],
-        |row| {
-            let epoch: String = row.get(0)?;
-            let predecessor: Option<String> = row.get(2)?;
-            let reason: String = row.get(3)?;
-            Ok((
-                epoch,
-                row.get(1)?,
-                predecessor,
-                reason,
-                row.get::<_, i64>(4)?,
-                row.get::<_, Option<String>>(5)?,
-                row.get::<_, Option<String>>(6)?,
-                row.get::<_, String>(7)?,
-            ))
-        },
-    )
+    )?
+    .query_row(params![provider, opaque_source_id], |row| {
+        let epoch: String = row.get(0)?;
+        let predecessor: Option<String> = row.get(2)?;
+        let reason: String = row.get(3)?;
+        Ok((
+            epoch,
+            row.get(1)?,
+            predecessor,
+            reason,
+            row.get::<_, i64>(4)?,
+            row.get::<_, Option<String>>(5)?,
+            row.get::<_, Option<String>>(6)?,
+            row.get::<_, String>(7)?,
+        ))
+    })
     .optional()?
     .map(
         |(

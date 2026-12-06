@@ -1180,8 +1180,11 @@ pub(crate) fn durable_lane_age_seconds(
     .ok()
     .flatten()?;
     let updated_at: String = conn
-        .query_row(
+        .prepare_cached(
             "SELECT updated_at FROM source_epoch_lane_state WHERE source_epoch = ?1 AND lane = 'durable'",
+        )
+        .ok()?
+        .query_row(
             rusqlite::params![epoch.to_string()],
             |row| row.get(0),
         )

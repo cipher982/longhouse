@@ -353,19 +353,68 @@ pub(super) fn project_binding_liveness(
         }));
     for (session_file, session_id, live) in runs {
         let Some(path) = session_file else { continue };
-        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
         *observed
-            .entry((canonical, session_id.to_ascii_lowercase()))
+            .entry((
+                canonical_session_file(path),
+                session_id.to_ascii_lowercase(),
+            ))
             .or_default() |= live;
     }
+    if observed.is_empty() {
+        return;
+    }
     let bindings = crate::state::session_binding::SessionBinding::new(conn);
+    // One read of every binding's state instead of one query per observed run:
+    // an idle machine restates hundreds of retained runs per pass.
+    let recorded = bindings.states_by_owner().ok();
     for ((path, session_id), live) in observed {
         let state = if live {
             crate::state::session_binding::BINDING_STATE_ACTIVE
         } else {
             crate::state::session_binding::BINDING_STATE_EXITED
         };
-        let _ = bindings.set_state_for_owner(&path.to_string_lossy(), &session_id, state);
+        let path = path.to_string_lossy();
+        if let Some(recorded) = &recorded {
+            // Same rule as `set_state_for_owner`: no binding, or one already in
+            // the observed state, is left alone.
+            match recorded.get(&(path.to_string(), session_id.clone())) {
+                Some(current) if current != state => {}
+                _ => continue,
+            }
+        }
+        let _ = bindings.set_state_for_owner(&path, &session_id, state);
+    }
+}
+
+/// `canonicalize` for a managed session file, remembered per path.
+///
+/// The managed scan restates every retained OMP and Pi run each pass, and on
+/// macOS `realpath` costs a `getattrlist` per path component: 528 retained runs
+/// on cinder (2026-12-06) made this the largest single cost on the idle event
+/// loop. A session file's directory does not move under it, so a resolved path
+/// is reused while it still exists; a path that does not resolve is not cached.
+fn canonical_session_file(path: &Path) -> PathBuf {
+    static CANONICAL: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, PathBuf>>> =
+        std::sync::LazyLock::new(Default::default);
+    const MAX_ENTRIES: usize = 8192;
+    let mut cache = CANONICAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(canonical) = cache.get(path) {
+        if canonical.exists() {
+            return canonical.clone();
+        }
+        cache.remove(path);
+    }
+    match std::fs::canonicalize(path) {
+        Ok(canonical) => {
+            if cache.len() >= MAX_ENTRIES {
+                cache.clear();
+            }
+            cache.insert(path.to_path_buf(), canonical.clone());
+            canonical
+        }
+        Err(_) => path.to_path_buf(),
     }
 }
 

@@ -267,6 +267,29 @@ pub(super) fn start_startup_reconciliation(
 /// 1,500+ historical bindings every second.
 pub(super) const RECONCILE_INTERVAL: Duration = Duration::from_secs(15);
 
+/// How many fallback intervals the periodic reconciliation walk waits while the
+/// watcher reports no possible miss (30 minutes at the default 5-minute
+/// interval; a harness that asks for 2 s scans still gets one every 12 s).
+///
+/// The walk exists to repair changes the watcher did not deliver. Every
+/// provider root is watched recursively, so a settled source that is appended
+/// to again raises an event and ships on the live lane; the walk itself opens
+/// every directory under every root (33,000 on cinder, 2026-12-06: ~2.7 s of
+/// CPU per pass, most of the engine's idle cost at a 5-minute cadence). When
+/// the watcher reports an error, a rescan flag or a dropped event, the next
+/// fallback tick walks as before; otherwise this long cadence is the backstop
+/// for a miss the OS did not admit to.
+pub(super) const WATCHED_RECONCILIATION_INTERVALS: u32 = 6;
+
+/// Whether a periodic (fallback-timer) reconciliation walk should run.
+pub(super) fn periodic_scan_due(
+    watcher_complete: bool,
+    since_last_scan: Duration,
+    fallback_interval: Duration,
+) -> bool {
+    !watcher_complete || since_last_scan >= fallback_interval * WATCHED_RECONCILIATION_INTERVALS
+}
+
 /// Maximum time a settled source's metadata stamp is trusted during periodic
 /// reconciliation scans before forcing a full re-verification pass.
 const SETTLED_FULL_VERIFY_INTERVAL: Duration = Duration::from_secs(3600);
@@ -1165,9 +1188,22 @@ impl DaemonState {
     }
 
     pub(super) fn on_fallback_tick(&mut self, config: &ConnectConfig) {
+        let fallback_interval = Duration::from_secs(config.fallback_scan_secs.max(10));
+        let watcher_losses = self.watcher.loss_count();
+        if !periodic_scan_due(
+            watcher_losses == self.reconciliation_watcher_losses,
+            // Less a little slack: the timer and the last scan's start drift
+            // by milliseconds, which must not cost a whole extra interval.
+            self.last_reconciliation_scan_at.elapsed() + Duration::from_secs(1),
+            fallback_interval,
+        ) {
+            tracing::debug!(
+                "Skipping reconciliation scan: the watcher reported every change since the last one"
+            );
+            return;
+        }
         // Live work defers a scan, but never indefinitely: a source whose
         // event was lost and which is no longer hot is found only by a scan.
-        let fallback_interval = Duration::from_secs(config.fallback_scan_secs.max(10));
         let overdue = self.last_reconciliation_scan_at.elapsed()
             >= fallback_interval * SCAN_OVERDUE_INTERVALS;
         if maybe_start_reconciliation_scan_unless_live(
@@ -1180,6 +1216,7 @@ impl DaemonState {
             overdue,
         ) {
             self.last_reconciliation_scan_at = Instant::now();
+            self.reconciliation_watcher_losses = watcher_losses;
         }
     }
 
@@ -1232,6 +1269,27 @@ impl DaemonState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_watcher_that_missed_nothing_holds_the_periodic_walk_to_the_long_cadence() {
+        let five_minutes = Duration::from_secs(300);
+        let half_hour = Duration::from_secs(30 * 60);
+        assert!(!periodic_scan_due(true, five_minutes, five_minutes));
+        assert!(!periodic_scan_due(
+            true,
+            half_hour - Duration::from_secs(5),
+            five_minutes
+        ));
+        assert!(periodic_scan_due(true, half_hour, five_minutes));
+        // Any reported miss walks on the next fallback tick.
+        assert!(periodic_scan_due(false, five_minutes, five_minutes));
+        // A harness asking for 2 s scans keeps a short backstop.
+        assert!(periodic_scan_due(
+            true,
+            Duration::from_secs(12),
+            Duration::from_secs(2)
+        ));
+    }
 
     fn sample_stamp_at(
         len: u64,

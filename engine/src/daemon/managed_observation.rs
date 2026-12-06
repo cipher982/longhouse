@@ -213,30 +213,38 @@ impl ManagedObservationSnapshot {
         }
     }
 
+    /// Whether any observed provider or bridge process is running, which is
+    /// what the 5 s periodic scan exists to notice (a process exit writes no
+    /// state file, so no watcher event reports it).
+    ///
+    /// A retained row that merely names a run (`run_id`) is not active: those
+    /// rows are kept for the next complete process snapshot to close the run,
+    /// and the idle cadence still takes one every 10-15 s. Counting them kept
+    /// a machine with any run history on the 5 s cadence forever (cinder,
+    /// 2026-12-06: ~1,100 retained rows, none live, a full scan and status
+    /// projection every 5 s at idle).
     pub(super) fn has_active_sessions(&self) -> bool {
-        self.codex.iter().any(|row| {
-            row.bridge_alive
-                || row.app_server_alive
-                || row.has_tui_attachment
-                || row.run_id.is_some()
-        }) || self
-            .antigravity
+        self.codex
             .iter()
-            .any(|row| row.provider_alive || row.run_id.is_some())
+            .any(|row| row.bridge_alive || row.app_server_alive || row.has_tui_attachment)
+            || self.antigravity.iter().any(|row| row.provider_alive)
             || self
                 .claude
                 .iter()
-                .any(|row| row.claude_alive || row.bridge_alive || row.run_id.is_some())
+                .any(|row| row.claude_alive || row.bridge_alive)
             || self
                 .opencode
                 .iter()
-                .any(|row| row.server_alive || row.has_tui_attachment || row.run_id.is_some())
+                .any(|row| row.server_alive || row.has_tui_attachment)
+            || self.cursor.iter().any(|row| row.live || row.launcher_alive)
             || self
-                .cursor
+                .pi
                 .iter()
-                .any(|row| row.live || row.run_id.is_some())
-            || self.pi.iter().any(|row| row.live || row.run_id.is_some())
-            || self.omp.iter().any(|row| row.live || row.run_id.is_some())
+                .any(|row| row.live || row.launcher_alive || row.provider_alive)
+            || self
+                .omp
+                .iter()
+                .any(|row| row.live || row.launcher_alive || row.provider_alive)
     }
 }
 

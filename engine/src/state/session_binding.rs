@@ -217,17 +217,27 @@ impl<'a> SessionBinding<'a> {
         Ok(())
     }
 
+    /// Every binding's state keyed by `(path, lowercased session id)`, in one
+    /// statement. For a pass that asks about hundreds of bindings at once:
+    /// one `state_of` per binding re-prepared its query each time.
+    pub fn states_by_owner(&self) -> Result<std::collections::HashMap<(String, String), String>> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT path, lower(session_id), state FROM session_binding")?;
+        let rows = statement.query_map([], |row| Ok(((row.get(0)?, row.get(1)?), row.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The recorded state, read without taking the writer lock. `owner`, when
     /// given, must match the binding's session or nothing is returned.
     fn state_of(&self, path: &str, owner: Option<&str>) -> Result<Option<String>> {
         Ok(self
             .conn
-            .query_row(
+            .prepare_cached(
                 "SELECT state FROM session_binding
                  WHERE path = ?1 AND (?2 IS NULL OR lower(session_id) = lower(?2))",
-                rusqlite::params![path, owner],
-                |row| row.get(0),
-            )
+            )?
+            .query_row(rusqlite::params![path, owner], |row| row.get(0))
             .optional()?)
     }
 
