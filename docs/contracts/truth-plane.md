@@ -185,7 +185,10 @@ and `unserved_rows` ride in the same response as separate verdicts and never cha
 
 `bash scripts/canary/deploy_cube.sh` installs the source-owned producer/observer units
 using the existing `~/.config/longhouse-canary/env` and preserves the stable session-id
-and sequence files. The observer allows sixty seconds for initial bootstrap visibility
+and sequence files in `~/.local/state/longhouse-canary/`, outside the `~/.longhouse`
+that `longhouse uninstall --purge` deletes (a lost session id makes every restart
+fail with 409 `source_epoch_conflict`, because the new session opens a second epoch
+on the canary's one storage source). The observer allows sixty seconds for initial bootstrap visibility
 and uses a finite stream read timeout so SIGTERM is not trapped in an idle stream.
 The canary stream is excluded from the normal finite HTTP request deadline;
 the non-streaming selfcheck remains deadline-bound.

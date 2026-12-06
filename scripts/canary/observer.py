@@ -13,10 +13,15 @@ from pathlib import Path
 
 import httpx
 
+# Canary state (session id, sequence counter) is the canary's own, not Machine
+# Agent state: `longhouse uninstall --purge` deletes all of ~/.longhouse, and on
+# 2026-11-29 that lost the session id, so every restart opened a second epoch on
+# the canary's one storage source and failed with 409 source_epoch_conflict.
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "longhouse-canary"
 SESSION_ID_FILE = Path(
     os.environ.get(
         "LONGHOUSE_CANARY_SESSION_FILE",
-        str(Path.home() / ".longhouse" / "canary-session-id"),
+        str(STATE_DIR / "canary-session-id"),
     )
 )
 UNREACHABLE_TIMEOUT_S = int(os.environ.get("LONGHOUSE_CANARY_UNREACHABLE_S", "300"))

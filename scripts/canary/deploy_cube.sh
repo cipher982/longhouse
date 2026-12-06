@@ -61,6 +61,16 @@ chmod 0644 \
   "$units/longhouse-canary-producer.service" \
   "$units/longhouse-canary-observer.service"
 command -v uv >/dev/null || { echo "uv is required to install the canary runtime" >&2; exit 2; }
+
+# The session id and sequence live outside ~/.longhouse, which
+# `longhouse uninstall --purge` deletes. Carry them over from there once.
+state="$home/.local/state/longhouse-canary"
+install -d -m 0700 "$state"
+for name in canary-session-id canary-seq; do
+  if [[ -f "$home/.longhouse/$name" && ! -e "$state/$name" ]]; then
+    mv "$home/.longhouse/$name" "$state/$name"
+  fi
+done
 uv venv --allow-existing "$app/venv" --python python3
 uv pip install --python "$app/venv/bin/python" -r "$app/requirements.txt"
 

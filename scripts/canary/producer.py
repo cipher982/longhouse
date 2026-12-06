@@ -51,10 +51,15 @@ INTERVAL_S = float(os.environ.get("LONGHOUSE_CANARY_INTERVAL_S", "30"))
 # a fresh-connection request took a median 193 ms against 144 ms on a held one).
 # No engine request pays that, and it was the widest part of the sample spread.
 KEEPALIVE_EXPIRY_S = max(120.0, 4 * INTERVAL_S)
+# Canary state (session id, sequence counter) is the canary's own, not Machine
+# Agent state: `longhouse uninstall --purge` deletes all of ~/.longhouse, and on
+# 2026-11-29 that lost the session id, so every restart opened a second epoch on
+# the canary's one storage source and failed with 409 source_epoch_conflict.
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "longhouse-canary"
 SESSION_ID_FILE = Path(
     os.environ.get(
         "LONGHOUSE_CANARY_SESSION_FILE",
-        str(Path.home() / ".longhouse" / "canary-session-id"),
+        str(STATE_DIR / "canary-session-id"),
     )
 )
 SEQ_FILE = SESSION_ID_FILE.with_name("canary-seq")

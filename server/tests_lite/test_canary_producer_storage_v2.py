@@ -264,3 +264,22 @@ def test_canary_producer_holds_its_connection_across_samples():
     assert producer.client_limits().keepalive_expiry > producer.INTERVAL_S
     source = (Path(__file__).resolve().parents[2] / "scripts" / "canary" / "producer.py").read_text()
     assert "httpx.Client(http2=False, limits=client_limits())" in source
+
+
+def test_canary_state_lives_outside_the_purged_longhouse_home(monkeypatch, tmp_path):
+    # `longhouse uninstall --purge` deletes ~/.longhouse; on 2026-11-29 that lost the
+    # session id and every restart failed with 409 source_epoch_conflict.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    monkeypatch.delenv("LONGHOUSE_CANARY_SESSION_FILE", raising=False)
+    producer = _load_producer()
+    observer_path = Path(__file__).resolve().parents[2] / "scripts" / "canary" / "observer.py"
+    spec = importlib.util.spec_from_file_location("canary_observer_under_test", observer_path)
+    assert spec is not None and spec.loader is not None
+    observer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(observer)
+
+    state = tmp_path / ".local" / "state" / "longhouse-canary"
+    assert producer.SESSION_ID_FILE == observer.SESSION_ID_FILE == state / "canary-session-id"
+    assert producer.SEQ_FILE == state / "canary-seq"
+    assert (tmp_path / ".longhouse") not in producer.SESSION_ID_FILE.parents
