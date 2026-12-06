@@ -60,6 +60,7 @@ from zerg.storage_v2.render_objects import SEMANTIC_PROJECTION_VERSION
 from zerg.storage_v2.turn_state import validate_turn_tail
 
 logger = logging.getLogger(__name__)
+_DEVICE_TOUCH_WAIT_SECONDS = 0.2
 
 # Reads are cut off once every caller has given up (read_deadline.py), so an
 # abandoned read no longer holds a slot and the lane is sized for throughput.
@@ -405,6 +406,7 @@ class CatalogDaemon:
         self._projector_read_executor: ThreadPoolExecutor | None = None
         self._store: CatalogStore | None = None
         self._checkpoint_task: asyncio.Task | None = None
+        self._device_touch_tasks: set[asyncio.Task] = set()
         self._wal_trim_task: asyncio.Task | None = None
         self._projector_repair_task: asyncio.Task | None = None
         self._maintenance_executor: ThreadPoolExecutor | None = None
@@ -1649,12 +1651,28 @@ class CatalogDaemon:
         )
         token_id = result.pop("device_token_id", None)
         if result.pop("touch_due", False) and token_id is not None:
-            stamped = await self._run_store(self._store.touch_device_token, token_id=token_id, touch_interval_seconds=interval)
-            result["changed"] = stamped["changed"]
-            result["commit_seq"] = stamped["commit_seq"]
-            if stamped.get("last_used_at") is not None and isinstance(result.get("token"), dict):
-                result["token"]["last_used_at"] = stamped["last_used_at"]
+            # The stamp renews the token's idle expiry. Authenticating must never
+            # fail or stall because the single writer is busy (bulk ingest holds
+            # it for seconds): wait briefly for the stamp, and if the writer is
+            # not free let it finish in the background.
+            task = asyncio.create_task(self._stamp_device_token(token_id, interval))
+            self._device_touch_tasks.add(task)
+            task.add_done_callback(self._device_touch_tasks.discard)
+            done, _pending = await asyncio.wait({task}, timeout=_DEVICE_TOUCH_WAIT_SECONDS)
+            stamped = task.result() if task in done else None
+            if stamped is not None:
+                result["changed"] = stamped["changed"]
+                result["commit_seq"] = stamped["commit_seq"]
+                if stamped.get("last_used_at") is not None and isinstance(result.get("token"), dict):
+                    result["token"]["last_used_at"] = stamped["last_used_at"]
         return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _stamp_device_token(self, token_id: str, interval: int) -> dict[str, Any] | None:
+        try:
+            return await self._run_store(self._store.touch_device_token, token_id=token_id, touch_interval_seconds=interval)
+        except Exception:  # noqa: BLE001
+            logger.debug("device token last_used stamp skipped", exc_info=True)
+            return None
 
     async def _get_cp_user(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
         params = request.params

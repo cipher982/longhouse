@@ -179,6 +179,10 @@ def test_use_on_the_machine_surface_stamps_last_used(live_catalog, live_catalog_
     response = live_catalog_client.get("/agents/sessions", headers={"X-Agents-Token": token})
 
     assert response.status_code in (200, 404), response.text
+    # The stamp is best effort and off the request path; give it a moment.
+    deadline = time.monotonic() + 5
+    while _tokens(live_catalog, owner)[0]["last_used_at"] is None and time.monotonic() < deadline:
+        time.sleep(0.05)
     assert _tokens(live_catalog, owner)[0]["last_used_at"] is not None
 
 
