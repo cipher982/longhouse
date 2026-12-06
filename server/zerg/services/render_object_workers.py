@@ -515,8 +515,8 @@ def get_render_object_worker_pool() -> RenderObjectWorkerPool:
             repair_workers=_env_positive_int("LONGHOUSE_STORAGE_RENDER_REPAIR_WORKERS", 2),
             user_read_workers=_env_positive_int("LONGHOUSE_STORAGE_RENDER_READ_WORKERS", 4),
             queue_multiplier=_env_positive_int("LONGHOUSE_STORAGE_RENDER_QUEUE_MULTIPLIER", 2),
-            lazy_start=_env_bool("LONGHOUSE_OBJECT_WORKERS_LAZY_START", True),
-            idle_timeout_seconds=_env_non_negative_float("LONGHOUSE_OBJECT_WORKER_IDLE_SECONDS", 60.0),
+            lazy_start=_env_bool("LONGHOUSE_OBJECT_WORKERS_LAZY_START", False),
+            idle_timeout_seconds=_env_non_negative_float("LONGHOUSE_OBJECT_WORKER_IDLE_SECONDS", 0.0),
         )
     return _pool
 

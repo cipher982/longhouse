@@ -57,3 +57,18 @@ def test_a_dist_without_prerendered_pages_serves_the_shell(tmp_path):
     (dist / "index.html").write_text("shell")
 
     assert prerendered_page(dist, "/", app_mode=AppMode.DEMO) is None
+
+
+def test_frontend_asset_identity_ignores_build_commit(tmp_path):
+    from zerg.frontend_pages import frontend_assets
+
+    index = tmp_path / "index.html"
+    index.write_text(
+        '<meta name="commit" content="first"><script type="module" src="/assets/app-123.js"></script><link rel="stylesheet" href="/assets/app-456.css">'
+    )
+    expected = ["/assets/app-123.js", "/assets/app-456.css"]
+    assert frontend_assets(tmp_path) == expected
+    index.write_text(index.read_text().replace("first", "second"))
+    assert frontend_assets(tmp_path) == expected
+    index.write_text(index.read_text().replace("app-123.js", "app-789.js"))
+    assert frontend_assets(tmp_path) != expected

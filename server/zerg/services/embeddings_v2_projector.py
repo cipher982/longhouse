@@ -6,6 +6,7 @@ import asyncio
 import base64
 import logging
 import os
+from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -21,10 +22,12 @@ from zerg.runtime_boot import RUNTIME_BOOT_ID
 from zerg.services.agent_heartbeat_health import DEFAULT_MACHINE_HEARTBEAT_STALE_AFTER_SECONDS
 from zerg.services.agent_heartbeat_health import machine_transport_health_from_catalog_rows
 from zerg.services.local_embedder import LocalEmbedderUnavailable
+from zerg.services.local_embedder import RemoteEmbedder
 from zerg.services.local_embedder import get_local_embedder
 from zerg.services.local_embedder import request_local_embedder_initialization
 from zerg.services.session_processing.embeddings import EMBEDDING_BATCH_SIZE
 from zerg.services.session_processing.embeddings import EMBEDDING_MAX_CHUNKS_PER_PASS
+from zerg.services.session_processing.embeddings import content_hash
 from zerg.services.session_processing.embeddings import embedding_to_bytes
 from zerg.services.session_processing.embeddings import iter_turn_chunks
 
@@ -339,9 +342,19 @@ class EmbeddingsV2Projector:
         # Budget with the model's own tokenizer so the text hashed here is
         # exactly the text the model reads. Run off the event loop so remote
         # embedder truncation calls never stall concurrent API requests.
-        chunks = await asyncio.to_thread(
-            lambda: list(iter_turn_chunks(records, provider=provider, truncate_to_budget=embedder.truncate_document))
-        )
+        if isinstance(embedder, RemoteEmbedder):
+            chunks = await asyncio.to_thread(
+                lambda: list(iter_turn_chunks(records, provider=provider, truncate_to_budget=lambda text: (text, False)))
+            )
+            budgeted = await asyncio.to_thread(embedder.truncate_documents, [chunk.text for chunk in chunks])
+            chunks = [replace(chunk, text=text, content_hash=content_hash(text)) for chunk, (text, _) in zip(chunks, budgeted)]
+            truncated_count = sum(truncated for _, truncated in budgeted)
+            if truncated_count:
+                logger.info("Embedding chunker truncated %d of %d episodes", truncated_count, len(chunks))
+        else:
+            chunks = await asyncio.to_thread(
+                lambda: list(iter_turn_chunks(records, provider=provider, truncate_to_budget=embedder.truncate_document))
+            )
         hashes_result = await self.search.call(
             "search.embedding.hashes.v2", {"session_id": session_id, "model": config.model, "dims": config.dims}
         )

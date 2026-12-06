@@ -15,6 +15,7 @@ export interface HostLifecycle {
 export interface HostHealthResponse {
   runtime?: { epoch?: string; admission?: RuntimeAdmission };
   build?: { commit?: string };
+  frontend_assets?: string[] | null;
 }
 
 export interface HostLinkSnapshot {
@@ -47,6 +48,14 @@ function pageBuildCommit(): string | null {
   return commit && GIT_SHA.test(commit) ? commit : null;
 }
 
+function pageFrontendAssets(): string[] | null {
+  if (typeof document === "undefined") return null;
+  const assets = Array.from(document.querySelectorAll<HTMLScriptElement | HTMLLinkElement>(
+    'script[type="module"][src^="/assets/"], link[rel="stylesheet"][href^="/assets/"]',
+  )).map((node) => node.getAttribute(node.tagName === "SCRIPT" ? "src" : "href")!);
+  return assets.length ? [...new Set(assets)].sort() : null;
+}
+
 function timestampMs(value: string | null | undefined): number | null {
   if (!value) return null;
   const parsed = Date.parse(value);
@@ -66,11 +75,13 @@ export class HostLinkStore {
   private readonly servingWaiters = new Set<() => void>();
   private readonly now: () => number;
   private readonly pageCommit: string | null;
+  private readonly pageAssets: string[] | null;
   private claim: HostLifecycle | null = null;
   private claimStartedAtMs: number | null = null;
   private runtimeEpoch: string | null = null;
   private admission: RuntimeAdmission | null = null;
   private buildCommit: string | null = null;
+  private frontendAssets: string[] | null = null;
   private servingEvidence = false;
   private lastServingEpoch: string | null = null;
   private healthFetcher: HostHealthFetcher | null = null;
@@ -80,8 +91,9 @@ export class HostLinkStore {
   private healthTimer: ReturnType<typeof setTimeout> | null = null;
   private snapshot: HostLinkSnapshot;
 
-  constructor(options: { pageCommit?: string | null; now?: () => number } = {}) {
+  constructor(options: { pageCommit?: string | null; pageAssets?: string[] | null; now?: () => number } = {}) {
     this.pageCommit = options.pageCommit === undefined ? pageBuildCommit() : options.pageCommit;
+    this.pageAssets = options.pageAssets === undefined ? pageFrontendAssets() : options.pageAssets;
     this.now = options.now ?? Date.now;
     this.snapshot = this.deriveSnapshot();
   }
@@ -138,6 +150,7 @@ export class HostLinkStore {
     if (epoch) this.runtimeEpoch = epoch;
     if (admission) this.admission = admission;
     if (buildCommit) this.buildCommit = buildCommit;
+    this.frontendAssets = health.frontend_assets?.length ? [...health.frontend_assets].sort() : null;
 
     if (admission === "open") {
       this.markServing(epoch);
@@ -310,7 +323,8 @@ export class HostLinkStore {
     const actionWaiting = this.servingWaiters.size > 0;
     const reloadAvailable =
       state === "serving" &&
-      Boolean(this.pageCommit && this.buildCommit && this.pageCommit !== this.buildCommit);
+      Boolean(this.pageAssets && this.frontendAssets &&
+        this.frontendAssets.some((asset) => !this.pageAssets?.includes(asset)));
 
     return {
       state,

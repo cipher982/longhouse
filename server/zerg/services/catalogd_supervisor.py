@@ -439,11 +439,13 @@ class CatalogdSupervisor:
         self._inprocess_thread = thread
         thread.start()
         try:
+            failures = 0
             while thread.is_alive() and not self._stopping:
                 if started_event.is_set() and self._may_ping():
                     try:
                         ping = await self.client.call("ping.v2")
                         if self._accepts(ping):
+                            failures = 0
                             self._write_status(
                                 "running",
                                 ping=ping,
@@ -451,8 +453,12 @@ class CatalogdSupervisor:
                                 restart_count=self._restart_count,
                                 mode="inprocess",
                             )
+                        else:
+                            failures += 1
                     except CatalogUnavailable:
-                        pass
+                        failures += 1
+                    if failures >= 3:
+                        self._write_status("degraded", ownership="owned", mode="inprocess", error="catalogd is not responding")
                 await asyncio.sleep(SUPERVISOR_HEALTHY_PING_INTERVAL_SECONDS if started_event.is_set() else 0.05)
             await asyncio.to_thread(thread.join, 10.0)
             if error_holder and not self._stopping:

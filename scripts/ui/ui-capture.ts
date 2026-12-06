@@ -1678,6 +1678,19 @@ async function captureBundle(
   console.log(`  Navigating to ${url}...`);
 
   await installScenePageOverrides(page, scene, pageName);
+  if (scene === "host-link-reload") {
+    await page.route("**/assets/fixture-current.css", (route) =>
+      route.fulfill({ status: 200, contentType: "text/css", body: "" }),
+    );
+    await page.route(url, async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace(
+        "</head>",
+        '<link rel="stylesheet" href="/assets/fixture-current.css"></head>',
+      );
+      await route.fulfill({ response, body });
+    });
+  }
   // HEARTH_NO_WEBGL=1 renders the fires' static fallback glyphs.
   if (process.env.HEARTH_NO_WEBGL === "1") {
     await page.addInitScript(() => {

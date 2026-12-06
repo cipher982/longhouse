@@ -116,8 +116,9 @@ describe("host-link store", () => {
       .mockResolvedValueOnce({
         runtime: { epoch: "runtime-recovered", admission: "open" as const },
         build: { commit: "new-commit" },
+        frontend_assets: ["/assets/new.js"],
       });
-    const store = new HostLinkStore({ pageCommit });
+    const store = new HostLinkStore({ pageCommit, pageAssets: ["/assets/old.js"] });
     const stop = store.startMonitoring(fetchHealth);
     try {
       await act(async () => {
@@ -151,8 +152,9 @@ describe("host-link store", () => {
       .mockResolvedValueOnce({
         runtime: { epoch: "runtime-2", admission: "open" as const },
         build: { commit: "new-commit" },
+        frontend_assets: ["/assets/new.js"],
       });
-    const store = new HostLinkStore({ pageCommit, now: () => now });
+    const store = new HostLinkStore({ pageCommit, pageAssets: ["/assets/old.js"], now: () => now });
     const stop = store.startMonitoring(fetchHealth);
     try {
       await act(async () => {
@@ -297,14 +299,15 @@ describe("host-link banner", () => {
     ).toBeInTheDocument();
   });
 
-  it("offers reload only when the health build commit changed", () => {
-    const store = new HostLinkStore({ pageCommit });
+  it("offers reload when web assets change, not for a backend-only release", () => {
+    const store = new HostLinkStore({ pageCommit, pageAssets: ["/assets/app-old.js"] });
     const { rerender } = render(<HostLinkBanner store={store} />);
 
     act(() =>
       store.observeHealth({
         runtime: { epoch: "runtime-1", admission: "open" },
         build: { commit: pageCommit },
+        frontend_assets: ["/assets/app-old.js"],
       }),
     );
     expect(screen.queryByTestId("host-link-banner")).not.toBeInTheDocument();
@@ -313,8 +316,15 @@ describe("host-link banner", () => {
       store.observeHealth({
         runtime: { epoch: "runtime-1", admission: "open" },
         build: { commit: "new-commit" },
+        frontend_assets: ["/assets/app-old.js"],
       }),
     );
+    expect(screen.queryByTestId("host-link-banner")).not.toBeInTheDocument();
+    act(() => store.observeHealth({
+      runtime: { epoch: "runtime-1", admission: "open" },
+      build: { commit: "new-commit" },
+      frontend_assets: ["/assets/app-new.js"],
+    }));
     rerender(<HostLinkBanner store={store} />);
     expect(screen.getByRole("button", { name: HOST_LINK_COPY.reload })).toBeInTheDocument();
   });
@@ -345,6 +355,30 @@ describe("page build identity", () => {
   const serving = { runtime: { epoch: "runtime-1", admission: "open" as const } };
   const served = "d15791ec4434085c71f8f90945f6fb784e00fb0b";
 
+  it("ignores prerendered route styles when comparing the shell assets", () => {
+    const script = document.createElement("script");
+    script.type = "module";
+    script.src = "/assets/entry.js";
+    const shellStyle = document.createElement("link");
+    shellStyle.rel = "stylesheet";
+    shellStyle.href = "/assets/entry.css";
+    const routeStyle = document.createElement("link");
+    routeStyle.rel = "stylesheet";
+    routeStyle.href = "/assets/docs.css";
+    document.head.append(script, shellStyle, routeStyle);
+    try {
+      const store = new HostLinkStore();
+      store.observeHealth({ ...serving, frontend_assets: ["/assets/entry.css", "/assets/entry.js"] });
+      expect(store.getSnapshot().reloadAvailable).toBe(false);
+      store.observeHealth({ ...serving, frontend_assets: ["/assets/entry-new.css", "/assets/entry.js"] });
+      expect(store.getSnapshot().reloadAvailable).toBe(true);
+    } finally {
+      script.remove();
+      shellStyle.remove();
+      routeStyle.remove();
+    }
+  });
+
   async function snapshotWithMeta(content: string) {
     const meta = document.createElement("meta");
     meta.name = "longhouse-build-commit";
@@ -368,8 +402,8 @@ describe("page build identity", () => {
     expect((await snapshotWithMeta("dev")).reloadAvailable).toBe(false);
   });
 
-  it("offers a reload when the page's real commit differs from the server's", async () => {
-    expect((await snapshotWithMeta("767a1ba6d74949956bee8f83463b227d8f24dcf8")).reloadAvailable).toBe(true);
+  it("does not compare commits when the web asset identity is unknown", async () => {
+    expect((await snapshotWithMeta("767a1ba6d74949956bee8f83463b227d8f24dcf8")).reloadAvailable).toBe(false);
     expect((await snapshotWithMeta(served)).reloadAvailable).toBe(false);
   });
 });

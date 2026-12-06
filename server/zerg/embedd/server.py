@@ -107,23 +107,49 @@ def create_embedd_app(
     )
     queue_limit = max(1, max_queue) if max_queue is not None else _configured_positive_int("LONGHOUSE_EMBEDD_MAX_QUEUE", DEFAULT_MAX_QUEUE)
     inference_sem = asyncio.Semaphore(concurrency)
-    in_flight = 0
+    # Token budgeting does not use the model. Keep it from occupying a slot
+    # reserved for interactive model inference.
+    truncate_sem = asyncio.Semaphore(2)
+    # Leave one inference slot for interactive queries when concurrency allows.
+    document_sem = asyncio.Semaphore(max(1, concurrency - 1))
+    admitted = 0
 
-    async def _run_bounded(fn, *args):
-        nonlocal in_flight
-        if in_flight >= concurrency + queue_limit:
-            return None, JSONResponse(
-                {"error": "embedd overloaded", "retryable": True},
-                status_code=429,
-                headers={"Retry-After": "1"},
-            )
-        in_flight += 1
-        try:
-            async with inference_sem:
-                result = await asyncio.to_thread(fn, *args)
-            return result, None
-        finally:
-            in_flight = max(0, in_flight - 1)
+    class AdmissionMiddleware:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            nonlocal admitted
+            if scope["type"] != "http" or scope.get("path") == "/health":
+                await self.app(scope, receive, send)
+                return
+            # Bound body reads as well as inference. Reserve admission for
+            # queries when document projections saturate the ordinary queue.
+            limit = concurrency + queue_limit + (2 if scope.get("path") == "/v1/embed/queries" else 0)
+            if admitted >= limit:
+                response = JSONResponse({"error": "embedd overloaded", "retryable": True}, status_code=429, headers={"Retry-After": "1"})
+                await response(scope, receive, send)
+                return
+            admitted += 1
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                admitted -= 1
+
+    async def _run_bounded(fn, *args, document=False, truncate=False):
+        async def run():
+            async with truncate_sem if truncate else inference_sem:
+                task = asyncio.create_task(asyncio.to_thread(fn, *args))
+                try:
+                    return await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    await task
+                    raise
+
+        if document:
+            async with document_sem:
+                return await run()
+        return await run()
 
     async def health(_request: Request) -> JSONResponse:
         if not embedder.ready:
@@ -154,9 +180,7 @@ def create_embedd_app(
         if not texts:
             return JSONResponse({"dims": embedder.dims, "count": 0, "vectors_f32_b64": ""})
         try:
-            vectors, overload = await _run_bounded(embedder.embed_queries, texts)
-            if overload is not None:
-                return overload
+            vectors = await _run_bounded(embedder.embed_queries, texts)
         except LocalEmbedderUnavailable as exc:
             return JSONResponse({"error": str(exc), "retryable": exc.retryable}, status_code=503)
         encoded = base64.b64encode(vectors.astype("<f4", copy=False).tobytes()).decode("ascii")
@@ -181,9 +205,7 @@ def create_embedd_app(
         if not texts:
             return JSONResponse({"dims": embedder.dims, "count": 0, "vectors_f32_b64": ""})
         try:
-            vectors, overload = await _run_bounded(embedder.embed_documents, texts)
-            if overload is not None:
-                return overload
+            vectors = await _run_bounded(embedder.embed_documents, texts, document=True)
         except LocalEmbedderUnavailable as exc:
             return JSONResponse({"error": str(exc), "retryable": exc.retryable}, status_code=503)
         encoded = base64.b64encode(vectors.astype("<f4", copy=False).tobytes()).decode("ascii")
@@ -210,14 +232,13 @@ def create_embedd_app(
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
             try:
-                items, overload = await _run_bounded(
+                items = await _run_bounded(
                     lambda: [
                         {"text": out_text, "truncated": was_truncated}
                         for out_text, was_truncated in (embedder.truncate_document(t) for t in texts)
-                    ]
+                    ],
+                    truncate=True,
                 )
-                if overload is not None:
-                    return overload
             except LocalEmbedderUnavailable as exc:
                 return JSONResponse({"error": str(exc), "retryable": exc.retryable}, status_code=503)
             return JSONResponse({"items": items})
@@ -228,15 +249,13 @@ def create_embedd_app(
         if len(text) > MAX_TEXT_CHARS:
             return JSONResponse({"error": f"'text' exceeds max length {MAX_TEXT_CHARS} chars"}, status_code=400)
         try:
-            result, overload = await _run_bounded(embedder.truncate_document, text)
-            if overload is not None:
-                return overload
+            result = await _run_bounded(embedder.truncate_document, text, truncate=True)
             out_text, was_truncated = result
         except LocalEmbedderUnavailable as exc:
             return JSONResponse({"error": str(exc), "retryable": exc.retryable}, status_code=503)
         return JSONResponse({"text": out_text, "truncated": was_truncated})
 
-    return Starlette(
+    app = Starlette(
         routes=[
             Route("/health", health, methods=["GET"]),
             Route("/v1/embed/queries", embed_queries, methods=["POST"]),
@@ -244,6 +263,8 @@ def create_embedd_app(
             Route("/v1/truncate", truncate, methods=["POST"]),
         ]
     )
+    app.add_middleware(AdmissionMiddleware)
+    return app
 
 
 def _prepare_socket_path(socket_path: Path) -> None:

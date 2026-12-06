@@ -26,6 +26,7 @@ export function buildHostLinkFixture(
     status: "healthy",
     runtime: { epoch: runtimeEpoch, admission },
     build: { commit: state === "reload" ? "fixture-updated-build" : "fixture-current-build" },
+    frontend_assets: [state === "reload" ? "/assets/fixture-new.css" : "/assets/fixture-current.css"],
   };
   const connected = {
     stream_epoch: `host-link-${state}-stream`,

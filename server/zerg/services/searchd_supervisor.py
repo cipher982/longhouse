@@ -217,11 +217,13 @@ class SearchdSupervisor:
         self._inprocess_thread = thread
         thread.start()
         try:
+            failures = 0
             while thread.is_alive() and not self._stopping:
                 if started_event.is_set():
                     try:
                         ping = await self.health_client.call("search.ping.v2")
                         if self._is_compatible(ping):
+                            failures = 0
                             self._write_status(
                                 "running",
                                 ping=ping,
@@ -229,8 +231,12 @@ class SearchdSupervisor:
                                 restart_count=self._restart_count,
                                 mode="inprocess",
                             )
+                        else:
+                            failures += 1
                     except CatalogUnavailable:
-                        pass
+                        failures += 1
+                    if failures >= 3:
+                        self._write_status("degraded", ownership="owned", mode="inprocess", error="searchd is not responding")
                 await asyncio.sleep(SEARCHD_HEALTHY_PING_INTERVAL_SECONDS if started_event.is_set() else 0.05)
             await asyncio.to_thread(thread.join, 10.0)
             if error_holder and not self._stopping:

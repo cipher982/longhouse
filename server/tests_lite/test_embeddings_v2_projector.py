@@ -20,6 +20,8 @@ from zerg.services.embeddings_v2_projector import EmbeddingsV2Projector
 from zerg.services.embeddings_v2_projector import _run_forever
 from zerg.services.embeddings_v2_projector import _run_worker
 from zerg.services.local_embedder import LocalEmbedderUnavailable
+from zerg.services.local_embedder import RemoteEmbedder
+from zerg.services.session_processing.embeddings import content_hash
 
 
 class FakeClient:
@@ -216,7 +218,8 @@ async def test_embedding_projector_deletes_retired_session(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_embeddings_projector_chunks_dedups_writes_and_completes(monkeypatch):
+@pytest.mark.parametrize("remote", [False, True])
+async def test_embeddings_projector_chunks_dedups_writes_and_completes(monkeypatch, remote):
     session_id, generation_id, store_id = (str(uuid4()) for _ in range(3))
     records = (
         SimpleNamespace(
@@ -280,7 +283,13 @@ async def test_embeddings_projector_chunks_dedups_writes_and_completes(monkeypat
         seen_texts.extend(texts)
         return np.array([[1, 0] for _ in texts], dtype=np.float32)
 
-    _local_embedder(monkeypatch, vectors)
+    if remote:
+        embedder = RemoteEmbedder("http://localhost", dims=2)
+        monkeypatch.setattr(embedder, "truncate_documents", lambda texts: [(text[:30], True) for text in texts])
+        monkeypatch.setattr(embedder, "embed_documents", vectors)
+        monkeypatch.setattr("zerg.services.embeddings_v2_projector.get_local_embedder", lambda: embedder)
+    else:
+        _local_embedder(monkeypatch, vectors)
     projector = EmbeddingsV2Projector(catalog=catalog, search=search, worker_id="test")
     assert await projector.run_once(now=datetime.now(UTC)) == 1
     write = next(params for method, params in search.calls if method == "search.embedding.write.v2")
@@ -289,6 +298,10 @@ async def test_embeddings_projector_chunks_dedups_writes_and_completes(monkeypat
     assert write["desired_episode_ordinals"] == [0]
     assert write["revision"] == "7"
     assert len(seen_texts) == 1
+    assert write["episodes"][0]["content_hash"] == content_hash(seen_texts[0])
+    if remote:
+        assert len(seen_texts[0]) <= 30
+        embedder.close()
     assert "<command-name>/effort</command-name>" not in seen_texts[0]
     assert any(method == "projector.state.complete.v2" for method, _ in catalog.calls)
 

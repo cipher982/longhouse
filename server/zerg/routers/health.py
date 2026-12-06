@@ -221,6 +221,10 @@ def health_check(request: Request):
 
     runtime = runtime_admission()
     health_status["runtime"] = {"epoch": runtime.runtime_epoch, "admission": runtime.admission}
+    from zerg.frontend_pages import frontend_assets
+    from zerg.main import FRONTEND_DIST_DIR
+
+    health_status["frontend_assets"] = frontend_assets(FRONTEND_DIST_DIR)
 
     # `critical_failure` drives the HTTP 503: only hard infra failures (catalog,
     # environment, single-tenant) make the service "down". A missing build
@@ -278,7 +282,7 @@ def health_check(request: Request):
         emb_source: str | None = None
         try:
             embedder = get_local_embedder()
-            emb_avail = embedder.ready
+            emb_avail = embedder.check_ready() if isinstance(embedder, RemoteEmbedder) else embedder.ready
             if emb_avail:
                 emb_source = "remote-embedd" if isinstance(embedder, RemoteEmbedder) else "local-onnx"
         except LocalEmbedderUnavailable:
@@ -535,10 +539,7 @@ def health_check(request: Request):
     except Exception as e:
         checks["sqlite_wal"] = {"status": "warn", "error": str(e)}
 
-    from zerg.services.runtime_activity import runtime_activity_snapshot
-
     health_status["checks"] = checks
-    health_status["activity"] = runtime_activity_snapshot()
 
     # Public build identity verifies rollouts; the runtime epoch/admission state
     # lets Machine Agents distinguish a planned update from an outage.
@@ -554,6 +555,7 @@ def health_check(request: Request):
             minimal["build"] = health_status["build"]
         if "runtime" in health_status:
             minimal["runtime"] = health_status["runtime"]
+        minimal["frontend_assets"] = health_status["frontend_assets"]
         health_status = minimal
 
     # Return 503 only on a critical infra failure (db/fts5/environment/

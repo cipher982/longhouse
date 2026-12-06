@@ -29,7 +29,9 @@ import base64
 import logging
 import os
 import threading
+from collections import deque
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING
 from typing import Protocol
 
@@ -295,6 +297,8 @@ class RemoteEmbedder:
         self._document_timeout = document_timeout_seconds
         self._ready = False
         self._lock = threading.Lock()
+        self._health_checked_at = 0.0
+        self._health_ready = False
         if raw_url.startswith("unix://"):
             socket_path = raw_url.removeprefix("unix://")
             if not socket_path:
@@ -345,7 +349,7 @@ class RemoteEmbedder:
                 retryable=False,
             )
         remote_model = str(payload.get("model") or "").strip()
-        if self._expected_model and remote_model and remote_model != self._expected_model:
+        if self._expected_model and remote_model != self._expected_model:
             self._ready = False
             raise LocalEmbedderUnavailable(
                 f"remote embedder model {remote_model!r} does not match expected {self._expected_model!r}",
@@ -353,6 +357,30 @@ class RemoteEmbedder:
             )
         self._ready = True
         logger.info("Remote embedder connected url=%s dims=%d model=%s", self._raw_url, self._dims, remote_model or "unspecified")
+
+    def check_ready(self) -> bool:
+        """Check the shared service now rather than reporting a cached connection."""
+        import httpx
+
+        with self._lock:
+            now = monotonic()
+            if now - self._health_checked_at < 5.0:
+                return self._health_ready
+            try:
+                response = self._client.get("/health", timeout=1.0)
+                payload = response.json()
+                self._health_ready = (
+                    response.status_code == 200
+                    and isinstance(payload, dict)
+                    and payload.get("ready") is True
+                    and isinstance(payload.get("dims"), int)
+                    and payload["dims"] >= self._dims
+                    and (not self._expected_model or payload.get("model") == self._expected_model)
+                )
+            except (httpx.HTTPError, ValueError):
+                self._health_ready = False
+            self._health_checked_at = monotonic()
+            return self._health_ready
 
     def _post_json(self, path: str, payload: dict[str, object], *, timeout: float) -> dict[str, object]:
         import httpx
@@ -414,16 +442,39 @@ class RemoteEmbedder:
         return vectors / norms
 
     def truncate_document(self, text: str) -> tuple[str, bool]:
-        # Fast path: short texts cannot exceed EMBED_MAX_TOKENS (1024 tokens,
-        # conservatively <= 1 token per char even on dense symbols/CJK).
-        if len(text) <= EMBED_MAX_TOKENS:
-            return text, False
-        data = self._post_json("/v1/truncate", {"text": text}, timeout=self._query_timeout)
-        out_text = data.get("text")
-        was_truncated = data.get("truncated")
-        if not isinstance(out_text, str) or not isinstance(was_truncated, bool):
-            raise LocalEmbedderUnavailable("remote embedder returned invalid truncate payload", retryable=False)
-        return out_text, was_truncated
+        return self.truncate_documents([text])[0]
+
+    def truncate_documents(self, texts: list[str]) -> list[tuple[str, bool]]:
+        """Budget episodes in bounded batches using the shared model tokenizer."""
+        # Keep the request under the daemon's per-text limit even for a huge
+        # episode. Preserve both ends before model-token budgeting so the
+        # indexed text and its content hash describe exactly what was sent.
+        max_chars = 240 * 1024
+        prepared: deque[tuple[str, bool]] = deque()
+        for text in texts:
+            clipped = len(text) > max_chars
+            if clipped:
+                head_chars = int((max_chars - 5) * 0.67)
+                tail_chars = max_chars - 5 - head_chars
+                text = text[:head_chars] + "\n...\n" + text[-tail_chars:]
+            prepared.append((text, clipped))
+        result: list[tuple[str, bool]] = []
+        while prepared:
+            batch: list[tuple[str, bool]] = []
+            chars = 0
+            while prepared and len(batch) < 32 and chars + len(prepared[0][0]) <= 512 * 1024:
+                text, clipped = prepared.popleft()
+                chars += len(text)
+                batch.append((text, clipped))
+            data = self._post_json("/v1/truncate", {"texts": [text for text, _ in batch]}, timeout=self._document_timeout)
+            items = data.get("items")
+            if not isinstance(items, list) or len(items) != len(batch):
+                raise LocalEmbedderUnavailable("remote embedder returned invalid truncate batch", retryable=False)
+            for item, (_, clipped) in zip(items, batch):
+                if not isinstance(item, dict) or not isinstance(item.get("text"), str) or not isinstance(item.get("truncated"), bool):
+                    raise LocalEmbedderUnavailable("remote embedder returned invalid truncate payload", retryable=False)
+                result.append((item["text"], clipped or item["truncated"]))
+        return result
 
     def embed_queries(self, texts: list[str]) -> np.ndarray:
         if not texts:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import socket
@@ -124,6 +125,10 @@ def test_remote_embedder_unix_socket_round_trip_matches_local_exact(sock_dir: Pa
         trunc_local = local.truncate_document("short text")
         trunc_remote = remote.truncate_document("short text")
         assert trunc_remote == trunc_local == ("short text", False)
+        large_text = "begin" + "x" * 300_000 + "end"
+        clipped, truncated = remote.truncate_document(large_text)
+        assert truncated is True
+        assert clipped.startswith("begin") and clipped.endswith("end")
     finally:
         remote.close()
         _stop_uvicorn(server, thread)
@@ -151,6 +156,99 @@ def test_remote_embedder_tcp_round_trip_and_503_unavailability():
     finally:
         remote.close()
         _stop_uvicorn(server, thread)
+
+
+def test_remote_truncation_always_uses_model_budget_and_bounds_large_episodes(monkeypatch):
+    remote = RemoteEmbedder("http://localhost:1", dims=4)
+    seen = []
+    calls = []
+
+    def truncate(_path, payload, *, timeout):
+        calls.append(len(payload["texts"]))
+        seen.extend(payload["texts"])
+        return {"items": [{"text": text, "truncated": False} for text in payload["texts"]]}
+
+    monkeypatch.setattr(remote, "_post_json", truncate)
+    try:
+        text = "🙂" * 2048
+        assert remote.truncate_document(text) == (text, False)
+        assert seen[-1] == text
+        long_text = "start" + "x" * (300 * 1024) + "end"
+        result, truncated = remote.truncate_document(long_text)
+        assert truncated is True
+        assert len(result) <= 256 * 1024
+        assert result.startswith("start") and result.endswith("end")
+        assert result == seen[-1]
+        assert len(remote.truncate_documents(["hello"] * 65)) == 65
+        assert calls[-3:] == [32, 32, 1]
+    finally:
+        remote.close()
+
+
+@pytest.mark.asyncio
+async def test_query_has_reserved_capacity_during_document_projection():
+    import httpx
+
+    started = threading.Event()
+    release = threading.Event()
+
+    class BusyEmbedder:
+        ready = True
+        dims = 4
+
+        def embed_documents(self, texts):
+            started.set()
+            assert release.wait(5)
+            return np.ones((len(texts), 4), dtype=np.float32)
+
+        def embed_queries(self, texts):
+            return np.ones((len(texts), 4), dtype=np.float32)
+
+    app = create_embedd_app(BusyEmbedder(), max_concurrency=2, max_queue=1)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        docs = [asyncio.create_task(client.post("/v1/embed/documents", json={"texts": ["document"]}))]
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            docs += [asyncio.create_task(client.post("/v1/embed/documents", json={"texts": ["document"]})) for _ in range(2)]
+            await asyncio.sleep(0.05)
+            overloaded = await client.post("/v1/embed/documents", json={"texts": ["document"]})
+            query = await client.post("/v1/embed/queries", json={"texts": ["question"]})
+            assert overloaded.status_code == 429
+            assert query.status_code == 200
+        finally:
+            release.set()
+            await asyncio.gather(*docs)
+
+
+@pytest.mark.asyncio
+async def test_truncation_does_not_block_query_inference():
+    import httpx
+
+    started = threading.Event()
+    release = threading.Event()
+
+    class BusyTokenizer:
+        ready = True
+        dims = 4
+
+        def truncate_document(self, text):
+            started.set()
+            assert release.wait(5)
+            return text, False
+
+        def embed_queries(self, texts):
+            return np.ones((len(texts), 4), dtype=np.float32)
+
+    app = create_embedd_app(BusyTokenizer(), max_concurrency=1, max_queue=1)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        truncation = asyncio.create_task(client.post("/v1/truncate", json={"text": "document"}))
+        try:
+            assert await asyncio.to_thread(started.wait, 3)
+            query = await asyncio.wait_for(client.post("/v1/embed/queries", json={"texts": ["question"]}), timeout=1)
+            assert query.status_code == 200
+        finally:
+            release.set()
+            assert (await truncation).status_code == 200
 
 
 @pytest.mark.asyncio
