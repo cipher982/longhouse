@@ -155,7 +155,7 @@ qa=true -f engine_compat=true`; the refusal prints the command. It moves tenants
 time, checks `/api/health/served` after each, and stops at the first failure. Never
 dispatch it for a SHA nobody asked to promote. `make engine-compat` runs the previous-release
 check by hand (about a minute on the `ci` VM, `scripts/ops/remote.sh run make engine-compat`).
-Spec: control-plane `docs/specs/release-rings.md`.
+The release-rings spec lives in the control-plane repo's specs folder.
 
 ## Moving a surface by hand
 
