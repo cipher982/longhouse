@@ -81,3 +81,24 @@ def test_a_purge_that_cannot_finish_says_what_is_left(tmp_path, monkeypatch):
     assert not result.verified_empty
     assert any("archive files purge failed" in error for error in result.errors)
     assert result.remaining.get("archive_chunk_directories") == 1
+
+
+def test_purge_without_an_archive_database_is_an_empty_verified_tier(monkeypatch, tmp_path):
+    """Hosted tenants have no retired database: the tier is empty, not an error."""
+
+    from types import SimpleNamespace
+
+    from zerg.services import archive_purge
+
+    def no_default():
+        raise ValueError("DATABASE_URL not set in environment")
+
+    monkeypatch.setattr(archive_purge, "get_session_factory", no_default)
+    monkeypatch.setattr(archive_purge, "get_settings", lambda: SimpleNamespace(archive_root=str(tmp_path / "archive")))
+    monkeypatch.setenv("LONGHOUSE_ATTACHMENT_BLOB_ROOT", str(tmp_path / "attachments"))
+    monkeypatch.setenv("LONGHOUSE_MEDIA_BLOB_ROOT", str(tmp_path / "media"))
+
+    for ids in (None, ["s1"]):
+        result = archive_purge.purge_archive_sessions(ids)
+        assert result.errors == []
+        assert result.verified_empty

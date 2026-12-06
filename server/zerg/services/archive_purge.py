@@ -89,6 +89,19 @@ def all_archive_session_ids(db: Session) -> set[str]:
     return ids
 
 
+def archive_database_factory() -> Callable[[], Session] | None:
+    """The older archive database, or None where this process has none.
+
+    Hosted tenants run on the live catalog alone and never open the retired
+    database, so there is nothing in it to purge or export.
+    """
+
+    try:
+        return get_session_factory()
+    except ValueError:
+        return None
+
+
 def purge_archive_sessions(
     session_ids: Iterable[str] | None,
     *,
@@ -101,12 +114,15 @@ def purge_archive_sessions(
     """
 
     result = ArchivePurgeResult()
-    factory = session_factory or get_session_factory()
+    factory = session_factory or archive_database_factory()
     whole_account = session_ids is None
+    ids: set[str] = set() if session_ids is None else {str(value) for value in session_ids}
     try:
-        with factory() as db:
-            ids = all_archive_session_ids(db) if session_ids is None else {str(value) for value in session_ids}
-            _purge_rows_and_media(db, ids, result, whole_account=whole_account)
+        if factory is not None:
+            with factory() as db:
+                if session_ids is None:
+                    ids = all_archive_session_ids(db)
+                _purge_rows_and_media(db, ids, result, whole_account=whole_account)
     except Exception as exc:  # noqa: BLE001 - reported per tier, never swallowed
         logger.exception("archive purge failed")
         result.errors.append(f"archive database purge failed: {type(exc).__name__}: {exc}")
@@ -230,10 +246,10 @@ def _purge_files(ids: set[str], result: ArchivePurgeResult, *, whole_account: bo
                 result.attachment_directories_removed += 1
 
 
-def _verify(ids: set[str], result: ArchivePurgeResult, factory: Callable[[], Session], *, whole_account: bool) -> None:
+def _verify(ids: set[str], result: ArchivePurgeResult, factory: Callable[[], Session] | None, *, whole_account: bool) -> None:
     id_list = sorted(ids)
     try:
-        with factory() as db:
+        with factory() if factory is not None else _NoDatabase() as db:
             for table, columns in _session_tables():
                 left = 0
                 for chunk in _chunks(id_list, 500):
@@ -262,6 +278,23 @@ def _verify(ids: set[str], result: ArchivePurgeResult, factory: Callable[[], Ses
         left_attach = [p for p in attachments.iterdir() if p.is_dir() and (whole_account or p.name in ids)]
         if left_attach:
             result.remaining["attachment_directories"] = len(left_attach)
+
+
+class _NoDatabase:
+    """Stands in for a missing archive database: every table reads as empty."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, *args, **kwargs):
+        class _Zero:
+            def scalar_one(self):
+                return 0
+
+        return _Zero()
 
 
 def _chunks(values: list[str], size: int) -> Iterable[list[str]]:

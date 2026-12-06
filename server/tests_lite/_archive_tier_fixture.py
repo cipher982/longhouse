@@ -140,7 +140,6 @@ def make_archive_tier(tmp_path: Path, monkeypatch) -> ArchiveTier:
     monkeypatch.setenv("LONGHOUSE_ATTACHMENT_BLOB_ROOT", str(attachment_root))
     monkeypatch.setattr("zerg.services.archive_purge.get_session_factory", lambda: factory)
     monkeypatch.setattr("zerg.services.archive_purge.get_settings", lambda: SimpleNamespace(archive_root=str(archive_root)))
-    monkeypatch.setattr("zerg.services.data_export.get_session_factory", lambda: factory)
     monkeypatch.setattr("zerg.services.data_export.get_settings", lambda: SimpleNamespace(archive_root=str(archive_root)))
     monkeypatch.setattr("zerg.database.get_session_factory", lambda: factory)
     return ArchiveTier(factory, archive_root, media_root, attachment_root)

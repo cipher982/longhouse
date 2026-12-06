@@ -233,11 +233,14 @@ async def delete_account_data(*, owner_id: int) -> AccountDeletionReport:
 
 
 def _archive_owner_ids(session_id: str) -> set[str]:
-    from zerg.database import get_session_factory
+    from zerg.services.archive_purge import archive_database_factory
     from zerg.services.archive_transcript import archive_owning_session_ids
 
+    factory = archive_database_factory()
+    if factory is None:
+        return {session_id}
     try:
-        with get_session_factory()() as db:
+        with factory() as db:
             return archive_owning_session_ids(db, session_id) | {session_id}
     except Exception:  # noqa: BLE001 - the session itself is always purged
         logger.exception("could not resolve child sessions for archive purge session=%s", session_id)

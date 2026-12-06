@@ -38,10 +38,10 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from zerg.config import get_settings
-from zerg.database import get_session_factory
 from zerg.models.agents import AgentSession
 from zerg.models.agents import MediaObject
 from zerg.services.archive_purge import _session_tables
+from zerg.services.archive_purge import archive_database_factory
 from zerg.services.catalogd_supervisor import get_catalogd_client
 from zerg.services.media_store import absolute_media_path
 from zerg.services.raw_object_workers import storage_v2_root
@@ -413,7 +413,10 @@ class _Builder:
 
             tables_written = 0
             bytes_written = 0
-            with get_session_factory()() as db:
+            factory = archive_database_factory()
+            if factory is None:
+                return 0, 0
+            with factory() as db:
                 tables = [AgentSession.__table__] + [table for table, _cols in reversed(_session_tables())]
                 for table in tables:
                     handle = None
@@ -444,7 +447,10 @@ class _Builder:
                 self.counts["archive_files"] += 1
 
         def media_rows() -> list[tuple[str, Path]]:
-            with get_session_factory()() as db:
+            factory = archive_database_factory()
+            if factory is None:
+                return []
+            with factory() as db:
                 return [(row.sha256, absolute_media_path(row)) for row in db.execute(select(MediaObject)).scalars()]
 
         for sha, path in await asyncio.to_thread(media_rows):
