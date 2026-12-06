@@ -248,6 +248,7 @@ function SessionDetailWorkspaceRoute({
     sessionState: session?.session_state,
   });
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [branchModalOpen, setBranchModalOpen] = useState(false);
   const [recapDismissedKey, setRecapDismissedKey] = useState<string | null>(null);
   const [recapExpanded, setRecapExpanded] = useState(false);
   const editedFilesSummary = useMemo(() => summarizeEditedFiles(items), [items]);
@@ -479,6 +480,7 @@ function SessionDetailWorkspaceRoute({
     project: branchSourceSession.project,
     provider: branchSourceSession.provider,
     device_id: branchSourceSession.device_id,
+    cwd: branchSourceSession.cwd ?? null,
     selected_model: branchSourceSession.selected_model,
     selected_effort: branchSourceSession.selected_effort,
     capabilities: branchSourceSession.capabilities,
@@ -997,6 +999,17 @@ function SessionDetailWorkspaceRoute({
                 },
               ]
             : []),
+          ...(branchAvailable
+            ? [
+                {
+                  key: "branch",
+                  label: "Branch conversation",
+                  testId: "session-branch-menu-item",
+                  opensDialog: true,
+                  onSelect: () => setBranchModalOpen(true),
+                },
+              ]
+            : []),
           ...(isConsoleSession && !isConsoleOpen && session.session_state.disposition.state !== "closed"
             ? [
                 {
@@ -1352,6 +1365,8 @@ function SessionDetailWorkspaceRoute({
                     streamConnected={streamConnected}
                     editedFilesLabel={editedFilesSummary.label || null}
                     editedFilesTitle={editedFilesSummary.fileNames.join(", ") || null}
+                    onOpenResume={resumeAvailable ? () => void handleResume() : undefined}
+                    onOpenBranch={branchAvailable ? () => setBranchModalOpen(true) : undefined}
                     composerHeaderAccessory={
                       <SessionRuntimeStrip
                         session={displaySession}
@@ -1409,6 +1424,44 @@ function SessionDetailWorkspaceRoute({
           )}
           onClose={() => setResumeIntent(null)}
         />
+      ) : null}
+      {branchModalOpen && branchAvailable ? (
+        <div
+          className="session-branch-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Branch conversation"
+          data-testid="session-branch-modal"
+          onClick={() => setBranchModalOpen(false)}
+        >
+          <div
+            className="session-branch-modal"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="session-branch-modal__top">
+              <h3>Branch conversation</h3>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setBranchModalOpen(false)}
+              >
+                Close
+              </Button>
+            </div>
+            <BranchSessionCard
+              sessionId={branchSourceSession.id}
+              providerLabel={interaction.providerLabel}
+              machineLabel={runtimeHostLabel}
+              available={branchAvailable}
+              unavailableReason={branchAction?.reason}
+              onBranched={(branchSessionId) => {
+                setBranchModalOpen(false);
+                navigateToSession(branchSessionId);
+              }}
+            />
+          </div>
+        </div>
       ) : null}
     </div>
   );

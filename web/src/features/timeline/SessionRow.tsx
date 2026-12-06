@@ -470,9 +470,9 @@ export function getRowControlPresentation(facts: SessionStateFacts): RowControlP
   }
   if (!access && facts.control.actions.start_turn?.state === "available") {
     return {
-      label: "Live control",
-      tone: "live",
-      title: "Ready to continue in Console",
+      label: "Ready",
+      tone: "search",
+      title: "Send a message to continue this session",
     };
   }
   if (!access) return searchOnlyPresentation();

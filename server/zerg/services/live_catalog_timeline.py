@@ -204,7 +204,9 @@ def _console_control_facts(
         needs_source = str(session.provider or "").strip().lower() in {"pi", "omp"}
         native_thread_available = bool(provider_session_id) and (not needs_source or bool(source_path))
     registry = get_machine_control_channel_registry()
-    machine_online = bool(owner_id is not None and device_id and registry.is_online(owner_id=owner_id, device_id=device_id))
+    channel_info = registry.info(owner_id=owner_id, device_id=device_id) if (owner_id is not None and device_id) else None
+    machine_online = channel_info is not None
+    machine_name = (str(channel_info.machine_name or "").strip() or None) if channel_info is not None else None
     adapter_available = bool(
         machine_online
         and registry.supports(
@@ -229,7 +231,7 @@ def _console_control_facts(
             capability=f"{session.provider}.invocation_close",
         )
     )
-    return project_console_control(
+    result = project_console_control(
         closed=session.closed_at is not None,
         execution_target_available=bool(device_id and cwd),
         native_thread_available=native_thread_available,
@@ -239,6 +241,9 @@ def _console_control_facts(
         interrupt_adapter_available=interrupt_adapter_available,
         invocation_close_adapter_available=invocation_close_adapter_available,
     ).as_catalog_facts()
+    if machine_name:
+        result["machine_name"] = machine_name
+    return result
 
 
 def _canonical_runtime_aliases(*, session_state, runtime_display) -> dict[str, Any]:
@@ -496,11 +501,22 @@ def _pending_response_from_catalog(
         pause_request=_pending_interaction(catalog_facts),
         now=now,
     )
+    console_control = catalog_facts.get("console_control") if isinstance(catalog_facts.get("console_control"), Mapping) else {}
+    target_machine_name = (
+        str(console_control.get("machine_name") or "").strip()
+        or str(session.device_name or "").strip()
+        or str(session.device_id or "").strip()
+        or None
+    )
+    target_machine_online = bool(console_control["machine_online"]) if isinstance(console_control.get("machine_online"), bool) else None
     capabilities = project_compat_capabilities_from_state(
         capabilities,
         session_state,
         provider=session.provider,
-        host_label=str(session.device_id or "") or None,
+        host_label=target_machine_name,
+        machine_online=target_machine_online,
+        permission_mode=session.permission_mode,
+        permission_mode_source=session.permission_mode_source,
     )
     canonical_aliases = _canonical_runtime_aliases(session_state=session_state, runtime_display=runtime_display)
     selected_model = _selected_model_from_thread(_primary_thread_facts(catalog_facts))
@@ -652,11 +668,22 @@ def _response_from_catalog(
         kernel_capabilities=capability_flags,
         session_mode=session_state.mode,
     )
+    console_control = catalog_facts.get("console_control") if isinstance(catalog_facts.get("console_control"), Mapping) else {}
+    target_machine_name = (
+        str(console_control.get("machine_name") or "").strip()
+        or str(session.device_name or "").strip()
+        or str(session.device_id or "").strip()
+        or None
+    )
+    target_machine_online = bool(console_control["machine_online"]) if isinstance(console_control.get("machine_online"), bool) else None
     capabilities = project_compat_capabilities_from_state(
         capabilities,
         session_state,
         provider=session.provider,
-        host_label=str(session.device_id or "") or None,
+        host_label=target_machine_name,
+        machine_online=target_machine_online,
+        permission_mode=session.permission_mode,
+        permission_mode_source=session.permission_mode_source,
     )
     canonical_aliases = _canonical_runtime_aliases(session_state=session_state, runtime_display=runtime_display)
     title, title_state, title_source = _title_projection(session, card, catalog_facts=catalog_facts)

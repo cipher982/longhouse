@@ -281,7 +281,9 @@ export interface SessionCapabilities {
   default_input_intent?: "auto" | "steer" | "follow_up" | "none" | (string & {});
   composer_enabled?: boolean;
   composer_placeholder?: string;
-  composer_notice?: string | null;
+  target_machine_name?: string | null;
+  target_machine_online?: boolean | null;
+  continuation_escalates_approval?: boolean;
   composer_disabled_reason?: string | null;
   send_disabled_reason?: SendDisabledReason | null;
   control_label?:

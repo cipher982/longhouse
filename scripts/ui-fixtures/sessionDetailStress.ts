@@ -2191,8 +2191,14 @@ export function buildSessionHelmConsoleContinueFixture(): SessionDetailFixture {
   fixture.session.provider = "antigravity";
   fixture.session.device_id = "cinder";
   fixture.session.selected_model = "gemini-4-neon-high";
+  fixture.session.model = "gemini-4-neon-high";
   fixture.session.origin_kind = null;
   fixture.session.ended_at = now;
+  fixture.session.hud = {
+    ...(fixture.session.hud as JsonObject),
+    model: "gemini-4-neon-high",
+    provider: "antigravity",
+  };
   fixture.session.control = {
     ...(fixture.session.control as JsonObject),
     managed_transport: "antigravity_helm_channel",
@@ -2203,7 +2209,9 @@ export function buildSessionHelmConsoleContinueFixture(): SessionDetailFixture {
     input_mode: "console",
     composer_enabled: true,
     composer_placeholder: "Message",
-    composer_notice: "Continues in Console on cinder · auto-approve",
+    target_machine_name: "cinder",
+    target_machine_online: true,
+    continuation_escalates_approval: true,
     composer_disabled_reason: null,
     send_disabled_reason: null,
     can_start_turn: true,
@@ -2241,7 +2249,7 @@ export function buildSessionHelmConsoleContinueFixture(): SessionDetailFixture {
         terminate: { state: "unavailable", reason: "run_ended" },
         reattach: { state: "unavailable", reason: "run_ended" },
         resume: { state: "available" },
-        branch: { state: "unavailable", reason: "not_supported" },
+        branch: { state: "available" },
       },
     },
     presentation: {

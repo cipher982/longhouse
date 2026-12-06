@@ -6828,10 +6828,21 @@ export interface components {
              */
             composer_placeholder: string;
             /**
-             * Composer Notice
-             * @description Optional server-authored posture note shown beside an enabled composer (e.g. continuing a Helm session in Console).
+             * Target Machine Name
+             * @description Friendly name of the machine that executes turns for this session.
              */
-            composer_notice?: string | null;
+            target_machine_name?: string | null;
+            /**
+             * Target Machine Online
+             * @description Live reachability of the target machine when known.
+             */
+            target_machine_online?: boolean | null;
+            /**
+             * Continuation Escalates Approval
+             * @description True when continuing from the app moves an ended terminal run into headless auto-approve with broader permissions.
+             * @default false
+             */
+            continuation_escalates_approval: boolean;
             /**
              * Composer Disabled Reason
              * @description User-facing reason the composer is disabled

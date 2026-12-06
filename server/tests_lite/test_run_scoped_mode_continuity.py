@@ -195,7 +195,31 @@ def test_ended_helm_projects_idle_composer_enabled_and_stays_in_history(tmp_path
     assert response.capabilities.composer_enabled is True
     assert response.capabilities.input_mode == "console"
     assert response.capabilities.can_start_turn is True
-    assert response.capabilities.composer_notice == "Continues in Console on cinder · auto-approve"
+    assert response.capabilities.target_machine_name == "cinder"
+    assert response.capabilities.target_machine_online is True
+    assert response.capabilities.continuation_escalates_approval is True
+
+    # An ended Helm session that already ran in explicit bypass mode does not escalate.
+    bypass_ids = _seed_helm_session(
+        store,
+        provider="antigravity",
+        device_id="cinder",
+        permission_mode="bypass",
+        ended=True,
+        now=now,
+    )
+    bypass_snapshot = store.read_session(session_id=bypass_ids["session_id"], owner_id=1)
+    assert bypass_snapshot["found"] is True
+    bypass_response = project_catalog_session_facts(
+        bypass_snapshot["facts"],
+        observed_at=now + timedelta(seconds=10),
+        canonical_heads=bypass_snapshot.get("heads") or [],
+        commit_seq=int(bypass_snapshot.get("commit_seq") or 0),
+    )
+    assert bypass_response.capabilities.composer_enabled is True
+    assert bypass_response.capabilities.target_machine_name == "cinder"
+    assert bypass_response.capabilities.target_machine_online is True
+    assert bypass_response.capabilities.continuation_escalates_approval is False
 
     # Command routing resolves to console_turn for the ended Helm session.
     with Session(bind=store.engine) as db:

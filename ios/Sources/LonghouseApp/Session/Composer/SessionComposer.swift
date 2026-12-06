@@ -230,6 +230,11 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     @State private var stopRingProgress: Double = 1
     @State private var stopArmTick = 0
     @State private var stopConfirmTick = 0
+    @AppStorage("longhouse.skipHeadlessApprovalConfirm") private var skipHeadlessApprovalConfirm = false
+    @State private var pendingApprovalConfirm = false
+    @State private var pendingApprovalIntent: String? = nil
+    @State private var rememberSkipApproval = false
+    @State private var approvalConfirmedSessionId: String? = nil
     let failedInputCount: Int
     let queuedInputCount: Int
     let queuedElsewhereCount: Int
@@ -359,11 +364,8 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             }
 
             if inputRowVisible {
-                if let notice = detail.composerNotice {
-                    Text(notice)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("session-composer-notice")
+                if pendingApprovalConfirm {
+                    headlessApprovalConfirmCard
                 }
                 let sendIsEnabled = detail.canSendLive
                     && detail.activePauseRequest == nil
@@ -428,7 +430,11 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         // a streaming turn refreshes its observed_at with every delta.
         .onChange(of: text) { _, _ in disarmStop() }
         .onChange(of: attachmentIsEmpty) { _, _ in disarmStop() }
-        .onChange(of: detail.id) { _, _ in disarmStop() }
+        .onChange(of: detail.id) { _, _ in
+            disarmStop()
+            pendingApprovalConfirm = false
+            pendingApprovalIntent = nil
+        }
         .onChange(of: detail.stateFacts.runId) { _, _ in disarmStop() }
         .onChange(of: stopLabel == nil) { _, unavailable in
             if unavailable { disarmStop() }
@@ -508,7 +514,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             // newline), Tab follows up after the running turn ends.
             .onKeyPress(keys: [.return], phases: .down) { press in
                 guard !press.modifiers.contains(.shift), detail.canSendLive, detail.activePauseRequest == nil else { return .ignored }
-                Task { await onSend(nil) }
+                triggerSend(intent: nil)
                 return .handled
             }
             .onKeyPress(keys: [.tab], phases: .down) { _ in
@@ -626,9 +632,84 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
 
     // MARK: Send
 
+    private var needsHeadlessApprovalConfirm: Bool {
+        detail.continuationEscalatesApproval
+            && !skipHeadlessApprovalConfirm
+            && approvalConfirmedSessionId != detail.id
+    }
+
+    private func triggerSend(intent: String?) {
+        if needsHeadlessApprovalConfirm {
+            pendingApprovalIntent = intent
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) {
+                pendingApprovalConfirm = true
+            }
+            return
+        }
+        Task { await onSend(intent) }
+    }
+
+    private var headlessApprovalConfirmCard: some View {
+        let machine = detail.targetMachineName ?? "this machine"
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Run on \(machine) without approval prompts?")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Ember.text)
+            Text("Your terminal run asked before running commands. Continuing from the app runs headless with auto-approve.")
+                .font(.caption)
+                .foregroundStyle(Ember.textSecondary)
+            Toggle("Don't ask again", isOn: $rememberSkipApproval)
+                .font(.caption)
+                .tint(Ember.gold)
+                .accessibilityIdentifier("session-approval-confirm-remember")
+            HStack(spacing: 8) {
+                Button {
+                    if rememberSkipApproval {
+                        skipHeadlessApprovalConfirm = true
+                    }
+                    approvalConfirmedSessionId = detail.id
+                    let intent = pendingApprovalIntent
+                    pendingApprovalConfirm = false
+                    pendingApprovalIntent = nil
+                    Task { await onSend(intent) }
+                } label: {
+                    Text("Send on \(machine)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Ember.textInverse)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Ember.goldFill, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("session-approval-confirm-send")
+
+                Button {
+                    pendingApprovalConfirm = false
+                    pendingApprovalIntent = nil
+                } label: {
+                    Text("Cancel")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Ember.textSecondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Ember.well, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("session-approval-confirm-cancel")
+            }
+        }
+        .padding(12)
+        .background(Ember.well, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Ember.gold.opacity(0.45), lineWidth: 1)
+        }
+        .accessibilityIdentifier("session-approval-confirm")
+    }
+
     private func sendButton(enabled: Bool) -> some View {
         Button {
-            Task { await onSend(nil) }
+            triggerSend(intent: nil)
         } label: {
             if isSending {
                 ProgressView()

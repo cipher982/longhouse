@@ -270,6 +270,8 @@ interface SessionChatProps {
   streamConnected?: boolean;
   editedFilesLabel?: string | null;
   editedFilesTitle?: string | null;
+  onOpenResume?: () => void;
+  onOpenBranch?: () => void;
 }
 
 export type SessionChatTarget = Pick<
@@ -286,7 +288,9 @@ export type SessionChatTarget = Pick<
   | "pending_background_agent_count"
   | "checklist"
   | "goal"
->;
+> & {
+  cwd?: string | null;
+};
 function newClientRequestId(): string {
   const randomUUID = globalThis.crypto?.randomUUID?.bind(globalThis.crypto);
   if (randomUUID) return `web-${randomUUID()}`;
@@ -786,6 +790,8 @@ export function SessionChat({
   streamConnected = false,
   editedFilesLabel = null,
   editedFilesTitle = null,
+  onOpenResume,
+  onOpenBranch,
 }: SessionChatProps) {
   const windowActivity = useWindowActivity();
   const activity = session.session_state.activity;
@@ -832,6 +838,33 @@ export function SessionChat({
   const [isInterrupting, setIsInterrupting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [blockedKeyboardSubmit, setBlockedKeyboardSubmit] = useState(false);
+  const [machinePopoverOpen, setMachinePopoverOpen] = useState(false);
+  const [pendingApprovalConfirm, setPendingApprovalConfirm] = useState(false);
+  const [rememberSkipApproval, setRememberSkipApproval] = useState(false);
+  const [approvalConfirmedForSession, setApprovalConfirmedForSession] = useState(false);
+  const machineChipWrapRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    setMachinePopoverOpen(false);
+    setPendingApprovalConfirm(false);
+    setApprovalConfirmedForSession(false);
+  }, [session.id]);
+  useEffect(() => {
+    if (!machinePopoverOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (target && machineChipWrapRef.current?.contains(target)) return;
+      setMachinePopoverOpen(false);
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setMachinePopoverOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [machinePopoverOpen]);
   useEffect(() => {
     if (selectedModelChoiceRef.current.sessionId !== session.id) {
       selectedModelChoiceRef.current = { sessionId: session.id, explicit: false };
@@ -2273,6 +2306,63 @@ export function SessionChat({
   const hasComposerContent =
     Boolean(draft.trim()) || composerAttachments.attachments.length > 0;
 
+  const readSkipHeadlessApprovalConfirm = () => {
+    try {
+      return window.localStorage.getItem("longhouse.skipHeadlessApprovalConfirm") === "1";
+    } catch {
+      return false;
+    }
+  };
+  const needsHeadlessApprovalConfirm = Boolean(
+    session.capabilities?.continuation_escalates_approval &&
+      !approvalConfirmedForSession &&
+      !readSkipHeadlessApprovalConfirm(),
+  );
+
+  const submitComposerNow = useCallback(async () => {
+    const message = draft.trim();
+    const pendingAttachments = composerAttachments.attachments;
+    const hasAttachments = pendingAttachments.length > 0;
+    if (!message && !hasAttachments) return;
+    if (isSubmitting || isComposerDisabled || isSendBlocked) return;
+    if (composerAttachments.isCompressing) return;
+
+    setDraft("");
+    setError(null);
+    setBlockedKeyboardSubmit(false);
+    setPendingApprovalConfirm(false);
+    setMachinePopoverOpen(false);
+    const attachmentArgs = pendingAttachments.map((attachment) => ({
+      blob: attachment.blob,
+      filename: attachment.filename,
+    }));
+    const replacementClientRequestId = editingPendingId;
+    const result = await handleManagedLocalSend(
+      message,
+      primaryIntent,
+      attachmentArgs,
+      {
+        replacementClientRequestId: replacementClientRequestId ?? undefined,
+        onPersisted: () => {
+          composerAttachments.clear();
+          setEditingPendingId(null);
+        },
+      },
+    );
+    if (result.kind === "local-persistence-failed") {
+      setDraft(message);
+    }
+  }, [
+    composerAttachments,
+    draft,
+    editingPendingId,
+    handleManagedLocalSend,
+    isComposerDisabled,
+    isSendBlocked,
+    isSubmitting,
+    primaryIntent,
+  ]);
+
   const handleSend = useCallback(
     async (e: FormEvent) => {
       e.preventDefault();
@@ -2284,41 +2374,38 @@ export function SessionChat({
       if (isSubmitting || isComposerDisabled || isSendBlocked) return;
       if (composerAttachments.isCompressing) return;
 
-      setDraft("");
-      setError(null);
-      setBlockedKeyboardSubmit(false);
-      const attachmentArgs = pendingAttachments.map((attachment) => ({
-        blob: attachment.blob,
-        filename: attachment.filename,
-      }));
-      const replacementClientRequestId = editingPendingId;
-      const result = await handleManagedLocalSend(
-        message,
-        primaryIntent,
-        attachmentArgs,
-        {
-          replacementClientRequestId: replacementClientRequestId ?? undefined,
-          onPersisted: () => {
-            composerAttachments.clear();
-            setEditingPendingId(null);
-          },
-        },
-      );
-      if (result.kind === "local-persistence-failed") {
-        setDraft(message);
+      if (needsHeadlessApprovalConfirm) {
+        setMachinePopoverOpen(false);
+        setPendingApprovalConfirm(true);
+        return;
       }
+
+      await submitComposerNow();
     },
     [
-      composerAttachments,
+      composerAttachments.attachments,
+      composerAttachments.isCompressing,
       draft,
-      editingPendingId,
-      handleManagedLocalSend,
       isComposerDisabled,
       isSendBlocked,
       isSubmitting,
-      primaryIntent,
+      needsHeadlessApprovalConfirm,
+      submitComposerNow,
     ],
   );
+
+  const handleConfirmHeadlessSend = useCallback(() => {
+    if (rememberSkipApproval) {
+      try {
+        window.localStorage.setItem("longhouse.skipHeadlessApprovalConfirm", "1");
+      } catch {
+        // Ignore storage restrictions; confirmation still applies for this session.
+      }
+    }
+    setApprovalConfirmedForSession(true);
+    setPendingApprovalConfirm(false);
+    void submitComposerNow();
+  }, [rememberSkipApproval, submitComposerNow]);
 
   const handleComposerPaste = useCallback(
     (e: React.ClipboardEvent) => {
@@ -3097,7 +3184,14 @@ export function SessionChat({
     session.session_state.mode === "console" ||
     (session.session_state.control.actions.send_input.state !== "available" &&
       session.session_state.control.actions.start_turn?.state === "available");
-  const composerNotice = session.capabilities?.composer_notice?.trim() || null;
+  const targetMachineName =
+    session.capabilities?.target_machine_name?.trim() ||
+    session.device_id?.trim() ||
+    null;
+  const targetMachineOnline = session.capabilities?.target_machine_online;
+  const showMachineChip = hasComposerToolbar && Boolean(targetMachineName);
+  const providerDisplayName =
+    session.provider ? session.provider.charAt(0).toUpperCase() + session.provider.slice(1) : "agent";
   // The dock's status line is always there, so nothing the agent does moves
   // it. With a toolbar and room beside it, it rides in the toolbar row instead
   // of a row of its own; at phone width, and when there is no toolbar, it
@@ -3280,7 +3374,7 @@ export function SessionChat({
             </span>
           ) : null}
         </>
-      ) : (
+      ) : showMachineChip ? null : (
         <span className="session-chat-composer__head-detail" title={composerState.text}>
           {composerState.text}
         </span>
@@ -3404,12 +3498,62 @@ export function SessionChat({
           )
         ) : (
           <>
-            {composerNotice ? (
+            {pendingApprovalConfirm ? (
               <div
-                className="session-chat-composer-notice"
-                data-testid="session-composer-notice"
+                className="session-approval-confirm"
+                role="alertdialog"
+                aria-label="Confirm headless auto-approve"
+                data-testid="session-approval-confirm"
               >
-                {composerNotice}
+                <div className="session-approval-confirm__title">
+                  Run on {targetMachineName || "this machine"} without approval prompts?
+                </div>
+                <p className="session-approval-confirm__copy">
+                  Your terminal run asked before running commands. Continuing from the app runs headless with auto-approve.
+                </p>
+                <div className="session-approval-confirm__actions">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={handleConfirmHeadlessSend}
+                    data-testid="session-approval-confirm-send"
+                  >
+                    Send on {targetMachineName || "machine"}
+                  </Button>
+                  {onOpenResume ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setPendingApprovalConfirm(false);
+                        onOpenResume();
+                      }}
+                      data-testid="session-approval-confirm-terminal"
+                    >
+                      Use terminal instead
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setPendingApprovalConfirm(false)}
+                    data-testid="session-approval-confirm-cancel"
+                  >
+                    Cancel
+                  </Button>
+                  <label className="session-approval-confirm__remember">
+                    <input
+                      type="checkbox"
+                      checked={rememberSkipApproval}
+                      onChange={(event) => setRememberSkipApproval(event.target.checked)}
+                      data-testid="session-approval-confirm-remember"
+                    />
+                    Don&apos;t ask again
+                  </label>
+                </div>
               </div>
             ) : null}
             {blockedKeyboardSubmit ? (
@@ -3461,6 +3605,98 @@ export function SessionChat({
                     data-testid="session-chat-composer-toolbar"
                   >
                     {composerAttachButton}
+                    {showMachineChip ? (
+                      <div ref={machineChipWrapRef}>
+                        <button
+                          type="button"
+                          className="session-machine-chip"
+                          data-testid="session-machine-chip"
+                          aria-haspopup="dialog"
+                          aria-expanded={machinePopoverOpen}
+                          onClick={() => setMachinePopoverOpen((open) => !open)}
+                          title={`Runs on ${targetMachineName}`}
+                        >
+                          <span
+                            className={`session-machine-chip__dot${
+                              targetMachineOnline === true
+                                ? " session-machine-chip__dot--online"
+                                : targetMachineOnline === false
+                                  ? " session-machine-chip__dot--offline"
+                                  : ""
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span>{targetMachineName}</span>
+                          {!isMobileComposer && targetMachineOnline === false ? (
+                            <span className="session-machine-chip__state">asleep</span>
+                          ) : null}
+                        </button>
+                        {machinePopoverOpen ? (
+                          <div
+                            className="session-machine-popover"
+                            role="dialog"
+                            aria-label="Where this session runs"
+                            data-testid="session-machine-popover"
+                          >
+                            <div className="session-machine-popover__head">
+                              Where this runs
+                            </div>
+                            <p className="session-machine-popover__copy">
+                              <strong>{targetMachineName}</strong>
+                              {targetMachineOnline === true
+                                ? " (awake)"
+                                : targetMachineOnline === false
+                                  ? " (asleep)"
+                                  : ""}{" "}
+                              holds this {providerDisplayName} conversation
+                              {session.cwd ? (
+                                <>
+                                  {" "}
+                                  and working tree at <code>{session.cwd}</code>
+                                </>
+                              ) : null}
+                              , so replies continue the same thread in place.
+                            </p>
+                            {onOpenResume || onOpenBranch ? (
+                              <div className="session-machine-popover__actions">
+                                {onOpenResume ? (
+                                  <button
+                                    type="button"
+                                    className="session-machine-popover__action"
+                                    data-testid="session-machine-popover-resume"
+                                    onClick={() => {
+                                      setMachinePopoverOpen(false);
+                                      onOpenResume();
+                                    }}
+                                  >
+                                    <span>Show terminal resume command</span>
+                                    <small>
+                                      Reopen interactively in your terminal on {targetMachineName}
+                                    </small>
+                                  </button>
+                                ) : null}
+                                {onOpenBranch ? (
+                                  <button
+                                    type="button"
+                                    className="session-machine-popover__action"
+                                    data-testid="session-machine-popover-branch"
+                                    onClick={() => {
+                                      setMachinePopoverOpen(false);
+                                      onOpenBranch();
+                                    }}
+                                  >
+                                    <span>Branch conversation</span>
+                                    <small>
+                                      Fork from here into a separate session on {targetMachineName}
+                                    </small>
+                                  </button>
+                                ) : null}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
                     {statusInToolbar ? composerStatusLine : null}
                     <ModelPicker
                       deviceId={session.device_id}

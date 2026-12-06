@@ -5526,4 +5526,104 @@ describe("SessionChat composer status", () => {
       ),
     ).toContain("web-swept-1");
   });
+
+  it("shows a machine chip popover and confirms once before escalating an ended terminal run", async () => {
+    window.localStorage.removeItem("longhouse.skipHeadlessApprovalConfirm");
+    const user = userEvent.setup();
+    const sentPayloads: string[] = [];
+    requestMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (String(path).endsWith("/lock")) {
+        return Promise.resolve({ locked: false, fork_available: false });
+      }
+      if (String(path).endsWith("/inputs") && !init) {
+        return Promise.resolve([]);
+      }
+      if (String(path).endsWith("/input") && init?.method === "POST") {
+        sentPayloads.push(String(init.body ?? ""));
+        return Promise.resolve({
+          outcome: "sent",
+          input_id: 99,
+          intent: "auto",
+          client_request_id: "web-confirm-1",
+          queued: [],
+        });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+
+    const onOpenResume = vi.fn();
+    const onOpenBranch = vi.fn();
+    const endedHelm = makeSession({
+      id: "sess-ended-helm",
+      provider: "antigravity",
+      device_id: "cinder",
+      cwd: "/Users/davidrose/git/me",
+      capabilities: {
+        composer_enabled: true,
+        input_mode: "console",
+        can_start_turn: true,
+        can_send_input: true,
+        target_machine_name: "cinder",
+        target_machine_online: true,
+        continuation_escalates_approval: true,
+      },
+      session_state: {
+        ...makeSession().session_state,
+        mode: "helm",
+        run: {
+          id: "run-ended-1",
+          lifecycle: "ended",
+          started_at: "2026-12-05T10:00:00Z",
+          ended_at: "2026-12-05T10:41:00Z",
+          end_reason: "user_closed",
+        },
+        control: {
+          ownership: "owned",
+          connection: "disconnected",
+          actions: {
+            start_turn: { state: "available" },
+            send_input: { state: "unavailable", reason: "run_ended" },
+            interrupt: { state: "unavailable", reason: "run_ended" },
+            terminate: { state: "unavailable", reason: "run_ended" },
+            reattach: { state: "unavailable", reason: "run_ended" },
+            resume: { state: "available" },
+            branch: { state: "available" },
+          },
+        },
+      },
+    });
+
+    renderSessionChat({
+      chatMode: "managed_local",
+      session: endedHelm,
+      onOpenResume,
+      onOpenBranch,
+    });
+
+    // No prose notice; structured static machine chip opens popover with Resume and Branch.
+    expect(screen.queryByTestId("session-composer-notice")).toBeNull();
+    const machineChip = screen.getByTestId("session-machine-chip");
+    expect(machineChip).toHaveTextContent("cinder");
+    await user.click(machineChip);
+    const popover = screen.getByTestId("session-machine-popover");
+    expect(popover).toHaveTextContent("/Users/davidrose/git/me");
+    await user.click(screen.getByTestId("session-machine-popover-branch"));
+    expect(onOpenBranch).toHaveBeenCalledTimes(1);
+
+    // First send shows inline confirmation without sending yet.
+    const textbox = screen.getByRole("textbox", { name: "Next instruction" });
+    await user.type(textbox, "check Flying Blue dates");
+    await user.click(screen.getByRole("button", { name: /send/i }));
+    expect(sentPayloads).toHaveLength(0);
+    const confirmCard = screen.getByTestId("session-approval-confirm");
+    expect(confirmCard).toHaveTextContent("Run on cinder without approval prompts?");
+    expect(textbox).toHaveValue("check Flying Blue dates");
+
+    // Checking "Don't ask again" and confirming sends the drafted prompt and stores the preference.
+    await user.click(screen.getByTestId("session-approval-confirm-remember"));
+    await user.click(screen.getByTestId("session-approval-confirm-send"));
+    await waitFor(() => expect(sentPayloads).toHaveLength(1));
+    expect(window.localStorage.getItem("longhouse.skipHeadlessApprovalConfirm")).toBe("1");
+    expect(screen.queryByTestId("session-approval-confirm")).toBeNull();
+  });
 });

@@ -17,10 +17,9 @@ function makeEndedHelmSession(startTurnState: "available" | "unavailable", start
     capabilities: {
       composer_enabled: startTurnState === "available",
       composer_placeholder: "Message",
-      composer_notice:
-        startTurnState === "available"
-          ? "Continues in Console on cinder · auto-approve"
-          : null,
+      target_machine_name: startTurnState === "available" ? "cinder" : null,
+      target_machine_online: startTurnState === "available" ? true : null,
+      continuation_escalates_approval: startTurnState === "available",
       composer_disabled_reason:
         startTurnState === "available"
           ? null

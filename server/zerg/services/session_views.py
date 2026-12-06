@@ -98,7 +98,7 @@ def build_session_capabilities_response(
         raise RuntimeError("capability_flags is required; the kernel adapter must build them")
     host_label = None
     if session is not None:
-        host_label = str(getattr(session, "device_id", "") or "").strip() or None
+        host_label = str(getattr(session, "device_name", "") or "").strip() or str(getattr(session, "device_id", "") or "").strip() or None
     lifecycle = session_state.disposition.state
     host_state = session_state.host.state
     capability_display = build_session_capability_display(
@@ -140,6 +140,8 @@ def build_session_capabilities_response(
     composer_enabled = False if launch_failed else input_presentation.composer_enabled
     composer_disabled_reason = "Launch failed." if launch_failed else input_presentation.composer_disabled_reason
     send_disabled_reason = "read_only" if launch_failed else input_presentation.send_disabled_reason
+    console_send = input_presentation.input_mode == "console"
+    machine_online = True if host_state_norm == "online" else False if host_state_norm in {"offline", "stale", "lost"} else None
     return SessionCapabilitiesResponse(
         live_control_available=False if launch_failed else effective_live_control,
         host_reattach_available=effective_host_reattach,
@@ -153,7 +155,14 @@ def build_session_capabilities_response(
         default_input_intent=input_presentation.default_input_intent,
         composer_enabled=composer_enabled,
         composer_placeholder=input_presentation.composer_placeholder,
-        composer_notice=None if launch_failed else input_presentation.composer_notice,
+        target_machine_name=host_label if session_mode in {"helm", "console"} or composer_enabled else None,
+        target_machine_online=machine_online if session_mode in {"helm", "console"} or composer_enabled else None,
+        continuation_escalates_approval=_continuation_escalates_approval(
+            session=session,
+            session_state=session_state,
+            console_send=console_send,
+            send_available=composer_enabled,
+        ),
         composer_disabled_reason=composer_disabled_reason,
         send_disabled_reason=send_disabled_reason,
         control_label=(kernel_capabilities.control_label if kernel_capabilities is not None else None),
@@ -364,12 +373,33 @@ def _control_unavailable_sentence(session_state: SessionStateFacts) -> str:
     return "Longhouse can't confirm the control link to this session right now."
 
 
+def _continuation_escalates_approval(
+    *,
+    session: Any | None = None,
+    permission_mode: str | None = None,
+    permission_mode_source: str | None = None,
+    session_state: SessionStateFacts,
+    console_send: bool,
+    send_available: bool,
+) -> bool:
+    """True when sending transitions an ended terminal run into higher headless permissions."""
+
+    if not (send_available and console_send and session_state.mode == "helm"):
+        return False
+    mode = permission_mode if permission_mode is not None else getattr(session, "permission_mode", None)
+    source = permission_mode_source if permission_mode_source is not None else getattr(session, "permission_mode_source", None)
+    return not (str(mode or "").strip().lower() == "bypass" and bool(str(source or "").strip()))
+
+
 def project_compat_capabilities_from_state(
     capabilities: SessionCapabilitiesResponse,
     session_state: SessionStateFacts,
     *,
     provider: str | None = None,
     host_label: str | None = None,
+    machine_online: bool | None = None,
+    permission_mode: str | None = None,
+    permission_mode_source: str | None = None,
 ) -> SessionCapabilitiesResponse:
     """Keep old capability aliases read-only and derived from action facts."""
 
@@ -443,12 +473,26 @@ def project_compat_capabilities_from_state(
     resolved_input_mode = (
         "console" if console_send and send_available else "live" if send_available else "offline" if control_offline else "read_only"
     )
-    resolved_composer_notice = capabilities.composer_notice if send_available else None
-    if send_available and console_send and not console and not resolved_composer_notice:
-        target_machine = (host_label or "").strip()
-        resolved_composer_notice = (
-            f"Continues in Console on {target_machine} · auto-approve" if target_machine else "Continues in Console · auto-approve"
+    resolved_target_machine = (host_label or "").strip() or capabilities.target_machine_name
+    if machine_online is not None:
+        resolved_machine_online: bool | None = bool(machine_online)
+    elif session_state.host.state == "online":
+        resolved_machine_online = True
+    elif session_state.host.state in {"offline", "stale", "lost"}:
+        resolved_machine_online = False
+    else:
+        resolved_machine_online = capabilities.target_machine_online
+    resolved_escalates = (
+        _continuation_escalates_approval(
+            permission_mode=permission_mode,
+            permission_mode_source=permission_mode_source,
+            session_state=session_state,
+            console_send=console_send,
+            send_available=send_available,
         )
+        if (permission_mode is not None or permission_mode_source is not None or not capabilities.continuation_escalates_approval)
+        else (capabilities.continuation_escalates_approval and send_available and console_send and not console)
+    )
     return capabilities.model_copy(
         update={
             "live_control_available": False if console_send else send_available,
@@ -485,7 +529,9 @@ def project_compat_capabilities_from_state(
             "input_mode": resolved_input_mode,
             "default_input_intent": "auto" if send_available else "none",
             "composer_enabled": send_available,
-            "composer_notice": resolved_composer_notice,
+            "target_machine_name": resolved_target_machine if owned or send_available else None,
+            "target_machine_online": resolved_machine_online if owned or send_available else None,
+            "continuation_escalates_approval": resolved_escalates,
             "composer_disabled_reason": composer_disabled_reason,
             "send_disabled_reason": capabilities.send_disabled_reason if launch_blocked else disabled_reason,
             "control_label": (
@@ -573,9 +619,17 @@ class SessionCapabilitiesResponse(BaseModel):
     )
     composer_enabled: bool = Field(False, description="True when clients should render an enabled composer")
     composer_placeholder: str = Field("Type a message...", description="Default composer placeholder text")
-    composer_notice: Optional[str] = Field(
+    target_machine_name: Optional[str] = Field(
         None,
-        description="Optional server-authored posture note shown beside an enabled composer (e.g. continuing a Helm session in Console).",
+        description="Friendly name of the machine that executes turns for this session.",
+    )
+    target_machine_online: Optional[bool] = Field(
+        None,
+        description="Live reachability of the target machine when known.",
+    )
+    continuation_escalates_approval: bool = Field(
+        False,
+        description="True when continuing from the app moves an ended terminal run into headless auto-approve with broader permissions.",
     )
     composer_disabled_reason: Optional[str] = Field(None, description="User-facing reason the composer is disabled")
     send_disabled_reason: Optional[SendDisabledReason] = Field(

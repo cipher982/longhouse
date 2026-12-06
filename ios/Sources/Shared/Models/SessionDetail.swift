@@ -8,7 +8,9 @@ struct SessionCapabilities: Codable, Sendable {
     let canSteerActiveTurn: Bool?
     let defaultInputIntent: String?
     let composerPlaceholder: String?
-    let composerNotice: String?
+    let targetMachineName: String?
+    let targetMachineOnline: Bool?
+    let continuationEscalatesApproval: Bool?
     /// The server's sentence for why sending is unavailable
     /// (`_control_unavailable_sentence`). Rendered verbatim.
     let composerDisabledReason: String?
@@ -19,7 +21,9 @@ struct SessionCapabilities: Codable, Sendable {
         canSteerActiveTurn: Bool? = nil,
         defaultInputIntent: String? = nil,
         composerPlaceholder: String? = nil,
-        composerNotice: String? = nil,
+        targetMachineName: String? = nil,
+        targetMachineOnline: Bool? = nil,
+        continuationEscalatesApproval: Bool? = nil,
         composerDisabledReason: String? = nil,
         attachImages: Bool? = nil
     ) {
@@ -27,7 +31,9 @@ struct SessionCapabilities: Codable, Sendable {
         self.canSteerActiveTurn = canSteerActiveTurn
         self.defaultInputIntent = defaultInputIntent
         self.composerPlaceholder = composerPlaceholder
-        self.composerNotice = composerNotice
+        self.targetMachineName = targetMachineName
+        self.targetMachineOnline = targetMachineOnline
+        self.continuationEscalatesApproval = continuationEscalatesApproval
         self.composerDisabledReason = composerDisabledReason
         self.attachImages = attachImages
     }
@@ -127,10 +133,20 @@ struct SessionDetail: Codable, Identifiable, Sendable {
             || (!stateFacts.sendInput.isAvailable && stateFacts.startTurn?.isAvailable == true)
     }
 
-    var composerNotice: String? {
-        guard canSendLive else { return nil }
-        let trimmed = capabilities.composerNotice?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? nil : trimmed
+    var targetMachineName: String? {
+        for candidate in [capabilities.targetMachineName, homeLabel, deviceId] {
+            let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
+    }
+
+    var targetMachineOnline: Bool? {
+        capabilities.targetMachineOnline
+    }
+
+    var continuationEscalatesApproval: Bool {
+        canSendLive && capabilities.continuationEscalatesApproval == true
     }
 
     /// The archive is still converging with a live/catalog session. This is a

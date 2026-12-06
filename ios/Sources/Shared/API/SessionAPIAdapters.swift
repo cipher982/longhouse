@@ -23,7 +23,9 @@ extension APISessionCapabilitiesResponse {
             canSteerActiveTurn: canSteerActiveTurn,
             defaultInputIntent: defaultInputIntent,
             composerPlaceholder: composerPlaceholder,
-            composerNotice: composerNotice,
+            targetMachineName: targetMachineName,
+            targetMachineOnline: targetMachineOnline,
+            continuationEscalatesApproval: continuationEscalatesApproval,
             composerDisabledReason: composerDisabledReason,
             attachImages: attachImages
         )
