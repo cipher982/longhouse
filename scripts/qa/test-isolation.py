@@ -115,6 +115,10 @@ ANONYMOUS_LIVE = {"qa-landing-live"}
 # the binary from the runtime image under test (.github/actions/hosted-live-qa).
 ENGINE_BINARY_TARGETS = {"hosted-shipper-mixed-bench"}
 GUEST_ENGINE_BINARY = "/opt/longhouse-engine-under-test"
+# The fixture target that runs the previous release's `longhouse` and `longhouse-engine` (downloaded by the host,
+# since the guest has no network) against this checkout's server: `make engine-compat`.
+PREVIOUS_RELEASE_TARGET = "test-engine-compat"
+GUEST_PREVIOUS_RELEASE = "/opt/previous-release"
 FIXTURE_SETTINGS = {
     "ARGS",
     "UNIVERSAL_PROVIDER",
@@ -905,6 +909,16 @@ def run_container(args: argparse.Namespace, options: dict[str, str]) -> int:
         raise ValueError(
             "custom images and credentials require the explicit --live lane"
         )
+    if (args.target == PREVIOUS_RELEASE_TARGET) != (args.previous_release is not None):
+        raise ValueError(
+            f"{PREVIOUS_RELEASE_TARGET} needs --previous-release DIR (the released binaries to test), and nothing else takes it: run `make engine-compat`"
+        )
+    if args.previous_release is not None:
+        if args.live or not args.previous_release.is_dir() or args.previous_release.is_symlink():
+            raise ValueError(f"--previous-release {args.previous_release} is not a directory")
+        for entry in args.previous_release.iterdir():
+            if not entry.is_file() or entry.is_symlink():
+                raise ValueError(f"--previous-release holds {entry.name}, which is not a regular file")
     if args.engine_binary is not None:
         if not args.live or args.target not in ENGINE_BINARY_TARGETS:
             raise ValueError(
@@ -1008,6 +1022,8 @@ def run_container(args: argparse.Namespace, options: dict[str, str]) -> int:
         env.update(credentials)
         if args.engine_binary is not None:
             env["LONGHOUSE_ENGINE_BIN"] = GUEST_ENGINE_BINARY
+        if args.previous_release is not None:
+            env["LONGHOUSE_PREVIOUS_RELEASE_DIR"] = GUEST_PREVIOUS_RELEASE
         env["LONGHOUSE_TEST_COMMAND"] = json.dumps(make_command(args, options))
         configuration = io.BytesIO()
         with tarfile.open(fileobj=configuration, mode="w") as archive_config:
@@ -1035,6 +1051,17 @@ def run_container(args: argparse.Namespace, options: dict[str, str]) -> int:
                 member.mode = 0o755
                 with args.engine_binary.open("rb") as binary:
                     archive_config.addfile(member, binary)
+            if args.previous_release is not None:
+                directory = tarfile.TarInfo(Path(GUEST_PREVIOUS_RELEASE).name)
+                directory.type = tarfile.DIRTYPE
+                directory.mode = 0o755
+                archive_config.addfile(directory)
+                for entry in sorted(args.previous_release.iterdir()):
+                    member = tarfile.TarInfo(f"{directory.name}/{entry.name}")
+                    member.size = entry.stat().st_size
+                    member.mode = 0o755
+                    with entry.open("rb") as binary:
+                        archive_config.addfile(member, binary)
         docker(
             "create",
             "--init",
@@ -1227,7 +1254,7 @@ def remote_requested(args: argparse.Namespace) -> bool:
     return (
         os.environ.get("LONGHOUSE_TEST_REMOTE") == "1"
         and not os.environ.get("CI")
-        and not (args.live or args.command or args.image or args.credentials or args.engine_binary or args.set)
+        and not (args.live or args.command or args.image or args.credentials or args.engine_binary or args.previous_release or args.set)
     )
 
 
@@ -1265,6 +1292,11 @@ def main() -> int:
         "--engine-binary",
         type=Path,
         help="live shipper bench only: run this longhouse-engine (the runtime image's own) instead of building one",
+    )
+    parser.add_argument(
+        "--previous-release",
+        type=Path,
+        help=f"{PREVIOUS_RELEASE_TARGET} only: a directory of the previous release's binaries to run against this checkout's server",
     )
     parser.add_argument(
         "--set",

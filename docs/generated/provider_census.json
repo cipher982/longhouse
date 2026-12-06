@@ -940,6 +940,18 @@
       ]
     },
     {
+      "path": "scripts/qa/engine_compat_receipt.py",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "scripts/qa/opencode-console-product-e2e.py",
       "providers": [
         "cursor",
@@ -1180,7 +1192,9 @@
         "claude",
         "codex",
         "cursor",
-        "opencode"
+        "omp",
+        "opencode",
+        "pi"
       ]
     },
     {

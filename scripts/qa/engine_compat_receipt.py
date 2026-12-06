@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """Write the per-commit receipt of the previous-release engine smoke.
 
-`make engine-compat` ships a transcript with the newest released engine against
-the candidate server built from this commit (release-rings.md change 5). CI
-uploads this receipt as the artifact `engine-compat-<sha>`, and
-`make promote-production` refuses a commit that has no receipt saying `passed`
-(scripts/ops/promotion_gates.py): the server keeps accepting the engine users
-already run before the new-tenant default moves.
+`make engine-compat` runs the newest released `longhouse` and `longhouse-engine`
+against the candidate server built from this commit (release-rings.md): a
+transcript shipped for every launch-tier provider, then Helm launch, send and
+interrupt for each provider and a Console turn through the Runtime Host, all
+against scripted provider binaries. The Release workflow records this receipt in
+the CI receipt store as `engine-compat/<sha>`, and the Promote User Tenants
+workflow refuses a commit that has no receipt saying `passed`
+(scripts/ops/promote_user_tenants.py): the server keeps working for the engines
+users already run before their tenants move.
 
-The result is derived from the test report, never from an exit code alone. A run
-whose tests were all skipped exits 0 and proves nothing, so `passed` needs at
-least one executed test and no failure, error or skip. A commit with no previous
-release for this platform is recorded as `skipped`, which no promotion accepts.
+The result is derived from the reports, never from an exit code alone. A run
+whose tests were all skipped exits 0 and proves nothing, so `passed` needs the
+shipping report to show an executed, unskipped test for each launch-tier provider,
+and the lifecycle log to show each required scenario's own line. A commit with no
+previous release for this platform is recorded as `skipped`, which no promotion
+accepts.
 
 Exit 0 when a receipt was written with result passed or skipped, 1 otherwise.
 """
@@ -29,9 +34,31 @@ from datetime import timezone
 from pathlib import Path
 from typing import Any
 
-SCHEMA = "longhouse.engine-compat.v1"
+SCHEMA = "longhouse.engine-compat.v2"
 # What the smoke runs; recorded so a reader knows what "passed" covers.
-TEST = "server/tests/integration/test_shipper_e2e.py::TestClaudeShipping"
+TEST = "server/tests/integration/test_shipper_e2e.py (shipping) + scripts/ci/managed-launch-lifecycle-smoke.sh (control)"
+# A shipping test for each launch-tier provider (schemas/managed_providers.yml support_tier: launch) must have run and
+# passed. A provider is covered by a test whose id contains the marker; the server tests assert every launch-tier
+# provider has one (test_every_launch_tier_provider_has_a_shipping_fixture).
+SHIPPING_COVERAGE = {
+    "claude": "TestClaudeShipping",
+    "codex": "TestCodexShipping",
+    "opencode": "TestOpenCodeSQLiteShipping",
+    "antigravity": "TestGeminiShipping",
+    "cursor": "test_golden_transcript_ships_and_is_served[cursor]",
+    "pi": "test_golden_transcript_ships_and_is_served[pi]",
+    "omp": "test_golden_transcript_ships_and_is_served[omp]",
+}
+# The lifecycle smoke prints one `ok:` line per scenario it proved; each must appear in the log.
+LIFECYCLE_SCENARIOS = {
+    "codex send and interrupt": "ok: Codex send, interrupt, and canonical owned run reached terminal",
+    "opencode send and interrupt": "ok: OpenCode send, interrupt, terminate, and canonical owned run reached terminal",
+    "claude send and interrupt": "ok: Claude send, interrupt, and canonical owned run reached terminal",
+    "cursor send and interrupt": "ok: Cursor send, interrupt, terminate, and canonical owned run reached terminal",
+    "claude console turn": "ok: claude Console turn started through the Runtime Host and completed",
+    "codex console turn": "ok: codex Console turn started through the Runtime Host and completed",
+}
+LIFECYCLE_DONE = "managed launch lifecycle smoke passed (engine-compat"
 
 
 class NotPassed(Exception):
@@ -47,8 +74,25 @@ def junit_counts(path: Path) -> dict[str, int]:
     }
 
 
+def passed_test_ids(path: Path) -> list[str]:
+    """`classname::name` of every testcase in the report that ran and neither failed, errored nor skipped."""
+    root = ET.parse(path).getroot()
+    ids = []
+    for case in root.iter("testcase"):
+        if any(case.find(tag) is not None for tag in ("failure", "error", "skipped")):
+            continue
+        ids.append(f"{case.get('classname', '')}::{case.get('name', '')}")
+    return ids
+
+
 def build_receipt(
-    *, metadata: dict[str, Any], junit: Path | None, source_sha: str, now: datetime, environ: dict[str, str]
+    *,
+    metadata: dict[str, Any],
+    junit: Path | None,
+    lifecycle_log: Path | None,
+    source_sha: str,
+    now: datetime,
+    environ: dict[str, str],
 ) -> dict[str, Any]:
     receipt: dict[str, Any] = {
         "schema": SCHEMA,
@@ -69,23 +113,37 @@ def build_receipt(
         if not metadata.get(key):
             raise NotPassed(f"the downloaded engine's metadata has no {key}")
     if junit is None or not junit.exists():
-        raise NotPassed("no test report: the smoke did not run")
+        raise NotPassed("no shipping report: the shipping smoke did not run")
     counts = junit_counts(junit)
     if counts["tests"] < 1 or counts["failures"] or counts["errors"] or counts["skipped"]:
-        raise NotPassed(f"the smoke did not pass cleanly: {counts}")
+        raise NotPassed(f"the shipping smoke did not pass cleanly: {counts}")
+    passed = passed_test_ids(junit)
+    uncovered = [provider for provider, marker in SHIPPING_COVERAGE.items() if not any(marker in test for test in passed)]
+    if uncovered:
+        raise NotPassed(f"no passing shipping test for launch-tier provider(s): {', '.join(uncovered)}")
+    if lifecycle_log is None or not lifecycle_log.exists():
+        raise NotPassed("no lifecycle log: the steer, send and Console turn smoke did not run")
+    log = lifecycle_log.read_text(encoding="utf-8", errors="replace")
+    missing = [name for name, line in LIFECYCLE_SCENARIOS.items() if line not in log]
+    if missing or LIFECYCLE_DONE not in log:
+        raise NotPassed(f"the lifecycle smoke did not prove: {', '.join(missing) or 'its final line'}")
     return {
         **receipt,
         "result": "passed",
         "previous_release_tag": metadata["previous_release_tag"],
         "previous_engine": {key: metadata[key] for key in ("asset", "platform", "engine_sha256")},
+        "previous_facade_sha256": metadata.get("facade_sha256"),
         "counts": counts,
+        "shipping_providers": sorted(SHIPPING_COVERAGE),
+        "lifecycle_scenarios": sorted(LIFECYCLE_SCENARIOS),
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--metadata", type=Path, required=True, help="Written by download_previous_engine.py --metadata.")
-    parser.add_argument("--junit", type=Path, help="pytest --junitxml report of the smoke (not needed when it was skipped).")
+    parser.add_argument("--junit", type=Path, help="pytest --junitxml report of the shipping smoke (not needed when it was skipped).")
+    parser.add_argument("--lifecycle-log", type=Path, help="Output of the lifecycle smoke (not needed when it was skipped).")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source-sha", help="Defaults to the checkout's HEAD.")
     args = parser.parse_args(argv)
@@ -96,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
         receipt = build_receipt(
             metadata=json.loads(args.metadata.read_text(encoding="utf-8")),
             junit=args.junit,
+            lifecycle_log=args.lifecycle_log,
             source_sha=source_sha,
             now=datetime.now(timezone.utc),
             environ=dict(os.environ),

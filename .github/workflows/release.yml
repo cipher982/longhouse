@@ -12,14 +12,18 @@ run-name: Release ${{ inputs.sha || github.sha }}
 #   plan ──> build ──┬─> archive                  immutable OCI copy, off the critical path
 #                    ├─> dogfood                  fast lane: deploy + smoke on david010 at once
 #                    ├─> canary                   deploy + smoke on HOSTED_CANARY_SUBDOMAIN
-#                    └─> qa                       Hosted Live QA on HOSTED_QA_SUBDOMAIN, for a sensitive range
+#                    ├─> qa                       Hosted Live QA on HOSTED_QA_SUBDOMAIN, for a sensitive range
+#                    └─> engine-compat            the previous released engine and facade against this server, for a
+#                                                 sensitive range (or -f engine_compat=true); gates nothing here
 #                          └──────> dogfood-gated schema lane: after the canary (and QA, and Terminal Truth)
 #
 # Gates (scripts/ops/release_plan.py): never backwards or sideways, nothing to do when no runtime input changed; a
 # schema range (dogfood-sensitive-paths.toml schema_paths, or a catalogd *_GENERATION marker) waits in Plan for green
 # CI on the exact SHA and takes the gated lane. A red main after a fast deploy is fixed forward (ship watch and the
-# CI fixer); the control plane rolls back an image that fails readiness. The production tenant (longhouse.ai) is
-# dark; when it launches, a deploy job for it is added here.
+# CI fixer); the control plane rolls back an image that fails readiness. User tenants never move from here: they move
+# only through the manual Promote User Tenants workflow (promote-user-tenants.yml), which requires, for the exact SHA,
+# green CI, a passed Hosted Live QA receipt and a passed engine-compat receipt (both recorded by this workflow), a
+# soak on dogfood, and a health check after each tenant.
 #
 # One release at a time, never cancelled mid-run. GitHub keeps only the newest pending run, so a newer push replaces
 # a waiting one (it contains it); dogfood refuses any SHA that does not contain what david010 serves.
@@ -27,6 +31,8 @@ run-name: Release ${{ inputs.sha || github.sha }}
 # Starts on every push to main, or by hand:
 #   gh workflow run release.yml -f sha=<full sha>                canary only (green CI required)
 #   gh workflow run release.yml -f sha=<full sha> -f dogfood=true
+# Qualify a commit for a user-tenant promotion (canary only, with both receipts the promotion requires):
+#   gh workflow run release.yml -f sha=<full sha> -f qa=true -f engine_compat=true
 # Roll back dogfood to an earlier commit (see RELEASE.md, "Rollback" before a migration-bearing range):
 #   gh workflow run release.yml -f sha=<previous full sha> -f dogfood=true -f rollback=true
 
@@ -53,6 +59,11 @@ on:
         default: false
       qa:
         description: "Run Hosted Live QA even when the range is not sensitive"
+        required: false
+        type: boolean
+        default: false
+      engine_compat:
+        description: "Run the engine-compat check (previous released engine against this server) even when the range is not sensitive"
         required: false
         type: boolean
         default: false
@@ -346,6 +357,11 @@ jobs:
       QA_INSTANCE_SUBDOMAIN: ${{ vars.HOSTED_QA_SUBDOMAIN }}
       QA_ARGS_BASE: "https://${{ vars.HOSTED_QA_SUBDOMAIN }}.longhouse.ai"
       DEPLOY_CANARY_SUBDOMAIN: ${{ vars.HOSTED_CANARY_SUBDOMAIN }}
+      CI_RECEIPTS_S3_ENDPOINT: ${{ secrets.CI_RECEIPTS_S3_ENDPOINT }}
+      CI_RECEIPTS_S3_BUCKET: ${{ secrets.CI_RECEIPTS_S3_BUCKET }}
+      CI_RECEIPTS_S3_PREFIX: ${{ secrets.CI_RECEIPTS_S3_PREFIX }}
+      CI_RECEIPTS_S3_ACCESS_KEY_ID: ${{ secrets.CI_RECEIPTS_S3_ACCESS_KEY_ID }}
+      CI_RECEIPTS_S3_SECRET_ACCESS_KEY: ${{ secrets.CI_RECEIPTS_S3_SECRET_ACCESS_KEY }}
     steps:
       # The commit under test supplies the tests; the commit this workflow runs from supplies the tooling.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -359,6 +375,7 @@ jobs:
             .github/actions/hosted-live-qa
             scripts/lib/hosted-instance.sh
             scripts/ci/wait-for-http.sh
+            scripts/ops/ci_receipts.py
             scripts/ops/image-build-identity.py
             scripts/ops/release-artifacts.py
             scripts/ops/release_health.py
@@ -375,6 +392,17 @@ jobs:
           sha: ${{ needs.plan.outputs.sha }}
           image_ref: ${{ needs.build.outputs.ref }}
           source_workflow: Release
+      # The verdict for this exact commit, read by the Promote User Tenants workflow (a user-tenant promotion
+      # needs `passed`). Recorded for every verdict so a superseded run is visible as such, never as a pass.
+      - name: Record the Hosted Live QA verdict
+        if: always() && steps.qa.outputs.verdict != ''
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+          VERDICT: ${{ steps.qa.outputs.verdict }}
+        run: |
+          jq -n --arg sha "$SHA" --arg verdict "$VERDICT" '{schema: "longhouse.hosted-qa-verdict.v1", sha: $sha, verdict: $verdict}' \
+            > "$RUNNER_TEMP/receipt.json"
+          python3 .qa-tools/scripts/ops/ci_receipts.py put hosted-qa "$SHA" "$RUNNER_TEMP/receipt.json"
       # QA gates nothing on the fast lane, so a failure would otherwise sit in a red job nobody opens. Say so in the
       # run summary and raise an ops alert row (best effort).
       - name: Report a QA failure
@@ -389,6 +417,51 @@ jobs:
             --body "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
         env:
           NEEDS_SHA: ${{ needs.plan.outputs.sha }}
+
+  engine-compat:
+    name: "Engine compatibility"
+    needs: plan
+    # The previous released engine and facade (what users' Machine Agents run while they lag the server) against the
+    # server built from this commit: shipping for each launch-tier provider, send/interrupt, a Console turn. It gates
+    # nothing here, dogfood included; a user-tenant promotion refuses a commit without its passed receipt. It needs no
+    # image: the server runs from the checkout inside the isolated test container.
+    if: >-
+      needs.plan.outputs.deploy == 'true' &&
+      (needs.plan.outputs.sensitive == 'true' || inputs.engine_compat == true)
+    runs-on: ci-fast
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LONGHOUSE_TEST_CPUS: "4"
+      LONGHOUSE_TEST_MEMORY: "8g"
+      CI_RECEIPTS_S3_ENDPOINT: ${{ secrets.CI_RECEIPTS_S3_ENDPOINT }}
+      CI_RECEIPTS_S3_BUCKET: ${{ secrets.CI_RECEIPTS_S3_BUCKET }}
+      CI_RECEIPTS_S3_PREFIX: ${{ secrets.CI_RECEIPTS_S3_PREFIX }}
+      CI_RECEIPTS_S3_ACCESS_KEY_ID: ${{ secrets.CI_RECEIPTS_S3_ACCESS_KEY_ID }}
+      CI_RECEIPTS_S3_SECRET_ACCESS_KEY: ${{ secrets.CI_RECEIPTS_S3_SECRET_ACCESS_KEY }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 1
+      - uses: ./.github/actions/setup-gh
+      - name: Previous release against this server
+        run: make engine-compat
+      # Only a run that produced a receipt records one; `passed` is the only result a promotion accepts.
+      - name: Record the engine-compat receipt
+        if: always() && hashFiles('.build/engine-compat/receipt.json') != ''
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          python3 scripts/ops/ci_receipts.py put engine-compat "$SHA" .build/engine-compat/receipt.json
+          jq -c '{result, previous_release_tag, counts}' .build/engine-compat/receipt.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Report an engine-compat failure
+        if: failure()
+        run: |
+          {
+            echo "### Engine compatibility failed for ${{ needs.plan.outputs.sha }}"
+            echo "The previous released engine does not work against this server. Nothing deploys differently, but this commit cannot be promoted to user tenants."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # The fast lane: a range that leaves dogfood's database alone deploys as soon as its image exists.
   dogfood:

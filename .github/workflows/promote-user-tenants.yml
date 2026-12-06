@@ -1,0 +1,156 @@
+name: Promote User Tenants
+
+# The only path that moves user tenants (every hosted tenant except dogfood and demo). Release never does: a commit
+# reaches user tenants only when a person dispatches this workflow with its full SHA. Spec:
+# control-plane docs/specs/release-rings.md, "Promoting to user tenants".
+#
+#   gh workflow run promote-user-tenants.yml -f sha=<full sha>                       dry run first: gates + plan, sends nothing
+#   gh workflow run promote-user-tenants.yml -f sha=<full sha> -f dry_run=false      the real promotion
+#
+# Gates (scripts/ops/promote_user_tenants.py gates), all for the exact SHA: green CI; a passed Hosted Live QA receipt
+# and a passed engine-compat receipt, both recorded by a Release run (`gh workflow run release.yml -f sha=<sha> -f
+# qa=true -f engine_compat=true` makes them); a successful dogfood deployment of the SHA at least soak_hours old with
+# dogfood still serving it or a descendant; and fewer than max_per_day real promotion runs in the last 24 hours, because
+# every real run restarts user tenants.
+#
+# Rollout: batch_size tenants at a time. After each tenant's switch the job polls GET /api/health/served until the
+# session list answers, and the first failed deploy or failed health check stops the rollout (tenants not reached stay
+# where they are; moved ones are not rolled back by this workflow, which is a person's call). A failure raises an ops alert.
+#
+# ring=canary-qa is the stand-in while there are no user tenants: the canary and QA tenants on the canary control plane.
+
+run-name: Promote ${{ inputs.sha }} to ${{ inputs.ring }}${{ inputs.dry_run && ' (dry run)' || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Full commit SHA to promote"
+        required: true
+        type: string
+      ring:
+        description: "production = every user tenant; canary-qa = the canary and QA tenants (stand-in while there are no user tenants)"
+        required: true
+        type: choice
+        options: [production, canary-qa]
+        default: production
+      dry_run:
+        description: "Check the gates and print the plan; send nothing"
+        required: false
+        type: boolean
+        default: true
+      soak_hours:
+        description: "Hours the SHA must have run on dogfood"
+        required: false
+        type: string
+        default: "24"
+      batch_size:
+        description: "Tenants moved at once"
+        required: false
+        type: string
+        default: "2"
+      max_per_day:
+        description: "Real promotion runs allowed in 24 hours"
+        required: false
+        type: string
+        default: "2"
+
+permissions:
+  actions: read
+  contents: read
+  packages: read
+  statuses: read
+
+concurrency:
+  group: promote-user-tenants-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  CI_RECEIPTS_S3_ENDPOINT: ${{ secrets.CI_RECEIPTS_S3_ENDPOINT }}
+  CI_RECEIPTS_S3_BUCKET: ${{ secrets.CI_RECEIPTS_S3_BUCKET }}
+  CI_RECEIPTS_S3_PREFIX: ${{ secrets.CI_RECEIPTS_S3_PREFIX }}
+  CI_RECEIPTS_S3_ACCESS_KEY_ID: ${{ secrets.CI_RECEIPTS_S3_ACCESS_KEY_ID }}
+  CI_RECEIPTS_S3_SECRET_ACCESS_KEY: ${{ secrets.CI_RECEIPTS_S3_SECRET_ACCESS_KEY }}
+  LONGHOUSE_DEFAULT_SUBDOMAIN: ${{ vars.LONGHOUSE_DEFAULT_SUBDOMAIN }}
+
+jobs:
+  gates:
+    name: "Gates"
+    if: github.repository == 'cipher982/longhouse'
+    runs-on: ci-gate
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.gates.outputs.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # The soak check asks whether dogfood's commit contains SHA, and the SHA must resolve: history, not blobs.
+          fetch-depth: 0
+          filter: blob:none
+          show-progress: false
+      - uses: ./.github/actions/setup-gh
+      - name: Check the gates for this exact commit
+        id: gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+          PRODUCTION_CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.CONTROL_PLANE_ADMIN_TOKEN }}
+          SOAK_HOURS: ${{ inputs.soak_hours }}
+          MAX_PER_DAY: ${{ inputs.max_per_day }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "sha must be a full 40-character commit SHA" >&2; exit 1; }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          python3 scripts/ops/promote_user_tenants.py gates --sha "$SHA" --soak-hours "$SOAK_HOURS" \
+            --max-per-day "$MAX_PER_DAY" --run-id "$GITHUB_RUN_ID" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    name: "Promote"
+    needs: gates
+    if: github.repository == 'cipher982/longhouse'
+    runs-on: ci-deploy
+    # A real run restarts tenants one batch at a time and waits up to five minutes for each one's session list.
+    timeout-minutes: 120
+    env:
+      CONTROL_PLANE_URL: ${{ inputs.ring == 'production' && 'https://control.longhouse.ai' || vars.HOSTED_CANARY_CONTROL_PLANE_URL }}
+      CONTROL_PLANE_ADMIN_TOKEN: ${{ inputs.ring == 'production' && secrets.CONTROL_PLANE_ADMIN_TOKEN || secrets.HOSTED_CANARY_CONTROL_PLANE_ADMIN_TOKEN }}
+      RING_TENANTS: ${{ vars.HOSTED_CANARY_SUBDOMAIN }},${{ vars.HOSTED_QA_SUBDOMAIN }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # Tooling comes from the commit this workflow runs from; the image comes from the SHA being promoted.
+          fetch-depth: 0
+          filter: blob:none
+          show-progress: false
+      - uses: ./.github/actions/setup-gh
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        if: inputs.dry_run != true
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Roll the tenants
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.gates.outputs.sha }}
+          RING: ${{ inputs.ring }}
+          BATCH_SIZE: ${{ inputs.batch_size }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          args=(roll --sha "$SHA" --ring "$RING" --batch-size "$BATCH_SIZE")
+          [[ "$DRY_RUN" != true ]] || args+=(--dry-run)
+          python3 scripts/ops/promote_user_tenants.py "${args[@]}"
+      - name: Raise an ops alert for a failed rollout
+        if: failure() && inputs.dry_run != true
+        env:
+          SHA: ${{ needs.gates.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # The alert row hangs off a tenant of the control plane that ran the rollout.
+          ALERT_SUBDOMAIN: ${{ inputs.ring == 'production' && vars.LONGHOUSE_DEFAULT_SUBDOMAIN || vars.HOSTED_CANARY_SUBDOMAIN }}
+        run: |
+          python3 scripts/ops/release_health.py alert --subdomain "$ALERT_SUBDOMAIN" --check release_promote \
+            --title "User-tenant promotion of ${SHA:0:12} stopped" \
+            --body "A deploy or a session-list health check failed; tenants not reached stayed on their image. $RUN_URL"

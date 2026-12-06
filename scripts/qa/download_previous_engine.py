@@ -44,6 +44,13 @@ PLATFORM_ASSETS = {
 }
 
 
+FACADE_ASSETS = {
+    "darwin-arm64": "longhouse-darwin-arm64",
+    "linux-arm64": "longhouse-linux-arm64",
+    "linux-x64": "longhouse-linux-x64",
+}
+
+
 class Skip(Exception):
     """No previous release exists for this platform; not an error."""
 
@@ -163,6 +170,11 @@ def main() -> int:
         help="Where to write the downloaded engine binary.",
     )
     parser.add_argument(
+        "--facade-output",
+        type=Path,
+        help="Also download the release's `longhouse` facade binary here (the lifecycle smoke runs the released pair).",
+    )
+    parser.add_argument(
         "--platform",
         choices=sorted(PLATFORM_ASSETS),
         help="Override platform detection (darwin-arm64, linux-arm64, linux-x64).",
@@ -189,6 +201,8 @@ def main() -> int:
         candidate_version = read_candidate_version(PYPROJECT_PATH)
         tag = previous_release_tag(repo=args.repo, candidate_version=candidate_version)
         download_asset(repo=args.repo, tag=tag, asset_name=asset_name, output=args.output)
+        if args.facade_output:
+            download_asset(repo=args.repo, tag=tag, asset_name=FACADE_ASSETS[engine_platform], output=args.facade_output)
     except Skip as skip:
         print(f"SKIP: {skip}", file=sys.stderr)
         if args.metadata:
@@ -203,6 +217,7 @@ def main() -> int:
                     "asset": asset_name,
                     "platform": engine_platform,
                     "engine_sha256": sha256_of(args.output),
+                    **({"facade_sha256": sha256_of(args.facade_output)} if args.facade_output else {}),
                 }
             )
             + "\n",

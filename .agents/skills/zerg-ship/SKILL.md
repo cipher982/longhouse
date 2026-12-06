@@ -23,7 +23,7 @@ except for a schema range.
 | Machines | the engine and CLI on cube-ws and cinder | follow the commit dogfood serves within a minute (`make dogfood-autorefresh`), rebuilding only when something a CLI release ships changed |
 | Canary | `release-canary-a` | every push that changes a runtime input, beside dogfood |
 | QA (not a ring) | `hosted-qa-a` | Release runs Hosted Live QA there when the range touches a dogfood-sensitive path |
-| Production | `longhouse.ai` | dark: no deploy target. Added to `release.yml` when it launches |
+| User tenants | every tenant except dogfood and demo | only the manual Promote User Tenants workflow (below); Release never moves them |
 | Packages | PyPI, binaries, notarized DMG | Cut Release, nightly, when something that ships changed. Nobody waits on it |
 
 The Release workflow (`.github/workflows/release.yml`) starts on every push to
@@ -142,6 +142,20 @@ no `pgrep`/`curl` loops. `gh api rate_limit` is free.
   `passed`.
 - `make qa-live` is not a developer command; it refuses personal and dogfood
   targets and needs a dedicated QA instance and token.
+
+## Promoting to user tenants
+
+`gh workflow run promote-user-tenants.yml -f sha=<full sha>` is a dry run (gates and plan);
+add `-f dry_run=false` to move tenants, `-f ring=canary-qa` to run the same machinery
+over the canary and QA tenants while there are no user tenants. It refuses unless the
+exact SHA has green CI, a passed Hosted Live QA receipt, a passed engine-compat receipt,
+a 24 h soak on dogfood (`soak_hours`) and fewer than two real promotion runs in the last
+24 h (`max_per_day`). The receipts come from `gh workflow run release.yml -f sha=<sha> -f
+qa=true -f engine_compat=true`; the refusal prints the command. It moves tenants two at a
+time, checks `/api/health/served` after each, and stops at the first failure. Never
+dispatch it for a SHA nobody asked to promote. `make engine-compat` runs the previous-release
+check by hand (about a minute on the `ci` VM, `scripts/ops/remote.sh run make engine-compat`).
+Spec: control-plane `docs/specs/release-rings.md`.
 
 ## Moving a surface by hand
 

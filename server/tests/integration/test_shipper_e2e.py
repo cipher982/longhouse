@@ -2033,3 +2033,72 @@ def test_export_roundtrip_matches_original_fixture_bytes(server, tmp_path, fixtu
     exported = _export_session(server, session_id)
     expected = (FIXTURES_DIR / fixture).read_bytes()
     assert exported == expected
+
+
+# ---------------------------------------------------------------------------
+# Launch-tier providers without a bespoke fixture above (engine-compat)
+# ---------------------------------------------------------------------------
+
+GOLDEN_DIR = REPO_ROOT / "engine" / "tests" / "fixtures" / "golden"
+# Launch-tier providers shipped by the classes above, by their own fixtures.
+SHIPPED_ABOVE = {"claude", "codex", "opencode", "antigravity"}
+# Launch-tier providers shipped from the engine's golden transcripts: the fixture, and the
+# text its assistant reply must be served with.
+GOLDEN_SHIPPED = {"cursor": ("items.jsonl", "Listing them."), "pi": ("native.jsonl", "I will inspect it"), "omp": ("basic.jsonl", "OMP_GOLDEN")}
+# Where each provider keeps its transcripts under HOME; the engine ships only files it recognizes as sessions.
+GOLDEN_HOME_PATH = {
+    "cursor": ".cursor/projects/workspace/agent-transcripts/{id}/{id}.jsonl",
+    "pi": ".pi/agent/sessions/--work--/{id}.jsonl",
+    "omp": ".omp/agent/sessions/{id}.jsonl",
+}
+
+
+def _launch_tier_providers() -> set[str]:
+    import yaml
+
+    contract = yaml.safe_load((REPO_ROOT / "schemas" / "managed_providers.yml").read_text(encoding="utf-8"))
+    return {entry["provider"] for entry in contract["providers"] if entry.get("support_tier") == "launch"}
+
+
+def test_every_launch_tier_provider_has_a_shipping_fixture():
+    """A provider promoted to launch tier must come with a transcript the engine-compat smoke ships."""
+
+    assert _launch_tier_providers() == SHIPPED_ABOVE | set(GOLDEN_SHIPPED)
+
+
+@pytest.mark.parametrize("provider", sorted(GOLDEN_SHIPPED))
+def test_golden_transcript_ships_and_is_served(server, tmp_path, provider: str):
+    home = tmp_path / "home"
+    transcript = home / GOLDEN_HOME_PATH[provider].format(id=uuid4())
+    transcript.parent.mkdir(parents=True)
+    fixture, marker = GOLDEN_SHIPPED[provider]
+    shutil.copyfile(GOLDEN_DIR / provider / fixture, transcript)
+    for attempt in range(5):
+        result = subprocess.run(
+            [
+                str(ENGINE_BIN), "ship", "--file", str(transcript), "--url", _server_url(server),
+                "--token", _server_token(server), "--provider", provider, "--db", str(tmp_path / "engine.db"),
+                "--machine-name", "shipper-e2e", "--json",
+            ],
+            capture_output=True, text=True, timeout=30, env={**os.environ, "HOME": str(home), "LONGHOUSE_HOME": str(home / ".longhouse")},
+        )
+        if result.returncode == 0 or "503 Service Unavailable" not in result.stderr:
+            break
+        time.sleep(2.0 * (attempt + 1))
+    assert result.returncode == 0, f"{provider}: engine exited {result.returncode}\n{result.stdout}\n{result.stderr}"
+    if provider == "cursor":
+        # Cursor's agent-transcripts JSONL is raw evidence only: the served transcript comes from store.db, which
+        # the fixtures cannot stage. The released engine's batch must still be accepted and kept byte for byte.
+        assert _export_session(server, transcript.stem) == transcript.read_bytes()
+        return
+    response = requests.get(
+        f"{_server_url(server)}/api/agents/sessions",
+        params={"provider": provider, "include_test": "true", "hide_autonomous": "false", "days_back": "3650"},
+        headers={"X-Agents-Token": _server_token(server)},
+        timeout=10,
+    )
+    response.raise_for_status()
+    sessions = response.json()["sessions"]
+    assert len(sessions) == 1, f"{provider}: expected one served session, got {sessions}; engine said {result.stdout}"
+    events = _get_events(server, sessions[0]["id"])
+    assert marker in json.dumps(events), f"{provider}: the reply is not served: {events}"

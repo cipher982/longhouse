@@ -19,6 +19,14 @@
 # Provider binaries stay scripted. The gap that mattered was the server. The
 # fake Cursor below proves only Longhouse lifecycle/control plumbing: it does
 # not produce a provider transcript or qualify real Cursor hook behavior.
+#
+# Engine-compat mode (scripts/qa/engine-compat-suite.sh): with
+# LIFECYCLE_PREVIOUS_RELEASE_DIR naming a directory that holds the previous
+# release's `longhouse` and `longhouse-engine`, this proves that pair against
+# the candidate Runtime Host instead of a pair built from this tree: Helm
+# launch, send, interrupt and terminate for each provider, and a Console turn
+# started through the Runtime Host. It skips the fault matrix, which proves the
+# facade against a misbehaving host and is not about version skew.
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
@@ -203,20 +211,29 @@ mkdir -p "$HOME_DIR" "$BIN_DIR"
 # ---------------------------------------------------------------------------
 # Build the real facade + engine pair
 # ---------------------------------------------------------------------------
-# The `ci-test` profile, the same one the Engine tests job builds: the fixture
-# image (docker/test.dockerfile) ships its dependencies precompiled, so this
-# compiles only the longhouse-engine crate. This proves lifecycle plumbing
-# against a real Runtime Host, not optimized codegen; ci-test leaves the engine
-# crate unoptimized. CARGO_PROFILE still overrides it for a local rerun.
-LIFECYCLE_CARGO_PROFILE="${CARGO_PROFILE:-ci-test}"
-python3 "$ROOT_DIR/scripts/build/generate_build_identity.py" >/dev/null
-python3 "$ROOT_DIR/scripts/build/cargo.py" exec -- build \
-  --manifest-path "$ROOT_DIR/engine/Cargo.toml" --profile "$LIFECYCLE_CARGO_PROFILE" \
-  --bin longhouse --bin longhouse-engine >/dev/null
-cp "$(python3 "$ROOT_DIR/scripts/build/cargo.py" artifact --profile "$LIFECYCLE_CARGO_PROFILE" --bin longhouse)" \
-  "$BIN_DIR/longhouse"
-cp "$(python3 "$ROOT_DIR/scripts/build/cargo.py" artifact --profile "$LIFECYCLE_CARGO_PROFILE" --bin longhouse-engine)" \
-  "$BIN_DIR/longhouse-engine"
+if [[ -n "${LIFECYCLE_PREVIOUS_RELEASE_DIR:-}" ]]; then
+  for binary in longhouse longhouse-engine; do
+    [[ -x "$LIFECYCLE_PREVIOUS_RELEASE_DIR/$binary" ]] \
+      || fail "previous release has no executable $binary in $LIFECYCLE_PREVIOUS_RELEASE_DIR"
+    cp "$LIFECYCLE_PREVIOUS_RELEASE_DIR/$binary" "$BIN_DIR/$binary"
+  done
+  echo "engine-compat: previous release $("$BIN_DIR/longhouse-engine" --version 2>&1 | head -1)"
+else
+  # The `ci-test` profile, the same one the Engine tests job builds: the fixture
+  # image (docker/test.dockerfile) ships its dependencies precompiled, so this
+  # compiles only the longhouse-engine crate. This proves lifecycle plumbing
+  # against a real Runtime Host, not optimized codegen; ci-test leaves the engine
+  # crate unoptimized. CARGO_PROFILE still overrides it for a local rerun.
+  LIFECYCLE_CARGO_PROFILE="${CARGO_PROFILE:-ci-test}"
+  python3 "$ROOT_DIR/scripts/build/generate_build_identity.py" >/dev/null
+  python3 "$ROOT_DIR/scripts/build/cargo.py" exec -- build \
+    --manifest-path "$ROOT_DIR/engine/Cargo.toml" --profile "$LIFECYCLE_CARGO_PROFILE" \
+    --bin longhouse --bin longhouse-engine >/dev/null
+  cp "$(python3 "$ROOT_DIR/scripts/build/cargo.py" artifact --profile "$LIFECYCLE_CARGO_PROFILE" --bin longhouse)" \
+    "$BIN_DIR/longhouse"
+  cp "$(python3 "$ROOT_DIR/scripts/build/cargo.py" artifact --profile "$LIFECYCLE_CARGO_PROFILE" --bin longhouse-engine)" \
+    "$BIN_DIR/longhouse-engine"
+fi
 
 # Both Runtime Host and providers must use the disposable identity, even when
 # this proof is launched from a managed session with inherited machine config.
@@ -1215,9 +1232,75 @@ done
 [[ -n "$cursor_phase" ]] || fail "Cursor control-cycle phase state never appeared"
 cursor_control_session_id="$(basename "$cursor_phase" .phase.json)"
 
+# Console turns: the Machine Agent starts these itself, so they are named in its
+# environment (the Helm launches above pass their binaries explicitly). Each is a
+# scripted provider that answers one turn, no model behind it.
+mkdir -p "$TEST_ROOT/console-bin"
+cat > "$TEST_ROOT/console-bin/claude" <<'PY'
+#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+if args[:1] == ["auth"]:
+    print('{"loggedIn": true}')
+    raise SystemExit(0)
+if args[:1] == ["--version"]:
+    print("2.1.296 (Claude Code)")
+    raise SystemExit(0)
+session_id = ""
+for index, arg in enumerate(args[:-1]):
+    if arg in ("--session-id", "--resume"):
+        session_id = args[index + 1]
+
+def emit(value):
+    print(json.dumps(value), flush=True)
+
+emit({"type": "system", "subtype": "init", "session_id": session_id})
+request = json.loads(sys.stdin.readline())
+emit({"type": "user", "message": request["message"], "isReplay": True})
+emit({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "console fake answer"}]}})
+emit({"type": "result", "subtype": "success", "is_error": False})
+for _ in sys.stdin:
+    pass
+PY
+cat > "$TEST_ROOT/console-bin/codex" <<'PY'
+#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+if args[:1] == ["login"]:
+    print("Logged in using ChatGPT")
+    raise SystemExit(0)
+if args[:1] == ["--version"]:
+    print("codex-cli 9.9.9")
+    raise SystemExit(0)
+
+def emit(value):
+    print(json.dumps(value), flush=True)
+
+turn_count = 0
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        emit({"id": msg["id"], "result": {"userAgent": "fake/1"}})
+    elif method in ("thread/start", "thread/resume", "thread/fork"):
+        emit({"id": msg["id"], "result": {"thread": {"id": "provider-thread", "path": "/tmp/fake-codex-rollout.jsonl"}}})
+    elif method == "turn/start":
+        turn_count += 1
+        turn_id = "provider-turn-" + str(turn_count)
+        emit({"id": msg["id"], "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
+        emit({"method": "turn/started", "params": {"turn": {"id": turn_id, "status": "inProgress"}}})
+        emit({"method": "item/agentMessage/delta", "params": {"itemId": "message-1", "delta": "console fake answer"}})
+        emit({"method": "item/completed", "params": {"item": {"id": "message-1", "type": "agentMessage"}}})
+        emit({"method": "turn/completed", "params": {"turn": {"id": turn_id, "status": "completed"}}})
+    elif method == "thread/backgroundTerminals/list":
+        emit({"id": msg["id"], "result": {"data": [], "nextCursor": None}})
+PY
+chmod 755 "$TEST_ROOT/console-bin/claude" "$TEST_ROOT/console-bin/codex"
+
 # Launch the Machine Agent after both provider bridges exist. Its mandatory
 # startup scan then publishes their control leases without depending on the
 # slower periodic reconciliation path.
+LONGHOUSE_CLAUDE_BIN="$TEST_ROOT/console-bin/claude" LONGHOUSE_CODEX_BIN="$TEST_ROOT/console-bin/codex" \
 RUST_LOG=info "$BIN_DIR/longhouse-engine" connect \
   --url "$BASE_URL" \
   --token "$DEVICE_TOKEN" \
@@ -1344,6 +1427,62 @@ CURSOR_CONTROL_PID=""
 wait_for_value "Cursor canonical owned run" run_ended 20 \
   canonical_owned_run_state "$cursor_control_session_id"
 echo "ok: Cursor send, interrupt, terminate, and canonical owned run reached terminal"
+
+# ---------------------------------------------------------------------------
+# 3e. Console turns. The Runtime Host creates a Console session on this machine
+#     and starts a turn; the Machine Agent runs the scripted provider and the
+#     Runtime Host must see the turn reach `completed`. This is the path a user
+#     takes from the web app, and the one an engine a release behind must keep.
+# ---------------------------------------------------------------------------
+console_turn() {
+  local provider="$1"
+  DEVICE_ID="$DEVICE_ID" BASE_URL="$BASE_URL" DEVICE_TOKEN="$DEVICE_TOKEN" HOME_DIR="$HOME_DIR" \
+    python3 - "$provider" <<'PY' || return 1
+import json, os, sys, time, urllib.error, urllib.request, uuid
+
+provider = sys.argv[1]
+base, token = os.environ["BASE_URL"], os.environ["DEVICE_TOKEN"]
+
+def call(method, path, body=None):
+    request = urllib.request.Request(
+        base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+        headers={"X-Agents-Token": token, "content-type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=40) as response:
+            return response.status, json.loads(response.read() or b"{}")
+    except urllib.error.HTTPError as error:
+        return error.code, {"detail": error.read().decode()[:600]}
+
+deadline = time.monotonic() + 90
+while True:
+    status, created = call("POST", "/api/agents/sessions", {
+        "device_id": os.environ["DEVICE_ID"], "provider": provider, "cwd": os.environ["HOME_DIR"],
+    })
+    if status == 201:
+        break
+    # The Machine Agent advertises its Console capability a moment after it connects.
+    if status == 409 and time.monotonic() < deadline:
+        time.sleep(0.5)
+        continue
+    sys.exit(f"{provider}: Console session create returned {status}: {created}")
+session_id, request_id = created["session_id"], str(uuid.uuid4())
+message = {"message": "CONSOLE_COMPAT_TURN", "client_request_id": request_id}
+deadline = time.monotonic() + 60
+while True:
+    status, turn = call("POST", f"/api/agents/sessions/{session_id}/turns", message)
+    if status == 202 and turn.get("state") == "completed":
+        print(f"{provider}: Console turn {turn.get('turn_id')} completed")
+        break
+    if status != 202 or turn.get("state") in {"failed", "cancelled"} or time.monotonic() > deadline:
+        sys.exit(f"{provider}: Console turn did not complete: {status} {turn}")
+    time.sleep(0.25)
+PY
+}
+for console_provider in claude codex; do
+  console_turn "$console_provider" || fail "$console_provider Console turn did not complete through the Runtime Host"
+  echo "ok: $console_provider Console turn started through the Runtime Host and completed"
+done
 
 # ---------------------------------------------------------------------------
 # 4. A non-zero provider exit propagates rather than being swallowed.
@@ -1563,6 +1702,11 @@ fault_matrix() {
   assert_opens_under_fault "$provider" managed-local/this-device status:503 1
   echo "ok: $provider opens when registration is refused"
 }
+
+if [[ -n "${LIFECYCLE_PREVIOUS_RELEASE_DIR:-}" ]]; then
+  echo "managed launch lifecycle smoke passed (engine-compat: previous release, fault matrix skipped)"
+  exit 0
+fi
 
 fault_matrix_started=$SECONDS
 for provider in cursor claude codex opencode; do
