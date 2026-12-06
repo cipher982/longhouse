@@ -782,6 +782,7 @@ fn collect_outbox_impl(
     }
 
     let mut result = OutboxLocalDrainResult::default();
+    let mut local_state = LocalStatePass::default();
     let local_phase_conn = if persist_local_state
         && (!by_session.is_empty()
             || !local_phase_by_session.is_empty()
@@ -796,7 +797,7 @@ fn collect_outbox_impl(
         {
             Ok(conn) => Some(conn),
             Err(err) => {
-                warn!("opening local session phase DB failed: {err}");
+                local_state.fail("open", &err);
                 None
             }
         }
@@ -804,16 +805,10 @@ fn collect_outbox_impl(
         None
     };
 
-    let mut persisted_binding_paths = HashSet::new();
-    if let Some(conn) = local_phase_conn.as_ref() {
-        for (path, payload) in &managed_binding_payloads {
-            let provider = normalize_provider(payload.provider.as_deref());
-            let session_id = payload.session_id.trim();
-            if persist_managed_binding_for_payload(payload, provider, session_id, conn) {
-                persisted_binding_paths.insert(path.clone());
-            }
-        }
-    }
+    let persisted_binding_paths = match local_phase_conn.as_ref() {
+        Some(conn) => persist_managed_bindings(&managed_binding_payloads, conn, &mut local_state),
+        None => HashSet::new(),
+    };
     let mut persisted_local_phase_paths = HashSet::new();
     if let Some(conn) = local_phase_conn.as_ref() {
         for pending in local_phase_by_session.values() {
@@ -843,12 +838,7 @@ fn collect_outbox_impl(
                 Ok(_) => {
                     persisted_local_phase_paths.insert(pending.path.clone());
                 }
-                Err(err) => {
-                    warn!(
-                        "persisting local-only phase failed for session {}: {err}",
-                        signal.session_id
-                    );
-                }
+                Err(err) => local_state.fail("local_only_phase", &err),
             }
         }
     }
@@ -930,10 +920,8 @@ fn collect_outbox_impl(
         let managed_binding_required = is_managed_binding_payload(&payload);
         let binding_persisted = persisted_binding_paths.contains(&path);
         if managed_binding_required && !binding_persisted {
-            warn!(
-                session_id,
-                provider, "deferring managed transcript binding until local state DB is available"
-            );
+            // Kept on disk for the next pass; counted in the pass summary.
+            local_state.deferred_bindings += 1;
             continue;
         }
 
@@ -961,10 +949,7 @@ fn collect_outbox_impl(
                 run_id: payload.run_id.clone(),
             };
             if let Err(err) = SessionPhaseStore::new(conn).record(&signal) {
-                warn!(
-                    "persisting local phase failed for session {}: {err}",
-                    signal.session_id
-                );
+                local_state.fail("phase", &err);
             }
             if let Some(binding_signal) = unmanaged_binding_signal_for_payload(
                 &payload,
@@ -974,15 +959,17 @@ fn collect_outbox_impl(
                 &mut drain_process_facts,
             ) {
                 if let Err(err) = UnmanagedProcessBindingStore::new(conn).record(&binding_signal) {
-                    warn!(
-                        "persisting unmanaged process binding failed for session {}: {err}",
-                        binding_signal.provider_session_id
-                    );
+                    local_state.fail("unmanaged_binding", &err);
                 }
             }
         }
     }
 
+    // A drain without local state (the one-shot CLI path) never persists
+    // bindings; its held-back intents wait for the daemon and are not a fault.
+    if persist_local_state {
+        local_state.report(local_phase_conn.is_some());
+    }
     result
 }
 
@@ -2230,40 +2217,119 @@ fn reattribute_inherited_antigravity_worker(bytes: Vec<u8>) -> Vec<u8> {
     serde_json::to_vec(&Value::Object(object)).unwrap_or(bytes)
 }
 
-/// Persist the managed transcript identity after the hook has handed the event
-/// to the daemon. This is deliberately best-effort: the outbox file remains
-/// available for the next daemon tick if SQLite is contended, and the provider
-/// hook is never made to wait for this write.
-fn persist_managed_binding_for_payload(
-    payload: &PresenceOutboxPayload,
-    provider: &str,
-    session_id: &str,
+/// Local-state outcomes of one presence-outbox pass, logged once per pass.
+///
+/// On 2026-12-01 the shipper database on cube-ws went bad mid-run ("database
+/// disk image is malformed", then `disk I/O error` on every statement until a
+/// restart 45 minutes later). Every hook event leaves a managed binding intent
+/// in the outbox, every pass retried every retained intent, and each one
+/// logged its own warning: 2.4 million lines and a 765 MB log in one hour.
+/// The intents are still kept and retried (they are the only durable record
+/// of the transcript identity), but a pass now binds each distinct
+/// transcript once and logs one summary, rate-limited across passes.
+#[derive(Default)]
+struct LocalStatePass {
+    failures: usize,
+    first_error: Option<(&'static str, String)>,
+    deferred_bindings: usize,
+}
+
+/// Failing passes: the first and every 100th are logged, and the first good
+/// pass after a run of failures logs the recovery.
+static LOCAL_STATE_ERRORS: std::sync::LazyLock<crate::error_tracker::ErrorTracker> =
+    std::sync::LazyLock::new(crate::error_tracker::ErrorTracker::new);
+
+impl LocalStatePass {
+    fn fail(&mut self, stage: &'static str, error: &dyn std::fmt::Display) {
+        self.failures += 1;
+        if self.first_error.is_none() {
+            self.first_error = Some((stage, error.to_string()));
+        }
+    }
+
+    /// `database_open`: the pass reached the database, so a pass without
+    /// failures is evidence it is healthy again.
+    fn report(&self, database_open: bool) {
+        if self.failures == 0 && self.deferred_bindings == 0 {
+            if database_open {
+                if let Some(failed_passes) = LOCAL_STATE_ERRORS.record_success() {
+                    tracing::info!(
+                        failed_passes,
+                        "Presence outbox local state is writable again; retained binding intents persisted"
+                    );
+                }
+            }
+            return;
+        }
+        if LOCAL_STATE_ERRORS.record_error() {
+            let (stage, error) = self
+                .first_error
+                .clone()
+                .unwrap_or(("binding", "local state database unavailable".to_string()));
+            warn!(
+                failures = self.failures,
+                deferred_bindings = self.deferred_bindings,
+                stage,
+                error = %error,
+                "Presence outbox could not write local state; managed binding intents stay in the outbox and retry next pass (logged on the 1st and every 100th failing pass)"
+            );
+        }
+    }
+}
+
+/// Persist the managed transcript identities that hooks handed to the daemon,
+/// one bind per distinct (transcript, session, provider) however many retained
+/// events carry it. Returns the outbox files whose binding is now persisted.
+/// Best-effort: a file whose bind failed stays in the outbox for the next pass,
+/// and the provider hook never waits for this write.
+fn persist_managed_bindings(
+    payloads: &[(PathBuf, PresenceOutboxPayload)],
     conn: &rusqlite::Connection,
-) -> bool {
-    if payload.control_path.as_deref().map(str::trim) != Some("managed") {
-        return true;
-    }
-    let Some(transcript_path) = normalize_transcript_path(payload.transcript_path.as_deref())
-    else {
-        return true;
-    };
-    let transcript_path = crate::discovery::canonical_transcript_hint(provider, &transcript_path);
-    let canonical = crate::storage_v2_shipper::stable_source_path(&transcript_path);
-    if let Err(err) = crate::state::session_binding::SessionBinding::new(conn).bind(
-        &canonical.to_string_lossy(),
-        session_id,
-        provider,
-    ) {
-        warn!(
-            path = %canonical.display(),
-            session_id,
-            provider,
-            error = %err,
-            "persisting managed transcript binding failed"
+    local_state: &mut LocalStatePass,
+) -> HashSet<PathBuf> {
+    let mut outcome_by_binding: HashMap<(PathBuf, String, String), bool> = HashMap::new();
+    let mut persisted = HashSet::new();
+    for (path, payload) in payloads {
+        let provider = normalize_provider(payload.provider.as_deref());
+        let session_id = payload.session_id.trim();
+        let Some(canonical) = managed_binding_source(payload, provider) else {
+            persisted.insert(path.clone());
+            continue;
+        };
+        let key = (canonical, session_id.to_string(), provider.to_string());
+        let bound = *outcome_by_binding.entry(key).or_insert_with_key(
+            |(canonical, session_id, provider)| {
+                match crate::state::session_binding::SessionBinding::new(conn).bind(
+                    &canonical.to_string_lossy(),
+                    session_id,
+                    provider,
+                ) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        local_state.fail("managed_binding", &error);
+                        false
+                    }
+                }
+            },
         );
-        return false;
+        if bound {
+            persisted.insert(path.clone());
+        }
     }
-    true
+    persisted
+}
+
+/// The stable transcript path a managed payload binds, or `None` when the
+/// payload carries no managed binding.
+fn managed_binding_source(payload: &PresenceOutboxPayload, provider: &str) -> Option<PathBuf> {
+    if payload.control_path.as_deref().map(str::trim) != Some("managed") {
+        return None;
+    }
+    let transcript_path = normalize_transcript_path(payload.transcript_path.as_deref())?;
+    let transcript_path = crate::discovery::canonical_transcript_hint(provider, &transcript_path);
+    Some(crate::storage_v2_shipper::stable_source_path(
+        &transcript_path,
+    ))
 }
 
 #[cfg(test)]
@@ -4128,6 +4194,81 @@ mod tests {
         assert_eq!(PathBuf::from(row.0), fs::canonicalize(&transcript).unwrap());
         assert_eq!(row.1, "antigravity-session");
         assert_eq!(row.2, "antigravity");
+    }
+
+    #[test]
+    fn failing_binding_writes_are_one_bind_per_transcript_and_heal_when_the_database_does() {
+        // The 2026-12-01 storm: a broken local database, a growing pile of
+        // retained managed-binding intents, and a warning per intent per pass.
+        let dir = tempfile::tempdir().unwrap();
+        let db = tempfile::NamedTempFile::new().unwrap();
+        let conn = crate::state::db::open_db(Some(db.path())).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER injected_binding_failure BEFORE INSERT ON session_binding
+             BEGIN SELECT RAISE(ABORT, 'injected disk I/O error'); END;",
+        )
+        .unwrap();
+        let busy = tempfile::NamedTempFile::new().unwrap();
+        let quiet = tempfile::NamedTempFile::new().unwrap();
+        let write_event = |name: String, session_id: &str, transcript: &Path| {
+            let payload = serde_json::json!({
+                "session_id": session_id,
+                "state": "running",
+                "provider": "claude",
+                "control_path": "managed",
+                "transcript_path": transcript,
+            });
+            fs::write(dir.path().join(name), serde_json::to_vec(&payload).unwrap()).unwrap();
+        };
+        for n in 0..40 {
+            write_event(format!("prs.busy-{n:03}.json"), "busy-session", busy.path());
+        }
+        write_event("prs.quiet.json".to_string(), "quiet-session", quiet.path());
+
+        let payloads: Vec<(PathBuf, PresenceOutboxPayload)> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let payload = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                (path, payload)
+            })
+            .collect();
+        let mut pass = LocalStatePass::default();
+        let persisted = persist_managed_bindings(&payloads, &conn, &mut pass);
+        assert!(persisted.is_empty());
+        assert_eq!(
+            pass.failures, 2,
+            "41 retained intents for two transcripts are two binds, not 41"
+        );
+
+        // A full pass keeps every intent on disk and posts none of them.
+        for _ in 0..3 {
+            let result = collect_outbox_with_local_state_result(dir.path(), Some(db.path()));
+            assert!(result.posts.is_empty());
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 41);
+
+        // The database heals; the next pass persists both bindings with no
+        // operator step and releases the intents.
+        conn.execute_batch("DROP TRIGGER injected_binding_failure;")
+            .unwrap();
+        let result = collect_outbox_with_local_state_result(dir.path(), Some(db.path()));
+        assert!(!result.posts.is_empty());
+        let mut bound: Vec<String> = conn
+            .prepare("SELECT session_id FROM session_binding ORDER BY session_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        bound.sort();
+        assert_eq!(bound, ["busy-session", "quiet-session"]);
+        let mut pass = LocalStatePass::default();
+        assert_eq!(
+            persist_managed_bindings(&payloads, &conn, &mut pass).len(),
+            payloads.len()
+        );
+        assert_eq!(pass.failures, 0);
     }
 
     #[test]

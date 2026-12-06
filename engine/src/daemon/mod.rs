@@ -1896,6 +1896,11 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
         task.abort();
     }
     crate::codex_exec::shutdown_codex_console_worker_pool().await;
+    // A restart resumes console monitors from these; writing the held-back
+    // ones keeps the replay after a clean restart short.
+    tokio::task::spawn_blocking(crate::turn_claims::flush_projection_checkpoints)
+        .await
+        .ok();
     tracing::info!("Daemon shutdown complete");
     Ok(())
 }

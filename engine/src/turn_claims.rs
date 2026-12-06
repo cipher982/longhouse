@@ -76,7 +76,144 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
+use std::sync::{Condvar, Once};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+/// How often a run's projection checkpoint reaches disk while its stream is
+/// busy. A Claude stream with partial messages reports progress about six
+/// times a second, and each report used to rewrite the whole claim with a file
+/// and a directory fsync: on cube-ws on 2026-12-05 that was 700 fsyncs a
+/// minute for one parked console run, most of the engine's block writes (btrfs
+/// turns each small fsync into tens of KiB of metadata).
+///
+/// The checkpoint is a resume hint, not a delivery record: every stream event
+/// is posted with a `stdout:<seq>` dedupe key before its checkpoint is
+/// written, so a restart already replays from the last durable checkpoint and
+/// the host drops the repeats. Holding the checkpoint back only widens that
+/// replay window by at most this interval.
+const PROJECTION_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Marks kept for runs that have gone quiet, before they are pruned.
+const PROJECTION_CHECKPOINT_MARK_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// The last checkpoint this process wrote for a run, and the newer one it is
+/// holding back until the interval passes.
+struct CheckpointMark {
+    registry_root: PathBuf,
+    run_id: String,
+    persisted: (u64, u64),
+    written_at: Instant,
+    pending: Option<(u64, u64)>,
+}
+
+struct CheckpointCoalescer {
+    marks: Mutex<HashMap<PathBuf, CheckpointMark>>,
+    wake: Condvar,
+}
+
+static PROJECTION_CHECKPOINTS: LazyLock<CheckpointCoalescer> =
+    LazyLock::new(|| CheckpointCoalescer {
+        marks: Mutex::new(HashMap::new()),
+        wake: Condvar::new(),
+    });
+static PROJECTION_CHECKPOINT_FLUSHER: Once = Once::new();
+
+/// Start the thread that writes held-back checkpoints once their interval has
+/// passed, so a stream that goes quiet still leaves its final offset on disk.
+/// It sleeps on a condition variable while nothing is pending.
+fn ensure_projection_checkpoint_flusher() {
+    PROJECTION_CHECKPOINT_FLUSHER.call_once(|| {
+        let spawned = std::thread::Builder::new()
+            .name("turn-claim-checkpoints".to_string())
+            .spawn(|| loop {
+                for (root, run_id, (offset, seq)) in take_due_projection_checkpoints(false) {
+                    flush_projection_checkpoint(root, &run_id, offset, seq);
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "Cannot start the turn-claim checkpoint flusher; checkpoints are written on the next report");
+        }
+    });
+}
+
+/// Wait until at least one held-back checkpoint is due (or return at once
+/// when `now_only`) and take every due one.
+fn take_due_projection_checkpoints(now_only: bool) -> Vec<(PathBuf, String, (u64, u64))> {
+    let coalescer = &*PROJECTION_CHECKPOINTS;
+    let mut marks = coalescer
+        .marks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    loop {
+        let now = Instant::now();
+        let mut due = Vec::new();
+        let mut next_due: Option<Instant> = None;
+        for mark in marks.values_mut() {
+            let Some(pending) = mark.pending else {
+                continue;
+            };
+            let at = mark.written_at + PROJECTION_CHECKPOINT_INTERVAL;
+            if now_only || at <= now {
+                // Taken, not left pending: a write that fails is not retried
+                // in a loop; the stream's next report holds it again.
+                mark.pending = None;
+                mark.written_at = now;
+                due.push((mark.registry_root.clone(), mark.run_id.clone(), pending));
+            } else {
+                next_due = Some(next_due.map_or(at, |next| next.min(at)));
+            }
+        }
+        if !due.is_empty() || now_only {
+            return due;
+        }
+        marks = match next_due {
+            Some(at) => {
+                coalescer
+                    .wake
+                    .wait_timeout(marks, at.saturating_duration_since(now))
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .0
+            }
+            None => coalescer
+                .wake
+                .wait(marks)
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        };
+    }
+}
+
+fn flush_projection_checkpoint(root: PathBuf, run_id: &str, offset: u64, seq: u64) {
+    let registry = TurnClaimRegistry::new(root);
+    // A claim removed meanwhile has nothing to resume; do not recreate its
+    // directory or lock file just to fail the read.
+    if !registry.claim_path(run_id).exists() {
+        return;
+    }
+    if let Err(error) = registry.write_projection_checkpoint(run_id, offset, seq) {
+        tracing::debug!(%error, run_id, "Writing a held-back projection checkpoint failed");
+    }
+}
+
+/// Write every held-back projection checkpoint now. For shutdown paths and
+/// tests; a running daemon's flusher does this on its own.
+pub fn flush_projection_checkpoints() {
+    for (root, run_id, (offset, seq)) in take_due_projection_checkpoints(true) {
+        flush_projection_checkpoint(root, &run_id, offset, seq);
+    }
+}
+
+/// How a claim replacement is made durable.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ClaimDurability {
+    /// fsync the new file and the directory: the replacement itself must
+    /// survive a power loss (state transitions, process identity, results).
+    Durable,
+    /// fsync only the new file, so a crash can never leave a torn claim; the
+    /// rename may be lost, which leaves the previous, older checkpoint. Used
+    /// for projection checkpoints, which a restart replays past anyway.
+    ResumeHint,
+}
 
 const CLAIM_SCHEMA_VERSION: u32 = 7;
 
@@ -501,21 +638,116 @@ impl TurnClaimRegistry {
         Ok(claim)
     }
 
+    /// Record how far a run's stdout has been projected.
+    ///
+    /// The first checkpoint a process records for a run is written at once
+    /// (`projected_seq > 0` is how recovery tells an active turn from an
+    /// unfollowable spawn). After that, a run's checkpoint reaches disk at
+    /// most once per [`PROJECTION_CHECKPOINT_INTERVAL`]; a newer one is held
+    /// in memory and written by the flusher thread when the interval passes,
+    /// or carried by the next claim write, whichever comes first.
     pub fn mark_projection_checkpoint(
         &self,
         run_id: &str,
         stdout_offset: u64,
         seq: u64,
-    ) -> Result<TurnClaim> {
+    ) -> Result<()> {
+        validate_id(run_id, "run_id")?;
+        let path = self.claim_path(run_id);
+        {
+            let coalescer = &*PROJECTION_CHECKPOINTS;
+            let mut marks = coalescer
+                .marks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(mark) = marks.get_mut(&path) {
+                let (offset, latest_seq) = mark.pending.unwrap_or(mark.persisted);
+                if stdout_offset < offset || seq < latest_seq {
+                    anyhow::bail!(
+                        "turn claim {run_id} projection checkpoint cannot move backwards"
+                    );
+                }
+                if (stdout_offset, seq) == (offset, latest_seq) {
+                    return Ok(());
+                }
+                if mark.written_at.elapsed() < PROJECTION_CHECKPOINT_INTERVAL {
+                    mark.pending = Some((stdout_offset, seq));
+                    drop(marks);
+                    ensure_projection_checkpoint_flusher();
+                    coalescer.wake.notify_all();
+                    return Ok(());
+                }
+            }
+        }
+        self.write_projection_checkpoint(run_id, stdout_offset, seq)
+    }
+
+    fn write_projection_checkpoint(
+        &self,
+        run_id: &str,
+        stdout_offset: u64,
+        seq: u64,
+    ) -> Result<()> {
         let (_lock, mut claim) = self.read_for_update(run_id)?;
         if stdout_offset < claim.projected_stdout_offset || seq < claim.projected_seq {
             anyhow::bail!("turn claim {run_id} projection checkpoint cannot move backwards");
         }
-        claim.projected_stdout_offset = stdout_offset;
-        claim.projected_seq = seq;
-        claim.updated_at = Utc::now().to_rfc3339();
-        self.write(&claim)?;
-        Ok(claim)
+        if (claim.projected_stdout_offset, claim.projected_seq) != (stdout_offset, seq) {
+            claim.projected_stdout_offset = stdout_offset;
+            claim.projected_seq = seq;
+            claim.updated_at = Utc::now().to_rfc3339();
+            self.write_with(&claim, ClaimDurability::ResumeHint)?;
+        }
+        self.note_checkpoint_persisted(&claim);
+        Ok(())
+    }
+
+    /// Remember the checkpoint `claim` carries as written now, dropping a
+    /// held-back one it already covers.
+    fn note_checkpoint_persisted(&self, claim: &TurnClaim) {
+        let path = self.claim_path(&claim.run_id);
+        let persisted = (claim.projected_stdout_offset, claim.projected_seq);
+        let now = Instant::now();
+        let mut marks = PROJECTION_CHECKPOINTS
+            .marks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !marks.contains_key(&path) && marks.len() >= 128 {
+            marks.retain(|_, mark| {
+                mark.pending.is_some() || mark.written_at.elapsed() < PROJECTION_CHECKPOINT_MARK_TTL
+            });
+        }
+        let mark = marks.entry(path).or_insert_with(|| CheckpointMark {
+            registry_root: self.root.clone(),
+            run_id: claim.run_id.clone(),
+            persisted,
+            written_at: now,
+            pending: None,
+        });
+        mark.persisted = persisted;
+        mark.written_at = now;
+        if mark
+            .pending
+            .is_some_and(|(offset, seq)| offset <= persisted.0 && seq <= persisted.1)
+        {
+            mark.pending = None;
+        }
+    }
+
+    /// A held-back checkpoint for `claim`'s run that is ahead of what the
+    /// claim carries.
+    fn held_back_checkpoint(&self, claim: &TurnClaim) -> Option<(u64, u64)> {
+        let path = self.claim_path(&claim.run_id);
+        let marks = PROJECTION_CHECKPOINTS
+            .marks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        marks
+            .get(&path)
+            .and_then(|mark| mark.pending)
+            .filter(|&(offset, seq)| {
+                offset >= claim.projected_stdout_offset && seq >= claim.projected_seq
+            })
     }
 
     /// Merge `observed` into the claim's owned processes after removing the
@@ -903,6 +1135,20 @@ impl TurnClaimRegistry {
     }
 
     fn write(&self, claim: &TurnClaim) -> Result<()> {
+        // Any claim write carries a held-back projection checkpoint with it,
+        // so a state transition never publishes an older resume point.
+        if let Some((offset, seq)) = self.held_back_checkpoint(claim) {
+            let mut claim = claim.clone();
+            claim.projected_stdout_offset = offset;
+            claim.projected_seq = seq;
+            self.write_with(&claim, ClaimDurability::Durable)?;
+            self.note_checkpoint_persisted(&claim);
+            return Ok(());
+        }
+        self.write_with(claim, ClaimDurability::Durable)
+    }
+
+    fn write_with(&self, claim: &TurnClaim, durability: ClaimDurability) -> Result<()> {
         self.ensure_root()?;
         let path = self.claim_path(&claim.run_id);
         let temporary = self
@@ -919,7 +1165,9 @@ impl TurnClaimRegistry {
         drop(file);
         fs::rename(&temporary, &path)
             .with_context(|| format!("replacing turn claim {}", path.display()))?;
-        crate::outbox::sync_directory(&self.root)?;
+        if durability == ClaimDurability::Durable {
+            crate::outbox::sync_directory(&self.root)?;
+        }
         Ok(())
     }
 
@@ -1255,6 +1503,87 @@ mod tests {
         assert!(reopened
             .mark_projection_checkpoint(&run_id, 256, 2)
             .is_err());
+    }
+
+    #[test]
+    fn busy_projection_checkpoints_coalesce_and_the_latest_still_reaches_disk() {
+        let temp = tempfile::tempdir().unwrap();
+        let run_id = id(51);
+        let registry = TurnClaimRegistry::new(temp.path().to_path_buf());
+        registry
+            .claim(&run_id, &id(52), &id(53), None, None, "claude")
+            .unwrap();
+        let path = registry.claim_path(&run_id);
+        let modified = || fs::metadata(&path).unwrap().modified().unwrap();
+
+        // The first report is written at once: recovery reads
+        // `projected_seq > 0` as an active turn.
+        registry
+            .mark_projection_checkpoint(&run_id, 100, 1)
+            .unwrap();
+        assert_eq!(registry.read(&run_id).unwrap().projected_seq, 1);
+        let first_write = modified();
+
+        // A busy stream's next reports inside the interval stay in memory.
+        for seq in 2..=50 {
+            registry
+                .mark_projection_checkpoint(&run_id, seq * 100, seq)
+                .unwrap();
+        }
+        let held = registry.read(&run_id).unwrap();
+        assert_eq!((held.projected_stdout_offset, held.projected_seq), (100, 1));
+        assert_eq!(
+            modified(),
+            first_write,
+            "no claim rewrite inside the interval"
+        );
+        assert!(
+            registry
+                .mark_projection_checkpoint(&run_id, 4_000, 51)
+                .is_err(),
+            "a held-back checkpoint still refuses to move backwards"
+        );
+
+        // The flusher thread writes the last one once the interval passes,
+        // even though the stream reported nothing more.
+        let deadline = Instant::now() + PROJECTION_CHECKPOINT_INTERVAL * 3;
+        loop {
+            let claim = registry.read(&run_id).unwrap();
+            if (claim.projected_stdout_offset, claim.projected_seq) == (5_000, 50) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the held-back checkpoint never reached disk"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_claim_write_carries_the_held_back_checkpoint() {
+        let temp = tempfile::tempdir().unwrap();
+        let run_id = id(61);
+        let registry = TurnClaimRegistry::new(temp.path().to_path_buf());
+        registry
+            .claim(&run_id, &id(62), &id(63), None, None, "claude")
+            .unwrap();
+        registry.mark_projection_checkpoint(&run_id, 10, 1).unwrap();
+        registry.mark_projection_checkpoint(&run_id, 90, 9).unwrap();
+        assert_eq!(registry.read(&run_id).unwrap().projected_seq, 1);
+
+        registry
+            .mark_terminal(&run_id, "run_completed", None)
+            .unwrap();
+        let claim = registry.read(&run_id).unwrap();
+        assert_eq!(claim.state, "terminal");
+        assert_eq!(
+            (claim.projected_stdout_offset, claim.projected_seq),
+            (90, 9)
+        );
+        // Nothing is left to flush; an explicit flush is a no-op.
+        flush_projection_checkpoints();
+        assert_eq!(registry.read(&run_id).unwrap().projected_seq, 9);
     }
 
     #[test]

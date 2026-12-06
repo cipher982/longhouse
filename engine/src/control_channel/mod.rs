@@ -3773,7 +3773,14 @@ printf '{{"type":"result","subtype":"success","is_error":false}}\n'
                         .unwrap()
                         .read(&run_id)
                         .unwrap();
-                    if claim.state == "terminal" {
+                    // The fake exits after each result. Wait for the monitor
+                    // to close the invocation too: a turn started while the
+                    // exited process still reads as parked would be written
+                    // into its dead stdin instead of resuming natively, and
+                    // that race was hidden only by slower claim writes.
+                    if claim.state == "terminal"
+                        && claim.invocation_state.as_deref() == Some("closed")
+                    {
                         assert!(claim.provider_identity_confirmed);
                         assert_eq!(claim.result.unwrap()["terminal_state"], "run_completed");
                         break;

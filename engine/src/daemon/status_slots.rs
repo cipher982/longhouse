@@ -43,6 +43,8 @@ pub(super) fn record_status_slot_phases(
     let store = crate::state::session_phase::SessionPhaseStore::new(conn);
     let mut recorded = Vec::new();
     let mut saw_error = false;
+    let mut first_error = None;
+    let mut failures = 0usize;
     for slot in pending {
         let Ok(observed_at) = chrono::DateTime::parse_from_rfc3339(&slot.observed_at) else {
             continue;
@@ -63,20 +65,34 @@ pub(super) fn record_status_slot_phases(
             Ok(_) => recorded.push((slot.session_id.clone(), slot.version())),
             Err(error) => {
                 saw_error = true;
-                tracing::warn!(
-                    session_id = %slot.session_id,
-                    error = %error,
-                    "Recording a status slot phase failed"
-                );
+                failures += 1;
+                first_error.get_or_insert_with(|| (slot.session_id.clone(), error.to_string()));
             }
         }
     }
     if saw_error {
         // Drop cached handle so the next pass reopens cleanly if SQLite moved or locked.
         *guard = None;
+        // One line per failing pass, and only the 1st and every 100th: on
+        // 2026-12-01 a broken database made this warn per slot per pass,
+        // 44k lines in an hour.
+        if STATUS_SLOT_PHASE_ERRORS.record_error() {
+            let (session_id, error) = first_error.unwrap_or_default();
+            tracing::warn!(
+                failures,
+                session_id = %session_id,
+                error = %error,
+                "Recording status slot phases failed; the next pass reopens the database and retries"
+            );
+        }
+    } else if let Some(failed_passes) = STATUS_SLOT_PHASE_ERRORS.record_success() {
+        tracing::info!(failed_passes, "Recording status slot phases works again");
     }
     recorded
 }
+
+static STATUS_SLOT_PHASE_ERRORS: std::sync::LazyLock<crate::error_tracker::ErrorTracker> =
+    std::sync::LazyLock::new(crate::error_tracker::ErrorTracker::new);
 
 /// Select the current slot observation for delivery without confusing a
 /// permanent rejection with an accepted watermark. Rejected versions retry at
