@@ -1,0 +1,43 @@
+name: Schema window
+
+# A schema deploy stops david010 while it takes a recovery point and migrates, so Release never starts one by itself
+# during working hours (release.yml, scripts/ops/release_plan.py "Quiet window"). It holds the schema lane and says so
+# in its run summary. This workflow is what starts the held release: it wakes every 30 minutes across the hours that
+# cover the window in both CST and CDT, and release_plan.py window-dispatch dispatches the release of main's head only
+# when the window (repository variable DOGFOOD_SCHEMA_WINDOW, default "02:00-06:00 America/Chicago") is open with an
+# hour left and dogfood is waiting on a schema range. Dispatching again is harmless: a Release for that commit that is
+# already running or queued is not duplicated.
+
+on:
+  schedule:
+    - cron: "*/30 7-11 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+  statuses: read
+
+concurrency:
+  group: schema-window
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    name: "Dispatch a waiting schema release"
+    runs-on: ci-gate
+    if: github.repository == 'cipher982/longhouse'
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DOGFOOD_SCHEMA_WINDOW: ${{ vars.DOGFOOD_SCHEMA_WINDOW }}
+      LONGHOUSE_DEFAULT_SUBDOMAIN: ${{ vars.LONGHOUSE_DEFAULT_SUBDOMAIN }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          show-progress: false
+      - uses: ./.github/actions/setup-gh
+      - name: Dispatch
+        run: python3 scripts/ops/release_plan.py window-dispatch | tee -a "$GITHUB_STEP_SUMMARY"

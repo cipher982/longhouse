@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -21,7 +22,9 @@ spec.loader.exec_module(rp)
 OK = {"context": "longhouse/terminal-truth", "state": "success", "creator": {"login": "github-actions[bot]"}, "target_url": "u"}
 
 
-class PlanTests(unittest.TestCase):
+class RepoFixture(unittest.TestCase):
+    """A temporary repo with named commits, and dogfood serving `self.served`."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -60,6 +63,7 @@ class PlanTests(unittest.TestCase):
             mock.patch.object(rp, "FILTERS", ROOT / ".github" / "path-filters.yml"),
             mock.patch.object(rp, "ci_green", lambda sha: True),
             mock.patch.object(rp, "served_commit", lambda: self.served),
+            mock.patch.object(rp, "window_open", lambda *a, **k: True),
         ]
         for p in patches:
             p.start()
@@ -70,6 +74,8 @@ class PlanTests(unittest.TestCase):
         return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
                               capture_output=True, text=True, check=True).stdout.strip()
 
+
+class PlanTests(RepoFixture):
     def test_a_fast_range_deploys_at_once_whatever_ci_says(self):
         self.served = self.shas["docs"]
         with mock.patch.object(rp, "ci_green", lambda sha: False), \
@@ -215,6 +221,115 @@ class PlanTests(unittest.TestCase):
         # docker/runtime.dockerfile copies it beside the shape catalog for the shape canary.
         self.assertIn("scripts/qa/transcript_census.py", globs)
         self.assertNotIn("docs/**", globs)
+
+
+class SchemaWindowTests(RepoFixture):
+    """The quiet window: a schema range is held outside it, everything else is not."""
+
+    def setUp(self):
+        super().setUp()
+        self.served = self.shas["terminal"]
+
+    def plan_outside_window(self, sha, **kwargs):
+        with mock.patch.object(rp, "window_open", lambda *a, **k: False), \
+             mock.patch.object(rp, "ci_state", lambda s: "success"):
+            return rp.plan(self.shas[sha], True, False, wait_ci=600, **kwargs)
+
+    def test_a_schema_range_outside_the_window_is_held_and_says_why(self):
+        result = self.plan_outside_window("schema")
+        self.assertEqual((result["deploy"], result["gated"], result["hold"]), ("true", "true", "true"))
+        self.assertIn("quiet window", result["reason"])
+        self.assertIn("schema_now=true", result["reason"])
+        self.assertEqual(result["window"], rp.SCHEMA_WINDOW_DEFAULT)
+
+    def test_the_explicit_flag_and_the_open_window_deploy_it(self):
+        self.assertEqual(self.plan_outside_window("schema", schema_now=True)["hold"], "false")
+        with mock.patch.object(rp, "ci_state", lambda s: "success"):  # setUp's window_open says open
+            self.assertEqual(rp.plan(self.shas["schema"], True, False, wait_ci=600)["hold"], "false")
+
+    def test_a_fast_range_and_a_rollback_never_wait_for_the_window(self):
+        self.served = self.shas["docs"]
+        with mock.patch.object(rp, "window_open", lambda *a, **k: self.fail("a fast range ignores the window")):
+            fast = rp.plan(self.shas["web"], True, False)
+            rollback = rp.plan(self.shas["docs"], True, True)
+        self.assertEqual((fast["gated"], fast["hold"]), ("false", "false"))
+        self.assertEqual((rollback["gated"], rollback["hold"]), ("true", "false"))
+
+    def test_a_held_range_with_red_ci_is_still_not_deployed(self):
+        with mock.patch.object(rp, "window_open", lambda *a, **k: False), mock.patch.object(rp, "ci_state", lambda s: "failure"):
+            result = rp.plan(self.shas["schema"], True, False, wait_ci=600)
+        self.assertEqual((result["deploy"], result["hold"]), ("false", "false"))
+
+
+class WindowMathTests(unittest.TestCase):
+    CHICAGO = "02:00-06:00 America/Chicago"
+
+    def at(self, text):  # a UTC wall time in December (Chicago is UTC-6)
+        return datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
+
+    def test_the_default_window_is_two_to_six_in_chicago(self):
+        self.assertTrue(rp.window_open(self.CHICAGO, self.at("2026-12-06T08:00")))   # 02:00 CST
+        self.assertTrue(rp.window_open(self.CHICAGO, self.at("2026-12-06T11:59")))   # 05:59 CST
+        self.assertFalse(rp.window_open(self.CHICAGO, self.at("2026-12-06T12:00")))  # 06:00 CST
+        self.assertFalse(rp.window_open(self.CHICAGO, self.at("2026-12-06T20:04")))  # the 2026-12-06 incident, 14:04 CST
+        self.assertFalse(rp.window_open(self.CHICAGO, self.at("2026-12-06T07:59")))
+
+    def test_summer_time_moves_the_window_in_utc(self):
+        self.assertTrue(rp.window_open(self.CHICAGO, self.at("2026-07-06T07:00")))   # 02:00 CDT
+        self.assertFalse(rp.window_open(self.CHICAGO, self.at("2026-07-06T11:00")))  # 06:00 CDT
+
+    def test_margin_requires_time_left_in_the_window(self):
+        self.assertTrue(rp.window_open(self.CHICAGO, self.at("2026-12-06T10:59"), margin_minutes=60))
+        self.assertFalse(rp.window_open(self.CHICAGO, self.at("2026-12-06T11:01"), margin_minutes=60))
+
+    def test_a_window_may_wrap_midnight_and_always_turns_the_rule_off(self):
+        self.assertTrue(rp.window_open("22:00-04:00 America/Chicago", self.at("2026-12-07T05:00")))  # 23:00 CST
+        self.assertFalse(rp.window_open("22:00-04:00 America/Chicago", self.at("2026-12-06T20:00")))
+        self.assertTrue(rp.window_open("always", self.at("2026-12-06T20:04")))
+        with self.assertRaises(ValueError):
+            rp.window_open("nonsense", self.at("2026-12-06T20:04"))
+
+
+class WindowDispatchTests(RepoFixture):
+    def setUp(self):
+        super().setUp()
+        self.runs: list = []
+        self.dispatched: list = []
+        patches = [
+            mock.patch.object(rp, "gh_json", lambda *a: {"workflow_runs": self.runs}),
+            mock.patch.object(rp.subprocess, "run", self.fake_run),
+            mock.patch.object(rp, "main_head", lambda: self.shas["schema"]),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.served = self.shas["terminal"]
+
+    real_run = staticmethod(subprocess.run)
+
+    def fake_run(self, cmd, **kwargs):
+        if cmd[:3] == ["gh", "workflow", "run"]:
+            self.dispatched.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if "fetch" in cmd:  # no remote in the temporary repo
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return self.real_run(cmd, **kwargs)
+
+    def test_it_dispatches_the_waiting_schema_release_inside_the_window(self):
+        out = rp.window_dispatch()
+        self.assertEqual(out["dispatched"], "true")
+        self.assertIn(f"sha={self.shas['schema']}", self.dispatched[0])
+        self.assertIn("dogfood=true", self.dispatched[0])
+
+    def test_it_does_nothing_outside_the_window_when_nothing_waits_or_one_is_running(self):
+        with mock.patch.object(rp, "window_open", lambda *a, **k: False):
+            self.assertEqual(rp.window_dispatch()["dispatched"], "false")
+        self.served = self.shas["schema"]
+        self.assertEqual(rp.window_dispatch()["dispatched"], "false")
+        self.served = self.shas["terminal"]
+        self.runs.append({"head_sha": self.shas["schema"]})
+        self.assertEqual(rp.window_dispatch()["dispatched"], "false")
+        self.assertEqual(self.dispatched, [])
 
 
 class TerminalTruthTests(unittest.TestCase):

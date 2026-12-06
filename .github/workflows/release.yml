@@ -33,6 +33,8 @@ run-name: Release ${{ inputs.sha || github.sha }}
 #   gh workflow run release.yml -f sha=<full sha> -f dogfood=true
 # Qualify a commit for a user-tenant promotion (canary only, with both receipts the promotion requires):
 #   gh workflow run release.yml -f sha=<full sha> -f qa=true -f engine_compat=true
+# A schema range waits for the quiet window (DOGFOOD_SCHEMA_WINDOW) unless dispatched with -f schema_now=true:
+#   gh workflow run release.yml -f sha=<full sha> -f dogfood=true -f schema_now=true
 # Roll back dogfood to an earlier commit (see RELEASE.md, "Rollback" before a migration-bearing range):
 #   gh workflow run release.yml -f sha=<previous full sha> -f dogfood=true -f rollback=true
 
@@ -49,6 +51,11 @@ on:
         type: string
       dogfood:
         description: "Also deploy to personal dogfood after the canary (the automatic path always does)"
+        required: false
+        type: boolean
+        default: false
+      schema_now:
+        description: "Deploy a schema range to dogfood now, outside the quiet window (default 02:00-06:00 America/Chicago)"
         required: false
         type: boolean
         default: false
@@ -92,6 +99,7 @@ jobs:
       sha: ${{ steps.plan.outputs.sha }}
       deploy: ${{ steps.plan.outputs.deploy }}
       gated: ${{ steps.plan.outputs.gated }}
+      hold: ${{ steps.plan.outputs.hold }}
       schema: ${{ steps.plan.outputs.schema }}
       sensitive: ${{ steps.plan.outputs.sensitive }}
       tt_commit: ${{ steps.plan.outputs.tt_commit }}
@@ -115,11 +123,14 @@ jobs:
           SHA: ${{ inputs.sha || github.sha }}
           DOGFOOD: ${{ steps.mode.outputs.dogfood }}
           ROLLBACK: ${{ inputs.rollback == true }}
+          SCHEMA_NOW: ${{ inputs.schema_now == true }}
+          DOGFOOD_SCHEMA_WINDOW: ${{ vars.DOGFOOD_SCHEMA_WINDOW }}
         run: |
           set -euo pipefail
           args=(plan --sha "$SHA" --wait-ci 1800)
           [[ "$DOGFOOD" != true ]] || args+=(--dogfood)
           [[ "$ROLLBACK" != true ]] || args+=(--rollback)
+          [[ "$SCHEMA_NOW" != true ]] || args+=(--schema-now)
           # A push waits a few minutes for a newer push and stands down for it, so a burst is one restart.
           [[ "$GITHUB_EVENT_NAME" != push ]] || args+=(--settle 300)
           python3 scripts/ops/release_plan.py "${args[@]}" | tee "$RUNNER_TEMP/plan.json"
@@ -130,6 +141,22 @@ jobs:
             jq . "$RUNNER_TEMP/plan.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Say that a schema deploy is waiting for the quiet window
+        if: steps.plan.outputs.hold == 'true'
+        env:
+          REASON: ${{ steps.plan.outputs.reason }}
+          WINDOW: ${{ steps.plan.outputs.window }}
+        run: |
+          {
+            echo "## Schema deploy to dogfood is WAITING for the quiet window"
+            echo ""
+            echo "$REASON"
+            echo ""
+            echo "- Window: $WINDOW. schema-window.yml dispatches this release by itself when it opens."
+            echo "- The canary (and QA, when it applies) run now. The \"Deploy dogfood (schema lane)\" job is skipped on purpose."
+            echo "- Fast-lane commits also wait while this range is unserved: dogfood serves nothing newer until the schema deploy."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Schema deploy waiting::dogfood schema deploy waits for the quiet window ($WINDOW)"
 
   build:
     name: "Build runtime image"
@@ -495,7 +522,7 @@ jobs:
     needs: [plan, build, canary, qa]
     if: >-
       !cancelled() && needs.plan.outputs.deploy == 'true' && needs.plan.outputs.dogfood == 'true' &&
-      needs.plan.outputs.gated == 'true' &&
+      needs.plan.outputs.gated == 'true' && needs.plan.outputs.hold != 'true' &&
       needs.build.result == 'success' && needs.canary.result == 'success' &&
       (needs.qa.result == 'skipped' || (needs.qa.result == 'success' && needs.qa.outputs.verdict == 'passed'))
     runs-on: ci-deploy

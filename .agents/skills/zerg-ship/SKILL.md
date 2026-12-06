@@ -37,7 +37,15 @@ dogfood deploy is schema-affecting: the control plane stops the tenant, takes a
 recovery point of the databases (content-addressed object stores are referenced,
 not copied), runs migrations, and if the candidate fails before reopen it restores
 the recovery point and restarts the old image. The
-planner decides this from the diff; an agent never has to. The control plane
+planner decides this from the diff; an agent never has to. A schema deploy stops david010
+for the recovery point and migration, so it never starts during working hours: outside the
+quiet window (repository variable `DOGFOOD_SCHEMA_WINDOW`, default
+`02:00-06:00 America/Chicago`) the run summary says "Schema deploy to dogfood is WAITING",
+the canary still runs, the schema-lane job is skipped, and `schema-window.yml` dispatches the
+release inside the window. To deploy one now:
+`gh workflow run release.yml -f sha=<sha> -f dogfood=true -f schema_now=true`. While such a
+range is unserved, newer fast-lane commits wait behind it too (dogfood never moves past an
+unserved schema change). The control plane
 rolls back an image that fails readiness. A red main after a fast deploy is fixed
 forward. One release runs at a time and is never cancelled; a newer push replaces
 a waiting one, and a running release that is still settling ends as "superseded"

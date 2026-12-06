@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Decisions for the Release workflow (.github/workflows/release.yml).
 
-  release_plan.py plan --sha SHA [--dogfood] [--rollback] [--wait-ci SECONDS] [--settle SECONDS]
+  release_plan.py plan --sha SHA [--dogfood] [--rollback] [--schema-now] [--wait-ci SECONDS] [--settle SECONDS]
+  release_plan.py window-dispatch
   release_plan.py terminal-truth --commit COMMIT [--wait SECONDS]
 
 `plan` decides, for one exact commit, whether a release has anything to do and which gates apply. It reads
@@ -14,6 +15,9 @@ $GITHUB_OUTPUT (or stdout) and prints the same as JSON:
               served..SHA changes what dogfood's database holds (dogfood-sensitive-paths.toml schema_paths, or a
               catalogd `*_GENERATION` marker), or this is a rollback. False: dogfood deploys at once, and CI, the
               canary, QA and Terminal Truth qualify the commit beside it, gating nothing.
+  hold        true when a schema range is green but waits for the quiet window (below): the canary and QA still run, the
+              schema lane does not, and the run summary says so
+  window      the quiet window in force, for the summary
   schema      why the range is gated by schema (semicolon-separated), empty otherwise
   sensitive   true when served..SHA touches a path in dogfood-sensitive-paths.toml: Hosted Live QA runs (it gates
               dogfood only in a gated range)
@@ -38,6 +42,13 @@ GitHub Actions, or a later main commit that contains it has one (terminal_truth_
 or pending after --wait. Exit 5: failed, errored, or not posted by Actions; a failed verdict is never overridden.
 Terminal Truth runs beside CI and takes about as long, so the release waits here instead of being re-triggered.
 
+Quiet window. A schema deploy stops david010 for as long as the recovery point and migration take, so it never starts
+by itself during working hours: a push-triggered or by-hand release of a schema range outside the window
+(DOGFOOD_SCHEMA_WINDOW, default "02:00-06:00 America/Chicago"; "always" turns the rule off) sets hold=true and the
+schema lane stays out of it. The `window-dispatch` command, run on a schedule by schema-window.yml, dispatches the
+release for main's head once the window is open (and at least an hour of it is left). `--schema-now` (the
+`schema_now` workflow input) is the explicit manual override; rollback ignores the window. Fast-lane ranges never wait.
+
 Dogfood holds irreplaceable history, so these gates are the contract the deploy keeps:
   - never move dogfood sideways or backwards (rollback is explicit: --rollback, which always takes the gated lane
     and also allows redeploying the served commit);
@@ -57,7 +68,9 @@ import subprocess
 import sys
 import time
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dogfood_sensitive_paths as paths  # noqa: E402
@@ -73,6 +86,43 @@ FILTERS = ROOT / ".github" / "path-filters.yml"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 CONTEXT = cover.CONTEXT
 WAITING, REFUSED = 4, 5
+
+
+SCHEMA_WINDOW_DEFAULT = "02:00-06:00 America/Chicago"
+WINDOW_RE = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s+(\S+)\s*$")
+
+
+def parse_window(spec: str | None) -> tuple[int, int, ZoneInfo] | None:
+    """(start minute, end minute, zone) of "HH:MM-HH:MM Zone"; None for "always". A window may wrap midnight."""
+    spec = (spec or "").strip() or SCHEMA_WINDOW_DEFAULT
+    if spec.lower() in {"always", "off", "none"}:
+        return None
+    match = WINDOW_RE.match(spec)
+    if not match:
+        raise ValueError(f"DOGFOOD_SCHEMA_WINDOW must look like '02:00-06:00 America/Chicago' or 'always', got {spec!r}")
+    h1, m1, h2, m2, zone = match.groups()
+    start, end = int(h1) * 60 + int(m1), int(h2) * 60 + int(m2)
+    if not (0 <= start < 1440 and 0 <= end < 1440) or start == end:
+        raise ValueError(f"DOGFOOD_SCHEMA_WINDOW has an empty or invalid range: {spec!r}")
+    return start, end, ZoneInfo(zone)
+
+
+def window_open(spec: str | None = None, now: datetime | None = None, margin_minutes: int = 0) -> bool:
+    """True when `now` is inside the window with at least `margin_minutes` of it left."""
+    window = parse_window(os.environ.get("DOGFOOD_SCHEMA_WINDOW") if spec is None else spec)
+    if window is None:
+        return True
+    start, end, zone = window
+    local = (now or datetime.now(timezone.utc)).astimezone(zone)
+    minute = local.hour * 60 + local.minute
+    left = (end - minute) % 1440
+    inside = (minute - start) % 1440 < (end - start) % 1440
+    return inside and left >= margin_minutes
+
+
+def window_text(spec: str | None = None) -> str:
+    spec = os.environ.get("DOGFOOD_SCHEMA_WINDOW") if spec is None else spec
+    return (spec or "").strip() or SCHEMA_WINDOW_DEFAULT
 
 
 def log(message: str) -> None:
@@ -199,10 +249,10 @@ def wait_ci_green(sha: str, wait: int) -> bool:
         time.sleep(60)
 
 
-def plan(sha: str, dogfood: bool, rollback: bool, wait_ci: int = 0, settle: int = 0) -> dict:
+def plan(sha: str, dogfood: bool, rollback: bool, wait_ci: int = 0, settle: int = 0, schema_now: bool = False) -> dict:
     sha = paths.resolve(ROOT, sha)
-    result = {"sha": sha, "deploy": "true", "gated": "false", "schema": "", "sensitive": "false", "tt_commit": "",
-              "served": ""}
+    result = {"sha": sha, "deploy": "true", "gated": "false", "hold": "false", "schema": "", "sensitive": "false",
+              "tt_commit": "", "served": "", "window": window_text()}
     if not dogfood or rollback:
         # By hand: a canary-only release or a rollback takes only green commits.
         if not ci_green(sha):
@@ -242,8 +292,45 @@ def plan(sha: str, dogfood: bool, rollback: bool, wait_ci: int = 0, settle: int 
         return {**result, "deploy": "false",
                 "reason": f"{served[:12]}..{sha[:12]} changes what {DOGFOOD}'s database holds ({result['schema']}) and CI on "
                           f"{sha[:12]} is not green; a schema range deploys only green commits"}
+    if not schema_now and not window_open():
+        return {**result, "hold": "true",
+                "reason": f"{served[:12]}..{sha[:12]} changes what {DOGFOOD}'s database holds ({result['schema']}) and CI is "
+                          f"green, but the schema deploy stops {DOGFOOD} and waits for the quiet window "
+                          f"({result['window']}); the canary runs now. To deploy it now: release.yml -f sha={sha} "
+                          "-f dogfood=true -f schema_now=true"}
     return {**result, "reason": f"{served[:12]}..{sha[:12]} changes what {DOGFOOD}'s database holds ({result['schema']}): "
                                 "dogfood waits for the canary" + (" and Hosted Live QA" if sensitive else "")}
+
+
+def main_head() -> str:
+    subprocess.run(["git", "-C", str(ROOT), "fetch", "--quiet", "origin", "main"], capture_output=True)
+    return paths.git(ROOT, "rev-parse", "origin/main").strip()
+
+
+def window_dispatch() -> dict:
+    """Inside the quiet window: dispatch the release of main's head when dogfood is waiting on a schema range."""
+    if not window_open(margin_minutes=60):
+        return {"dispatched": "false", "reason": f"outside the quiet window ({window_text()}), or under an hour of it left"}
+    head = main_head()
+    served = served_commit()
+    if served is None:
+        raise RuntimeError(f"cannot read what {DOGFOOD} serves from {HEALTH_URL}; not dispatching blind")
+    if served == head or not is_ancestor(served, head):
+        return {"dispatched": "false", "reason": f"{DOGFOOD} serves {served[:12]}; nothing waiting at {head[:12]}"}
+    if not runtime_changed(served, head) or not paths.schema_changes(ROOT, served, head):
+        return {"dispatched": "false", "reason": "no schema range is waiting (a fast range deploys by itself)"}
+    if not ci_green(head):
+        return {"dispatched": "false", "reason": f"CI on {head[:12]} is not green"}
+    busy = [run for status in ("in_progress", "queued")
+            for run in (gh_json("api", f"repos/{REPO}/actions/workflows/release.yml/runs?status={status}&per_page=20")
+                        or {}).get("workflow_runs") or []]
+    if any(run.get("head_sha") == head or (run.get("display_title") or "").endswith(head) for run in busy):
+        return {"dispatched": "false", "reason": f"a Release run for {head[:12]} is already running or queued"}
+    proc = subprocess.run(["gh", "workflow", "run", "release.yml", "--repo", REPO, "-f", f"sha={head}", "-f", "dogfood=true"],
+                          capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"gh workflow run release.yml: {proc.stderr.strip()[:300]}")
+    return {"dispatched": "true", "reason": f"dispatched the release of {head[:12]} in the quiet window ({window_text()})"}
 
 
 def terminal_truth_state(commit: str) -> tuple[int, str]:
@@ -299,15 +386,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sha", required=True)
     p.add_argument("--dogfood", action="store_true")
     p.add_argument("--rollback", action="store_true")
+    p.add_argument("--schema-now", action="store_true", help="deploy a schema range outside the quiet window")
     p.add_argument("--wait-ci", type=int, default=0, help="seconds a gated range waits for green CI on SHA")
     p.add_argument("--settle", type=int, default=0, help="seconds a push-triggered release waits for a newer push")
+    sub.add_parser("window-dispatch")
     t = sub.add_parser("terminal-truth")
     t.add_argument("--commit", required=True)
     t.add_argument("--wait", type=int, default=0)
     args = parser.parse_args(argv)
     try:
         if args.command == "plan":
-            emit(plan(args.sha, args.dogfood, args.rollback, args.wait_ci, args.settle))
+            emit(plan(args.sha, args.dogfood, args.rollback, args.wait_ci, args.settle, args.schema_now))
+            return 0
+        if args.command == "window-dispatch":
+            outcome = window_dispatch()
+            print(json.dumps(outcome, sort_keys=True))
             return 0
         return wait_terminal_truth(paths.resolve(ROOT, args.commit), args.wait)
     except (RuntimeError, ValueError) as exc:
