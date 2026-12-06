@@ -8,6 +8,7 @@ import tempfile
 from datetime import UTC
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
 from uuid import uuid4
@@ -60,6 +61,11 @@ class _ConsoleRegistry:
     @staticmethod
     def is_online(*, owner_id: int, device_id: str) -> bool:
         return owner_id == 1 and device_id == "factory-machine"
+
+    @staticmethod
+    def info(*, owner_id: int, device_id: str) -> SimpleNamespace | None:
+        online = owner_id == 1 and device_id == "factory-machine"
+        return SimpleNamespace(machine_name="factory-machine") if online else None
 
     @staticmethod
     def supports(*, owner_id: int, device_id: str, capability: str) -> bool:

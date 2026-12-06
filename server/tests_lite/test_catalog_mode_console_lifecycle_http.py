@@ -78,6 +78,10 @@ class _MachineRegistry:
     def is_online(*, owner_id, device_id):
         return owner_id == 1 and device_id == "cinder"
 
+    @staticmethod
+    def info(*, owner_id, device_id):
+        return SimpleNamespace(machine_name="cinder") if owner_id == 1 and device_id == "cinder" else None
+
     def supports(self, *, owner_id, device_id, capability):
         if owner_id != 1 or device_id != "cinder":
             return False

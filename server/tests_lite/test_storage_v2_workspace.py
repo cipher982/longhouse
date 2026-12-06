@@ -516,6 +516,7 @@ async def test_empty_console_session_is_openable_before_archive_outbox_drains(mo
         "zerg.services.live_catalog_timeline.get_machine_control_channel_registry",
         lambda: SimpleNamespace(
             is_online=lambda **_kwargs: True,
+            info=lambda **_kwargs: SimpleNamespace(machine_name="cinder"),
             supports=lambda **_kwargs: True,
         ),
     )

@@ -416,6 +416,10 @@ def test_catalog_console_turns_claim_and_wake_fifo(tmp_path, monkeypatch):
             return owner_id == 1 and device_id == "cinder"
 
         @staticmethod
+        def info(*, owner_id, device_id):
+            return SimpleNamespace(machine_name="cinder") if owner_id == 1 and device_id == "cinder" else None
+
+        @staticmethod
         def supports(*, owner_id, device_id, capability):
             return owner_id == 1 and device_id == "cinder" and capability == "codex.turn_start"
 
@@ -1464,6 +1468,9 @@ async def test_ended_console_run_serves_and_clears_delegation_then_accepts_user_
     class OnlineRegistry:
         def is_online(self, **_kwargs):
             return True
+
+        def info(self, **_kwargs):
+            return SimpleNamespace(machine_name="cinder")
 
         def supports(self, **_kwargs):
             return True

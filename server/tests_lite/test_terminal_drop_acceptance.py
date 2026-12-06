@@ -107,6 +107,10 @@ class _MachineRegistry:
         return owner_id == 1 and device_id == "cinder"
 
     @staticmethod
+    def info(*, owner_id, device_id):
+        return SimpleNamespace(machine_name="cinder") if owner_id == 1 and device_id == "cinder" else None
+
+    @staticmethod
     def provider_readiness_state(*, owner_id, device_id, provider):
         return None
 
