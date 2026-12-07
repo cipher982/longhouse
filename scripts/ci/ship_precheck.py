@@ -8,7 +8,7 @@ the paths the commit changed (merge-base of origin/main and the commit, never th
   ruff format + ruff check   changed Python under server/zerg and server/tests_lite
   rustfmt --check            changed Rust under engine/ (skipped when no rustfmt is installed)
   public-surface scan        always (0.05 s)
-  actionlint                 changed .github/workflows and .github/actions files
+  actionlint                 changed .github/workflows files (it cannot read composite action.yml files)
   script tests               changed scripts/tests/*.test.py, run directly
   backend unit tests         changed tests_lite files plus tests_lite files naming a changed zerg module, at most
                              MAX_TESTS files, through `make test-backend-single` (the isolated runtime). A box
@@ -111,7 +111,7 @@ def build_checks(tree: Path, files: list[str], run_tests: bool) -> list[Check]:
     scan = [sys.executable, "scripts/tests/public-surface-scan.test.py"]
     checks.append(("public-surface scan", lambda: result(*run(scan, tree))))
 
-    wf = matching(files, ".github/workflows/*.yml", ".github/workflows/*.yaml", ".github/actions/*/action.yml", ".github/actions/*/action.yaml")
+    wf = matching(files, ".github/workflows/*.yml", ".github/workflows/*.yaml")
     if wf:
         if shutil.which("actionlint"):
             checks.append(("actionlint", lambda: result(*run(["actionlint", "-config-file", ".github/actionlint.yaml", *wf], tree))))
