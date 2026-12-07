@@ -297,7 +297,8 @@ class Machine:
         directory = self.lh_home / "agent/logs"
         if not directory.exists():
             return ""
-        return "\n".join(p.read_text(errors="replace") for p in sorted(directory.iterdir()) if p.is_file())
+        # engine.log.<date> only: engine.stdout.log is launchd's capture and would interleave out of order.
+        return "\n".join(p.read_text(errors="replace") for p in sorted(directory.glob("engine.log*")) if p.is_file())
 
     def supervisor(self) -> dict[str, Any]:
         if self.facts["supervisor"] == "systemd":
@@ -364,7 +365,7 @@ def refuse_unless_disposable() -> None:
 
 def run_test(args: argparse.Namespace, evidence: dict[str, Any]) -> None:
     facts = platform_facts()
-    evidence.update(facts)
+    evidence.update(platform=facts["platform"], target=facts["target"])
     to_tag = "v" + args.to_tag.lstrip("v")
     to_version = to_tag.lstrip("v")
     from_tag = resolve_from_tag(to_tag, args.from_tag)
@@ -404,7 +405,6 @@ def run_test(args: argparse.Namespace, evidence: dict[str, Any]) -> None:
                 **machine.env,
                 "LONGHOUSE_INSTALL_VERSION": from_tag,
                 "LONGHOUSE_MACOS_APP_INSTALL_DIR": str(machine.home / "Applications"),
-                "LONGHOUSE_INSTALL_MENUBAR": "0",
             },
             timeout=600,
         )
@@ -542,8 +542,11 @@ def run_test(args: argparse.Namespace, evidence: dict[str, Any]) -> None:
             raise Failed("the engine log shows fewer than two daemon starts")
         if evidence.get("restart_mode") != "kickstart_fallback":
             evidence["restart_mode"] = "automatic"
-            if logs.rfind("Daemon ready") < logs.find(EXITED_FOR_UPDATE):
+            exit_at = logs.find(EXITED_FOR_UPDATE)
+            if exit_at < 0 or logs.rfind("Daemon ready") < exit_at:
                 raise Failed("the engine log shows no daemon start after the update exit")
+            if sup["restarts"] != 1:
+                raise Failed(f"the service restarted {sup['restarts']} times for one update (a restart loop?): {sup}")
 
         # Checksum verification: the stager refuses an asset whose digest differs from the published manifest, so
         # the bytes it left on disk must equal the manifest. Compare them independently here.

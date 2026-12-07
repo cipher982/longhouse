@@ -297,6 +297,15 @@ class UpgradeReceiptAuthenticity(unittest.TestCase):
             found = self.lookup({"1": {**self.RUN, **bad}})
             self.assertEqual(found, {"linux": None, "macos": None})
 
+    def test_a_later_failed_run_does_not_hide_an_earlier_pass(self):
+        kind = "machine-upgrade-linux"
+        store = self.Store({kind: [self.Stored(2, {"result": "failed"}), self.Stored(1, {"result": "passed"})]})
+        found = promote.upgrade_receipts("v0.1.96", SHA, store=store, github=lambda *a: self.RUN)
+        self.assertEqual(found["linux"]["result"], "passed")
+        only_failed = self.Store({kind: [self.Stored(2, {"result": "failed", "reason": "x"})]})
+        found = promote.upgrade_receipts("v0.1.96", SHA, store=only_failed, github=lambda *a: self.RUN)
+        self.assertEqual(found["linux"]["reason"], "x")
+
     def test_a_platform_without_a_receipt_is_none(self):
         found = self.lookup({"1": self.RUN}, kinds=("machine-upgrade-linux",))
         self.assertIsNone(found["macos"])

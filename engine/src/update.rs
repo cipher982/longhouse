@@ -959,8 +959,9 @@ pub fn supervisor_restarts_clean_exit() -> Option<bool> {
 /// returns false, because guessing here strands a user.
 ///
 /// The flag alone does not say whether the KeepAlive is conditional, so the
-/// job's own plist (its `path = ` line) must also read as a bare `<true/>`
-/// when it can be read. Before this read the `properties` line, a release-build
+/// job's own plist (its `path = ` line) must be readable and read as a bare
+/// `<true/>`. The file only ever grants together with the flag; either one
+/// missing denies. Before this read the `properties` line, a release-build
 /// agent on current macOS never restarted after a self-update
 /// (`supervisor_would_not_restart`, found by verify-machine-upgrade.yml).
 fn launchctl_print_keeps_alive(body: &str) -> bool {
@@ -993,7 +994,9 @@ fn launchctl_print_keeps_alive(body: &str) -> bool {
     }
     match plist_path.and_then(|path| std::fs::read_to_string(path).ok()) {
         Some(definition) => definition_restarts_clean_exit(&definition),
-        None => true,
+        // The flag alone cannot tell the unconditional form from the conditional one, and an unreadable
+        // plist is not evidence: fail closed (`supervisor_would_not_restart`).
+        None => false,
     }
 }
 
@@ -2231,10 +2234,23 @@ mod tests {
     #[test]
     fn current_macos_prints_keepalive_in_the_properties_line() {
         // Captured from `launchctl print gui/<uid>/com.longhouse.shipper` on a GitHub macOS runner and a
-        // developer Mac: no `keepalive = 1` line exists. The plist is not readable here, so print decides.
-        let printed = "gui/501/com.longhouse.shipper = {\n\tstate = running\n\tpath = /nonexistent/x.plist\n\
-                       \tjob state = running\n\tproperties = keepalive | runatload | low priority i/o | inferred program\n}\n";
-        assert!(launchctl_print_keeps_alive(printed));
+        // developer Mac: no `keepalive = 1` line exists.
+        let dir = tempfile::tempdir().unwrap();
+        let plist = dir.path().join("agent.plist");
+        std::fs::write(&plist, "<key>KeepAlive</key>\n<true/>\n").unwrap();
+        let printed = format!(
+            "gui/501/com.longhouse.shipper = {{\n\tstate = running\n\tpath = {}\n\
+             \tjob state = running\n\tproperties = keepalive | runatload | low priority i/o | inferred program\n}}\n",
+            plist.display()
+        );
+        assert!(launchctl_print_keeps_alive(&printed));
+        // An unreadable or missing plist is not evidence of an unconditional KeepAlive.
+        assert!(!launchctl_print_keeps_alive(
+            "\tpath = /nonexistent/x.plist\n\tproperties = keepalive | runatload\n"
+        ));
+        assert!(!launchctl_print_keeps_alive(
+            "\tproperties = keepalive | runatload\n"
+        ));
         assert!(!launchctl_print_keeps_alive(
             "\tproperties = runatload | inferred program\n"
         ));

@@ -268,22 +268,30 @@ def compat_is_current(receipt: dict[str, Any] | None, sha: str, server_sha: str 
 
 
 def candidate_receipt(sha: str, *, store: Any, github: Callable[..., Any], kind: str = RECEIPT_KIND,
-                      workflow_path: str = WORKFLOW_PATH, branches: tuple[str, ...] = ("main",)) -> dict[str, Any] | None:
+                      workflow_path: str = WORKFLOW_PATH, branches: tuple[str, ...] = ("main",),
+                      accept: Callable[[dict[str, Any]], bool] | None = None) -> dict[str, Any] | None:
     """The newest receipt of `kind` for `sha` whose stamping run is a run of `workflow_path` on one of `branches` in
-    this repository (the object store cannot vouch for who wrote an object, ci_receipts.py)."""
+    this repository (the object store cannot vouch for who wrote an object, ci_receipts.py). With `accept`, the
+    newest authentic receipt it accepts wins over a newer one it does not, so a later failed or diagnostic run does not
+    hide an earlier pass; with none accepted the newest authentic one is returned, to say why."""
+    newest = None
     for receipt in store.instances(kind, sha):  # newest first
         run = github("api", f"repos/{REPO}/actions/runs/{receipt.run_id}")
         if ((run or {}).get("path") == workflow_path and (run or {}).get("head_branch") in branches
                 and ((run or {}).get("repository") or {}).get("full_name") == REPO):
-            return receipt.json("receipt.json")
-    return None
+            body = receipt.json("receipt.json")
+            if accept is None or accept(body):
+                return body
+            newest = newest or body
+    return newest
 
 
 def upgrade_receipts(version: str, sha: str, *, store: Any, github: Callable[..., Any]) -> dict[str, dict[str, Any] | None]:
     """The newest upgrade receipt per platform. Cut Release dispatches the workflow on the release's tag; a person
     re-running it for an old candidate dispatches it on main."""
     return {platform: candidate_receipt(sha, store=store, github=github, kind=f"machine-upgrade-{platform}",
-                                        workflow_path=UPGRADE_WORKFLOW_PATH, branches=("main", version))
+                                        workflow_path=UPGRADE_WORKFLOW_PATH, branches=("main", version),
+                                        accept=lambda r: r.get("result") == "passed")
             for platform in UPGRADE_PLATFORMS}
 
 

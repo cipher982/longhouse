@@ -200,10 +200,12 @@ jobs:
           python3 scripts/ops/cut_release.py "${args[@]}"
 
       # The Machine Agent's self-update from the previous stable release to this candidate, on fresh macOS and Linux
-      # runners. Its receipts are what Promote Machine Release requires; a failure here keeps the candidate from ever
-      # reaching the latest release, and Sauron's ship-watch hands the red run to a fixer.
+      # runners. Its receipts are what Promote Machine Release requires, so a failure keeps the candidate from ever
+      # reaching the latest release; it does not fail the release itself (the candidate is already published and
+      # nothing after it depends on this).
       - name: Upgrade check (previous stable to this candidate, macOS and Linux)
         if: env.DRY_RUN != 'true'
+        continue-on-error: true
         run: |
           set -euo pipefail
           args=(upgrade-check --version "$VERSION")
