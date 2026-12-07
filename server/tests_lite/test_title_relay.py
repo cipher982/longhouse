@@ -264,3 +264,41 @@ async def test_long_model_title_is_not_cut_mid_phrase(monkeypatch):
     generated, calls = await _run_worker(monkeypatch, relay)
     assert generated is True
     assert calls[-1][1]["title"] == title
+
+
+@pytest.mark.asyncio
+async def test_a_control_plane_without_a_title_model_turns_titles_off(monkeypatch):
+    """Neither control plane held a title key on 2026-12-07; each tenant opened a
+    title outage on that answer and its health read degraded, which failed every
+    canary smoke. No model is "off", as on a self-hosted install with no provider."""
+    monkeypatch.setattr(storage_titles, "_relay_unconfigured_until", None)
+
+    async def relay(**_kwargs):
+        raise TitleRelayError(503, "titles_unconfigured")
+
+    generated, calls = await _run_worker(monkeypatch, relay)
+    assert generated is False
+    # Nothing is charged: no row failure and no dependency outage.
+    assert not any(method.endswith(".fail.v2") for method, _params in calls)
+    assert storage_titles.title_generation_off_reason() == "relay_unconfigured"
+
+    # The control plane is asked again after the recheck interval.
+    clock = storage_titles.time.monotonic() + storage_titles.TITLE_RELAY_UNCONFIGURED_RECHECK_SECONDS + 1
+    monkeypatch.setattr(storage_titles.time, "monotonic", lambda: clock)
+    assert storage_titles.title_generation_off_reason() is None
+
+
+def test_an_outage_recorded_from_the_unconfigured_answer_reads_as_off(monkeypatch):
+    monkeypatch.setattr(storage_titles, "_relay_unconfigured_until", None)
+    monkeypatch.setattr(storage_titles, "get_settings", lambda: HOSTED)
+    monkeypatch.setenv("AI_TITLES_AND_SUMMARIES_ENABLED", "1")
+    unconfigured = {"state": "degraded", "last_error": "title relay 503 titles_unconfigured"}
+    down = {"state": "degraded", "last_error": "title relay 503 control_plane_ConnectError"}
+
+    assert storage_titles.note_relay_unconfigured_outage({"dependencies": [down]}) is False
+    assert storage_titles.note_relay_unconfigured_outage({"dependencies": [unconfigured, down]}) is False
+    assert storage_titles.note_relay_unconfigured_outage({"dependencies": [{"state": "healthy"}]}) is False
+    assert storage_titles.title_generation_off_reason() is None
+
+    assert storage_titles.note_relay_unconfigured_outage({"dependencies": [unconfigured]}) is True
+    assert storage_titles.title_generation_off_reason() == "relay_unconfigured"

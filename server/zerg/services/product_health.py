@@ -25,10 +25,26 @@ class _Window:
 def _build_session_titles_summary(*, window: _Window, generated_at: datetime) -> ProductHealthCheckSummaryResponse:
     from zerg.services.catalog_read_gateway import CatalogReadError
     from zerg.services.catalog_read_gateway import title_dependency_health
+    from zerg.services.storage_session_titles import note_relay_unconfigured_outage
     from zerg.services.storage_session_titles import storage_title_scheduler_snapshot
     from zerg.services.storage_session_titles import title_generation_off_reason
 
     titles_off = title_generation_off_reason()
+    health: dict | None = None
+    if titles_off is None:
+        try:
+            health = title_dependency_health()
+        except CatalogReadError:
+            return ProductHealthCheckSummaryResponse(
+                check=SESSION_TITLES_CHECK_ID,
+                verdict="unknown",
+                coverage="none",
+                window=window.label,
+                generated_at=generated_at,
+                headline="Session title dependency health is unavailable.",
+            )
+        if note_relay_unconfigured_outage(health):
+            titles_off = title_generation_off_reason()
     if titles_off is not None:
         return ProductHealthCheckSummaryResponse(
             check=SESSION_TITLES_CHECK_ID,
@@ -39,18 +55,7 @@ def _build_session_titles_summary(*, window: _Window, generated_at: datetime) ->
             headline="Session titles are off here; titles fall back to the first prompt.",
             signals={"titles_off_reason": titles_off},
         )
-    try:
-        health = title_dependency_health()
-    except CatalogReadError:
-        return ProductHealthCheckSummaryResponse(
-            check=SESSION_TITLES_CHECK_ID,
-            verdict="unknown",
-            coverage="none",
-            window=window.label,
-            generated_at=generated_at,
-            headline="Session title dependency health is unavailable.",
-        )
-    dependencies = health.get("dependencies")
+    dependencies = health.get("dependencies") if health is not None else None
     if not isinstance(dependencies, list) or not dependencies:
         return ProductHealthCheckSummaryResponse(
             check=SESSION_TITLES_CHECK_ID,

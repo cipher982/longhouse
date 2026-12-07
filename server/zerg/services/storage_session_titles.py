@@ -30,6 +30,9 @@ STORAGE_TITLE_CATALOG_TIMEOUT_SECONDS = 10.0
 STORAGE_TITLE_MODEL_TIMEOUT_SECONDS = 30.0
 STORAGE_TITLE_DEPENDENCY_PROBE_LEASE_SECONDS = 60
 STORAGE_TITLE_CLIENT_CLOSE_TIMEOUT_SECONDS = 2.0
+# A control plane that answers `titles_unconfigured` holds no title model key.
+# Titles are off until it is asked again, this long after.
+TITLE_RELAY_UNCONFIGURED_RECHECK_SECONDS = 15 * 60.0
 # The reconciler is the backstop for title obligations no event reaches: ingest
 # schedules a new session's title itself (`title_generation_required`), and the
 # workers below report every retry time they are handed. Polling twice a second
@@ -57,6 +60,8 @@ _reconcile_due_at: float | None = None
 # A candidate was turned away because every worker slot was busy, so the next
 # finished worker asks for another poll.
 _capacity_deferred = False
+# Monotonic time until which the relay is known to have no title model.
+_relay_unconfigured_until: float | None = None
 
 
 def request_storage_title_reconcile() -> None:
@@ -112,7 +117,42 @@ def title_generation_off_reason() -> str | None:
         return "llm_disabled"
     if not ai_titles_and_summaries_enabled():
         return "transcript_egress_not_enabled"
+    # A control plane with no title model is the hosted form of "no provider":
+    # normal, not an outage. It is asked again after the recheck interval.
+    if settings.title_relay_enabled and _relay_unconfigured_until is not None and time.monotonic() < _relay_unconfigured_until:
+        return "relay_unconfigured"
     return None
+
+
+def note_relay_unconfigured_outage(health: dict[str, Any]) -> bool:
+    """True when every open title outage is the relay saying it holds no title model.
+
+    Such an outage was recorded before the worker knew that answer means "off"
+    (or by an earlier process), and it parks rows until its next probe. Health
+    reads it as off, and this process stops asking until the recheck.
+    """
+
+    global _relay_unconfigured_until
+    if not get_settings().title_relay_enabled:
+        return False
+    dependencies = health.get("dependencies") if isinstance(health, dict) else None
+    open_outages = [item for item in dependencies or [] if isinstance(item, dict) and item.get("state") != "healthy"]
+    if not open_outages or not all("titles_unconfigured" in str(item.get("last_error") or "") for item in open_outages):
+        return False
+    _relay_unconfigured_until = time.monotonic() + TITLE_RELAY_UNCONFIGURED_RECHECK_SECONDS
+    return True
+
+
+def _note_relay_unconfigured(exc: Exception) -> bool:
+    """Record a relay that holds no title model; True when ``exc`` says so."""
+
+    global _relay_unconfigured_until
+    from zerg.services.title_generator import TitleRelayError
+
+    if not (isinstance(exc, TitleRelayError) and exc.code == "titles_unconfigured"):
+        return False
+    _relay_unconfigured_until = time.monotonic() + TITLE_RELAY_UNCONFIGURED_RECHECK_SECONDS
+    return True
 
 
 def _relay_dependency_identity() -> dict[str, str]:
@@ -347,6 +387,10 @@ async def generate_storage_session_title(candidate: dict[str, Any]) -> bool:
             )
         return bool(result.get("changed"))
     except Exception as exc:  # noqa: BLE001 - failure becomes durable retry state
+        if _note_relay_unconfigured(exc):
+            # Off, not failed: no row or dependency is charged (see title_generation_off_reason).
+            logger.info("Session titles are off: the control plane has no title model session=%s", session_id)
+            return False
         reason = type(exc).__name__ if str(exc) == "" else str(exc)[:128]
         logger.warning("Storage-v2 AI title failed session=%s reason=%s", session_id, reason)
         try:
