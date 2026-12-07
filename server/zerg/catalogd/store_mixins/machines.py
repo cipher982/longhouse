@@ -784,7 +784,8 @@ class MachinesMixin:
             newest: dict[str, tuple[str, datetime, str]] = {}
             local_newest: dict[str, datetime] = {}
             for model, last_at, used_on in used:
-                if not isinstance(model, str) or not model.strip() or last_at is None:
+                # Claude stamps its own synthetic messages "<synthetic>"; no CLI takes that as a model.
+                if not isinstance(model, str) or not model.strip() or model.strip().startswith("<") or last_at is None:
                     continue
                 key = model.strip().casefold()
                 if key not in newest or last_at > newest[key][1]:

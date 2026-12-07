@@ -333,6 +333,9 @@ def test_recent_models_dedupes_orders_and_serves_both_machine_routes(live_catalo
     _insert_usage(live_catalog, session_id=newest, source_epoch=str(uuid4()), model="model-a", position=1, at=older + timedelta(minutes=2))
     _insert_usage(live_catalog, session_id=newest, source_epoch=str(uuid4()), model="Model-B", position=2, at=older + timedelta(minutes=1))
     _insert_usage(live_catalog, session_id=excluded, source_epoch=str(uuid4()), model="Hidden", position=1, at=older + timedelta(minutes=4))
+    _insert_usage(
+        live_catalog, session_id=newest, source_epoch=str(uuid4()), model="<synthetic>", position=3, at=older + timedelta(minutes=5)
+    )
     assert no_usage
 
     direct = live_catalog.rpc(
