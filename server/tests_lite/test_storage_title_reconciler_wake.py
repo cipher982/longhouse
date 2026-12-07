@@ -27,7 +27,7 @@ IDLE_WINDOW_SECONDS = 3.0
 @pytest.fixture
 def reconciler(monkeypatch):
     monkeypatch.setenv("AI_TITLES_AND_SUMMARIES_ENABLED", "1")
-    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False))
+    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False, title_relay_enabled=False))
     monkeypatch.setattr(storage_titles, "_dependency_identity", lambda: {"provider": "fake"})
     monkeypatch.setattr(storage_titles, "_scheduled_tasks", {})
     monkeypatch.setattr(storage_titles, "_capacity_deferred", False)

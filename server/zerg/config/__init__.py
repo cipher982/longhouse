@@ -324,6 +324,11 @@ class Settings:  # noqa: D401 – simple data container
         return bool(not self.apns_enabled and self.control_plane_url and os.getenv("INSTANCE_ID", "").strip() and self.internal_api_secret)
 
     @property
+    def title_relay_enabled(self) -> bool:  # noqa: D401
+        """True on a hosted tenant: the control plane holds the model key and writes titles."""
+        return bool(self.control_plane_url and os.getenv("INSTANCE_ID", "").strip() and self.internal_api_secret)
+
+    @property
     def push_enabled(self) -> bool:  # noqa: D401
         """True when this process can deliver an APNs push, directly or by relay."""
         return self.apns_enabled or self.apns_relay_enabled

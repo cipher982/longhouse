@@ -102,14 +102,30 @@ def title_generation_off_reason() -> str | None:
     incident and still surfaces; this returns None for it.
     """
 
-    if get_settings().llm_disabled:
+    settings = get_settings()
+    # A hosted tenant holds no model key and makes no direct LLM calls
+    # (LLM_DISABLED); the control plane writes its titles. Only the owner's
+    # egress switch turns that off.
+    if settings.llm_disabled and not settings.title_relay_enabled:
         return "llm_disabled"
     if not ai_titles_and_summaries_enabled():
         return "transcript_egress_not_enabled"
     return None
 
 
+def _relay_dependency_identity() -> dict[str, str]:
+    secret = str(get_settings().internal_api_secret or "").encode()
+    return {
+        "provider": "longhouse-control-plane",
+        "model": "session-title-relay",
+        "credential_binding": "INTERNAL_API_SECRET",
+        "credential_generation": hashlib.sha256(b"longhouse-title-credential-v1\0" + secret).hexdigest(),
+    }
+
+
 def _dependency_identity() -> dict[str, str]:
+    if get_settings().title_relay_enabled:
+        return _relay_dependency_identity()
     from zerg.models_config import MODELS_BY_ID
     from zerg.models_config import resolve_use_case_runtime_identity
 
@@ -225,6 +241,7 @@ async def generate_storage_session_title(candidate: dict[str, Any]) -> bool:
             raise ValueError("no_meaningful_user_text")
         from zerg.models_config import get_llm_client_for_use_case
         from zerg.services.title_generator import generate_initial_session_title
+        from zerg.services.title_generator import request_relay_session_title
 
         dependency = _dependency_identity()
         failure_scope = "catalog"
@@ -245,21 +262,28 @@ async def generate_storage_session_title(candidate: dict[str, Any]) -> bool:
             return False
         failure_scope = "provider"
         try:
-            client, model, _provider = get_llm_client_for_use_case("session_title")
             started = datetime.now(UTC)
-            raw_title = await generate_initial_session_title(
-                first_user_message=first_user_message,
-                client=client,
-                model=model,
-                metadata={
-                    "project": candidate.get("project"),
-                    "provider": candidate.get("provider"),
-                    "git_branch": candidate.get("git_branch"),
-                },
-                # Match the title generator's default. Four seconds caused large
-                # but valid first prompts to fail just before the provider replied.
-                timeout_seconds=STORAGE_TITLE_MODEL_TIMEOUT_SECONDS,
-            )
+            if get_settings().title_relay_enabled:
+                raw_title = await request_relay_session_title(
+                    first_user_message=first_user_message,
+                    project=candidate.get("project"),
+                    timeout_seconds=STORAGE_TITLE_MODEL_TIMEOUT_SECONDS,
+                )
+            else:
+                client, model, _provider = get_llm_client_for_use_case("session_title")
+                raw_title = await generate_initial_session_title(
+                    first_user_message=first_user_message,
+                    client=client,
+                    model=model,
+                    metadata={
+                        "project": candidate.get("project"),
+                        "provider": candidate.get("provider"),
+                        "git_branch": candidate.get("git_branch"),
+                    },
+                    # Match the title generator's default. Four seconds caused large
+                    # but valid first prompts to fail just before the provider replied.
+                    timeout_seconds=STORAGE_TITLE_MODEL_TIMEOUT_SECONDS,
+                )
         except Exception as exc:  # noqa: BLE001 - preserve provider failure ownership
             dependency_failure_class = _dependency_failure_class(exc)
             raise
@@ -278,7 +302,7 @@ async def generate_storage_session_title(candidate: dict[str, Any]) -> bool:
             # Recovery makes every row the outage parked due at once.
             request_storage_title_reconcile()
         failure_scope = "row"
-        title = sanitize_timeline_title(raw_title, max_words=6)
+        title = sanitize_timeline_title(raw_title, max_words=7)
         if not title:
             raise ValueError("empty_model_response")
         failure_scope = "catalog"

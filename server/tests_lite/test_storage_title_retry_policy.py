@@ -42,7 +42,7 @@ async def test_title_worker_is_silent_when_transcript_egress_is_off(monkeypatch)
     import zerg.services.storage_session_titles as storage_titles
 
     monkeypatch.delenv("AI_TITLES_AND_SUMMARIES_ENABLED", raising=False)
-    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False))
+    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False, title_relay_enabled=False))
 
     calls: list[str] = []
 
@@ -79,10 +79,10 @@ def test_title_generation_off_reason_is_off_by_default_and_not_for_an_opted_in_o
 
     import zerg.services.storage_session_titles as storage_titles
 
-    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=True))
+    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=True, title_relay_enabled=False))
     assert storage_titles.title_generation_off_reason() == "llm_disabled"
 
-    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False))
+    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False, title_relay_enabled=False))
     monkeypatch.delenv("AI_TITLES_AND_SUMMARIES_ENABLED", raising=False)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     # The default: no provider, no opt-in. Not an outage.
@@ -103,7 +103,7 @@ async def test_title_worker_requires_canonical_catalog_eligibility(monkeypatch):
     # about what the worker does once the operator has opted in.
     monkeypatch.setenv("AI_TITLES_AND_SUMMARIES_ENABLED", "1")
 
-    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False))
+    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False, title_relay_enabled=False))
     generated = await storage_titles.generate_storage_session_title(
         {"session_id": str(uuid4()), "first_user_message": "Untrusted direct schedule", "provider": "claude"}
     )
@@ -121,7 +121,7 @@ async def test_storage_title_allows_path_prompt_to_reach_model(monkeypatch):
 
     calls: list[tuple[str, dict]] = []
     client = SimpleNamespace(close=AsyncMock())
-    settings = SimpleNamespace(llm_disabled=False)
+    settings = SimpleNamespace(llm_disabled=False, title_relay_enabled=False)
 
     async def _fake_catalog_call(method, params):
         calls.append((method, params))
@@ -167,7 +167,7 @@ async def test_missing_title_credential_opens_dependency_incident_without_spendi
 
     calls: list[tuple[str, dict]] = []
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False))
+    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False, title_relay_enabled=False))
 
     async def _fake_catalog_call(method, params):
         calls.append((method, params))
@@ -221,7 +221,7 @@ async def test_provider_timeout_opens_availability_incident_without_row_failure(
     async def _timeout(**_kwargs):
         raise TimeoutError("title provider timed out")
 
-    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False))
+    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False, title_relay_enabled=False))
     monkeypatch.setattr(storage_titles, "_catalog_call", _fake_catalog_call)
     monkeypatch.setattr(storage_titles, "_dependency_identity", lambda: _dependency_identity())
     monkeypatch.setattr("zerg.models_config.get_llm_client_for_use_case", lambda _use_case: (client, "test-model", "test"))
@@ -251,7 +251,7 @@ async def test_catalog_timeout_does_not_poison_provider_or_spend_row_attempt(mon
         calls.append(method)
         raise TimeoutError("catalog writer is busy")
 
-    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False))
+    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False, title_relay_enabled=False))
     monkeypatch.setattr(storage_titles, "_catalog_call", _catalog_timeout)
     monkeypatch.setattr(storage_titles, "_dependency_identity", lambda: _dependency_identity())
 
@@ -284,7 +284,7 @@ async def test_empty_model_response_remains_row_scoped(monkeypatch):
     async def _empty(**_kwargs):
         return ""
 
-    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False))
+    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False, title_relay_enabled=False))
     monkeypatch.setattr(storage_titles, "_catalog_call", _fake_catalog_call)
     monkeypatch.setattr(storage_titles, "_dependency_identity", lambda: _dependency_identity())
     monkeypatch.setattr("zerg.models_config.get_llm_client_for_use_case", lambda _use_case: (client, "test-model", "test"))
@@ -310,7 +310,7 @@ async def test_scheduler_reserves_four_slots_before_creating_tasks_and_drains_ba
 
     await storage_titles.stop_storage_title_workers()
     monkeypatch.setattr(storage_titles, "_model_slots", asyncio.Semaphore(storage_titles.STORAGE_TITLE_MAX_CONCURRENCY))
-    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False))
+    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False, title_relay_enabled=False))
     monkeypatch.setattr(storage_titles, "_dependency_identity", lambda: _dependency_identity())
     gate = asyncio.Event()
     active = 0
@@ -378,7 +378,7 @@ async def test_worker_shutdown_releases_capacity_even_when_client_close_fails(mo
     slots = asyncio.Semaphore(storage_titles.STORAGE_TITLE_MAX_CONCURRENCY)
     monkeypatch.setattr(storage_titles, "_model_slots", slots)
     monkeypatch.setattr(storage_titles, "STORAGE_TITLE_CLIENT_CLOSE_TIMEOUT_SECONDS", 0.01)
-    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False))
+    monkeypatch.setattr(storage_titles, "get_settings", lambda: SimpleNamespace(llm_disabled=False, title_relay_enabled=False))
     monkeypatch.setattr(storage_titles, "_dependency_identity", lambda: _dependency_identity())
     entered = asyncio.Event()
 
