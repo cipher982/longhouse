@@ -88,6 +88,8 @@ struct SessionDetail: Codable, Identifiable, Sendable {
     var worktree: SessionWorktree? = nil
     var sessionCrons: [SessionCron]? = nil
     var pendingBackgroundAgentCount: Int? = nil
+    var continuedFromSessionId: String? = nil
+    var continuationKind: String? = nil
 
     /// The server's `timeline_title`, carried in `title` by the API adapter.
     var displayTitle: String {

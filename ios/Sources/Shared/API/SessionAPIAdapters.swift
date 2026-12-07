@@ -297,7 +297,9 @@ extension APISessionResponse {
             providerTitle: providerTitle,
             worktree: worktree?.sessionWorktree,
             sessionCrons: sessionCrons?.map(\.sessionCron),
-            pendingBackgroundAgentCount: pendingBackgroundAgentCount
+            pendingBackgroundAgentCount: pendingBackgroundAgentCount,
+            continuedFromSessionId: continuedFromSessionId,
+            continuationKind: continuationKind
         )
     }
 }
