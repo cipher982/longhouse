@@ -4099,6 +4099,8 @@ export interface components {
             status: string;
             /** Description */
             description?: string | null;
+            /** Internal */
+            internal?: boolean | null;
             /** Agent Type */
             agent_type?: string | null;
             /** Model */
@@ -4563,6 +4565,28 @@ export interface components {
             updated_commit_seq?: number | null;
         };
         /**
+         * FidelityAnomaly
+         * @description A structural representation anomaly observed on a served session projection. Codes only, never content.
+         */
+        FidelityAnomaly: {
+            /** Provider */
+            provider: string;
+            /** Kind */
+            kind: string;
+            /** Count */
+            count: number;
+            /**
+             * First Seen At
+             * Format: date-time
+             */
+            first_seen_at: string;
+            /**
+             * Last Seen At
+             * Format: date-time
+             */
+            last_seen_at: string;
+        };
+        /**
          * FiltersResponse
          * @description Response for filters endpoint.
          */
@@ -4681,6 +4705,21 @@ export interface components {
              * @default []
              */
             unrecognized_shapes: components["schemas"]["UnrecognizedShape"][];
+            /**
+             * Fidelity Anomalies
+             * @default []
+             */
+            fidelity_anomalies: components["schemas"]["FidelityAnomaly"][];
+            /**
+             * Fidelity Canary Observed
+             * @default 0
+             */
+            fidelity_canary_observed: number;
+            /**
+             * Fidelity Canary Overflowed
+             * @default 0
+             */
+            fidelity_canary_overflowed: number;
         };
         /**
          * InputOriginResponse

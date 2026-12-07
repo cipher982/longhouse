@@ -55,6 +55,7 @@ from zerg.services.catalog_read_gateway import machine_heartbeats
 from zerg.services.catalog_read_gateway import machine_models
 from zerg.services.catalog_read_gateway import machine_workspaces
 from zerg.services.catalogd_supervisor import get_catalogd_client
+from zerg.services.fidelity_canary import canary as fidelity_canary
 from zerg.services.import_status import read_import_status
 from zerg.services.live_catalog_timeline import list_live_catalog_sessions
 from zerg.services.live_catalog_timeline import list_live_catalog_timeline
@@ -915,7 +916,7 @@ async def get_timeline_session_subagents(
             detail={"code": "catalog_unavailable", "message": "The live catalog is unavailable."},
         )
     try:
-        return await catalog.call(
+        result = await catalog.call(
             "session.subagents.list.v2",
             {"session_id": str(session_id), "owner_id": str(owner_id)},
             # The detail page's other reads get 4.25 s. With the 1 s default a
@@ -928,6 +929,14 @@ async def get_timeline_session_subagents(
             status_code=503,
             detail={"code": "catalog_unavailable", "message": "The live catalog is unavailable."},
         ) from exc
+    if isinstance(result, dict):
+        children = result.get("children") or []
+        provider = next(
+            (str(c.get("provider")) for c in children if isinstance(c, dict) and c.get("provider")),
+            "unknown",
+        )
+        fidelity_canary.observe_subagents(provider, children)
+    return result
 
 
 @router.get("/sessions/{session_id}/events")

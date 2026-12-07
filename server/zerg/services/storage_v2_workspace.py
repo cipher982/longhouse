@@ -31,6 +31,7 @@ from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.catalog_read_gateway import machine_heartbeats
 from zerg.services.catalog_read_gateway import resolve_session_alias
 from zerg.services.catalogd_supervisor import get_catalogd_client
+from zerg.services.fidelity_canary import canary as fidelity_canary
 from zerg.services.live_catalog_timeline import read_live_catalog_session
 from zerg.services.session_input_links import input_origins_by_event
 from zerg.services.session_input_links import input_receipts_from_rows
@@ -429,6 +430,86 @@ def transcript_revision(session: object) -> int:
     return int(value) if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
+def _filter_subagent_queue_operations(
+    *,
+    items: list[dict[str, object]],
+    events: list[dict[str, object]],
+    facts: list[dict[str, object]],
+    session: Any,
+) -> list[dict[str, object]]:
+    """Filter Claude subagent-owned queue-operation notices off the parent timeline."""
+    if str(getattr(session, "provider", "") or "").strip().lower() != "claude":
+        return items
+    parent_tool_call_ids: set[str] = {
+        str(event["tool_call_id"]) for event in events if event.get("role") in {"assistant", "tool"} and event.get("tool_call_id")
+    }
+    known_child_ids: set[str] = set()
+    for fact in facts:
+        kind = fact.get("kind")
+        payload = fact.get("payload")
+        if not isinstance(payload, Mapping):
+            continue
+        if kind == "delegation.task_notification":
+            entries_in_fact = task_notification_entries(payload)
+            for entry in entries_in_fact:
+                if str(entry.get("stream_kind") or "").strip().lower() == "agent":
+                    tid = entry.get("task_id")
+                    if isinstance(tid, str) and tid.strip():
+                        known_child_ids.add(tid.strip())
+                if str(entry.get("source") or "").strip().lower() != "queue_operation":
+                    tuid = entry.get("tool_use_id")
+                    if isinstance(tuid, str) and tuid.strip():
+                        parent_tool_call_ids.add(tuid.strip())
+        elif kind == "delegation.spawn":
+            spawn_children = payload.get("children")
+            if isinstance(spawn_children, list):
+                for child in spawn_children:
+                    if not isinstance(child, Mapping):
+                        continue
+                    ptci = child.get("parent_tool_call_id")
+                    if isinstance(ptci, str) and ptci.strip():
+                        parent_tool_call_ids.add(ptci.strip())
+                    psid = child.get("provider_session_id")
+                    if isinstance(psid, str) and psid.strip():
+                        known_child_ids.add(psid.strip())
+        elif kind == "tool.intent":
+            tci = payload.get("tool_call_id")
+            if isinstance(tci, str) and tci.strip():
+                parent_tool_call_ids.add(tci.strip())
+            intent_items = payload.get("items")
+            if isinstance(intent_items, list):
+                for entry in intent_items:
+                    if isinstance(entry, Mapping):
+                        etci = entry.get("tool_call_id")
+                        if isinstance(etci, str) and etci.strip():
+                            parent_tool_call_ids.add(etci.strip())
+    delegation_state = getattr(getattr(session, "session_state", None), "delegation", None)
+    if delegation_state is not None:
+        for d_item in (delegation_state.items or []) + (delegation_state.recent_items or []):
+            if getattr(d_item, "kind", None) in {"subagent", "teammate"} and getattr(d_item, "id", None):
+                known_child_ids.add(str(d_item.id))
+
+    if not known_child_ids:
+        return items
+    owned_items: list[dict[str, object]] = []
+    for item in items:
+        ev = item.get("event")
+        tn = ev.get("task_notification") if isinstance(ev, Mapping) else None
+        if isinstance(tn, Mapping) and tn.get("source") == "queue_operation":
+            entries = task_notification_entries(tn)
+            if entries and all(
+                isinstance(entry.get("tool_use_id"), str)
+                and entry["tool_use_id"].strip()
+                and entry["tool_use_id"].strip() not in parent_tool_call_ids
+                and str(entry.get("stream_kind") or "").strip().lower() != "agent"
+                and str(entry.get("task_id") or "").strip() not in known_child_ids
+                for entry in entries
+            ):
+                continue
+        owned_items.append(item)
+    return owned_items
+
+
 def _workspace_envelope(
     *,
     owner_id: int,
@@ -731,76 +812,7 @@ def _page_items(
     # projection time (keeping the parser line-local) iff the notice carries a
     # tool_use_id that belongs to no parent tool call and does not name a child
     # agent completion.
-    if str(getattr(session, "provider", "") or "").strip().lower() == "claude":
-        parent_tool_call_ids: set[str] = {
-            str(event["tool_call_id"]) for event in events if event.get("role") in {"assistant", "tool"} and event.get("tool_call_id")
-        }
-        known_child_ids: set[str] = set()
-        for fact in facts:
-            kind = fact.get("kind")
-            payload = fact.get("payload")
-            if not isinstance(payload, Mapping):
-                continue
-            if kind == "delegation.task_notification":
-                # Non-queue-operation notices (user-origin copies) belong to the parent.
-                entries_in_fact = task_notification_entries(payload)
-                for entry in entries_in_fact:
-                    if str(entry.get("stream_kind") or "").strip().lower() == "agent":
-                        tid = entry.get("task_id")
-                        if isinstance(tid, str) and tid.strip():
-                            known_child_ids.add(tid.strip())
-                    if str(entry.get("source") or "").strip().lower() != "queue_operation":
-                        tuid = entry.get("tool_use_id")
-                        if isinstance(tuid, str) and tuid.strip():
-                            parent_tool_call_ids.add(tuid.strip())
-            elif kind == "delegation.spawn":
-                spawn_children = payload.get("children")
-                if isinstance(spawn_children, list):
-                    for child in spawn_children:
-                        if not isinstance(child, Mapping):
-                            continue
-                        ptci = child.get("parent_tool_call_id")
-                        if isinstance(ptci, str) and ptci.strip():
-                            parent_tool_call_ids.add(ptci.strip())
-                        psid = child.get("provider_session_id")
-                        if isinstance(psid, str) and psid.strip():
-                            known_child_ids.add(psid.strip())
-            elif kind == "tool.intent":
-                tci = payload.get("tool_call_id")
-                if isinstance(tci, str) and tci.strip():
-                    parent_tool_call_ids.add(tci.strip())
-                intent_items = payload.get("items")
-                if isinstance(intent_items, list):
-                    for entry in intent_items:
-                        if isinstance(entry, Mapping):
-                            etci = entry.get("tool_call_id")
-                            if isinstance(etci, str) and etci.strip():
-                                parent_tool_call_ids.add(etci.strip())
-        delegation_state = getattr(getattr(session, "session_state", None), "delegation", None)
-        if delegation_state is not None:
-            for d_item in (delegation_state.items or []) + (delegation_state.recent_items or []):
-                if getattr(d_item, "kind", None) in {"subagent", "teammate"} and getattr(d_item, "id", None):
-                    known_child_ids.add(str(d_item.id))
-
-        has_subagents = bool(known_child_ids)
-        if has_subagents:
-            owned_items: list[dict[str, object]] = []
-            for item in items:
-                ev = item.get("event")
-                tn = ev.get("task_notification") if isinstance(ev, Mapping) else None
-                if isinstance(tn, Mapping) and tn.get("source") == "queue_operation":
-                    entries = task_notification_entries(tn)
-                    if entries and all(
-                        isinstance(entry.get("tool_use_id"), str)
-                        and entry["tool_use_id"].strip()
-                        and entry["tool_use_id"].strip() not in parent_tool_call_ids
-                        and str(entry.get("stream_kind") or "").strip().lower() != "agent"
-                        and str(entry.get("task_id") or "").strip() not in known_child_ids
-                        for entry in entries
-                    ):
-                        continue
-                owned_items.append(item)
-            items = owned_items
+    items = _filter_subagent_queue_operations(items=items, events=events, facts=facts, session=session)
 
     return items, turn_ends
 
@@ -1066,7 +1078,7 @@ async def _build_storage_v2_workspace(
     # catalog that predates the key simply has no images to place. Media
     # tokens are minted per row; without rows there is nothing to place.
     media_refs = storage_result.get("media_refs") if storage is not None and storage_result is not None else None
-    return _workspace_envelope(
+    envelope = _workspace_envelope(
         owner_id=owner_id,
         session_id=session_id,
         session=session,
@@ -1081,6 +1093,8 @@ async def _build_storage_v2_workspace(
         media_refs=media_refs if isinstance(media_refs, list) and page is not None else [],
         sync_warning=sync_warning,
     )
+    fidelity_canary.observe_workspace(envelope)
+    return envelope
 
 
 async def build_storage_v2_projection(

@@ -117,6 +117,7 @@ class DelegationTaskIn(UTCBaseModel):
     kind: str = Field(min_length=1, max_length=32)
     status: str = Field(min_length=1, max_length=32)
     description: str | None = Field(default=None, max_length=512)
+    internal: bool | None = None
     agent_type: str | None = Field(default=None, max_length=64)
     model: str | None = Field(default=None, max_length=128)
     is_fork: bool | None = None

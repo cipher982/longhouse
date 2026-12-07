@@ -131,3 +131,112 @@ def test_catalog_ingest_health_distinguishes_online_stale_from_offline():
     assert compute_ingest_health_from_catalog_facts(facts, now=now)["status"] == "stale"
     facts["last_heartbeat_at"] = (now - timedelta(hours=1)).isoformat()
     assert compute_ingest_health_from_catalog_facts(facts, now=now)["status"] == "device_offline"
+
+
+def test_fidelity_canary_detects_anomalies_and_surfaces_on_ingest_health(tmp_path, monkeypatch):
+    from zerg.routers import agents_backfill as route_module
+    from zerg.services.fidelity_canary import canary as fidelity_canary
+
+    _factory, _blob_root, cleanup = _setup_app(tmp_path, monkeypatch)
+    fidelity_canary.reset()
+
+    class Catalog:
+        async def call(self, method, params):
+            return {
+                "session_count": 5,
+                "last_session_at": datetime.now(timezone.utc).isoformat(),
+                "last_heartbeat_at": datetime.now(timezone.utc).isoformat(),
+                "media_repair_refs": 0,
+                "media_repair_bytes": 0,
+            }
+
+    api_app.dependency_overrides[verify_agents_token] = lambda: SimpleNamespace(owner_id=1)
+    monkeypatch.setattr(route_module, "get_catalogd_client", lambda: Catalog())
+    client = TestClient(api_app)
+    try:
+        # Clean workspace triggers zero anomalies.
+        clean_ws = {
+            "session": {
+                "provider": "claude",
+                "runtime_display": {"lifecycle": "open"},
+                "usage_latest": {
+                    "context_window": 1_000_000,
+                    "context_tokens": 380_000,
+                    "compaction_threshold": 500_000,
+                    "used_percent": 38.0,
+                },
+                "session_state": {
+                    "delegation": {"state": "pending", "count": 1, "items": [{"id": "a1", "kind": "subagent"}], "recent_items": []},
+                    "presentation": {"primary": {"label": "1 agent running"}},
+                },
+            },
+            "projection": {
+                "items": [
+                    {
+                        "event": {
+                            "id": "e1",
+                            "interaction_kind": "provider_notification",
+                            "content_text": 'Background command "echo a && b" completed',
+                        }
+                    },
+                ]
+            },
+        }
+        assert fidelity_canary.observe_workspace(clean_ws) == []
+
+        # Broken workspace triggers multiple stateless anomaly codes without retaining raw user text.
+        broken_ws = {
+            "session": {
+                "provider": "claude",
+                "runtime_display": {"lifecycle": "open"},
+                "usage_latest": {
+                    "context_window": 1_000_000,
+                    "context_tokens": 380_000,
+                    "compaction_threshold": 500_000,
+                    "used_percent": 76.0,
+                },
+                "session_state": {
+                    "delegation": {
+                        "state": "none",
+                        "count": 0,
+                        "items": [{"id": "a1", "kind": "subagent"}],
+                        "recent_items": [{"id": "a1", "kind": "subagent"}],
+                    },
+                    "presentation": {"primary": {"label": "1 subagent running"}},
+                },
+            },
+            "projection": {
+                "items": [
+                    {
+                        "event": {
+                            "id": "e1",
+                            "interaction_kind": "provider_notification",
+                            "content_text": "SECRET_USER_TEXT &amp;&amp; echo",
+                            "turn_end": {"pending_background_agents": 1},
+                        }
+                    }
+                ]
+            },
+        }
+        detected = fidelity_canary.observe_workspace(broken_ws)
+        assert set(detected) == {
+            "raw_xml_entity_in_notice",
+            "delegation_active_recent_overlap",
+            "delegation_count_mismatch",
+            "pending_agents_without_delegation",
+            "legacy_delegation_noun",
+            "usage_percent_denominator_drift",
+        }
+        assert fidelity_canary.observe_subagents("claude", [{"description": "W2", "title": ""}]) == ["subagent_missing_provider_title"]
+
+        resp = client.get("/agents/ingest-health")
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        anomalies = body["fidelity_anomalies"]
+        assert {row["kind"] for row in anomalies} == set(detected) | {"subagent_missing_provider_title"}
+        assert body["fidelity_canary_observed"] == 3
+        assert body["fidelity_canary_overflowed"] == 0
+        assert "SECRET_USER_TEXT" not in resp.text
+    finally:
+        fidelity_canary.reset()
+        cleanup()

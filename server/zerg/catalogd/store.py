@@ -5434,7 +5434,14 @@ def _enrich_subagent_child_stats(
         value = _decode_json_object(head["value_json"])
         if not isinstance(value, dict):
             continue
-        raw_state = str(value.get("state") or "").strip().lower()
+        raw_state = next(
+            (
+                cand_norm
+                for cand in (value.get("state"), value.get("kind"), value.get("raw_kind"))
+                if (cand_norm := str(cand or "").strip().lower()) in {"thinking", "running", "waiting", "idle"}
+            ),
+            "",
+        )
         if raw_state in {"thinking", "running"}:
             entry["live_status"] = "running"
         elif raw_state in {"waiting", "idle"}:
@@ -5444,7 +5451,7 @@ def _enrich_subagent_child_stats(
                 entry["live_observed_at"] = _encode_datetime(head["observed_at"])
             if valid_until is not None:
                 entry["live_valid_until"] = _encode_datetime(valid_until)
-            tool_name = value.get("tool")
+            tool_name = value.get("tool_name") or value.get("tool")
             if isinstance(tool_name, str) and tool_name.strip():
                 entry["live_current_tool"] = tool_name.strip()[:64]
             step_label = value.get("summary") or value.get("detail")
@@ -6548,6 +6555,8 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
                         "first_observed_at": prev_item.get("first_observed_at") or occurred_at.isoformat(),
                         "last_live_observed_at": occurred_at.isoformat(),
                     }
+                    if raw_item.get("internal") is True or (raw_item.get("internal") is None and prev_item.get("internal") is True):
+                        upserted["internal"] = True
                     _copy_delegation_item_metadata(upserted, raw_item, prev_item)
                     recent_items = [it for it in recent_items if it.get("id") != task_id]
                     if existing_idx is not None:
@@ -6568,6 +6577,8 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
                         "first_observed_at": prev_item.get("first_observed_at") or occurred_at.isoformat(),
                         "ended_at": occurred_at.isoformat(),
                     }
+                    if raw_item.get("internal") is True or (raw_item.get("internal") is None and prev_item.get("internal") is True):
+                        terminal["internal"] = True
                     _copy_delegation_item_metadata(terminal, raw_item, prev_item)
                     recent_items = [it for it in recent_items if it.get("id") != task_id]
                     recent_items.append(terminal)
@@ -6996,6 +7007,10 @@ def _sanitize_runtime_usage(raw: Mapping[str, Any]) -> dict[str, Any] | None:
             ctx["tokens"] = raw_ctx["tokens"]
         if type(raw_ctx.get("window")) is int and raw_ctx["window"] > 0:
             ctx["window"] = raw_ctx["window"]
+        if type(raw_ctx.get("compaction_threshold")) is int and raw_ctx["compaction_threshold"] > 0:
+            ctx["compaction_threshold"] = raw_ctx["compaction_threshold"]
+        if type(raw_ctx.get("auto_compact_window")) is int and raw_ctx["auto_compact_window"] > 0:
+            ctx["auto_compact_window"] = raw_ctx["auto_compact_window"]
         pct = _canonical_decimal_str(raw_ctx.get("percent"))
         if pct is not None:
             ctx["percent"] = pct

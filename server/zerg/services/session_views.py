@@ -1962,6 +1962,16 @@ class UnrecognizedShape(UTCBaseModel):
     last_seen_at: datetime
 
 
+class FidelityAnomaly(UTCBaseModel):
+    """A structural representation anomaly observed on a served session projection. Codes only, never content."""
+
+    provider: str
+    kind: str
+    count: int
+    first_seen_at: datetime
+    last_seen_at: datetime
+
+
 class IngestHealthResponse(UTCBaseModel):
     status: str  # "ok" | "stale" | "unknown"
     last_session_at: Optional[datetime] = None
@@ -1973,6 +1983,9 @@ class IngestHealthResponse(UTCBaseModel):
     # "unavailable" means this install cannot classify shapes, so an empty list proves nothing.
     shape_canary: str = "unavailable"
     unrecognized_shapes: List[UnrecognizedShape] = []
+    fidelity_anomalies: List[FidelityAnomaly] = []
+    fidelity_canary_observed: int = 0
+    fidelity_canary_overflowed: int = 0
 
 
 class UsageStatsByProvider(BaseModel):

@@ -1462,7 +1462,12 @@ class StorageMixin:
                     "title": str(existing["anchor_title"]),
                     "commit_seq": str(_current_commit_seq(connection)),
                 }
-            if not bool(existing["origin_eligible"]) or bool(existing["worker_only"]):
+            # AI title generation never runs on hidden/subagent/worker-only
+            # sessions, but free provider-authored titles (e.g. Claude
+            # meta.json description, Codex agent_nickname) and explicit user
+            # renames must land so opening any session shows its real title.
+            bypass_ai_eligibility = source in {"provider", "user"}
+            if not bypass_ai_eligibility and (not bool(existing["origin_eligible"]) or bool(existing["worker_only"])):
                 return {"changed": False, "title": title, "ineligible": True, "commit_seq": str(_current_commit_seq(connection))}
             commit_seq = _advance_commit_seq(connection, completed_at)
             if user_override:
@@ -1471,13 +1476,13 @@ class StorageMixin:
                 anchor_guards = (_title_anchor_replaceable_clause(table),)
             else:
                 anchor_guards = (or_(table.c.anchor_title.is_(None), table.c.anchor_title == ""),)
+            eligibility_guards: tuple[Any, ...] = () if bypass_ai_eligibility else (title_origin_eligible_clause(table), ~worker_only)
             changed = connection.execute(
                 update(table)
                 .where(
                     table.c.session_id == session_key,
                     *anchor_guards,
-                    title_origin_eligible_clause(table),
-                    ~worker_only,
+                    *eligibility_guards,
                 )
                 .values(
                     anchor_title=title,
