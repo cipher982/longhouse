@@ -206,30 +206,128 @@ class Bytes(unittest.TestCase):
         self.assertTrue(promote.bytes_problems(self.RECEIPT, None))
 
 
+class Upgrade(unittest.TestCase):
+    GOOD = {"result": "passed", "kind": "machine-upgrade", "to_tag": "v0.1.96", "from_tag": "v0.1.95", "source_sha": SHA, "restart_mode": "automatic"}
+    BYTES = {
+        "linux": {"engine": {"asset": "longhouse-engine-linux-x64", "engine_sha256": "e" * 64}, "facade_sha256": "f" * 64},
+        "macos": {"engine": {"asset": "longhouse-engine-darwin-arm64", "engine_sha256": "d" * 64}, "facade_sha256": "c" * 64},
+    }
+    MAC_MANIFEST = f"{'d' * 64}  longhouse-engine-darwin-arm64\n{'c' * 64}  longhouse-darwin-arm64\n"
+    MANIFEST = Bytes.MANIFEST + MAC_MANIFEST
+
+    def receipts(self, **over):
+        return {p: {**self.GOOD, "platform": p, **self.BYTES[p], **over} for p in ("linux", "macos")}
+
+    def problems(self, receipts, checksums=None):
+        return promote.upgrade_problems(receipts, "v0.1.96", SHA, self.MANIFEST if checksums is None else checksums)
+
+    def test_a_passed_receipt_per_platform_holds(self):
+        self.assertEqual(self.problems(self.receipts()), [])
+
+    def test_no_receipts_block_and_say_how_to_record_them(self):
+        problems = self.problems(None)
+        self.assertEqual(len(problems), 2)
+        self.assertIn("verify-machine-upgrade.yml -f to_tag=v0.1.96", problems[0])
+
+    def test_each_platform_is_required(self):
+        for missing in ("linux", "macos"):
+            receipts = self.receipts()
+            receipts[missing] = None
+            self.assertTrue(any(missing in p for p in self.problems(receipts)))
+
+    def test_failed_and_skipped_do_not_pass(self):
+        for result in ("failed", "skipped"):
+            self.assertEqual(len(self.problems(self.receipts(result=result))), 2)
+
+    def test_a_receipt_for_another_release_or_commit_does_not_count(self):
+        self.assertTrue(self.problems(self.receipts(to_tag="v0.1.95")))
+        self.assertTrue(self.problems(self.receipts(source_sha="9" * 40)))
+
+    def test_a_receipt_stored_under_the_wrong_platform_does_not_count(self):
+        receipts = self.receipts()
+        receipts["macos"] = {**receipts["linux"]}
+        self.assertTrue(self.problems(receipts))
+
+    def test_the_upgrade_must_start_from_an_older_release(self):
+        self.assertTrue(self.problems(self.receipts(from_tag="v0.1.96")))
+        self.assertTrue(self.problems(self.receipts(from_tag="v0.1.97")))
+        self.assertTrue(self.problems(self.receipts(from_tag="")))
+
+    def test_an_upgrade_that_needed_a_hand_restart_does_not_count(self):
+        for mode in ("kickstart_fallback", None):
+            problems = self.problems(self.receipts(restart_mode=mode))
+            self.assertEqual(len(problems), 2)
+            self.assertIn("hand restart", problems[0])
+
+    def test_the_release_must_still_hold_the_upgraded_bytes(self):
+        self.assertTrue(self.problems(self.receipts(), self.MANIFEST.replace("d" * 64, "9" * 64)))
+        self.assertTrue(self.problems(self.receipts(), "0" * 64 + "  other\n"))
+
+
+class UpgradeReceiptAuthenticity(unittest.TestCase):
+    class Stored:
+        def __init__(self, run_id, body):
+            self.run_id, self.body = run_id, body
+
+        def json(self, name):
+            return self.body
+
+    class Store:
+        def __init__(self, by_kind):
+            self.by_kind = by_kind
+
+        def instances(self, kind, subject):
+            return self.by_kind.get(kind, [])
+
+    def lookup(self, runs, kinds=("machine-upgrade-linux", "machine-upgrade-macos")):
+        store = self.Store({k: [self.Stored(i, {"result": "passed", "kind": k}) for i in (1,)] for k in kinds})
+        github = lambda *args: runs.get(args[1].rsplit("/", 1)[1])  # noqa: E731
+        return promote.upgrade_receipts("v0.1.96", SHA, store=store, github=github)
+
+    RUN = {"path": promote.UPGRADE_WORKFLOW_PATH, "head_branch": "v0.1.96", "repository": {"full_name": promote.REPO}}
+
+    def test_a_run_of_the_upgrade_workflow_on_the_release_tag_or_main_counts(self):
+        for branch in ("v0.1.96", "main"):
+            found = self.lookup({"1": {**self.RUN, "head_branch": branch}})
+            self.assertTrue(all(found.values()))
+
+    def test_another_workflow_branch_or_repository_does_not_count(self):
+        for bad in ({"path": promote.WORKFLOW_PATH}, {"head_branch": "some-branch"}, {"head_branch": "v0.1.95"},
+                    {"repository": {"full_name": "someone/fork"}}):
+            found = self.lookup({"1": {**self.RUN, **bad}})
+            self.assertEqual(found, {"linux": None, "macos": None})
+
+    def test_a_platform_without_a_receipt_is_none(self):
+        found = self.lookup({"1": self.RUN}, kinds=("machine-upgrade-linux",))
+        self.assertIsNone(found["macos"])
+        self.assertIsNotNone(found["linux"])
+
+
 class Gate(unittest.TestCase):
     def gate(self, **over):
         args = dict(sha=SHA, now=NOW, soak_hours=24, receipt=Compat.GOOD, server_sha=OLD_SERVER, checksums=None,
+                    upgrades={p: {**Upgrade.GOOD, "platform": p, **Upgrade.BYTES[p]} for p in ("linux", "macos")},
                     summary={"machines": [machine("cinder", update=DEV_UPDATE)]}, candidate_machines={"cinder"})
         args.update(over)
         return promote.gate(release("v0.1.96", pre=True), **args)
 
     GOOD = {**Compat.GOOD, **Bytes.RECEIPT}
-
     def test_everything_holding_promotes(self):
-        self.assertEqual(self.gate(receipt=self.GOOD, checksums=Bytes.MANIFEST), [])
+        self.assertEqual(self.gate(receipt=self.GOOD, checksums=Upgrade.MANIFEST), [])
 
     def test_each_gate_alone_blocks(self):
-        ok = dict(receipt=self.GOOD, checksums=Bytes.MANIFEST)
+        ok = dict(receipt=self.GOOD, checksums=Upgrade.MANIFEST)
+        self.assertTrue(self.gate(**{**ok, "upgrades": None}))
         self.assertTrue(self.gate(**{**ok, "soak_hours": 48}))
         self.assertTrue(self.gate(**{**ok, "receipt": None}))
         self.assertTrue(self.gate(**{**ok, "summary": None}))
 
     def test_replaced_bytes_block_even_when_everything_else_holds(self):
-        self.assertTrue(self.gate(receipt=self.GOOD, checksums=Bytes.MANIFEST.replace("f" * 64, "9" * 64)))
+        self.assertTrue(self.gate(receipt=self.GOOD, checksums=Upgrade.MANIFEST.replace("f" * 64, "9" * 64)))
         self.assertTrue(self.gate(receipt=self.GOOD, checksums=None))
 
     def test_the_override_replaces_only_the_machine_signal(self):
-        ok = dict(receipt=self.GOOD, checksums=Bytes.MANIFEST)
+        ok = dict(receipt=self.GOOD, checksums=Upgrade.MANIFEST)
         self.assertEqual(self.gate(summary=None, signal_override="laptop is off", **ok), [])
         self.assertTrue(self.gate(summary=None, signal_override="x", **{**ok, "receipt": None}))
         self.assertTrue(self.gate(summary=None, signal_override="x", soak_hours=48, **ok))
@@ -253,6 +351,15 @@ class Workflows(unittest.TestCase):
         self.assertEqual(jobs.count("contents: write"), 1)
         compat = jobs.split("\n  compat:\n", 1)[1].split("\n  promote:\n", 1)[0]
         self.assertNotIn("PRODUCTION_CONTROL_PLANE_ADMIN_TOKEN", compat)
+
+    def test_the_upgrade_check_runs_on_both_platforms_and_writes_the_receipts_the_gate_reads(self):
+        text = (ROOT / ".github/workflows/verify-machine-upgrade.yml").read_text()
+        self.assertIn("ubuntu-latest", text)
+        self.assertIn("macos-latest", text)
+        self.assertIn('ci_receipts.py put "machine-upgrade-${{ matrix.platform }}"', text)
+        self.assertEqual(promote.UPGRADE_PLATFORMS, ("linux", "macos"))
+        self.assertTrue(text.startswith("name: Verify Machine Upgrade"))
+        self.assertTrue((ROOT / promote.UPGRADE_WORKFLOW_PATH).exists())
 
     def test_promotion_runs_the_compat_job_before_it_promotes(self):
         text = (ROOT / ".github/workflows/promote-machine-release.yml").read_text()

@@ -9,6 +9,7 @@ GitHub Actions from start to finish; nobody keeps a laptop open for it. RELEASE.
   cut_release.py publish --version vX.Y.Z --sha SHA [--prev-tag vA.B.C] [--rerun-failed]
   cut_release.py verify --version vX.Y.Z
   cut_release.py release-check --version vX.Y.Z [--rerun-failed]
+  cut_release.py upgrade-check --version vX.Y.Z [--rerun-failed]
   cut_release.py record-version --version vX.Y.Z [--dry-run]
   cut_release.py dispatch [--version vX.Y.Z] [--sha SHA] [--dry-run] [--watch]     (make release)
 
@@ -66,6 +67,9 @@ PUBLISH_WORKFLOWS = (
 # Its other lanes already ran for the candidate commit before the tag.
 RELEASE_CHECK = ("launch-gate.yml", 90 * 60,
                  ("release_tag={v}", "run_extended_hosted_matrix=false", "run_ci_self_hosted=false"))
+# The Machine Agent's own self-update from the previous stable release to this candidate, on fresh macOS and Linux
+# runners (verify-machine-upgrade.yml). Its receipts are what Promote Machine Release requires.
+UPGRADE_CHECK = ("verify-machine-upgrade.yml", 60 * 60, ("to_tag={v}",))
 REQUIRED_ASSETS = (
     "longhouse-{v}-py3-none-any.whl",
     "longhouse-engine-darwin-arm64",
@@ -348,6 +352,11 @@ def release_check(version: str, *, rerun_failed: bool) -> None:
     wait_for_run(workflow, version, timeout, fields, rerun_failed=rerun_failed)
 
 
+def upgrade_check(version: str, *, rerun_failed: bool) -> None:
+    workflow, timeout, fields = UPGRADE_CHECK
+    wait_for_run(workflow, version, timeout, fields, rerun_failed=rerun_failed)
+
+
 # --- verify --------------------------------------------------------------------------------------------------------
 
 
@@ -507,6 +516,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("release-check")
     p.add_argument("--version", required=True)
     p.add_argument("--rerun-failed", action="store_true")
+    p = sub.add_parser("upgrade-check")
+    p.add_argument("--version", required=True)
+    p.add_argument("--rerun-failed", action="store_true")
     p = sub.add_parser("verify")
     p.add_argument("--version", required=True)
     p = sub.add_parser("record-version")
@@ -530,6 +542,8 @@ def main(argv: list[str] | None = None) -> int:
             publish(args.version, args.sha, args.prev_tag, rerun_failed=args.rerun_failed)
         elif args.command == "release-check":
             release_check(args.version, rerun_failed=args.rerun_failed)
+        elif args.command == "upgrade-check":
+            upgrade_check(args.version, rerun_failed=args.rerun_failed)
         elif args.command == "verify":
             verify(args.version)
         elif args.command == "record-version":

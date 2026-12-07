@@ -271,6 +271,20 @@ def test_the_launch_gate_release_check_runs_only_after_the_artifacts_exist() -> 
     assert "github.event.release" not in gate
 
 
+def test_the_candidate_is_upgraded_to_on_both_platforms_before_launch_readiness() -> None:
+    workflow, _, fields = cr.UPGRADE_CHECK
+    assert workflow == "verify-machine-upgrade.yml" and fields == ("to_tag={v}",)
+    fake = FakeGitHub([[], [run_info("completed", "success")]])
+    wait(fake, fields=fields)
+    assert fake.calls[0][-2:] == ["-f", "to_tag=v0.1.2"]
+    order = [WORKFLOW.index(step) for step in ("Install the published release (Launch Gate)",
+                                               "Upgrade check (previous stable to this candidate, macOS and Linux)",
+                                               "Launch readiness of the published release")]
+    assert order == sorted(order)
+    upgrade = (ROOT / ".github" / "workflows" / "verify-machine-upgrade.yml").read_text()
+    assert "ubuntu-latest" in upgrade and "macos-latest" in upgrade
+
+
 def _raises(call):
     try:
         call()

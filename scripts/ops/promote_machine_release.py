@@ -16,6 +16,10 @@ The assets are the same bytes the candidate machines ran; nothing is rebuilt.
   - a passed engine-compat receipt in the other direction (the candidate's engine and facade against the oldest
     server still serving users, `make engine-compat ARGS="--engine-tag vX --server-sha SHA"`), stamped by a run of
     this workflow, for this exact release and the oldest server serving users now;
+  - a passed upgrade receipt per platform (verify-machine-upgrade.yml, started by Cut Release): the previous stable
+    release, installed with the real installer, took this candidate through the engine's own self-update on a fresh
+    macOS and Linux runner, restarted by its supervisor on its own, came back on the candidate's version and still
+    shipped a session;
   - the candidate machines' health says no regression (machine_signal_problems): each is reporting, not broken, not
     erroring on updates, not pinned below the candidate (a pin below the candidate is the rollback lever, so it holds
     the release), and one that applies releases runs the candidate.
@@ -48,6 +52,8 @@ import release_plan as plan  # noqa: E402
 REPO = plan.REPO
 WORKFLOW_PATH = ".github/workflows/promote-machine-release.yml"
 RECEIPT_KIND = "engine-compat-candidate"
+UPGRADE_WORKFLOW_PATH = ".github/workflows/verify-machine-upgrade.yml"
+UPGRADE_PLATFORMS = ("linux", "macos")
 STABLE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 COMPLETE_MARKER = "local-runtime-checksums.txt"  # uploaded last by local-runtime-release.yml
 DEFAULT_SOAK_HOURS = 24.0
@@ -261,15 +267,59 @@ def compat_is_current(receipt: dict[str, Any] | None, sha: str, server_sha: str 
     return bool(recorded) and (now - parse_time(recorded)).total_seconds() / 3600 < RETRY_AFTER_HOURS
 
 
-def candidate_receipt(sha: str, *, store: Any, github: Callable[..., Any]) -> dict[str, Any] | None:
-    """The newest receipt for `sha` whose stamping run is a run of this workflow on main in this repository (the
-    object store cannot vouch for who wrote an object, ci_receipts.py)."""
-    for receipt in store.instances(RECEIPT_KIND, sha):  # newest first
+def candidate_receipt(sha: str, *, store: Any, github: Callable[..., Any], kind: str = RECEIPT_KIND,
+                      workflow_path: str = WORKFLOW_PATH, branches: tuple[str, ...] = ("main",)) -> dict[str, Any] | None:
+    """The newest receipt of `kind` for `sha` whose stamping run is a run of `workflow_path` on one of `branches` in
+    this repository (the object store cannot vouch for who wrote an object, ci_receipts.py)."""
+    for receipt in store.instances(kind, sha):  # newest first
         run = github("api", f"repos/{REPO}/actions/runs/{receipt.run_id}")
-        if ((run or {}).get("path") == WORKFLOW_PATH and (run or {}).get("head_branch") == "main"
+        if ((run or {}).get("path") == workflow_path and (run or {}).get("head_branch") in branches
                 and ((run or {}).get("repository") or {}).get("full_name") == REPO):
             return receipt.json("receipt.json")
     return None
+
+
+def upgrade_receipts(version: str, sha: str, *, store: Any, github: Callable[..., Any]) -> dict[str, dict[str, Any] | None]:
+    """The newest upgrade receipt per platform. Cut Release dispatches the workflow on the release's tag; a person
+    re-running it for an old candidate dispatches it on main."""
+    return {platform: candidate_receipt(sha, store=store, github=github, kind=f"machine-upgrade-{platform}",
+                                        workflow_path=UPGRADE_WORKFLOW_PATH, branches=("main", version))
+            for platform in UPGRADE_PLATFORMS}
+
+
+def upgrade_problems(receipts: dict[str, dict[str, Any] | None] | None, version: str, sha: str,
+                     checksums: str | None) -> list[str]:
+    """Reasons the self-update proof does not hold. Every platform needs a passed receipt for this release at this
+    commit that started from an older stable release and restarted under its supervisor without help, and the release
+    must still hold the bytes it installed."""
+    hint = f"`gh workflow run verify-machine-upgrade.yml -f to_tag={version}` records them"
+    problems: list[str] = []
+    for platform in UPGRADE_PLATFORMS:
+        receipt = (receipts or {}).get(platform)
+        if receipt is None:
+            problems.append(f"no upgrade receipt of {version} on {platform}: {hint}")
+            continue
+        if receipt.get("result") != "passed":
+            problems.append(f"the {platform} upgrade check said {receipt.get('result')} ({receipt.get('reason', 'see the run')})")
+            continue
+        own: list[str] = []
+        if receipt.get("kind") != "machine-upgrade" or receipt.get("platform") != platform:
+            own.append(f"the {platform} upgrade receipt is for another check or platform")
+        if receipt.get("to_tag") != version or receipt.get("source_sha") != sha:
+            own.append(f"the {platform} upgrade receipt is not for {version} at {sha[:12]}")
+        try:
+            older = version_key(receipt.get("from_tag") or "") < version_key(version)
+        except Refused:
+            older = False
+        if not older:
+            own.append(f"the {platform} upgrade receipt did not start from an older stable release")
+        if receipt.get("restart_mode") != "automatic":
+            own.append(f"the {platform} upgrade needed a hand restart ({receipt.get('restart_mode')}): the stable release "
+                       f"{receipt.get('from_tag')} cannot restart itself, so machines on it would not take {version} unattended")
+        if not own:
+            own = [f"{platform} upgrade: {p}" for p in bytes_problems(receipt, checksums)]
+        problems += own
+    return problems
 
 
 def bytes_problems(receipt: dict[str, Any] | None, checksums: str | None) -> list[str]:
@@ -319,6 +369,7 @@ def gate(
     signal_override: str = "",
     checksums: str | None = None,
     server_why: str = "",
+    upgrades: dict[str, dict[str, Any] | None] | None = None,
 ) -> list[str]:
     """Every reason the candidate may not be promoted (empty: it may)."""
     version = release["tagName"]
@@ -327,6 +378,7 @@ def gate(
     problems += compat
     if not compat:
         problems += bytes_problems(receipt, checksums)
+    problems += upgrade_problems(upgrades, version, sha, checksums)
     if signal_override.strip():
         print(f"promote-machine: machine signal overridden by a person: {signal_override.strip()}")
     else:
@@ -402,7 +454,9 @@ def cmd_promote(args: argparse.Namespace) -> int:
     tag = release["tagName"]
     sha = release_sha(tag)
     server, server_why = resolve_server(dict(os.environ))
-    receipt = candidate_receipt(sha, store=ci_receipts.store_from_environment(), github=gh_json)
+    store = ci_receipts.store_from_environment()
+    receipt = candidate_receipt(sha, store=store, github=gh_json)
+    upgrades = upgrade_receipts(tag, sha, store=store, github=gh_json)
     problems = gate(
         release,
         sha=sha,
@@ -411,7 +465,8 @@ def cmd_promote(args: argparse.Namespace) -> int:
         receipt=receipt,
         server_sha=server,
         server_why=server_why,
-        checksums=release_checksums(tag) if receipt else None,
+        checksums=release_checksums(tag) if receipt or any(upgrades.values()) else None,
+        upgrades=upgrades,
         summary=fetch_machine_summary(dict(os.environ)),
         candidate_machines={n.strip() for n in (os.environ.get("CANDIDATE_MACHINES") or "").split(",") if n.strip()},
         signal_override=args.signal_override,

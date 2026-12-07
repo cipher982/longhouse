@@ -7,7 +7,8 @@ name: Cut Release
 #   plan ──> release: pin the candidate ─> CI, Release, Launch Gate and the canary for that exact commit
 #                     ─> tag + GitHub release ─> publish.yml and local-runtime-release.yml (dispatched: a release
 #                        made with this run's token fires no `release` event) ─> assets and notarization
-#                     ─> Launch Gate install check of the published release ─> launch readiness
+#                     ─> Launch Gate install check of the published release ─> Machine Agent upgrade check
+#                        (previous stable -> candidate on macOS and Linux runners) ─> launch readiness
 #                     ─> "Record released version X" on main
 #
 # The release is created as a prerelease. `releases/latest`, which the installer and every Machine Agent on the stable
@@ -195,6 +196,17 @@ jobs:
         run: |
           set -euo pipefail
           args=(release-check --version "$VERSION")
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || args+=(--rerun-failed)
+          python3 scripts/ops/cut_release.py "${args[@]}"
+
+      # The Machine Agent's self-update from the previous stable release to this candidate, on fresh macOS and Linux
+      # runners. Its receipts are what Promote Machine Release requires; a failure here keeps the candidate from ever
+      # reaching the latest release, and Sauron's ship-watch hands the red run to a fixer.
+      - name: Upgrade check (previous stable to this candidate, macOS and Linux)
+        if: env.DRY_RUN != 'true'
+        run: |
+          set -euo pipefail
+          args=(upgrade-check --version "$VERSION")
           [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || args+=(--rerun-failed)
           python3 scripts/ops/cut_release.py "${args[@]}"
 

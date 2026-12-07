@@ -951,13 +951,30 @@ pub fn supervisor_restarts_clean_exit() -> Option<bool> {
 
 /// Read effective KeepAlive out of `launchctl print`.
 ///
-/// The loaded job prints `keepalive = <n>` (or a `keepalive { … }` block for the
-/// conditional form). Only the unconditional form restarts a clean exit; the
-/// conditional form is what the Desktop app uses so Quit means quit. Anything
-/// unrecognised returns false, because guessing here strands a user.
+/// Current macOS prints the loaded job's flags on one line,
+/// `properties = keepalive | runatload | ...`; older releases printed
+/// `keepalive = <n>`, and a conditional KeepAlive prints a `keepalive { … }`
+/// block. Only the unconditional form restarts a clean exit; the conditional
+/// form is what the Desktop app uses so Quit means quit. Anything unrecognised
+/// returns false, because guessing here strands a user.
+///
+/// The flag alone does not say whether the KeepAlive is conditional, so the
+/// job's own plist (its `path = ` line) must also read as a bare `<true/>`
+/// when it can be read. Before this read the `properties` line, a release-build
+/// agent on current macOS never restarted after a self-update
+/// (`supervisor_would_not_restart`, found by verify-machine-upgrade.yml).
 fn launchctl_print_keeps_alive(body: &str) -> bool {
+    let mut flagged = false;
+    let mut plist_path: Option<&str> = None;
     for line in body.lines() {
         let line = line.trim();
+        if let Some(path) = line.strip_prefix("path = ") {
+            plist_path.get_or_insert(path.trim());
+        }
+        if let Some(flags) = line.strip_prefix("properties = ") {
+            flagged |= flags.split('|').any(|flag| flag.trim() == "keepalive");
+            continue;
+        }
         let Some(rest) = line.strip_prefix("keepalive") else {
             continue;
         };
@@ -971,11 +988,16 @@ fn launchctl_print_keeps_alive(body: &str) -> bool {
             return value.trim() == "1" || value.trim().eq_ignore_ascii_case("true");
         }
     }
-    false
+    if !flagged {
+        return false;
+    }
+    match plist_path.and_then(|path| std::fs::read_to_string(path).ok()) {
+        Some(definition) => definition_restarts_clean_exit(&definition),
+        None => true,
+    }
 }
 
 /// Does this service definition bring the process back after `exit(0)`?
-#[cfg_attr(not(test), allow(dead_code))]
 fn definition_restarts_clean_exit(body: &str) -> bool {
     if body.contains("<key>KeepAlive</key>") {
         // launchd restarts unconditionally only for a bare `<true/>`. The
@@ -2204,6 +2226,46 @@ mod tests {
         // Reading that as unconditional would strand a user with no agent.
         let plist = "<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n";
         assert!(!definition_restarts_clean_exit(plist));
+    }
+
+    #[test]
+    fn current_macos_prints_keepalive_in_the_properties_line() {
+        // Captured from `launchctl print gui/<uid>/com.longhouse.shipper` on a GitHub macOS runner and a
+        // developer Mac: no `keepalive = 1` line exists. The plist is not readable here, so print decides.
+        let printed = "gui/501/com.longhouse.shipper = {\n\tstate = running\n\tpath = /nonexistent/x.plist\n\
+                       \tjob state = running\n\tproperties = keepalive | runatload | low priority i/o | inferred program\n}\n";
+        assert!(launchctl_print_keeps_alive(printed));
+        assert!(!launchctl_print_keeps_alive(
+            "\tproperties = runatload | inferred program\n"
+        ));
+        assert!(!launchctl_print_keeps_alive("\tstate = running\n"));
+    }
+
+    #[test]
+    fn a_keepalive_flag_over_a_conditional_plist_does_not_restart_a_clean_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let plist = dir.path().join("agent.plist");
+        std::fs::write(
+            &plist,
+            "<key>KeepAlive</key>\n<dict><key>SuccessfulExit</key><false/></dict>\n",
+        )
+        .unwrap();
+        let printed = format!(
+            "\tpath = {}\n\tproperties = keepalive | runatload\n",
+            plist.display()
+        );
+        assert!(!launchctl_print_keeps_alive(&printed));
+        std::fs::write(&plist, "<key>KeepAlive</key>\n<true/>\n").unwrap();
+        assert!(launchctl_print_keeps_alive(&printed));
+    }
+
+    #[test]
+    fn legacy_and_block_forms_still_read() {
+        assert!(launchctl_print_keeps_alive("\tkeepalive = 1\n"));
+        assert!(!launchctl_print_keeps_alive("\tkeepalive = 0\n"));
+        assert!(!launchctl_print_keeps_alive(
+            "\tkeepalive = {\n\t\tSuccessfulExit => false\n\t}\n"
+        ));
     }
 
     #[test]
