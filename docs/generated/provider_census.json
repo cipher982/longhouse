@@ -297,6 +297,14 @@
       ]
     },
     {
+      "path": "engine/src/fork_staging.rs",
+      "providers": [
+        "claude",
+        "codex",
+        "cursor"
+      ]
+    },
+    {
       "path": "engine/src/heartbeat.rs",
       "providers": [
         "antigravity",
@@ -1508,6 +1516,16 @@
         "codex",
         "cursor",
         "omp",
+        "opencode"
+      ]
+    },
+    {
+      "path": "server/tests_lite/test_cross_device_continuation.py",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
         "opencode"
       ]
     },
@@ -2965,6 +2983,13 @@
         "omp",
         "opencode",
         "pi"
+      ]
+    },
+    {
+      "path": "server/zerg/services/session_continuation.py",
+      "providers": [
+        "claude",
+        "codex"
       ]
     },
     {

@@ -1198,6 +1198,51 @@ struct LonghouseAPI: Sendable {
         return try JSONDecoder.snakeCase.decode(SessionBranch.self, from: data)
     }
 
+    func sessionContinuationTargets(id: String) async throws -> SessionContinuationTargetsResponse {
+        var request = URLRequest(url: baseURL.appendingPathComponent("/api/sessions/\(id)/continuation-targets"))
+        request.httpMethod = "GET"
+        request.addValue("application/json", forHTTPHeaderField: "Accept")
+
+        let (data, httpResponse) = try await data(for: request)
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
+        }
+        return try JSONDecoder.snakeCase.decode(SessionContinuationTargetsResponse.self, from: data)
+    }
+
+    func createSessionContinuation(
+        id: String,
+        targetDeviceId: String,
+        targetCwd: String?,
+        message: String,
+        clientRequestId: String,
+        model: String?
+    ) async throws -> SessionContinuation {
+        var request = URLRequest(url: baseURL.appendingPathComponent("/api/sessions/\(id)/continuations"))
+        request.httpMethod = "POST"
+        request.addValue("application/json", forHTTPHeaderField: "Accept")
+        request.addValue("application/json", forHTTPHeaderField: "Content-Type")
+        var body: [String: Any] = [
+            "target_device_id": targetDeviceId,
+            "message": message,
+            "client_request_id": clientRequestId,
+            "launch_surface": "ios",
+        ]
+        if let targetCwd, !targetCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["target_cwd"] = targetCwd
+        }
+        if let model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["model"] = model
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, httpResponse) = try await data(for: request)
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
+        }
+        return try JSONDecoder.snakeCase.decode(SessionContinuation.self, from: data)
+    }
+
     func notificationSettings() async throws -> UserNotificationSettings {
         var request = URLRequest(url: baseURL.appendingPathComponent("/api/users/me/notifications"))
         request.addValue("application/json", forHTTPHeaderField: "Accept")

@@ -1024,6 +1024,52 @@ export async function installSceneMocks(
         });
         return;
       }
+      if (pathname === `/api/sessions/${fixture.session.id}/continuation-targets`) {
+        const provider = String(fixture.session.provider || "claude").toLowerCase();
+        const originDeviceId = String(fixture.session.device_id || "laptop");
+        const originMachineName =
+          String(fixture.session.capabilities?.target_machine_name || originDeviceId);
+        const crossMechanism =
+          provider === "claude" || provider === "codex" ? "native_fork" : "handoff_brief";
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            provider,
+            origin_device_id: originDeviceId,
+            origin_machine_name: originMachineName,
+            targets: [
+              {
+                device_id: originDeviceId,
+                machine_name: originMachineName,
+                online: fixture.session.capabilities?.target_machine_online !== false,
+                is_origin: true,
+                mechanism: "in_place",
+                default_cwd: fixture.session.cwd || "/Users/example/git/formula-lab",
+                workspaces: [fixture.session.cwd || "/Users/example/git/formula-lab"],
+                provider_available: fixture.session.capabilities?.target_machine_online !== false,
+                unavailable_reason: null,
+              },
+              {
+                device_id: "workstation",
+                machine_name: "workstation",
+                online: true,
+                is_origin: false,
+                mechanism: crossMechanism,
+                default_cwd: "/home/example/git/formula-lab",
+                workspaces: [
+                  "/home/example/git/formula-lab",
+                  "/home/example/git/longhouse",
+                  "/home/example/git/notes",
+                ],
+                provider_available: true,
+                unavailable_reason: null,
+              },
+            ],
+          }),
+        });
+        return;
+      }
       if (pathname === `/api/sessions/${fixture.session.id}/inputs`) {
         await route.fulfill({
           status: 200,

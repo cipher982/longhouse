@@ -902,6 +902,8 @@ def _live_console_turn_dto(
         "resume_provider_thread_id": turn.resume_provider_thread_id,
         "resume_session_file": resume_session_file,
         "fork_from_provider_thread_id": turn.fork_from_provider_thread_id,
+        "fork_from_session_id": getattr(turn, "fork_from_session_id", None),
+        "provider_prompt_prefix": getattr(turn, "provider_prompt_prefix", None),
         "error_code": error_code,
         "error": turn.error,
         # Reconciliation uses updated_at as the start time of the current

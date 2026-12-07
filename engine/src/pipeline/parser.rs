@@ -1143,8 +1143,38 @@ pub fn parse_source(
 ) -> Result<ParseResult> {
     let _clock = FallbackClock::set(witness.fallback_time());
     let mut result = parse_source_clocked(source, witness, offset, end_limit, provider)?;
+    for event in &mut result.events {
+        if event.role == Role::User {
+            if let Some(stripped) = event
+                .content_text
+                .as_deref()
+                .and_then(strip_longhouse_continuation_wrapper)
+            {
+                event.content_text = Some(stripped.to_string());
+            }
+        }
+    }
     result.last_clock = LAST_CLOCK.with(|cell| cell.get());
     Ok(result)
+}
+
+fn strip_longhouse_continuation_wrapper(text: &str) -> Option<&str> {
+    const CTX_OPEN: &str = "<longhouse_continuation_context>";
+    const CTX_CLOSE: &str = "</longhouse_continuation_context>";
+    const MSG_OPEN: &str = "<longhouse_user_message>";
+    const MSG_CLOSE: &str = "</longhouse_user_message>";
+
+    let trimmed = text.trim();
+    if !trimmed.starts_with(CTX_OPEN) {
+        return None;
+    }
+    let close_ctx = trimmed.find(CTX_CLOSE)?;
+    let after_ctx = trimmed[close_ctx + CTX_CLOSE.len()..].trim_start();
+    let after_open = after_ctx.strip_prefix(MSG_OPEN)?;
+    let body = after_open.strip_prefix('\n').unwrap_or(after_open);
+    let body = body.trim_end().strip_suffix(MSG_CLOSE)?;
+    let body = body.strip_suffix('\n').unwrap_or(body);
+    Some(body)
 }
 
 fn parse_source_clocked(

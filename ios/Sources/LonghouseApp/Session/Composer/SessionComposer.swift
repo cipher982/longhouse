@@ -258,6 +258,12 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     ) async -> Bool
     let onSend: (_ intent: String?) async -> Void
     let onStop: () async -> Void
+    let continuationTargets: [SessionContinuationTarget]
+    let selectedContinuationTarget: SessionContinuationTarget?
+    let selectedContinuationCwd: String
+    let continuationErrorMessage: String?
+    let onSelectContinuationTarget: ((SessionContinuationTarget) -> Void)?
+    let onResetContinuationTarget: (() -> Void)?
     let actionMenu: (_ context: SessionComposerMenuContext) -> ActionMenu
     let attachmentTray: AttachmentTray
 
@@ -290,6 +296,12 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         ) async -> Bool,
         onSend: @escaping (_ intent: String?) async -> Void,
         onStop: @escaping () async -> Void = {},
+        continuationTargets: [SessionContinuationTarget] = [],
+        selectedContinuationTarget: SessionContinuationTarget? = nil,
+        selectedContinuationCwd: String = "",
+        continuationErrorMessage: String? = nil,
+        onSelectContinuationTarget: ((SessionContinuationTarget) -> Void)? = nil,
+        onResetContinuationTarget: (() -> Void)? = nil,
         @ViewBuilder actionMenu: @escaping (_ context: SessionComposerMenuContext) -> ActionMenu,
         @ViewBuilder attachmentTray: () -> AttachmentTray
     ) {
@@ -316,6 +328,12 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         self.onPauseRespond = onPauseRespond
         self.onSend = onSend
         self.onStop = onStop
+        self.continuationTargets = continuationTargets
+        self.selectedContinuationTarget = selectedContinuationTarget
+        self.selectedContinuationCwd = selectedContinuationCwd
+        self.continuationErrorMessage = continuationErrorMessage
+        self.onSelectContinuationTarget = onSelectContinuationTarget
+        self.onResetContinuationTarget = onResetContinuationTarget
         self.actionMenu = actionMenu
         self.attachmentTray = attachmentTray()
     }
@@ -364,10 +382,19 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             }
 
             if inputRowVisible {
+                if continuationTargets.count > 1 || selectedContinuationTarget != nil {
+                    continuationMachineBar
+                }
+                if let continuationErrorMessage {
+                    Text(continuationErrorMessage)
+                        .font(.caption)
+                        .foregroundStyle(Ember.ember)
+                }
                 if pendingApprovalConfirm {
                     headlessApprovalConfirmCard
                 }
-                let sendIsEnabled = detail.canSendLive
+                let isRelocated = selectedContinuationTarget != nil
+                let sendIsEnabled = (isRelocated || detail.canSendLive)
                     && detail.activePauseRequest == nil
                     && hasContent
                     && !isSending
@@ -633,9 +660,83 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     // MARK: Send
 
     private var needsHeadlessApprovalConfirm: Bool {
-        detail.continuationEscalatesApproval
+        selectedContinuationTarget == nil
+            && detail.continuationEscalatesApproval
             && !skipHeadlessApprovalConfirm
             && approvalConfirmedSessionId != detail.id
+    }
+
+    @ViewBuilder
+    private var continuationMachineBar: some View {
+        let activeName = selectedContinuationTarget?.machineName
+            ?? detail.targetMachineName
+            ?? detail.deviceId
+            ?? "Machine"
+        let activeOnline = selectedContinuationTarget?.online ?? detail.targetMachineOnline
+        HStack(spacing: 8) {
+            Menu {
+                ForEach(continuationTargets) { target in
+                    let isSelected = target.isOrigin
+                        ? selectedContinuationTarget == nil
+                        : selectedContinuationTarget?.deviceId == target.deviceId
+                    let mechanismText = target.isOrigin
+                        ? "current"
+                        : target.mechanism == "native_fork"
+                            ? "full history"
+                            : "handoff brief"
+                    Button {
+                        onSelectContinuationTarget?(target)
+                    } label: {
+                        Label(
+                            "\(target.machineName) · \(target.online ? mechanismText : "asleep")",
+                            systemImage: isSelected ? "checkmark" : (target.online ? "circle.fill" : "circle")
+                        )
+                    }
+                    .disabled(!target.isOrigin && !target.providerAvailable)
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(activeOnline == true ? Color.green : Color.secondary.opacity(0.45))
+                        .frame(width: 7, height: 7)
+                    Text(activeName)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(selectedContinuationTarget != nil ? Ember.gold : Ember.textSecondary)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Ember.well, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(
+                        selectedContinuationTarget != nil ? Ember.gold.opacity(0.55) : Ember.hairline,
+                        lineWidth: 1
+                    )
+                }
+            }
+            .accessibilityIdentifier("session-machine-chip")
+
+            if let target = selectedContinuationTarget {
+                Text(
+                    target.mechanism == "native_fork"
+                        ? "Linked · full history"
+                        : "Linked · handoff brief"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                Spacer(minLength: 0)
+                if detail.canSendLive, let onResetContinuationTarget {
+                    Button("Reset", action: onResetContinuationTarget)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Ember.gold)
+                }
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
     }
 
     private func triggerSend(intent: String?) {

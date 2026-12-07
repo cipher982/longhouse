@@ -54,6 +54,9 @@ pub struct ClaudePrintRunConfig {
     pub prompt: String,
     pub image_paths: Vec<PathBuf>,
     pub resume_provider_thread_id: Option<String>,
+    /// Staged parent transcript `.jsonl` path for cross-device native fork.
+    /// Launches Claude with `--resume <path> --fork-session --session-id <fresh_uuid>`.
+    pub fork_source_file: Option<PathBuf>,
     pub model: Option<String>,
     /// Reasoning effort Longhouse chose for this session, passed as `--effort`.
     pub effort: Option<String>,
@@ -404,9 +407,13 @@ pub async fn start_claude_print_turn(
         }
     }
 
-    let (provider_thread_id, is_resume) = match resume_provider_thread_id {
-        Some(value) => (value, true),
-        None => (Uuid::new_v4().to_string(), false),
+    let (provider_thread_id, is_resume) = if config.fork_source_file.is_some() {
+        (Uuid::new_v4().to_string(), false)
+    } else {
+        match resume_provider_thread_id {
+            Some(value) => (value, true),
+            None => (Uuid::new_v4().to_string(), false),
+        }
     };
     let launch_id = Uuid::new_v4().to_string();
     let conversation_lock = crate::conversation_lock::ConversationLock::acquire(
@@ -431,6 +438,7 @@ pub async fn start_claude_print_turn(
     let (args, recorded_args) = build_claude_args(
         &provider_thread_id,
         is_resume,
+        config.fork_source_file.as_deref(),
         config.model.as_deref(),
         config.effort.as_deref(),
     );
@@ -2573,6 +2581,7 @@ fn require_claude_lifecycle_hook_at(provider_home: &Path) -> Result<()> {
 fn build_claude_args(
     provider_thread_id: &str,
     is_resume: bool,
+    fork_source_file: Option<&Path>,
     model: Option<&str>,
     effort: Option<&str>,
 ) -> (Vec<String>, Vec<String>) {
@@ -2588,15 +2597,25 @@ fn build_claude_args(
         "--include-partial-messages".to_string(),
     ];
     args.extend(crate::console_permission::console_argv("claude"));
-    args.extend([
-        if is_resume {
-            "--resume"
-        } else {
-            "--session-id"
-        }
-        .to_string(),
-        provider_thread_id.to_string(),
-    ]);
+    if let Some(source_path) = fork_source_file {
+        args.extend([
+            "--resume".to_string(),
+            source_path.to_string_lossy().to_string(),
+            "--fork-session".to_string(),
+            "--session-id".to_string(),
+            provider_thread_id.to_string(),
+        ]);
+    } else {
+        args.extend([
+            if is_resume {
+                "--resume"
+            } else {
+                "--session-id"
+            }
+            .to_string(),
+            provider_thread_id.to_string(),
+        ]);
+    }
     if let Some(model) = model.map(str::trim).filter(|value| !value.is_empty()) {
         args.extend(["--model".to_string(), model.to_string()]);
     }
@@ -2778,6 +2797,7 @@ mod tests {
         let (fresh, recorded) = build_claude_args(
             &provider_id,
             false,
+            None,
             Some("claude-sonnet-4-5"),
             Some("xhigh"),
         );
@@ -2804,13 +2824,21 @@ mod tests {
         assert_eq!(recorded, fresh);
         assert!(!fresh.contains(&"secret prompt".to_string()));
 
-        let (resume, _) = build_claude_args(&provider_id, true, None, Some("--bogus"));
+        let (resume, _) = build_claude_args(&provider_id, true, None, None, Some("--bogus"));
         assert_eq!(resume[9], "--resume");
         assert_eq!(resume[10], provider_id);
         assert!(!resume.iter().any(|arg| arg == "--"));
         assert!(!resume
             .iter()
             .any(|arg| arg == "--effort" || arg == "--bogus"));
+
+        let staged = PathBuf::from("/tmp/fork-stage/parent.jsonl");
+        let (forked, _) = build_claude_args(&provider_id, false, Some(&staged), None, None);
+        assert_eq!(forked[9], "--resume");
+        assert_eq!(forked[10], "/tmp/fork-stage/parent.jsonl");
+        assert_eq!(forked[11], "--fork-session");
+        assert_eq!(forked[12], "--session-id");
+        assert_eq!(forked[13], provider_id);
     }
 
     fn stream_event(inner: Value) -> Value {
@@ -3092,6 +3120,7 @@ mod tests {
                 prompt,
                 image_paths: Vec::new(),
                 resume_provider_thread_id: resume,
+                fork_source_file: None,
                 model: None,
                 effort: None,
                 origin: "user".to_string(),
@@ -3474,6 +3503,7 @@ for _ in sys.stdin:
             prompt: prompt.to_string(),
             image_paths: Vec::new(),
             resume_provider_thread_id,
+            fork_source_file: None,
             model: None,
             effort: None,
             origin: origin.to_string(),
@@ -4577,6 +4607,7 @@ for _ in sys.stdin:
             prompt: "hello".to_string(),
             image_paths: Vec::new(),
             resume_provider_thread_id: None,
+            fork_source_file: None,
             model: None,
             effort: None,
             origin: "user".to_string(),

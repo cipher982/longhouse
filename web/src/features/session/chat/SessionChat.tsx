@@ -32,7 +32,12 @@ import {
   type SessionInputResponse,
   type SessionLockInfo,
 } from "@/shared/api/index";
-import type { AgentSession } from "@/shared/api/agents";
+import {
+  createSessionContinuation,
+  type AgentSession,
+  type SessionContinuationTarget,
+} from "@/shared/api/agents";
+import { ApiError } from "@/shared/api/base";
 import { isTransientCatalogCode } from "@/shared/api/catalogRetry";
 import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
 import { hostLinkStore } from "@/shared/hostLink/store";
@@ -272,6 +277,8 @@ interface SessionChatProps {
   editedFilesTitle?: string | null;
   onOpenResume?: () => void;
   onOpenBranch?: () => void;
+  continuationTargets?: SessionContinuationTarget[];
+  onContinued?: (sessionId: string) => void;
 }
 
 export type SessionChatTarget = Pick<
@@ -792,6 +799,8 @@ export function SessionChat({
   editedFilesTitle = null,
   onOpenResume,
   onOpenBranch,
+  continuationTargets = [],
+  onContinued,
 }: SessionChatProps) {
   const windowActivity = useWindowActivity();
   const activity = session.session_state.activity;
@@ -806,9 +815,34 @@ export function SessionChat({
   const isSessionExecuting = isActivityExecuting(activity, activityNowMs);
   const isStalled = isActivityStalled(activity, activityNowMs);
   const isManagedLocal = chatMode === "managed_local";
-  const isComposerDisabled = Boolean(composerDisabledReason);
+  const [selectedTargetDeviceId, setSelectedTargetDeviceId] = useState<string | null>(null);
+  const [selectedTargetCwd, setSelectedTargetCwd] = useState<string>("");
+  const continuationAttemptRef = useRef<{
+    text: string;
+    deviceId: string;
+    cwd: string;
+    id: string;
+  } | null>(null);
+  const otherAvailableTargets = useMemo(
+    () => continuationTargets.filter((target) => !target.is_origin && target.provider_available),
+    [continuationTargets],
+  );
+  const selectedContinuationTarget = useMemo(() => {
+    if (!selectedTargetDeviceId) return null;
+    return (
+      continuationTargets.find(
+        (target) =>
+          target.device_id === selectedTargetDeviceId &&
+          !target.is_origin &&
+          target.provider_available,
+      ) ?? null
+    );
+  }, [continuationTargets, selectedTargetDeviceId]);
+  const isRelocatedTarget = Boolean(selectedContinuationTarget);
+  const isOriginComposerDisabled = Boolean(composerDisabledReason);
+  const isComposerDisabled = isRelocatedTarget ? false : isOriginComposerDisabled;
   const attachImagesEnabled =
-    isManagedLocal && Boolean(session.capabilities?.attach_images);
+    !isRelocatedTarget && isManagedLocal && Boolean(session.capabilities?.attach_images);
   const hasHadComposer = useRef(false);
   if (!isComposerDisabled) hasHadComposer.current = true;
   const retainDockComposer =
@@ -847,6 +881,9 @@ export function SessionChat({
     setMachinePopoverOpen(false);
     setPendingApprovalConfirm(false);
     setApprovalConfirmedForSession(false);
+    setSelectedTargetDeviceId(null);
+    setSelectedTargetCwd("");
+    continuationAttemptRef.current = null;
   }, [session.id]);
   useEffect(() => {
     if (!machinePopoverOpen) return;
@@ -2301,7 +2338,8 @@ export function SessionChat({
   // following up after the turn is only the explicit secondary action.
   const primaryIntent = "auto" as const;
   // Primary send is blocked when there's no available action.
-  const isSendBlocked = isSendLocked && !canSteerNow && !canFollowUpNow;
+  const isSendBlocked =
+    !isRelocatedTarget && isSendLocked && !canSteerNow && !canFollowUpNow;
   // Attachment-only sends and follow-ups are valid.
   const hasComposerContent =
     Boolean(draft.trim()) || composerAttachments.attachments.length > 0;
@@ -2374,6 +2412,52 @@ export function SessionChat({
       if (isSubmitting || isComposerDisabled || isSendBlocked) return;
       if (composerAttachments.isCompressing) return;
 
+      if (selectedContinuationTarget) {
+        if (!message) return;
+        const targetDeviceId = selectedContinuationTarget.device_id;
+        const targetCwd =
+          selectedTargetCwd.trim() || selectedContinuationTarget.default_cwd || "~";
+        if (
+          continuationAttemptRef.current?.text !== message ||
+          continuationAttemptRef.current?.deviceId !== targetDeviceId ||
+          continuationAttemptRef.current?.cwd !== targetCwd
+        ) {
+          continuationAttemptRef.current = {
+            text: message,
+            deviceId: targetDeviceId,
+            cwd: targetCwd,
+            id: crypto.randomUUID(),
+          };
+        }
+        const attempt = continuationAttemptRef.current;
+        setIsSubmitting(true);
+        setError(null);
+        setMachinePopoverOpen(false);
+        try {
+          const created = await createSessionContinuation(session.id, {
+            target_device_id: targetDeviceId,
+            target_cwd: targetCwd,
+            message,
+            client_request_id: attempt.id,
+            model: selectedModel.trim() || undefined,
+          });
+          continuationAttemptRef.current = null;
+          setDraft("");
+          setSelectedTargetDeviceId(null);
+          setSelectedTargetCwd("");
+          onContinued?.(created.session_id);
+        } catch (caught: unknown) {
+          setError(
+            caught instanceof ApiError
+              ? caught.message
+              : `Couldn't continue on ${selectedContinuationTarget.machine_name}`,
+          );
+        } finally {
+          setIsSubmitting(false);
+        }
+        return;
+      }
+
       if (needsHeadlessApprovalConfirm) {
         setMachinePopoverOpen(false);
         setPendingApprovalConfirm(true);
@@ -2390,6 +2474,12 @@ export function SessionChat({
       isSendBlocked,
       isSubmitting,
       needsHeadlessApprovalConfirm,
+      onContinued,
+      selectedContinuationTarget,
+      selectedModel,
+      selectedTargetCwd,
+      session.id,
+      setDraft,
       submitComposerNow,
     ],
   );
@@ -3018,15 +3108,17 @@ export function SessionChat({
     }
   };
 
-  const submitButtonLabel = !isSendLocked
-    ? submitLabel
-    : canSteerNow
-      ? "Send"
-      : canFollowUpNow
-        ? "Follow up"
-        : followUpsFull
-          ? "Too many follow-ups"
-          : "Waiting";
+  const submitButtonLabel = isRelocatedTarget
+    ? "Continue"
+    : !isSendLocked
+      ? submitLabel
+      : canSteerNow
+        ? "Send"
+        : canFollowUpNow
+          ? "Follow up"
+          : followUpsFull
+            ? "Too many follow-ups"
+            : "Waiting";
   const turnNoticeText = canSteerNow
     ? canFollowUpNow
       ? "Enter steers this into the running turn. Tab follows up after it ends."
@@ -3182,6 +3274,8 @@ export function SessionChat({
   // the one-row composer; a second row appears only for a control the user can change.
   const hasComposerToolbar =
     session.session_state.mode === "console" ||
+    isRelocatedTarget ||
+    otherAvailableTargets.length > 0 ||
     (session.session_state.control.actions.send_input.state !== "available" &&
       session.session_state.control.actions.start_turn?.state === "available");
   const targetMachineName =
@@ -3189,7 +3283,31 @@ export function SessionChat({
     session.device_id?.trim() ||
     null;
   const targetMachineOnline = session.capabilities?.target_machine_online;
-  const showMachineChip = hasComposerToolbar && Boolean(targetMachineName);
+  const activeMachineName =
+    selectedContinuationTarget?.machine_name || targetMachineName;
+  const activeMachineOnline = selectedContinuationTarget
+    ? selectedContinuationTarget.online
+    : targetMachineOnline;
+  const showMachineChip = hasComposerToolbar && Boolean(activeMachineName);
+  const hasMultipleMachineTargets = continuationTargets.length > 1;
+  const selectContinuationTarget = useCallback(
+    (target: SessionContinuationTarget) => {
+      if (target.is_origin) {
+        setSelectedTargetDeviceId(null);
+        setSelectedTargetCwd("");
+        setMachinePopoverOpen(false);
+        return;
+      }
+      if (!target.provider_available) return;
+      setSelectedTargetDeviceId(target.device_id);
+      setSelectedTargetCwd(target.default_cwd || "~");
+      setPendingApprovalConfirm(false);
+      setError(null);
+      setMachinePopoverOpen(false);
+      requestAnimationFrame(() => composerTextareaRef.current?.focus());
+    },
+    [],
+  );
   const providerDisplayName =
     session.provider ? session.provider.charAt(0).toUpperCase() + session.provider.slice(1) : "agent";
   // The dock's status line is always there, so nothing the agent does moves
@@ -3532,8 +3650,20 @@ export function SessionChat({
               <span className="session-chat-composer-unavailable__copy">
                 {composerDisabledReason}
               </span>
-              {composerDisabledAction ? (
+              {composerDisabledAction || otherAvailableTargets.length > 0 ? (
                 <div className="session-chat-composer-unavailable__action">
+                  {otherAvailableTargets.map((target) => (
+                    <Button
+                      key={target.device_id}
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      data-testid={`session-continue-on-${target.device_id}`}
+                      onClick={() => selectContinuationTarget(target)}
+                    >
+                      Continue on {target.machine_name}
+                    </Button>
+                  ))}
                   {composerDisabledAction}
                 </div>
               ) : null}
@@ -3541,6 +3671,45 @@ export function SessionChat({
           )
         ) : (
           <>
+            {selectedContinuationTarget ? (
+              <div
+                className="session-continuation-banner"
+                data-testid="session-continuation-banner"
+                role="status"
+              >
+                <span className="session-continuation-banner__copy">
+                  Continues on <strong>{selectedContinuationTarget.machine_name}</strong>
+                  {" · "}
+                  <code>{selectedTargetCwd || selectedContinuationTarget.default_cwd}</code>
+                  {" · "}
+                  {selectedContinuationTarget.mechanism === "native_fork"
+                    ? "full history"
+                    : "handoff brief"}
+                </span>
+                <div className="session-continuation-banner__actions">
+                  <button
+                    type="button"
+                    className="session-continuation-banner__link"
+                    onClick={() => setMachinePopoverOpen(true)}
+                  >
+                    Folder
+                  </button>
+                  {!isOriginComposerDisabled ? (
+                    <button
+                      type="button"
+                      className="session-continuation-banner__link"
+                      data-testid="session-continuation-reset"
+                      onClick={() => {
+                        setSelectedTargetDeviceId(null);
+                        setSelectedTargetCwd("");
+                      }}
+                    >
+                      Reset
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
             {pendingApprovalConfirm ? (
               <div
                 className="session-approval-confirm"
@@ -3652,26 +3821,46 @@ export function SessionChat({
                       <div ref={machineChipWrapRef}>
                         <button
                           type="button"
-                          className="session-machine-chip"
+                          className={`session-machine-chip${
+                            isRelocatedTarget ? " session-machine-chip--relocated" : ""
+                          }`}
                           data-testid="session-machine-chip"
                           aria-haspopup="dialog"
                           aria-expanded={machinePopoverOpen}
                           onClick={() => setMachinePopoverOpen((open) => !open)}
-                          title={`Runs on ${targetMachineName}`}
+                          title={
+                            isRelocatedTarget
+                              ? `Continues on ${activeMachineName}`
+                              : `Runs on ${activeMachineName}`
+                          }
                         >
                           <span
                             className={`session-machine-chip__dot${
-                              targetMachineOnline === true
+                              activeMachineOnline === true
                                 ? " session-machine-chip__dot--online"
-                                : targetMachineOnline === false
+                                : activeMachineOnline === false
                                   ? " session-machine-chip__dot--offline"
                                   : ""
                             }`}
                             aria-hidden="true"
                           />
-                          <span>{targetMachineName}</span>
-                          {!isMobileComposer && targetMachineOnline === false ? (
+                          <span>{activeMachineName}</span>
+                          {!isMobileComposer && activeMachineOnline === false ? (
                             <span className="session-machine-chip__state">asleep</span>
+                          ) : null}
+                          {hasMultipleMachineTargets ? (
+                            <svg
+                              className="session-machine-chip__caret"
+                              width="10"
+                              height="10"
+                              viewBox="0 0 10 10"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.4"
+                              aria-hidden="true"
+                            >
+                              <path d="M2.5 3.75 5 6.25l2.5-2.5" />
+                            </svg>
                           ) : null}
                         </button>
                         {machinePopoverOpen ? (
@@ -3681,25 +3870,131 @@ export function SessionChat({
                             aria-label="Where this session runs"
                             data-testid="session-machine-popover"
                           >
-                            <div className="session-machine-popover__head">
-                              Where this runs
-                            </div>
-                            <p className="session-machine-popover__copy">
-                              <strong>{targetMachineName}</strong>
-                              {targetMachineOnline === true
-                                ? " (awake)"
-                                : targetMachineOnline === false
-                                  ? " (asleep)"
-                                  : ""}{" "}
-                              holds this {providerDisplayName} conversation
-                              {session.cwd ? (
-                                <>
-                                  {" "}
-                                  and working tree at <code>{session.cwd}</code>
-                                </>
-                              ) : null}
-                              , so replies continue the same thread in place.
-                            </p>
+                            {continuationTargets.length > 0 ? (
+                              <>
+                                <div className="session-machine-popover__head">
+                                  Run on
+                                </div>
+                                <div
+                                  className="session-machine-popover__list"
+                                  data-testid="session-machine-options"
+                                >
+                                  {continuationTargets.map((target) => {
+                                    const selected = target.is_origin
+                                      ? !selectedContinuationTarget
+                                      : selectedContinuationTarget?.device_id === target.device_id;
+                                    const disabled =
+                                      !target.is_origin && !target.provider_available;
+                                    const subtitle = target.is_origin
+                                      ? session.cwd || "Current thread in place"
+                                      : !target.provider_available
+                                        ? target.unavailable_reason || "Unavailable"
+                                        : target.mechanism === "native_fork"
+                                          ? `Linked session · full history · ${target.default_cwd}`
+                                          : `Linked session · handoff brief · ${target.default_cwd}`;
+                                    return (
+                                      <button
+                                        key={target.device_id}
+                                        type="button"
+                                        className={`session-machine-option${
+                                          selected ? " session-machine-option--selected" : ""
+                                        }${disabled ? " session-machine-option--disabled" : ""}`}
+                                        data-testid={`session-machine-option-${target.device_id}`}
+                                        disabled={disabled}
+                                        onClick={() => selectContinuationTarget(target)}
+                                      >
+                                        <span className="session-machine-option__row">
+                                          <span
+                                            className={`session-machine-chip__dot${
+                                              target.online
+                                                ? " session-machine-chip__dot--online"
+                                                : " session-machine-chip__dot--offline"
+                                            }`}
+                                            aria-hidden="true"
+                                          />
+                                          <span className="session-machine-option__name">
+                                            {target.machine_name}
+                                          </span>
+                                          <span className="session-machine-option__meta">
+                                            {target.is_origin
+                                              ? target.online
+                                                ? "current"
+                                                : "current · asleep"
+                                              : target.online
+                                                ? "awake"
+                                                : "asleep"}
+                                          </span>
+                                        </span>
+                                        <span className="session-machine-option__detail">
+                                          {subtitle}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                                {selectedContinuationTarget ? (
+                                  <div className="session-machine-folder">
+                                    <label
+                                      className="session-machine-folder__label"
+                                      htmlFor="session-continuation-cwd-input"
+                                    >
+                                      Folder on {selectedContinuationTarget.machine_name}
+                                    </label>
+                                    <input
+                                      id="session-continuation-cwd-input"
+                                      type="text"
+                                      className="session-machine-folder__input"
+                                      data-testid="session-continuation-cwd-input"
+                                      value={selectedTargetCwd}
+                                      onChange={(event) => setSelectedTargetCwd(event.target.value)}
+                                      placeholder={selectedContinuationTarget.default_cwd}
+                                    />
+                                    {selectedContinuationTarget.workspaces.length > 0 ? (
+                                      <div className="session-machine-folder__chips">
+                                        {selectedContinuationTarget.workspaces
+                                          .slice(0, 5)
+                                          .map((folder) => (
+                                            <button
+                                              key={folder}
+                                              type="button"
+                                              className={`session-machine-folder__chip${
+                                                selectedTargetCwd === folder
+                                                  ? " session-machine-folder__chip--active"
+                                                  : ""
+                                              }`}
+                                              onClick={() => setSelectedTargetCwd(folder)}
+                                            >
+                                              {folder.split("/").filter(Boolean).slice(-2).join("/") || folder}
+                                            </button>
+                                          ))}
+                                      </div>
+                                    ) : null}
+                                  </div>
+                                ) : null}
+                              </>
+                            ) : (
+                              <>
+                                <div className="session-machine-popover__head">
+                                  Where this runs
+                                </div>
+                                <p className="session-machine-popover__copy">
+                                  <strong>{targetMachineName}</strong>
+                                  {targetMachineOnline === true
+                                    ? " (awake)"
+                                    : targetMachineOnline === false
+                                      ? " (asleep)"
+                                      : ""}{" "}
+                                  holds this {providerDisplayName} conversation
+                                  {session.cwd ? (
+                                    <>
+                                      {" "}
+                                      and working tree at <code>{session.cwd}</code>
+                                    </>
+                                  ) : null}
+                                  , so replies continue the same thread in place.
+                                </p>
+                              </>
+                            )}
                             {onOpenResume || onOpenBranch ? (
                               <div className="session-machine-popover__actions">
                                 {onOpenResume ? (
@@ -3742,7 +4037,7 @@ export function SessionChat({
                     ) : null}
                     {statusInToolbar ? composerStatusLine : null}
                     <ModelPicker
-                      deviceId={session.device_id}
+                      deviceId={selectedContinuationTarget?.device_id ?? session.device_id}
                       provider={session.provider}
                       value={selectedModel}
                       onChange={handleSelectedModelChange}

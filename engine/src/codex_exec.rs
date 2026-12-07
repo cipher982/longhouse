@@ -865,6 +865,9 @@ pub struct CodexExecRunConfig {
     /// them is how the first branching design ended up appending two
     /// conversations to a single rollout.
     pub fork_thread_id: Option<String>,
+    /// Temporary staged parent rollout file under `$CODEX_HOME/sessions/.longhouse-fork-stage/`
+    /// for cross-device native fork. Unlinked immediately once `thread/fork` finishes.
+    pub fork_staged_rollout: Option<PathBuf>,
     pub machine_name: String,
     pub local_db_path: Option<PathBuf>,
     /// Where the completion wake goes. `None` is the socket the daemon
@@ -1194,6 +1197,7 @@ async fn spawn_initialized_codex_worker(
         launch_surface: launch_surface.map(str::to_string),
         resume_thread_id: None,
         fork_thread_id: None,
+        fork_staged_rollout: None,
         machine_name: String::new(),
         local_db_path: None,
         transcript_wake_socket: None,
@@ -2053,6 +2057,7 @@ fn recovered_codex_config(
         launch_surface: None,
         resume_thread_id: Some(provider_thread_id.to_string()),
         fork_thread_id: None,
+        fork_staged_rollout: None,
         machine_name: machine_name.to_string(),
         local_db_path,
         transcript_wake_socket: None,
@@ -2514,7 +2519,11 @@ async fn start_app_server_thread(
     {
         thread_params["threadId"] = Value::String(thread_id.to_string());
     }
-    let response = rpc.request(method, thread_params, sink, projection).await?;
+    let response_result = rpc.request(method, thread_params, sink, projection).await;
+    if let Some(staged) = config.fork_staged_rollout.as_deref() {
+        let _ = std::fs::remove_file(staged);
+    }
+    let response = response_result?;
     let provider_thread_id = json_string(&response, &["thread", "id"])
         .context("Codex app-server thread response omitted thread.id")?;
     ensure_fork_produced_a_new_thread(config.fork_thread_id.as_deref(), &provider_thread_id)?;
@@ -4878,6 +4887,7 @@ mod tests {
             launch_surface: None,
             resume_thread_id: None,
             fork_thread_id: None,
+            fork_staged_rollout: None,
             machine_name: "cinder".to_string(),
             local_db_path: None,
             transcript_wake_socket: None,

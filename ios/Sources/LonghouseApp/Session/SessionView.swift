@@ -224,6 +224,9 @@ struct SessionView: View {
                 )
             }
         }
+        .task(id: sessionId) {
+            await viewModel.loadContinuationTargets(sessionId: sessionId, appState: appState)
+        }
         .onChange(of: viewModel.branchedSessionId) { _, childSessionID in
             guard let childSessionID, !childSessionID.isEmpty else { return }
             if let onOpenSession {
@@ -747,7 +750,7 @@ struct SessionView: View {
     @ViewBuilder
     private var composer: some View {
         if let detail = viewModel.detail {
-            if SessionComposerControlState.isVisible(for: detail) {
+            if SessionComposerControlState.isVisible(for: detail) || viewModel.selectedContinuationTarget != nil {
                 composerField(detail: detail)
             } else {
                 unavailableComposerFooter(detail: detail)
@@ -791,7 +794,7 @@ struct SessionView: View {
             queuedInputCount: viewModel.queuedInputCount,
             queuedElsewhereCount: viewModel.queuedElsewhereCount,
             lastSendOutcome: viewModel.lastSendOutcome,
-            isSending: viewModel.isSending,
+            isSending: viewModel.isSending || viewModel.isContinuing,
             isStopping: viewModel.isStoppingConsoleWork,
             stopErrorMessage: viewModel.stopErrorMessage,
             attachmentIsEmpty: attachmentStore.isEmpty,
@@ -827,6 +830,16 @@ struct SessionView: View {
             onSend: { intent in await send(intent: intent) },
             onStop: {
                 await viewModel.stopConsoleWork(sessionId: sessionId, appState: appState)
+            },
+            continuationTargets: viewModel.continuationTargets,
+            selectedContinuationTarget: viewModel.selectedContinuationTarget,
+            selectedContinuationCwd: viewModel.selectedContinuationCwd,
+            continuationErrorMessage: viewModel.continuationErrorMessage,
+            onSelectContinuationTarget: { target in
+                viewModel.selectContinuationTarget(target)
+            },
+            onResetContinuationTarget: {
+                viewModel.resetContinuationTarget()
             },
             actionMenu: { menu in
                 SessionComposerActionMenu(
@@ -978,6 +991,23 @@ struct SessionView: View {
                     Spacer(minLength: 0)
                 }
             }
+            if !viewModel.otherAvailableContinuationTargets.isEmpty {
+                ForEach(viewModel.otherAvailableContinuationTargets) { target in
+                    Button {
+                        viewModel.selectContinuationTarget(target)
+                        composerFocused = true
+                    } label: {
+                        Label(
+                            "Continue on \(target.machineName)",
+                            systemImage: "arrow.right.circle.fill"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Ember.gold)
+                    .accessibilityIdentifier("session-continue-on-\(target.deviceId)")
+                }
+            }
             if detail.stateFacts.resume.isAvailable {
                 Button {
                     Task {
@@ -1036,9 +1066,24 @@ struct SessionView: View {
     }
 
     private func send(intent: String? = nil) async {
-        guard !viewModel.isSending else { return }
+        guard !viewModel.isSending, !viewModel.isContinuing else { return }
         guard !attachmentStore.isProcessing else { return }
         guard !isLoadingPickerItems else { return }
+        if viewModel.selectedContinuationTarget != nil {
+            let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            composerFocused = false
+            let ok = await viewModel.startContinuation(
+                sessionId: sessionId,
+                message: trimmed,
+                model: composerModel,
+                appState: appState
+            )
+            if ok {
+                composerText = ""
+            }
+            return
+        }
         guard let detail = viewModel.detail, detail.canSendLive else { return }
         let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingAttachments = attachmentStore.snapshot()

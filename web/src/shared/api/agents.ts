@@ -1643,3 +1643,68 @@ export async function createSessionBranch(
     body: JSON.stringify({ launch_surface: "web", ...body }),
   });
 }
+
+export interface SessionContinuationTarget {
+  device_id: string;
+  machine_name: string;
+  online: boolean;
+  is_origin: boolean;
+  mechanism: "in_place" | "native_fork" | "handoff_brief";
+  default_cwd: string;
+  workspaces: string[];
+  provider_available: boolean;
+  unavailable_reason?: string | null;
+}
+
+export interface SessionContinuationTargetsResponse {
+  provider: string;
+  origin_device_id?: string | null;
+  origin_machine_name?: string | null;
+  targets: SessionContinuationTarget[];
+}
+
+export interface SessionContinuationCreateRequest {
+  target_device_id: string;
+  target_cwd?: string | null;
+  message: string;
+  client_request_id: string;
+  model?: string | null;
+  display_name?: string | null;
+  launch_surface?: string;
+}
+
+export interface SessionContinuationCreateResponse {
+  session_id: string;
+  thread_id: string;
+  turn_id: string;
+  run_id: string | null;
+  state: string;
+  created: boolean;
+  mechanism: "native_fork" | "handoff_brief";
+  target_device_id: string;
+  target_machine_name: string;
+  target_cwd: string;
+}
+
+/** List enrolled machines that can run or continue this session. */
+export async function fetchSessionContinuationTargets(
+  sessionId: string,
+): Promise<SessionContinuationTargetsResponse> {
+  return request<SessionContinuationTargetsResponse>(
+    `/sessions/${sessionId}/continuation-targets`,
+  );
+}
+
+/** Continue a session on another online machine as a linked child Console session. */
+export async function createSessionContinuation(
+  sessionId: string,
+  body: SessionContinuationCreateRequest,
+): Promise<SessionContinuationCreateResponse> {
+  return request<SessionContinuationCreateResponse>(
+    `/sessions/${sessionId}/continuations`,
+    {
+      method: "POST",
+      body: JSON.stringify({ launch_surface: "web", ...body }),
+    },
+  );
+}

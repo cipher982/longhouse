@@ -5630,4 +5630,107 @@ describe("SessionChat composer status", () => {
     expect(window.localStorage.getItem("longhouse.skipHeadlessApprovalConfirm")).toBe("1");
     expect(screen.queryByTestId("session-approval-confirm")).toBeNull();
   });
+
+  it("lets the user switch to another online machine from the chip or offline notice and creates a linked continuation", async () => {
+    const user = userEvent.setup();
+    const continuedPayloads: Array<{ path: string; body: Record<string, unknown> }> = [];
+    requestMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/sessions/sess-offline-origin/continuations" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+        continuedPayloads.push({ path, body });
+        return Promise.resolve({
+          session_id: "sess-child-workstation",
+          thread_id: "thread-child-1",
+          turn_id: "turn-child-1",
+          run_id: "run-child-1",
+          state: "active",
+          created: true,
+          mechanism: "handoff_brief",
+          target_device_id: "workstation",
+          target_machine_name: "workstation",
+          target_cwd: "/home/example/git/app",
+        });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+
+    const onContinued = vi.fn();
+    const offlineOriginSession = makeSession({
+      id: "sess-offline-origin",
+      provider: "antigravity",
+      device_id: "laptop",
+      cwd: "/Users/example/git/app",
+      capabilities: {
+        composer_enabled: false,
+        input_mode: "offline",
+        target_machine_name: "laptop",
+        target_machine_online: false,
+      },
+    });
+
+    const targets = [
+      {
+        device_id: "laptop",
+        machine_name: "laptop",
+        online: false,
+        is_origin: true,
+        mechanism: "in_place" as const,
+        default_cwd: "/Users/example/git/app",
+        workspaces: ["/Users/example/git/app"],
+        provider_available: false,
+        unavailable_reason: "Machine is offline",
+      },
+      {
+        device_id: "workstation",
+        machine_name: "workstation",
+        online: true,
+        is_origin: false,
+        mechanism: "handoff_brief" as const,
+        default_cwd: "/home/example/git/app",
+        workspaces: ["/home/example/git/app", "/home/example/git/longhouse"],
+        provider_available: true,
+        unavailable_reason: null,
+      },
+    ];
+
+    renderSessionChat({
+      chatMode: "managed_local",
+      session: offlineOriginSession,
+      composerDisabledReason: "laptop is offline",
+      continuationTargets: targets,
+      onContinued,
+    });
+
+    // Offline origin offers one-click "Continue on workstation".
+    const continueBtn = screen.getByTestId("session-continue-on-workstation");
+    await user.click(continueBtn);
+
+    // Composer unlocks on workstation with honest relocation banner.
+    const banner = screen.getByTestId("session-continuation-banner");
+    expect(banner).toHaveTextContent("Continues on workstation");
+    expect(banner).toHaveTextContent("/home/example/git/app");
+    expect(banner).toHaveTextContent("handoff brief");
+    expect(screen.getByTestId("session-machine-chip")).toHaveTextContent("workstation");
+
+    // User can change folder in the machine popover before sending.
+    await user.click(screen.getByTestId("session-machine-chip"));
+    const cwdInput = screen.getByTestId("session-continuation-cwd-input");
+    await user.clear(cwdInput);
+    await user.type(cwdInput, "/home/example/git/longhouse");
+    await user.click(screen.getByTestId("session-machine-chip"));
+
+    const textbox = screen.getByRole("textbox", { name: "Next instruction" });
+    await user.type(textbox, "Pick up the refactor here");
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+
+    await waitFor(() => expect(continuedPayloads).toHaveLength(1));
+    expect(continuedPayloads[0].body).toMatchObject({
+      target_device_id: "workstation",
+      target_cwd: "/home/example/git/longhouse",
+      message: "Pick up the refactor here",
+      launch_surface: "web",
+    });
+    expect(typeof continuedPayloads[0].body.client_request_id).toBe("string");
+    expect(onContinued).toHaveBeenCalledWith("sess-child-workstation");
+  });
 });

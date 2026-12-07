@@ -114,6 +114,11 @@ final class SessionViewModel: ObservableObject {
     @Published var branchErrorMessage: String?
     /// Set when a branch starts, so the view can follow it.
     @Published var branchedSessionId: String?
+    @Published var continuationTargets: [SessionContinuationTarget] = []
+    @Published var selectedContinuationTargetId: String? = nil
+    @Published var selectedContinuationCwd: String = ""
+    @Published var isContinuing = false
+    @Published var continuationErrorMessage: String?
     @Published var isPreparingResume = false
     @Published var resumeErrorMessage: String?
     private var transcriptDiagnostics: RenderBeaconReporter.WebKitDiagnostics?
@@ -959,6 +964,93 @@ final class SessionViewModel: ObservableObject {
     /// attempt may have succeeded, and a fresh id would start a second branch.
     /// Different text is a different request.
     private var branchAttempt: (text: String, id: String)?
+    private var continuationAttempt: (text: String, deviceId: String, cwd: String, id: String)?
+
+    var selectedContinuationTarget: SessionContinuationTarget? {
+        guard let id = selectedContinuationTargetId else { return nil }
+        return continuationTargets.first { $0.deviceId == id && !$0.isOrigin && $0.providerAvailable }
+    }
+
+    var otherAvailableContinuationTargets: [SessionContinuationTarget] {
+        continuationTargets.filter { !$0.isOrigin && $0.providerAvailable }
+    }
+
+    func loadContinuationTargets(sessionId: String, appState: AppState) async {
+        guard let api = apiFactory(appState.serverURL) else { return }
+        do {
+            let response = try await api.sessionContinuationTargets(id: sessionId)
+            continuationTargets = response.targets
+            if let selectedId = selectedContinuationTargetId,
+               !response.targets.contains(where: { $0.deviceId == selectedId && !$0.isOrigin && $0.providerAvailable }) {
+                selectedContinuationTargetId = nil
+                selectedContinuationCwd = ""
+            }
+        } catch {
+            // Best-effort: never block viewing or in-place sending.
+        }
+    }
+
+    func selectContinuationTarget(_ target: SessionContinuationTarget) {
+        if target.isOrigin {
+            resetContinuationTarget()
+            return
+        }
+        guard target.providerAvailable else { return }
+        selectedContinuationTargetId = target.deviceId
+        selectedContinuationCwd = target.defaultCwd.isEmpty ? "~" : target.defaultCwd
+        continuationErrorMessage = nil
+    }
+
+    func resetContinuationTarget() {
+        selectedContinuationTargetId = nil
+        selectedContinuationCwd = ""
+        continuationErrorMessage = nil
+        continuationAttempt = nil
+    }
+
+    func startContinuation(
+        sessionId: String,
+        message: String,
+        model: String?,
+        appState: AppState
+    ) async -> Bool {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isContinuing, let target = selectedContinuationTarget else { return false }
+        guard let api = apiFactory(appState.serverURL) else {
+            continuationErrorMessage = "The Longhouse server URL is invalid."
+            return false
+        }
+        let resolvedCwd = selectedContinuationCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? target.defaultCwd
+            : selectedContinuationCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        if continuationAttempt?.text != trimmed
+            || continuationAttempt?.deviceId != target.deviceId
+            || continuationAttempt?.cwd != resolvedCwd {
+            continuationAttempt = (text: trimmed, deviceId: target.deviceId, cwd: resolvedCwd, id: UUID().uuidString)
+        }
+        guard let attempt = continuationAttempt else { return false }
+        isContinuing = true
+        continuationErrorMessage = nil
+        defer { isContinuing = false }
+        do {
+            let created = try await api.createSessionContinuation(
+                id: sessionId,
+                targetDeviceId: target.deviceId,
+                targetCwd: resolvedCwd,
+                message: trimmed,
+                clientRequestId: attempt.id,
+                model: model
+            )
+            continuationAttempt = nil
+            selectedContinuationTargetId = nil
+            selectedContinuationCwd = ""
+            branchedSessionId = created.sessionId
+            return true
+        } catch {
+            continuationErrorMessage = "Couldn't continue on \(target.machineName). Try again."
+            return false
+        }
+    }
 
     func startBranch(sessionId: String, appState: AppState) async {
         let text = branchMessage.trimmingCharacters(in: .whitespacesAndNewlines)

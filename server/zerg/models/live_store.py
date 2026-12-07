@@ -792,6 +792,15 @@ class LiveConsoleTurn(LiveBase):
     # rebuild the payload from this row. Carrying it in provider_config instead
     # would re-send it on every later turn and fork again each time.
     fork_from_provider_thread_id = Column(String(1024), nullable=True)
+    # Set on a cross-device native fork's first turn only: names the parent
+    # Longhouse session whose immutable raw transcript the target Machine Agent
+    # stages locally before invoking the provider's native fork.
+    fork_from_session_id = Column(String(36), nullable=True)
+    # Server-authored continuation context (relocation note or structured
+    # handoff brief) prepended to the provider prompt on the first turn only.
+    # Kept separate from LiveSessionInputReceipt.text so UI and search show
+    # only what the user typed.
+    provider_prompt_prefix = Column(Text, nullable=True)
     error = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, index=True)
     updated_at = Column(DateTime(timezone=True), nullable=False)

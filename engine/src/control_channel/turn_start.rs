@@ -144,6 +144,8 @@ pub(super) async fn execute_turn_start(
     // first: once the child owns a thread of its own, later turns resume it
     // like any other Console session, and re-sending this would fork again.
     let fork_provider_thread_id = payload_optional_string(payload, "fork_from_provider_thread_id");
+    let fork_from_session_id = payload_optional_string(payload, "fork_from_session_id");
+    let provider_prompt_prefix = payload_optional_string(payload, "provider_prompt_prefix");
     // Permissions are not a per-turn choice: every Console launcher takes its
     // posture from `console_permission`. A `permission_mode` an older client
     // still sends is ignored.
@@ -165,6 +167,74 @@ pub(super) async fn execute_turn_start(
     let (staging_dir, staged) =
         stage_console_attachments(config, session_id, &cwd, &staging_scope_id, &attachments)
             .await?;
+    let staged_fork = if let Some(parent_session_id) = fork_from_session_id.as_deref() {
+        if matches!(provider.as_str(), "claude" | "codex") {
+            let api_token = config.api_token.as_deref().ok_or_else(|| {
+                if let Some(dir) = staging_dir.as_ref() {
+                    crate::input_attachments::cleanup_dir(dir);
+                }
+                CommandError {
+                    code: "fork_stage_failed".to_string(),
+                    message: "cannot fetch parent transcript without the Machine Agent token"
+                        .to_string(),
+                }
+            })?;
+            let http = attachment_http_client().inspect_err(|_| {
+                if let Some(dir) = staging_dir.as_ref() {
+                    crate::input_attachments::cleanup_dir(dir);
+                }
+            })?;
+            let parent_thread_id = fork_provider_thread_id.as_deref().unwrap_or("");
+            match tokio::time::timeout(
+                Duration::from_secs(REPORT_STAGE_DEADLINE_SECS),
+                crate::fork_staging::stage_parent_transcript(
+                    &http,
+                    &config.api_url,
+                    api_token,
+                    &provider,
+                    parent_session_id,
+                    parent_thread_id,
+                    &run_id,
+                ),
+            )
+            .await
+            {
+                Ok(Ok(staged_parent)) => Some(staged_parent),
+                Ok(Err(error)) => {
+                    if let Some(dir) = staging_dir.as_ref() {
+                        crate::input_attachments::cleanup_dir(dir);
+                    }
+                    return Err(CommandError {
+                        code: "fork_stage_failed".to_string(),
+                        message: error.to_string(),
+                    });
+                }
+                Err(_) => {
+                    if let Some(dir) = staging_dir.as_ref() {
+                        crate::input_attachments::cleanup_dir(dir);
+                    }
+                    return Err(CommandError {
+                        code: "fork_stage_failed".to_string(),
+                        message: format!(
+                            "parent transcript staging exceeded {REPORT_STAGE_DEADLINE_SECS}s"
+                        ),
+                    });
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let cleanup_staging = || {
+        if let Some(dir) = staging_dir.as_ref() {
+            crate::input_attachments::cleanup_dir(dir);
+        }
+        if let Some(fork_stage) = staged_fork.as_ref() {
+            fork_stage.cleanup_now();
+        }
+    };
     let registry = default_turn_claim_registry().map_err(CommandError::command_failed)?;
     let claim_started = std::time::Instant::now();
     match registry
@@ -179,9 +249,7 @@ pub(super) async fn execute_turn_start(
         .map_err(CommandError::command_failed)?
     {
         ClaimOutcome::Existing(claim) if claim.state == "terminal" => {
-            if let Some(dir) = staging_dir.as_ref() {
-                crate::input_attachments::cleanup_dir(dir);
-            }
+            cleanup_staging();
             let result = claim.result.ok_or_else(|| CommandError {
                 code: "turn_claim_invalid".to_string(),
                 message: format!("terminal run {run_id} has no stored result"),
@@ -195,18 +263,14 @@ pub(super) async fn execute_turn_start(
             let inventory = crate::process_identity::try_collect_process_facts_by_pid();
             match crate::console_adapter::claim_liveness(&claim, inventory.as_ref()) {
                 crate::console_adapter::ClaimLiveness::Live => {
-                    if let Some(dir) = staging_dir.as_ref() {
-                        crate::input_attachments::cleanup_dir(dir);
-                    }
+                    cleanup_staging();
                     return claim.result.ok_or_else(|| CommandError {
                         code: "turn_claim_invalid".to_string(),
                         message: format!("spawned run {run_id} has no stored result"),
                     });
                 }
                 crate::console_adapter::ClaimLiveness::Unknown => {
-                    if let Some(dir) = staging_dir.as_ref() {
-                        crate::input_attachments::cleanup_dir(dir);
-                    }
+                    cleanup_staging();
                     return Err(CommandError {
                         code: "turn_start_outcome_unknown".to_string(),
                         message: format!(
@@ -215,9 +279,7 @@ pub(super) async fn execute_turn_start(
                     });
                 }
                 crate::console_adapter::ClaimLiveness::Gone => {
-                    if let Some(dir) = staging_dir.as_ref() {
-                        crate::input_attachments::cleanup_dir(dir);
-                    }
+                    cleanup_staging();
                     let message = format!(
                         "run {run_id} was spawned but its exact process is gone without a terminal claim"
                     );
@@ -248,9 +310,7 @@ pub(super) async fn execute_turn_start(
             }
         }
         ClaimOutcome::Existing(claim) if claim.state == "failed" => {
-            if let Some(dir) = staging_dir.as_ref() {
-                crate::input_attachments::cleanup_dir(dir);
-            }
+            cleanup_staging();
             return Err(CommandError {
                 code: "provider_launch_failed".to_string(),
                 message: claim
@@ -259,9 +319,7 @@ pub(super) async fn execute_turn_start(
             });
         }
         ClaimOutcome::Existing(_) => {
-            if let Some(dir) = staging_dir.as_ref() {
-                crate::input_attachments::cleanup_dir(dir);
-            }
+            cleanup_staging();
             return Err(CommandError {
                 code: "turn_start_ambiguous".to_string(),
                 message: format!("run {run_id} was claimed but its spawn outcome is not proven"),
@@ -330,6 +388,10 @@ pub(super) async fn execute_turn_start(
         } else {
             message
         };
+    let message = match provider_prompt_prefix.as_deref() {
+        Some(prefix) => crate::text::wrap_continuation_prompt(prefix, &message),
+        None => message,
+    };
     let local_db_path = config
         .db_path
         .clone()
@@ -346,6 +408,7 @@ pub(super) async fn execute_turn_start(
             prompt: message,
             image_paths: image_paths.clone(),
             resume_provider_thread_id,
+            fork_source_file: staged_fork.as_ref().map(|item| item.path.clone()),
             model: payload_optional_string(payload, "model"),
             effort: payload_optional_string(payload, "effort"),
             origin: payload_optional_string(payload, "origin")
@@ -596,6 +659,7 @@ pub(super) async fn execute_turn_start(
                 launch_surface,
                 resume_thread_id: resume_provider_thread_id,
                 fork_thread_id: fork_provider_thread_id,
+                fork_staged_rollout: staged_fork.as_ref().map(|item| item.path.clone()),
                 machine_name: config.machine_name.clone(),
                 local_db_path,
                 transcript_wake_socket: None,
@@ -622,6 +686,12 @@ pub(super) async fn execute_turn_start(
     match launch_result {
         Ok(result) => {
             if let Some(dir) = staging_dir.clone() {
+                crate::input_attachments::schedule_console_cleanup(dir, run_id.clone());
+            }
+            if let Some(dir) = staged_fork
+                .as_ref()
+                .and_then(|item| item.cleanup_dir.clone())
+            {
                 crate::input_attachments::schedule_console_cleanup(dir, run_id.clone());
             }
             if matches!(
@@ -661,9 +731,7 @@ pub(super) async fn execute_turn_start(
             Ok(result)
         }
         Err(err) => {
-            if let Some(dir) = staging_dir.as_ref() {
-                crate::input_attachments::cleanup_dir(dir);
-            }
+            cleanup_staging();
             let message = err.to_string();
             let _ = registry.mark_failed(&run_id, &message);
             Err(CommandError {

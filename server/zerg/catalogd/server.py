@@ -954,6 +954,7 @@ class CatalogDaemon:
         ),
         "session.console.create.v2": _Route("_create_console_session"),
         "session.branch.create.v2": _Route("_create_branch_session"),
+        "session.continuation.create.v2": _Route("_create_continuation_session"),
         "session.console.turn.enqueue.v2": _Route("_enqueue_console_turn"),
         "session.console.turn.current.v2": _Route("_read_current_console_turn"),
         "session.console.turn.starting_for_device.v2": _Route(
@@ -2382,6 +2383,38 @@ class CatalogDaemon:
             return self._error(request, "invalid_request", str(exc))
         assert self._store is not None
         return CatalogRpcResponse(id=request.id, result=await self._run_store(self._store.create_branch_session, data=data))
+
+    async def _create_continuation_session(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        if set(request.params) != {"continuation"} or not isinstance(request.params["continuation"], dict):
+            return self._error(request, "invalid_request", "session.continuation.create.v2 requires continuation")
+        data = dict(request.params["continuation"])
+        required = {
+            "parent_session_id",
+            "session_id",
+            "thread_id",
+            "owner_id",
+            "target_device_id",
+            "target_cwd",
+            "message",
+            "client_request_id",
+            "created_at",
+        }
+        if not required.issubset(data):
+            return self._error(request, "invalid_request", "continuation is missing required fields")
+        for field in ("target_device_id", "target_cwd"):
+            if not _is_string(data[field], maximum=1024):
+                return self._error(request, "invalid_request", f"continuation {field} is invalid")
+        mechanism = str(data.get("mechanism") or "handoff_brief")
+        if mechanism not in {"native_fork", "handoff_brief"}:
+            return self._error(request, "invalid_request", "continuation mechanism must be native_fork or handoff_brief")
+        try:
+            for field in ("parent_session_id", "session_id", "thread_id"):
+                uuid.UUID(str(data[field]))
+            data["created_at"] = _parse_datetime(data["created_at"], "continuation.created_at")
+        except ValueError as exc:
+            return self._error(request, "invalid_request", str(exc))
+        assert self._store is not None
+        return CatalogRpcResponse(id=request.id, result=await self._run_store(self._store.create_continuation_session, data=data))
 
     async def _enqueue_console_turn(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
         if set(request.params) != {"turn"} or not isinstance(request.params["turn"], dict):

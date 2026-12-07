@@ -10,7 +10,7 @@
  */
 
 import { useCallback, useMemo, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Navigate,
   useLocation,
@@ -79,10 +79,12 @@ import { useMarkSessionRead } from "./useMarkSessionRead";
 import { useMarkSessionDone } from "@/features/timeline/useMarkSessionDone";
 import {
   createSessionResumeIntent,
+  fetchSessionContinuationTargets,
   respondToPauseRequest,
   setSessionTimelineVisibility,
   type AgentEventId,
   type PauseRequestResponseRequest,
+  type SessionContinuationTarget,
   type SessionResumeIntent,
 } from "@/shared/api/agents";
 import { errorDetails } from "@/shared/ui/errorDetails";
@@ -356,6 +358,25 @@ function SessionDetailWorkspaceRoute({
       setHidingSession(false);
     }
   }, [session, hidingSession, queryClient, handleBack]);
+
+  const { data: continuationTargetsData } = useQuery({
+    queryKey: ["session-continuation-targets", session?.id ?? null],
+    queryFn: async () => {
+      if (!session?.id || typeof fetchSessionContinuationTargets !== "function") {
+        return null;
+      }
+      try {
+        return await fetchSessionContinuationTargets(session.id);
+      } catch {
+        return null;
+      }
+    },
+    enabled: Boolean(session?.id) && !config.demoMode,
+    staleTime: 15_000,
+    retry: false,
+  });
+  const continuationTargets: SessionContinuationTarget[] =
+    continuationTargetsData?.targets ?? [];
 
   const handleResume = useCallback(async () => {
     if (!session || resumeLoading) return;
@@ -661,9 +682,12 @@ function SessionDetailWorkspaceRoute({
   // same edge afterwards, so the relationship is visible for the whole life of
   // the child rather than appearing once its first transcript lands.
   const branchedFromSessionId =
-    displaySession.continuation_kind === "fork"
+    displaySession.continuation_kind === "fork" ||
+    displaySession.continuation_kind === "continuation"
       ? displaySession.continued_from_session_id
       : null;
+  const isCrossDeviceContinuation =
+    displaySession.continuation_kind === "continuation";
   const branchAvailable = branchAction?.state === "available";
   const showBranchCard =
     isViewingHead &&
@@ -959,9 +983,15 @@ function SessionDetailWorkspaceRoute({
             className="session-branched-from"
             data-testid="session-branched-from"
             onClick={() => navigateToSession(branchedFromSessionId)}
-            title="Open the session this branched from"
+            title={
+              isCrossDeviceContinuation
+                ? "Open the session this continued from"
+                : "Open the session this branched from"
+            }
           >
-            Branched from an earlier session
+            {isCrossDeviceContinuation
+              ? "Continued from an earlier session"
+              : "Branched from an earlier session"}
           </button>
         ) : null}
       </div>
@@ -1391,6 +1421,8 @@ function SessionDetailWorkspaceRoute({
                     editedFilesTitle={editedFilesSummary.fileNames.join(", ") || null}
                     onOpenResume={resumeAvailable ? () => void handleResume() : undefined}
                     onOpenBranch={branchAvailable ? () => setBranchModalOpen(true) : undefined}
+                    continuationTargets={continuationTargets}
+                    onContinued={navigateToSession}
                     composerHeaderAccessory={
                       <SessionRuntimeStrip
                         session={displaySession}

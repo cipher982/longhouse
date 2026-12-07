@@ -1037,6 +1037,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/continuation-targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Session Continuation Targets Endpoint
+         * @description List enrolled machines that can run or continue this session.
+         */
+        get: operations["list_session_continuation_targets_endpoint_sessions__session_id__continuation_targets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/continuations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Session Continuation Endpoint
+         * @description Continue a session on another online machine as a linked child Console session.
+         */
+        post: operations["create_session_continuation_endpoint_sessions__session_id__continuations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/lock": {
         parameters: {
             query?: never;
@@ -7056,6 +7096,87 @@ export interface components {
             /** At */
             at: string;
         };
+        /** SessionContinuationCreateRequest */
+        SessionContinuationCreateRequest: {
+            /** Target Device Id */
+            target_device_id: string;
+            /** Target Cwd */
+            target_cwd?: string | null;
+            /** Message */
+            message: string;
+            /** Client Request Id */
+            client_request_id: string;
+            /** Model */
+            model?: string | null;
+            /** Display Name */
+            display_name?: string | null;
+            /**
+             * Launch Surface
+             * @default web
+             */
+            launch_surface: string;
+        };
+        /** SessionContinuationCreateResponse */
+        SessionContinuationCreateResponse: {
+            /** Session Id */
+            session_id: string;
+            /** Thread Id */
+            thread_id: string;
+            /** Turn Id */
+            turn_id: string;
+            /** Run Id */
+            run_id: string | null;
+            /** State */
+            state: string;
+            /** Created */
+            created: boolean;
+            /**
+             * Mechanism
+             * @enum {string}
+             */
+            mechanism: "native_fork" | "handoff_brief";
+            /** Target Device Id */
+            target_device_id: string;
+            /** Target Machine Name */
+            target_machine_name: string;
+            /** Target Cwd */
+            target_cwd: string;
+        };
+        /** SessionContinuationTargetItem */
+        SessionContinuationTargetItem: {
+            /** Device Id */
+            device_id: string;
+            /** Machine Name */
+            machine_name: string;
+            /** Online */
+            online: boolean;
+            /** Is Origin */
+            is_origin: boolean;
+            /**
+             * Mechanism
+             * @enum {string}
+             */
+            mechanism: "in_place" | "native_fork" | "handoff_brief";
+            /** Default Cwd */
+            default_cwd: string;
+            /** Workspaces */
+            workspaces?: string[];
+            /** Provider Available */
+            provider_available: boolean;
+            /** Unavailable Reason */
+            unavailable_reason?: string | null;
+        };
+        /** SessionContinuationTargetsResponse */
+        SessionContinuationTargetsResponse: {
+            /** Provider */
+            provider: string;
+            /** Origin Device Id */
+            origin_device_id?: string | null;
+            /** Origin Machine Name */
+            origin_machine_name?: string | null;
+            /** Targets */
+            targets?: components["schemas"]["SessionContinuationTargetItem"][];
+        };
         /** SessionControlActions */
         SessionControlActions: {
             start_turn?: components["schemas"]["SessionActionAvailability"];
@@ -12552,6 +12673,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionBranchCreateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_session_continuation_targets_endpoint_sessions__session_id__continuation_targets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionContinuationTargetsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_session_continuation_endpoint_sessions__session_id__continuations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionContinuationCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionContinuationCreateResponse"];
                 };
             };
             /** @description Validation Error */

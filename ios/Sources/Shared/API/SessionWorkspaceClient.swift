@@ -60,6 +60,15 @@ protocol SessionWorkspaceClient: Sendable {
     func interruptConsoleTurn(id: String) async throws
     func sessionResumeIntent(id: String) async throws -> SessionResumeIntent
     func createSessionBranch(id: String, message: String, clientRequestId: String) async throws -> SessionBranch
+    func sessionContinuationTargets(id: String) async throws -> SessionContinuationTargetsResponse
+    func createSessionContinuation(
+        id: String,
+        targetDeviceId: String,
+        targetCwd: String?,
+        message: String,
+        clientRequestId: String,
+        model: String?
+    ) async throws -> SessionContinuation
     func postRenderBeacon(_ payload: RenderBeaconReporter.Payload) async
     func postClientDiagnostics(_ payload: ClientDiagnosticsPayload) async
     /// Events after a cursor the client holds, with the session header. Nil
@@ -145,6 +154,26 @@ extension SessionWorkspaceClient {
     }
 
     func createSessionBranch(id: String, message: String, clientRequestId: String) async throws -> SessionBranch {
+        throw LonghouseAPIError.requestFailed
+    }
+
+    func sessionContinuationTargets(id: String) async throws -> SessionContinuationTargetsResponse {
+        SessionContinuationTargetsResponse(
+            provider: "",
+            originDeviceId: nil,
+            originMachineName: nil,
+            targets: []
+        )
+    }
+
+    func createSessionContinuation(
+        id: String,
+        targetDeviceId: String,
+        targetCwd: String?,
+        message: String,
+        clientRequestId: String,
+        model: String?
+    ) async throws -> SessionContinuation {
         throw LonghouseAPIError.requestFailed
     }
 

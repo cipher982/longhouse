@@ -1059,6 +1059,12 @@ fn opencode_database_path_for_event(path: &Path) -> Option<PathBuf> {
 }
 
 fn is_provider_session_file(provider: &ProviderConfig, path: &Path) -> bool {
+    if path
+        .components()
+        .any(|component| component.as_os_str() == crate::fork_staging::FORK_STAGE_DIR_NAME)
+    {
+        return false;
+    }
     if provider.name == "opencode" {
         return crate::opencode_db::is_opencode_database_path(path);
     }
@@ -2389,5 +2395,41 @@ mod tests {
             .expect(".meta.json watcher event should map to sibling agent transcript");
         assert_eq!(routed.0, transcript);
         assert_eq!(routed.1, "claude");
+    }
+
+    #[test]
+    fn codex_discovery_and_watcher_ignore_fork_staging_dir() {
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = home_dir.path().canonicalize().unwrap();
+        let stage_dir = home
+            .join(".codex")
+            .join("sessions")
+            .join(crate::fork_staging::FORK_STAGE_DIR_NAME);
+        fs::create_dir_all(&stage_dir).unwrap();
+        let staged_rollout = stage_dir
+            .join("rollout-1970-01-01T00-00-00-11111111-2222-3333-4444-555555555555.jsonl");
+        fs::write(&staged_rollout, "{\"type\":\"session_meta\"}\n").unwrap();
+
+        let real_day = home
+            .join(".codex")
+            .join("sessions")
+            .join("2026")
+            .join("12")
+            .join("07");
+        fs::create_dir_all(&real_day).unwrap();
+        let real_rollout =
+            real_day.join("rollout-2026-12-07T01-00-00-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl");
+        fs::write(&real_rollout, "{\"type\":\"session_meta\"}\n").unwrap();
+
+        let providers = existing_provider_roots(provider_candidates(
+            &home,
+            &home.join(".claude"),
+            &home.join(".config"),
+        ));
+        let scan = discover_files_in_scope(&providers, &ImportScope::all("cli"));
+        let discovered: BTreeSet<&Path> = scan.files.iter().map(|f| f.path.as_path()).collect();
+        assert!(discovered.contains(real_rollout.as_path()));
+        assert!(!discovered.contains(staged_rollout.as_path()));
+        assert!(session_path_for_watcher_event(&staged_rollout, &providers).is_none());
     }
 }

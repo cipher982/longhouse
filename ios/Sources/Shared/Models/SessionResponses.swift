@@ -168,3 +168,37 @@ struct SessionEventBodiesResponse: Sendable {
     /// re-rendered since the page loaded); those rows keep their preview.
     let missing: [String]
 }
+
+struct SessionContinuationTarget: Codable, Hashable, Identifiable, Sendable {
+    let deviceId: String
+    let machineName: String
+    let online: Bool
+    let isOrigin: Bool
+    let mechanism: String
+    let defaultCwd: String
+    let workspaces: [String]
+    let providerAvailable: Bool
+    let unavailableReason: String?
+
+    var id: String { deviceId }
+}
+
+struct SessionContinuationTargetsResponse: Codable, Sendable {
+    let provider: String
+    let originDeviceId: String?
+    let originMachineName: String?
+    let targets: [SessionContinuationTarget]
+}
+
+struct SessionContinuation: Codable, Sendable {
+    let sessionId: String
+    let threadId: String
+    let turnId: String
+    let runId: String?
+    let state: String
+    let created: Bool
+    let mechanism: String
+    let targetDeviceId: String
+    let targetMachineName: String
+    let targetCwd: String
+}

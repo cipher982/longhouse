@@ -843,6 +843,225 @@ class LaunchMixin:
                 orm.close()
         return result
 
+    def create_continuation_session(self, *, data: dict[str, Any]) -> dict[str, Any]:
+        """Atomically create a cross-device linked child Console session and claim its first turn.
+
+        Supports both mechanisms:
+        - ``native_fork``: preserves parent provider identity on the first turn
+          plus ``fork_from_session_id`` so the target Machine Agent stages the
+          parent's verbatim raw bytes and runs the provider's native fork.
+        - ``handoff_brief``: starts a fresh native thread on the target machine
+          with ``provider_prompt_prefix`` carrying the structured brief.
+        """
+
+        from zerg.services.live_archive_outbox import enqueue_console_session_create_outbox
+        from zerg.services.live_catalog_launch import create_live_console_session_shell
+
+        parent_session_id = str(data["parent_session_id"])
+        owner_id = int(data["owner_id"])
+        client_request_id = str(data["client_request_id"])
+        target_device_id = str(data["target_device_id"]).strip()
+        target_cwd = str(data["target_cwd"]).strip()
+        mechanism = str(data.get("mechanism") or "handoff_brief").strip()
+        provider_prompt_prefix = data.get("provider_prompt_prefix")
+        if provider_prompt_prefix is not None:
+            provider_prompt_prefix = str(provider_prompt_prefix)
+        requested_model = data.get("model")
+        if isinstance(requested_model, str):
+            requested_model = requested_model.strip() or None
+        else:
+            requested_model = None
+        now = data["created_at"]
+
+        with _write_transaction(self.engine) as connection:
+            orm = Session(bind=connection, join_transaction_mode="create_savepoint", expire_on_commit=False)
+            try:
+                parent = orm.get(LiveSessionCatalog, parent_session_id)
+                if parent is None or not parent.primary_thread_id:
+                    orm.rollback()
+                    return {"found": False}
+                if not self._session_explicitly_belongs_to_owner(connection, session_id=parent_session_id, owner_id=owner_id):
+                    orm.rollback()
+                    return {"found": False}
+
+                existing = (
+                    orm.query(LiveSessionInputReceipt, LiveSessionThread)
+                    .join(LiveSessionThread, LiveSessionThread.session_id == LiveSessionInputReceipt.session_id)
+                    .filter(
+                        LiveSessionInputReceipt.owner_id == owner_id,
+                        LiveSessionInputReceipt.client_request_id == client_request_id,
+                        LiveSessionThread.parent_session_id == parent_session_id,
+                    )
+                    .first()
+                )
+                if existing is not None:
+                    receipt, child_thread = existing
+                    turn = orm.query(LiveConsoleTurn).filter(LiveConsoleTurn.receipt_id == receipt.id).one()
+                    exact = (
+                        receipt.text == data["message"]
+                        and str(child_thread.device_id or "") == target_device_id
+                        and str(child_thread.cwd or "") == target_cwd
+                    )
+                    replay = _live_console_turn_dto(
+                        turn,
+                        message=receipt.text,
+                        client_request_id=receipt.client_request_id,
+                        provider_config=child_thread.provider_config_json,
+                        model=turn.model,
+                        reporting_turn_ids=_console_turns_with_reporting_run(orm, [turn], observed_at=datetime.now(UTC)),
+                    )
+                    orm.rollback()
+                    return {
+                        "found": True,
+                        "created": False,
+                        "idempotency_conflict": not exact,
+                        "session_id": child_thread.session_id,
+                        "thread_id": child_thread.id,
+                        "mechanism": "native_fork" if getattr(turn, "fork_from_session_id", None) else "handoff_brief",
+                        "turn": replay if exact else None,
+                    }
+
+                parent_thread = orm.get(LiveSessionThread, str(parent.primary_thread_id))
+                if parent_thread is None:
+                    orm.rollback()
+                    return {"found": True, "unavailable": "parent_thread_missing"}
+
+                parent_alias = (
+                    orm.query(LiveSessionThreadAlias)
+                    .filter(
+                        LiveSessionThreadAlias.thread_id == parent_thread.id,
+                        LiveSessionThreadAlias.provider == parent.provider,
+                        LiveSessionThreadAlias.alias_kind == "provider_session_id",
+                    )
+                    .order_by(
+                        LiveSessionThreadAlias.last_seen_at.desc(),
+                        LiveSessionThreadAlias.first_seen_at.desc(),
+                        LiveSessionThreadAlias.id.desc(),
+                    )
+                    .first()
+                )
+                effective_mechanism = mechanism
+                if effective_mechanism == "native_fork" and (parent_alias is None or not parent_alias.alias_value):
+                    # If the parent has no provider_session_id recorded yet, degrade
+                    # explicitly to handoff_brief rather than failing silently.
+                    effective_mechanism = "handoff_brief"
+
+                child_session_id = str(data["session_id"])
+                child_thread_id = str(data["thread_id"])
+                parent_provider_config = _decode_json_object(parent_thread.provider_config_json)
+                child_provider_config: dict[str, Any] = {}
+                if isinstance(parent_provider_config.get("effort"), str):
+                    child_provider_config["effort"] = parent_provider_config["effort"]
+                effective_model = requested_model or (
+                    parent_provider_config.get("model") if isinstance(parent_provider_config.get("model"), str) else None
+                )
+                if effective_model:
+                    child_provider_config["model"] = effective_model
+
+                shell = {
+                    "session_id": child_session_id,
+                    "thread_id": child_thread_id,
+                    "owner_id": owner_id,
+                    "provider": parent.provider,
+                    "device_id": target_device_id,
+                    "cwd": target_cwd,
+                    "project": parent.project,
+                    "display_name": data.get("display_name"),
+                    "provider_config": child_provider_config,
+                    "launch_actor": "user",
+                    "launch_surface": str(data.get("launch_surface") or "console"),
+                    "started_at": now,
+                    "parent_thread_id": parent_thread.id,
+                    "parent_session_id": parent_session_id,
+                    "branch_kind": "continuation",
+                }
+                create_live_console_session_shell(orm, data=shell)
+                enqueue_console_session_create_outbox(orm, session=shell)
+
+                if effective_mechanism == "native_fork" and parent_alias is not None and parent_alias.alias_value:
+                    orm.add(
+                        LiveSessionThreadAlias(
+                            thread_id=child_thread_id,
+                            provider=parent.provider,
+                            alias_kind="forked_from_provider_session_id",
+                            alias_value=parent_alias.alias_value,
+                            first_seen_at=now,
+                            last_seen_at=now,
+                        )
+                    )
+
+                receipt_id = str(uuid4())
+                turn_id = str(uuid4())
+                run_id = str(uuid4())
+                receipt = LiveSessionInputReceipt(
+                    id=receipt_id,
+                    owner_id=owner_id,
+                    session_id=child_session_id,
+                    thread_id=child_thread_id,
+                    provider=parent.provider,
+                    device_id=target_device_id,
+                    client_request_id=client_request_id,
+                    intent="auto",
+                    status="delivering",
+                    text=data["message"],
+                    delivery_request_id=run_id,
+                    created_at=now,
+                    updated_at=now,
+                )
+                turn = LiveConsoleTurn(
+                    id=turn_id,
+                    session_id=child_session_id,
+                    thread_id=child_thread_id,
+                    receipt_id=receipt_id,
+                    run_id=run_id,
+                    state="starting",
+                    provider=parent.provider,
+                    device_id=target_device_id,
+                    cwd=target_cwd,
+                    model=effective_model,
+                    resume_provider_thread_id=None,
+                    fork_from_provider_thread_id=(
+                        parent_alias.alias_value if effective_mechanism == "native_fork" and parent_alias is not None else None
+                    ),
+                    fork_from_session_id=parent_session_id if effective_mechanism == "native_fork" else None,
+                    provider_prompt_prefix=provider_prompt_prefix,
+                    created_at=now,
+                    updated_at=now,
+                )
+                orm.add_all([receipt, turn])
+                orm.add(
+                    LiveSessionRun(
+                        id=run_id,
+                        thread_id=child_thread_id,
+                        provider=parent.provider,
+                        host_id=target_device_id,
+                        cwd=target_cwd,
+                        launch_origin="console_turn",
+                        started_at=now,
+                    )
+                )
+                orm.commit()
+                result = {
+                    "found": True,
+                    "created": True,
+                    "session_id": child_session_id,
+                    "thread_id": child_thread_id,
+                    "mechanism": effective_mechanism,
+                    "turn": _live_console_turn_dto(
+                        turn,
+                        message=receipt.text,
+                        client_request_id=client_request_id,
+                        provider_config=json.dumps(child_provider_config, sort_keys=True),
+                        model=turn.model,
+                    ),
+                }
+            except BaseException:
+                orm.rollback()
+                raise
+            finally:
+                orm.close()
+        return result
+
     def enqueue_console_turn(self, *, data: dict[str, Any]) -> dict[str, Any]:
         """Accept one idempotent Console message and claim it when the thread is idle."""
 

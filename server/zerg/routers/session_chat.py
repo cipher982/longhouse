@@ -221,6 +221,48 @@ class SessionBranchCreateResponse(BaseModel):
     created: bool
 
 
+class SessionContinuationTargetItem(BaseModel):
+    device_id: str
+    machine_name: str
+    online: bool
+    is_origin: bool
+    mechanism: Literal["in_place", "native_fork", "handoff_brief"]
+    default_cwd: str
+    workspaces: list[str] = Field(default_factory=list)
+    provider_available: bool
+    unavailable_reason: str | None = None
+
+
+class SessionContinuationTargetsResponse(BaseModel):
+    provider: str
+    origin_device_id: str | None = None
+    origin_machine_name: str | None = None
+    targets: list[SessionContinuationTargetItem] = Field(default_factory=list)
+
+
+class SessionContinuationCreateRequest(BaseModel):
+    target_device_id: str = Field(..., min_length=1)
+    target_cwd: str | None = None
+    message: str = Field(..., min_length=1)
+    client_request_id: str = Field(..., min_length=1)
+    model: str | None = None
+    display_name: str | None = None
+    launch_surface: str = "web"
+
+
+class SessionContinuationCreateResponse(BaseModel):
+    session_id: str
+    thread_id: str
+    turn_id: str
+    run_id: str | None
+    state: str
+    created: bool
+    mechanism: Literal["native_fork", "handoff_brief"]
+    target_device_id: str
+    target_machine_name: str
+    target_cwd: str
+
+
 async def _launch_managed_local_session_serialized(
     db: Session,
     params: ManagedLocalLaunchParams,
@@ -1547,6 +1589,140 @@ async def create_session_branch_endpoint(
         run_id=str(branch.run_id) if branch.run_id else None,
         state=branch.state,
         created=branch.created,
+    )
+
+
+@router.get(
+    "/{session_id}/continuation-targets",
+    response_model=SessionContinuationTargetsResponse,
+)
+async def list_session_continuation_targets_endpoint(
+    session_id: UUID,
+    response: Response,
+    db: Session | None = Depends(_catalog_control_db_dependency),
+    current_user: Caller = Depends(get_current_browser_route_caller),
+) -> SessionContinuationTargetsResponse:
+    """List enrolled machines that can run or continue this session."""
+
+    from zerg.services.session_continuation import list_continuation_targets
+
+    owner_id = int(current_user.id)
+    parent = await asyncio.to_thread(
+        _sessions_router.session_detail_payload,
+        session_id=session_id,
+        response=response,
+        db=db,
+        _auth=None,
+        owner_id=owner_id,
+    )
+    provider = str(parent.provider or "").strip().lower()
+    targets = await list_continuation_targets(
+        owner_id=owner_id,
+        parent_session_id=session_id,
+        provider=provider,
+        origin_device_id=parent.device_id,
+        origin_cwd=parent.cwd,
+        origin_git_repo=parent.git_repo,
+        origin_project=parent.project,
+        has_provider_thread_id=bool(parent.provider_session_id),
+    )
+    origin_machine_name = (
+        parent.capabilities.target_machine_name
+        if parent.capabilities is not None and parent.capabilities.target_machine_name
+        else next((item.machine_name for item in targets if item.is_origin), None)
+    )
+    return SessionContinuationTargetsResponse(
+        provider=provider,
+        origin_device_id=parent.device_id,
+        origin_machine_name=origin_machine_name,
+        targets=[
+            SessionContinuationTargetItem(
+                device_id=item.device_id,
+                machine_name=item.machine_name,
+                online=item.online,
+                is_origin=item.is_origin,
+                mechanism=item.mechanism,
+                default_cwd=item.default_cwd,
+                workspaces=list(item.workspaces),
+                provider_available=item.provider_available,
+                unavailable_reason=item.unavailable_reason,
+            )
+            for item in targets
+        ],
+    )
+
+
+@router.post(
+    "/{session_id}/continuations",
+    response_model=SessionContinuationCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_session_continuation_endpoint(
+    session_id: UUID,
+    body: SessionContinuationCreateRequest,
+    response: Response,
+    db: Session | None = Depends(_catalog_control_db_dependency),
+    current_user: Caller = Depends(get_current_browser_route_caller),
+) -> SessionContinuationCreateResponse:
+    """Continue a session on another online machine as a linked child Console session."""
+
+    from zerg.services.session_continuation import create_continuation_with_first_turn
+
+    owner_id = int(current_user.id)
+    parent = await asyncio.to_thread(
+        _sessions_router.session_detail_payload,
+        session_id=session_id,
+        response=response,
+        db=db,
+        _auth=None,
+        owner_id=owner_id,
+    )
+    provider = str(parent.provider or "").strip().lower()
+    origin_machine_name = (
+        parent.capabilities.target_machine_name
+        if parent.capabilities is not None and parent.capabilities.target_machine_name
+        else parent.device_id
+    )
+    try:
+        created = await create_continuation_with_first_turn(
+            owner_id=owner_id,
+            parent_session_id=session_id,
+            provider=provider,
+            origin_device_id=parent.device_id,
+            origin_machine_name=origin_machine_name,
+            origin_cwd=parent.cwd,
+            origin_git_repo=parent.git_repo,
+            origin_git_branch=parent.git_branch,
+            origin_project=parent.project,
+            summary_title=parent.summary_title,
+            has_provider_thread_id=bool(parent.provider_session_id),
+            target_device_id=body.target_device_id,
+            target_cwd=body.target_cwd,
+            message=body.message,
+            client_request_id=body.client_request_id,
+            model=body.model,
+            display_name=body.display_name,
+            launch_surface=body.launch_surface,
+        )
+    except ConsoleTurnConflict as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ConsoleTurnUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
+
+    return SessionContinuationCreateResponse(
+        session_id=str(created.session_id),
+        thread_id=str(created.thread_id),
+        turn_id=str(created.turn_id),
+        run_id=str(created.run_id) if created.run_id else None,
+        state=created.state,
+        created=created.created,
+        mechanism=created.mechanism,
+        target_device_id=created.target_device_id,
+        target_machine_name=created.target_machine_name,
+        target_cwd=created.target_cwd,
     )
 
 

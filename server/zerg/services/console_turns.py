@@ -782,6 +782,10 @@ async def enqueue_catalog_console_turn(
             payload["resume_session_file"] = turn["resume_session_file"]
         if turn.get("fork_from_provider_thread_id"):
             payload["fork_from_provider_thread_id"] = turn["fork_from_provider_thread_id"]
+        if turn.get("fork_from_session_id"):
+            payload["fork_from_session_id"] = str(turn["fork_from_session_id"])
+        if turn.get("provider_prompt_prefix"):
+            payload["provider_prompt_prefix"] = str(turn["provider_prompt_prefix"])
         logger.info(
             "console_latency stage=command_dispatch session=%s turn=%s run=%s request=%s provider=%s device=%s accepted_elapsed_ms=%d",
             session_id,
@@ -1091,6 +1095,10 @@ async def dispatch_catalog_claimed_turn(
             payload["resume_session_file"] = turn["resume_session_file"]
         if turn.get("fork_from_provider_thread_id"):
             payload["fork_from_provider_thread_id"] = turn["fork_from_provider_thread_id"]
+        if turn.get("fork_from_session_id"):
+            payload["fork_from_session_id"] = str(turn["fork_from_session_id"])
+        if turn.get("provider_prompt_prefix"):
+            payload["provider_prompt_prefix"] = str(turn["provider_prompt_prefix"])
         response = await control.send_command(
             owner_id=owner_id,
             device_id=device_id,

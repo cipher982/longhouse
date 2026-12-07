@@ -471,6 +471,7 @@ pub(super) async fn execute_command(
                     .map(|target| target.thread_id.clone()),
                 // run_once has no branch path; only served Console turns fork.
                 fork_thread_id: None,
+                fork_staged_rollout: None,
                 machine_name: config.machine_name.clone(),
                 local_db_path,
                 transcript_wake_socket: None,

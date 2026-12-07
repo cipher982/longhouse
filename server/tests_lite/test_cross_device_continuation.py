@@ -1,0 +1,456 @@
+"""Cross-device session continuation: catalog store, brief builder, target selection, and dispatch."""
+
+from __future__ import annotations
+
+from datetime import UTC
+from datetime import datetime
+from datetime import timedelta
+from types import SimpleNamespace
+from uuid import UUID
+from uuid import uuid4
+
+import pytest
+from sqlalchemy.orm import Session
+
+from zerg.catalogd.schema import create_catalog_engine
+from zerg.catalogd.schema import initialize_catalog_schema
+from zerg.catalogd.store import CatalogStore
+from zerg.models.live_store import LiveConsoleTurn
+from zerg.models.live_store import LiveSessionInputReceipt
+from zerg.models.live_store import LiveSessionRun
+from zerg.models.live_store import LiveSessionThread
+from zerg.models.live_store import LiveSessionThreadAlias
+from zerg.models.live_store import LiveUser
+from zerg.services.console_turns import ConsoleTurnUnavailable
+from zerg.services.machine_control_channel import MachineControlChannelRegistry
+from zerg.services.session_continuation import build_handoff_brief
+from zerg.services.session_continuation import build_relocation_note
+from zerg.services.session_continuation import create_continuation_with_first_turn
+from zerg.services.session_continuation import list_continuation_targets
+from zerg.services.session_continuation import resolve_continuation_mechanism
+from zerg.services.session_continuation import resolve_default_target_cwd
+
+
+def _make_store(tmp_path) -> CatalogStore:
+    engine = create_catalog_engine(f"sqlite:///{tmp_path / 'continuation.db'}")
+    initialize_catalog_schema(engine)
+    with Session(bind=engine) as orm:
+        orm.add(LiveUser(id=1, email="owner@example.com", is_active=True))
+        orm.commit()
+    return CatalogStore(engine)
+
+
+def _seed_parent_session(
+    store: CatalogStore,
+    *,
+    owner_id: int = 1,
+    provider: str = "claude",
+    device_id: str = "laptop",
+    cwd: str = "/Users/example/git/code/longhouse",
+    provider_session_id: str | None = None,
+) -> dict[str, str]:
+    now = datetime.now(UTC)
+    session_id = str(uuid4())
+    native_id = provider_session_id if provider_session_id is not None else str(uuid4())
+    created = store.create_local_launch(
+        launch={
+            "owner_id": owner_id,
+            "git_repo": "git@github.com:acme/longhouse.git",
+            "git_branch": "main",
+            "started_at": now,
+            "expires_at": now + timedelta(minutes=15),
+            "plan": {
+                "session_id": session_id,
+                "provider": provider,
+                "provider_session_id": native_id or None,
+                "device_id": device_id,
+                "cwd": cwd,
+                "project": "longhouse",
+                "display_name": "Feature work",
+                "managed_session_name": f"{provider}-helm-1",
+                "permission_mode": "bypass",
+                "launch_actor": "human_shell",
+                "launch_surface": "terminal",
+                "managed_transport": f"{provider}_helm_channel",
+                "attach_command": "",
+                "provider_config": {"effort": "high", "model": "claude-opus-4-5"},
+            },
+        }
+    )
+    assert created.get("created") is True
+    run_id = str(created["run_id"])
+    with Session(bind=store.engine) as orm:
+        run = orm.get(LiveSessionRun, run_id)
+        assert run is not None
+        thread_id = str(run.thread_id)
+        if not native_id:
+            orm.query(LiveSessionThreadAlias).filter(
+                LiveSessionThreadAlias.thread_id == thread_id,
+                LiveSessionThreadAlias.alias_kind == "provider_session_id",
+            ).delete()
+            orm.commit()
+    return {
+        "session_id": session_id,
+        "thread_id": thread_id,
+        "provider_session_id": native_id,
+    }
+
+
+def test_resolve_default_target_cwd_matches_repo_and_cross_os_home():
+    workspaces = [
+        {"cwd": "/home/example/git/other", "git_repo": "https://github.com/acme/other.git", "project": "other"},
+        {"cwd": "/home/example/git/code/longhouse", "git_repo": "https://github.com/acme/longhouse", "project": "longhouse"},
+    ]
+    assert (
+        resolve_default_target_cwd(
+            origin_cwd="/Users/example/git/code/longhouse",
+            origin_git_repo="git@github.com:acme/longhouse.git",
+            origin_project="longhouse",
+            target_workspaces=workspaces,
+        )
+        == "/home/example/git/code/longhouse"
+    )
+    # Cross-OS home match when git_repo is missing
+    assert (
+        resolve_default_target_cwd(
+            origin_cwd="/Users/example/git/other",
+            origin_git_repo=None,
+            origin_project=None,
+            target_workspaces=workspaces,
+        )
+        == "/home/example/git/other"
+    )
+    # Fallback to ~ when nothing matches
+    assert (
+        resolve_default_target_cwd(
+            origin_cwd="/Users/example/unmatched-folder",
+            origin_git_repo=None,
+            origin_project=None,
+            target_workspaces=workspaces,
+        )
+        == "~"
+    )
+
+
+def test_resolve_continuation_mechanism_splits_native_fork_and_brief():
+    assert resolve_continuation_mechanism(provider="claude", has_raw_archive=True, has_provider_thread_id=True) == "native_fork"
+    assert resolve_continuation_mechanism(provider="codex", has_raw_archive=True, has_provider_thread_id=True) == "native_fork"
+    assert resolve_continuation_mechanism(provider="claude", has_raw_archive=False, has_provider_thread_id=True) == "handoff_brief"
+    assert resolve_continuation_mechanism(provider="antigravity", has_raw_archive=True, has_provider_thread_id=True) == "handoff_brief"
+    assert resolve_continuation_mechanism(provider="cursor", has_raw_archive=True, has_provider_thread_id=True) == "handoff_brief"
+    assert resolve_continuation_mechanism(provider="opencode", has_raw_archive=True, has_provider_thread_id=True) == "handoff_brief"
+
+
+def test_build_handoff_brief_includes_deterministic_file_and_command_ledger():
+    parent_id = uuid4()
+    events = [
+        {"role": "user", "content_text": "Investigate the composer chip bug."},
+        {
+            "role": "assistant",
+            "tool_name": "Read",
+            "tool_input_json": {"file_path": "/Users/example/git/code/longhouse/web/src/SessionChat.tsx"},
+        },
+        {
+            "role": "assistant",
+            "tool_name": "Bash",
+            "tool_input_json": {"command": "git status --short"},
+        },
+        {"role": "assistant", "content_text": "Found the root cause in SessionChat.tsx."},
+        {"role": "user", "content_text": "Great, now prepare the fix."},
+        {"role": "assistant", "content_text": "Ready to patch SessionChat.tsx and add unit tests."},
+    ]
+    brief = build_handoff_brief(
+        parent_session_id=parent_id,
+        origin_machine="laptop",
+        origin_cwd="/Users/example/git/code/longhouse",
+        target_machine="workstation",
+        target_cwd="/Users/example/git/code/longhouse",
+        provider="antigravity",
+        events=events,
+        git_branch="main",
+        git_repo="acme/longhouse",
+        summary_title="Composer chip fix",
+    )
+    assert brief.startswith("<longhouse_continuation_context>")
+    assert brief.endswith("</longhouse_continuation_context>")
+    assert "laptop" in brief and "workstation" in brief
+    assert str(parent_id) in brief
+    assert "/Users/example/git/code/longhouse/web/src/SessionChat.tsx" in brief
+    assert "`git status --short`" in brief
+    assert "Investigate the composer chip bug." in brief
+    assert "Ready to patch SessionChat.tsx and add unit tests." in brief
+
+
+def test_build_relocation_note_carries_workspace_warning():
+    parent_id = uuid4()
+    note = build_relocation_note(
+        parent_session_id=parent_id,
+        origin_machine="laptop",
+        origin_cwd="/Users/example/git/code",
+        target_machine="workstation",
+        target_cwd="/home/example/git/code",
+        git_branch="main",
+    )
+    assert note.startswith("<longhouse_continuation_context>")
+    assert note.endswith("</longhouse_continuation_context>")
+    assert "uncommitted local files" in note.lower()
+    assert str(parent_id) in note
+
+
+def test_catalog_store_create_continuation_native_fork_and_idempotency(tmp_path):
+    store = _make_store(tmp_path)
+    parent = _seed_parent_session(store, provider="claude", device_id="laptop")
+    now = datetime.now(UTC)
+    req_id = str(uuid4())
+    prefix = build_relocation_note(
+        parent_session_id=UUID(parent["session_id"]),
+        origin_machine="laptop",
+        origin_cwd="/Users/example/git/code/longhouse",
+        target_machine="workstation",
+        target_cwd="/home/example/git/code/longhouse",
+    )
+    child_session_id = str(uuid4())
+    child_thread_id = str(uuid4())
+
+    first = store.create_continuation_session(
+        data={
+            "parent_session_id": parent["session_id"],
+            "session_id": child_session_id,
+            "thread_id": child_thread_id,
+            "owner_id": 1,
+            "target_device_id": "workstation",
+            "target_cwd": "/home/example/git/code/longhouse",
+            "mechanism": "native_fork",
+            "provider_prompt_prefix": prefix,
+            "message": "Continue the refactor on workstation",
+            "client_request_id": req_id,
+            "launch_surface": "web",
+            "created_at": now,
+        }
+    )
+    assert first["found"] is True
+    assert first["created"] is True
+    assert first["mechanism"] == "native_fork"
+    assert first["turn"]["fork_from_session_id"] == parent["session_id"]
+    assert first["turn"]["fork_from_provider_thread_id"] == parent["provider_session_id"]
+    assert first["turn"]["provider_prompt_prefix"] == prefix
+    assert first["turn"]["message"] == "Continue the refactor on workstation"
+    assert first["turn"]["device_id"] == "workstation"
+    assert first["turn"]["cwd"] == "/home/example/git/code/longhouse"
+
+    with Session(bind=store.engine) as orm:
+        child_thread = orm.get(LiveSessionThread, child_thread_id)
+        assert child_thread is not None
+        assert child_thread.parent_session_id == parent["session_id"]
+        assert child_thread.branch_kind == "continuation"
+        receipt = orm.query(LiveSessionInputReceipt).filter(LiveSessionInputReceipt.session_id == child_session_id).one()
+        assert receipt.text == "Continue the refactor on workstation"
+        turn = orm.query(LiveConsoleTurn).filter(LiveConsoleTurn.session_id == child_session_id).one()
+        assert turn.fork_from_session_id == parent["session_id"]
+        assert turn.provider_prompt_prefix == prefix
+        # Parent routing alias must remain untouched.
+        parent_alias = (
+            orm.query(LiveSessionThreadAlias)
+            .filter(
+                LiveSessionThreadAlias.thread_id == parent["thread_id"],
+                LiveSessionThreadAlias.alias_kind == "provider_session_id",
+            )
+            .one()
+        )
+        assert parent_alias.alias_value == parent["provider_session_id"]
+
+    # Exact replay is idempotent
+    replay = store.create_continuation_session(
+        data={
+            "parent_session_id": parent["session_id"],
+            "session_id": str(uuid4()),
+            "thread_id": str(uuid4()),
+            "owner_id": 1,
+            "target_device_id": "workstation",
+            "target_cwd": "/home/example/git/code/longhouse",
+            "mechanism": "native_fork",
+            "provider_prompt_prefix": prefix,
+            "message": "Continue the refactor on workstation",
+            "client_request_id": req_id,
+            "launch_surface": "web",
+            "created_at": now,
+        }
+    )
+    assert replay["created"] is False
+    assert replay["idempotency_conflict"] is False
+    assert replay["session_id"] == child_session_id
+
+    # Reusing client_request_id with different target or message fails closed
+    conflict = store.create_continuation_session(
+        data={
+            "parent_session_id": parent["session_id"],
+            "session_id": str(uuid4()),
+            "thread_id": str(uuid4()),
+            "owner_id": 1,
+            "target_device_id": "workstation",
+            "target_cwd": "/home/example/git/code/longhouse",
+            "mechanism": "native_fork",
+            "provider_prompt_prefix": prefix,
+            "message": "Different prompt",
+            "client_request_id": req_id,
+            "launch_surface": "web",
+            "created_at": now,
+        }
+    )
+    assert conflict["idempotency_conflict"] is True
+
+
+@pytest.mark.asyncio
+async def test_list_targets_and_create_continuation_when_origin_is_offline(tmp_path, monkeypatch):
+    store = _make_store(tmp_path)
+    parent = _seed_parent_session(store, provider="claude", device_id="laptop")
+    parent_uuid = UUID(parent["session_id"])
+
+    registry = MachineControlChannelRegistry()
+    # Only workstation is online; laptop (the origin) is offline/asleep.
+    await registry.register(
+        owner_id=1,
+        device_id="workstation",
+        machine_name="workstation",
+        engine_build="test",
+        supports=[
+            "session.turn.start",
+            "claude.turn_start",
+            "antigravity.turn_start",
+        ],
+        websocket=SimpleNamespace(send_json=lambda *_a, **_k: None),
+    )
+
+    dispatched_commands: list[dict] = []
+
+    async def fake_send_command(*, owner_id, device_id, session_id, command_type, payload, command_id, timeout_secs):
+        dispatched_commands.append(
+            {
+                "owner_id": owner_id,
+                "device_id": device_id,
+                "session_id": session_id,
+                "command_type": command_type,
+                "payload": dict(payload),
+                "command_id": command_id,
+            }
+        )
+        return SimpleNamespace(
+            transport_ok=True,
+            error=None,
+            message={"ok": True, "result": {"provider_thread_id": str(uuid4())}},
+        )
+
+    monkeypatch.setattr(registry, "send_command", fake_send_command)
+
+    class FakeCatalog:
+        async def call(self, method: str, params: dict):
+            if method == "storage.session.raw_manifest.v2":
+                return {"found": True, "deleted": False, "objects": [{"envelope_id": "env-1"}]}
+            if method == "session.continuation.create.v2":
+                data = dict(params["continuation"])
+                data["created_at"] = datetime.fromisoformat(data["created_at"])
+                return store.create_continuation_session(data=data)
+            if method == "session.console.turn.update.v2":
+                turn_payload = dict(params["turn"])
+                return {
+                    "applied": True,
+                    "turn": {
+                        "state": turn_payload.get("state", "active"),
+                        "run_id": turn_payload.get("run_id"),
+                        "turn_id": turn_payload.get("turn_id"),
+                    },
+                }
+            raise AssertionError(f"Unexpected catalog RPC: {method}")
+
+    monkeypatch.setattr(
+        "zerg.services.session_continuation.enrolled_machines",
+        lambda owner_id: {
+            "enrollments": [
+                {"device_id": "laptop", "machine_name": "laptop", "last_seen_at": None},
+                {"device_id": "workstation", "machine_name": "workstation", "last_seen_at": None},
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        "zerg.services.session_continuation.machine_workspaces",
+        lambda owner_id, device_id, limit=8, days_back=180: {
+            "workspaces": (
+                [{"cwd": "/home/example/git/code/longhouse", "git_repo": "acme/longhouse", "project": "longhouse"}]
+                if device_id == "workstation"
+                else []
+            )
+        },
+    )
+    monkeypatch.setattr("zerg.services.session_continuation.recent_provider_order", lambda owner_id: ("claude", "antigravity"))
+    monkeypatch.setattr("zerg.services.session_continuation.note_provider_launched", lambda owner_id, provider: None)
+
+    targets = await list_continuation_targets(
+        owner_id=1,
+        parent_session_id=parent_uuid,
+        provider="claude",
+        origin_device_id="laptop",
+        origin_cwd="/Users/example/git/code/longhouse",
+        origin_git_repo="git@github.com:acme/longhouse.git",
+        origin_project="longhouse",
+        has_provider_thread_id=True,
+        catalog=FakeCatalog(),
+        registry=registry,
+    )
+    assert [t.device_id for t in targets] == ["laptop", "workstation"]
+    assert targets[0].is_origin is True and targets[0].online is False and targets[0].mechanism == "in_place"
+    assert targets[1].is_origin is False and targets[1].online is True and targets[1].provider_available is True
+    assert targets[1].mechanism == "native_fork"
+    assert targets[1].default_cwd == "/home/example/git/code/longhouse"
+
+    created = await create_continuation_with_first_turn(
+        owner_id=1,
+        parent_session_id=parent_uuid,
+        provider="claude",
+        origin_device_id="laptop",
+        origin_machine_name="laptop",
+        origin_cwd="/Users/example/git/code/longhouse",
+        origin_git_repo="git@github.com:acme/longhouse.git",
+        origin_git_branch="main",
+        origin_project="longhouse",
+        summary_title="Feature work",
+        has_provider_thread_id=True,
+        target_device_id="workstation",
+        target_cwd=None,
+        message="Pick this up on workstation",
+        client_request_id=str(uuid4()),
+        client=FakeCatalog(),
+        registry=registry,
+    )
+    assert created.created is True
+    assert created.mechanism == "native_fork"
+    assert created.target_device_id == "workstation"
+    assert created.target_cwd == "/home/example/git/code/longhouse"
+    assert len(dispatched_commands) == 1
+    wire = dispatched_commands[0]["payload"]
+    assert wire["fork_from_session_id"] == parent["session_id"]
+    assert wire["fork_from_provider_thread_id"] == parent["provider_session_id"]
+    assert wire["message"] == "Pick this up on workstation"
+    assert "<longhouse_continuation_context>" in wire["provider_prompt_prefix"]
+
+    # Targeting offline origin raises ConsoleTurnUnavailable(target_machine_offline)
+    with pytest.raises(ConsoleTurnUnavailable) as exc_info:
+        await create_continuation_with_first_turn(
+            owner_id=1,
+            parent_session_id=parent_uuid,
+            provider="claude",
+            origin_device_id="laptop",
+            origin_machine_name="laptop",
+            origin_cwd="/Users/example/git/code/longhouse",
+            origin_git_repo="git@github.com:acme/longhouse.git",
+            origin_git_branch="main",
+            origin_project="longhouse",
+            summary_title="Feature work",
+            has_provider_thread_id=True,
+            target_device_id="laptop",
+            target_cwd=None,
+            message="Should fail",
+            client_request_id=str(uuid4()),
+            client=FakeCatalog(),
+            registry=registry,
+        )
+    assert exc_info.value.code == "target_machine_offline"
