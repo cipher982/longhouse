@@ -77,6 +77,58 @@ class CandidateTests(unittest.TestCase):
         self.assertTrue(any("canary" in p for p in result))
 
 
+class LegacyReceiptTests(unittest.TestCase):
+    """The canary receipt of release run 47714219851 was stored as canary-receipt.json (the name before 56c6a4ef) and
+    has no receipt.json; that crashed the whole scan."""
+
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from fake_s3 import BUCKET, PREFIX, FakeS3
+
+        self.fake = FakeS3()
+        self.fake.__enter__()
+        self.addCleanup(self.fake.__exit__)
+        self.store = advance.ci_receipts.ReceiptStore(advance.ci_receipts.S3(self.fake.endpoint, BUCKET, "ak", "sk"), PREFIX)
+
+    def check(self, sha, store=None):
+        deployments = [{"source_sha": sha, "status": "success", "completed_at": (NOW - timedelta(hours=30)).isoformat()}]
+        return advance.candidate_problems(
+            sha, soak_hours=24, now=NOW, store=store or self.store, github=lambda *a: RELEASE_RUN, deployments=deployments,
+            served="f" * 40, is_ancestor=lambda o, n: True, ci_state=lambda _s: "success",
+        )
+
+    def put(self, sha, name, data, run_id):
+        self.store.put("canary", sha, {name: data}, identity={"run_id": str(run_id), "run_attempt": "1"})
+
+    def test_a_legacy_named_receipt_only_disqualifies_its_own_commit(self):
+        self.put("a" * 40, "canary-receipt.json", b'{"verdict":"passed"}', 11)
+        self.put("b" * 40, "receipt.json", b'{"verdict":"passed"}', 12)
+        bad = self.check("a" * 40)
+        self.assertTrue(any("unreadable canary receipt" in p and "has no receipt.json" in p for p in bad), bad)
+        self.assertEqual(self.check("b" * 40), [])
+
+    def test_choose_skips_the_commit_and_takes_an_older_good_one(self):
+        self.put("a" * 40, "canary-receipt.json", b"{}", 11)
+        self.put("b" * 40, "receipt.json", b'{"verdict":"passed"}', 12)
+        sha, notes = advance.choose(["a" * 40, "b" * 40], current_sha=None, is_ancestor=lambda o, n: False, check=self.check)
+        self.assertEqual(sha, "b" * 40)
+        self.assertEqual(len(notes), 1)
+
+    def test_a_malformed_body_is_skipped_too(self):
+        self.put("a" * 40, "receipt.json", b"not json", 11)
+        self.put("c" * 40, "receipt.json", b"[1]", 13)
+        for sha in ("a" * 40, "c" * 40):
+            self.assertTrue(any("unreadable canary receipt" in p for p in self.check(sha)))
+
+    def test_an_unreachable_store_still_fails_loudly(self):
+        class Down:
+            def instances(self, kind, subject):
+                raise advance.ci_receipts.ReceiptError("receipt store unreachable")
+
+        with self.assertRaises(advance.ci_receipts.ReceiptError):
+            self.check("a" * 40, store=Down())
+
+
 class CiTests(unittest.TestCase):
     def test_a_green_later_commit_covers_an_older_commit_whose_run_was_dropped(self):
         states = {"new": "success", "mid": "pending", "old": "pending"}

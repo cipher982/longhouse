@@ -82,7 +82,10 @@ def receipt_from_release(kind: str, sha: str, *, store: Any, github: Callable[..
     for receipt in store.instances(kind, sha):  # newest first
         run = github("api", f"repos/{REPO}/actions/runs/{receipt.run_id}")
         if (run or {}).get("path") == RELEASE_WORKFLOW_PATH and ((run or {}).get("repository") or {}).get("full_name") == REPO:
-            return {"run_id": receipt.run_id, "attempt": receipt.attempt, "body": receipt.json("receipt.json")}
+            body = receipt.json("receipt.json")
+            if not isinstance(body, dict):
+                raise ci_receipts.ReceiptUnreadable(f"receipt {kind}/{sha}/{receipt.instance}/receipt.json is not a JSON object")
+            return {"run_id": receipt.run_id, "attempt": receipt.attempt, "body": body}
     return None
 
 

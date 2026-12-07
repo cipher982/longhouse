@@ -51,7 +51,7 @@ def green_here_or_later(ci_state: Callable[[str], str]) -> Callable[[str], str]:
 
 
 def optional_receipt_problem(kind: str, passed_key: str, passed_value: str, sha: str, *, store: Any, github: Callable[..., Any]) -> str | None:
-    receipt = promote.receipt_from_release(kind, sha, store=store, github=github)
+    receipt = promote.receipt_from_release(kind, sha, store=store, github=github)  # may raise ReceiptUnreadable
     if receipt is not None and (receipt["body"] or {}).get(passed_key) != passed_value:
         return f"the {kind} receipt for {sha[:12]} says {(receipt['body'] or {}).get(passed_key)}"
     return None
@@ -72,11 +72,18 @@ def candidate_problems(
     problems: list[str] = []
     if ci_state(sha) != "success":
         problems.append(f"no green CI on {sha[:12]} or any later commit")
-    canary = promote.receipt_from_release("canary", sha, store=store, github=github)
-    if not canary or (canary["body"] or {}).get("verdict") != "passed":
-        problems.append(f"no passed canary deploy and smoke receipt for {sha[:12]}")
+    # An incomplete or legacy receipt (ReceiptUnreadable) fails this commit only; a store that is down still raises.
+    try:
+        canary = promote.receipt_from_release("canary", sha, store=store, github=github)
+        if not canary or (canary["body"] or {}).get("verdict") != "passed":
+            problems.append(f"no passed canary deploy and smoke receipt for {sha[:12]}")
+    except ci_receipts.ReceiptUnreadable as exc:
+        problems.append(f"unreadable canary receipt for {sha[:12]}: {exc}")
     for kind, key, value in (("hosted-qa", "verdict", "passed"), ("engine-compat", "result", "passed")):
-        problem = optional_receipt_problem(kind, key, value, sha, store=store, github=github)
+        try:
+            problem = optional_receipt_problem(kind, key, value, sha, store=store, github=github)
+        except ci_receipts.ReceiptUnreadable as exc:
+            problem = f"unreadable {kind} receipt for {sha[:12]}: {exc}"
         if problem:
             problems.append(problem)
     first, hours = promote.soak_evidence(deployments, sha, now)

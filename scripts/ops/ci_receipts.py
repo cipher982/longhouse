@@ -74,6 +74,12 @@ class ReceiptError(Exception):
     """A receipt could not be read or written."""
 
 
+class ReceiptUnreadable(ReceiptError):
+    """One stamped receipt is incomplete or malformed: a file is missing or is not JSON. The store answered fine, so a
+    scan over many commits can skip this receipt instead of stopping. A store that is down or refuses stays a plain
+    ReceiptError."""
+
+
 def _safe(label: str, value: str) -> str:
     if not _SAFE.match(value) or ".." in value:
         raise ReceiptError(f"unsafe receipt {label}: {value!r}")
@@ -212,7 +218,7 @@ class Receipt:
         try:
             return json.loads(self.read(name))
         except ValueError as exc:
-            raise ReceiptError(f"receipt {self.kind}/{self.subject}/{self.instance}/{name} is not JSON: {exc}") from exc
+            raise ReceiptUnreadable(f"receipt {self.kind}/{self.subject}/{self.instance}/{name} is not JSON: {exc}") from exc
 
 
 class ReceiptStore:
@@ -282,7 +288,7 @@ class ReceiptStore:
         def read(name: str) -> bytes:
             data = self.s3.get(f"{base}/{_safe('file name', name)}")
             if data is None:
-                raise ReceiptError(f"receipt {kind}/{subject}/{instance} has no {name}")
+                raise ReceiptUnreadable(f"receipt {kind}/{subject}/{instance} has no {name}")
             return data
 
         return Receipt(kind, subject, instance, stamp, read, tuple(stamp.get("files") or ()))
