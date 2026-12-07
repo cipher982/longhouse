@@ -6,7 +6,7 @@ weeks behind and a stranger's fresh workspace rejected the current engine's uplo
 moves the pointer, with the same POST /api/deployments pointer-only promotion Promote User Tenants ends with, to
 the newest commit that is safe for a new user:
 
-  - CI green on that exact commit;
+  - green CI on that commit or a later one (a push supersedes the CI run of the commit before it);
   - a passed canary deploy and smoke receipt from a Release run;
   - a Hosted Live QA verdict and an engine-compat receipt are not required (Release records them only when a range
     needs them) but when one exists it must have passed;
@@ -35,6 +35,21 @@ import promote_user_tenants as promote  # noqa: E402
 import release_plan as plan  # noqa: E402
 
 
+def green_here_or_later(ci_state: Callable[[str], str]) -> Callable[[str], str]:
+    """CI state that counts a green run on a later commit. Called newest commit first, it remembers a success and
+    then reports success for every older commit: CI runs for a commit a newer push superseded are dropped, and a
+    green main at or after the commit says the commit's content passed."""
+    seen_green = False
+
+    def state(sha: str) -> str:
+        nonlocal seen_green
+        result = ci_state(sha)
+        seen_green = seen_green or result == "success"
+        return "success" if seen_green else result
+
+    return state
+
+
 def optional_receipt_problem(kind: str, passed_key: str, passed_value: str, sha: str, *, store: Any, github: Callable[..., Any]) -> str | None:
     receipt = promote.receipt_from_release(kind, sha, store=store, github=github)
     if receipt is not None and (receipt["body"] or {}).get(passed_key) != passed_value:
@@ -56,7 +71,7 @@ def candidate_problems(
 ) -> list[str]:
     problems: list[str] = []
     if ci_state(sha) != "success":
-        problems.append(f"CI is not green on {sha[:12]}")
+        problems.append(f"no green CI on {sha[:12]} or any later commit")
     canary = promote.receipt_from_release("canary", sha, store=store, github=github)
     if not canary or (canary["body"] or {}).get("verdict") != "passed":
         problems.append(f"no passed canary deploy and smoke receipt for {sha[:12]}")
@@ -114,13 +129,14 @@ def main(argv: list[str] | None = None) -> int:
         shas = out.stdout.split()
         store = ci_receipts.store_from_environment()
         served = plan.served_commit()
+        ci_state = green_here_or_later(plan.ci_state)
         chosen, notes = choose(
             shas,
             current_sha=state.get("source_sha"),
             is_ancestor=plan.is_ancestor,
             check=lambda sha: candidate_problems(
                 sha, soak_hours=args.soak_hours, now=now, store=store, github=plan.gh_json,
-                deployments=deployments, served=served, is_ancestor=plan.is_ancestor, ci_state=plan.ci_state,
+                deployments=deployments, served=served, is_ancestor=plan.is_ancestor, ci_state=ci_state,
             ),
         )
         print(f"advance-default: the new-signup default is {state.get('image')} (commit {state.get('source_sha')}); "

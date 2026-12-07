@@ -65,7 +65,7 @@ class CandidateTests(unittest.TestCase):
     def test_missing_canary_unsoaked_or_red_ci_block(self):
         self.assertTrue(any("canary" in p for p in problems("a" * 40, receipts={})))
         self.assertTrue(any("of 24" in p for p in problems("a" * 40, receipts=CANARY_OK, soak_hours_ago=3)))
-        self.assertTrue(any("CI is not green" in p for p in problems("a" * 40, receipts=CANARY_OK, ci="pending")))
+        self.assertTrue(any("no green CI" in p for p in problems("a" * 40, receipts=CANARY_OK, ci="pending")))
 
     def test_a_receipt_from_another_workflow_does_not_count(self):
         result = advance.candidate_problems(
@@ -75,6 +75,18 @@ class CandidateTests(unittest.TestCase):
             served="f" * 40, is_ancestor=lambda o, n: True, ci_state=lambda _s: "success",
         )
         self.assertTrue(any("canary" in p for p in result))
+
+
+class CiTests(unittest.TestCase):
+    def test_a_green_later_commit_covers_an_older_commit_whose_run_was_dropped(self):
+        states = {"new": "success", "mid": "pending", "old": "pending"}
+        state = advance.green_here_or_later(states.get)
+        self.assertEqual([state(s) for s in ("new", "mid", "old")], ["success"] * 3)
+
+    def test_an_older_green_commit_does_not_cover_a_newer_one(self):
+        state = advance.green_here_or_later({"new": "pending", "old": "success"}.get)
+        self.assertEqual(state("new"), "pending")
+        self.assertEqual(state("old"), "success")
 
 
 class ChooseTests(unittest.TestCase):
