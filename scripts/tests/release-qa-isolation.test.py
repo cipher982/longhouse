@@ -136,7 +136,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         plan = (ROOT / "scripts" / "ops" / "release_plan.py").read_text(encoding="utf-8")
         self.assertIn("require_schema_now_confirmation(schema_now, schema_now_confirm)", plan)
         skill = (ROOT / ".agents" / "skills" / "zerg-ship" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("Agents never dispatch `schema_now`", skill)
+        self.assertIn("An agent dispatches `schema_now` only when David asks for it in that session, never on its own", skill)
 
     def test_qa_deploys_the_exact_commit_before_it_measures_anything(self) -> None:
         names = ACTION_STEPS
