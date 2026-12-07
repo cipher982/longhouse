@@ -97,16 +97,16 @@ def build_checks(tree: Path, files: list[str], run_tests: bool) -> list[Check]:
 
     py = [f for f in matching(files, "server/zerg/*.py", "server/tests_lite/*.py") if "/generated/" not in f]
     if py:
-        paths = [str(tree / f) for f in py]
-        checks.append(("ruff format", lambda: result(*run([*ruff, "format", "--check", *cfg, *paths], tree))))
+        py_paths = [str(tree / f) for f in py]
+        checks.append(("ruff format", lambda p=py_paths: result(*run([*ruff, "format", "--check", *cfg, *p], tree))))
         lint = [str(tree / f) for f in py if f.startswith("server/zerg/")]
         if lint:
-            checks.append(("ruff check", lambda: result(*run([*ruff, "check", *cfg, *lint], tree))))
+            checks.append(("ruff check", lambda p=lint: result(*run([*ruff, "check", *cfg, *p], tree))))
 
     rs = matching(files, "engine/*.rs")
     if rs and shutil.which("rustfmt"):
-        paths = [str(tree / f) for f in rs]
-        checks.append(("rustfmt", lambda: result(*run(["rustfmt", "--edition", "2021", "--check", *paths], tree))))
+        rs_paths = [str(tree / f) for f in rs]
+        checks.append(("rustfmt", lambda p=rs_paths: result(*run(["rustfmt", "--edition", "2021", "--check", *p], tree))))
 
     scan = [sys.executable, "scripts/tests/public-surface-scan.test.py"]
     checks.append(("public-surface scan", lambda: result(*run(scan, tree))))
