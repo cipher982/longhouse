@@ -1004,8 +1004,8 @@ export function useSessionWorkspace(
         : null,
     [previewSessionId, previewPayload],
   );
-  const sessionRef = useRef(session);
-  sessionRef.current = session;
+  const rawSessionRef = useRef(rawSession);
+  rawSessionRef.current = rawSession;
 
   // The saved rows, then every live item they do not show yet. A call or a
   // thought is drawn from the stream for providers whose saved file lags
@@ -1017,20 +1017,21 @@ export function useSessionWorkspace(
       store.sessionId = sessionId;
       store.held = [];
     }
-    store.held = unsavedLive(
-      holdLive(store.held, previewKey !== null ? sessionRef.current?.transcript_preview : null),
-      settledProjectionItems,
-    );
+    // The server's read of this session: a frame from the stream was held as it came, and the session
+    // just left may still be in the merged preview for one render.
+    const read = rawSessionRef.current?.id === sessionId ? rawSessionRef.current.transcript_preview : null;
+    store.held = unsavedLive(holdLive(store.held, previewKey !== null ? read : null), settledProjectionItems);
     return store.held;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- liveVersion is the store's identity, previewKey the payload's
   }, [settledProjectionItems, previewKey, sessionId, liveVersion]);
   const liveRows = settleMode === "open" && LIVE_ROW_PROVIDERS.has(session?.provider ?? "");
+  const runEnded = session?.session_state?.run?.lifecycle === "ended";
   const visibleProjectionItems = useMemo(
     () =>
       previewSessionId
-        ? withLive(settledProjectionItems, liveItems, previewSessionId, { rows: liveRows })
+        ? withLive(settledProjectionItems, liveItems, previewSessionId, { rows: liveRows, runEnded })
         : settledProjectionItems,
-    [settledProjectionItems, liveItems, previewSessionId, liveRows],
+    [settledProjectionItems, liveItems, previewSessionId, liveRows, runEnded],
   );
   const liveActivity = useMemo(
     () => ({

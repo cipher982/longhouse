@@ -2330,7 +2330,7 @@ export const TimelinePane = memo(function TimelinePane({
       <Fragment key={stretch.key}>
         <WorkRow
           stretch={stretch}
-          rowId={`work-${timelineItemIdentity(stretch.items[0])}`}
+          rowId={stretch.key.replace(/[^\w-]/g, "-")}
           expanded={selected || expandedGroups.has(stretch.key)}
           onToggle={() => toggleGroup(stretch.key)}
           failurePreview={stoppedOnFailure ? getFailurePreview(last) : null}

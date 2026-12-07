@@ -207,6 +207,30 @@ describe("live items", () => {
     expect(unsavedLive(held, saved)).toHaveLength(0);
   });
 
+  it("holds a replayed thought frame once, even after a call", () => {
+    const thought = liveThought("Reading the config first, then the tests that cover it.");
+    const held = holdLive(holdLive(holdLive([], thought), liveCall("a", "running")), thought);
+    expect(held).toHaveLength(2);
+  });
+
+  it("never runs a finished call again, and keeps its output", () => {
+    const done = holdLive([], liveCall("a", "completed"));
+    expect(holdLive(done, liveCall("a", "running"))).toBe(done);
+    const grown = holdLive(done, { ...liveCall("a", "completed"), tool_output_text: null, text: "later" } as never);
+    expect(grown[0]).toMatchObject({ tool_call_state: "completed", tool_output_text: "ok" });
+  });
+
+  it("keeps a short thought when the next block contains its words", () => {
+    const first = holdLive([], liveThought("Checking tests."));
+    expect(holdLive(first, liveThought("Now that I'm done Checking tests. I'll edit config."))).toHaveLength(2);
+  });
+
+  it("settles a call still running here when the run ended", () => {
+    const held = holdLive([], liveCall("a", "running"));
+    const [callRow] = withLive([], held, "s", { rows: true, runEnded: true });
+    expect(callRow.event?.tool_call_state).toBe("completed");
+  });
+
   it("draws live work before a steer that landed after it", () => {
     const user = item("user", { content_text: "go", timestamp: "2026-12-02T10:00:01Z" });
     const steer = item("user", { content_text: "also check the tests", timestamp: "2026-12-02T10:00:20Z" });
@@ -219,6 +243,13 @@ describe("live items", () => {
     const held = holdLive([], liveThought("Reading the config first.", "2026-12-02T10:00:30Z"));
     const saved = item("system", { interaction_kind: "provider_reasoning", item: { kind: "reasoning" } as never, content_text: "Reading the config first. It names the repos.", timestamp: "2026-12-02T10:00:10Z" });
     expect(unsavedLive(held, [saved])).toHaveLength(0);
+  });
+
+  it("does not give a thought way to the same words saved in an earlier turn", () => {
+    const held = holdLive([], liveThought("Reading the config first.", "2026-12-02T10:00:30Z"));
+    const earlier = item("system", { interaction_kind: "provider_reasoning", item: { kind: "reasoning" } as never, content_text: "Earlier: Reading the config first. It was fine.", timestamp: "2026-12-01T10:00:10Z" });
+    const ask = item("user", { content_text: "again", timestamp: "2026-12-02T10:00:20Z" });
+    expect(unsavedLive(held, [earlier, ask])).toHaveLength(1);
   });
 });
 
