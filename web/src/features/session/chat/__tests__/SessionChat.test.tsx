@@ -5256,6 +5256,17 @@ describe("SessionChat composer status", () => {
     feed.push("tool_start");
     expect(animateMock).toHaveBeenCalledTimes(1);
 
+    // A stream of frames (OMP posts reply text every 50-200 ms) flashes once
+    // per beat, not once per frame: a flash per frame strobed.
+    const clock = vi.spyOn(performance, "now");
+    const base = performance.now();
+    for (let i = 1; i <= 10; i++) {
+      clock.mockReturnValue(base + i * 100);
+      feed.push("tool_start");
+    }
+    expect(animateMock).toHaveBeenCalledTimes(2);
+    clock.mockRestore();
+
     const delegatedFacts = makeSessionStateFacts({
       access: "live_control",
       interruptAvailable: true,

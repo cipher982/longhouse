@@ -87,6 +87,7 @@ import { delegatedWorkDetailFromFacts } from "../SessionRuntimeStrip";
 import ModelPicker from "@/features/launch/ModelPicker";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
 import { useWallClock } from "@/shared/hooks/useWallClock";
+import { BEAT_MS } from "@/shared/hooks/useHeartbeat";
 import { getWindowActivity, useWindowActivity } from "@/shared/hooks/useWindowActivity";
 import {
   isActivityExecuting,
@@ -3360,11 +3361,16 @@ export function SessionChat({
     node.style.opacity = "0.22";
     // Static glow stays off the main-thread repaint path; WAAPI animates opacity only.
     node.style.boxShadow = "0 0 10px 1px rgba(240, 138, 36, 0.55)";
+    // One flash per beat at most, never restarted: a provider that streams
+    // reply text sends a frame every 50-200 ms, and a flash per frame strobed.
+    let lastFlashAt = Number.NEGATIVE_INFINITY;
     const unsubscribe = activityFeed?.subscribe((frame) => {
       if (!frame || frame.kind === "state") return;
       if (getWindowActivity() !== "focused") return;
-      leafAnimationRef.current?.cancel();
       if (typeof node.animate !== "function") return;
+      const now = performance.now();
+      if (now - lastFlashAt < BEAT_MS) return;
+      lastFlashAt = now;
       leafAnimationRef.current = node.animate(
         [
           { opacity: 0.22 },
