@@ -57,6 +57,10 @@ pub enum RevokeOutcome {
     /// The Runtime Host no longer accepts it (revoked earlier, or the host was
     /// wiped): nothing left to revoke.
     AlreadyInvalid,
+    /// The edge says this workspace no longer exists (404 with
+    /// `x-longhouse-route: no-route`): it was deleted, its tokens went with it,
+    /// and there is no server to ask.
+    WorkspaceGone,
     /// An older Runtime Host without the self-revoke route.
     Unsupported,
     /// The host could not be reached.
@@ -74,7 +78,7 @@ impl RevokeOutcome {
     pub fn token_is_dead(&self) -> bool {
         matches!(
             self,
-            Self::NoCredentials | Self::Revoked | Self::AlreadyInvalid
+            Self::NoCredentials | Self::Revoked | Self::AlreadyInvalid | Self::WorkspaceGone
         )
     }
 
@@ -85,6 +89,9 @@ impl RevokeOutcome {
             Self::AlreadyInvalid => {
                 format!("{base} no longer accepts this machine's device token")
             }
+            Self::WorkspaceGone => format!(
+                "{base} no longer exists (the workspace was deleted), so there is no server to deregister from; removing this machine locally"
+            ),
             Self::Unsupported => format!(
                 "{base} is too old to revoke a device token from the machine; revoke it at {base}/settings/devices"
             ),
@@ -103,7 +110,14 @@ pub fn revoke_device_token(base: &str, token: &str) -> RevokeOutcome {
         Err(error) => return RevokeOutcome::Unreachable(error.to_string()),
     };
     runtime.block_on(async {
-        let response = reqwest::Client::new()
+        let client = match reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+        {
+            Ok(client) => client,
+            Err(error) => return RevokeOutcome::Unreachable(error.to_string()),
+        };
+        let response = client
             .delete(format!("{base}/api/agents/device-token"))
             .header("X-Agents-Token", token)
             .timeout(Duration::from_secs(30))
@@ -111,6 +125,20 @@ pub fn revoke_device_token(base: &str, token: &str) -> RevokeOutcome {
             .await;
         match response {
             Err(error) => RevokeOutcome::Unreachable(error.to_string()),
+            // Same signal the Machine Agent uses (`is_workspace_gone` in
+            // shipping/client.rs, which this binary does not compile): the edge
+            // answers 404 with `x-longhouse-route: no-route` for a workspace
+            // that no longer exists.
+            Ok(response)
+                if response.status().as_u16() == 404
+                    && response
+                        .headers()
+                        .get("x-longhouse-route")
+                        .and_then(|value| value.to_str().ok())
+                        .is_some_and(|value| value.trim().eq_ignore_ascii_case("no-route")) =>
+            {
+                RevokeOutcome::WorkspaceGone
+            }
             Ok(response) => match response.status().as_u16() {
                 200 | 204 => RevokeOutcome::Revoked,
                 401 => RevokeOutcome::AlreadyInvalid,
@@ -1288,6 +1316,13 @@ mod tests {
     fn one_shot_host(
         status_line: &'static str,
     ) -> (String, std::thread::JoinHandle<(String, Option<String>)>) {
+        one_shot_host_with_headers(status_line, "")
+    }
+
+    fn one_shot_host_with_headers(
+        status_line: &'static str,
+        extra_headers: &'static str,
+    ) -> (String, std::thread::JoinHandle<(String, Option<String>)>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
@@ -1304,7 +1339,7 @@ mod tests {
             stream
                 .write_all(
                     format!(
-                        "HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        "HTTP/1.1 {status_line}\r\n{extra_headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
                     )
                     .as_bytes(),
                 )
@@ -1335,6 +1370,45 @@ mod tests {
             revoke_device_token("http://127.0.0.1:1", "zdt_abc"),
             RevokeOutcome::Unreachable(_)
         ));
+    }
+
+    #[test]
+    fn a_deleted_workspace_is_told_apart_from_an_old_host_and_does_not_block_uninstall() {
+        // The edge's answer for a workspace that no longer exists.
+        let (base, host) =
+            one_shot_host_with_headers("404 Not Found", "x-longhouse-route: no-route\r\n");
+        let started = std::time::Instant::now();
+        let outcome = revoke_device_token(&base, "zdt_abc");
+        host.join().unwrap();
+        assert_eq!(outcome, RevokeOutcome::WorkspaceGone);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "no waiting on a gone host"
+        );
+        assert!(outcome.token_is_dead());
+        assert!(outcome
+            .describe("https://gone.longhouse.ai")
+            .contains("workspace was deleted"));
+        // A plain 404 from a routed host stays "too old to revoke".
+        let (base, host) = one_shot_host("404 Not Found");
+        assert_eq!(
+            revoke_device_token(&base, "zdt_abc"),
+            RevokeOutcome::Unsupported
+        );
+        host.join().unwrap();
+
+        // And the uninstall goes ahead and removes everything locally.
+        let root = tempfile::tempdir().unwrap();
+        let layout = installed_machine(root.path(), Platform::Linux);
+        let mut effects = FakeEffects {
+            revoke_outcome: Some(RevokeOutcome::WorkspaceGone),
+            ..Default::default()
+        };
+        let report = uninstall(&layout, &options(), &mut effects);
+        assert!(!report.failed());
+        assert!(report.aborted.is_none());
+        assert!(!layout.native_root.exists());
+        assert!(!layout.machine_dir().join("device-token").exists());
     }
 
     #[test]

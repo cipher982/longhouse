@@ -683,6 +683,24 @@ impl DaemonState {
                     .start("wake", chrono::Utc::now().to_rfc3339());
             }
         }
+        // A new Runtime Host build (a deploy shows up as a new serving
+        // generation) is the event that clears "server is older than this
+        // engine"; look again now instead of at the next short interval.
+        let serving_generation = self.host_link.serving_generation();
+        if serving_generation != self.server_older_wake_generation {
+            self.server_older_wake_generation = serving_generation;
+            match crate::state::pending_source_envelope::wake_server_older_blocks(&self.conn) {
+                Ok(woken) if woken > 0 => tracing::info!(
+                    woken,
+                    "Runtime Host changed; re-examining sources it refused as too old"
+                ),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(
+                    error = %format!("{error:#}"),
+                    "Could not wake server-older blocked sources"
+                ),
+            }
+        }
         let host_link_status = self.host_link.snapshot();
         if matches!(host_link_status.state.as_str(), "updating" | "slow_update")
             && self.host_link_poll_tasks.len() < 3

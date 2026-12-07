@@ -790,6 +790,8 @@ struct DaemonState {
     unmanaged_binding_refresh_tasks: JoinSet<UnmanagedBindingRefreshResult>,
     machine_presence_post_tasks: JoinSet<MachinePresencePostResult>,
     host_link_poll_tasks: JoinSet<Result<()>>,
+    /// Host serving generation last used to wake server-older blocks.
+    server_older_wake_generation: u64,
     last_serving_generation: u64,
     host_link_changed: watch::Receiver<crate::host_link::HostLinkStatus>,
     heartbeat_post_tasks: JoinSet<HeartbeatPostResult>,
@@ -1436,6 +1438,7 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
         unmanaged_binding_refresh_tasks,
         machine_presence_post_tasks,
         host_link_poll_tasks,
+        server_older_wake_generation: host_link.serving_generation(),
         last_serving_generation,
         host_link_changed,
         heartbeat_post_tasks,

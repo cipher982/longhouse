@@ -406,7 +406,10 @@ pub(super) async fn examine_blocked_source(
     // that verdict permanent — the absorbing state this whole area exists to
     // avoid. Re-POSTing costs one request per backoff interval, which the
     // unresolved floor already spaces to six hours.
-    if pending.block_kind.as_deref() == Some("envelope_rejected") {
+    if matches!(
+        pending.block_kind.as_deref(),
+        Some("envelope_rejected" | pending_source_envelope::SERVER_OLDER_KIND)
+    ) {
         match client
             .ship_storage_v2_body(
                 &capabilities.ingest_path,

@@ -24,7 +24,7 @@ export default function ConnectMachine() {
   return (
     <div className="connect-machine">
       <p className="connect-machine-label">
-        Run this in a terminal on the machine where you use Claude Code, Codex, or Antigravity:
+        Run this in a terminal on the machine where you use Claude Code, Codex, Cursor, OpenCode, Antigravity, Pi, or OMP:
       </p>
       <div className="connect-machine-command">
         <code data-testid="connect-machine-command">{command}</code>

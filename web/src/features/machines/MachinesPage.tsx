@@ -189,7 +189,7 @@ export default function MachinesPage() {
   const firstMachineEmptyState = (
     <EmptyState
       title="Connect your first machine"
-      description="Install Longhouse on a machine and the Claude Code, Codex and other agent sessions it runs show up here and on the Timeline."
+      description="Install Longhouse on a machine and the Claude Code, Codex, Cursor, OpenCode, Antigravity, Pi and OMP sessions it runs show up here and on the Timeline."
       action={
         <Button variant="primary" size="lg" data-testid="machines-connect-first-button" aria-haspopup="dialog" onClick={() => setShowConnect(true)}>
           Connect a machine

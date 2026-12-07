@@ -65,6 +65,7 @@ import { errorDetails } from "@/shared/ui/errorDetails";
 // ---------------------------------------------------------------------------
 
 const PAGE_SIZE = 50;
+const ALL_HISTORY_DAYS_BACK = 3650;
 // The timeline API caps `limit` at 100 and readSessionsUrlState clamps to it,
 // so "Load More" can't page past 100. Keep this in sync with that clamp and the
 // API cap so the button hides instead of dead-ending.
@@ -193,6 +194,11 @@ export default function SessionsPage() {
   const debouncedQuery = useDebouncedValue(searchQuery, aiSearch ? 700 : 300);
   const aiSearchPending = aiSearch && searchQuery !== debouncedQuery;
 
+  // The server's default listing covers only the last 14 days. When that window
+  // is empty on an unfiltered timeline, ask once more for all history so older
+  // imported sessions show up instead of the "connect a machine" empty state.
+  const [widenedToAllHistory, setWidenedToAllHistory] = useState(false);
+
   // Build filters — mode and sort are passed through to the backend.
   // Hybrid mode sends a single request; the backend handles RRF fusion.
   const filters: AgentSessionFilters = useMemo(
@@ -203,7 +209,11 @@ export default function SessionsPage() {
       // null (no explicit range) is omitted here rather than defaulted: the
       // server searches all indexed history for a query with no range named,
       // and keeps its own recent-window default for a plain listing.
-      days_back: daysBack ?? undefined,
+      days_back:
+        daysBack ??
+        (widenedToAllHistory && !project && !provider && !deviceId && !debouncedQuery && !includeHidden
+          ? ALL_HISTORY_DAYS_BACK
+          : undefined),
       query: debouncedQuery || undefined,
       limit,
       mode: aiSearch ? "hybrid" : undefined,
@@ -211,7 +221,7 @@ export default function SessionsPage() {
       hide_autonomous: hideAutonomous ? undefined : false,
       include_hidden: includeHidden ? true : undefined,
     }),
-    [project, provider, deviceId, daysBack, debouncedQuery, limit, aiSearch, sortOrder, hideAutonomous, includeHidden]
+    [project, provider, deviceId, daysBack, widenedToAllHistory, debouncedQuery, limit, aiSearch, sortOrder, hideAutonomous, includeHidden]
   );
 
   const timelineStreamEligible = !debouncedQuery && !aiSearch && typeof EventSource !== "undefined";
@@ -382,7 +392,17 @@ export default function SessionsPage() {
   }, [updateUrlState]);
 
   const hasFilters = !!(project || provider || deviceId || daysBack !== null || searchQuery || includeHidden);
-  const showGuidedEmptyState = sessions.length === 0 && !hasFilters;
+  const defaultWindowEmpty =
+    !widenedToAllHistory && !hasFilters && !isLoading && !!data && !timelineResult.isPlaceholderData && sessions.length === 0;
+  const showingOlderHistory = widenedToAllHistory && !hasFilters && sessions.length > 0;
+  // Widening is in flight: neither the empty state nor an empty list yet.
+  const wideningPending = (defaultWindowEmpty || (widenedToAllHistory && !hasFilters && timelineResult.isPlaceholderData)) &&
+    sessions.length === 0;
+  const showGuidedEmptyState = sessions.length === 0 && !hasFilters && !wideningPending;
+
+  useEffect(() => {
+    if (defaultWindowEmpty) setWidenedToAllHistory(true);
+  }, [defaultWindowEmpty]);
 
   // Count active non-default filters (for badge)
   const activeFilterCount = [
@@ -398,7 +418,7 @@ export default function SessionsPage() {
   useReadinessFlag({ ready: !isLoading, screenshotReady: !isLoading });
 
   // Loading state
-  if (isLoading && sessions.length === 0) {
+  if ((isLoading || wideningPending) && sessions.length === 0) {
     return (
       <PageShell size="wide" className="sessions-page-container" onScrollActivity={handleScrollActivity}>
         <EmptyState
@@ -478,6 +498,12 @@ export default function SessionsPage() {
             <button type="button" className="sessions-stale-retry" onClick={() => refetch()}>
               Retry
             </button>
+          </div>
+        )}
+
+        {showingOlderHistory && (
+          <div className="sessions-llm-hint" role="status" data-testid="sessions-older-history-notice">
+            Nothing in the last 14 days. Showing your most recent sessions.
           </div>
         )}
 

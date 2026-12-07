@@ -23,6 +23,9 @@ export function importStateLine(item: MachineImportStatus): string {
     case "backpressured":
       return "Your Longhouse is busy with other work, so the import is going slowly for a moment.";
     case "blocked":
+      if (item.last_error === "server_older_than_engine") {
+        return `The server is older than the engine on ${item.machine_name} and rejected uploads; waiting for the server to update.`;
+      }
       return `A history file on ${item.machine_name} could not be read.${item.last_error ? ` (${item.last_error})` : ""}`;
     default:
       return "";

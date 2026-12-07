@@ -118,6 +118,11 @@ pub enum BlockKind {
     /// The host refused the envelope as structurally invalid. The stored body
     /// is what gets retried, so no retry can change the verdict.
     EnvelopeRejected,
+    /// The host refused the envelope because it speaks an older protocol or
+    /// schema than this engine. The envelope is fine; the server will accept it
+    /// once it updates, so this retries on a short interval and wakes the
+    /// moment the host's build changes.
+    ServerOlderThanEngine,
     /// The frozen payload this row names is not on disk. Nothing can be sent
     /// until the intent is re-prepared from the source, so the row is held
     /// visibly instead of shipping an empty envelope or vanishing.
@@ -133,6 +138,7 @@ impl BlockKind {
             "source_epoch_conflict_unresolved" => Self::SourceEpochConflictUnresolved,
             "storage_target_changed" => Self::StorageTargetChanged,
             "envelope_rejected" => Self::EnvelopeRejected,
+            SERVER_OLDER_KIND => Self::ServerOlderThanEngine,
             "payload_missing" => Self::PayloadMissing,
             other => Self::Unrecognized(other.to_string()),
         }
@@ -145,6 +151,7 @@ impl BlockKind {
             Self::PayloadMissing => "payload_missing",
             Self::StorageTargetChanged => "storage_target_changed",
             Self::EnvelopeRejected => "envelope_rejected",
+            Self::ServerOlderThanEngine => SERVER_OLDER_KIND,
             Self::Unrecognized(value) => value,
         }
     }
@@ -171,6 +178,9 @@ pub fn block_kind_is_reconciling(block_kind: Option<&str>) -> bool {
         // Nothing local can rewrite a stored body the host already refused.
         // Clearing it is a person's decision, via `longhouse shipping discard`.
         BlockKind::EnvelopeRejected => false,
+        // Retried every few minutes and on every host build change, until the
+        // server catches up.
+        BlockKind::ServerOlderThanEngine => true,
         // The frozen bytes are gone but the source can produce them again, so a
         // pass could re-prepare this row — deliberately not wired yet, because
         // re-preparing deletes intent and needs its own proof.
@@ -181,6 +191,33 @@ pub fn block_kind_is_reconciling(block_kind: Option<&str>) -> bool {
         // contract forbids.
         BlockKind::Unrecognized(_) => false,
     }
+}
+
+/// Block kind for an upload refused because the server is older than this engine.
+pub const SERVER_OLDER_KIND: &str = "server_older_than_engine";
+
+/// The longest a server-older block waits between looks. The server may update
+/// at any minute, and one look is a single POST.
+const SERVER_OLDER_MAX_WAIT_MINUTES: i64 = 5;
+
+/// Plain words for a person looking at a machine whose uploads are refused.
+pub const SERVER_OLDER_MESSAGE: &str =
+    "The server is older than this engine and rejected uploads; waiting for the server to update.";
+
+/// Whether a host refusal means "I am older than you" rather than "this
+/// envelope is bad". Matches the protocol or schema version wording the host
+/// uses; a plain structural 422 stays an `envelope_rejected`.
+pub fn refusal_is_server_older(code: &str, message: &str) -> bool {
+    let code = code.to_ascii_lowercase();
+    let message = message.to_ascii_lowercase();
+    code.contains("protocol")
+        || code.contains("version")
+        || message.contains("do not match protocol")
+        || message.contains("unsupported protocol")
+        || message.contains("unsupported version")
+        || message.contains("unsupported schema")
+        || message.contains("protocol version")
+        || message.contains("schema version")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -594,6 +631,16 @@ fn reexamine_backoff(blocked_for: chrono::Duration) -> chrono::Duration {
 /// Deliberately a floor rather than a replacement curve: a reconciling block
 /// still follows the age curve exactly, and an unresolved one still gets
 /// re-examined, just at a cost that does not matter.
+fn reexamine_interval(blocked_for: chrono::Duration, block_kind: Option<&str>) -> chrono::Duration {
+    let interval = reexamine_backoff(blocked_for).max(reexamine_floor(block_kind));
+    if block_kind == Some(SERVER_OLDER_KIND) {
+        // Never the age curve's hours: the fix is a server deploy away.
+        interval.min(chrono::Duration::minutes(SERVER_OLDER_MAX_WAIT_MINUTES))
+    } else {
+        interval
+    }
+}
+
 fn reexamine_floor(block_kind: Option<&str>) -> chrono::Duration {
     if block_kind_is_reconciling(block_kind) {
         chrono::Duration::zero()
@@ -608,8 +655,7 @@ pub fn quarantine(conn: &Connection, source_epoch: Uuid, kind: &str, detail: &st
     // interval — unless its kind has no local recovery path at all, in which
     // case the first re-examination is already pointless and the floor applies
     // immediately rather than one cycle later.
-    let wake_at =
-        now + reexamine_backoff(chrono::Duration::zero()).max(reexamine_floor(Some(kind)));
+    let wake_at = now + reexamine_interval(chrono::Duration::zero(), Some(kind));
     let changed = conn.execute(
         "UPDATE pending_source_envelope
          SET blocked_at = ?1, block_kind = ?2, block_detail = ?3, wake_at = ?5
@@ -649,7 +695,7 @@ pub fn defer_reexamination(conn: &Connection, source_epoch: Uuid) -> Result<()> 
         .and_then(|value| chrono::DateTime::parse_from_rfc3339(&value).ok())
         .map(|value| now.signed_duration_since(value.with_timezone(&Utc)))
         .unwrap_or_else(chrono::Duration::zero);
-    let interval = reexamine_backoff(blocked_for).max(reexamine_floor(block_kind.as_deref()));
+    let interval = reexamine_interval(blocked_for, block_kind.as_deref());
     let wake_at = now + interval;
     conn.execute(
         "UPDATE pending_source_envelope SET wake_at = ?2 WHERE source_epoch = ?1",
@@ -673,6 +719,18 @@ pub fn wake_blocked_for_new_engine(conn: &Connection) -> Result<usize> {
          SET wake_at = '1970-01-01T00:00:00.000000000Z'
          WHERE blocked_at IS NOT NULL AND wake_at > ?1",
         [sortable_wake_at(&Utc::now())],
+    )?;
+    Ok(changed)
+}
+
+/// Make every server-older block due now. Called when the Runtime Host's build
+/// changes (a new epoch after a deploy), the one event that can clear them.
+pub fn wake_server_older_blocks(conn: &Connection) -> Result<usize> {
+    let changed = conn.execute(
+        "UPDATE pending_source_envelope
+         SET wake_at = '1970-01-01T00:00:00.000000000Z'
+         WHERE blocked_at IS NOT NULL AND block_kind = ?1 AND wake_at > ?2",
+        params![SERVER_OLDER_KIND, sortable_wake_at(&Utc::now())],
     )?;
     Ok(changed)
 }
@@ -2501,6 +2559,84 @@ mod tests {
             .any(|p| p.source_path == "/tmp/blocked.jsonl"));
         // Only blocked rows are touched.
         assert_eq!(super::wake_blocked_for_new_engine(&conn).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_server_older_refusal_retries_within_minutes_not_hours() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let older = Uuid::new_v4();
+        let invalid = Uuid::new_v4();
+        register_epoch(&conn, older, "codex");
+        register_epoch(&conn, invalid, "codex");
+        persist_or_load(&mut conn, &candidate(older, "/tmp/older.jsonl")).unwrap();
+        persist_or_load(&mut conn, &candidate(invalid, "/tmp/invalid.jsonl")).unwrap();
+        quarantine(&mut conn, older, super::SERVER_OLDER_KIND, "old server").unwrap();
+        quarantine(&mut conn, invalid, "envelope_rejected", "bad").unwrap();
+        // Blocked for two days: the age curve alone would say six hours.
+        conn.execute(
+            "UPDATE pending_source_envelope SET blocked_at = ?1",
+            [(chrono::Utc::now() - chrono::Duration::days(2)).to_rfc3339()],
+        )
+        .unwrap();
+        defer_reexamination(&conn, older).unwrap();
+        defer_reexamination(&conn, invalid).unwrap();
+        let wake = |epoch: Uuid| -> String {
+            conn.query_row(
+                "SELECT wake_at FROM pending_source_envelope WHERE source_epoch = ?1",
+                [epoch.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        let soon = sortable_wake_at(&(chrono::Utc::now() + chrono::Duration::minutes(6)));
+        let later = sortable_wake_at(&(chrono::Utc::now() + chrono::Duration::hours(5)));
+        assert!(
+            wake(older) < soon,
+            "server-older waits at most five minutes"
+        );
+        assert!(
+            wake(invalid) > later,
+            "a plain rejection keeps the six-hour floor"
+        );
+        assert!(block_kind_is_reconciling(Some(super::SERVER_OLDER_KIND)));
+    }
+
+    #[test]
+    fn a_new_host_build_wakes_only_server_older_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let older = Uuid::new_v4();
+        let invalid = Uuid::new_v4();
+        register_epoch(&conn, older, "codex");
+        register_epoch(&conn, invalid, "codex");
+        persist_or_load(&mut conn, &candidate(older, "/tmp/older.jsonl")).unwrap();
+        persist_or_load(&mut conn, &candidate(invalid, "/tmp/invalid.jsonl")).unwrap();
+        quarantine(&mut conn, older, super::SERVER_OLDER_KIND, "old server").unwrap();
+        quarantine(&mut conn, invalid, "envelope_rejected", "bad").unwrap();
+        assert!(retry_paths(&conn).unwrap().is_empty());
+
+        assert_eq!(super::wake_server_older_blocks(&conn).unwrap(), 1);
+
+        let due = retry_paths(&conn).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].source_path, "/tmp/older.jsonl");
+    }
+
+    #[test]
+    fn only_version_wording_makes_a_refusal_server_older() {
+        use super::refusal_is_server_older as older;
+        assert!(older(
+            "invalid_envelope",
+            "session fields do not match protocol v2"
+        ));
+        assert!(older("unsupported_protocol_version", "nope"));
+        assert!(older("invalid_envelope", "Unsupported schema version 3"));
+        assert!(!older("invalid_envelope", "refused"));
+        assert!(!older(
+            "invalid_envelope",
+            "render object exceeds the size limit"
+        ));
     }
 
     #[test]

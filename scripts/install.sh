@@ -887,7 +887,7 @@ print_success() {
     echo "  longhouse uninstall         Remove Longhouse and revoke this machine's token"
     echo ""
     echo "For help: longhouse --help"
-    echo "Docs: https://longhouse.ai/docs"
+    echo "Docs: https://github.com/cipher982/longhouse#readme"
     echo ""
 
     # Remind about new shell if PATH was updated

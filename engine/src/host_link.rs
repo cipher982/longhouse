@@ -41,6 +41,10 @@ pub struct HostLinkStatus {
     #[serde(default)]
     pub last_serving_at: Option<String>,
     pub runtime_epoch: Option<String>,
+    /// The edge reports this workspace has no route at all: it was deleted.
+    /// Cleared by any serving evidence.
+    #[serde(default)]
+    pub workspace_gone: bool,
 }
 impl HostLinkStatus {
     pub fn has_valid_claim_at(&self, now: DateTime<Utc>) -> bool {
@@ -72,6 +76,7 @@ impl HostLink {
             fresh_horizon_secs: None,
             last_serving_at: None,
             runtime_epoch: None,
+            workspace_gone: false,
         };
         let (changed, _) = watch::channel(initial.clone());
         Self {
@@ -191,9 +196,27 @@ impl HostLink {
         self.observe_claim(lifecycle);
     }
 
+    /// The edge answered 404 with `x-longhouse-route: no-route`: no tenant is
+    /// routed at this address any more. A tenant that is only restarting never
+    /// answers this way, so it is not an update and nothing will bring it back.
+    pub fn observe_workspace_gone(&self) {
+        let now = Utc::now();
+        let mut status = self.inner.lock();
+        if status.workspace_gone {
+            return;
+        }
+        status.workspace_gone = true;
+        status.claim = None;
+        status.claim_started_at = None;
+        status.state = "workspace_gone".to_string();
+        status.since = now.to_rfc3339();
+        self.changed.send_replace(status.clone());
+    }
+
     pub fn observe_serving_evidence(&self, runtime_epoch: Option<&str>) {
         let now = Utc::now();
         let mut status = self.inner.lock();
+        status.workspace_gone = false;
         let epoch = runtime_epoch.filter(|epoch| !epoch.is_empty());
         let mut last_serving_epoch = self.last_serving_epoch.lock();
         let serving_epoch_changed =
@@ -235,6 +258,7 @@ impl HostLink {
     }
 
     pub fn record_heartbeat_ack(&self, fresh_horizon_secs: Option<u64>) {
+        // observe_serving_evidence below clears workspace_gone.
         self.observe_serving_evidence(None);
         let now = Utc::now();
         let mut status = self.inner.lock();
@@ -339,6 +363,9 @@ fn valid_claim(claim: Option<&HostLifecycle>, now: DateTime<Utc>) -> bool {
 }
 
 fn state_at(status: &HostLinkStatus, now: DateTime<Utc>) -> String {
+    if status.workspace_gone {
+        return "workspace_gone".to_string();
+    }
     if let Some(claim) = status.claim.as_ref() {
         if valid_claim(Some(claim), now) {
             let expected = claim
@@ -477,6 +504,21 @@ mod tests {
         );
         assert_eq!(link.snapshot().state, "serving");
         assert!(link.snapshot().claim.is_none());
+    }
+
+    #[test]
+    fn a_deleted_workspace_is_not_an_update_and_clears_on_serving_evidence() {
+        let link = HostLink::new();
+        link.observe_default_restart_claim();
+        assert!(link.is_updating());
+        link.observe_workspace_gone();
+        let gone = link.snapshot();
+        assert_eq!(gone.state, "workspace_gone");
+        assert!(!link.is_updating());
+        assert!(gone.claim.is_none());
+        assert_eq!(gone.state_now(), "workspace_gone");
+        link.observe_serving_evidence(Some("runtime-a"));
+        assert_eq!(link.snapshot().state, "serving");
     }
 
     #[test]

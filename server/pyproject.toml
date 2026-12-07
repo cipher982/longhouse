@@ -1,7 +1,7 @@
 [project]
 name = "longhouse"
 version = "0.1.94"
-description = "Keep Claude Code, Codex CLI, and Antigravity CLI sessions in one searchable timeline."
+description = "Keep Claude Code, Codex, Cursor, OpenCode, Antigravity, Pi, and OMP sessions in one searchable timeline."
 authors = [
     {name = "David Rose", email = "david.github@drose.io"}
 ]

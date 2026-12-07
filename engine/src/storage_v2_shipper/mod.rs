@@ -6433,6 +6433,74 @@ mod tests {
         server.await.unwrap();
     }
 
+    /// Stranger walk 2026-12-06: a server older than the engine answers every
+    /// envelope 422 "session fields do not match protocol v2". That is not a bad
+    /// envelope, so it must not take the six-hour rejected-envelope floor.
+    #[tokio::test]
+    async fn a_protocol_mismatch_refusal_blocks_as_server_older_and_retries_soon() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = read_http_request(&mut socket).await;
+                let body = r#"{"detail":{"code":"invalid_envelope","message":"session fields do not match protocol v2","details":{}}}"#;
+                let response = format!(
+                    "HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join("018f0c3a-7b2d-7f10-8a11-123456789abc.jsonl");
+        fs::write(&path, b"{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-07-12T12:00:00Z\",\"message\":{\"content\":\"hello\"}}\n").unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let config = ShipperConfig {
+            api_url: format!("http://{address}"),
+            timeout_seconds: 5,
+            ..ShipperConfig::default()
+        };
+        let client = ShipperClient::with_compression(&config, CompressionAlgo::Gzip).unwrap();
+
+        let error = ship_next_envelope(
+            &mut conn,
+            &client,
+            &capabilities(),
+            &path,
+            "claude",
+            None,
+            "live",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect_err("the refused source is blocked");
+        let blocked = error.downcast_ref::<StorageV2SourceBlocked>().unwrap();
+        assert_eq!(blocked.kind, pending_source_envelope::SERVER_OLDER_KIND);
+        assert!(blocked
+            .detail
+            .contains("The server is older than this engine"));
+        let (kind, wake_at): (String, String) = conn
+            .query_row(
+                "SELECT block_kind, wake_at FROM pending_source_envelope",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "server_older_than_engine");
+        let in_ten_minutes = (chrono::Utc::now() + chrono::Duration::minutes(10))
+            .format("%Y-%m-%dT%H:%M:%S")
+            .to_string();
+        assert!(
+            wake_at < in_ten_minutes,
+            "retries within minutes, got {wake_at}"
+        );
+        server.abort();
+    }
+
     /// 2026-09-29: from the moment thirty sources were blocked, the bound-source
     /// reconciler (one-second tick, source still behind its file) sent each of
     /// them straight back into the shipper, which re-asked the host every time:

@@ -388,6 +388,9 @@ impl ShipperClient {
             .send()
             .await
             .context("Runtime Host health poll failed")?;
+        if is_workspace_gone(response.status().as_u16(), response.headers()) {
+            self.host_link.observe_workspace_gone();
+        }
         if !response.status().is_success() {
             anyhow::bail!("Runtime Host health poll returned {}", response.status());
         }
@@ -489,6 +492,9 @@ impl ShipperClient {
         headers: &HeaderMap,
         body: &str,
     ) -> Option<Duration> {
+        if is_workspace_gone(status, headers) {
+            self.host_link.observe_workspace_gone();
+        }
         let host_wide = self.host_link.observe_http_rejection(status, body);
         let retry_after = parse_retry_after_seconds(headers).map(Duration::from_secs_f64);
         if host_wide {
@@ -1178,6 +1184,17 @@ impl ShipperClient {
     }
 }
 
+/// The edge's answer for a workspace that no longer exists: 404 with the
+/// route marker `no-route`. A tenant that is merely restarting is routed, so it
+/// answers 502/503 (or its own typed refusal), never this pair.
+pub fn is_workspace_gone(status: u16, headers: &HeaderMap) -> bool {
+    status == 404
+        && headers
+            .get("x-longhouse-route")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("no-route"))
+}
+
 /// Classify an envelope the host refused as invalid. The refusal is the host's
 /// verdict at one moment, not proof the envelope is wrong; see `reconcile`.
 fn parse_storage_v2_envelope_rejected(
@@ -1490,6 +1507,18 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn only_a_404_with_the_no_route_marker_means_the_workspace_is_gone() {
+        let mut gone = HeaderMap::new();
+        gone.insert("x-longhouse-route", HeaderValue::from_static("no-route"));
+        assert!(super::is_workspace_gone(404, &gone));
+        assert!(!super::is_workspace_gone(503, &gone));
+        assert!(!super::is_workspace_gone(404, &HeaderMap::new()));
+        let mut routed = HeaderMap::new();
+        routed.insert("x-longhouse-route", HeaderValue::from_static("tenant"));
+        assert!(!super::is_workspace_gone(404, &routed));
+    }
+
     #[test]
     fn a_refused_tailscale_route_reads_as_offline() {
         let refused = anyhow::Error::new(super::TailscaleRouteUnavailable(

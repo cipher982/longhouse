@@ -88,6 +88,16 @@ describe("ImportPanel", () => {
     expect(await screen.findByText("A history file on cinder could not be read. (source_unreadable)")).toBeInTheDocument();
   });
 
+  it("says the server is older than the engine instead of blaming a file", async () => {
+    api.getImportStatus.mockResolvedValue(status([machine({ state: "blocked", last_error: "server_older_than_engine" })]));
+    renderPanel();
+    expect(
+      await screen.findByText(
+        "The server is older than the engine on cinder and rejected uploads; waiting for the server to update.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("renders nothing once every machine is current", async () => {
     api.getImportStatus.mockResolvedValue(status([machine({ state: "current", percent: 100 })], { active: false }));
     const { container } = renderPanel();

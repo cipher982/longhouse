@@ -209,6 +209,22 @@ pub(crate) async fn ship_prepared_envelope(
             if let Some(rejected) =
                 error.downcast_ref::<crate::shipping::client::StorageV2EnvelopeRejected>()
             {
+                if pending_source_envelope::refusal_is_server_older(
+                    &rejected.code,
+                    &rejected.message,
+                ) {
+                    return block_source(
+                        conn,
+                        prepared.source_epoch,
+                        pending_source_envelope::SERVER_OLDER_KIND,
+                        &format!(
+                            "{} Host said ({}: {}).",
+                            pending_source_envelope::SERVER_OLDER_MESSAGE,
+                            rejected.code,
+                            rejected.message
+                        ),
+                    );
+                }
                 return block_source(
                     conn,
                     prepared.source_epoch,

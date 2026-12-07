@@ -768,6 +768,40 @@ describe("SessionsPage", () => {
     expect(screen.queryByText("Welcome to Longhouse")).not.toBeInTheDocument();
   });
 
+  it("widens to all history when the default 14-day window is empty but older sessions exist", async () => {
+    const empty = { data: { sessions: [], total: 0, has_real_sessions: true }, isLoading: false, error: null, refetch: vi.fn() };
+    const older = {
+      data: { sessions: [makeTimelineCard()], total: 1, has_real_sessions: true },
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    };
+    mockUseAgentSessions.mockImplementation((filters: { days_back?: number }) =>
+      filters.days_back === 3650 ? older : empty,
+    );
+
+    renderSessionsPage("/timeline");
+
+    expect(await screen.findByTestId("sessions-older-history-notice")).toHaveTextContent(
+      "Nothing in the last 14 days. Showing your most recent sessions.",
+    );
+    expect(screen.queryByText("Connect your first machine")).not.toBeInTheDocument();
+  });
+
+  it("still shows the guided empty state when even all history is empty", async () => {
+    mockUseAgentSessions.mockReturnValue({
+      data: { sessions: [], total: 0, has_real_sessions: false },
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+
+    renderSessionsPage("/timeline");
+
+    expect(await screen.findByText("Connect your first machine")).toBeInTheDocument();
+    expect(mockUseAgentSessions.mock.calls.some(([f]) => f.days_back === 3650)).toBe(true);
+  });
+
   it("treats demo sessions as preview data instead of the primary onboarding path", async () => {
     mockUseAgentSessions.mockReturnValue({
       data: {

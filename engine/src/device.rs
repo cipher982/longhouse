@@ -891,6 +891,14 @@ fn print_shipping_source_evidence(source: &Value) {
                     blocked_at,
                     source["block_kind"].as_str().unwrap_or("unknown kind")
                 );
+                if source["block_kind"].as_str()
+                    == Some(crate::state::pending_source_envelope::SERVER_OLDER_KIND)
+                {
+                    println!(
+                        "  reason       {}",
+                        crate::state::pending_source_envelope::SERVER_OLDER_MESSAGE
+                    );
+                }
                 println!(
                     "  recovery     {}",
                     if source["local_recovery_in_progress"].as_bool() == Some(true) {
@@ -2028,7 +2036,9 @@ fn native_health_from_parts(
         .and_then(Value::as_str)
         .map(str::to_string);
     let mut reasons = Vec::new();
-    if host_claim_is_valid {
+    if host_link_state.as_deref() == Some("workspace_gone") {
+        reasons.push("workspace_deleted".to_string());
+    } else if host_claim_is_valid {
         match host_link_state.as_deref() {
             Some("updating") => reasons.push("host_updating".to_string()),
             Some("slow_update") => reasons.push("host_update_slow".to_string()),
@@ -2140,6 +2150,13 @@ fn native_health_from_parts(
     }
     if blocked_source_count > 0 && !storage_block_requires_repair {
         reasons.push("storage_v2_sources_blocked".to_string());
+        if storage_outbox
+            .and_then(|value| value.get("latest_block_kind"))
+            .and_then(Value::as_str)
+            == Some(crate::state::pending_source_envelope::SERVER_OLDER_KIND)
+        {
+            reasons.push("server_older_than_engine".to_string());
+        }
     }
     if storage_block_proof_unknown {
         reasons.push("storage_v2_sources_proof_unknown".to_string());
@@ -2242,6 +2259,13 @@ fn native_health_from_parts(
         .any(|reason| reason == "engine_projection_stale")
     {
         "Local status collection stopped making progress"
+    } else if reasons.iter().any(|reason| reason == "workspace_deleted") {
+        "This workspace was deleted. Run `longhouse uninstall` to remove this machine"
+    } else if reasons
+        .iter()
+        .any(|reason| reason == "server_older_than_engine")
+    {
+        crate::state::pending_source_envelope::SERVER_OLDER_MESSAGE
     } else if reasons.iter().any(|reason| reason == "host_update_slow") {
         "Update is taking longer than usual"
     } else if reasons.iter().any(|reason| reason == "host_updating") {
@@ -2456,6 +2480,10 @@ fn native_desktop_action_text(action_id: &str, reasons: &[String]) -> String {
             "Connect as the device the token belongs to: {}",
             crate::config::adopt_device_identity_command()
         ),
+        "uninstall_machine" => {
+            "This workspace was deleted. Run: longhouse uninstall (it skips the server step when the workspace is gone)"
+                .to_string()
+        }
         "inspect_local_health" => "Run: longhouse local-health --json".to_string(),
         "inspect_storage_source" => {
             "Run: longhouse shipping inspect --json and inspect the retained source evidence."
@@ -2633,6 +2661,7 @@ fn native_desktop_suggested_action_ids(reasons: &[String]) -> Vec<String> {
             | "engine_reconciliation_stale"
             | "engine_reconciling"
             | "state_database_unavailable" => "inspect_local_health",
+            "workspace_deleted" => "uninstall_machine",
             "storage_v2_sources_blocked"
             | "storage_v2_sources_unresolved"
             | "storage_v2_sources_proof_unknown" => "inspect_storage_source",
@@ -5943,6 +5972,91 @@ mod tests {
         assert!(value["managed_summary"]
             .get("orphan_bridge_count")
             .is_none());
+    }
+
+    fn quiet_native_payload() -> Value {
+        let now = chrono::Utc::now().to_rfc3339();
+        json!({
+            "storage_v2_outbox": {"pending_count": 0},
+            "ship_attempts_10m": 1,
+            "daemon_started_at": now.clone(),
+            "shipping_progress": {
+                "pending_work": false,
+                "stalled": false,
+                "seconds_without_progress": 0,
+                "observed_at": now.clone()
+            },
+            "local_projection": {
+                "engine_pulse_at": now.clone(),
+                "generated_at": now.clone(),
+                "last_reconciled_at": now.clone(),
+                "reconciliation": {"state": "idle"}
+            },
+        })
+    }
+
+    #[test]
+    fn native_health_says_the_workspace_was_deleted_instead_of_updating() {
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut payload = quiet_native_payload();
+        payload["host_link"] = json!({
+            "state": "workspace_gone",
+            "since": now.clone(),
+            "claim": null,
+            "claim_started_at": null,
+            "last_acknowledged_at": null,
+            "fresh_horizon_secs": 120,
+            "runtime_epoch": null,
+            "workspace_gone": true
+        });
+        let health = native_health_from_parts(
+            Path::new("/tmp/engine-status.json"),
+            true,
+            Some(0),
+            Some(payload),
+            None,
+        );
+        assert!(health
+            .reasons
+            .iter()
+            .any(|reason| reason == "workspace_deleted"));
+        assert!(!health
+            .reasons
+            .iter()
+            .any(|reason| reason == "host_updating"));
+        assert!(health.headline.contains("This workspace was deleted"));
+        assert!(health.headline.contains("longhouse uninstall"));
+        assert_eq!(
+            native_desktop_suggested_action_ids(&health.reasons),
+            vec!["uninstall_machine".to_string()]
+        );
+    }
+
+    #[test]
+    fn native_health_names_a_server_older_than_the_engine() {
+        let mut payload = quiet_native_payload();
+        payload["storage_v2_outbox"] = json!({
+            "pending_count": 1,
+            "blocked_source_count": 1,
+            "reconciling_blocked_source_count": 1,
+            "unresolved_blocked_source_count": 0,
+            "latest_block_kind": "server_older_than_engine"
+        });
+        let health = native_health_from_parts(
+            Path::new("/tmp/engine-status.json"),
+            true,
+            Some(0),
+            Some(payload),
+            None,
+        );
+        assert!(health
+            .reasons
+            .iter()
+            .any(|reason| reason == "server_older_than_engine"));
+        assert_eq!(
+            health.headline,
+            "The server is older than this engine and rejected uploads; waiting for the server to update."
+        );
     }
 
     #[test]
