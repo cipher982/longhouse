@@ -1540,6 +1540,38 @@
    "retryable": false
   }
  },
+ "session.continuation.fallback_brief.v2": {
+  "empty": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "session.continuation.fallback_brief.v2 requires fallback",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "extra": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "session.continuation.fallback_brief.v2 requires fallback",
+   "retry_after_ms": null,
+   "retryable": false
+  }
+ },
+ "session.continuation.lookup.v2": {
+  "empty": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "session.continuation.lookup.v2 requires lookup",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "extra": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "session.continuation.lookup.v2 requires lookup",
+   "retry_after_ms": null,
+   "retryable": false
+  }
+ },
  "session.input.activity.read.v2": {
   "declared_nulls": {
    "code": "invalid_request",
