@@ -120,13 +120,17 @@ class DispatchTargetsTheCallerRevisionTests(unittest.TestCase):
 
 
 class NoHostedRunnerTests(unittest.TestCase):
+    # Workflows that need a fresh, never-used machine, which only a GitHub-hosted runner gives.
+    HOSTED_RUNNER_WORKFLOWS = {"verify-machine-upgrade.yml"}
+
     def test_no_workflow_asks_for_a_hosted_runner(self):
-        """Hosted jobs are out of budget while the repository is private ("The job was not started
-        because an Actions budget is preventing further use"): macOS runs on wisp, Linux on crunch
-        or cube, so a hosted label would queue or fail and never start."""
+        """macOS jobs run on wisp and Linux jobs on crunch or cube. The repository is public, so
+        hosted jobs now start, but only a workflow that needs a fresh machine may ask for one."""
 
         offenders = []
         for workflow in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            if workflow.name in self.HOSTED_RUNNER_WORKFLOWS:
+                continue
             for number, line in enumerate(workflow.read_text().splitlines(), 1):
                 code = line.split("#", 1)[0]
                 if not ("runs-on" in code or "os:" in code):
