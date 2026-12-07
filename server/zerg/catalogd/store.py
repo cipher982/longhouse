@@ -5314,6 +5314,36 @@ def _subagent_native_variants(value: Any) -> set[str]:
     return variants
 
 
+_LIVE_ACTIVITY_RUNNING_STATES = frozenset({"thinking", "running", "executing"})
+_LIVE_ACTIVITY_WAITING_STATES = frozenset({"waiting", "blocked", "needs_user", "stalled"})
+_LIVE_ACTIVITY_ALL_STATES = _LIVE_ACTIVITY_RUNNING_STATES | _LIVE_ACTIVITY_WAITING_STATES | frozenset({"idle"})
+
+
+def _extract_activity_head_state(value: Mapping[str, Any]) -> tuple[str | None, str | None, str | None]:
+    """Return canonical ``(live_status, tool_name, step_label)`` from an activity FactHead payload."""
+    raw_state = next(
+        (
+            cand_norm
+            for cand in (value.get("state"), value.get("kind"), value.get("raw_kind"))
+            if (cand_norm := str(cand or "").strip().lower()) in _LIVE_ACTIVITY_ALL_STATES
+        ),
+        "",
+    )
+    if not raw_state:
+        return None, None, None
+    if raw_state in _LIVE_ACTIVITY_RUNNING_STATES:
+        live_status = "running"
+    elif raw_state in _LIVE_ACTIVITY_WAITING_STATES:
+        live_status = "waiting"
+    else:
+        live_status = "idle"
+    raw_tool = value.get("tool_name") or value.get("tool")
+    tool_name = raw_tool.strip()[:64] if live_status == "running" and isinstance(raw_tool, str) and raw_tool.strip() else None
+    raw_step = value.get("summary") or value.get("detail")
+    step_label = raw_step.strip()[:255] if live_status != "idle" and isinstance(raw_step, str) and raw_step.strip() else None
+    return live_status, tool_name, step_label
+
+
 def _enrich_subagent_child_stats(
     connection: Connection,
     *,
@@ -5434,29 +5464,21 @@ def _enrich_subagent_child_stats(
         value = _decode_json_object(head["value_json"])
         if not isinstance(value, dict):
             continue
-        raw_state = next(
-            (
-                cand_norm
-                for cand in (value.get("state"), value.get("kind"), value.get("raw_kind"))
-                if (cand_norm := str(cand or "").strip().lower()) in {"thinking", "running", "waiting", "idle"}
-            ),
-            "",
-        )
-        if raw_state in {"thinking", "running"}:
-            entry["live_status"] = "running"
-        elif raw_state in {"waiting", "idle"}:
-            entry["live_status"] = raw_state
-        if raw_state in {"thinking", "running", "waiting", "idle"}:
+        live_status, tool_name, step_label = _extract_activity_head_state(value)
+        if live_status is not None:
+            entry["live_status"] = live_status
             if head["observed_at"] is not None:
                 entry["live_observed_at"] = _encode_datetime(head["observed_at"])
             if valid_until is not None:
                 entry["live_valid_until"] = _encode_datetime(valid_until)
-            tool_name = value.get("tool_name") or value.get("tool")
-            if isinstance(tool_name, str) and tool_name.strip():
-                entry["live_current_tool"] = tool_name.strip()[:64]
-            step_label = value.get("summary") or value.get("detail")
-            if isinstance(step_label, str) and step_label.strip():
-                entry["live_step_label"] = step_label.strip()[:255]
+            if tool_name is not None:
+                entry["live_current_tool"] = tool_name
+            else:
+                entry.pop("live_current_tool", None)
+            if step_label is not None:
+                entry["live_step_label"] = step_label
+            else:
+                entry.pop("live_step_label", None)
 
     # A worker with no live runtime signal of its own (an Antigravity worker
     # runs inside its parent's process) still says in its transcript whether
@@ -6637,6 +6659,8 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
             clean_item["id"] = agent_id
             clean_item["kind"] = "subagent"
             clean_item["status"] = raw_item["status"]
+            if clean_item.get("internal") is None:
+                clean_item.pop("internal", None)
             if isinstance(raw_item.get("description"), str):
                 clean_item["description"] = raw_item["description"][:512]
             _copy_delegation_item_metadata(clean_item, raw_item)
