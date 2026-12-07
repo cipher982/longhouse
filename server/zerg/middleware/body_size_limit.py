@@ -23,10 +23,10 @@ from starlette.types import Send
 
 _MIB = 1024 * 1024
 
-# Everything else: JSON and form bodies. The largest legitimate one is a session
-# input (400 KiB of UTF-8, up to 6x that once JSON-escaped is not a real input;
-# 2 MiB leaves 5x headroom for ordinary escaping).
-DEFAULT_LIMIT_BYTES = 2 * _MIB
+# Everything else: JSON bodies. The largest legitimate one is a session input,
+# 400 KiB of UTF-8; JSON escapes a control character to 6 bytes, so the worst
+# case is 2.4 MiB. 4 MiB covers that, so the route's own typed error wins.
+DEFAULT_LIMIT_BYTES = 4 * _MIB
 
 # (path prefix, limit). First match wins; most specific first.
 # - storage v2 envelope: MAX_WIRE_BODY_BYTES 48 MiB, plus slack for framing.
@@ -49,6 +49,7 @@ _MULTIPART_LIMIT_BYTES = 10 * _MIB
 
 
 def limit_for(path: str) -> int:
+    path = path.rstrip("/") or "/"
     for prefix, limit in _LIMITS:
         if path.startswith(prefix):
             return limit

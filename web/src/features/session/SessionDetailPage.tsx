@@ -391,7 +391,7 @@ function SessionDetailWorkspaceRoute({
     const confirmed = await confirm({
       title: "Delete this session permanently?",
       message:
-        "This removes the session's transcript, images and search entries from Longhouse. It also deletes any data export you made, because an export holds a copy. It cannot be undone. Files on your own machines are not touched, and backups expire on their normal schedule.",
+        "This removes the session's transcript, images and search entries from Longhouse. It also deletes any data export you made, because an export holds a copy. It cannot be undone. Files on your own machines are not touched, and backups expire on their normal schedule. If the session is still running, the agent keeps running on your machine until you stop it, and Longhouse no longer records it.",
       confirmLabel: "Delete session",
       cancelLabel: "Keep",
       variant: "danger",
@@ -400,6 +400,7 @@ function SessionDetailWorkspaceRoute({
     setDeletingSession(true);
     try {
       const result = await deleteSession(session.id);
+      queryClient.removeQueries({ queryKey: ["agent-session-workspace", session.id] });
       queryClient.invalidateQueries({ queryKey: ["agent-sessions"] });
       if (result.complete) {
         toast.success("Session deleted");

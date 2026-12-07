@@ -56,6 +56,7 @@ from zerg.dependencies.browser_auth import get_current_browser_user
 from zerg.dependencies.browser_auth import get_optional_browser_user
 from zerg.dependencies.form_post_origin import reject_cross_origin_form_post
 from zerg.dependencies.form_post_origin import require_browser_auth_header
+from zerg.dependencies.rate_limit import limit_per_cookie
 from zerg.dependencies.rate_limit import limit_per_ip
 from zerg.routers.auth_sso import _enforce_handoff_rate_limit
 from zerg.routers.auth_sso import _hosted_refresh_cookie_max_age
@@ -567,7 +568,13 @@ async def logout(request: Request, response: Response, everywhere: bool = False)
     _set_no_store(response)
 
 
-@router.post("/refresh", response_model=RefreshOut, dependencies=[Depends(limit_per_ip("auth-refresh", limit=120, window_seconds=60))])
+@router.post(
+    "/refresh",
+    response_model=RefreshOut,
+    dependencies=[
+        Depends(limit_per_cookie("auth-refresh", cookie_names=("__Host-lh_refresh", "longhouse_refresh"), limit=120, window_seconds=60))
+    ],
+)
 async def refresh_session(request: Request, response: Response) -> RefreshOut | Response:
     """Rotate the hosted CP refresh family or the local catalog family."""
     require_browser_auth_header(request)

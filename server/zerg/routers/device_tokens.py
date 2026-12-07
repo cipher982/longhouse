@@ -44,7 +44,6 @@ from zerg.database import live_store_configured
 from zerg.dependencies.auth import _auth_compat_db
 from zerg.dependencies.auth import get_current_user
 from zerg.dependencies.rate_limit import limit_per_account
-from zerg.dependencies.rate_limit import limit_per_ip
 from zerg.models.apns_device_registration import APNSDeviceRegistration
 from zerg.models.apns_live_activity_registration import APNSLiveActivityRegistration
 from zerg.models.device_token import DeviceToken
@@ -412,7 +411,6 @@ async def create_connect_code(
     "/connect-codes/redeem",
     response_model=CreateTokenResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(limit_per_ip("connect-redeem", limit=30, window_seconds=60))],
 )
 async def redeem_connect_code(
     request: ConnectCodeRedeemRequest,

@@ -36,7 +36,6 @@ from zerg.dependencies.auth import _auth_compat_db
 from zerg.dependencies.auth import get_current_user
 from zerg.dependencies.browser_auth import get_current_browser_caller
 from zerg.dependencies.rate_limit import limit_per_account
-from zerg.dependencies.rate_limit import limit_per_ip
 from zerg.routers.device_tokens import revoke_all_owner_tokens
 from zerg.services import data_export
 from zerg.services.account_closure import request_workspace_removal
@@ -172,7 +171,6 @@ async def delete_user_session(
     "/account",
     response_model=AccountDeletionResponse,
     dependencies=[
-        Depends(limit_per_ip("account-delete", limit=10, window_seconds=600)),
         Depends(_recent_login("delete your account")),
         Depends(limit_per_account("account-delete", limit=5, window_seconds=600)),
     ],

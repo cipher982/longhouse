@@ -7,11 +7,15 @@ using the app and tight for a script.
 
 Per-IP keys come from ``get_client_ip``: behind a proxy that is only the real
 caller when ``TRUSTED_PROXY_HOPS`` is set; otherwise every caller shares the
-proxy's address, which for a one-owner tenant just means one shared bucket.
+proxy's address, so one stranger could spend everyone's allowance. Use a
+per-IP limit only on a route that is useless to the owner without it (a
+sign-in that hosted tenants refuse anyway); otherwise key on the caller's
+account or cookie.
 """
 
 from __future__ import annotations
 
+import hashlib
 import math
 import time
 from collections import OrderedDict
@@ -27,36 +31,41 @@ from fastapi import status
 from zerg.auth.client_ip import get_client_ip
 from zerg.dependencies.browser_auth import get_current_browser_caller
 
-# Ceiling on distinct keys, so a spoofed key space cannot grow memory.
+# Ceiling on distinct keys per table, so a spoofed key space cannot grow memory.
+# Account keys sit in their own table: a flood of made-up client addresses or
+# cookies must never push an account's bucket out and reset its limit.
 _MAX_KEYS = 4096
 
 _LOCK = Lock()
-_BUCKETS: OrderedDict[str, deque[float]] = OrderedDict()
+_ACCOUNT_BUCKETS: OrderedDict[str, deque[float]] = OrderedDict()
+_CLIENT_BUCKETS: OrderedDict[str, deque[float]] = OrderedDict()
 
 
 def reset_rate_limits() -> None:
     """Forget every bucket (tests)."""
     with _LOCK:
-        _BUCKETS.clear()
+        _ACCOUNT_BUCKETS.clear()
+        _CLIENT_BUCKETS.clear()
 
 
 def check_rate_limit(key: str, *, limit: int, window_seconds: float) -> int | None:
     """Count one hit for ``key``. Returns ``Retry-After`` seconds when over the limit, else None."""
     now = time.monotonic()
     with _LOCK:
-        bucket = _BUCKETS.get(key)
+        table = _ACCOUNT_BUCKETS if ":acct:" in key else _CLIENT_BUCKETS
+        bucket = table.get(key)
         if bucket is None:
-            bucket = _BUCKETS[key] = deque()
+            bucket = table[key] = deque()
         cutoff = now - window_seconds
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()
         if len(bucket) >= limit:
-            _BUCKETS.move_to_end(key)
+            table.move_to_end(key)
             return max(math.ceil(window_seconds - (now - bucket[0])), 1)
         bucket.append(now)
-        _BUCKETS.move_to_end(key)
-        while len(_BUCKETS) > _MAX_KEYS:
-            _BUCKETS.popitem(last=False)
+        table.move_to_end(key)
+        while len(table) > _MAX_KEYS:
+            table.popitem(last=False)
     return None
 
 
@@ -89,6 +98,30 @@ def limit_per_ip(bucket: str, *, limit: int, window_seconds: float) -> Callable[
     return dependency
 
 
+def limit_per_cookie(bucket: str, *, cookie_names: tuple[str, ...], limit: int, window_seconds: float) -> Callable[[Request], None]:
+    """Dependency for a cookie-authenticated route that runs before auth resolves.
+
+    Keyed on a hash of the caller's own cookie, so a stranger cannot spend the
+    owner's allowance, which a per-address key would let them do whenever a
+    proxy hides real addresses. A request with none of the cookies shares one
+    anonymous bucket that no cookie holder draws from.
+    """
+
+    def dependency(request: Request) -> None:
+        for name in cookie_names:
+            value = request.cookies.get(name)
+            if value:
+                key = f"{bucket}:cookie:{hashlib.sha256(value.encode()).hexdigest()[:24]}"
+                break
+        else:
+            key = f"{bucket}:cookie:none"
+        retry_after = check_rate_limit(key, limit=limit, window_seconds=window_seconds)
+        if retry_after is not None:
+            raise _too_many(retry_after)
+
+    return dependency
+
+
 def limit_per_account(
     bucket: str,
     *,
@@ -114,4 +147,4 @@ def limit_per_account(
     return dependency
 
 
-__all__ = ["check_rate_limit", "enforce_account_limit", "limit_per_account", "limit_per_ip", "reset_rate_limits"]
+__all__ = ["check_rate_limit", "enforce_account_limit", "limit_per_account", "limit_per_cookie", "limit_per_ip", "reset_rate_limits"]

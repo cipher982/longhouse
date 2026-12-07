@@ -92,8 +92,8 @@ def test_handler_that_swallows_the_read_failure_still_answers_413():
 
 def test_ingest_routes_keep_their_larger_limits():
     client = TestClient(_echo_app())
-    # 3 MiB is over the default but well inside heartbeat and envelope limits.
-    big = b"z" * (3 * _MIB)
+    # 5 MiB is over the default but well inside heartbeat and envelope limits.
+    big = b"z" * (5 * _MIB)
     assert client.post("/api/thing", content=big).status_code == 413
     assert client.post("/api/agents/heartbeat", content=big).status_code == 200
     assert client.post("/api/agents/storage/v2/envelopes", content=big).status_code == 200
@@ -117,6 +117,7 @@ def test_limits_sit_above_the_largest_body_each_route_accepts():
     assert limit_for("/api/agents/media/abc") > LEGACY_MEDIA
     assert limit_for("/api/agents/runtime/events/batch") > _MAX_BATCH_BYTES
     assert limit_for("/api/agents/heartbeat") > MAX_HEARTBEAT_DECODED_BYTES
+    assert limit_for("/api/sessions/x/inputs-multipart/") == limit_for("/api/sessions/x/inputs-multipart")
     assert limit_for("/api/reports") > MAX_REPORT_FILES * MAX_REPORT_FILE_BYTES
     assert limit_for("/api/agents/reports") > MAX_REPORT_FILES * MAX_REPORT_FILE_BYTES
     assert limit_for("/api/sessions/x/inputs-multipart") > MAX_ATTACHMENTS_PER_INPUT * MAX_ATTACHMENT_BYTES
@@ -126,7 +127,8 @@ def test_limits_sit_above_the_largest_body_each_route_accepts():
 def test_session_input_json_fits_the_default_limit():
     from zerg.routers.session_chat import SESSION_INPUT_MAX_UTF8_BYTES
 
-    assert DEFAULT_LIMIT_BYTES > 4 * SESSION_INPUT_MAX_UTF8_BYTES
+    # Worst case: every byte a control character, escaped to 6 bytes of JSON.
+    assert DEFAULT_LIMIT_BYTES > 6 * SESSION_INPUT_MAX_UTF8_BYTES
 
 
 # ---------------------------------------------------------------------------
@@ -189,7 +191,33 @@ def test_bucket_table_is_bounded(monkeypatch):
     monkeypatch.setattr(rl, "_MAX_KEYS", 8)
     for index in range(50):
         rl.check_rate_limit(f"k{index}", limit=1, window_seconds=60)
-    assert len(rl._BUCKETS) <= 8
+    assert len(rl._CLIENT_BUCKETS) <= 8
+
+
+def test_a_flood_of_client_keys_cannot_evict_an_account_bucket(monkeypatch):
+    monkeypatch.setattr(rl, "_MAX_KEYS", 8)
+    assert rl.check_rate_limit("x:acct:1", limit=1, window_seconds=60) is None
+    for index in range(50):
+        rl.check_rate_limit(f"x:ip:{index}", limit=1, window_seconds=60)
+    assert rl.check_rate_limit("x:acct:1", limit=1, window_seconds=60) is not None
+
+
+def test_cookie_limit_is_keyed_on_the_callers_own_cookie():
+    app = FastAPI()
+
+    @app.post("/r", dependencies=[Depends(rl.limit_per_cookie("t-ck", cookie_names=("rt",), limit=1, window_seconds=60))])
+    def route():
+        return {}
+
+    owner = TestClient(app, cookies={"rt": "owner-token"})
+    stranger = TestClient(app)
+    assert owner.post("/r").status_code == 200
+    # A stranger hammering the route (cookie-less or with a made-up cookie) cannot spend the owner's allowance.
+    assert stranger.post("/r").status_code == 200
+    assert stranger.post("/r").status_code == 429
+    stranger.cookies.set("rt", "other")
+    assert stranger.post("/r").status_code == 200
+    assert owner.post("/r").status_code == 429
 
 
 def _limited_app() -> FastAPI:
@@ -247,7 +275,7 @@ def test_unauthenticated_request_cannot_fill_an_account_bucket():
     client = TestClient(app)
     for _ in range(5):
         assert client.post("/acct").status_code == 401
-    assert not rl._BUCKETS
+    assert not rl._ACCOUNT_BUCKETS and not rl._CLIENT_BUCKETS
 
 
 def _route_has_limit(route, bucket: str) -> bool:
@@ -267,7 +295,6 @@ def _route_has_limit(route, bucket: str) -> bool:
         ("auth_browser", "POST", "/auth/refresh", "auth-refresh"),
         ("device_tokens", "POST", "/devices/tokens", "device-token-mint"),
         ("device_tokens", "POST", "/devices/connect-codes", "connect-code"),
-        ("device_tokens", "POST", "/devices/connect-codes/redeem", "connect-redeem"),
         ("user_data", "POST", "/user-data/exports", "export-start"),
         ("user_data", "GET", "/user-data/exports/{export_id}/download", "export-download"),
         ("user_data", "DELETE", "/user-data/account", "account-delete"),
