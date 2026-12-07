@@ -2105,11 +2105,38 @@ describe("TimelinePane outbox", () => {
       );
       const rows = [...document.querySelectorAll(".timeline-pane__rows > *")];
       const sendIndex = rows.findIndex((node) => node.getAttribute("data-testid") === "session-outbox-row");
-      const thinkingIndex = rows.findIndex(
-        (node) => node.getAttribute("data-testid") === "session-timeline-reasoning",
-      );
+      // The live thought is work: it folds into the work row the send started.
+      const thinkingIndex = rows.findIndex((node) => node.getAttribute("data-testid") === "session-work-row");
       expect(sendIndex).toBeGreaterThan(-1);
       expect(thinkingIndex).toBeGreaterThan(sendIndex);
+    });
+
+    it("folds live work after saved work into one row, and splits it at a send on its way", () => {
+      const call = (id: string | number, callId: string, timestamp: string, live: boolean): TimelineItem => {
+        const base = makePendingToolItem("running");
+        if (base.kind !== "tool" || !base.interaction.callEvent) throw new Error("fixture must be a call");
+        return {
+          ...base,
+          interaction: {
+            ...base.interaction,
+            key: `id:${callId}`,
+            anchorId: id,
+            timestamp,
+            callEvent: { ...base.interaction.callEvent, id, tool_call_id: callId, timestamp, ...(live ? { event_origin: "live_provisional" } : {}) },
+          },
+        };
+      };
+      const savedCall = call(40, "saved-1", "2026-03-19T16:49:50Z", false);
+      const liveCall = call("synthetic:live-call:live-1", "live-1", "2026-03-19T16:50:03Z", true);
+      const workRows = () => document.querySelectorAll('.timeline-pane__rows > [data-testid="session-work-row"]').length;
+      const { unmount } = render(<TimelinePane {...paneProps} items={[earlier, savedCall, liveCall]} outbox={[]} />);
+      expect(workRows()).toBe(1);
+      unmount();
+      render(<TimelinePane {...paneProps} items={[earlier, savedCall, liveCall]} outbox={[{ ...send, state: "sending" as const }]} />);
+      const rows = [...document.querySelectorAll(".timeline-pane__rows > *")].map((node) => node.getAttribute("data-testid"));
+      expect(rows.filter((id) => id === "session-work-row")).toHaveLength(2);
+      expect(rows.indexOf("session-outbox-row")).toBeGreaterThan(rows.indexOf("session-work-row"));
+      expect(rows.lastIndexOf("session-work-row")).toBeGreaterThan(rows.indexOf("session-outbox-row"));
     });
   });
 

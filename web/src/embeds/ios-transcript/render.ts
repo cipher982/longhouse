@@ -12,7 +12,7 @@ import {
   showRowAt,
 } from "./scroll";
 import { stackSteps, type StepLayout } from "./stackSteps";
-import { holdReply, unsavedReplies, withHeldReplies } from "../../shared/session/model/heldReplies";
+import { holdLive, unsavedLive, withLive } from "../../shared/session/model/liveItems";
 import { isLivePreviewEvent } from "../../shared/session/model/timelineModel";
 import type { AgentSessionProjectionItem } from "../../shared/api/agents";
 import { presentTranscript } from "../../shared/session/model/presentTranscript";
@@ -22,7 +22,7 @@ import { updateRunningTimers } from "./toolCards";
 import type { FrameMetrics, RenderMetrics, TranscriptItem, TranscriptPayload, TranscriptProjection } from "./types";
 
 let currentItems: TranscriptItem[] = [];
-let heldReplies: { sessionId: string; held: ReturnType<typeof holdReply> } | null = null;
+let heldReplies: { sessionId: string; held: ReturnType<typeof holdLive> } | null = null;
 let stepLayout: StepLayout | null = null;
 const transcriptFrames = new Map<number, Promise<FrameMetrics>>();
 let runningTimerHandle: ReturnType<typeof setInterval> | null = null;
@@ -84,8 +84,8 @@ function withoutLiveWork(items: AgentSessionProjectionItem[]): AgentSessionProje
   const sessionId = items[items.length - 1]?.session_id ?? "";
   const before = heldReplies?.sessionId === sessionId ? heldReplies.held : [];
   const event = live?.event;
-  const held = unsavedReplies(
-    holdReply(
+  const held = unsavedLive(
+    holdLive(
       before,
       event
         ? {
@@ -100,11 +100,12 @@ function withoutLiveWork(items: AgentSessionProjectionItem[]): AgentSessionProje
             tool_name: null,
           }
         : null,
+      { rows: false },
     ),
     saved,
   );
   heldReplies = { sessionId, held };
-  return withHeldReplies(saved, held, sessionId);
+  return withLive(saved, held, sessionId);
 }
 
 /// Native sends served events and its own state; the shared model builds the

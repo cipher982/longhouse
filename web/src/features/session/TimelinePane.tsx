@@ -2310,78 +2310,6 @@ export const TimelinePane = memo(function TimelinePane({
   const foldsWork = eventFilter === "all" && !debouncedSearch.trim();
   flatRowsRef.current = !foldsWork;
 
-  // Settled sends newer than every saved row. They stand among the live rows
-  // by time (renderTail): placed above all of them, a send sits over replies
-  // that came before it whenever the saved rows lag the live ones.
-  let trailingPlaced: OutboxEntry[] = [];
-
-  function renderDurableRows(): ReactNode[] {
-    const rows: ReactNode[] = [];
-    let next = 0;
-    let tier3Run: Array<{ item: TimelineItem; index: number }> = [];
-
-    const flushTier3Run = () => {
-      if (tier3Run.length === 0) return;
-      if (tier3Run.length === 1) {
-        const only = tier3Run[0];
-        rows.push(renderTimelineItem(only.item, only.index));
-      } else {
-        const labels = Array.from(
-          new Set(
-            tier3Run
-              .map(({ item }) => tier3ItemLabel(item))
-              .filter((label): label is string => Boolean(label)),
-          ),
-        );
-        const firstKey = timelineItemIdentity(tier3Run[0].item);
-        const lastKey = timelineItemIdentity(tier3Run[tier3Run.length - 1].item);
-        rows.push(
-          <details key={`tier3:${firstKey}:${lastKey}`} className="tl-tier3-cluster" data-testid="session-tier3-cluster">
-            <summary className="tl-tier3-cluster__summary">
-              <span className="tl-tier3-cluster__count">{tier3Run.length} system events</span>
-              {labels.length > 0 ? <span className="tl-tier3-cluster__parts">{labels.join(", ")}</span> : null}
-            </summary>
-            <div className="tl-tier3-cluster__items">
-              {tier3Run.map(({ item, index }) => renderTimelineItem(item, index))}
-            </div>
-          </details>,
-        );
-      }
-      tier3Run = [];
-    };
-
-    const folded: FoldedItem[] = foldsWork
-      ? foldWork(durableItems, {
-          isMechanical: (item, index) => isTier3MechanicalItem(item, index, lastProgressIndex),
-        })
-      : durableItems.map((item, index) => ({ kind: "item", item, index }));
-    const tailStretch =
-      livePreviewItems.length === 0 && folded.at(-1)?.kind === "work" ? folded.at(-1) : null;
-    for (const entry of folded) {
-      const item = entry.kind === "work" ? entry.stretch.items[0] : entry.item;
-      const idx = entry.index;
-      const itemMs = timelineItemTimeMs(item);
-      if (next < placedOutbox.length && outboxTimeMs(placedOutbox[next]) < itemMs) {
-        flushTier3Run();
-        while (next < placedOutbox.length && outboxTimeMs(placedOutbox[next]) < itemMs) {
-          rows.push(renderOutboxEntry(placedOutbox[next++]));
-        }
-      }
-      if (entry.kind === "work") {
-        flushTier3Run();
-        rows.push(renderWork(entry.stretch, entry.index, entry === tailStretch));
-      } else if (isTier3MechanicalItem(item, idx, lastProgressIndex)) {
-        tier3Run.push({ item, index: idx });
-      } else {
-        flushTier3Run();
-        rows.push(renderTimelineItem(item, idx));
-      }
-    }
-    flushTier3Run();
-    trailingPlaced = placedOutbox.slice(next);
-    return rows;
-  }
-
   function renderWork(stretch: WorkStretch, start: number, tail: boolean): ReactNode {
     const selected = stretch.items.some((item) => timelineItemContainsSelection(item, selectedKey));
     const last = stretch.calls[stretch.calls.length - 1];
@@ -2423,25 +2351,102 @@ export const TimelinePane = memo(function TimelinePane({
 
   // Every row in one array: a send moving from the tail into the durable
   // rows keeps its key, so React moves its DOM node instead of remounting it.
+  //
+  // Saved and live rows fold together: a live call or thought joins the work
+  // row of the saved work before it. A send on its way splits them where it
+  // stands among the live rows, so the work it started reads below it.
   function renderRows(): ReactNode[] {
-    const durable = renderDurableRows();
-    return [...durable, ...renderTail()];
-  }
-
-  function renderTail(): ReactNode[] {
-    const placed = tailOutbox.map((entry) => ({ entry, at: tailPosition(entry) }));
-    const sendsAt = (at: number) => placed.filter((send) => send.at === at).map((send) => renderOutboxEntry(send.entry));
     const rows: ReactNode[] = [];
-    let next = 0;
-    livePreviewItems.forEach((item, index) => {
-      const itemMs = timelineItemTimeMs(item);
-      while (next < trailingPlaced.length && outboxTimeMs(trailingPlaced[next]) < itemMs) {
-        rows.push(renderOutboxEntry(trailingPlaced[next++]));
+    let tier3Run: Array<{ item: TimelineItem; index: number }> = [];
+
+    const flushTier3Run = () => {
+      if (tier3Run.length === 0) return;
+      if (tier3Run.length === 1) {
+        const only = tier3Run[0];
+        rows.push(renderTimelineItem(only.item, only.index));
+      } else {
+        const labels = Array.from(
+          new Set(
+            tier3Run
+              .map(({ item }) => tier3ItemLabel(item))
+              .filter((label): label is string => Boolean(label)),
+          ),
+        );
+        const firstKey = timelineItemIdentity(tier3Run[0].item);
+        const lastKey = timelineItemIdentity(tier3Run[tier3Run.length - 1].item);
+        rows.push(
+          <details key={`tier3:${firstKey}:${lastKey}`} className="tl-tier3-cluster" data-testid="session-tier3-cluster">
+            <summary className="tl-tier3-cluster__summary">
+              <span className="tl-tier3-cluster__count">{tier3Run.length} system events</span>
+              {labels.length > 0 ? <span className="tl-tier3-cluster__parts">{labels.join(", ")}</span> : null}
+            </summary>
+            <div className="tl-tier3-cluster__items">
+              {tier3Run.map(({ item, index }) => renderTimelineItem(item, index))}
+            </div>
+          </details>,
+        );
       }
-      rows.push(...sendsAt(index), renderTimelineItem(item, livePreviewStart + index));
-    });
-    for (const entry of trailingPlaced.slice(next)) rows.push(renderOutboxEntry(entry));
-    rows.push(...sendsAt(livePreviewItems.length));
+      tier3Run = [];
+    };
+
+    // Where each send stands, as the index of the row it goes before. A settled
+    // send stands among the saved rows by time, and before the live rows when
+    // it is newer than all of them; a send on its way stands among the live
+    // rows (tailPosition).
+    const splits = new Map<number, OutboxEntry[]>();
+    const put = (at: number, entry: OutboxEntry) => splits.set(at, [...(splits.get(at) ?? []), entry]);
+    let next = 0;
+    for (let i = 0; i < livePreviewStart && next < placedOutbox.length; i++) {
+      const itemMs = timelineItemTimeMs(filteredItems[i]);
+      while (next < placedOutbox.length && outboxTimeMs(placedOutbox[next]) < itemMs) put(i, placedOutbox[next++]);
+    }
+    while (next < placedOutbox.length) put(livePreviewStart, placedOutbox[next++]);
+    for (const entry of tailOutbox) put(livePreviewStart + tailPosition(entry), entry);
+
+    const cuts = [...splits.keys()].filter((at) => at < filteredItems.length).sort((x, y) => x - y);
+    const folded: FoldedItem[] = [];
+    let from = 0;
+    let after: string | undefined;
+    for (const to of [...cuts, filteredItems.length]) {
+      const segment = filteredItems.slice(from, to);
+      const offset = from;
+      const part: FoldedItem[] = foldsWork
+        ? foldWork(segment, {
+            after,
+            identity: foldIdentity,
+            isMechanical: (item, index) => isTier3MechanicalItem(item, index + offset, lastProgressIndex),
+          })
+        : segment.map((item, index) => ({ kind: "item", item, index }));
+      folded.push(...part.map((entry) => ({ ...entry, index: entry.index + offset })));
+      const sends = splits.get(to);
+      after = sends?.length ? `row:${outboxEntryIdentity(sends[sends.length - 1])}` : undefined;
+      from = to;
+    }
+    const tailStretch = folded.at(-1)?.kind === "work" ? folded.at(-1) : null;
+
+    for (const entry of folded) {
+      const item = entry.kind === "work" ? entry.stretch.items[0] : entry.item;
+      const idx = entry.index;
+      const sends = splits.get(idx);
+      if (sends) {
+        flushTier3Run();
+        for (const send of sends) rows.push(renderOutboxEntry(send));
+        splits.delete(idx);
+      }
+      if (entry.kind === "work") {
+        flushTier3Run();
+        rows.push(renderWork(entry.stretch, entry.index, entry === tailStretch));
+      } else if (isTier3MechanicalItem(item, idx, lastProgressIndex)) {
+        tier3Run.push({ item, index: idx });
+      } else {
+        flushTier3Run();
+        rows.push(renderTimelineItem(item, idx));
+      }
+    }
+    flushTier3Run();
+    for (const at of [...splits.keys()].sort((x, y) => x - y)) {
+      for (const send of splits.get(at)!) rows.push(renderOutboxEntry(send));
+    }
     return rows;
   }
 
@@ -2472,6 +2477,13 @@ export const TimelinePane = memo(function TimelinePane({
         send={entry}
       />
     );
+  }
+
+  // A work row is keyed by the row before it, by that row's React key: a send
+  // and its saved echo share one, as do a live reply and its saved row, so
+  // the work row keeps its node when the turn is saved.
+  function foldIdentity(item: TimelineItem): string {
+    return item.kind === "message" ? `row:${messageRowKey(item.event)}` : timelineItemIdentity(item);
   }
 
   function messageRowKey(event: AgentEvent): string | number {

@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-FK5Cr09ecQ7I4sKn/crMvxXz+4s2x/zYFSK9d8WY0Lk='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-J19/gDd24xjEvJxxgkWxopN8mHPPMXMDacnIMUW9hBY='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -6347,67 +6347,177 @@ summary:has(> .run-dot) {
 		return trail;
 	}
 	//#endregion
-	//#region src/shared/session/model/heldReplies.ts
+	//#region src/shared/session/model/liveItems.ts
 	/**
-	* A reply the reader has seen stays until its saved row is drawn. The server
-	* keeps one live preview and drops it when it commits, which is not when this
-	* page has the row: a read takes time, and a host can commit a row it does not
-	* serve. The page keeps every reply it drew and retires each by what is drawn.
+	* Live items: what the agent said or did on the live stream that the page has
+	* not drawn from the saved transcript yet. Each is drawn as a provisional row
+	* and stays until its saved row is drawn, under the same work row.
+	*
+	* The saved transcript is as fast as the provider writes its file. Claude
+	* Code writes each block within a second; OMP over a Cursor model writes the
+	* whole turn as one message when the turn ends, and a new OMP session has no
+	* file at all until then. The stream already names every call by the
+	* provider's own id, so the page shows the work from the stream and lets the
+	* saved rows replace it.
+	*
+	* The server keeps one live preview and drops it when it commits, which is not
+	* when this page has the row: a read takes time, and a host can commit a row
+	* it does not serve. So the page keeps every item it drew and retires each by
+	* what is drawn.
 	*/
 	var squash = (text) => text.replace(/\s+/g, " ").trim();
+	var at = (stamp) => Date.parse(stamp ?? "") || 0;
 	function sameReply(a, b) {
 		if (a.timestamp && a.timestamp === b.timestamp) return true;
 		const [x, y] = [squash(a.text), squash(b.text)];
 		return x.startsWith(y) || y.startsWith(x);
 	}
-	/** `held` with this preview in it. Same array back when nothing changed. */
-	function holdReply(held, preview) {
-		if (!preview || preview.is_stale || transcriptPreviewKind(preview) !== "reply") return held;
-		if (!preview.timestamp || !squash(preview.text)) return held;
-		const at = held.findIndex((reply) => sameReply(reply, preview));
-		if (at < 0) return [...held, preview];
-		if (held[at].text === preview.text) return held;
-		return held.map((reply, index) => index === at ? {
-			...preview,
-			event_id: reply.event_id,
-			timestamp: reply.timestamp
-		} : reply);
+	/** More of the same thought: its text grew, or its kept tail moved on. */
+	function sameThought(held, next) {
+		const [x, y] = [squash(held.text), squash(next.text)];
+		if (!x || !y) return false;
+		return y.startsWith(x.slice(0, 60)) || x.startsWith(y.slice(0, 60)) || y.includes(x.slice(-60));
 	}
-	function drawn(reply, items) {
-		const text = squash(reply.text);
-		const at = Date.parse(reply.timestamp ?? "");
+	var isCall = (preview) => {
+		const kind = transcriptPreviewKind(preview);
+		return kind === "tool" || kind === "subagent";
+	};
+	/** `held`, updated in place: the item keeps the identity and time it was first seen. */
+	function grow(held, index, preview) {
+		const was = held[index];
+		if (was.text === preview.text && was.tool_call_state === preview.tool_call_state && was.tool_output_text === preview.tool_output_text) return held;
+		return held.map((item, i) => i === index ? {
+			...preview,
+			event_id: was.event_id,
+			timestamp: was.timestamp
+		} : item);
+	}
+	/** `held` with this live frame in it. Same array back when nothing changed. */
+	function holdLive(held, preview, { rows }) {
+		if (!preview || preview.is_stale || !preview.timestamp) return held;
+		const kind = transcriptPreviewKind(preview);
+		if (kind === "reply") {
+			if (!squash(preview.text)) return held;
+			const index = held.findIndex((item) => transcriptPreviewKind(item) === "reply" && sameReply(item, preview));
+			return index < 0 ? [...held, preview] : grow(held, index, preview);
+		}
+		if (!rows) return held;
+		if (isCall(preview)) {
+			const id = preview.tool_call_id;
+			if (!id || !preview.tool_name) return held;
+			const index = held.findIndex((item) => isCall(item) && item.tool_call_id === id);
+			return index < 0 ? [...held, preview] : grow(held, index, preview);
+		}
+		if (kind === "thinking") {
+			if (!squash(preview.text)) return held;
+			let index = held.length - 1;
+			while (index >= 0 && transcriptPreviewKind(held[index]) !== "thinking") index -= 1;
+			return index >= 0 && sameThought(held[index], preview) ? grow(held, index, preview) : [...held, preview];
+		}
+		return held;
+	}
+	var isReasoning = (event) => event.item?.kind === "reasoning" || event.interaction_kind === "provider_reasoning";
+	/**
+	* The saved transcript reached past `stamp`: the agent's own rows (a message,
+	* a call, a result, a thought) are as new. A user row is not: a steer lands
+	* while the work runs. Nor is a provisional tool start, which OMP saves while
+	* the rest of the turn is still unsaved.
+	*/
+	function caughtUp(stamp, items) {
 		return items.some(({ event }) => {
-			if (!event) return false;
-			const saved = squash(event.content_text ?? "");
-			if (!saved || event.role !== "assistant" && event.role !== "user") return false;
-			if (event.item?.kind === "reasoning" || event.interaction_kind === "provider_reasoning") return false;
-			if (event.role === "assistant" && (saved.startsWith(text) || text.startsWith(saved)) && saved.length > 1) return true;
-			return Date.parse(event.timestamp) > at;
+			if (!event || isLivePreviewEvent(event) || event.role === "user" || event.item?.kind === "tool_start") return false;
+			if (event.role === "system" && !isReasoning(event)) return false;
+			return at(event.timestamp) > stamp;
 		});
 	}
-	function unsavedReplies(held, items) {
-		return held.some((reply) => drawn(reply, items)) ? held.filter((reply) => !drawn(reply, items)) : held;
+	function drawn(item, items) {
+		const kind = transcriptPreviewKind(item);
+		const stamp = at(item.timestamp);
+		if (kind === "reply") {
+			const text = squash(item.text);
+			return items.some(({ event }) => {
+				if (!event || isLivePreviewEvent(event)) return false;
+				const saved = squash(event.content_text ?? "");
+				if (!saved || event.role !== "assistant" && event.role !== "user") return false;
+				if (isReasoning(event)) return false;
+				if (event.role === "assistant" && (saved.startsWith(text) || text.startsWith(saved)) && saved.length > 1) return true;
+				return at(event.timestamp) > stamp;
+			});
+		}
+		if (isCall(item)) {
+			const id = item.tool_call_id;
+			return items.some(({ event }) => Boolean(event && !isLivePreviewEvent(event) && event.tool_call_id === id && event.tool_name)) || caughtUp(stamp, items);
+		}
+		return caughtUp(stamp, items);
 	}
-	function withHeldReplies(items, replies, sessionId) {
-		if (replies.length === 0) return items;
-		return [...items, ...replies.map((reply) => ({
+	function unsavedLive(held, items) {
+		return held.some((item) => drawn(item, items)) ? held.filter((item) => !drawn(item, items)) : held;
+	}
+	function liveEvent(item, over) {
+		return {
+			content_text: null,
+			tool_name: null,
+			tool_input_json: null,
+			tool_output_text: null,
+			tool_call_id: null,
+			tool_call_state: null,
+			timestamp: item.timestamp,
+			in_active_context: true,
+			is_head_branch: true,
+			event_origin: "live_provisional",
+			...over
+		};
+	}
+	function liveEvents(item) {
+		const kind = transcriptPreviewKind(item);
+		if (kind === "reply") return [liveEvent(item, {
+			id: -Math.abs(item.event_id),
+			role: item.role || "assistant",
+			content_text: item.text,
+			event_origin: void 0
+		})];
+		if (kind === "thinking") return [liveEvent(item, {
+			id: `synthetic:live-thought:${item.timestamp}:${item.event_id}`,
+			role: "system",
+			interaction_kind: "provider_reasoning",
+			item: {
+				kind: "reasoning",
+				visibility: "full"
+			},
+			content_text: item.text
+		})];
+		const id = item.tool_call_id;
+		const state = item.tool_call_state ?? "running";
+		const call = liveEvent(item, {
+			id: `synthetic:live-call:${id}`,
+			role: "assistant",
+			tool_name: item.tool_name,
+			tool_input_json: item.tool_input_json ?? null,
+			tool_call_id: id,
+			tool_call_state: state,
+			tool_intent: item.tool_intent ?? null,
+			tool_intent_source: item.tool_intent_source ?? null,
+			tool_target: item.tool_target ?? null
+		});
+		if (state === "running") return [call];
+		return [call, liveEvent(item, {
+			id: `synthetic:live-result:${id}`,
+			role: "tool",
+			tool_name: item.tool_name,
+			tool_call_id: id,
+			tool_call_state: state,
+			tool_output_text: item.tool_output_text ?? null
+		})];
+	}
+	/** The saved rows, then every live item not saved yet, in the order the stream sent them. */
+	function withLive(items, held, sessionId) {
+		if (held.length === 0) return items;
+		return [...items, ...held.flatMap((item) => liveEvents(item).map((event) => ({
 			kind: "event",
 			session_id: sessionId,
-			timestamp: reply.timestamp,
-			event: {
-				id: -Math.abs(reply.event_id),
-				role: reply.role || "assistant",
-				content_text: reply.text,
-				tool_name: null,
-				tool_input_json: null,
-				tool_output_text: null,
-				tool_call_id: null,
-				tool_call_state: null,
-				timestamp: reply.timestamp,
-				in_active_context: true,
-				is_head_branch: true
-			}
-		}))];
+			timestamp: event.timestamp,
+			event
+		})))];
 	}
 	//#endregion
 	//#region src/shared/session/model/presentTranscript.ts
@@ -7197,7 +7307,7 @@ summary:has(> .run-dot) {
 		const sessionId = items[items.length - 1]?.session_id ?? "";
 		const before = heldReplies?.sessionId === sessionId ? heldReplies.held : [];
 		const event = live?.event;
-		const held = unsavedReplies(holdReply(before, event ? {
+		const held = unsavedLive(holdLive(before, event ? {
 			event_id: Number(/\d+/.exec(String(event.id))?.[0] ?? 0),
 			text: event.content_text ?? "",
 			role: event.role,
@@ -7207,12 +7317,12 @@ summary:has(> .run-dot) {
 			is_complete: false,
 			is_stale: false,
 			tool_name: null
-		} : null), saved);
+		} : null, { rows: false }), saved);
 		heldReplies = {
 			sessionId,
 			held
 		};
-		return withHeldReplies(saved, held, sessionId);
+		return withLive(saved, held, sessionId);
 	}
 	function presentProjection(projection) {
 		const lite = projection.liteBodies;

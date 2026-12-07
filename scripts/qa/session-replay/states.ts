@@ -179,7 +179,29 @@ export function stateTapes(): Tape[] {
         );
       }
       b.push({ kind: "ingest", items: [...saved, row("assistant", b.clock, { content_text: FINAL })] }).end();
-    }),
+    }, { provider: "omp" }),
+    tape("omp_first_turn", "OMP over Cursor, a new session's first turn: OMP writes no session file until the turn ends, so the sent message stays a send and every thought and call comes from the live stream; then the whole turn, the message included, is saved at once.", (b) => {
+      const text = "REPLAY_SEND review my work since Thursday";
+      b.push({ kind: "send", text }, 900);
+      const saved: Item[] = [row("user", b.clock, { content_text: text, input_origin: { authored_via: "longhouse", origin: "user", client_request_id: "@send", session_input_id: null } })];
+      b.push({ kind: "activity", state: "thinking" }, 10);
+      for (let i = 0; i < 3; i++) {
+        const thought = `Checking source ${i}: the meeting notes say what was promised on Thursday.`;
+        b.push({ kind: "preview", preview: { kind: "thinking", text: thought, timestamp: ts(b.clock) } }, 3_000);
+        const callId = `${i}_tool_batch${i}`;
+        const call = row("assistant", b.clock, { tool_name: "Bash", tool_input_json: { command: `notes ${i}` }, tool_call_id: callId, tool_call_state: "running", tool_intent: `Read meeting notes ${i}`, tool_intent_source: "authored" });
+        b.push({ kind: "activity", state: "executing" }, 10);
+        b.push({ kind: "preview", preview: toolPreview(call.event!, "running") }, 3_000);
+        b.push({ kind: "preview", preview: toolPreview(call.event!, "completed", `notes ${i}`) }, 200);
+        b.push({ kind: "activity", state: "thinking" }, 10);
+        saved.push(
+          row("system", b.clock, { interaction_kind: "provider_reasoning", item: { kind: "reasoning", visibility: "full" }, content_text: thought }),
+          { ...call, event: { ...call.event!, tool_call_state: "completed" } } as Item,
+          row("tool", b.clock, { tool_name: "Bash", tool_call_id: callId, tool_output_text: `notes ${i}`, tool_call_state: "completed" }),
+        );
+      }
+      b.push({ kind: "ingest", items: [...saved, row("assistant", b.clock, { content_text: FINAL })] }).end();
+    }, { provider: "omp", sends: "REPLAY_SEND" }),
     tape("reader_away", "The reader is up in the history while the agent works.", (b) => {
       for (let i = 0; i < 8; i++) b.think(`Thought ${i} about the layout.`).call(i % 2 ? edit(i) : bash(i));
       b.say(FINAL).end();

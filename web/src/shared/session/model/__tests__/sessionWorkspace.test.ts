@@ -7,9 +7,9 @@ import {
   getTimelineMessagePreview,
   isLivePreviewTimelineItem,
   isToolInteractionDropped,
-  holdReply,
-  unsavedReplies,
-  withHeldReplies,
+  holdLive,
+  unsavedLive,
+  withLive,
 } from "..";
 import type { ToolInteraction } from "..";
 import type { AgentEvent, AgentSession, AgentSessionProjectionItem, SessionCapabilities } from "@/shared/api/agents";
@@ -342,7 +342,7 @@ describe("shared transcript preview fixtures", () => {
   it.each(loadTranscriptPreviewFixture().cases)("$name", (fixtureCase) => {
     const session = makeSession(fixtureCase.session);
     const saved = fixtureCase.projection.items;
-    const items = withHeldReplies(saved, unsavedReplies(holdReply([], session.transcript_preview), saved), session.id);
+    const items = withLive(saved, unsavedLive(holdLive([], session.transcript_preview, { rows: false }), saved), session.id);
     const model = buildTimelineModel(items);
     const messages = model.items.filter((item) => item.kind === "message");
 

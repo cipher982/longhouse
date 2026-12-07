@@ -1023,6 +1023,13 @@
       ]
     },
     {
+      "path": "scripts/qa/session-replay/states.ts",
+      "providers": [
+        "claude",
+        "omp"
+      ]
+    },
+    {
       "path": "scripts/qa/session-state-fault-matrix.py",
       "providers": [
         "antigravity",
@@ -3258,6 +3265,13 @@
       "providers": [
         "antigravity",
         "claude"
+      ]
+    },
+    {
+      "path": "web/src/shared/session/model/liveItems.ts",
+      "providers": [
+        "omp",
+        "pi"
       ]
     },
     {

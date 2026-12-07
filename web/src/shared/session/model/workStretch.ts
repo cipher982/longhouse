@@ -34,6 +34,10 @@ export type FoldedItem =
 export interface FoldOptions {
   /** System rows that say nothing to the reader fold in when they sit inside work. */
   isMechanical?: (item: TimelineItem, index: number) => boolean;
+  /** The identity of the row before `items`, when they continue a page: the first stretch is keyed by it. */
+  after?: string;
+  /** What a stretch is keyed by: the row before it. Defaults to the row's transcript identity. */
+  identity?: (item: TimelineItem) => string;
 }
 
 /** A background task reporting in. One that arrives on its own starts a turn, so only work already under way takes it in. */
@@ -64,7 +68,8 @@ export function foldWork(items: readonly TimelineItem[], options: FoldOptions = 
   let start = 0;
   let noticeRun: Array<{ item: TimelineItem; index: number }> = [];
   // Keyed on what it follows: its own first row changes when rows commit out of order.
-  let after = "start";
+  const identity = options.identity ?? timelineItemIdentity;
+  let after = options.after ?? "start";
 
   const makeStretch = (stretchItems: TimelineItem[], keyAfter: string): WorkStretch => {
     const calls = stretchCalls(stretchItems);
@@ -98,7 +103,7 @@ export function foldWork(items: readonly TimelineItem[], options: FoldOptions = 
         out.push({ kind: "item", item: entry.item, index: entry.index });
       }
     }
-    after = timelineItemIdentity(noticeRun[noticeRun.length - 1].item);
+    after = identity(noticeRun[noticeRun.length - 1].item);
     noticeRun = [];
   };
 
@@ -133,7 +138,7 @@ export function foldWork(items: readonly TimelineItem[], options: FoldOptions = 
     }
     flush();
     out.push({ kind: "item", item, index });
-    after = timelineItemIdentity(item);
+    after = identity(item);
   });
   flush();
   return out;

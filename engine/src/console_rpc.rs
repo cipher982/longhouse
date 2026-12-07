@@ -422,8 +422,12 @@ pub struct ThinkingTracker {
 
 impl ThinkingTracker {
     /// Take one stdout event (`seq` is its line number). A new assistant
-    /// message or run starts a new thinking text; a `thinking_delta` extends it,
-    /// up to the shared live-text cap.
+    /// message, run or thinking block starts a new thinking text; a
+    /// `thinking_delta` extends it, up to the shared live-text cap.
+    ///
+    /// A block is its own thought: OMP over a Cursor model streams the whole
+    /// turn as one assistant message, so a text kept for the message would
+    /// run every thought of the turn together.
     pub fn observe(&mut self, seq: u64, event: &Value) {
         match event.get("type").and_then(Value::as_str) {
             Some("agent_start") => self.text.clear(),
@@ -434,12 +438,16 @@ impl ThinkingTracker {
             }
             Some("message_update") => {
                 let update = event.get("assistantMessageEvent");
-                if update
+                match update
                     .and_then(|update| update.get("type"))
                     .and_then(Value::as_str)
-                    != Some("thinking_delta")
                 {
-                    return;
+                    Some("thinking_delta") => {}
+                    Some("thinking_start") => {
+                        self.text.clear();
+                        return;
+                    }
+                    _ => return,
                 }
                 let Some(delta) = update
                     .and_then(|update| update.get("delta"))
@@ -795,6 +803,29 @@ mod tests {
             tracker.take_unposted(),
             Some((5, "next")),
             "a new message starts a new text"
+        );
+    }
+
+    #[test]
+    fn thinking_tracker_starts_a_new_text_for_each_thinking_block() {
+        let update = |kind: &str, delta: &str| json!({"type": "message_update", "assistantMessageEvent": {"type": kind, "delta": delta}});
+        let mut tracker = ThinkingTracker::default();
+        tracker.observe(1, &update("thinking_start", ""));
+        tracker.observe(2, &update("thinking_delta", "Reading the config."));
+        assert_eq!(tracker.take_unposted(), Some((2, "Reading the config.")));
+        // One assistant message, a tool round inside it, then the next thought (OMP over Cursor).
+        tracker.observe(3, &update("thinking_end", ""));
+        tracker.observe(4, &update("thinking_start", ""));
+        assert_eq!(
+            tracker.take_unposted(),
+            None,
+            "an empty block posts nothing"
+        );
+        tracker.observe(5, &update("thinking_delta", "Checking the tests."));
+        assert_eq!(
+            tracker.take_unposted(),
+            Some((5, "Checking the tests.")),
+            "the next block is its own thought"
         );
     }
 

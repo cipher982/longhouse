@@ -25,9 +25,10 @@ import {
 import {
   buildTimelineModel,
   getPreferredSelectionKey,
-  holdReply,
-  unsavedReplies,
-  withHeldReplies,
+  holdLive,
+  LIVE_ROW_PROVIDERS,
+  unsavedLive,
+  withLive,
   shouldRenderTranscriptPreview,
   timelineItemContainsSelection,
   transcriptPreviewKind,
@@ -196,6 +197,31 @@ export function useSessionWorkspace(
   const [streamTranscriptPreview, setStreamTranscriptPreview] = useState<
     SessionTranscriptPreview | null | undefined
   >(undefined);
+  // Every live item this page drew and the transcript does not show yet:
+  // replies, and for providers in LIVE_ROW_PROVIDERS calls and thoughts. Fed
+  // frame by frame from the stream, so two frames in one render both count.
+  const liveRef = useRef<{ sessionId: string | null; held: readonly SessionTranscriptPreview[] }>({
+    sessionId: null,
+    held: [],
+  });
+  const [liveVersion, setLiveVersion] = useState(0);
+  const liveProviderRef = useRef<string | null>(null);
+  const observeLive = useCallback(
+    (preview: SessionTranscriptPreview | null | undefined) => {
+      const store = liveRef.current;
+      if (store.sessionId !== sessionId) {
+        store.sessionId = sessionId;
+        store.held = [];
+      }
+      const next = holdLive(store.held, preview, {
+        rows: LIVE_ROW_PROVIDERS.has(liveProviderRef.current ?? ""),
+      });
+      if (next === store.held) return;
+      store.held = next;
+      setLiveVersion((version) => version + 1);
+    },
+    [sessionId],
+  );
   const streamEpochRef = useRef<string | null>(null);
   const pendingRenderBeaconRef = useRef<PendingRenderBeacon | null>(null);
   const pendingStateRenderBeaconRef = useRef<PendingStateRenderBeacon | null>(
@@ -360,6 +386,7 @@ export function useSessionWorkspace(
     ) => {
       heldPreview = transcriptPreview;
       setStreamTranscriptPreview(transcriptPreview);
+      observeLive(transcriptPreview);
       // Reply text ends the thought; a call or subagent starting does not. A
       // provider that writes no durable row for minutes (OMP over Cursor) has
       // only these two live items to show while it works.
@@ -612,6 +639,7 @@ export function useSessionWorkspace(
             shouldRenderTranscriptPreview(data.transcript_preview)
           ) {
             setStreamThinking(data.transcript_preview);
+            observeLive(data.transcript_preview);
             pendingRenderBeaconRef.current = {
               sessionId,
               latestEventId: data.latest_event_id,
@@ -795,6 +823,7 @@ export function useSessionWorkspace(
     queryClient,
     onlineEpoch,
     activityFeed,
+    observeLive,
   ]);
   // A workspace snapshot reports the server's revision too: while the stream
   // is down it is the polled source, and it costs nothing when it is up.
@@ -981,30 +1010,32 @@ export function useSessionWorkspace(
   const sessionRef = useRef(session);
   sessionRef.current = session;
 
-  // Replies this page drew and the transcript does not show yet. Calls and
-  // thoughts in progress are the dock's (liveActivity); they never add a row.
-  const heldRepliesRef = useRef<{ sessionId: string | null; held: readonly SessionTranscriptPreview[] }>({
-    sessionId: null,
-    held: [],
-  });
-  const heldReplies = useMemo(() => {
-    const store = heldRepliesRef.current;
-    if (store.sessionId !== previewSessionId) {
-      store.sessionId = previewSessionId;
+  liveProviderRef.current = session?.provider ?? null;
+  // The saved rows, then every live item they do not show yet. A call or a
+  // thought is drawn from the stream for providers whose saved file lags
+  // (OMP over Cursor writes nothing until the turn ends) and its saved row
+  // replaces it under the same work row.
+  const liveItems = useMemo(() => {
+    const store = liveRef.current;
+    if (store.sessionId !== sessionId) {
+      store.sessionId = sessionId;
       store.held = [];
     }
-    store.held = unsavedReplies(
-      holdReply(store.held, previewKey !== null ? sessionRef.current?.transcript_preview : null),
+    store.held = unsavedLive(
+      holdLive(store.held, previewKey !== null ? sessionRef.current?.transcript_preview : null, {
+        rows: LIVE_ROW_PROVIDERS.has(session?.provider ?? ""),
+      }),
       settledProjectionItems,
     );
     return store.held;
-  }, [settledProjectionItems, previewKey, previewSessionId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- liveVersion is the store's identity, previewKey the payload's
+  }, [settledProjectionItems, previewKey, sessionId, liveVersion, session?.provider]);
   const visibleProjectionItems = useMemo(
     () =>
       previewSessionId
-        ? withHeldReplies(settledProjectionItems, heldReplies, previewSessionId)
+        ? withLive(settledProjectionItems, liveItems, previewSessionId)
         : settledProjectionItems,
-    [settledProjectionItems, heldReplies, previewSessionId],
+    [settledProjectionItems, liveItems, previewSessionId],
   );
   const liveActivity = useMemo(
     () => ({

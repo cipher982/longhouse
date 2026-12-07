@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { AgentEvent, AgentSessionProjectionItem } from "@/shared/api/agents";
 import { buildTimelineModel } from "./timelineModel";
 import { foldWork } from "./workStretch";
-import { holdReply, unsavedReplies } from "./heldReplies";
+import { holdLive, unsavedLive, withLive } from "./liveItems";
+import { isLivePreviewTimelineItem } from "./timelineModel";
 
 let id = 1;
 const item = (role: string, over: Partial<AgentEvent>): AgentSessionProjectionItem =>
@@ -107,26 +108,87 @@ describe("foldWork", () => {
   });
 });
 
-describe("heldReplies", () => {
+describe("live items", () => {
   const preview = (text: string, timestamp = "2026-12-02T10:00:05Z", over = {}) =>
     ({ event_id: id++, text, timestamp, role: "assistant", event_origin: "live_provisional", is_provisional: true, ...over }) as never;
+  const replies = { rows: false };
+  const rows = { rows: true };
+  const liveCall = (callId: string, state: "running" | "completed", timestamp = "2026-12-02T10:00:06Z") =>
+    preview(`cat ${callId}`, timestamp, {
+      kind: "tool", tool_name: "bash", tool_call_id: callId, tool_call_state: state, tool_input_json: { command: `cat ${callId}` },
+      tool_output_text: state === "completed" ? "ok" : null,
+    });
+  const liveThought = (text: string, timestamp = "2026-12-02T10:00:05Z") => preview(text, timestamp, { kind: "thinking", role: "system" });
 
   it("grows one reply in place and keeps its identity", () => {
-    const first = holdReply([], preview("Hel"));
-    const grown = holdReply(first, preview("Hello there"));
+    const first = holdLive([], preview("Hel"), replies);
+    const grown = holdLive(first, preview("Hello there"), replies);
     expect(grown).toHaveLength(1);
     expect(grown[0]).toMatchObject({ text: "Hello there", event_id: first[0].event_id });
   });
 
   it("survives a commit that serves nothing, and a call after it", () => {
-    const held = holdReply(holdReply([], preview("Done.")), preview("Read", undefined, { tool_name: "Read", kind: "tool" }));
-    expect(unsavedReplies(held, [item("user", { content_text: "go", timestamp: "2026-12-02T10:00:01Z" })])).toHaveLength(1);
+    const held = holdLive(holdLive([], preview("Done."), replies), liveCall("a", "running"), replies);
+    expect(held).toHaveLength(1);
+    expect(unsavedLive(held, [item("user", { content_text: "go", timestamp: "2026-12-02T10:00:01Z" })])).toHaveLength(1);
   });
 
   it("leaves when its saved row is drawn, or the conversation moved past it", () => {
-    const held = holdReply([], preview("Done and tested"));
-    expect(unsavedReplies(held, [say("Done and tested.\n\nMore.")])).toHaveLength(0);
-    expect(unsavedReplies(held, [item("user", { content_text: "next", timestamp: "2026-12-02T10:01:00Z" })])).toHaveLength(0);
+    const held = holdLive([], preview("Done and tested"), replies);
+    expect(unsavedLive(held, [say("Done and tested.\n\nMore.")])).toHaveLength(0);
+    expect(unsavedLive(held, [item("user", { content_text: "next", timestamp: "2026-12-02T10:01:00Z" })])).toHaveLength(0);
+  });
+
+  it("keeps calls and thoughts in the dock unless the provider's rows are held", () => {
+    expect(holdLive([], liveCall("a", "running"), replies)).toHaveLength(0);
+    expect(holdLive([], liveThought("Weighing it."), replies)).toHaveLength(0);
+  });
+
+  it("holds one row per call, updated in place by its id", () => {
+    const started = holdLive(holdLive([], liveCall("a", "running"), rows), liveCall("b", "running"), rows);
+    const done = holdLive(started, liveCall("a", "completed", "2026-12-02T10:00:09Z"), rows);
+    expect(done).toHaveLength(2);
+    expect(done[0]).toMatchObject({ tool_call_id: "a", tool_call_state: "completed", timestamp: "2026-12-02T10:00:06Z", event_id: started[0].event_id });
+    expect(holdLive(done, liveCall("a", "completed", "2026-12-02T10:00:09Z"), rows)).toBe(done);
+  });
+
+  it("grows a thought in place and starts a new one for the next block", () => {
+    const first = holdLive([], liveThought("Reviewing the config"), rows);
+    const grown = holdLive(first, liveThought("Reviewing the config files first.", "2026-12-02T10:00:07Z"), rows);
+    expect(grown).toHaveLength(1);
+    expect(grown[0]).toMatchObject({ text: "Reviewing the config files first.", event_id: first[0].event_id });
+    expect(holdLive(grown, liveThought("Checking the tests next."), rows)).toHaveLength(2);
+  });
+
+  it("draws the work before anything is saved, in one work row", () => {
+    const user = item("user", { content_text: "go", timestamp: "2026-12-02T10:00:01Z" });
+    let held = holdLive([], liveThought("Reading the config first."), rows);
+    held = holdLive(held, liveCall("a", "completed"), rows);
+    held = holdLive(held, liveCall("b", "running"), rows);
+    const items = withLive([user], unsavedLive(held, [user]), "s");
+    expect(shape(items)).toEqual(["message", "work:2"]);
+    const model = buildTimelineModel(items);
+    expect(model.items.filter(isLivePreviewTimelineItem)).toHaveLength(3);
+    const done = model.items.find((entry) => entry.kind === "tool" && entry.interaction.callEvent?.tool_call_id === "a");
+    expect(done?.kind === "tool" && done.interaction.resultEvent?.tool_output_text).toBe("ok");
+  });
+
+  it("gives way to the saved call with the same id, and to a turn saved at its end", () => {
+    let held = holdLive([], liveThought("Reading the config first."), rows);
+    held = holdLive(held, liveCall("a", "completed"), rows);
+    held = holdLive(held, liveCall("b", "running"), rows);
+    // OMP saves a call start while the rest of the turn is unsaved: only that call gives way.
+    const start = item("assistant", { tool_name: "bash", tool_call_id: "a", tool_call_state: "running", item: { kind: "tool_start" } as never, timestamp: "2026-12-02T10:00:06Z" });
+    expect(unsavedLive(held, [start]).map((live) => (live as { tool_call_id?: string }).tool_call_id ?? "thought")).toEqual(["thought", "b"]);
+    // A steer is not the agent's work: nothing gives way to it.
+    expect(unsavedLive(held, [item("user", { content_text: "also", timestamp: "2026-12-02T10:00:30Z" })])).toHaveLength(3);
+    // The whole turn, saved when it ends.
+    const saved = [
+      item("system", { interaction_kind: "provider_reasoning", item: { kind: "reasoning" } as never, content_text: "Reading the config first.", timestamp: "2026-12-02T10:01:00Z" }),
+      ...call("bash", "a").map((entry) => ({ ...entry, event: { ...entry.event!, timestamp: "2026-12-02T10:01:00Z" } })),
+      item("assistant", { tool_name: "bash", tool_call_id: "b", tool_input_json: {}, tool_call_state: "completed", timestamp: "2026-12-02T10:01:00Z" }),
+    ];
+    expect(unsavedLive(held, saved)).toHaveLength(0);
   });
 });
 
