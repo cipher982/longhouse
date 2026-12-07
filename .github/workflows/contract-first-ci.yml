@@ -744,3 +744,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/yield_failed_main_run.py
+
+  attribute-failure:
+    # A red main run names its first failing commit and the sessions that shipped the suspects, in the run summary
+    # (scripts/ci/attribute_main_failure.py). Queued main runs are dropped for newer pushes, so the failing run is
+    # often not the run of the commit that broke it.
+    needs: [changes, validate, lifecycle, backend-shards, backend-tests, engine-tests, frontend-tests, ui-sweep, ios-tests, e2e-core, web-quality, model-smoke, small-checks]
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'failure')) }}
+    runs-on: ci-fast
+    name: "Attribute main failure"
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 1
+      - name: Name the first failing commit and its author session
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/attribute_main_failure.py

@@ -36,6 +36,8 @@ def make_repo(tmp: Path) -> tuple[Path, Path]:
     monitor.chmod(0o755)
     gate = work / "scripts/ci/prepush_gate.py"
     gate.write_text("#!/usr/bin/env python3\nimport os, sys\nprint('GATE-RAN', file=sys.stderr)\nsys.exit(int(os.environ.get('FAKE_GATE_EXIT', '0')))\n")
+    precheck = work / "scripts/ci/ship_precheck.py"
+    precheck.write_text("#!/usr/bin/env python3\nimport os, sys\nprint('PRECHECK-RAN', file=sys.stderr)\nsys.exit(int(os.environ.get('FAKE_PRECHECK_EXIT', '0')))\n")
     (work / "a.txt").write_text("a\n")
     git(work, "add", ".")
     git(work, "commit", "-m", "base")
@@ -173,6 +175,21 @@ def test_a_change_someone_already_landed_is_dropped_not_duplicated() -> None:
         assert result.returncode == 0, result.stderr
         assert git(bare, "rev-parse", "main") == tip, "nothing new to push"
         assert same
+
+
+def test_a_failing_precheck_refuses_the_push_and_the_override_is_logged() -> None:
+    with tempfile.TemporaryDirectory() as raw:
+        bare, work = make_repo(Path(raw))
+        sha = git(work, "rev-parse", "HEAD")
+        before = git(bare, "rev-parse", "main")
+        result = run_ship(work, "--sha", sha, env_extra={"FAKE_PRECHECK_EXIT": "1"})
+        assert result.returncode == 4 and "PRECHECK-RAN" in result.stderr, result.stderr
+        assert git(bare, "rev-parse", "main") == before and git(bare, "for-each-ref", "refs/ship/") == ""
+        result = run_ship(work, "--sha", sha, "--skip-precheck", "scratch proof", env_extra={"FAKE_PRECHECK_EXIT": "1"})
+        assert result.returncode == 0 and "PRECHECK SKIPPED" in result.stderr, result.stderr
+        assert git(bare, "rev-parse", "main") == sha
+        log = (work / ".git" / "ship-overrides.log").read_text()
+        assert sha in log and "scratch proof" in log
 
 
 if __name__ == "__main__":

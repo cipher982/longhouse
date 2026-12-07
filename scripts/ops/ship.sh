@@ -8,7 +8,7 @@ LOCK_DIR="$GIT_COMMON_DIR/longhouse-ship.lock"
 usage() {
   cat <<'EOF' >&2
 Usage: ship.sh [--sha <commit>] [--branch <branch>] [--require-clean] [--wait]
-               [--deadline-min N] [ship-monitor args...]
+               [--skip-precheck "<reason>"] [--deadline-min N] [ship-monitor args...]
 
 Pushes one exact commit SHA to the target branch and returns. A watcher on
 clifford (Sauron job longhouse-ship-watch) follows the SHA through CI, canary
@@ -16,6 +16,11 @@ deploy and Terminal Truth, reruns a failed run once and hands a second failure
 or a missed deadline to a background CI fixer session. The pushing session is
 done once the push stands. The push registers that watch as the ref
 refs/ship/<sha>/<session>/<pushed-epoch>/<deadline-epoch>.
+
+A push to main first runs scripts/ci/ship_precheck.py on the exact commit (ruff, public-surface scan,
+actionlint, rustfmt, the quick unit tests for the changed paths) and pushes nothing when it fails (exit 4).
+--skip-precheck "<reason>" overrides it; the reason is printed and appended to
+<git-common-dir>/ship-overrides.log with the sha, user and time.
 
 --wait (make ship WAIT=1) keeps the old behavior: stay in the foreground and
 follow the push-triggered runs with ship-monitor.py until a verdict.
@@ -30,6 +35,7 @@ BRANCH=""
 REQUIRE_CLEAN=0
 WAIT=0
 GATE=0
+SKIP_PRECHECK=""
 DEADLINE_MIN="${SHIP_DEADLINE_MIN:-60}"
 MONITOR_ARGS=()
 
@@ -59,6 +65,11 @@ while [[ $# -gt 0 ]]; do
       # Opt-in pre-flight: the CI lanes for this diff on the ci VM before the push (CI runs them after it anyway).
       GATE=1
       shift
+      ;;
+    --skip-precheck)
+      SKIP_PRECHECK="${2:-}"
+      if [[ -z "$SKIP_PRECHECK" ]]; then echo "ship: --skip-precheck needs a reason" >&2; exit 2; fi
+      shift 2
       ;;
     --no-gate)
       GATE=0
@@ -94,12 +105,30 @@ gate_first() {
     exit 4
   }
 }
+# Fast pre-push checks (scripts/ci/ship_precheck.py) on the exact commit, only for a push to main that is not
+# already there. Fails the ship before anything is pushed; --skip-precheck "<reason>" overrides and is logged.
+precheck_first() {
+  [[ "$BRANCH_FOR_GATE" == "main" ]] || return 0
+  git -C "$ROOT" fetch --quiet origin main
+  if git -C "$ROOT" merge-base --is-ancestor "$SHA" refs/remotes/origin/main; then return 0; fi
+  if [[ -n "$SKIP_PRECHECK" ]]; then
+    echo "ship: PRECHECK SKIPPED by override: $SKIP_PRECHECK" >&2
+    echo "$(date -u +%FT%TZ) ${SHA} user=$(id -un) session=${LONGHOUSE_MANAGED_SESSION_ID:-none} reason=${SKIP_PRECHECK}" \
+      >> "$GIT_COMMON_DIR/ship-overrides.log"
+    return 0
+  fi
+  python3 "$ROOT/scripts/ci/ship_precheck.py" --base origin/main --sha "$SHA" >&2 || {
+    echo "ship: pre-push checks failed; nothing was pushed. Fix and ship again, or override with ARGS='--skip-precheck \"<reason>\"'." >&2
+    exit 4
+  }
+}
 if [[ -z "$SHA" ]]; then
   echo "No explicit --sha supplied; defaulting to current HEAD. Shared-worktree agents should pass an exact SHA." >&2
   SHA="$(git -C "$ROOT" rev-parse HEAD)"
 fi
 SHA="$(git -C "$ROOT" rev-parse --verify "${SHA}^{commit}")"
 BRANCH_FOR_GATE="${BRANCH:-$(git -C "$ROOT" symbolic-ref --quiet --short HEAD || true)}"
+precheck_first
 gate_first
 
 while ! mkdir "$LOCK_DIR" 2>/dev/null; do

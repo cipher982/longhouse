@@ -85,8 +85,13 @@ A commit that spans lanes needs each lane run and verified on its own.
 2. Pick the task SHA: commit uncommitted work now, otherwise the latest commit
    that represents the task, even if already pushed.
 3. Run the focused tests for the changed behavior (a CSS change needs a web proof,
-   not engine tests). Pushes are not gated: CI runs every lane after the push and
-   a red main is fixed forward. Optional pre-flight on the `ci` VM:
+   not engine tests). `make ship` runs `scripts/ci/ship_precheck.py` on the exact commit
+   before any push to main (ruff format and check, rustfmt, public-surface scan,
+   actionlint, changed script tests, and the backend tests for the changed modules
+   when a docker daemon is up) and refuses the push with exit 4 on a failure. The
+   override is `ARGS='--skip-precheck "<reason>"'`; it is printed and appended to
+   `<git-common-dir>/ship-overrides.log`. The heavier CI lanes still run after the push
+   and a red main is fixed forward. Optional pre-flight on the `ci` VM:
    `make prepush-gate`, `make ship ARGS=--gate` or
    `LONGHOUSE_PREPUSH_GATE=run git push`. Real-provider cells: `make prove`
    (`zerg-testing`).
@@ -123,8 +128,13 @@ before `&&` (the pipe hides its exit status).
   to see whether CI passes. When `make ship` reports the queue SATURATED, batch
   commits. A rare `TLS handshake timeout` on a cube runner is usually the home
   WAN, not Longhouse (`control-plane/docs/runbooks/hosted-operations.md`).
-- A newer push supersedes a queued CI run and a waiting Release run; its release
-  ships your change too.
+- A newer push supersedes a queued CI run (a running one always finishes) and a
+  waiting Release run; its release ships your change too. When a release or proof needs
+  green CI on an exact SHA whose own run was dropped, `make ci-sha SHA=<full sha>` runs
+  full CI for it (a dispatched run on branch `ci-verify/<sha12>`; delete the branch after).
+- A red main run ends with an "Attribute main failure" job: the run summary names the
+  first failing commit, the last green one, and each suspect commit's author and the
+  session that shipped it (`scripts/ci/attribute_main_failure.py`).
 - A red main belongs to the CI fixer session the ship watch starts. If you are
   that fixer: fix forward with a new commit, or rerun
   (`gh run rerun --failed <run-id>`) when the failure is infrastructure (full
