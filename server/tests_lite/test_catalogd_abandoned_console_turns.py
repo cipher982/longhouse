@@ -19,8 +19,24 @@ def _at(delta: timedelta) -> str:
     return (NOW - delta).strftime("%Y-%m-%d %H:%M:%S.%f")
 
 
-def _seed(conn: sqlite3.Connection, name: str, *, state: str, age: timedelta, done_at: str | None = None) -> None:
+def _seed(
+    conn: sqlite3.Connection,
+    name: str,
+    *,
+    state: str,
+    age: timedelta,
+    done_at: str | None = None,
+    reported: timedelta | None = None,
+) -> None:
     at = _at(age)
+    if reported is not None:
+        # The runtime's own reports: the turn row is not written while a turn runs.
+        conn.execute(
+            "INSERT INTO live_runtime_state (runtime_key, session_id, run_id, provider, phase, phase_source, "
+            "last_runtime_signal_at, last_asserted_at, timeline_anchor_at, updated_at) "
+            "VALUES (?, ?, ?, 'codex', 'thinking', 'semantic', ?, ?, ?, ?)",
+            (f"codex:s-{name}", f"s-{name}", f"run-{name}", _at(reported), _at(reported), _at(reported), _at(reported)),
+        )
     conn.execute(
         "INSERT INTO live_session_catalog (session_id, provider, environment, started_at, last_activity_at, "
         "user_messages, assistant_messages, tool_calls, origin_kind, done_at, created_at, updated_at) "
@@ -62,12 +78,15 @@ def test_turns_dead_for_a_day_end_and_their_sessions_leave_open(tmp_path: Path) 
         _seed(conn, "dead_queued", state="queued", age=timedelta(days=100))
         _seed(conn, "already_done", state="active", age=timedelta(days=3), done_at=marked_done)
         _seed(conn, "running", state="active", age=timedelta(hours=2))
+        # Started two days ago and still reporting: a long run, not a dead one.
+        _seed(conn, "long_run", state="active", age=timedelta(days=2), reported=timedelta(minutes=1))
+        _seed(conn, "dead_reported", state="active", age=timedelta(days=3), reported=timedelta(days=2))
 
-    assert retire_abandoned_console_turns(engine, now=NOW) == 3
+    assert retire_abandoned_console_turns(engine, now=NOW) == 4
     assert retire_abandoned_console_turns(engine, now=NOW) == 0
 
     with sqlite3.connect(database) as conn:
-        for name in ("dead", "dead_queued", "already_done"):
+        for name in ("dead", "dead_queued", "already_done", "dead_reported"):
             state, terminal_at = _row(conn, "SELECT state, terminal_at FROM live_console_turns WHERE id = ?", f"turn-{name}")
             assert state == "failed" and terminal_at is not None, name
             assert _row(conn, "SELECT status FROM live_session_input_receipts WHERE id = ?", f"r-{name}") == ("failed",)
@@ -83,4 +102,6 @@ def test_turns_dead_for_a_day_end_and_their_sessions_leave_open(tmp_path: Path) 
         assert _row(conn, "SELECT state, terminal_at FROM live_console_turns WHERE id = ?", "turn-running") == ("active", None)
         assert _row(conn, "SELECT done_at FROM live_session_catalog WHERE session_id = ?", "s-running") == (None,)
         assert _row(conn, "SELECT ended_at FROM live_session_runs WHERE id = ?", "run-running") == (None,)
+        assert _row(conn, "SELECT state, terminal_at FROM live_console_turns WHERE id = ?", "turn-long_run") == ("active", None)
+        assert _row(conn, "SELECT ended_at FROM live_session_runs WHERE id = ?", "run-long_run") == (None,)
     engine.dispose()

@@ -907,8 +907,9 @@ def _drop_indexes_using_columns(connection: Connection, table_name: str, dropped
             connection.exec_driver_sql(f'DROP INDEX IF EXISTS "{index_name}"')
 
 
-# A Console turn nobody has advanced for this long belongs to a run that died
-# without reporting its end. Nothing else ever ends it.
+# A Console turn nobody has advanced, and whose runtime has not reported, for
+# this long belongs to a run that died without reporting its end. Nothing else
+# ever ends it.
 CONSOLE_TURN_ABANDONED_AFTER = timedelta(hours=24)
 _IN_FLIGHT_TURN_STATES = "('queued', 'starting', 'active', 'draining')"
 
@@ -939,6 +940,16 @@ def retire_abandoned_console_turns(engine: Engine, *, now: datetime | None = Non
             f"WHERE state IN {_IN_FLIGHT_TURN_STATES} AND terminal_at IS NULL "
             "AND COALESCE(updated_at, created_at) < :cutoff"
         )
+        if "live_runtime_state" in tables:
+            # A turn row is written only when the turn changes state, so a turn
+            # that runs for days (a fine-tuning agent woken by its own jobs) looks
+            # untouched. Its runtime still reports; a dead run's does not.
+            abandoned += (
+                " AND NOT EXISTS (SELECT 1 FROM live_runtime_state r "
+                "WHERE r.session_id = live_console_turns.session_id AND MAX("
+                "COALESCE(r.last_runtime_signal_at, ''), COALESCE(r.last_progress_at, ''), "
+                "COALESCE(r.last_asserted_at, '')) >= :cutoff)"
+            )
         found = connection.execute(text(f"SELECT EXISTS ({abandoned})"), {"cutoff": cutoff}).scalar()
         connection.rollback()
         if not found:
