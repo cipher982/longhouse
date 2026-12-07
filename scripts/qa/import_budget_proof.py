@@ -66,8 +66,21 @@ def text_pool() -> list[str]:
     return chunks
 
 
+def unique_png(png: bytes, rng: random.Random) -> bytes:
+    """The same screenshot with one pixel changed, so the host (which stores media once per content hash) counts it again."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    image = Image.open(BytesIO(png)).convert("RGB")
+    image.putpixel((0, 0), (rng.randrange(256), rng.randrange(256), rng.randrange(256)))
+    out = BytesIO()
+    image.save(out, format="PNG", compress_level=1)
+    return out.getvalue()
+
+
 def image_pool(image_dir: Path) -> list[bytes]:
-    images = [p.read_bytes() for p in sorted(image_dir.glob("*.png")) if p.stat().st_size > 150 * 1024]
+    images = [p.read_bytes() for p in sorted(image_dir.glob("*.png")) if 150 * 1024 < p.stat().st_size < 900 * 1024]
     if not images:
         raise SystemExit("no screenshots of at least 150 KB under .playwright-mcp/")
     return images
@@ -94,15 +107,14 @@ def build_fixture(home: Path, sessions: int, texts: list[str], images: list[byte
         lines: list[str] = []
         parent: str | None = None
         image_bytes = 0
-        with_images = rank % 3 == 0
+        with_images = rank % 2 == 0
         for turn in range(rng.randint(6, 12)):
             stamp = started + timedelta(seconds=turn * 20)
             content: Any = f"fixture rank={rank} age_days={age_days:.1f} turn={turn}\n{rng.choice(texts)}"
             if with_images and turn == 1:
                 blocks: list[dict[str, Any]] = [{"type": "text", "text": content}]
-                for _ in range(rng.randint(1, 3)):
-                    # Trailing bytes after IEND make each copy a distinct object (the host dedupes by hash).
-                    png = rng.choice(images) + rng.randbytes(16)
+                for _ in range(rng.randint(1, 2)):
+                    png = unique_png(rng.choice(images), rng)
                     image_bytes += len(png)
                     blocks.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(png).decode()}})
                 content = blocks
