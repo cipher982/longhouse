@@ -8,6 +8,8 @@ the paths the commit changed (merge-base of origin/main and the commit, never th
   ruff format + ruff check   changed Python under server/zerg and server/tests_lite
   rustfmt --check            changed Rust under engine/ (skipped when no rustfmt is installed)
   public-surface scan        always (0.05 s)
+  separation of duties       always: no commit in the push changes the verifier and the code it judges (CI refuses
+                             it after the push, and a landed commit cannot be split)
   actionlint                 changed .github/workflows files (it cannot read composite action.yml files)
   script tests               changed scripts/tests/*.test.py, run directly
   backend unit tests         changed tests_lite files plus tests_lite files naming a changed zerg module, at most
@@ -44,8 +46,7 @@ def git(*args: str) -> str:
     return result.stdout
 
 
-def changed_files(base: str, sha: str) -> list[str]:
-    mb = git("merge-base", base, sha).strip()
+def changed_files(mb: str, sha: str) -> list[str]:
     return [p for p in git("diff", "--name-only", "--diff-filter=ACMR", mb, sha).splitlines() if p]
 
 
@@ -90,7 +91,7 @@ def result(ok: bool, out: str) -> tuple[str, str]:
     return ("ok", "") if ok else ("FAIL", out)
 
 
-def build_checks(tree: Path, files: list[str], run_tests: bool) -> list[Check]:
+def build_checks(tree: Path, files: list[str], run_tests: bool, mb: str, sha: str) -> list[Check]:
     checks: list[Check] = []
     ruff = ["uv", "run", "--project", str(ROOT / "server"), "--extra", "dev", "ruff"]
     cfg = ["--config", str(ROOT / "server/pyproject.toml")]
@@ -110,6 +111,9 @@ def build_checks(tree: Path, files: list[str], run_tests: bool) -> list[Check]:
 
     scan = [sys.executable, "scripts/tests/public-surface-scan.test.py"]
     checks.append(("public-surface scan", lambda: result(*run(scan, tree))))
+
+    separation = [sys.executable, "scripts/ci/separation_of_duties.py", "check", "--base", mb, "--head", sha]
+    checks.append(("separation of duties", lambda: result(*run(separation, tree))))
 
     wf = matching(files, ".github/workflows/*.yml", ".github/workflows/*.yaml")
     if wf:
@@ -158,7 +162,8 @@ def _main(holder: list[Path]) -> int:
     ap.add_argument("--dry-run", action="store_true", help="list the checks and exit")
     args = ap.parse_args()
     sha = git("rev-parse", "--verify", f"{args.sha}^{{commit}}").strip()
-    files = changed_files(args.base, sha)
+    mb = git("merge-base", args.base, sha).strip()
+    files = changed_files(mb, sha)
     if not files:
         print("ship-precheck: no changed files against", args.base)
         return 0
@@ -171,7 +176,7 @@ def _main(holder: list[Path]) -> int:
             return 2
         tree = tree / "src"
         holder.append(tree)
-        checks = build_checks(tree, files, not args.no_tests)
+        checks = build_checks(tree, files, not args.no_tests, mb, sha)
         print(f"ship-precheck: {sha[:10]}, {len(files)} changed file(s), {len(checks)} check(s)")
         if args.dry_run:
             for name, _ in checks:
