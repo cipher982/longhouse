@@ -2061,6 +2061,34 @@ async def _link_directed_input_receipt(owner_id: int, directed_input: dict[str, 
     return updated if isinstance(updated, dict) else directed_input
 
 
+def _require_directed_input_target_allowed(source_session, target_session) -> None:
+    """A session may address peers on its own machine or in its own project.
+
+    Coordination authority is one session's token, and a prompt-injected agent
+    holds it. Without a boundary it could steer any of the owner's sessions on
+    any machine, including ones unrelated to its work. Peers on the same
+    machine, or working in the same project (the cross-machine coworker case),
+    stay reachable; everything else is refused. Replies skip this check: the
+    target already addressed the replier.
+    """
+
+    source_device = str(getattr(source_session, "device_id", "") or "").strip()
+    target_device = str(getattr(target_session, "device_id", "") or "").strip()
+    if source_device and source_device == target_device:
+        return
+    source_project = str(getattr(source_session, "project", "") or "").strip()
+    target_project = str(getattr(target_session, "project", "") or "").strip()
+    if source_project and source_project == target_project:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail={
+            "code": "directed_input_target_not_allowed",
+            "message": "A session can only send input to sessions on its own machine or in its own project.",
+        },
+    )
+
+
 async def _create_directed_input_for_actor(
     *,
     owner_id: int,
@@ -2078,6 +2106,8 @@ async def _create_directed_input_for_actor(
         raise catalog_read_unavailable(exc) from exc
     if target_session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target session not found")
+    if reply_to_id is None:
+        _require_directed_input_target_allowed(source_session, target_session)
     created = await _directed_input_call(
         "directed_input.create.v2",
         {

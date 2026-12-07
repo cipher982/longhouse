@@ -114,8 +114,8 @@ export default function SecurityPage() {
             session now: the catalog rows, the search index and its embeddings, the stored
             transcript bytes, images, and the older archive copy of each transcript. It then
             re-reads each store and reports it empty or names what is still there. This is a real
-            delete, not a flag that hides the session. Deleting a single session has no button yet;
-            email us from your account address and we run the same deletion within 7 days.
+            delete, not a flag that hides the session. Deleting a single session works the same way:
+            open it and choose Delete session in the session actions menu.
           </p>
           <p>
             Backups are the honest exception. We back the hosted database up off-site, encrypted,
@@ -136,7 +136,7 @@ export default function SecurityPage() {
             <li><strong>View</strong> - See your sessions and timeline data</li>
             <li><strong>Revoke</strong> - Revoke a machine's device tokens in Settings &rarr; Devices</li>
             <li><strong>Export</strong> - Download a zip of all your sessions in Settings &rarr; Your data. Only you can download it, and it is deleted after 24 hours</li>
-            <li><strong>Delete</strong> - Delete your whole account in Settings &rarr; Your data. For a single session, email <a href="mailto:support@longhouse.ai">support@longhouse.ai</a> from your account address and we run it</li>
+            <li><strong>Delete</strong> - Delete your whole account in Settings &rarr; Your data. For a single session, open it and choose Delete session in the session actions menu</li>
           </ul>
 
           <h2>Responsible Disclosure</h2>

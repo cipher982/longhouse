@@ -179,9 +179,10 @@ export default function PrivacyPage() {
               emptied, it says so and you can run the deletion again.
             </li>
             <li>
-              <strong>A single session</strong>: the app has no button for this yet. Email{" "}
-              <a href="mailto:support@longhouse.ai">support@longhouse.ai</a> from the address on the
-              account. We delete that session the same way and confirm back within 7 days.
+              <strong>A single session</strong>: open it and choose Delete session in the session
+              actions menu. We delete that session the same way, from every store, and also remove
+              any data exports you made, since each holds a copy. Files on your own machines are not
+              touched.
             </li>
             <li>
               <strong>Devices and share links</strong>: revoke device tokens under Settings, and

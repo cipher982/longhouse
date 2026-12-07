@@ -6,7 +6,6 @@ from typing import Literal
 
 from pydantic import Field
 
-from zerg.schemas.history_import import HistoryImportSnapshot
 from zerg.services.session_views import MachineSearchCoverage
 from zerg.services.session_views import MachineSearchLaneFailure
 from zerg.services.session_views import SessionResponse
@@ -24,11 +23,6 @@ class TimelineSessionCardResponse(UTCBaseModel):
     head_origin_label: str | None = Field(None, description="Origin label for the current writable head")
 
 
-class TimelineHistoryImportResponse(UTCBaseModel):
-    device_id: str
-    history_import: HistoryImportSnapshot
-
-
 class TimelineSessionsListResponse(UTCBaseModel):
     sessions: list[TimelineSessionCardResponse]
     total: int
@@ -40,7 +34,6 @@ class TimelineSessionsListResponse(UTCBaseModel):
     lanes: list[Literal["lexical", "dense"]] = Field(default_factory=list)
     degraded: list[MachineSearchLaneFailure] = Field(default_factory=list)
     coverage: MachineSearchCoverage | None = None
-    history_imports: list[TimelineHistoryImportResponse] = Field(default_factory=list)
 
 
 @dataclass(frozen=True)

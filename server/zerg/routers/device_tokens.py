@@ -43,6 +43,8 @@ from zerg.database import archive_database_is_read_only
 from zerg.database import live_store_configured
 from zerg.dependencies.auth import _auth_compat_db
 from zerg.dependencies.auth import get_current_user
+from zerg.dependencies.rate_limit import limit_per_account
+from zerg.dependencies.rate_limit import limit_per_ip
 from zerg.models.apns_device_registration import APNSDeviceRegistration
 from zerg.models.apns_live_activity_registration import APNSLiveActivityRegistration
 from zerg.models.device_token import DeviceToken
@@ -195,7 +197,12 @@ class APNSLiveActivityEndRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-@router.post("/tokens", response_model=CreateTokenResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/tokens",
+    response_model=CreateTokenResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(limit_per_account("device-token-mint", limit=10, window_seconds=600, caller_dependency=get_current_user))],
+)
 async def create_device_token(
     request: CreateTokenRequest,
     http_request: Request,
@@ -369,7 +376,12 @@ class ConnectCodeRedeemRequest(BaseModel):
     code_verifier: str = Field(..., pattern=r"^[A-Za-z0-9._~-]{43,128}$", description="RFC 7636 verifier")
 
 
-@router.post("/connect-codes", response_model=ConnectCodeResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/connect-codes",
+    response_model=ConnectCodeResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(limit_per_account("connect-code", limit=10, window_seconds=600, caller_dependency=get_current_user))],
+)
 async def create_connect_code(
     request: ConnectCodeRequest,
     http_request: Request,
@@ -396,7 +408,12 @@ async def create_connect_code(
     return ConnectCodeResponse(code=code, expires_in=CONNECT_CODE_TTL_SECONDS)
 
 
-@router.post("/connect-codes/redeem", response_model=CreateTokenResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/connect-codes/redeem",
+    response_model=CreateTokenResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(limit_per_ip("connect-redeem", limit=30, window_seconds=60))],
+)
 async def redeem_connect_code(
     request: ConnectCodeRedeemRequest,
     db: Session | None = Depends(_auth_compat_db),

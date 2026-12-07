@@ -71,11 +71,17 @@ async def send_error(
 
 
 async def handle_user_subscription(client_id: str, user_id: int, message_id: str, db: Session | None) -> None:
-    """Subscribe to user profile updates."""
+    """Subscribe to the caller's own profile updates.
+
+    The topic names a user, but the socket is already authenticated as one
+    user. Any other id (another account, or a non-positive id) is refused with
+    the same answer whether or not that account exists, so the topic is neither
+    a profile feed for someone else nor an existence oracle.
+    """
     topic = f"user:{user_id}"
-    if user_id <= 0:
-        await topic_manager.subscribe_to_topic(client_id, topic)
-        await send_subscribe_ack(client_id, message_id, [topic], send_to_client)
+    authenticated_id = topic_manager.client_users.get(client_id)
+    if authenticated_id is None or int(authenticated_id) != user_id or user_id <= 0:
+        await send_subscribe_error(client_id, message_id, "Not allowed to subscribe to this user", [topic], send_to_client, "FORBIDDEN")
         return
 
     principal = topic_manager.client_principals.get(client_id)

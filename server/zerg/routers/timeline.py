@@ -36,6 +36,8 @@ from zerg.dependencies.agents_auth import require_single_tenant
 from zerg.dependencies.browser_auth import get_current_browser_caller
 from zerg.dependencies.browser_auth import get_current_browser_caller_short_lived
 from zerg.dependencies.browser_auth import require_current_browser_user_short_lived
+from zerg.dependencies.rate_limit import enforce_account_limit
+from zerg.dependencies.rate_limit import limit_per_account
 from zerg.dependencies.request_db import no_request_db
 from zerg.middleware.request_timeout import ARCHIVE_READ_TIMEOUT_SECONDS
 from zerg.routers import agents_search as _search_router
@@ -48,10 +50,8 @@ from zerg.schemas.machines import RecentModel
 from zerg.schemas.machines import RecentModelsResponse
 from zerg.schemas.machines import WorkspaceSuggestion
 from zerg.schemas.machines import WorkspaceSuggestionsResponse
-from zerg.services.agent_heartbeat_health import machine_transport_health_from_catalog_rows
 from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.catalog_read_gateway import enrolled_machines
-from zerg.services.catalog_read_gateway import machine_heartbeats
 from zerg.services.catalog_read_gateway import machine_models
 from zerg.services.catalog_read_gateway import machine_workspaces
 from zerg.services.catalogd_supervisor import get_catalogd_client
@@ -95,7 +95,6 @@ from zerg.services.storage_v2_workspace import build_storage_v2_projection
 from zerg.services.storage_v2_workspace import build_storage_v2_workspace
 from zerg.services.storage_v2_workspace import read_storage_v2_event_bodies
 from zerg.services.storage_v2_workspace import transcript_revision as transcript_revision_of
-from zerg.services.timeline_session_listing import TimelineHistoryImportResponse
 from zerg.services.timeline_session_listing import TimelineSessionCardResponse
 from zerg.services.timeline_session_listing import TimelineSessionListParams
 from zerg.services.timeline_session_listing import TimelineSessionsListResponse
@@ -121,27 +120,6 @@ timeline_stream_router = APIRouter(
 )
 
 _SEARCH_RESULT_HYDRATION_BATCH_SIZE = 20
-_ACTIVE_HISTORY_IMPORT_STATES = frozenset({"importing", "paused", "backpressured", "blocked_source", "offline"})
-
-
-def _active_history_imports(*, owner_id: int, device_id: str | None) -> list[TimelineHistoryImportResponse]:
-    # The import notice is optional: a heartbeat read failure must not fail the timeline.
-    try:
-        payload = machine_heartbeats(
-            owner_id=owner_id,
-            device_id=device_id,
-            recent_after=None,
-            limit=100,
-        )
-    except CatalogReadError as exc:
-        logger.warning("timeline history import notice unavailable: %s", exc.code)
-        return []
-    summaries, _total = machine_transport_health_from_catalog_rows(payload.get("heartbeats", []), limit=100)
-    return [
-        TimelineHistoryImportResponse(device_id=summary.device_id, history_import=summary.history_import)
-        for summary in summaries
-        if summary.history_import.state in _ACTIVE_HISTORY_IMPORT_STATES
-    ]
 
 
 async def _search_storage_v2_timeline(
@@ -364,7 +342,11 @@ def list_browser_machine_models(
     )
 
 
-@router.get("/sessions/semantic", response_model=SemanticSearchResponse)
+@router.get(
+    "/sessions/semantic",
+    response_model=SemanticSearchResponse,
+    dependencies=[Depends(limit_per_account("browser-search", limit=120, window_seconds=60))],
+)
 async def semantic_search_timeline_sessions(
     response: Response = None,
     query: str = Query(..., description="Search query"),
@@ -404,7 +386,12 @@ async def semantic_search_timeline_sessions(
     return result
 
 
-@router.get("/recall/context", response_model=RecallContextResponse, response_model_exclude_none=True)
+@router.get(
+    "/recall/context",
+    response_model=RecallContextResponse,
+    response_model_exclude_none=True,
+    dependencies=[Depends(limit_per_account("browser-search", limit=120, window_seconds=60))],
+)
 async def recall_timeline_context(
     request: Request,
     ref: str = Query(...),
@@ -424,7 +411,12 @@ async def recall_timeline_context(
     )
 
 
-@router.get("/recall", response_model=RecallResponse, response_model_exclude_none=True)
+@router.get(
+    "/recall",
+    response_model=RecallResponse,
+    response_model_exclude_none=True,
+    dependencies=[Depends(limit_per_account("browser-search", limit=120, window_seconds=60))],
+)
 async def recall_timeline_sessions(
     request: Request,
     response: Response,
@@ -501,6 +493,8 @@ async def list_timeline_sessions(
     context_mode: str = Query("forensic", description="Context projection mode: forensic|active_context"),
     current_user=Depends(get_current_browser_caller),
 ):
+    if query:
+        enforce_account_limit("browser-search", current_user, limit=120, window_seconds=60)
     effective_limit = min(limit, 100)
     response.headers["X-Limit-Cap"] = "100"
     timing = ServerTimingRecorder(surface="timeline")
@@ -534,15 +528,6 @@ async def list_timeline_sessions(
                     params=params,
                     owner_id=int(current_user.owner_id),
                 )
-            result = result.model_copy(
-                update={
-                    "history_imports": await asyncio.to_thread(
-                        _active_history_imports,
-                        owner_id=int(current_user.owner_id),
-                        device_id=device_id,
-                    )
-                }
-            )
         timing.apply(response)
         return result
     except CatalogReadError as exc:
@@ -1147,7 +1132,10 @@ async def get_timeline_session_mobile_tail(
     }
 
 
-@router.get("/sessions/{session_id}/export")
+@router.get(
+    "/sessions/{session_id}/export",
+    dependencies=[Depends(limit_per_account("session-export", limit=30, window_seconds=60))],
+)
 async def export_timeline_session(
     session_id: UUID,
     branch_mode: str = Query("head", description="Branch projection mode for export: head|all"),

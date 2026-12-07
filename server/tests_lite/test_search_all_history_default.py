@@ -249,7 +249,6 @@ def test_timeline_sessions_search_defaults_to_all_history_without_explicit_days_
 
     monkeypatch.setattr(timeline._search_router, "search_session_matches", fake_search_session_matches)
     monkeypatch.setattr(timeline._search_router, "read_search_coverage", fake_read_search_coverage)
-    monkeypatch.setattr(timeline, "_active_history_imports", lambda **_kwargs: [])
 
     result = asyncio.run(
         timeline.list_timeline_sessions(
@@ -289,7 +288,6 @@ def test_timeline_sessions_search_explicit_range_still_narrows(monkeypatch):
 
     monkeypatch.setattr(timeline._search_router, "search_session_matches", fake_search_session_matches)
     monkeypatch.setattr(timeline._search_router, "read_search_coverage", fake_read_search_coverage)
-    monkeypatch.setattr(timeline, "_active_history_imports", lambda **_kwargs: [])
 
     asyncio.run(
         timeline.list_timeline_sessions(
@@ -324,7 +322,6 @@ def test_timeline_sessions_listing_keeps_default_window_without_a_query(monkeypa
         return TimelineSessionsListResponse(sessions=[], total=0, has_real_sessions=False)
 
     monkeypatch.setattr(timeline, "list_live_catalog_timeline", fake_list_live_catalog_timeline)
-    monkeypatch.setattr(timeline, "_active_history_imports", lambda **_kwargs: [])
 
     asyncio.run(
         timeline.list_timeline_sessions(

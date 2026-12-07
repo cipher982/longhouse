@@ -17,6 +17,7 @@ from starlette.types import Message
 from starlette.types import Receive
 from starlette.types import Scope
 from starlette.types import Send
+from zerg.auth.hosted import cookie_secure_for_scheme
 
 # Third-party origins the SPA really loads. Each one is here because the page
 # visibly breaks without it (verified 2026-09-16 on longhouse.ai, where this
@@ -104,7 +105,10 @@ class SecurityHeadersMiddleware:
                 add(b"x-content-type-options", b"nosniff")
                 add(b"x-frame-options", b"DENY")
                 add(b"referrer-policy", b"strict-origin-when-cross-origin")
-                if self.hsts and scope.get("scheme") == "https":
+                # Same test as the Secure cookie flag: https as the proxy reports
+                # it, or a hosted tenant (https-only) whose proxy hop the ASGI
+                # scope cannot see through. Caddy adds no HSTS of its own.
+                if self.hsts and cookie_secure_for_scheme(scope.get("scheme")):
                     add(b"strict-transport-security", b"max-age=31536000; includeSubDomains")
             await send(message)
 

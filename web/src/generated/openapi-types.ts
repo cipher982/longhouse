@@ -427,8 +427,10 @@ export interface paths {
          * @description Delete one of the caller's sessions from every store.
          *
          *     A caller who cannot prove ownership gets 404 whether the session never
-         *     existed, belongs to someone else, or was already deleted. Distinguishing
-         *     those would turn a guessed UUID into an existence oracle.
+         *     existed or belongs to someone else. Distinguishing those would turn a
+         *     guessed UUID into an existence oracle. A session the caller owns that was
+         *     already deleted answers 200 with ``already_deleted`` true, so a retry after
+         *     a partial failure finishes the job instead of failing.
          *
          *     Existing export archives are removed too: each is a full copy of the
          *     caller's transcripts, including this session.
@@ -10251,12 +10253,6 @@ export interface components {
              */
             border_tone: string;
         };
-        /** TimelineHistoryImportResponse */
-        TimelineHistoryImportResponse: {
-            /** Device Id */
-            device_id: string;
-            history_import: components["schemas"]["HistoryImportSnapshot"];
-        };
         /** TimelineSessionCardResponse */
         TimelineSessionCardResponse: {
             /**
@@ -10302,8 +10298,6 @@ export interface components {
             /** Degraded */
             degraded?: components["schemas"]["MachineSearchLaneFailure"][];
             coverage?: components["schemas"]["MachineSearchCoverage"] | null;
-            /** History Imports */
-            history_imports?: components["schemas"]["TimelineHistoryImportResponse"][];
         };
         /** TimelineStatusPresentationResponse */
         TimelineStatusPresentationResponse: {

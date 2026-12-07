@@ -88,6 +88,8 @@ import {
   type SessionResumeIntent,
 } from "@/shared/api/agents";
 import { errorDetails } from "@/shared/ui/errorDetails";
+import { useConfirm } from "@/shared/ui/confirm";
+import { deleteSession } from "@/shared/api/userData";
 import { ApiError, DEMO_READ_ONLY_MESSAGE } from "@/shared/api/base";
 import {
   countTimelineItems,
@@ -270,6 +272,8 @@ function SessionDetailWorkspaceRoute({
   const queryClient = useQueryClient();
   const { markDone, reopenSession } = useMarkSessionDone();
   const [hidingSession, setHidingSession] = useState(false);
+  const [deletingSession, setDeletingSession] = useState(false);
+  const confirm = useConfirm();
   const [markingDone, setMarkingDone] = useState(false);
   const railBesidePage = !useMediaQuery("(max-width: 767px)");
   const [resumeLoading, setResumeLoading] = useState(false);
@@ -377,6 +381,38 @@ function SessionDetailWorkspaceRoute({
   });
   const continuationTargets: SessionContinuationTarget[] =
     continuationTargetsData?.targets ?? [];
+
+  const handleDeleteSession = useCallback(async () => {
+    if (!session || deletingSession) return;
+    if (config.demoMode) {
+      toast(DEMO_READ_ONLY_MESSAGE);
+      return;
+    }
+    const confirmed = await confirm({
+      title: "Delete this session permanently?",
+      message:
+        "This removes the session's transcript, images and search entries from Longhouse. It also deletes any data export you made, because an export holds a copy. It cannot be undone. Files on your own machines are not touched, and backups expire on their normal schedule.",
+      confirmLabel: "Delete session",
+      cancelLabel: "Keep",
+      variant: "danger",
+    });
+    if (!confirmed) return;
+    setDeletingSession(true);
+    try {
+      const result = await deleteSession(session.id);
+      queryClient.invalidateQueries({ queryKey: ["agent-sessions"] });
+      if (result.complete) {
+        toast.success("Session deleted");
+      } else {
+        toast.error(`Session deleted, but some data is still in place: ${result.partial.join("; ")}`);
+      }
+      handleBack();
+    } catch (error) {
+      toast.error(error instanceof ApiError ? error.message : "Couldn't delete the session");
+    } finally {
+      setDeletingSession(false);
+    }
+  }, [confirm, deletingSession, handleBack, queryClient, session]);
 
   const handleResume = useCallback(async () => {
     if (!session || resumeLoading) return;
@@ -1085,6 +1121,15 @@ function SessionDetailWorkspaceRoute({
             disabled: hidingSession,
             testId: "session-visibility-button",
             onSelect: () => void handleTimelineVisibility(),
+          },
+          {
+            key: "delete",
+            label: deletingSession ? "Deleting…" : "Delete session…",
+            disabled: deletingSession,
+            danger: true,
+            opensDialog: true,
+            testId: "session-delete-menu-item",
+            onSelect: () => void handleDeleteSession(),
           },
         ]}
       />

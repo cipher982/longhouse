@@ -97,9 +97,8 @@ export default function TermsPage() {
           <h2>Data Retention and Deletion</h2>
           <p>
             We keep your sessions until you delete them. Nothing expires on a timer. You can delete
-            your whole account in Settings, on the Your data page. For a single session, email{" "}
-            <a href="mailto:support@longhouse.ai">support@longhouse.ai</a> from the account's email
-            address and we run it within 7 days.
+            your whole account in Settings, on the Your data page. To delete a single session, open it and choose Delete
+            session in the session actions menu.
           </p>
           <p>
             The deletion itself is immediate. It removes the data from the live service: the

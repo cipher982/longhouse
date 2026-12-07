@@ -21,6 +21,7 @@ import type { SessionStateFacts } from "@/shared/api/agents";
 import { BackgroundTaskRoster } from "../BackgroundTaskRoster";
 import SessionDetailPage from "../SessionDetailPage";
 import { servedShellText } from "@/shared/test/servedCallText";
+import { ConfirmProvider } from "@/shared/ui/confirm/ConfirmProvider";
 
 const workspaceMocks = vi.hoisted(() => ({
   useSessionWorkspace: vi.fn(),
@@ -32,6 +33,9 @@ const agentApiMocks = vi.hoisted(() => ({
   createSessionResumeIntent: vi.fn(),
   respondToPauseRequest: vi.fn(),
   setSessionDone: vi.fn(),
+}));
+const userDataMocks = vi.hoisted(() => ({
+  deleteSession: vi.fn(),
 }));
 const authMocks = vi.hoisted(() => ({
   useAuth: vi.fn(),
@@ -57,6 +61,11 @@ vi.mock("@/features/auth/auth", async (importOriginal) => {
     ...actual,
     useAuth: authMocks.useAuth,
   };
+});
+
+vi.mock("@/shared/api/userData", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/api/userData")>();
+  return { ...actual, deleteSession: userDataMocks.deleteSession };
 });
 
 vi.mock("@/shared/lib/clipboard", async (importOriginal) => {
@@ -309,12 +318,14 @@ function renderSessionDetailPage() {
 
   return render(
     <QueryClientProvider client={queryClient}>
-      <TestRouter initialEntries={["/timeline/session-codex"]}>
-        <Routes>
-          <Route path="/timeline/:sessionId" element={<SessionDetailPage />} />
-          <Route path="/timeline" element={<div>Timeline</div>} />
-        </Routes>
-      </TestRouter>
+      <ConfirmProvider>
+        <TestRouter initialEntries={["/timeline/session-codex"]}>
+          <Routes>
+            <Route path="/timeline/:sessionId" element={<SessionDetailPage />} />
+            <Route path="/timeline" element={<div>Timeline</div>} />
+          </Routes>
+        </TestRouter>
+      </ConfirmProvider>
     </QueryClientProvider>,
   );
 }
@@ -616,6 +627,60 @@ describe("SessionDetailPage", () => {
       expect(navigate).toHaveBeenCalledWith("/timeline/done", { replace: true, state: { from: "/timeline" } }),
     );
     navigateSpy.mockRestore();
+  });
+
+  describe("deleting a session", () => {
+    async function openDeleteConfirm(user: ReturnType<typeof userEvent.setup>) {
+      mockWorkspaceState({ session: makeSession(), model: buildTimelineModel([]) });
+      renderSessionDetailPage();
+      await user.click(screen.getByTestId("session-overflow-menu"));
+      await user.click(screen.getByTestId("session-delete-menu-item"));
+    }
+
+    it("asks first, says it is permanent, and calls the delete route on confirm", async () => {
+      const user = userEvent.setup();
+      userDataMocks.deleteSession.mockResolvedValue({
+        session_id: "session-codex",
+        already_deleted: false,
+        complete: true,
+        partial: [],
+        tiers: [],
+      });
+      await openDeleteConfirm(user);
+
+      expect(userDataMocks.deleteSession).not.toHaveBeenCalled();
+      expect(screen.getByText("Delete this session permanently?")).toBeInTheDocument();
+      expect(screen.getByText(/It cannot be undone/)).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Delete session" }));
+
+      await waitFor(() => expect(userDataMocks.deleteSession).toHaveBeenCalledWith("session-codex"));
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Session deleted"));
+    });
+
+    it("does nothing when the person keeps the session", async () => {
+      const user = userEvent.setup();
+      await openDeleteConfirm(user);
+      await user.click(screen.getByRole("button", { name: "Keep" }));
+      expect(userDataMocks.deleteSession).not.toHaveBeenCalled();
+    });
+
+    it("says so when some data was left behind instead of claiming success", async () => {
+      const user = userEvent.setup();
+      userDataMocks.deleteSession.mockResolvedValue({
+        session_id: "session-codex",
+        already_deleted: false,
+        complete: false,
+        partial: ["search index not emptied"],
+        tiers: [],
+      });
+      await openDeleteConfirm(user);
+      await user.click(screen.getByRole("button", { name: "Delete session" }));
+
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("search index not emptied")),
+      );
+      expect(toast.success).not.toHaveBeenCalledWith("Session deleted");
+    });
   });
 
   describe("branching an ended Helm session", () => {
@@ -1883,12 +1948,14 @@ function renderSessionDetailPageAt(
 
   return render(
     <QueryClientProvider client={queryClient}>
-      <TestRouter initialEntries={[initialEntry]}>
-        <Routes>
-          <Route path="/timeline/:sessionId" element={<SessionDetailPage />} />
-          <Route path="/timeline" element={<div>Timeline</div>} />
-        </Routes>
-      </TestRouter>
+      <ConfirmProvider>
+        <TestRouter initialEntries={[initialEntry]}>
+          <Routes>
+            <Route path="/timeline/:sessionId" element={<SessionDetailPage />} />
+            <Route path="/timeline" element={<div>Timeline</div>} />
+          </Routes>
+        </TestRouter>
+      </ConfirmProvider>
     </QueryClientProvider>,
   );
 }

@@ -179,7 +179,7 @@ export function buildFirstRunMachineFixture() {
   });
 
   return {
-    sessions: { sessions: cards, total: cards.length, has_real_sessions: true, history_imports: [] },
+    sessions: { sessions: cards, total: cards.length, has_real_sessions: true },
     filters: {
       projects: [...new Set(IMPORTED.map((spec) => spec.project))],
       providers: ["claude", "codex"],

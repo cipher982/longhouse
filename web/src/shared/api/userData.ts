@@ -43,6 +43,14 @@ export interface AccountDeletionResult {
   workspace_removal_detail: string;
 }
 
+export interface SessionDeletionResult {
+  session_id: string;
+  already_deleted: boolean;
+  complete: boolean;
+  partial: string[];
+  tiers: DeletionTier[];
+}
+
 export const TIER_LABELS: Record<string, string> = {
   live_catalog: "Session catalog",
   search_index: "Search index",
@@ -69,5 +77,12 @@ export function deleteAccount(confirmation: string): Promise<AccountDeletionResu
   return request<AccountDeletionResult>("/user-data/account", {
     method: "DELETE",
     body: JSON.stringify({ confirm: true, confirmation }),
+  });
+}
+
+/** Permanently delete one session from every store. Answers 200 with `already_deleted` on a repeat. */
+export function deleteSession(sessionId: string): Promise<SessionDeletionResult> {
+  return request<SessionDeletionResult>(`/user-data/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "DELETE",
   });
 }

@@ -35,6 +35,8 @@ from zerg.dependencies.agents_auth import require_single_tenant
 from zerg.dependencies.auth import _auth_compat_db
 from zerg.dependencies.auth import get_current_user
 from zerg.dependencies.browser_auth import get_current_browser_caller
+from zerg.dependencies.rate_limit import limit_per_account
+from zerg.dependencies.rate_limit import limit_per_ip
 from zerg.routers.device_tokens import revoke_all_owner_tokens
 from zerg.services import data_export
 from zerg.services.account_closure import request_workspace_removal
@@ -125,7 +127,11 @@ class AccountDeletionResponse(UTCBaseModel):
     workspace_removal_detail: str
 
 
-@router.delete("/sessions/{session_id}", response_model=SessionDeletionResponse)
+@router.delete(
+    "/sessions/{session_id}",
+    response_model=SessionDeletionResponse,
+    dependencies=[Depends(limit_per_account("session-delete", limit=120, window_seconds=60))],
+)
 async def delete_user_session(
     session_id: UUID,
     current_user=Depends(get_current_browser_caller),
@@ -133,8 +139,10 @@ async def delete_user_session(
     """Delete one of the caller's sessions from every store.
 
     A caller who cannot prove ownership gets 404 whether the session never
-    existed, belongs to someone else, or was already deleted. Distinguishing
-    those would turn a guessed UUID into an existence oracle.
+    existed or belongs to someone else. Distinguishing those would turn a
+    guessed UUID into an existence oracle. A session the caller owns that was
+    already deleted answers 200 with ``already_deleted`` true, so a retry after
+    a partial failure finishes the job instead of failing.
 
     Existing export archives are removed too: each is a full copy of the
     caller's transcripts, including this session.
@@ -160,7 +168,15 @@ async def delete_user_session(
     return SessionDeletionResponse(**asdict(report))
 
 
-@router.delete("/account", response_model=AccountDeletionResponse, dependencies=[Depends(_recent_login("delete your account"))])
+@router.delete(
+    "/account",
+    response_model=AccountDeletionResponse,
+    dependencies=[
+        Depends(limit_per_ip("account-delete", limit=10, window_seconds=600)),
+        Depends(_recent_login("delete your account")),
+        Depends(limit_per_account("account-delete", limit=5, window_seconds=600)),
+    ],
+)
 async def delete_user_account_data(
     body: AccountDeletionRequest,
     current_user=Depends(get_current_browser_caller),
@@ -257,7 +273,10 @@ def _export_response(item: data_export.ExportStatus) -> ExportStatusResponse:
     "/exports",
     response_model=ExportStatusResponse,
     status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[Depends(_recent_login("export your data"))],
+    dependencies=[
+        Depends(_recent_login("export your data")),
+        Depends(limit_per_account("export-start", limit=5, window_seconds=3600)),
+    ],
 )
 async def start_user_export(current_user=Depends(get_current_browser_caller)) -> ExportStatusResponse:
     """Start building a zip of everything the caller has. One runs at a time.
@@ -282,7 +301,10 @@ async def get_user_export(export_id: str, current_user=Depends(get_current_brows
     return _export_response(item)
 
 
-@router.get("/exports/{export_id}/download")
+@router.get(
+    "/exports/{export_id}/download",
+    dependencies=[Depends(limit_per_account("export-download", limit=20, window_seconds=600))],
+)
 async def download_user_export(export_id: str, current_user=Depends(get_current_browser_caller)) -> FileResponse:
     """The finished zip. Owner-only; gone once it expires (24 hours after it is ready)."""
     refuse_device_credential(current_user, action="download an export")
