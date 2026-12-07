@@ -11,6 +11,10 @@ proxy's address, so one stranger could spend everyone's allowance. Use a
 per-IP limit only on a route that is useless to the owner without it (a
 sign-in that hosted tenants refuse anyway); otherwise key on the caller's
 account or cookie.
+
+A server with sign-in disabled (local dev, test hosts, demo) has one account and
+no stranger to protect it from, so it applies no limits: a QA run that enrolls
+dozens of machines against one test host must not be refused.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from fastapi import Request
 from fastapi import status
 
 from zerg.auth.client_ip import get_client_ip
+from zerg.config import get_settings
 from zerg.dependencies.browser_auth import get_current_browser_caller
 
 # Ceiling on distinct keys per table, so a spoofed key space cannot grow memory.
@@ -50,6 +55,8 @@ def reset_rate_limits() -> None:
 
 def check_rate_limit(key: str, *, limit: int, window_seconds: float) -> int | None:
     """Count one hit for ``key``. Returns ``Retry-After`` seconds when over the limit, else None."""
+    if get_settings().auth_disabled:
+        return None
     now = time.monotonic()
     with _LOCK:
         table = _ACCOUNT_BUCKETS if ":acct:" in key else _CLIENT_BUCKETS

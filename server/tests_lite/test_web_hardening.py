@@ -169,10 +169,18 @@ def test_hsts_is_sent_on_a_hosted_tenant_behind_a_proxy_that_reports_http(monkey
 
 
 @pytest.fixture(autouse=True)
-def _fresh_buckets():
+def _fresh_buckets(monkeypatch):
+    # The test settings disable sign-in, which turns limits off; these tests run a signed-in server.
+    monkeypatch.setattr(rl, "get_settings", lambda: SimpleNamespace(auth_disabled=False))
     rl.reset_rate_limits()
     yield
     rl.reset_rate_limits()
+
+
+def test_a_server_without_sign_in_applies_no_limits(monkeypatch):
+    monkeypatch.setattr(rl, "get_settings", lambda: SimpleNamespace(auth_disabled=True))
+    for _ in range(5):
+        assert rl.check_rate_limit("open:acct:1", limit=1, window_seconds=60) is None
 
 
 def test_check_rate_limit_counts_a_sliding_window(monkeypatch):
