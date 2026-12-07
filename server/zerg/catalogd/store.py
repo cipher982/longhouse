@@ -1016,6 +1016,23 @@ def _create_console_turn_rows(
         .first()
     )
     source_path = _live_thread_source_path(orm, thread_id=thread.id, provider=session.provider)
+    carry_fork_provider_thread_id: str | None = None
+    carry_fork_session_id: str | None = None
+    carry_prompt_prefix: str | None = None
+    if resume_alias is None and str(getattr(thread, "branch_kind", "") or "") == "continuation":
+        # If turn 1 failed before the provider created a thread (for example
+        # cwd_not_found, timeout, or unauthenticated CLI), turn 2 must NOT
+        # silently start a blank session with no history or handoff brief.
+        prior_turn = (
+            orm.query(LiveConsoleTurn)
+            .filter(LiveConsoleTurn.thread_id == thread.id)
+            .order_by(LiveConsoleTurn.created_at.desc(), LiveConsoleTurn.id.desc())
+            .first()
+        )
+        if prior_turn is not None:
+            carry_fork_provider_thread_id = prior_turn.fork_from_provider_thread_id
+            carry_fork_session_id = prior_turn.fork_from_session_id
+            carry_prompt_prefix = prior_turn.provider_prompt_prefix
     receipt_id = receipt_id or str(uuid4())
     now = _as_aware_utc(created_at) or datetime.now(UTC)
     receipt = LiveSessionInputReceipt(
@@ -1048,6 +1065,9 @@ def _create_console_turn_rows(
         cwd=thread.cwd,
         model=model,
         resume_provider_thread_id=resume_alias.alias_value if resume_alias is not None else None,
+        fork_from_provider_thread_id=carry_fork_provider_thread_id,
+        fork_from_session_id=carry_fork_session_id,
+        provider_prompt_prefix=carry_prompt_prefix,
         created_at=now,
         updated_at=now,
     )

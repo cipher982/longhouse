@@ -1705,7 +1705,13 @@ async def create_session_continuation_endpoint(
             launch_surface=body.launch_surface,
         )
     except ConsoleTurnConflict as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "idempotency_conflict",
+                "message": "This continuation request was already sent with different settings.",
+            },
+        ) from exc
     except ConsoleTurnUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

@@ -163,6 +163,37 @@ pub(super) async fn execute_turn_start(
     }
     let launch_actor = payload_optional_string(payload, "launch_actor");
     let launch_surface = payload_optional_string(payload, "launch_surface");
+    let registry = default_turn_claim_registry().map_err(CommandError::command_failed)?;
+    // Fast read-only duplicate check BEFORE downloading up to 128 MiB of parent
+    // transcript or staging attachments, so reconciler retries of an already
+    // terminal/live run return immediately without re-staging.
+    if let Some(existing_claim) = registry
+        .peek(&run_id)
+        .map_err(CommandError::command_failed)?
+    {
+        if existing_claim.state == "terminal" {
+            let result = existing_claim.result.ok_or_else(|| CommandError {
+                code: "turn_claim_invalid".to_string(),
+                message: format!("terminal run {run_id} has no stored result"),
+            })?;
+            return Ok(terminal_result_with_payload(
+                result,
+                existing_claim.terminal_event.as_ref(),
+            ));
+        }
+        if existing_claim.state == "spawned" {
+            let inventory = crate::process_identity::try_collect_process_facts_by_pid();
+            if matches!(
+                crate::console_adapter::claim_liveness(&existing_claim, inventory.as_ref()),
+                crate::console_adapter::ClaimLiveness::Live
+            ) {
+                return existing_claim.result.ok_or_else(|| CommandError {
+                    code: "turn_claim_invalid".to_string(),
+                    message: format!("spawned run {run_id} has no stored result"),
+                });
+            }
+        }
+    }
     // Each invocation gets an opaque UUID-only scope. The run id remains the
     // cleanup/claim key; embedding it here would exceed the path-component
     // limit once the per-invocation UUID is appended.
@@ -242,7 +273,6 @@ pub(super) async fn execute_turn_start(
             fork_stage.cleanup_now();
         }
     };
-    let registry = default_turn_claim_registry().map_err(CommandError::command_failed)?;
     let claim_started = std::time::Instant::now();
     match registry
         .claim(

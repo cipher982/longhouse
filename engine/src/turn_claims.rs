@@ -376,6 +376,21 @@ impl TurnClaimRegistry {
         Self { root }
     }
 
+    /// Read-only check for an existing run claim without creating or mutating one.
+    pub fn peek(&self, run_id: &str) -> Result<Option<TurnClaim>> {
+        validate_id(run_id, "run_id")?;
+        let path = self.claim_path(run_id);
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let claim: TurnClaim = serde_json::from_slice(&bytes)
+                    .with_context(|| format!("parsing turn claim {}", path.display()))?;
+                Ok(Some(claim))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err).with_context(|| format!("reading turn claim {}", path.display())),
+        }
+    }
+
     pub fn claim(
         &self,
         run_id: &str,

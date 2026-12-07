@@ -117,6 +117,7 @@ final class SessionViewModel: ObservableObject {
     @Published var lastCreatedWasContinuation = false
     @Published var continuationTargets: [SessionContinuationTarget] = []
     @Published var selectedContinuationTargetId: String? = nil
+    @Published var selectedContinuationMachineName: String = ""
     @Published var selectedContinuationCwd: String = ""
     @Published var isContinuing = false
     @Published var continuationErrorMessage: String?
@@ -972,6 +973,19 @@ final class SessionViewModel: ObservableObject {
         return continuationTargets.first { $0.deviceId == id && !$0.isOrigin && $0.providerAvailable }
     }
 
+    var isRelocationSelected: Bool {
+        selectedContinuationTargetId != nil
+    }
+
+    var relocatedTargetUnavailableReason: String? {
+        guard let id = selectedContinuationTargetId, selectedContinuationTarget == nil else { return nil }
+        if let matching = continuationTargets.first(where: { $0.deviceId == id && !$0.isOrigin }) {
+            return matching.unavailableReason ?? "\(matching.machineName) is offline or unavailable"
+        }
+        let label = selectedContinuationMachineName.isEmpty ? id : selectedContinuationMachineName
+        return "\(label) is offline or unavailable"
+    }
+
     var otherAvailableContinuationTargets: [SessionContinuationTarget] {
         continuationTargets.filter { !$0.isOrigin && $0.providerAvailable }
     }
@@ -981,13 +995,15 @@ final class SessionViewModel: ObservableObject {
         do {
             let response = try await api.sessionContinuationTargets(id: sessionId)
             continuationTargets = response.targets
+            // Do NOT silently clear selectedContinuationTargetId when the chosen
+            // machine goes offline; stay relocated with Continue disabled until
+            // the user explicitly taps Reset or picks another machine.
             if let selectedId = selectedContinuationTargetId,
-               !response.targets.contains(where: { $0.deviceId == selectedId && !$0.isOrigin && $0.providerAvailable }) {
-                selectedContinuationTargetId = nil
-                selectedContinuationCwd = ""
+               let matching = response.targets.first(where: { $0.deviceId == selectedId && !$0.isOrigin }) {
+                selectedContinuationMachineName = matching.machineName
             }
         } catch {
-            // Best-effort: never block viewing or in-place sending.
+            // Best-effort: keep any previously loaded targets intact.
         }
     }
 
@@ -998,6 +1014,7 @@ final class SessionViewModel: ObservableObject {
         }
         guard target.providerAvailable else { return }
         selectedContinuationTargetId = target.deviceId
+        selectedContinuationMachineName = target.machineName
         selectedContinuationCwd = target.defaultCwd.isEmpty ? "~" : target.defaultCwd
         continuationErrorMessage = nil
     }
@@ -1009,6 +1026,7 @@ final class SessionViewModel: ObservableObject {
 
     func resetContinuationTarget() {
         selectedContinuationTargetId = nil
+        selectedContinuationMachineName = ""
         selectedContinuationCwd = ""
         continuationErrorMessage = nil
         continuationAttempt = nil
@@ -1049,6 +1067,7 @@ final class SessionViewModel: ObservableObject {
             )
             continuationAttempt = nil
             selectedContinuationTargetId = nil
+            selectedContinuationMachineName = ""
             selectedContinuationCwd = ""
             lastCreatedWasContinuation = true
             branchedSessionId = created.sessionId

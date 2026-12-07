@@ -957,9 +957,10 @@ class LaunchMixin:
                 child_provider_config: dict[str, Any] = {}
                 if isinstance(parent_provider_config.get("effort"), str):
                     child_provider_config["effort"] = parent_provider_config["effort"]
-                effective_model = requested_model or (
-                    parent_provider_config.get("model") if isinstance(parent_provider_config.get("model"), str) else None
-                )
+                # Do not blindly inherit the origin machine's model across devices;
+                # use only an explicit model override so "Default" in the UI runs
+                # the target machine's own default model.
+                effective_model = requested_model
                 if effective_model:
                     child_provider_config["model"] = effective_model
 
@@ -1059,6 +1060,168 @@ class LaunchMixin:
                         message=receipt.text,
                         client_request_id=client_request_id,
                         provider_config=json.dumps(child_provider_config, sort_keys=True),
+                        model=turn.model,
+                    ),
+                }
+            except BaseException:
+                orm.rollback()
+                raise
+            finally:
+                orm.close()
+        return result
+
+    def lookup_continuation_by_request_id(self, *, data: dict[str, Any]) -> dict[str, Any]:
+        """Look up an existing continuation by `(owner_id, parent_session_id, client_request_id)`.
+
+        Runs before live target readiness checks or default_cwd guessing so an
+        idempotent client retry returns the existing child cleanly even if the
+        target machine later went offline or recent workspaces shifted.
+        """
+        parent_session_id = str(data["parent_session_id"])
+        owner_id = int(data["owner_id"])
+        client_request_id = str(data["client_request_id"])
+        target_device_id = str(data.get("target_device_id") or "").strip()
+        explicit_cwd = str(data.get("target_cwd") or "").strip() or None
+        message = str(data.get("message") or "")
+
+        with self.engine.connect() as connection:
+            orm = Session(bind=connection)
+            try:
+                existing = (
+                    orm.query(LiveSessionInputReceipt, LiveSessionThread)
+                    .join(LiveSessionThread, LiveSessionThread.session_id == LiveSessionInputReceipt.session_id)
+                    .filter(
+                        LiveSessionInputReceipt.owner_id == owner_id,
+                        LiveSessionInputReceipt.client_request_id == client_request_id,
+                        LiveSessionThread.parent_session_id == parent_session_id,
+                    )
+                    .first()
+                )
+                if existing is None:
+                    return {"found": False}
+                receipt, child_thread = existing
+                turn = orm.query(LiveConsoleTurn).filter(LiveConsoleTurn.receipt_id == receipt.id).first()
+                if turn is None:
+                    return {"found": False}
+                cwd_matches = explicit_cwd is None or str(child_thread.cwd or "") == explicit_cwd
+                exact = receipt.text == message and str(child_thread.device_id or "") == target_device_id and cwd_matches
+                replay = _live_console_turn_dto(
+                    turn,
+                    message=receipt.text,
+                    client_request_id=receipt.client_request_id,
+                    provider_config=child_thread.provider_config_json,
+                    model=turn.model,
+                    reporting_turn_ids=_console_turns_with_reporting_run(orm, [turn], observed_at=datetime.now(UTC)),
+                )
+                return {
+                    "found": True,
+                    "idempotency_conflict": not exact,
+                    "session_id": child_thread.session_id,
+                    "thread_id": child_thread.id,
+                    "target_device_id": str(child_thread.device_id or ""),
+                    "target_cwd": str(child_thread.cwd or "~"),
+                    "mechanism": "native_fork" if getattr(turn, "fork_from_session_id", None) else "handoff_brief",
+                    "turn": replay if exact else None,
+                }
+            finally:
+                orm.close()
+
+    def fallback_continuation_to_brief(self, *, data: dict[str, Any]) -> dict[str, Any]:
+        """Enqueue a handoff-brief retry turn on a continuation child whose native fork failed staging."""
+        session_id = str(data["session_id"])
+        owner_id = int(data["owner_id"])
+        message = str(data["message"])
+        provider_prompt_prefix = str(data["provider_prompt_prefix"])
+        client_request_id = str(data["client_request_id"])
+        now = data["created_at"]
+
+        with _write_transaction(self.engine) as connection:
+            orm = Session(bind=connection, join_transaction_mode="create_savepoint", expire_on_commit=False)
+            try:
+                session = orm.get(LiveSessionCatalog, session_id)
+                if session is None or not session.primary_thread_id:
+                    orm.rollback()
+                    return {"found": False}
+                if not self._session_explicitly_belongs_to_owner(connection, session_id=session_id, owner_id=owner_id):
+                    orm.rollback()
+                    return {"found": False}
+                thread = orm.get(LiveSessionThread, str(session.primary_thread_id))
+                if thread is None:
+                    orm.rollback()
+                    return {"found": False}
+                # Ensure any prior starting turn (e.g. failed native_fork staging)
+                # is closed before inserting the fallback handoff_brief turn.
+                stale_turns = (
+                    orm.query(LiveConsoleTurn)
+                    .filter(
+                        LiveConsoleTurn.thread_id == thread.id,
+                        LiveConsoleTurn.state == "starting",
+                    )
+                    .all()
+                )
+                for stale in stale_turns:
+                    stale.state = "failed"
+                    stale.updated_at = now
+                    stale.terminal_at = now
+                orm.flush()
+                thread_provider_config = _decode_json_object(thread.provider_config_json)
+                model = thread_provider_config.get("model") if isinstance(thread_provider_config.get("model"), str) else None
+                receipt_id = str(uuid4())
+                turn_id = str(uuid4())
+                run_id = str(uuid4())
+                receipt = LiveSessionInputReceipt(
+                    id=receipt_id,
+                    owner_id=owner_id,
+                    session_id=session_id,
+                    thread_id=thread.id,
+                    provider=session.provider,
+                    device_id=thread.device_id,
+                    client_request_id=client_request_id,
+                    intent="auto",
+                    status="delivering",
+                    text=message,
+                    delivery_request_id=run_id,
+                    created_at=now,
+                    updated_at=now,
+                )
+                turn = LiveConsoleTurn(
+                    id=turn_id,
+                    session_id=session_id,
+                    thread_id=thread.id,
+                    receipt_id=receipt_id,
+                    run_id=run_id,
+                    state="starting",
+                    provider=session.provider,
+                    device_id=thread.device_id,
+                    cwd=thread.cwd,
+                    model=model,
+                    resume_provider_thread_id=None,
+                    fork_from_provider_thread_id=None,
+                    fork_from_session_id=None,
+                    provider_prompt_prefix=provider_prompt_prefix,
+                    created_at=now,
+                    updated_at=now,
+                )
+                orm.add_all([receipt, turn])
+                orm.add(
+                    LiveSessionRun(
+                        id=run_id,
+                        thread_id=thread.id,
+                        provider=session.provider,
+                        host_id=thread.device_id,
+                        cwd=thread.cwd,
+                        launch_origin="console_turn",
+                        started_at=now,
+                    )
+                )
+                orm.commit()
+                result = {
+                    "found": True,
+                    "turn": _live_console_turn_dto(
+                        turn,
+                        message=receipt.text,
+                        client_request_id=client_request_id,
+                        provider_config=thread.provider_config_json,
                         model=turn.model,
                     ),
                 }

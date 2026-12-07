@@ -1884,6 +1884,7 @@ async def read_storage_v2_session_raw(
     session_id: UUID,
     response: Response,
     cursor: str | None = Query(None, description="Exclusive source-ordered raw-object cursor"),
+    max_objects: int = Query(1, ge=1, le=64, description="Maximum raw objects to batch per export page"),
     _auth: DeviceToken | object | None = Depends(verify_agents_caller),
     _single: None = Depends(require_single_tenant),
 ) -> dict[str, object]:
@@ -1929,7 +1930,7 @@ async def read_storage_v2_session_raw(
                     "session_id": str(session_id),
                     "owner_id": str(owner_value),
                     "after_source_key": after_source_key,
-                    "limit": 1,
+                    "limit": max_objects,
                 },
             )
     except (CatalogUnavailable, CatalogRemoteError) as exc:
@@ -1957,70 +1958,92 @@ async def read_storage_v2_session_raw(
             "v": 2,
             "session_id": str(session_id),
             "object": None,
+            "objects": [],
             "records": [],
             "next_cursor": None,
             "has_more": False,
         }
         timing.apply(response)
         return result
-    item = objects[0]
-    if not isinstance(item, dict):
-        raise _http_error(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "raw_manifest_invalid",
-            "The catalog returned an invalid raw-object row.",
-        )
+
+    page_max_bytes = 4 * 1024 * 1024
     workers = get_raw_object_worker_pool()
+    object_metas: list[dict[str, object]] = []
+    exported_records: list[dict[str, object]] = []
+    last_cursor: RawExportCursor | None = None
+    total_compressed_bytes = 0
+    total_record_bytes = 0
+    consumed = 0
     try:
         with timing.span("raw_object_read"):
-            decoded = await workers.read(str(item["object_path"]), str(item["object_hash"]), str(item["tenant_id"]))
-        spec = decoded.spec
-        if (
-            spec.session_id != session_id
-            or decoded.envelope_id != item.get("envelope_id")
-            or decoded.object_hash != item.get("object_hash")
-        ):
-            raise ValueError("raw object does not match its catalog manifest")
-        object_cursor = RawExportCursor(
-            session_id=session_id,
-            machine_id=spec.machine_id,
-            provider=spec.provider,
-            opaque_source_id=spec.opaque_source_id,
-            source_epoch=spec.source_epoch,
-            range_start=spec.range_start,
-            envelope_id=decoded.envelope_id,
-        )
+            for item in objects:
+                if not isinstance(item, dict):
+                    raise _http_error(
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        "raw_manifest_invalid",
+                        "The catalog returned an invalid raw-object row.",
+                    )
+                decoded = await workers.read(str(item["object_path"]), str(item["object_hash"]), str(item["tenant_id"]))
+                spec = decoded.spec
+                if (
+                    spec.session_id != session_id
+                    or decoded.envelope_id != item.get("envelope_id")
+                    or decoded.object_hash != item.get("object_hash")
+                ):
+                    raise ValueError("raw object does not match its catalog manifest")
+                item_bytes = sum(len(record.data) for record in spec.records)
+                if consumed > 0 and total_record_bytes + item_bytes > page_max_bytes:
+                    break
+                object_metas.append(
+                    {
+                        "envelope_id": decoded.envelope_id,
+                        "machine_id": spec.machine_id,
+                        "provider": spec.provider,
+                        "opaque_source_id": spec.opaque_source_id,
+                        "source_epoch": str(spec.source_epoch),
+                        "range_kind": spec.range_kind,
+                        "range_start": spec.range_start,
+                        "range_end": spec.range_end,
+                        "provenance_kind": spec.provenance_kind,
+                    }
+                )
+                for record in spec.records:
+                    exported_records.append(
+                        {"source_position": record.source_position, "data_b64": base64.b64encode(record.data).decode("ascii")}
+                    )
+                last_cursor = RawExportCursor(
+                    session_id=session_id,
+                    machine_id=spec.machine_id,
+                    provider=spec.provider,
+                    opaque_source_id=spec.opaque_source_id,
+                    source_epoch=spec.source_epoch,
+                    range_start=spec.range_start,
+                    envelope_id=decoded.envelope_id,
+                )
+                total_compressed_bytes += int(item.get("compressed_size") or 0)
+                total_record_bytes += item_bytes
+                consumed += 1
+                if total_record_bytes >= page_max_bytes:
+                    break
     except (KeyError, TypeError, ValueError, RawObjectCorruptError, RawObjectWorkerError) as exc:
         raise _http_error(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "raw_read_failed",
             "The immutable raw object could not be verified.",
         ) from exc
-    has_more = manifest.get("objects_truncated") is True
+    has_more = (consumed < len(objects)) or (manifest.get("objects_truncated") is True)
     from zerg.metrics import product_read_bytes
     from zerg.metrics import product_read_objects
 
-    product_read_objects.labels("raw_export", "raw").observe(1)
-    product_read_bytes.labels("raw_export", "raw").observe(int(item.get("compressed_size") or 0))
+    product_read_objects.labels("raw_export", "raw").observe(consumed)
+    product_read_bytes.labels("raw_export", "raw").observe(total_compressed_bytes)
     result = {
         "v": 2,
         "session_id": str(session_id),
-        "object": {
-            "envelope_id": decoded.envelope_id,
-            "machine_id": spec.machine_id,
-            "provider": spec.provider,
-            "opaque_source_id": spec.opaque_source_id,
-            "source_epoch": str(spec.source_epoch),
-            "range_kind": spec.range_kind,
-            "range_start": spec.range_start,
-            "range_end": spec.range_end,
-            "provenance_kind": spec.provenance_kind,
-        },
-        "records": [
-            {"source_position": record.source_position, "data_b64": base64.b64encode(record.data).decode("ascii")}
-            for record in spec.records
-        ],
-        "next_cursor": raw_export_cursor_token(object_cursor) if has_more else None,
+        "object": object_metas[0] if object_metas else None,
+        "objects": object_metas,
+        "records": exported_records,
+        "next_cursor": raw_export_cursor_token(last_cursor) if (has_more and last_cursor is not None) else None,
         "has_more": has_more,
     }
     timing.apply(response)

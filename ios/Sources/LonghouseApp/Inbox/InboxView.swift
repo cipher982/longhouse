@@ -238,7 +238,7 @@ struct TimelineView: View {
                         path.append(SessionRoute(sessionId: childSessionId, fallbackTitle: "Subagent"))
                     },
                     onOpenSession: { newSessionId in
-                        path.append(SessionRoute(sessionId: newSessionId, fallbackTitle: "Bug report"))
+                        path.append(SessionRoute(sessionId: newSessionId, fallbackTitle: "Session"))
                     }
                 )
             }

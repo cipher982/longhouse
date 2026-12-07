@@ -34,7 +34,8 @@ pub fn wrap_continuation_prompt(prefix: &str, user_message: &str) -> String {
             CONTINUATION_CTX_CLOSE,
             "&lt;/longhouse_continuation_context&gt;",
         )
-        .replace(CONTINUATION_MSG_OPEN, "&lt;longhouse_user_message&gt;");
+        .replace(CONTINUATION_MSG_OPEN, "&lt;longhouse_user_message&gt;")
+        .replace(CONTINUATION_MSG_CLOSE, "&lt;/longhouse_user_message&gt;");
     format!(
         "{CONTINUATION_CTX_OPEN}\n{}\n{CONTINUATION_CTX_CLOSE}\n{CONTINUATION_MSG_OPEN}\n{user_message}\n{CONTINUATION_MSG_CLOSE}",
         safe_inner.trim()

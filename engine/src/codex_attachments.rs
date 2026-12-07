@@ -258,7 +258,7 @@ pub async fn fetch_one_into(
 /// the root and every level below it must be this user's own private
 /// directory (`config::ensure_private_dir`), so another local user cannot
 /// pre-create or swap any of them.
-fn create_dir_owner_only(dir: &std::path::Path) -> Result<()> {
+pub(crate) fn create_dir_owner_only(dir: &std::path::Path) -> Result<()> {
     create_dir_owner_only_under(&tmp_root(), dir)
 }
 

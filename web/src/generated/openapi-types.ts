@@ -16269,6 +16269,8 @@ export interface operations {
             query?: {
                 /** @description Exclusive source-ordered raw-object cursor */
                 cursor?: string | null;
+                /** @description Maximum raw objects to batch per export page */
+                max_objects?: number;
             };
             header?: never;
             path: {

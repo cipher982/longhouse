@@ -816,7 +816,63 @@ export function SessionChat({
   const isStalled = isActivityStalled(activity, activityNowMs);
   const isManagedLocal = chatMode === "managed_local";
   const [selectedTargetDeviceId, setSelectedTargetDeviceId] = useState<string | null>(null);
+  const [selectedTargetLabel, setSelectedTargetLabel] = useState<string>("");
   const [selectedTargetCwd, setSelectedTargetCwd] = useState<string>("");
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+  const continuationAttemptKey = `longhouse:continuation-attempt:${session.id}`;
+  const readStoredContinuationAttempt = useCallback((): {
+    text: string;
+    deviceId: string;
+    cwd: string;
+    id: string;
+  } | null => {
+    try {
+      const raw = window.sessionStorage.getItem(continuationAttemptKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as {
+        text?: unknown;
+        deviceId?: unknown;
+        cwd?: unknown;
+        id?: unknown;
+      };
+      if (
+        typeof parsed.text === "string" &&
+        typeof parsed.deviceId === "string" &&
+        typeof parsed.cwd === "string" &&
+        typeof parsed.id === "string"
+      ) {
+        return {
+          text: parsed.text,
+          deviceId: parsed.deviceId,
+          cwd: parsed.cwd,
+          id: parsed.id,
+        };
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return null;
+  }, [continuationAttemptKey]);
+  const writeStoredContinuationAttempt = useCallback(
+    (attempt: { text: string; deviceId: string; cwd: string; id: string } | null) => {
+      try {
+        if (attempt) {
+          window.sessionStorage.setItem(continuationAttemptKey, JSON.stringify(attempt));
+        } else {
+          window.sessionStorage.removeItem(continuationAttemptKey);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [continuationAttemptKey],
+  );
   const continuationAttemptRef = useRef<{
     text: string;
     deviceId: string;
@@ -827,18 +883,27 @@ export function SessionChat({
     () => continuationTargets.filter((target) => !target.is_origin && target.provider_available),
     [continuationTargets],
   );
-  const selectedContinuationTarget = useMemo(() => {
+  const matchingSelectedTarget = useMemo(() => {
     if (!selectedTargetDeviceId) return null;
     return (
       continuationTargets.find(
-        (target) =>
-          target.device_id === selectedTargetDeviceId &&
-          !target.is_origin &&
-          target.provider_available,
+        (target) => target.device_id === selectedTargetDeviceId && !target.is_origin,
       ) ?? null
     );
   }, [continuationTargets, selectedTargetDeviceId]);
-  const isRelocatedTarget = Boolean(selectedContinuationTarget);
+  const selectedContinuationTarget =
+    matchingSelectedTarget && matchingSelectedTarget.provider_available
+      ? matchingSelectedTarget
+      : null;
+  // Relocation is an explicit user choice: if the chosen machine goes offline
+  // or becomes unavailable, stay relocated with send disabled rather than
+  // silently reverting to the origin session.
+  const isRelocatedTarget = Boolean(selectedTargetDeviceId);
+  const relocatedTargetUnavailableReason =
+    isRelocatedTarget && !selectedContinuationTarget
+      ? matchingSelectedTarget?.unavailable_reason ||
+        `${matchingSelectedTarget?.machine_name || selectedTargetLabel || selectedTargetDeviceId} is offline or unavailable`
+      : null;
   const isOriginComposerDisabled = Boolean(composerDisabledReason);
   const isComposerDisabled = isRelocatedTarget ? false : isOriginComposerDisabled;
   const attachImagesEnabled =
@@ -882,6 +947,7 @@ export function SessionChat({
     setPendingApprovalConfirm(false);
     setApprovalConfirmedForSession(false);
     setSelectedTargetDeviceId(null);
+    setSelectedTargetLabel("");
     setSelectedTargetCwd("");
     continuationAttemptRef.current = null;
   }, [session.id]);
@@ -893,7 +959,10 @@ export function SessionChat({
       setMachinePopoverOpen(false);
     };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") setMachinePopoverOpen(false);
+      if (event.key === "Escape") {
+        setMachinePopoverOpen(false);
+        requestAnimationFrame(() => composerTextareaRef.current?.focus());
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -2337,9 +2406,11 @@ export function SessionChat({
   // tab's view of the turn can be stale, so it never picks the semantic;
   // following up after the turn is only the explicit secondary action.
   const primaryIntent = "auto" as const;
-  // Primary send is blocked when there's no available action.
-  const isSendBlocked =
-    !isRelocatedTarget && isSendLocked && !canSteerNow && !canFollowUpNow;
+  // Primary send is blocked when there's no available action or the chosen
+  // relocation target dropped offline.
+  const isSendBlocked = isRelocatedTarget
+    ? Boolean(relocatedTargetUnavailableReason)
+    : isSendLocked && !canSteerNow && !canFollowUpNow;
   // Attachment-only sends and follow-ups are valid in place; cross-device
   // continuation requires text because staged images do not transfer.
   const hasComposerContent = isRelocatedTarget
@@ -2403,6 +2474,87 @@ export function SessionChat({
     primaryIntent,
   ]);
 
+  const executeContinuationSend = useCallback(async () => {
+    if (!selectedContinuationTarget) return;
+    const message = draft.trim();
+    if (!message || isSubmitting || isComposerDisabled || isSendBlocked) return;
+    const targetDeviceId = selectedContinuationTarget.device_id;
+    const targetCwd =
+      selectedTargetCwd.trim() || selectedContinuationTarget.default_cwd || "~";
+    const existingAttempt =
+      continuationAttemptRef.current ?? readStoredContinuationAttempt();
+    if (
+      existingAttempt?.text === message &&
+      existingAttempt?.deviceId === targetDeviceId &&
+      existingAttempt?.cwd === targetCwd
+    ) {
+      continuationAttemptRef.current = existingAttempt;
+    } else {
+      continuationAttemptRef.current = {
+        text: message,
+        deviceId: targetDeviceId,
+        cwd: targetCwd,
+        id: crypto.randomUUID(),
+      };
+      writeStoredContinuationAttempt(continuationAttemptRef.current);
+    }
+    const attempt = continuationAttemptRef.current;
+    setIsSubmitting(true);
+    setError(null);
+    setPendingApprovalConfirm(false);
+    setMachinePopoverOpen(false);
+    try {
+      const created = await createSessionContinuation(session.id, {
+        target_device_id: targetDeviceId,
+        target_cwd: targetCwd,
+        message,
+        client_request_id: attempt.id,
+        model: selectedModel.trim() || undefined,
+      });
+      continuationAttemptRef.current = null;
+      writeStoredContinuationAttempt(null);
+      try {
+        window.sessionStorage.removeItem(`longhouse:composer-draft:${session.id}`);
+      } catch {
+        // Ignore storage errors
+      }
+      if (!isMountedRef.current) return;
+      setDraft("");
+      setSelectedTargetDeviceId(null);
+      setSelectedTargetLabel("");
+      setSelectedTargetCwd("");
+      onContinued?.(created.session_id);
+    } catch (caught: unknown) {
+      void queryClient.invalidateQueries({
+        queryKey: ["session-continuation-targets", session.id],
+      });
+      if (!isMountedRef.current) return;
+      setError(
+        caught instanceof ApiError
+          ? caught.message
+          : `Couldn't continue on ${selectedContinuationTarget.machine_name}`,
+      );
+    } finally {
+      if (isMountedRef.current) {
+        setIsSubmitting(false);
+      }
+    }
+  }, [
+    draft,
+    isComposerDisabled,
+    isSendBlocked,
+    isSubmitting,
+    onContinued,
+    queryClient,
+    readStoredContinuationAttempt,
+    selectedContinuationTarget,
+    selectedModel,
+    selectedTargetCwd,
+    session.id,
+    setDraft,
+    writeStoredContinuationAttempt,
+  ]);
+
   const handleSend = useCallback(
     async (e: FormEvent) => {
       e.preventDefault();
@@ -2414,52 +2566,14 @@ export function SessionChat({
       if (isSubmitting || isComposerDisabled || isSendBlocked) return;
       if (composerAttachments.isCompressing) return;
 
-      if (selectedContinuationTarget) {
-        if (!message) return;
-        const targetDeviceId = selectedContinuationTarget.device_id;
-        const targetCwd =
-          selectedTargetCwd.trim() || selectedContinuationTarget.default_cwd || "~";
-        if (
-          continuationAttemptRef.current?.text !== message ||
-          continuationAttemptRef.current?.deviceId !== targetDeviceId ||
-          continuationAttemptRef.current?.cwd !== targetCwd
-        ) {
-          continuationAttemptRef.current = {
-            text: message,
-            deviceId: targetDeviceId,
-            cwd: targetCwd,
-            id: crypto.randomUUID(),
-          };
+      if (isRelocatedTarget) {
+        if (!selectedContinuationTarget || !message) return;
+        if (needsHeadlessApprovalConfirm) {
+          setMachinePopoverOpen(false);
+          setPendingApprovalConfirm(true);
+          return;
         }
-        const attempt = continuationAttemptRef.current;
-        setIsSubmitting(true);
-        setError(null);
-        setMachinePopoverOpen(false);
-        try {
-          const created = await createSessionContinuation(session.id, {
-            target_device_id: targetDeviceId,
-            target_cwd: targetCwd,
-            message,
-            client_request_id: attempt.id,
-            model: selectedModel.trim() || undefined,
-          });
-          continuationAttemptRef.current = null;
-          setDraft("");
-          setSelectedTargetDeviceId(null);
-          setSelectedTargetCwd("");
-          onContinued?.(created.session_id);
-        } catch (caught: unknown) {
-          void queryClient.invalidateQueries({
-            queryKey: ["session-continuation-targets", session.id],
-          });
-          setError(
-            caught instanceof ApiError
-              ? caught.message
-              : `Couldn't continue on ${selectedContinuationTarget.machine_name}`,
-          );
-        } finally {
-          setIsSubmitting(false);
-        }
+        await executeContinuationSend();
         return;
       }
 
@@ -2475,17 +2589,13 @@ export function SessionChat({
       composerAttachments.attachments,
       composerAttachments.isCompressing,
       draft,
+      executeContinuationSend,
       isComposerDisabled,
+      isRelocatedTarget,
       isSendBlocked,
       isSubmitting,
       needsHeadlessApprovalConfirm,
-      onContinued,
-      queryClient,
       selectedContinuationTarget,
-      selectedModel,
-      selectedTargetCwd,
-      session.id,
-      setDraft,
       submitComposerNow,
     ],
   );
@@ -2500,8 +2610,12 @@ export function SessionChat({
     }
     setApprovalConfirmedForSession(true);
     setPendingApprovalConfirm(false);
-    void submitComposerNow();
-  }, [rememberSkipApproval, submitComposerNow]);
+    if (isRelocatedTarget) {
+      void executeContinuationSend();
+    } else {
+      void submitComposerNow();
+    }
+  }, [executeContinuationSend, isRelocatedTarget, rememberSkipApproval, submitComposerNow]);
 
   const handleComposerPaste = useCallback(
     (e: React.ClipboardEvent) => {
@@ -3293,19 +3407,27 @@ export function SessionChat({
     null;
   const targetMachineOnline = session.capabilities?.target_machine_online;
   const activeMachineName =
-    selectedContinuationTarget?.machine_name || targetMachineName;
+    selectedContinuationTarget?.machine_name ||
+    (isRelocatedTarget
+      ? matchingSelectedTarget?.machine_name || selectedTargetLabel || selectedTargetDeviceId
+      : targetMachineName);
   const activeMachineOnline = selectedContinuationTarget
     ? selectedContinuationTarget.online
-    : targetMachineOnline;
+    : isRelocatedTarget
+      ? Boolean(matchingSelectedTarget?.online)
+      : targetMachineOnline;
   const showMachineChip = hasComposerToolbar && Boolean(activeMachineName);
   const hasMultipleMachineTargets = continuationTargets.length > 1;
   const resetContinuationTarget = useCallback(() => {
     setSelectedTargetDeviceId(null);
+    setSelectedTargetLabel("");
     setSelectedTargetCwd("");
     continuationAttemptRef.current = null;
+    writeStoredContinuationAttempt(null);
+    setPendingApprovalConfirm(false);
     selectedModelChoiceRef.current = { sessionId: session.id, explicit: false };
     setSelectedModel(session.selected_model?.trim() ?? "");
-  }, [session.id, session.selected_model]);
+  }, [session.id, session.selected_model, writeStoredContinuationAttempt]);
   const selectContinuationTarget = useCallback(
     (target: SessionContinuationTarget) => {
       if (target.is_origin) {
@@ -3315,6 +3437,7 @@ export function SessionChat({
       }
       if (!target.provider_available) return;
       setSelectedTargetDeviceId(target.device_id);
+      setSelectedTargetLabel(target.machine_name);
       setSelectedTargetCwd(target.default_cwd || "~");
       selectedModelChoiceRef.current = { sessionId: session.id, explicit: true };
       setSelectedModel("");
@@ -3688,7 +3811,7 @@ export function SessionChat({
           )
         ) : (
           <>
-            {selectedContinuationTarget ? (
+            {isRelocatedTarget ? (
               <div
                 className="session-continuation-banner"
                 data-testid="session-continuation-banner"
@@ -3698,14 +3821,22 @@ export function SessionChat({
                   role="status"
                   aria-live="polite"
                 >
-                  Continues on <strong>{selectedContinuationTarget.machine_name}</strong>
-                  {" · "}
-                  <code>{selectedTargetCwd || selectedContinuationTarget.default_cwd}</code>
-                  {" · "}
-                  {selectedContinuationTarget.mechanism === "native_fork"
-                    ? "full history"
-                    : "handoff brief"}
-                  {isSessionExecuting ? " · origin running (forks current state)" : ""}
+                  {selectedContinuationTarget ? (
+                    <>
+                      Continues on <strong>{selectedContinuationTarget.machine_name}</strong>
+                      {" · "}
+                      <code>{selectedTargetCwd || selectedContinuationTarget.default_cwd}</code>
+                      {" · "}
+                      {selectedContinuationTarget.mechanism === "native_fork"
+                        ? "full history"
+                        : "handoff brief"}
+                      {isSessionExecuting ? " · origin running (forks current state)" : ""}
+                    </>
+                  ) : (
+                    <>
+                      <strong>{activeMachineName}</strong> unavailable ({relocatedTargetUnavailableReason}). Pick another machine or Reset.
+                    </>
+                  )}
                 </span>
                 <div className="session-continuation-banner__actions">
                   <button
@@ -3718,7 +3849,7 @@ export function SessionChat({
                       setMachinePopoverOpen(true);
                     }}
                   >
-                    Folder
+                    {selectedContinuationTarget ? "Folder" : "Switch"}
                   </button>
                   <button
                     type="button"
@@ -3755,7 +3886,7 @@ export function SessionChat({
                 data-testid="session-approval-confirm"
               >
                 <div className="session-approval-confirm__title">
-                  Run on {targetMachineName || "this machine"} without approval prompts?
+                  Run on {activeMachineName || "this machine"} without approval prompts?
                 </div>
                 <p className="session-approval-confirm__copy">
                   Your terminal run asked before running commands. Continuing from the app runs headless with auto-approve.
@@ -3768,7 +3899,7 @@ export function SessionChat({
                     onClick={handleConfirmHeadlessSend}
                     data-testid="session-approval-confirm-send"
                   >
-                    Send on {targetMachineName || "machine"}
+                    Send on {activeMachineName || "machine"}
                   </Button>
                   {onOpenResume ? (
                     <Button

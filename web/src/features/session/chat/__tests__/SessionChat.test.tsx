@@ -5886,4 +5886,131 @@ describe("SessionChat composer status", () => {
     await user.click(screen.getByTestId("session-continuation-reset"));
     expect(screen.getByTestId("session-continue-on-workstation")).toBeTruthy();
   });
+
+  it("stays locked relocated when target goes offline and prompts headless approval on ask-mode relocation", async () => {
+    const user = userEvent.setup();
+    const sentPaths: Array<{ path: string; body: Record<string, unknown> }> = [];
+    requestMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (path.endsWith("/continuations") && init?.method === "POST") {
+        sentPaths.push({ path, body: JSON.parse(String(init.body ?? "{}")) as Record<string, unknown> });
+        return Promise.resolve({
+          session_id: "sess-child-approved",
+          thread_id: "thread-child-approved",
+          turn_id: "turn-child-approved",
+          run_id: "run-child-approved",
+          state: "active",
+          created: true,
+          mechanism: "native_fork",
+          target_device_id: "workstation",
+          target_machine_name: "workstation",
+          target_cwd: "/home/example/git/app",
+        });
+      }
+      if (path.endsWith("/input") && init?.method === "POST") {
+        sentPaths.push({ path, body: JSON.parse(String(init.body ?? "{}")) as Record<string, unknown> });
+        return Promise.resolve({ status: "sent" });
+      }
+      return Promise.resolve([]);
+    });
+
+    const onlineTargets = [
+      {
+        device_id: "laptop",
+        machine_name: "laptop",
+        online: true,
+        is_origin: true,
+        mechanism: "in_place" as const,
+        default_cwd: "/Users/example/git/app",
+        workspaces: ["/Users/example/git/app"],
+        provider_available: true,
+        unavailable_reason: null,
+      },
+      {
+        device_id: "workstation",
+        machine_name: "workstation",
+        online: true,
+        is_origin: false,
+        mechanism: "native_fork" as const,
+        default_cwd: "/home/example/git/app",
+        workspaces: ["/home/example/git/app"],
+        provider_available: true,
+        unavailable_reason: null,
+      },
+    ];
+    const offlineWorkstationTargets = [
+      onlineTargets[0],
+      {
+        ...onlineTargets[1],
+        online: false,
+        provider_available: false,
+        unavailable_reason: "Machine is offline",
+      },
+    ];
+
+    const askModeSession = makeSession({
+      id: "sess-ask-mode-relocate",
+      provider: "claude",
+      device_id: "laptop",
+      cwd: "/Users/example/git/app",
+      capabilities: {
+        composer_enabled: true,
+        input_mode: "live_send",
+        target_machine_name: "laptop",
+        target_machine_online: true,
+        continuation_escalates_approval: true,
+      },
+    });
+    window.localStorage.removeItem("longhouse.skipHeadlessApprovalConfirm");
+
+    const view = renderSessionChat({
+      chatMode: "managed_local",
+      session: askModeSession,
+      continuationTargets: onlineTargets,
+    });
+
+    // Pick workstation, then workstation drops offline on a target refresh.
+    await user.click(screen.getByTestId("session-machine-chip"));
+    await user.click(screen.getByTestId("session-machine-option-workstation"));
+
+    view.rerender(
+      <QueryClientProvider client={view.queryClient}>
+        <SessionChat
+          chatMode="managed_local"
+          session={askModeSession}
+          continuationTargets={offlineWorkstationTargets}
+          onOutboxChange={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+
+    // Must stay relocated with Continue disabled (NEVER silently fall back to origin!).
+    expect(screen.getByTestId("session-continuation-banner")).toHaveTextContent(
+      "workstation unavailable (Machine is offline). Pick another machine or Reset.",
+    );
+    const textbox = screen.getByRole("textbox", { name: "Next instruction" });
+    await user.type(textbox, "Run migration");
+    const continueBtn = screen.getByRole("button", { name: /continue/i });
+    expect(continueBtn).toBeDisabled();
+    expect(sentPaths).toHaveLength(0);
+
+    // Workstation comes back online: ask-mode session must prompt headless approval naming workstation.
+    view.rerender(
+      <QueryClientProvider client={view.queryClient}>
+        <SessionChat
+          chatMode="managed_local"
+          session={askModeSession}
+          continuationTargets={onlineTargets}
+          onOutboxChange={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    const confirmCard = screen.getByTestId("session-approval-confirm");
+    expect(confirmCard).toHaveTextContent("Run on workstation without approval prompts?");
+    expect(sentPaths).toHaveLength(0);
+
+    await user.click(screen.getByTestId("session-approval-confirm-send"));
+    await waitFor(() => expect(sentPaths).toHaveLength(1));
+    expect(sentPaths[0].path).toBe("/sessions/sess-ask-mode-relocate/continuations");
+  });
 });

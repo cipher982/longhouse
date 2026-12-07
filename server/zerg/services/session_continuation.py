@@ -488,7 +488,9 @@ async def _load_parent_events_for_brief(*, session_id: UUID, owner_id: int) -> t
 
 def _target_workspaces_for_machine(owner_id: int, device_id: str) -> list[dict[str, Any]]:
     try:
-        payload = machine_workspaces(owner_id=owner_id, device_id=device_id, limit=8, days_back=180)
+        # Query beyond the UI chip cap (8) so older checkouts of the parent's
+        # git_repo on the target machine still match instead of falling back to ~.
+        payload = machine_workspaces(owner_id=owner_id, device_id=device_id, limit=50, days_back=180)
     except CatalogReadError:
         return []
     items = payload.get("workspaces")
@@ -543,7 +545,6 @@ async def list_continuation_targets(
     for entry in entries:
         is_origin = bool(origin_clean and entry.device_id == origin_clean)
         workspace_rows = _target_workspaces_for_machine(owner_id, entry.device_id) if (entry.online or is_origin) else []
-        workspace_paths = tuple(str(row["cwd"]).strip() for row in workspace_rows if str(row.get("cwd") or "").strip())
 
         launchable_providers = {option.provider for option in entry.launch.providers}
         unavailable_by_provider = {item.provider: item.remediation or item.reason for item in entry.launch.unavailable_providers}
@@ -565,6 +566,20 @@ async def list_continuation_targets(
                 origin_project=origin_project,
                 target_workspaces=workspace_rows,
             )
+
+        seen_paths: set[str] = set()
+        workspace_paths_list: list[str] = []
+        if default_cwd and default_cwd != "~":
+            seen_paths.add(default_cwd)
+            workspace_paths_list.append(default_cwd)
+        for row in workspace_rows:
+            candidate = str(row.get("cwd") or "").strip()
+            if candidate and candidate not in seen_paths:
+                seen_paths.add(candidate)
+                workspace_paths_list.append(candidate)
+            if len(workspace_paths_list) >= 8:
+                break
+        workspace_paths = tuple(workspace_paths_list)
 
         targets.append(
             ContinuationTarget(
@@ -638,6 +653,94 @@ async def create_continuation_with_first_turn(
     if origin_device_id and target_device == origin_device_id.strip():
         raise ConsoleTurnUnavailable("already_on_machine", "This session already runs on that machine")
 
+    explicit_cwd = (target_cwd or "").strip()
+    if explicit_cwd:
+        validate_target_cwd(explicit_cwd)
+
+    # Check for an existing idempotent continuation BEFORE live online/readiness
+    # checks or default_cwd guessing, so a retry after the target sleeps (or
+    # after recent workspaces shift) returns the existing child cleanly.
+    try:
+        existing_lookup = await catalog.call(
+            "session.continuation.lookup.v2",
+            {
+                "lookup": {
+                    "parent_session_id": str(parent_session_id),
+                    "owner_id": int(owner_id),
+                    "client_request_id": client_request_id,
+                    "target_device_id": target_device,
+                    "target_cwd": explicit_cwd or None,
+                    "message": message,
+                }
+            },
+        )
+    except Exception:
+        existing_lookup = None
+
+    if isinstance(existing_lookup, Mapping) and existing_lookup.get("found") is True:
+        if existing_lookup.get("idempotency_conflict") is True:
+            raise ConsoleTurnConflict("client_request_id was reused with different message or target")
+        replay_turn = dict(existing_lookup.get("turn") or {})
+        replay_session_id = UUID(str(existing_lookup["session_id"]))
+        replay_thread_id = UUID(str(existing_lookup["thread_id"]))
+        replay_turn_id = UUID(str(replay_turn["turn_id"]))
+        replay_run_id = UUID(str(replay_turn["run_id"])) if replay_turn.get("run_id") else None
+        replay_mechanism: ContinuationMechanism = "native_fork" if existing_lookup.get("mechanism") == "native_fork" else "handoff_brief"
+        replay_cwd = str(existing_lookup.get("target_cwd") or explicit_cwd or "~")
+        replay_machine_name = target_device
+        target_online_for_replay = False
+        try:
+            replay_enrollments = enrolled_machines(owner_id).get("enrollments", [])
+            replay_entries = build_machines_directory(
+                owner_id=owner_id,
+                enrollments=replay_enrollments,
+                provider_order=recent_provider_order(owner_id),
+                registry=control,
+            )
+            replay_entry = next((entry for entry in replay_entries if entry.device_id == target_device), None)
+            if replay_entry is not None:
+                replay_machine_name = replay_entry.machine_name
+                target_online_for_replay = bool(replay_entry.online)
+        except CatalogReadError:
+            pass
+        should_redispatch = (
+            target_online_for_replay
+            and replay_run_id is not None
+            and str(replay_turn.get("state") or "") in {"queued", "starting"}
+            and replay_turn.get("is_fresh") is True
+        )
+        if should_redispatch:
+            dispatched_replay = await dispatch_catalog_claimed_turn(
+                owner_id=owner_id,
+                turn=replay_turn,
+                client=catalog,
+                registry=control,
+            )
+            return CreatedContinuation(
+                session_id=replay_session_id,
+                thread_id=replay_thread_id,
+                turn_id=replay_turn_id,
+                run_id=dispatched_replay.run_id or replay_run_id,
+                state=dispatched_replay.state,
+                created=False,
+                mechanism=replay_mechanism,
+                target_device_id=target_device,
+                target_machine_name=replay_machine_name,
+                target_cwd=replay_cwd,
+            )
+        return CreatedContinuation(
+            session_id=replay_session_id,
+            thread_id=replay_thread_id,
+            turn_id=replay_turn_id,
+            run_id=replay_run_id,
+            state=str(replay_turn.get("state") or "queued"),
+            created=False,
+            mechanism=replay_mechanism,
+            target_device_id=target_device,
+            target_machine_name=replay_machine_name,
+            target_cwd=replay_cwd,
+        )
+
     try:
         enrollments = enrolled_machines(owner_id).get("enrollments", [])
     except CatalogReadError as exc:
@@ -649,6 +752,11 @@ async def create_continuation_with_first_turn(
         provider_order=recent_provider_order(owner_id),
         registry=control,
     )
+    resolved_origin_machine_name = origin_machine_name
+    if origin_device_id and (not resolved_origin_machine_name or resolved_origin_machine_name == origin_device_id):
+        origin_entry = next((entry for entry in entries if entry.device_id == origin_device_id.strip()), None)
+        if origin_entry is not None:
+            resolved_origin_machine_name = origin_entry.machine_name
     target_entry = next((entry for entry in entries if entry.device_id == target_device), None)
     if target_entry is None:
         raise ConsoleTurnUnavailable("target_machine_not_found", f"Machine {target_device} is not enrolled")
@@ -665,7 +773,6 @@ async def create_continuation_with_first_turn(
             f"{target_entry.machine_name} does not support {normalized_provider} Console turns",
         )
 
-    explicit_cwd = (target_cwd or "").strip()
     if explicit_cwd:
         resolved_cwd = validate_target_cwd(explicit_cwd)
     else:
@@ -691,7 +798,7 @@ async def create_continuation_with_first_turn(
         if selected == "native_fork":
             return build_relocation_note(
                 parent_session_id=parent_session_id,
-                origin_machine=origin_machine_name or origin_device_id,
+                origin_machine=resolved_origin_machine_name or origin_device_id,
                 origin_cwd=origin_cwd,
                 target_machine=target_entry.machine_name,
                 target_cwd=resolved_cwd,
@@ -704,7 +811,7 @@ async def create_continuation_with_first_turn(
         )
         return build_handoff_brief(
             parent_session_id=parent_session_id,
-            origin_machine=origin_machine_name or origin_device_id,
+            origin_machine=resolved_origin_machine_name or origin_device_id,
             origin_cwd=origin_cwd,
             target_machine=target_entry.machine_name,
             target_cwd=resolved_cwd,
@@ -782,6 +889,46 @@ async def create_continuation_with_first_turn(
 
     note_provider_launched(int(owner_id), normalized_provider)
     dispatched = await dispatch_catalog_claimed_turn(owner_id=owner_id, turn=turn, client=catalog, registry=control)
+    if effective_mechanism == "native_fork" and dispatched.state == "failed" and dispatched.error_code == "fork_stage_failed":
+        logger.warning(
+            "Native fork staging failed for parent=%s child=%s; falling back to handoff_brief",
+            parent_session_id,
+            child_session_id,
+        )
+        fallback_prefix = await _build_prefix("handoff_brief")
+        fallback_result = await catalog.call(
+            "session.continuation.fallback_brief.v2",
+            {
+                "fallback": {
+                    "session_id": str(child_session_id),
+                    "owner_id": int(owner_id),
+                    "message": message,
+                    "provider_prompt_prefix": fallback_prefix,
+                    "client_request_id": f"{client_request_id}:brief",
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                }
+            },
+        )
+        fallback_turn = dict(fallback_result.get("turn") or {})
+        if fallback_result.get("found") is True and fallback_turn.get("run_id"):
+            dispatched_fallback = await dispatch_catalog_claimed_turn(
+                owner_id=owner_id,
+                turn=fallback_turn,
+                client=catalog,
+                registry=control,
+            )
+            return CreatedContinuation(
+                session_id=child_session_id,
+                thread_id=child_thread_id,
+                turn_id=UUID(str(fallback_turn["turn_id"])),
+                run_id=dispatched_fallback.run_id or UUID(str(fallback_turn["run_id"])),
+                state=dispatched_fallback.state,
+                created=created,
+                mechanism="handoff_brief",
+                target_device_id=target_device,
+                target_machine_name=target_entry.machine_name,
+                target_cwd=resolved_cwd,
+            )
     return CreatedContinuation(
         session_id=child_session_id,
         thread_id=child_thread_id,

@@ -260,6 +260,9 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     let onStop: () async -> Void
     let continuationTargets: [SessionContinuationTarget]
     let selectedContinuationTarget: SessionContinuationTarget?
+    let selectedContinuationTargetId: String?
+    let selectedContinuationMachineName: String
+    let relocatedTargetUnavailableReason: String?
     let selectedContinuationCwd: String
     let continuationErrorMessage: String?
     let onSelectContinuationTarget: ((SessionContinuationTarget) -> Void)?
@@ -299,6 +302,9 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         onStop: @escaping () async -> Void = {},
         continuationTargets: [SessionContinuationTarget] = [],
         selectedContinuationTarget: SessionContinuationTarget? = nil,
+        selectedContinuationTargetId: String? = nil,
+        selectedContinuationMachineName: String = "",
+        relocatedTargetUnavailableReason: String? = nil,
         selectedContinuationCwd: String = "",
         continuationErrorMessage: String? = nil,
         onSelectContinuationTarget: ((SessionContinuationTarget) -> Void)? = nil,
@@ -332,6 +338,9 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         self.onStop = onStop
         self.continuationTargets = continuationTargets
         self.selectedContinuationTarget = selectedContinuationTarget
+        self.selectedContinuationTargetId = selectedContinuationTargetId
+        self.selectedContinuationMachineName = selectedContinuationMachineName
+        self.relocatedTargetUnavailableReason = relocatedTargetUnavailableReason
         self.selectedContinuationCwd = selectedContinuationCwd
         self.continuationErrorMessage = continuationErrorMessage
         self.onSelectContinuationTarget = onSelectContinuationTarget
@@ -343,10 +352,10 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
 
     var body: some View {
         let stopLabel = SessionComposerControlState.stopActionLabel(for: detail)
-        let isRelocated = selectedContinuationTarget != nil
+        let isRelocated = selectedContinuationTarget != nil || selectedContinuationTargetId != nil
         let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasContent = isRelocated ? hasText : (hasText || !attachmentIsEmpty)
-        let inputRowVisible = detail.activePauseRequest == nil || focused || !text.isEmpty || !attachmentIsEmpty
+        let inputRowVisible = isRelocated || detail.activePauseRequest == nil || focused || !text.isEmpty || !attachmentIsEmpty
         let notice = SessionComposerControlState.statusNotice(
             stopError: stopErrorMessage,
             failedCount: failedInputCount,
@@ -387,8 +396,13 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             }
 
             if inputRowVisible {
-                if continuationTargets.count > 1 || selectedContinuationTarget != nil {
+                if continuationTargets.count > 1 || isRelocated {
                     continuationMachineBar
+                }
+                if let unavailable = relocatedTargetUnavailableReason {
+                    Text("\(unavailable). Pick another machine or Reset.")
+                        .font(.caption)
+                        .foregroundStyle(Ember.ember)
                 }
                 if isRelocated && !attachmentIsEmpty {
                     Text("Images don't carry over when switching machines.")
@@ -403,8 +417,9 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                 if pendingApprovalConfirm {
                     headlessApprovalConfirmCard
                 }
-                let sendIsEnabled = (isRelocated || detail.canSendLive)
-                    && detail.activePauseRequest == nil
+                let sendIsEnabled = (isRelocated
+                    ? (selectedContinuationTarget != nil)
+                    : (detail.canSendLive && detail.activePauseRequest == nil))
                     && hasContent
                     && !isSending
                     && !attachmentIsProcessing
@@ -468,6 +483,10 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         .onChange(of: attachmentIsEmpty) { _, _ in disarmStop() }
         .onChange(of: detail.id) { _, _ in
             disarmStop()
+            pendingApprovalConfirm = false
+            pendingApprovalIntent = nil
+        }
+        .onChange(of: selectedContinuationTargetId) { _, _ in
             pendingApprovalConfirm = false
             pendingApprovalIntent = nil
         }
@@ -549,14 +568,19 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             // Hardware keyboard only: Return sends (Shift-Return keeps the
             // newline), Tab follows up after the running turn ends.
             .onKeyPress(keys: [.return], phases: .down) { press in
-                guard !press.modifiers.contains(.shift),
-                      (selectedContinuationTarget != nil || detail.canSendLive),
-                      detail.activePauseRequest == nil else { return .ignored }
+                let isRelocated = selectedContinuationTarget != nil || selectedContinuationTargetId != nil
+                guard !press.modifiers.contains(.shift) else { return .ignored }
+                if isRelocated {
+                    guard selectedContinuationTarget != nil else { return .ignored }
+                } else {
+                    guard detail.canSendLive, detail.activePauseRequest == nil else { return .ignored }
+                }
                 triggerSend(intent: nil)
                 return .handled
             }
             .onKeyPress(keys: [.tab], phases: .down) { _ in
                 guard selectedContinuationTarget == nil,
+                      selectedContinuationTargetId == nil,
                       detail.activePauseRequest == nil,
                       SessionComposerControlState.showsSecondaryFollowUpAction(for: detail, asOf: evidenceNow) else { return .ignored }
                 Task { await onSend(SessionComposerControlState.followUpIntent) }
@@ -566,7 +590,8 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
 
     @ViewBuilder
     private func actionSlot(stopLabel: String?, hasContent: Bool, sendIsEnabled: Bool) -> some View {
-        if let stopLabel, SessionComposerControlState.sendSlotShowsStop(
+        let isRelocated = selectedContinuationTarget != nil || selectedContinuationTargetId != nil
+        if !isRelocated, let stopLabel, SessionComposerControlState.sendSlotShowsStop(
             stopAvailable: true,
             hasContent: hasContent,
             armed: stopArmedAt != nil
@@ -672,25 +697,28 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     // MARK: Send
 
     private var needsHeadlessApprovalConfirm: Bool {
-        selectedContinuationTarget == nil
-            && detail.continuationEscalatesApproval
+        detail.continuationEscalatesApproval
             && !skipHeadlessApprovalConfirm
             && approvalConfirmedSessionId != detail.id
     }
 
     @ViewBuilder
     private var continuationMachineBar: some View {
+        let isRelocated = selectedContinuationTarget != nil || selectedContinuationTargetId != nil
         let activeName = selectedContinuationTarget?.machineName
-            ?? detail.targetMachineName
-            ?? detail.deviceId
-            ?? "Machine"
-        let activeOnline = selectedContinuationTarget?.online ?? detail.targetMachineOnline
+            ?? (isRelocated
+                ? (selectedContinuationMachineName.isEmpty
+                    ? (selectedContinuationTargetId ?? "Machine")
+                    : selectedContinuationMachineName)
+                : (detail.targetMachineName ?? detail.deviceId ?? "Machine"))
+        let activeOnline = selectedContinuationTarget?.online
+            ?? (isRelocated ? false : detail.targetMachineOnline)
         HStack(spacing: 8) {
             Menu {
                 ForEach(continuationTargets) { target in
                     let isSelected = target.isOrigin
-                        ? selectedContinuationTarget == nil
-                        : selectedContinuationTarget?.deviceId == target.deviceId
+                        ? !isRelocated
+                        : selectedContinuationTargetId == target.deviceId
                     let detailLabel: String = {
                         if target.isOrigin {
                             return target.online ? "current" : "current · asleep"
@@ -785,6 +813,17 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(Ember.gold)
                 }
+            } else if isRelocated {
+                Text("Offline")
+                    .font(.caption)
+                    .foregroundStyle(Ember.ember)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if let onResetContinuationTarget {
+                    Button("Reset", action: onResetContinuationTarget)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Ember.gold)
+                }
             } else {
                 Spacer(minLength: 0)
             }
@@ -803,7 +842,9 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     }
 
     private var headlessApprovalConfirmCard: some View {
-        let machine = detail.targetMachineName ?? "this machine"
+        let machine = selectedContinuationTarget?.machineName
+            ?? detail.targetMachineName
+            ?? "this machine"
         return VStack(alignment: .leading, spacing: 8) {
             Text("Run on \(machine) without approval prompts?")
                 .font(.subheadline.weight(.semibold))

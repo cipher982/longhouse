@@ -4036,11 +4036,21 @@ button.timeline-pane__status-chip:hover {
 .session-continuation-banner__link {
   border: 0;
   background: transparent;
-  padding: 0;
+  padding: 4px 6px;
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
   color: var(--color-intent-primary);
   font-size: 0.74rem;
   font-weight: 500;
   cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .session-continuation-banner__link {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
 }
 
 .session-continuation-banner__link:hover {

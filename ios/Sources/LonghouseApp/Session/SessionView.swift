@@ -751,7 +751,32 @@ struct SessionView: View {
     @ViewBuilder
     private var composer: some View {
         if let detail = viewModel.detail {
-            if SessionComposerControlState.isVisible(for: detail) || viewModel.selectedContinuationTarget != nil {
+            if detail.continuationKind == "continuation",
+               let parentId = detail.continuedFromSessionId,
+               !parentId.isEmpty {
+                Button {
+                    if let onOpenSession {
+                        onOpenSession(parentId)
+                    } else {
+                        branchedSessionRoute = SessionRoute(
+                            sessionId: parentId,
+                            fallbackTitle: "Earlier session",
+                            fallbackSubtitle: nil
+                        )
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.turn.up.left")
+                            .font(.caption2.weight(.semibold))
+                        Text("Continued from earlier session")
+                            .font(.caption.weight(.medium))
+                    }
+                    .foregroundStyle(Ember.gold)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("session-continuation-parent-link")
+            }
+            if SessionComposerControlState.isVisible(for: detail) || viewModel.isRelocationSelected {
                 composerField(detail: detail)
             } else {
                 unavailableComposerFooter(detail: detail)
@@ -834,6 +859,9 @@ struct SessionView: View {
             },
             continuationTargets: viewModel.continuationTargets,
             selectedContinuationTarget: viewModel.selectedContinuationTarget,
+            selectedContinuationTargetId: viewModel.selectedContinuationTargetId,
+            selectedContinuationMachineName: viewModel.selectedContinuationMachineName,
+            relocatedTargetUnavailableReason: viewModel.relocatedTargetUnavailableReason,
             selectedContinuationCwd: viewModel.selectedContinuationCwd,
             continuationErrorMessage: viewModel.continuationErrorMessage,
             onSelectContinuationTarget: { target in
@@ -1084,7 +1112,8 @@ struct SessionView: View {
         guard !viewModel.isSending, !viewModel.isContinuing else { return }
         guard !attachmentStore.isProcessing else { return }
         guard !isLoadingPickerItems else { return }
-        if viewModel.selectedContinuationTarget != nil {
+        if viewModel.isRelocationSelected {
+            guard viewModel.selectedContinuationTarget != nil else { return }
             let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
             composerFocused = false

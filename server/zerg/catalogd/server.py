@@ -955,6 +955,8 @@ class CatalogDaemon:
         "session.console.create.v2": _Route("_create_console_session"),
         "session.branch.create.v2": _Route("_create_branch_session"),
         "session.continuation.create.v2": _Route("_create_continuation_session"),
+        "session.continuation.lookup.v2": _Route("_lookup_continuation_session"),
+        "session.continuation.fallback_brief.v2": _Route("_fallback_continuation_to_brief"),
         "session.console.turn.enqueue.v2": _Route("_enqueue_console_turn"),
         "session.console.turn.current.v2": _Route("_read_current_console_turn"),
         "session.console.turn.starting_for_device.v2": _Route(
@@ -2422,6 +2424,38 @@ class CatalogDaemon:
             return self._error(request, "invalid_request", str(exc))
         assert self._store is not None
         return CatalogRpcResponse(id=request.id, result=await self._run_store(self._store.create_continuation_session, data=data))
+
+    async def _lookup_continuation_session(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        if set(request.params) != {"lookup"} or not isinstance(request.params["lookup"], dict):
+            return self._error(request, "invalid_request", "session.continuation.lookup.v2 requires lookup")
+        data = dict(request.params["lookup"])
+        required = {"parent_session_id", "owner_id", "client_request_id", "target_device_id", "message"}
+        if not required.issubset(data):
+            return self._error(request, "invalid_request", "lookup is missing required fields")
+        if not isinstance(data.get("owner_id"), int) or isinstance(data.get("owner_id"), bool):
+            return self._error(request, "invalid_request", "lookup.owner_id must be an integer")
+        if not _is_canonical_uuid(data["parent_session_id"]):
+            return self._error(request, "invalid_request", "lookup.parent_session_id must be a canonical UUID")
+        assert self._store is not None
+        return CatalogRpcResponse(id=request.id, result=await self._run_store(self._store.lookup_continuation_by_request_id, data=data))
+
+    async def _fallback_continuation_to_brief(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        if set(request.params) != {"fallback"} or not isinstance(request.params["fallback"], dict):
+            return self._error(request, "invalid_request", "session.continuation.fallback_brief.v2 requires fallback")
+        data = dict(request.params["fallback"])
+        required = {"session_id", "owner_id", "message", "provider_prompt_prefix", "client_request_id", "created_at"}
+        if not required.issubset(data):
+            return self._error(request, "invalid_request", "fallback is missing required fields")
+        if not isinstance(data.get("owner_id"), int) or isinstance(data.get("owner_id"), bool):
+            return self._error(request, "invalid_request", "fallback.owner_id must be an integer")
+        if not _is_canonical_uuid(data["session_id"]):
+            return self._error(request, "invalid_request", "fallback.session_id must be a canonical UUID")
+        try:
+            data["created_at"] = _parse_datetime(data["created_at"], "fallback.created_at")
+        except ValueError as exc:
+            return self._error(request, "invalid_request", str(exc))
+        assert self._store is not None
+        return CatalogRpcResponse(id=request.id, result=await self._run_store(self._store.fallback_continuation_to_brief, data=data))
 
     async def _enqueue_console_turn(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
         if set(request.params) != {"turn"} or not isinstance(request.params["turn"], dict):

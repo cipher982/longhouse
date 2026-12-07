@@ -730,3 +730,207 @@ async def test_create_continuation_falls_back_on_missing_identity_and_redispatch
     assert replayed.created is False
     assert replayed.session_id == created.session_id
     assert len(dispatched_commands) == 2
+
+
+def test_continuation_child_carries_provenance_on_turn_2_after_turn_1_failure_and_does_not_inherit_origin_model(tmp_path):
+    store = _make_store(tmp_path)
+    parent = _seed_parent_session(store, provider="claude", device_id="laptop")
+    now = datetime.now(UTC)
+    child_session_id = str(uuid4())
+    child_thread_id = str(uuid4())
+    prefix = "<longhouse_continuation_context>relocation</longhouse_continuation_context>"
+
+    created = store.create_continuation_session(
+        data={
+            "parent_session_id": parent["session_id"],
+            "session_id": child_session_id,
+            "thread_id": child_thread_id,
+            "owner_id": 1,
+            "target_device_id": "workstation",
+            "target_cwd": "/home/example/git/code/longhouse",
+            "mechanism": "native_fork",
+            "provider_prompt_prefix": prefix,
+            "message": "First attempt",
+            "client_request_id": str(uuid4()),
+            "launch_surface": "web",
+            "created_at": now,
+        }
+    )
+    assert created["created"] is True
+    # Must NOT blindly inherit parent's origin model when no explicit model was requested
+    assert created["turn"].get("model") is None
+
+    # Simulate turn 1 failing before any provider_session_id alias was recorded
+    with Session(bind=store.engine) as orm:
+        t1 = orm.query(LiveConsoleTurn).filter(LiveConsoleTurn.session_id == child_session_id).one()
+        t1.state = "failed"
+        orm.commit()
+
+    # Turn 2 must carry forward fork provenance & prefix so it never starts blank
+    turn2 = store.enqueue_console_turn(
+        data={
+            "session_id": child_session_id,
+            "owner_id": 1,
+            "message": "Second attempt after fixing folder",
+            "client_request_id": str(uuid4()),
+            "created_at": now + timedelta(seconds=5),
+        }
+    )
+    assert turn2["created"] is True
+    assert turn2["turn"]["fork_from_session_id"] == parent["session_id"]
+    assert turn2["turn"]["fork_from_provider_thread_id"] == parent["provider_session_id"]
+    assert turn2["turn"]["provider_prompt_prefix"] == prefix
+
+    # Once a native provider_session_id is recorded, turn 3 resumes natively without fork/prefix
+    with Session(bind=store.engine) as orm:
+        t2 = orm.query(LiveConsoleTurn).filter(LiveConsoleTurn.id == turn2["turn"]["turn_id"]).one()
+        t2.state = "completed"
+        orm.add(
+            LiveSessionThreadAlias(
+                thread_id=child_thread_id,
+                provider="claude",
+                alias_kind="provider_session_id",
+                alias_value=str(uuid4()),
+                first_seen_at=now + timedelta(seconds=10),
+                last_seen_at=now + timedelta(seconds=10),
+            )
+        )
+        orm.commit()
+
+    turn3 = store.enqueue_console_turn(
+        data={
+            "session_id": child_session_id,
+            "owner_id": 1,
+            "message": "Normal follow-up turn",
+            "client_request_id": str(uuid4()),
+            "created_at": now + timedelta(seconds=15),
+        }
+    )
+    assert turn3["created"] is True
+    assert turn3["turn"]["fork_from_session_id"] is None
+    assert turn3["turn"]["fork_from_provider_thread_id"] is None
+    assert turn3["turn"]["provider_prompt_prefix"] is None
+    assert turn3["turn"]["resume_provider_thread_id"] is not None
+
+
+@pytest.mark.asyncio
+async def test_fork_stage_failed_auto_falls_back_to_brief_and_offline_retry_returns_existing(tmp_path, monkeypatch):
+    store = _make_store(tmp_path)
+    parent = _seed_parent_session(store, provider="claude", device_id="laptop")
+    parent_uuid = UUID(parent["session_id"])
+
+    registry = MachineControlChannelRegistry()
+    await registry.register(
+        owner_id=1,
+        device_id="workstation",
+        machine_name="workstation",
+        engine_build="test",
+        supports=["session.turn.start", "claude.turn_start"],
+        websocket=SimpleNamespace(send_json=lambda *_a, **_k: None),
+    )
+
+    dispatched: list[dict] = []
+
+    async def fake_send_command(*, owner_id, device_id, session_id, command_type, payload, command_id, timeout_secs):
+        dispatched.append({"payload": dict(payload), "timeout_secs": timeout_secs})
+        if len(dispatched) == 1:
+            return SimpleNamespace(
+                transport_ok=True,
+                error=None,
+                message={"ok": False, "error": {"code": "fork_stage_failed", "message": "raw archive too large"}},
+            )
+        return SimpleNamespace(transport_ok=True, error=None, message={"ok": True, "result": {}})
+
+    monkeypatch.setattr(registry, "send_command", fake_send_command)
+
+    async def fake_read_events(*, session_id, owner_id, cursor=None, anchor="tail", limit=120, retain_product_metrics=False):
+        return {"events": [{"role": "user", "content_text": "Investigate memory usage."}], "has_more": False}
+
+    monkeypatch.setattr("zerg.routers.agents_storage_v2.read_storage_v2_session_events_page", fake_read_events)
+    monkeypatch.setattr(
+        "zerg.services.session_continuation.enrolled_machines",
+        lambda owner_id: {
+            "enrollments": [
+                {"device_id": "laptop", "machine_name": "laptop", "last_seen_at": None},
+                {"device_id": "workstation", "machine_name": "workstation", "last_seen_at": None},
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        "zerg.services.session_continuation.machine_workspaces",
+        lambda owner_id, device_id, limit=50, days_back=180: {"workspaces": []},
+    )
+    monkeypatch.setattr("zerg.services.session_continuation.recent_provider_order", lambda owner_id: ("claude",))
+    monkeypatch.setattr("zerg.services.session_continuation.note_provider_launched", lambda owner_id, provider: None)
+
+    class FakeCatalog:
+        async def call(self, method: str, params: dict):
+            if method == "storage.session.raw_manifest.v2":
+                return {"found": True, "deleted": False, "objects": [{"envelope_id": "env-1"}]}
+            if method == "session.continuation.lookup.v2":
+                return store.lookup_continuation_by_request_id(data=dict(params["lookup"]))
+            if method == "session.continuation.create.v2":
+                data = dict(params["continuation"])
+                data["created_at"] = datetime.fromisoformat(data["created_at"])
+                return store.create_continuation_session(data=data)
+            if method == "session.continuation.fallback_brief.v2":
+                data = dict(params["fallback"])
+                data["created_at"] = datetime.fromisoformat(data["created_at"])
+                return store.fallback_continuation_to_brief(data=data)
+            if method == "session.console.turn.update.v2":
+                turn_payload = dict(params["turn"])
+                return {"applied": True, "turn": {"state": turn_payload.get("state", "active"), "run_id": turn_payload.get("run_id")}}
+            raise AssertionError(f"Unexpected catalog RPC: {method}")
+
+    req_id = str(uuid4())
+    created = await create_continuation_with_first_turn(
+        owner_id=1,
+        parent_session_id=parent_uuid,
+        provider="claude",
+        origin_device_id="laptop",
+        origin_machine_name="laptop",
+        origin_cwd="/Users/example/git/code/longhouse",
+        origin_git_repo=None,
+        origin_git_branch="main",
+        origin_project="longhouse",
+        summary_title="Memory audit",
+        has_provider_thread_id=True,
+        target_device_id="workstation",
+        target_cwd="/home/example/git/code/longhouse",
+        message="Continue on workstation",
+        client_request_id=req_id,
+        client=FakeCatalog(),
+        registry=registry,
+    )
+    assert created.created is True
+    assert created.mechanism == "handoff_brief"
+    assert len(dispatched) == 2
+    assert dispatched[0]["timeout_secs"] >= 75
+    assert dispatched[0]["payload"]["fork_from_session_id"] == parent["session_id"]
+    assert "fork_from_session_id" not in dispatched[1]["payload"]
+    assert "Structured handoff for continuing" in dispatched[1]["payload"]["provider_prompt_prefix"]
+
+    # Now take workstation offline and replay with the same client_request_id:
+    # must return existing child cleanly instead of 409 target_machine_offline!
+    offline_registry = MachineControlChannelRegistry()
+    replayed = await create_continuation_with_first_turn(
+        owner_id=1,
+        parent_session_id=parent_uuid,
+        provider="claude",
+        origin_device_id="laptop",
+        origin_machine_name="laptop",
+        origin_cwd="/Users/example/git/code/longhouse",
+        origin_git_repo=None,
+        origin_git_branch="main",
+        origin_project="longhouse",
+        summary_title="Memory audit",
+        has_provider_thread_id=True,
+        target_device_id="workstation",
+        target_cwd=None,
+        message="Continue on workstation",
+        client_request_id=req_id,
+        client=FakeCatalog(),
+        registry=offline_registry,
+    )
+    assert replayed.created is False
+    assert replayed.session_id == created.session_id

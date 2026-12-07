@@ -370,11 +370,10 @@ function SessionDetailWorkspaceRoute({
       if (!continuationTargetSessionId) {
         return null;
       }
-      try {
-        return await fetchSessionContinuationTargets(continuationTargetSessionId);
-      } catch {
-        return null;
-      }
+      // Do not swallow transient fetch errors to null: TanStack Query keeps the
+      // previous target list intact when a background refetch fails instead of
+      // wiping targets and dropping an active machine relocation.
+      return await fetchSessionContinuationTargets(continuationTargetSessionId);
     },
     enabled: Boolean(continuationTargetSessionId) && !config.demoMode,
     staleTime: 15_000,

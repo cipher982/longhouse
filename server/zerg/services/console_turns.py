@@ -40,10 +40,16 @@ CONSOLE_CONTROL_REPLY_TIMEOUT_SECONDS = 10
 # `turn_start_outcome_unknown`. 45 s is that bound plus 7 s. Other providers
 # keep the flat wait.
 CONSOLE_TURN_START_REPLY_TIMEOUT_SECONDS_BY_PROVIDER = {"omp": 45}
+# Cross-device native fork stages up to 128 MiB of parent transcript (60 s
+# engine deadline) before launching the provider CLI, so the host reply wait
+# must exceed staging + startup rather than timing out at 10 s and causing
+# the reconciler to re-download the archive repeatedly.
+CONSOLE_FORK_STAGE_REPLY_TIMEOUT_SECONDS = 75
 
 
-def console_turn_start_reply_timeout_seconds(provider: str) -> int:
-    return CONSOLE_TURN_START_REPLY_TIMEOUT_SECONDS_BY_PROVIDER.get(provider, CONSOLE_CONTROL_REPLY_TIMEOUT_SECONDS)
+def console_turn_start_reply_timeout_seconds(provider: str, *, has_fork_stage: bool = False) -> int:
+    base = CONSOLE_TURN_START_REPLY_TIMEOUT_SECONDS_BY_PROVIDER.get(provider, CONSOLE_CONTROL_REPLY_TIMEOUT_SECONDS)
+    return max(base, CONSOLE_FORK_STAGE_REPLY_TIMEOUT_SECONDS) if has_fork_stage else base
 
 
 # A wake turn's receipt text always names its trigger; this only covers a row
@@ -804,7 +810,7 @@ async def enqueue_catalog_console_turn(
             command_type=CONSOLE_TURN_START_COMMAND,
             payload=payload,
             command_id=str(run_id),
-            timeout_secs=console_turn_start_reply_timeout_seconds(provider),
+            timeout_secs=console_turn_start_reply_timeout_seconds(provider, has_fork_stage=bool(turn.get("fork_from_session_id"))),
         )
         response_message = dict(response.message or {})
         detail = response_message.get("error") if isinstance(response_message.get("error"), dict) else {}
@@ -1106,7 +1112,7 @@ async def dispatch_catalog_claimed_turn(
             command_type=CONSOLE_TURN_START_COMMAND,
             payload=payload,
             command_id=str(run_id),
-            timeout_secs=console_turn_start_reply_timeout_seconds(provider),
+            timeout_secs=console_turn_start_reply_timeout_seconds(provider, has_fork_stage=bool(turn.get("fork_from_session_id"))),
         )
         message = dict(response.message or {})
         if not response.transport_ok:

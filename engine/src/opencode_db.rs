@@ -1689,14 +1689,22 @@ fn extract_events_from_part(
             } else {
                 ItemFacts::default()
             };
+            let role_enum = event_role(role);
+            let content_text = if role_enum == Role::User {
+                crate::pipeline::parser::strip_longhouse_continuation_wrapper(text)
+                    .unwrap_or(text)
+                    .to_string()
+            } else {
+                text.to_string()
+            };
             events.push(ParsedEvent {
                 item,
                 uuid: stable_event_uuid(provider_session_id, &part.id, "text"),
                 parent_uuid: None,
                 session_id: longhouse_session_id.to_string(),
                 timestamp: timestamp_from_ms(part.time_created.max(message.time_created)),
-                role: event_role(role),
-                content_text: Some(text.to_string()),
+                role: role_enum,
+                content_text: Some(content_text),
                 tool_name: None,
                 tool_input_json: None,
                 tool_output_text: None,
@@ -2974,6 +2982,31 @@ mod tests {
         assert_eq!(result.events[3].content_text.as_deref(), Some("done"));
         assert_eq!(result.source_lines.len(), 3);
         assert!(result.last_good_offset > result.events[3].source_offset);
+    }
+
+    #[test]
+    fn parse_opencode_unwraps_longhouse_continuation_context() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("opencode.db");
+        create_fixture_db(&db_path);
+
+        let wrapped = "<longhouse_continuation_context>\nHandoff brief from laptop\n</longhouse_continuation_context>\n<longhouse_user_message>\nContinue debugging the queue\n</longhouse_user_message>";
+        let conn = Connection::open(&db_path).unwrap();
+        let wrapped_json = serde_json::json!({"type": "text", "text": wrapped}).to_string();
+        let updated = conn
+            .execute(
+                "UPDATE part SET data = ?1 WHERE data LIKE '%hello OpenCode%'",
+                params![wrapped_json],
+            )
+            .unwrap();
+        assert_eq!(updated, 1);
+
+        let result = parse_opencode_session(&db_path, "ses_test").unwrap();
+        assert_eq!(result.events[0].role, Role::User);
+        assert_eq!(
+            result.events[0].content_text.as_deref(),
+            Some("Continue debugging the queue")
+        );
     }
 
     #[test]
