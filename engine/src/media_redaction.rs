@@ -67,6 +67,35 @@ pub const SHRINK_JPEG_QUALITY: u8 = 75;
 /// A result is kept only when it saves at least a tenth.
 const SHRINK_KEEP_PERCENT: usize = 90;
 
+/// A decode ceiling. An image bomb is small on disk and gigabytes in memory, so
+/// the bound has to be on pixels and allocation, not on the encoded size.
+const MAX_DECODE_EDGE: u32 = 20_000;
+const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
+
+pub(crate) fn decode_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_EDGE);
+    limits.max_image_height = Some(MAX_DECODE_EDGE);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    limits
+}
+
+/// Composite onto white before dropping alpha.
+///
+/// Most of what users paste is a screenshot with transparency, and `to_rgb8`
+/// discards alpha by ignoring it, which renders those as black smears.
+pub(crate) fn flatten_onto_white(image: &image::DynamicImage) -> image::RgbImage {
+    let rgba = image.to_rgba8();
+    let mut rgb = image::RgbImage::new(rgba.width(), rgba.height());
+    for (x, y, pixel) in rgba.enumerate_pixels() {
+        let [red, green, blue, alpha] = pixel.0;
+        let alpha = u32::from(alpha);
+        let blend = |channel: u8| ((u32::from(channel) * alpha + 255 * (255 - alpha)) / 255) as u8;
+        rgb.put_pixel(x, y, image::Rgb([blend(red), blend(green), blend(blue)]));
+    }
+    rgb
+}
+
 /// A smaller JPEG standing in for a large image, or the original when it cannot
 /// be made smaller. GIFs are left alone (they may be animated). Transparency is
 /// flattened onto white, as the timeline previews do. Anything that does not
@@ -81,7 +110,7 @@ pub fn shrink_imported_image(bytes: Vec<u8>, mime_type: &'static str) -> (Vec<u8
         let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
             .with_guessed_format()
             .ok()?;
-        reader.limits(crate::media_upload::decode_limits());
+        reader.limits(decode_limits());
         let decoded = reader.decode().ok()?;
         let resized = if decoded.width().max(decoded.height()) > SHRINK_MAX_EDGE {
             decoded.resize(
@@ -92,7 +121,7 @@ pub fn shrink_imported_image(bytes: Vec<u8>, mime_type: &'static str) -> (Vec<u8
         } else {
             decoded
         };
-        let flat = crate::media_upload::flatten_onto_white(&resized);
+        let flat = flatten_onto_white(&resized);
         let mut out = Vec::new();
         JpegEncoder::new_with_quality(&mut out, SHRINK_JPEG_QUALITY)
             .write_image(
