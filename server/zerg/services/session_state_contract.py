@@ -113,6 +113,7 @@ WorkingSet = Literal["open", "history"]
 # would claim an uninterrupted span nobody observed, and the older
 # "No recent activity (last: idle)" leaked this raw enum into a sentence that
 # said nothing a reader could act on.
+_WORKING_RAW_KINDS = frozenset({"thinking", "running"})
 _LAST_SEEN_LABEL: dict[str, str] = {
     "thinking": "Last observed thinking",
     "running": "Last observed running a tool",
@@ -1309,6 +1310,23 @@ def _primary(
         )
     if activity.state == "quiescent":
         return SessionPresentationLabel(key="idle", label="Idle", tone="idle", observed_at=activity.observed_at)
+    # Work the session reported after its run ended (an agent woken by its own
+    # background job opens no run) does not turn into "Idle" when that report
+    # expires: the last thing seen was work, so that is what the label says.
+    if (
+        run is not None
+        and run.lifecycle == "ended"
+        and activity.state == "unknown"
+        and activity.raw_kind in _WORKING_RAW_KINDS
+        and activity.observed_at is not None
+        and (run.ended_at is None or activity.observed_at > run.ended_at)
+    ):
+        return SessionPresentationLabel(
+            key="no_recent_activity",
+            label=_LAST_SEEN_LABEL[activity.raw_kind],
+            tone="quiet",
+            observed_at=activity.observed_at,
+        )
     if (mode == "console" or control.actions.start_turn.state == "available") and run is not None and run.lifecycle == "ended":
         return SessionPresentationLabel(key="idle", label="Idle", tone="idle", observed_at=run.ended_at)
     if run is not None and run.lifecycle == "ended":

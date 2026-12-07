@@ -1943,3 +1943,53 @@ def test_stored_step_label_never_freezes_the_step():
     stored = SessionDelegationProgress(current_tool="Bash").model_dump(mode="json", exclude_none=True)
     merged = {**stored, "last_intent": "Editing the parser"}
     assert SessionDelegationProgress.model_validate(merged).step_label == "Editing the parser"
+
+
+@pytest.mark.parametrize(
+    ("observed", "raw_kind", "key", "label"),
+    [
+        # Thinking reported after the run ended, then expired: the last thing seen was work.
+        (NOW, "thinking", "no_recent_activity", "Last observed thinking"),
+        (NOW, "running", "no_recent_activity", "Last observed running a tool"),
+        # Thinking from before the run ended is that run's, and the run is over.
+        (NOW - timedelta(hours=2), "thinking", "idle", "Idle"),
+    ],
+)
+def test_expired_work_reported_after_the_run_ended_is_not_idle(observed, raw_kind, key, label):
+    """A Console agent woken by its own background job works with no run open.
+    When its "thinking" report expired, the session read "Idle" until the next
+    report, flipping Idle and Thinking all day (2026-12-07, a fine-tuning agent)."""
+    from zerg.services.session_state_contract import SessionActionAvailability
+    from zerg.services.session_state_contract import SessionActivityFacts
+    from zerg.services.session_state_contract import SessionControlActions
+    from zerg.services.session_state_contract import SessionControlFacts
+    from zerg.services.session_state_contract import SessionDispositionFacts
+    from zerg.services.session_state_contract import SessionRunFacts
+    from zerg.services.session_state_contract import SessionTranscriptFacts
+    from zerg.services.session_state_contract import _primary
+
+    unavailable = SessionActionAvailability(state="unavailable", reason="test")
+    primary = _primary(
+        mode="console",
+        disposition=SessionDispositionFacts(state="open"),
+        launch=None,
+        run=SessionRunFacts(lifecycle="ended", ended_at=NOW - timedelta(hours=1)),
+        activity=SessionActivityFacts(state="unknown", raw_kind=raw_kind, observed_at=observed),
+        delegation=SessionDelegationFacts(),
+        control=SessionControlFacts(
+            ownership="owned",
+            connection="not_applicable",
+            actions=SessionControlActions(
+                send_input=unavailable,
+                interrupt=unavailable,
+                terminate=unavailable,
+                reattach=unavailable,
+                resume=unavailable,
+            ),
+        ),
+        interaction=None,
+        transcript=SessionTranscriptFacts(convergence="current"),
+    )
+
+    assert primary is not None
+    assert (primary.key, primary.label) == (key, label)
