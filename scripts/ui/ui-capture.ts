@@ -217,6 +217,7 @@ const SCENES = [
   "machines-unavailable",
   "import-mid",
   "import-asleep",
+  "import-limit",
 ] as const;
 type SceneName = (typeof SCENES)[number];
 
@@ -255,7 +256,7 @@ const MACHINES_SCENES: readonly SceneName[] = ["machines-fleet", "machines-unava
 // A first import of a large history, mid-flight (shipping) or with the laptop
 // asleep: PAGE=timeline shows the inline panel above the newest sessions,
 // PAGE=machines the full one above the fleet.
-const IMPORT_SCENES: readonly SceneName[] = ["import-mid", "import-asleep"];
+const IMPORT_SCENES: readonly SceneName[] = ["import-mid", "import-asleep", "import-limit"];
 const HOST_LINK_SCENES: readonly SceneName[] = [
   "host-link-updating",
   "host-link-slow-update",
