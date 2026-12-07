@@ -140,7 +140,8 @@ export default function TermsPage() {
           <p>
             You can stop using the service at any time, and close your account whenever you want by
             deleting it in Settings, on the Your data page. On hosted Longhouse that also cancels
-            your subscription and removes your workspace. You can export your data there first. We can suspend or
+            your subscription and removes your workspace. Billing stops immediately and you are not
+            charged again, but we do not refund the current month. You can export your data there first. We can suspend or
             close an account that breaks these terms, or that puts the service or other users at
             risk. Except for abuse severe enough to need an immediate stop, we will tell you why and
             give you a chance to get your data out.

@@ -189,7 +189,7 @@ export default function DataSettingsPage() {
           <li>Every session, transcript, image and search entry is deleted now, store by store, and each store is checked empty.</li>
           <li>Every connected machine is cut off, so none can send sessions back.</li>
           <li>Any export you built is deleted.</li>
-          <li>On hosted Longhouse your subscription is cancelled and your workspace and its data folder are removed.</li>
+          <li>On hosted Longhouse your subscription is cancelled right away, you are not charged again, and the current month is not refunded. Your workspace and its data folder are removed.</li>
           <li>
             Encrypted off-site backups are the exception. They are not edited. We keep 14 daily, 8 weekly, 12 monthly and
             2 annual snapshots, so a copy can stay in a backup for up to about two years. We never restore deleted data

@@ -174,8 +174,8 @@ export default function PrivacyPage() {
               <strong>Delete your account</strong>: you sign in again and type your account email.
               We then delete every session, transcript, image and search entry, and check each
               store is empty. Your connected machines are cut off, so none can send sessions back.
-              On hosted Longhouse we also cancel your subscription and remove your workspace and its
-              data folder. The page shows the result for each store. If a store could not be
+              On hosted Longhouse we also cancel your subscription right away, with no refund of the
+              current month, and remove your workspace and its data folder. The page shows the result for each store. If a store could not be
               emptied, it says so and you can run the deletion again.
             </li>
             <li>
