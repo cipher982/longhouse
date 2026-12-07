@@ -1287,3 +1287,35 @@ def test_native_state_http_put_get_roundtrip_and_isolation(tmp_path, monkeypatch
         assert get_resp.headers["x-longhouse-provider-thread-id"] == conv_id
     finally:
         api_app.dependency_overrides.pop(verify_agents_caller, None)
+
+
+def test_continuation_handles_json_null_parent_provider_config(tmp_path):
+    """Imported sessions can carry JSON 'null' in live_session_threads.provider_config_json."""
+
+    store = _make_store(tmp_path)
+    parent = _seed_parent_session(store, provider="antigravity", device_id="laptop", provider_session_id=str(uuid4()))
+    with Session(bind=store.engine) as orm:
+        thread = orm.get(LiveSessionThread, parent["thread_id"])
+        assert thread is not None
+        thread.provider_config_json = "null"
+        orm.commit()
+
+    created = store.create_continuation_session(
+        data={
+            "parent_session_id": parent["session_id"],
+            "session_id": str(uuid4()),
+            "thread_id": str(uuid4()),
+            "owner_id": 1,
+            "target_device_id": "workstation",
+            "target_cwd": "~",
+            "mechanism": "native_fork",
+            "provider_prompt_prefix": "<longhouse_continuation_context>relocation</longhouse_continuation_context>",
+            "message": "Continue natively",
+            "client_request_id": str(uuid4()),
+            "launch_surface": "web",
+            "created_at": datetime.now(UTC),
+        }
+    )
+    assert created["found"] is True
+    assert created["created"] is True
+    assert created["mechanism"] == "native_fork"

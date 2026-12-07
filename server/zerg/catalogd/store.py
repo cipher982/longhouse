@@ -3950,12 +3950,16 @@ def _jsonable_catalog_value(value: Any) -> Any:
 
 
 def _decode_json_object(value: object) -> dict[str, Any]:
+    if value is None:
+        return {}
     if isinstance(value, dict):
         return dict(value)
     try:
         decoded = json.loads(str(value or "{}"))
     except json.JSONDecodeError as exc:
         raise RuntimeError("catalog receipt JSON is invalid") from exc
+    if decoded is None:
+        return {}
     if not isinstance(decoded, dict):
         raise RuntimeError("catalog receipt JSON is not an object")
     return decoded
