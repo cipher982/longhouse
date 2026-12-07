@@ -1,0 +1,87 @@
+name: Advance Signup Default
+
+# Keeps the image new tenants start on from lagging. The production control plane's new-signup default only ever moved
+# when a person ran Promote User Tenants, so it fell weeks behind the engine and a new user's workspace refused its
+# uploads. Every few hours this finds the newest commit that has green CI, a passed canary deploy and smoke, no failed
+# QA or engine-compat receipt, and a full dogfood soak, and moves the default to it (a pointer-only production
+# promotion; no tenant restarts). Spec: control-plane docs/specs/release-rings.md, "New-signup default".
+#
+#   gh workflow run advance-signup-default.yml                       dry run
+#   gh workflow run advance-signup-default.yml -f dry_run=false      move it now
+
+run-name: Advance signup default${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != false && ' (dry run)' || '' }}
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print what would move; send nothing"
+        required: false
+        type: boolean
+        default: true
+      soak_hours:
+        description: "Hours a commit must have run on dogfood"
+        required: false
+        type: string
+        default: "24"
+
+permissions:
+  actions: read
+  contents: read
+  packages: read
+  statuses: read
+
+concurrency:
+  group: advance-signup-default-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  CI_RECEIPTS_S3_ENDPOINT: ${{ secrets.CI_RECEIPTS_S3_ENDPOINT }}
+  CI_RECEIPTS_S3_BUCKET: ${{ secrets.CI_RECEIPTS_S3_BUCKET }}
+  CI_RECEIPTS_S3_PREFIX: ${{ secrets.CI_RECEIPTS_S3_PREFIX }}
+  CI_RECEIPTS_S3_ACCESS_KEY_ID: ${{ secrets.CI_RECEIPTS_S3_ACCESS_KEY_ID }}
+  CI_RECEIPTS_S3_SECRET_ACCESS_KEY: ${{ secrets.CI_RECEIPTS_S3_SECRET_ACCESS_KEY }}
+  LONGHOUSE_DEFAULT_SUBDOMAIN: ${{ vars.LONGHOUSE_DEFAULT_SUBDOMAIN }}
+
+jobs:
+  advance:
+    name: "Advance"
+    if: github.repository == 'cipher982/longhouse'
+    runs-on: ci-deploy
+    timeout-minutes: 20
+    env:
+      CONTROL_PLANE_URL: https://control.longhouse.ai
+      CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.CONTROL_PLANE_ADMIN_TOKEN }}
+      PRODUCTION_CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.CONTROL_PLANE_ADMIN_TOKEN }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          show-progress: false
+      - uses: ./.github/actions/setup-gh
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Move the default to the newest ready commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+          SOAK_HOURS: ${{ inputs.soak_hours || '24' }}
+        run: |
+          set -euo pipefail
+          args=(--soak-hours "$SOAK_HOURS")
+          [[ "$DRY_RUN" != true ]] || args+=(--dry-run)
+          python3 scripts/ops/advance_signup_default.py "${args[@]}" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Raise an ops alert
+        if: failure()
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 scripts/ops/release_health.py alert --subdomain "$LONGHOUSE_DEFAULT_SUBDOMAIN" --check release_promote \
+            --title "Advancing the new-signup default failed" \
+            --body "New signups keep starting on the old default image until this works. $RUN_URL"

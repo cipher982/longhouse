@@ -24,7 +24,8 @@ run-name: Release ${{ inputs.sha || github.sha }}
 # CI fixer); the control plane rolls back an image that fails readiness. User tenants never move from here: they move
 # only through the manual Promote User Tenants workflow (promote-user-tenants.yml), which requires, for the exact SHA,
 # green CI, a passed canary receipt, a passed Hosted Live QA receipt and a passed engine-compat receipt (all recorded by
-# this workflow), a soak on dogfood, and a health check after each tenant.
+# this workflow), a soak on dogfood, and a health check after each tenant. Only the image new signups start on
+# also follows automatically: advance-signup-default.yml moves it to the newest soaked commit every few hours.
 #
 # One release at a time, never cancelled mid-run. GitHub keeps only the newest pending run, so a newer push replaces
 # a waiting one (it contains it); dogfood refuses any SHA that does not contain what david010 serves.

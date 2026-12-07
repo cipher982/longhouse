@@ -23,7 +23,7 @@ except for a schema range.
 | Machines | the engine and CLI on cube-ws and cinder | follow the commit dogfood serves within a minute (`make dogfood-autorefresh`), rebuilding only when something a CLI release ships changed |
 | Canary | the one canary tenant (newest active `release-canary-*` on the canary control plane; `canary_tenant.py resolve`) | every push that changes a runtime input, beside dogfood |
 | QA (not a ring) | the same canary tenant, after the canary job of the same release | Release runs Hosted Live QA there when the range touches a dogfood-sensitive path. The nightly QA gets its own disposable `rh-*` tenant instead |
-| User tenants | every tenant except dogfood and demo | only the manual Promote User Tenants workflow (below); Release never moves them |
+| User tenants | every tenant except dogfood and demo | only the manual Promote User Tenants workflow (below); Release never moves them. The image new signups start on is separate: `advance-signup-default.yml` moves it every six hours to the newest soaked, canary-green commit, and the control plane refuses signups if it goes stale |
 | Packages | PyPI, binaries, notarized DMG | Cut Release, nightly, when something that ships changed. Nobody waits on it |
 
 The Release workflow (`.github/workflows/release.yml`) starts on every push to
