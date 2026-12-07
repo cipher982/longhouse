@@ -1086,7 +1086,7 @@ def _delegation_label(delegation: SessionDelegationFacts, *, blocked: bool = Fal
     """Background work in counted nouns.
 
     A loop blocked on its workers is waiting on them ("Waiting on 3
-    subagents"). Otherwise the turn is over and the work merely outlives it,
+    agents"). Otherwise the turn is over and the work merely outlives it,
     so it is still running ("1 command still running"), never a wait that
     makes a finished turn read as busy.
     """

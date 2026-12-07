@@ -132,8 +132,8 @@ export function stateTapes(): Tape[] {
       b.call({ tool: "Bash", input: { command: "make image", description: "Build the release image" }, output: "built", intent: "Build the release image" }, 4_000).say(FINAL).end();
     }),
     tape("subagents", "Three workers start, run and finish; the agent waits on them.", (b) => {
-      b.call(read(1)).push({ kind: "activity", state: "executing", headline: "Waiting on 3 subagents", agents: ["Audit web", "Audit iOS", "Audit server"] }, 500);
-      b.push({ kind: "activity", state: "executing", headline: "Waiting on 1 subagent", agents: ["Audit server"] }, 400);
+      b.call(read(1)).push({ kind: "activity", state: "executing", headline: "Waiting on 3 agents", agents: ["Audit web", "Audit iOS", "Audit server"] }, 500);
+      b.push({ kind: "activity", state: "executing", headline: "Waiting on 1 agent", agents: ["Audit server"] }, 400);
       b.push({ kind: "activity", state: "thinking", agents: [] }, 200).say(FINAL).end();
     }),
     tape("plan_progress", "The plan appears mid-turn and advances.", (b) => {
