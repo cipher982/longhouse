@@ -17,6 +17,9 @@ host with an `all history` scope, and reports:
 Never run against a user's tenant or the dogfood tenant. The scratch tree and the
 engine are removed in `finally`.
 
+Run by hand: it needs a disposable Runtime Host, a host token and a built engine,
+and it fills that host past its import budget, which no CI lane provides.
+
   python3 scripts/qa/import_budget_proof.py --remote-url https://<tenant>.longhouse.ai \
     --token-file /path/to/token --engine-bin /path/to/longhouse-engine \
     [--ssh-target cube --tenant release-canary-a]
