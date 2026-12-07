@@ -2250,7 +2250,8 @@ export const TimelinePane = memo(function TimelinePane({
   const tailOutbox = visibleOutbox.filter((entry) => !entry.at && isShownSend(entry));
   const previewPrecedesSend = (item: TimelineItem, entry: OutboxEntry): boolean => {
     if (preExistingPreviewsBySendRef.current.get(outboxEntryIdentity(entry))?.has(livePreviewSignature(item))) return true;
-    const sendMs = entry.sentAt ? parseUTC(entry.sentAt).getTime() : Number.NaN;
+    const sentAt = entry.sentAt ?? entry.at;
+    const sendMs = sentAt ? parseUTC(sentAt).getTime() : Number.NaN;
     return timelineItemTimeMs(item) < sendMs - PREVIEW_CLOCK_SKEW_MS;
   };
   // A saved reply takes over the row its live text was drawn in.
@@ -2287,10 +2288,7 @@ export const TimelinePane = memo(function TimelinePane({
   // A settled input the transcript does not show stands at the time it was
   // sent. One older than the loaded page waits for that page: placing it at
   // the top would claim it came before everything loaded.
-  const durableItems = filteredItems.slice(0, livePreviewStart);
-  const firstDurableMs = durableItems.length
-    ? timelineItemTimeMs(durableItems[0])
-    : Number.NaN;
+  const firstDurableMs = livePreviewStart > 0 ? timelineItemTimeMs(filteredItems[0]) : Number.NaN;
   // They are user messages, so the messages filter keeps them too; a text
   // search reads transcript rows only.
   const placedSource =
@@ -2395,34 +2393,35 @@ export const TimelinePane = memo(function TimelinePane({
     // saved rows lag the live ones. A send on its way stands among the live
     // rows (tailPosition).
     const splits = new Map<number, OutboxEntry[]>();
-    const put = (at: number, entry: OutboxEntry) => splits.set(at, [...(splits.get(at) ?? []), entry]);
+    const put = (at: number, entry: OutboxEntry) => {
+      const sends = splits.get(at);
+      if (sends) sends.push(entry);
+      else splits.set(at, [entry]);
+    };
+    // A live row is judged as a tail send judges it (previewPrecedesSend), so
+    // a send keeps its place when it settles: a provider's stamp a moment
+    // older than the server's receipt does not lift the work above the send
+    // that started it.
+    const before = (entry: OutboxEntry, i: number) =>
+      i >= livePreviewStart
+        ? !previewPrecedesSend(filteredItems[i], entry)
+        : outboxTimeMs(entry) < timelineItemTimeMs(filteredItems[i]);
     let next = 0;
     for (let i = 0; i < filteredItems.length && next < placedOutbox.length; i++) {
-      const itemMs = timelineItemTimeMs(filteredItems[i]);
-      while (next < placedOutbox.length && outboxTimeMs(placedOutbox[next]) < itemMs) put(i, placedOutbox[next++]);
+      while (next < placedOutbox.length && before(placedOutbox[next], i)) put(i, placedOutbox[next++]);
     }
     while (next < placedOutbox.length) put(filteredItems.length, placedOutbox[next++]);
     for (const entry of tailOutbox) put(livePreviewStart + tailPosition(entry), entry);
 
-    const cuts = [...splits.keys()].filter((at) => at < filteredItems.length).sort((x, y) => x - y);
-    const folded: FoldedItem[] = [];
-    let from = 0;
-    let after: string | undefined;
-    for (const to of [...cuts, filteredItems.length]) {
-      const segment = filteredItems.slice(from, to);
-      const offset = from;
-      const part: FoldedItem[] = foldsWork
-        ? foldWork(segment, {
-            after,
-            identity: foldIdentity,
-            isMechanical: (item, index) => isTier3MechanicalItem(item, index + offset, lastProgressIndex),
-          })
-        : segment.map((item, index) => ({ kind: "item", item, index }));
-      folded.push(...part.map((entry) => ({ ...entry, index: entry.index + offset })));
-      const sends = splits.get(to);
-      after = sends?.length ? `row:${outboxEntryIdentity(sends[sends.length - 1])}` : undefined;
-      from = to;
-    }
+    const breaks = new Map<number, string>();
+    for (const [index, sends] of splits) breaks.set(index, `row:${outboxEntryIdentity(sends[sends.length - 1])}`);
+    const folded: FoldedItem[] = foldsWork
+      ? foldWork(filteredItems, {
+          breaks,
+          identity: foldIdentity,
+          isMechanical: (item, index) => isTier3MechanicalItem(item, index, lastProgressIndex),
+        })
+      : filteredItems.map((item, index) => ({ kind: "item", item, index }));
     const tailStretch = folded.at(-1)?.kind === "work" ? folded.at(-1) : null;
 
     for (const entry of folded) {
@@ -2432,7 +2431,6 @@ export const TimelinePane = memo(function TimelinePane({
       if (sends) {
         flushTier3Run();
         for (const send of sends) rows.push(renderOutboxEntry(send));
-        splits.delete(idx);
       }
       if (entry.kind === "work") {
         flushTier3Run();
@@ -2445,9 +2443,8 @@ export const TimelinePane = memo(function TimelinePane({
       }
     }
     flushTier3Run();
-    for (const at of [...splits.keys()].sort((x, y) => x - y)) {
-      for (const send of splits.get(at)!) rows.push(renderOutboxEntry(send));
-    }
+    // Every break starts a folded entry, so only sends after the last row are left.
+    for (const send of splits.get(filteredItems.length) ?? []) rows.push(renderOutboxEntry(send));
     return rows;
   }
 

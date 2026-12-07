@@ -22,7 +22,7 @@ import { updateRunningTimers } from "./toolCards";
 import type { FrameMetrics, RenderMetrics, TranscriptItem, TranscriptPayload, TranscriptProjection } from "./types";
 
 let currentItems: TranscriptItem[] = [];
-let heldReplies: { sessionId: string; held: ReturnType<typeof holdLive> } | null = null;
+let heldLive: { sessionId: string; held: ReturnType<typeof holdLive> } | null = null;
 let stepLayout: StepLayout | null = null;
 const transcriptFrames = new Map<number, Promise<FrameMetrics>>();
 let runningTimerHandle: ReturnType<typeof setInterval> | null = null;
@@ -48,7 +48,7 @@ function syncRunningTimerInterval(root: ParentNode): void {
 /// Test seam: a fresh document state, as after a document load.
 export function resetTranscriptStateForTesting(): void {
   currentItems = [];
-  heldReplies = null;
+  heldLive = null;
   stepLayout = null;
   transcriptFrames.clear();
   if (runningTimerHandle !== null) {
@@ -82,7 +82,7 @@ function withoutLiveWork(items: AgentSessionProjectionItem[]): AgentSessionProje
   const saved = items.filter((item) => !isLivePreviewEvent(item.event));
   const live = items.find((item) => isLivePreviewEvent(item.event) && !item.event?.tool_name && item.event?.role === "assistant");
   const sessionId = items[items.length - 1]?.session_id ?? "";
-  const before = heldReplies?.sessionId === sessionId ? heldReplies.held : [];
+  const before = heldLive?.sessionId === sessionId ? heldLive.held : [];
   const event = live?.event;
   const held = unsavedLive(
     holdLive(
@@ -103,7 +103,7 @@ function withoutLiveWork(items: AgentSessionProjectionItem[]): AgentSessionProje
     ),
     saved,
   );
-  heldReplies = { sessionId, held };
+  heldLive = { sessionId, held };
   return withLive(saved, held, sessionId, { rows: false });
 }
 

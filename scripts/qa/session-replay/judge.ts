@@ -1,6 +1,7 @@
 /** The rules, frame by frame. They name what a reader would complain about, not how the page is built. */
 import type { Frame, Played, RowSample } from "./player";
 import type { Tape } from "./tape";
+import { LIVE_ROW_PROVIDERS } from "../../../web/src/shared/session/model/liveItems";
 
 export interface Check { name: string; value: number; budget: number; unit: string; pass: boolean; evidence?: string }
 
@@ -135,22 +136,12 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
     if (x.step.kind === "drop-stream" || x.step.kind === "reconnect") down = x.step.kind === "drop-stream";
     else if (down && x.step.kind === "preview") sentOffline.add(x);
   }
-  live.forEach((item, i) => {
-    if (item.step.kind !== "preview" || sentOffline.has(item)) return;
-    const p = item.step.preview;
-    const name = p.kind === "thinking" ? p.text.trim().split("\n").at(-1) : p.kind === "tool" && p.tool_call_state === "running" ? p.tool_intent || p.text : "";
-    const want = squash(name ?? "").slice(0, 30);
-    if (!want) return;
-    const until = live[i + 1]?.t ?? Infinity;
-    const since = drawnSince(item.t);
-    frames.forEach((f, n) => { if (since(n) > 2_500 && f.t < until && !squash(f.live).includes(want)) dropped.push({ t: f.t, what: `"${f.live}" while the stream said "${want}"` }); });
-  });
-  add("frames dropping live work", dropped.length, 0, "frames", first(dropped));
-
-  // ...and the transcript shows it too: a thought or a running call the stream named is in the work under the last
-  // message within 2.5 s, whether or not its saved row has landed. A provider that saves the turn only when it ends
-  // (OMP over Cursor) otherwise leaves the transcript empty under the message for minutes.
+  // ...and the transcript shows it too, for providers whose live calls and thoughts the page draws as rows
+  // (LIVE_ROW_PROVIDERS): a thought or a running call the stream named is in the work under the last message within
+  // 2.5 s, whether or not its saved row has landed. OMP over Cursor saves the turn only when it ends, and the
+  // transcript otherwise stays empty under the message for minutes.
   const unshown: Array<{ t: number; what: string }> = [];
+  const liveRows = LIVE_ROW_PROVIDERS.has(tape.provider);
   live.forEach((item, i) => {
     if (item.step.kind !== "preview" || sentOffline.has(item)) return;
     const p = item.step.preview;
@@ -161,9 +152,11 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
     const since = drawnSince(item.t);
     frames.forEach((f, n) => {
       if (since(n) <= 2_500 || f.t >= until) return;
-      if (!f.rows.some((r) => !history.has(r.node) && squash(r.text).includes(want))) unshown.push({ t: f.t, what: `no row says "${want}"` });
+      if (!squash(f.live).includes(want)) dropped.push({ t: f.t, what: `"${f.live}" while the stream said "${want}"` });
+      if (liveRows && !f.rows.some((r) => !history.has(r.node) && squash(r.text).includes(want))) unshown.push({ t: f.t, what: `no row says "${want}"` });
     });
   });
+  add("frames dropping live work", dropped.length, 0, "frames", first(dropped));
   add("frames with live work missing from the transcript", unshown.length, 0, "frames", first(unshown));
 
   // 6. The page does not pile up: at most one row of work between two messages.

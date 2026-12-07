@@ -34,10 +34,14 @@ export type FoldedItem =
 export interface FoldOptions {
   /** System rows that say nothing to the reader fold in when they sit inside work. */
   isMechanical?: (item: TimelineItem, index: number) => boolean;
-  /** The identity of the row before `items`, when they continue a page: the first stretch is keyed by it. */
-  after?: string;
   /** What a stretch is keyed by: the row before it. Defaults to the row's transcript identity. */
   identity?: (item: TimelineItem) => string;
+  /**
+   * Rows the caller draws between items (a send on its way), by the index of
+   * the item they stand before and the key of the last one: work ends there,
+   * and the work after them is keyed by it.
+   */
+  breaks?: ReadonlyMap<number, string>;
 }
 
 /** A background task reporting in. One that arrives on its own starts a turn, so only work already under way takes it in. */
@@ -69,7 +73,7 @@ export function foldWork(items: readonly TimelineItem[], options: FoldOptions = 
   let noticeRun: Array<{ item: TimelineItem; index: number }> = [];
   // Keyed on what it follows: its own first row changes when rows commit out of order.
   const identity = options.identity ?? timelineItemIdentity;
-  let after = options.after ?? "start";
+  let after = "start";
 
   const makeStretch = (stretchItems: TimelineItem[], keyAfter: string): WorkStretch => {
     const calls = stretchCalls(stretchItems);
@@ -119,6 +123,11 @@ export function foldWork(items: readonly TimelineItem[], options: FoldOptions = 
   };
 
   items.forEach((item, index) => {
+    const broken = options.breaks?.get(index);
+    if (broken !== undefined) {
+      flush();
+      after = broken;
+    }
     if (run.length > 0 && (isCall(item) || item.kind === "reasoning" || isTaskNotice(item) || options.isMechanical?.(item, index))) {
       run.push(item);
       return;

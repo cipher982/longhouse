@@ -91,6 +91,48 @@ export function presentationKeys(): string[] {
   return keys;
 }
 
+interface OmpTurnSpec {
+  /** What call `i` reads: its command is `cat <name>`, its intent `Read <name>`, its output `<name> read`. */
+  name: (i: number) => string;
+  thought: (i: number) => string;
+  /** How long each thought and each call start stand before the next frame. */
+  thinkMs: number;
+  startMs: number;
+  /** What OMP saves while a call runs: nothing, a row the host serves nothing for, or a trimmed start row. */
+  midCall?: "hidden" | "tool_start";
+  midMs?: number;
+}
+
+/**
+ * Three thought-and-call steps of an OMP over Cursor turn: every thought and call reaches the page as a live frame,
+ * and the whole turn (`saved` first) is saved in one ingest when it ends.
+ */
+function ompTurn(b: Builder, spec: OmpTurnSpec, saved: Item[] = []) {
+  b.push({ kind: "activity", state: "thinking" }, 10);
+  for (let i = 0; i < 3; i++) {
+    const thought = spec.thought(i);
+    b.push({ kind: "preview", preview: { kind: "thinking", text: thought, timestamp: ts(b.clock) } }, spec.thinkMs);
+    const callId = `${i}_tool_replay${nextId}`;
+    const input = { command: `cat ${spec.name(i)}` };
+    const call = row("assistant", b.clock, { tool_name: "Bash", tool_input_json: input, tool_call_id: callId, tool_call_state: "running", tool_intent: `Read ${spec.name(i)}`, tool_intent_source: "authored" });
+    b.push({ kind: "activity", state: "executing" }, 10);
+    b.push({ kind: "preview", preview: toolPreview(call.event!, "running") }, spec.startMs);
+    if (spec.midCall === "hidden") b.push({ kind: "ingest", items: [row("system", b.clock, { content_text: null })], served: false }, spec.midMs);
+    if (spec.midCall === "tool_start") {
+      b.push({ kind: "ingest", items: [row("assistant", b.clock, { tool_name: "Bash", tool_input_json: input, tool_call_id: callId, tool_call_state: "running", item: { kind: "tool_start" } })] }, spec.midMs);
+    }
+    const output = `${spec.name(i)} read`;
+    b.push({ kind: "preview", preview: toolPreview(call.event!, "completed", output) }, 200);
+    b.push({ kind: "activity", state: "thinking" }, 10);
+    saved.push(
+      row("system", b.clock, { interaction_kind: "provider_reasoning", item: { kind: "reasoning", visibility: "full" }, content_text: thought }),
+      { ...call, event: { ...call.event!, tool_call_state: "completed" } } as Item,
+      row("tool", b.clock, { tool_name: "Bash", tool_call_id: callId, tool_output_text: output, tool_call_state: "completed" }),
+    );
+  }
+  b.push({ kind: "ingest", items: [...saved, row("assistant", b.clock, { content_text: FINAL })] }).end();
+}
+
 const FINAL = "Done. Every file in the list is updated and the tests pass.\n\nTwo follow-ups are worth a look when you have time.";
 
 function tape(name: string, about: string, build: (b: Builder) => void, over: Partial<Tape> = {}): Tape {
@@ -160,68 +202,16 @@ export function stateTapes(): Tape[] {
       b.think("Starting with the dead code.").call(read(1)).call(edit(2)).call(bash(3)).say(FINAL).end();
     }, { sends: "REPLAY_SEND" }),
     tape("one_message_turn", "OMP over Cursor: the turn is one assistant message saved when it ends. Thoughts and calls reach the page only as live frames, and each call start saves a hidden bookkeeping row the page never draws (an ingest that serves nothing).", (b) => {
-      const saved: Item[] = [];
-      b.push({ kind: "activity", state: "thinking" }, 10);
-      for (let i = 0; i < 3; i++) {
-        const thought = `Weighing step ${i}: the config decides which repos the scan reads first.`;
-        b.push({ kind: "preview", preview: { kind: "thinking", text: thought, timestamp: ts(b.clock) } }, 3_500);
-        saved.push(row("system", b.clock, { interaction_kind: "provider_reasoning", item: { kind: "reasoning", visibility: "full" }, content_text: thought }));
-        const callId = `replay-${nextId}`;
-        const call = row("assistant", b.clock, { tool_name: "Bash", tool_input_json: { command: `cat config_${i}.yml` }, tool_call_id: callId, tool_call_state: "running", tool_intent: `Read scan config ${i}`, tool_intent_source: "authored" });
-        b.push({ kind: "activity", state: "executing" }, 10);
-        b.push({ kind: "preview", preview: toolPreview(call.event!, "running") }, 300);
-        b.push({ kind: "ingest", items: [row("system", b.clock, { content_text: null })], served: false }, 3_500);
-        b.push({ kind: "preview", preview: toolPreview(call.event!, "completed", `repos: ${i}`) }, 200);
-        b.push({ kind: "activity", state: "thinking" }, 10);
-        saved.push(
-          { ...call, event: { ...call.event!, tool_call_state: "completed" } } as Item,
-          row("tool", b.clock, { tool_name: "Bash", tool_call_id: callId, tool_output_text: `repos: ${i}`, tool_call_state: "completed" }),
-        );
-      }
-      b.push({ kind: "ingest", items: [...saved, row("assistant", b.clock, { content_text: FINAL })] }).end();
+      ompTurn(b, { name: (i) => `scan config ${i}`, thought: (i) => `Weighing step ${i}: the config decides which repos the scan reads first.`, thinkMs: 3_500, startMs: 300, midCall: "hidden", midMs: 3_500 });
     }, { provider: "omp" }),
     tape("omp_first_turn", "OMP over Cursor, a new session's first turn: OMP writes no session file until the turn ends, so the sent message stays a send and every thought and call comes from the live stream; then the whole turn, the message included, is saved at once.", (b) => {
       const text = "REPLAY_SEND review my work since Thursday";
       b.push({ kind: "send", text }, 900);
-      const saved: Item[] = [row("user", b.clock, { content_text: text, input_origin: { authored_via: "longhouse", origin: "user", client_request_id: "@send", session_input_id: null } })];
-      b.push({ kind: "activity", state: "thinking" }, 10);
-      for (let i = 0; i < 3; i++) {
-        const thought = `Checking source ${i}: the meeting notes say what was promised on Thursday.`;
-        b.push({ kind: "preview", preview: { kind: "thinking", text: thought, timestamp: ts(b.clock) } }, 3_000);
-        const callId = `${i}_tool_batch${i}`;
-        const call = row("assistant", b.clock, { tool_name: "Bash", tool_input_json: { command: `notes ${i}` }, tool_call_id: callId, tool_call_state: "running", tool_intent: `Read meeting notes ${i}`, tool_intent_source: "authored" });
-        b.push({ kind: "activity", state: "executing" }, 10);
-        b.push({ kind: "preview", preview: toolPreview(call.event!, "running") }, 3_000);
-        b.push({ kind: "preview", preview: toolPreview(call.event!, "completed", `notes ${i}`) }, 200);
-        b.push({ kind: "activity", state: "thinking" }, 10);
-        saved.push(
-          row("system", b.clock, { interaction_kind: "provider_reasoning", item: { kind: "reasoning", visibility: "full" }, content_text: thought }),
-          { ...call, event: { ...call.event!, tool_call_state: "completed" } } as Item,
-          row("tool", b.clock, { tool_name: "Bash", tool_call_id: callId, tool_output_text: `notes ${i}`, tool_call_state: "completed" }),
-        );
-      }
-      b.push({ kind: "ingest", items: [...saved, row("assistant", b.clock, { content_text: FINAL })] }).end();
+      const sent = row("user", b.clock, { content_text: text, input_origin: { authored_via: "longhouse", origin: "user", client_request_id: "@send", session_input_id: null } });
+      ompTurn(b, { name: (i) => `meeting notes ${i}`, thought: (i) => `Checking source ${i}: the meeting notes say what was promised on Thursday.`, thinkMs: 3_000, startMs: 3_000 }, [sent]);
     }, { provider: "omp", sends: "REPLAY_SEND" }),
     tape("omp_later_turn", "OMP over Cursor, a later turn: the session file exists, so OMP saves a trimmed start row for each call a moment after the stream names it, while thoughts and results stay live until the turn is saved at its end.", (b) => {
-      const saved: Item[] = [];
-      b.push({ kind: "activity", state: "thinking" }, 10);
-      for (let i = 0; i < 3; i++) {
-        const thought = `Comparing ticket ${i} with what the standup notes promised.`;
-        b.push({ kind: "preview", preview: { kind: "thinking", text: thought, timestamp: ts(b.clock) } }, 2_500);
-        const callId = `${i}_tool_later${i}`;
-        const call = row("assistant", b.clock, { tool_name: "Bash", tool_input_json: { command: `tickets ${i}` }, tool_call_id: callId, tool_call_state: "running", tool_intent: `Read ticket ${i}`, tool_intent_source: "authored" });
-        b.push({ kind: "activity", state: "executing" }, 10);
-        b.push({ kind: "preview", preview: toolPreview(call.event!, "running") }, 600);
-        b.push({ kind: "ingest", items: [row("assistant", b.clock, { tool_name: "Bash", tool_input_json: { command: `tickets ${i}` }, tool_call_id: callId, tool_call_state: "running", item: { kind: "tool_start" } })] }, 2_500);
-        b.push({ kind: "preview", preview: toolPreview(call.event!, "completed", `ticket ${i}`) }, 200);
-        b.push({ kind: "activity", state: "thinking" }, 10);
-        saved.push(
-          row("system", b.clock, { interaction_kind: "provider_reasoning", item: { kind: "reasoning", visibility: "full" }, content_text: thought }),
-          { ...call, event: { ...call.event!, tool_call_state: "completed" } } as Item,
-          row("tool", b.clock, { tool_name: "Bash", tool_call_id: callId, tool_output_text: `ticket ${i}`, tool_call_state: "completed" }),
-        );
-      }
-      b.push({ kind: "ingest", items: [...saved, row("assistant", b.clock, { content_text: FINAL })] }).end();
+      ompTurn(b, { name: (i) => `ticket ${i}`, thought: (i) => `Comparing ticket ${i} with what the standup notes promised.`, thinkMs: 2_500, startMs: 600, midCall: "tool_start", midMs: 2_500 });
     }, { provider: "omp" }),
     tape("reader_away", "The reader is up in the history while the agent works.", (b) => {
       for (let i = 0; i < 8; i++) b.think(`Thought ${i} about the layout.`).call(i % 2 ? edit(i) : bash(i));

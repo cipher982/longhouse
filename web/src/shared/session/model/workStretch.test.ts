@@ -125,6 +125,11 @@ describe("live items", () => {
     expect(grown[0]).toMatchObject({ text: "Hello there", event_id: first[0].event_id });
   });
 
+  it("never shrinks a reply: an older frame that lands late is dropped", () => {
+    const full = holdLive(holdLive([], preview("Done. Every file")), preview("Done. Every file is updated."));
+    expect(holdLive(full, preview("Done. Every file"))).toBe(full);
+  });
+
   it("survives a commit that serves nothing, and a call after it", () => {
     const held = holdLive(holdLive([], preview("Done.")), liveCall("a", "running"));
     expect(unsavedLive(held, [item("user", { content_text: "go", timestamp: "2026-12-02T10:00:01Z" })])).toHaveLength(2);
@@ -229,6 +234,14 @@ describe("live items", () => {
     const held = holdLive([], liveCall("a", "running"));
     const [callRow] = withLive([], held, "s", { rows: true, runEnded: true });
     expect(callRow.event?.tool_call_state).toBe("completed");
+  });
+
+  it("draws one row for a call OMP saved a start for and the stream finished", () => {
+    const start = item("assistant", { tool_name: "bash", tool_call_id: "a", tool_call_state: "running", item: { kind: "tool_start" } as never, timestamp: "2026-12-02T10:00:06Z" });
+    const items = withLive([start], unsavedLive(holdLive([], liveCall("a", "completed")), [start]), "s", { rows: true });
+    const calls = buildTimelineModel(items).items.filter((entry) => entry.kind === "tool");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].kind === "tool" && calls[0].interaction.callEvent?.tool_call_state).toBe("completed");
   });
 
   it("draws live work before a steer that landed after it", () => {

@@ -198,24 +198,21 @@ export function useSessionWorkspace(
     SessionTranscriptPreview | null | undefined
   >(undefined);
   // Every live item this page saw and the transcript does not show yet:
-  // replies, calls and thoughts. Fed frame by frame from the stream, so two
-  // frames in one render both count, and before the session has loaded.
-  const liveRef = useRef<{ sessionId: string | null; held: readonly SessionTranscriptPreview[] }>({
+  // replies, and calls and thoughts unless the provider keeps those in the
+  // dock. Fed frame by frame, so two frames in one render both count; frames
+  // that come before the session has loaded are held too.
+  const [live, setLive] = useState<{ sessionId: string | null; held: readonly SessionTranscriptPreview[] }>({
     sessionId: null,
     held: [],
   });
-  const [liveVersion, setLiveVersion] = useState(0);
+  const holdRowsRef = useRef(true);
   const observeLive = useCallback(
     (preview: SessionTranscriptPreview | null | undefined) => {
-      const store = liveRef.current;
-      if (store.sessionId !== sessionId) {
-        store.sessionId = sessionId;
-        store.held = [];
-      }
-      const next = holdLive(store.held, preview);
-      if (next === store.held) return;
-      store.held = next;
-      setLiveVersion((version) => version + 1);
+      setLive((current) => {
+        const held = current.sessionId === sessionId ? current.held : [];
+        const next = holdLive(held, preview, { rows: holdRowsRef.current });
+        return next === current.held && current.sessionId === sessionId ? current : { sessionId, held: next };
+      });
     },
     [sessionId],
   );
@@ -1004,26 +1001,28 @@ export function useSessionWorkspace(
         : null,
     [previewSessionId, previewPayload],
   );
-  const rawSessionRef = useRef(rawSession);
-  rawSessionRef.current = rawSession;
+  holdRowsRef.current = !rawSession?.provider || LIVE_ROW_PROVIDERS.has(rawSession.provider);
+  // The server's read of this session joins what the stream sent; the merged
+  // session may still carry the session just left for one render.
+  const readPreview = rawSession?.id === sessionId ? (rawSession.transcript_preview ?? null) : null;
+  useEffect(() => observeLive(readPreview), [readPreview, observeLive]);
 
   // The saved rows, then every live item they do not show yet. A call or a
   // thought is drawn from the stream for providers whose saved file lags
   // (OMP over Cursor writes nothing until the turn ends) and its saved row
   // replaces it under the same work row. A closed session runs nothing.
-  const liveItems = useMemo(() => {
-    const store = liveRef.current;
-    if (store.sessionId !== sessionId) {
-      store.sessionId = sessionId;
-      store.held = [];
-    }
-    // The server's read of this session: a frame from the stream was held as it came, and the session
-    // just left may still be in the merged preview for one render.
-    const read = rawSessionRef.current?.id === sessionId ? rawSessionRef.current.transcript_preview : null;
-    store.held = unsavedLive(holdLive(store.held, previewKey !== null ? read : null), settledProjectionItems);
-    return store.held;
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- liveVersion is the store's identity, previewKey the payload's
-  }, [settledProjectionItems, previewKey, sessionId, liveVersion]);
+  const liveItems = useMemo(
+    () => (live.sessionId === sessionId ? unsavedLive(live.held, settledProjectionItems) : []),
+    [live, sessionId, settledProjectionItems],
+  );
+  // What the transcript now shows leaves the store, so it does not grow for the session's life.
+  useEffect(() => {
+    setLive((current) =>
+      current.sessionId === sessionId && current.held !== liveItems && current.held.length > liveItems.length
+        ? { sessionId, held: unsavedLive(current.held, settledProjectionItems) }
+        : current,
+    );
+  }, [liveItems, sessionId, settledProjectionItems]);
   const liveRows = settleMode === "open" && LIVE_ROW_PROVIDERS.has(session?.provider ?? "");
   const runEnded = session?.session_state?.run?.lifecycle === "ended";
   const visibleProjectionItems = useMemo(

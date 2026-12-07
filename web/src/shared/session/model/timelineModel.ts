@@ -794,8 +794,10 @@ function hasVisibleMessageContent(event: AgentEvent): boolean {
 
 /**
  * Drop provisional tool-start rows (`item.kind === "tool_start"`) whose
- * complete call row is present. The server does the same within one read,
- * but rows the client cached before a delta read can outlive it.
+ * complete call row is present, or whose live call the stream drew: a start
+ * says less than either (trimmed args, no output). The server does the same
+ * within one read, but rows the client cached before a delta read can outlive
+ * it.
  */
 export function dropSupersededToolStarts(
   projectionItems: AgentSessionProjectionItem[],

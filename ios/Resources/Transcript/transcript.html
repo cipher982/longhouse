@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-yfCpn+tWea0N4Dxkj96OmuF/S6LcUUC4od+gvOVy+No='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-clyMKirQjThlgFMUwmr1zHedtBuB7P4qkAOIKV2OUhc='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -3305,6 +3305,20 @@ summary:has(> .run-dot) {
 		};
 	}
 	//#endregion
+	//#region src/shared/lib/dateUtils.ts
+	/**
+	* Parse a datetime string as UTC.
+	*
+	* The backend (SQLite) stores naive datetimes that are actually UTC but
+	* serializes them without a "Z" suffix. JavaScript's `new Date()` treats
+	* strings without timezone info as local time, which shifts timestamps
+	* incorrectly. This helper appends "Z" when no timezone indicator is present.
+	*/
+	function parseUTC(dateStr) {
+		if (!dateStr.endsWith("Z") && !dateStr.includes("+") && !dateStr.includes("-", 10)) return /* @__PURE__ */ new Date(dateStr + "Z");
+		return new Date(dateStr);
+	}
+	//#endregion
 	//#region src/generated/provider-capabilities.ts
 	var GENERATED_PROVIDER_CAPABILITIES = {
 		antigravity: {
@@ -5853,8 +5867,10 @@ summary:has(> .run-dot) {
 	}
 	/**
 	* Drop provisional tool-start rows (`item.kind === "tool_start"`) whose
-	* complete call row is present. The server does the same within one read,
-	* but rows the client cached before a delta read can outlive it.
+	* complete call row is present, or whose live call the stream drew: a start
+	* says less than either (trimmed args, no output). The server does the same
+	* within one read, but rows the client cached before a delta read can outlive
+	* it.
 	*/
 	function dropSupersededToolStarts(projectionItems) {
 		const completeCallIds = /* @__PURE__ */ new Set();
@@ -6365,53 +6381,56 @@ summary:has(> .run-dot) {
 	* it does not serve. So the page keeps every item it drew and retires each by
 	* what is drawn.
 	*/
-	var squash = (text) => text.replace(/\s+/g, " ").trim();
-	var at = (stamp) => Date.parse(stamp ?? "") || 0;
+	var squash = (text) => (text ?? "").replace(/\s+/g, " ").trim();
+	var at = (stamp) => stamp ? parseUTC(stamp).getTime() || 0 : 0;
+	/** Longer than this, a thought may reach the stream's live-text cap and lose its start. */
+	var LONG_THOUGHT = 1e3;
+	/** A frame this long that an older held thought starts with is a replay of it, not a new block. */
+	var SAME_WORDS = 40;
+	/** A call in one of these states never runs again. */
+	var FINAL = /* @__PURE__ */ new Set([
+		"completed",
+		"failed",
+		"dropped"
+	]);
+	/** What an earlier frame of a call says and a later one may leave out: OMP's `tool_execution_end` carries no arguments. */
+	var KEPT_FIELDS = [
+		"tool_name",
+		"tool_input_json",
+		"tool_intent",
+		"tool_intent_source",
+		"tool_target",
+		"tool_output_text"
+	];
+	var isCall = (preview) => {
+		const kind = transcriptPreviewKind(preview);
+		return kind === "tool" || kind === "subagent";
+	};
 	function sameReply(a, b) {
 		if (a.timestamp && a.timestamp === b.timestamp) return true;
 		const [x, y] = [squash(a.text), squash(b.text)];
 		return x.startsWith(y) || y.startsWith(x);
 	}
-	/** Longer than this, a thought may reach the stream's live-text cap and lose its start. */
-	var LONG_THOUGHT = 1e3;
-	/** A frame this long that an older held thought starts with is a replay of it, not a new block. */
-	var SAME_WORDS = 40;
 	/**
-	* More of the same thought: its text grew, or the kept tail of a long one
-	* moved on. A shorter text is a new block (the engine starts one at each
-	* `thinking_start`), even when it opens with the same words.
+	* More of the same thought: its text grew from the same start, or, past the
+	* live-text cap where the stream keeps only the tail, its tail moved on. A
+	* shorter text is a new block (the engine starts one at each `thinking_start`).
 	*/
 	function sameThought(held, next) {
 		const [x, y] = [squash(held.text), squash(next.text)];
 		if (!x || !y || y.length < x.length) return false;
 		return y.startsWith(x) || x.length >= LONG_THOUGHT && y.includes(x.slice(-200));
 	}
-	var isCall = (preview) => {
-		const kind = transcriptPreviewKind(preview);
-		return kind === "tool" || kind === "subagent";
-	};
-	var FINAL = /* @__PURE__ */ new Set([
-		"completed",
-		"failed",
-		"dropped"
-	]);
-	/** What a call's start says and its end may not: OMP's `tool_execution_end` carries no arguments. */
-	var CALL_FIELDS = [
-		"tool_name",
-		"tool_input_json",
-		"tool_intent",
-		"tool_intent_source",
-		"tool_target"
-	];
 	/**
 	* `held`, updated in place: the item keeps the identity and time it was first
-	* seen, and what an earlier frame said that this one leaves out.
+	* seen, and what an earlier frame said that this one leaves out. A finished
+	* call never runs again: a frame saying so is older than the one held.
 	*/
 	function grow(held, index, preview) {
 		const was = held[index];
 		if (isCall(was) && FINAL.has(was.tool_call_state ?? "") && !FINAL.has(preview.tool_call_state ?? "")) return held;
 		if (was.text === preview.text && was.tool_call_state === preview.tool_call_state && was.tool_output_text === preview.tool_output_text) return held;
-		const kept = Object.fromEntries([...CALL_FIELDS, "tool_output_text"].flatMap((field) => preview[field] == null && was[field] != null ? [[field, was[field]]] : []));
+		const kept = Object.fromEntries(KEPT_FIELDS.flatMap((field) => preview[field] == null && was[field] != null ? [[field, was[field]]] : []));
 		const next = {
 			...preview,
 			...kept,
@@ -6420,15 +6439,21 @@ summary:has(> .run-dot) {
 		};
 		return held.map((item, i) => i === index ? next : item);
 	}
-	/** `held` with this live frame in it. Same array back when nothing changed. */
-	function holdLive(held, preview) {
+	/**
+	* `held` with this live frame in it. Same array back when nothing changed.
+	* Without `rows`, only replies are held: calls and thoughts stay in the dock.
+	*/
+	function holdLive(held, preview, { rows = true } = {}) {
 		if (!preview || preview.is_stale || !preview.timestamp) return held;
 		const kind = transcriptPreviewKind(preview);
 		if (kind === "reply") {
 			if (!squash(preview.text)) return held;
 			const index = held.findIndex((item) => transcriptPreviewKind(item) === "reply" && sameReply(item, preview));
-			return index < 0 ? [...held, preview] : grow(held, index, preview);
+			if (index < 0) return [...held, preview];
+			const [was, now] = [squash(held[index].text), squash(preview.text)];
+			return now.length < was.length && was.startsWith(now) ? held : grow(held, index, preview);
 		}
+		if (!rows) return held;
 		if (isCall(preview)) {
 			const id = preview.tool_call_id;
 			if (!id || !preview.tool_name) return held;
@@ -6445,46 +6470,58 @@ summary:has(> .run-dot) {
 		}
 		return held;
 	}
-	var isReasoning = (event) => event.item?.kind === "reasoning" || event.interaction_kind === "provider_reasoning";
-	/**
-	* The agent said or thought something newer than `stamp` and it is saved: a
-	* live item older than that was saved too, or never will be. Calls and their
-	* results do not count (a parallel call can finish while another runs), nor
-	* does a user row (a steer lands while the work runs).
-	*/
-	function caughtUp(stamp, items) {
-		return items.some(({ event }) => {
-			if (!event || isLivePreviewEvent(event) || event.tool_name) return false;
-			if (!(event.role === "assistant" || isReasoning(event))) return false;
-			return at(event.timestamp) > stamp;
-		});
+	function readSaved(items) {
+		const saved = {
+			callIds: /* @__PURE__ */ new Set(),
+			newestAgentAt: 0,
+			userAts: [],
+			replies: [],
+			thoughts: []
+		};
+		for (const { event } of items) {
+			if (!event || isLivePreviewEvent(event)) continue;
+			const stamp = at(event.timestamp);
+			if (event.tool_name) {
+				if (event.tool_call_id && event.item?.kind !== "tool_start") saved.callIds.add(event.tool_call_id);
+				continue;
+			}
+			if (isReasoningEvent(event)) {
+				saved.newestAgentAt = Math.max(saved.newestAgentAt, stamp);
+				saved.thoughts.push({
+					at: stamp,
+					text: squash(event.content_text)
+				});
+				continue;
+			}
+			if (event.role === "assistant") saved.newestAgentAt = Math.max(saved.newestAgentAt, stamp);
+			if (event.role === "user") saved.userAts.push(stamp);
+			if ((event.role === "assistant" || event.role === "user") && event.content_text) saved.replies.push({
+				at: stamp,
+				text: squash(event.content_text),
+				role: event.role
+			});
+		}
+		saved.userAts.sort((x, y) => x - y);
+		return saved;
 	}
-	/** A provisional call start OMP saves mid-turn says less than the live call; it gives way to it instead. */
-	var isToolStart = (event) => event.item?.kind === "tool_start";
-	function drawn(item, items) {
+	function drawn(item, saved) {
 		const kind = transcriptPreviewKind(item);
 		const stamp = at(item.timestamp);
 		if (kind === "reply") {
 			const text = squash(item.text);
-			return items.some(({ event }) => {
-				if (!event || isLivePreviewEvent(event)) return false;
-				const saved = squash(event.content_text ?? "");
-				if (!saved || event.role !== "assistant" && event.role !== "user") return false;
-				if (isReasoning(event)) return false;
-				if (event.role === "assistant" && (saved.startsWith(text) || text.startsWith(saved)) && saved.length > 1) return true;
-				return at(event.timestamp) > stamp;
-			});
+			return saved.replies.some((reply) => reply.at > stamp || reply.role === "assistant" && reply.text.length > 1 && (reply.text.startsWith(text) || text.startsWith(reply.text)));
 		}
-		if (isCall(item)) {
-			const id = item.tool_call_id;
-			return items.some(({ event }) => Boolean(event && !isLivePreviewEvent(event) && !isToolStart(event) && event.tool_call_id === id && event.tool_name)) || caughtUp(stamp, items);
-		}
+		if (saved.newestAgentAt > stamp) return true;
+		if (isCall(item)) return saved.callIds.has(item.tool_call_id ?? "");
 		const opening = squash(item.text).slice(0, 40);
-		const turnStart = Math.max(0, ...items.flatMap(({ event }) => event?.role === "user" && !isLivePreviewEvent(event) && at(event.timestamp) <= stamp ? [at(event.timestamp)] : []));
-		return caughtUp(stamp, items) || items.some(({ event }) => Boolean(event && !isLivePreviewEvent(event) && isReasoning(event) && at(event.timestamp) >= turnStart && squash(event.content_text ?? "").includes(opening)));
+		const turnStart = saved.userAts.filter((userAt) => userAt <= stamp).at(-1) ?? 0;
+		return saved.thoughts.some((thought) => thought.at >= turnStart && thought.text.includes(opening));
 	}
 	function unsavedLive(held, items) {
-		return held.some((item) => drawn(item, items)) ? held.filter((item) => !drawn(item, items)) : held;
+		if (held.length === 0) return held;
+		const saved = readSaved(items);
+		const next = held.filter((item) => !drawn(item, saved));
+		return next.length === held.length ? held : next;
 	}
 	function liveEvent(item, over) {
 		return {
@@ -6497,7 +6534,6 @@ summary:has(> .run-dot) {
 			timestamp: item.timestamp,
 			in_active_context: true,
 			is_head_branch: true,
-			event_origin: "live_provisional",
 			...over
 		};
 	}
@@ -6506,12 +6542,12 @@ summary:has(> .run-dot) {
 		if (kind === "reply") return [liveEvent(item, {
 			id: -Math.abs(item.event_id),
 			role: item.role || "assistant",
-			content_text: item.text,
-			event_origin: void 0
+			content_text: item.text
 		})];
 		if (kind === "thinking") return [liveEvent(item, {
 			id: `synthetic:live-thought:${item.timestamp}:${item.event_id}`,
 			role: "system",
+			event_origin: "live_provisional",
 			interaction_kind: "provider_reasoning",
 			item: {
 				kind: "reasoning",
@@ -6520,10 +6556,12 @@ summary:has(> .run-dot) {
 			content_text: item.text
 		})];
 		const id = item.tool_call_id;
-		const state = runEnded && (item.tool_call_state ?? "running") === "running" ? "completed" : item.tool_call_state ?? "running";
+		const held = item.tool_call_state ?? "running";
+		const state = runEnded && held === "running" ? "completed" : held;
 		const call = liveEvent(item, {
 			id: `synthetic:live-call:${id}`,
 			role: "assistant",
+			event_origin: "live_provisional",
 			tool_name: item.tool_name,
 			tool_input_json: item.tool_input_json ?? null,
 			tool_call_id: id,
@@ -6536,6 +6574,7 @@ summary:has(> .run-dot) {
 		return [call, liveEvent(item, {
 			id: `synthetic:live-result:${id}`,
 			role: "tool",
+			event_origin: "live_provisional",
 			tool_name: item.tool_name,
 			tool_call_id: id,
 			tool_call_state: state,
@@ -6551,23 +6590,34 @@ summary:has(> .run-dot) {
 	function withLive(items, held, sessionId, { rows, runEnded = false }) {
 		const shown = rows ? held : held.filter((item) => transcriptPreviewKind(item) === "reply");
 		if (shown.length === 0) return items;
-		const userAt = items.flatMap(({ event }, index) => event?.role === "user" && !isLivePreviewEvent(event) ? [{
-			index,
-			stamp: at(event.timestamp)
-		}] : []);
+		const users = [];
+		items.forEach(({ event }, index) => {
+			if (event?.role === "user" && !isLivePreviewEvent(event)) users.push({
+				index,
+				at: at(event.timestamp)
+			});
+		});
 		const before = /* @__PURE__ */ new Map();
 		for (const item of shown) {
 			const stamp = at(item.timestamp);
-			const index = userAt.find((user) => user.stamp > stamp)?.index ?? items.length;
-			const drawn = liveEvents(item, runEnded).map((event) => ({
+			const index = users.find((user) => user.at > stamp)?.index ?? items.length;
+			let slot = before.get(index);
+			if (!slot) before.set(index, slot = []);
+			for (const event of liveEvents(item, runEnded)) slot.push({
 				kind: "event",
 				session_id: sessionId,
 				timestamp: event.timestamp,
 				event
-			}));
-			before.set(index, [...before.get(index) ?? [], ...drawn]);
+			});
 		}
-		return [...items.flatMap((item, index) => [...before.get(index) ?? [], item]), ...before.get(items.length) ?? []];
+		const out = [];
+		items.forEach((item, index) => {
+			const slot = before.get(index);
+			if (slot) out.push(...slot);
+			out.push(item);
+		});
+		out.push(...before.get(items.length) ?? []);
+		return out;
 	}
 	//#endregion
 	//#region src/shared/session/model/presentTranscript.ts
@@ -7319,7 +7369,7 @@ summary:has(> .run-dot) {
 	//#endregion
 	//#region src/embeds/ios-transcript/render.ts
 	var currentItems = [];
-	var heldReplies = null;
+	var heldLive = null;
 	var stepLayout = null;
 	var transcriptFrames = /* @__PURE__ */ new Map();
 	var runningTimerHandle = null;
@@ -7355,7 +7405,7 @@ summary:has(> .run-dot) {
 		const saved = items.filter((item) => !isLivePreviewEvent(item.event));
 		const live = items.find((item) => isLivePreviewEvent(item.event) && !item.event?.tool_name && item.event?.role === "assistant");
 		const sessionId = items[items.length - 1]?.session_id ?? "";
-		const before = heldReplies?.sessionId === sessionId ? heldReplies.held : [];
+		const before = heldLive?.sessionId === sessionId ? heldLive.held : [];
 		const event = live?.event;
 		const held = unsavedLive(holdLive(before, event ? {
 			event_id: Number(/\d+/.exec(String(event.id))?.[0] ?? 0),
@@ -7368,7 +7418,7 @@ summary:has(> .run-dot) {
 			is_stale: false,
 			tool_name: null
 		} : null), saved);
-		heldReplies = {
+		heldLive = {
 			sessionId,
 			held
 		};
