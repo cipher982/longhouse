@@ -254,7 +254,7 @@ class SchemaWindowTests(RepoFixture):
             with self.assertRaises(ValueError) as caught:
                 self.plan_outside_window("schema", schema_now=True, schema_now_confirm=confirm)
             self.assertIn(f"schema_now_confirm set to today's UTC date ({today})", str(caught.exception))
-            self.assertIn("Only David dispatches schema_now", str(caught.exception))
+            self.assertIn("only on David's request", str(caught.exception))
         # Without schema_now the confirmation is irrelevant, and a stray one is harmless.
         self.assertEqual(self.plan_outside_window("schema", schema_now_confirm="junk")["hold"], "true")
         self.assertEqual(rp.main(["plan", "--sha", self.shas["schema"], "--dogfood", "--schema-now"]), 1)

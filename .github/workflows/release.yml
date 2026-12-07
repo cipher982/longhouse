@@ -35,8 +35,8 @@ run-name: Release ${{ inputs.sha || github.sha }}
 #   gh workflow run release.yml -f sha=<full sha> -f dogfood=true
 # Qualify a commit for a user-tenant promotion (canary only, with both receipts the promotion requires):
 #   gh workflow run release.yml -f sha=<full sha> -f qa=true -f engine_compat=true
-# A schema range waits for the quiet window (DOGFOOD_SCHEMA_WINDOW) unless David dispatches it with schema_now=true and
-# schema_now_confirm set to today's UTC date (agents never do this: it stops david010 outside the window):
+# A schema range waits for the quiet window (DOGFOOD_SCHEMA_WINDOW) unless it is dispatched with schema_now=true and
+# schema_now_confirm set to today's UTC date (by David, or by an agent he asked to; it stops david010 outside the window):
 #   gh workflow run release.yml -f sha=<full sha> -f dogfood=true -f schema_now=true -f schema_now_confirm=YYYY-MM-DD
 # Roll back dogfood to an earlier commit (see RELEASE.md, "Rollback" before a migration-bearing range):
 #   gh workflow run release.yml -f sha=<previous full sha> -f dogfood=true -f rollback=true
@@ -58,7 +58,7 @@ on:
         type: boolean
         default: false
       schema_now:
-        description: "Deploy a schema range to dogfood now, outside the quiet window (default 02:00-06:00 America/Chicago). Only David; needs schema_now_confirm"
+        description: "Deploy a schema range to dogfood now, outside the quiet window (default 02:00-06:00 America/Chicago). Only on David's request; needs schema_now_confirm"
         required: false
         type: boolean
         default: false

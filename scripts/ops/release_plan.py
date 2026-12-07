@@ -47,7 +47,7 @@ by itself during working hours: a push-triggered or by-hand release of a schema 
 (DOGFOOD_SCHEMA_WINDOW, default "02:00-06:00 America/Chicago"; "always" turns the rule off) sets hold=true and the
 schema lane stays out of it. The `window-dispatch` command, run on a schedule by schema-window.yml, dispatches the
 release for main's head once the window is open (and at least an hour of it is left). `--schema-now` (the
-`schema_now` workflow input) is the explicit manual override and only David uses it: it also needs
+`schema_now` workflow input) is the explicit manual override, used only on David's request: it also needs
 `--schema-now-confirm` (the `schema_now_confirm` input) equal to today's UTC date, or Plan fails; rollback ignores the window. Fast-lane ranges never wait.
 
 Dogfood holds irreplaceable history, so these gates are the contract the deploy keeps:
@@ -258,7 +258,7 @@ def require_schema_now_confirmation(schema_now: bool, confirm: str, today: str |
     if (confirm or "").strip() != today:
         raise ValueError(
             f"schema_now=true needs schema_now_confirm set to today's UTC date ({today}); got {confirm!r}. "
-            "Only David dispatches schema_now: it stops david010 outside the quiet window."
+            "schema_now is dispatched only on David's request: it stops david010 outside the quiet window."
         )
 
 
