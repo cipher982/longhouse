@@ -562,8 +562,10 @@ MUTATIONS: tuple[Mutation, ...] = (
         "server/zerg/routers/runtime.py",
         '        key = (sid, preview_lane(candidate) if candidate is not None else "")\n'
         "        existing = latest_by_lane.get(key)\n"
-        '        if existing is not None and key[1] in {"reply", "thinking"} and not continues_text(\n'
-        '            str(existing[1].get("text") or ""), str(preview.get("text") or "")\n'
+        "        if (\n"
+        "            existing is not None\n"
+        '            and key[1] in {"reply", "thinking"}\n'
+        '            and not continues_text(str(existing[1].get("text") or ""), str(preview.get("text") or ""))\n'
         "        ):\n"
         "            # The lane moved on to its next block within this batch: the block\n"
         "            # it ends is published too, or its last words never reach a client.\n"
