@@ -149,7 +149,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"advance-default: the new-signup default is {state.get('image')} (commit {state.get('source_sha')}); "
               f"admission says {state.get('refused_reason') or 'ok'}")
         for note in notes:
-            print(f"advance-default: not eligible {note}")
+            flag = "::warning::" if "unreadable" in note else ""  # a broken receipt is worth a look, unlike plain "not soaked yet"
+            print(f"{flag}advance-default: not eligible {note}")
         if chosen is None:
             print("advance-default: no newer commit is ready; nothing to move")
             return 0
