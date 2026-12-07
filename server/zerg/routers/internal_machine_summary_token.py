@@ -13,6 +13,7 @@ import hmac
 from fastapi import APIRouter
 from fastapi import Header
 from fastapi import HTTPException
+from fastapi import Query
 
 from zerg.auth.machine_summary_token import MACHINE_SUMMARY_SCOPE
 from zerg.auth.machine_summary_token import issue_machine_summary_token
@@ -25,7 +26,9 @@ router = APIRouter(prefix="/internal", tags=["internal-machine-summary-token"])
 
 
 @router.post("/machine-summary-token", include_in_schema=False)
-async def mint_machine_summary_token(x_internal_token: str | None = Header(None, alias="X-Internal-Token")) -> dict:
+async def mint_machine_summary_token(
+    days: int = Query(180, ge=1, le=365), x_internal_token: str | None = Header(None, alias="X-Internal-Token")
+) -> dict:
     expected = str(get_settings().internal_api_secret or "")
     if not x_internal_token or not expected or not hmac.compare_digest(x_internal_token.encode(), expected.encode()):
         raise HTTPException(status_code=401, detail="internal authentication required")
@@ -38,5 +41,5 @@ async def mint_machine_summary_token(x_internal_token: str | None = Header(None,
         raise HTTPException(status_code=503, detail="catalog unavailable") from exc
     if owner.get("found") is not True:
         raise HTTPException(status_code=404, detail="no owner")
-    token, expires_at = issue_machine_summary_token(owner_id=int(owner["owner_id"]))
+    token, expires_at = issue_machine_summary_token(owner_id=int(owner["owner_id"]), lifetime_seconds=days * 86400)
     return {"token": token, "scope": MACHINE_SUMMARY_SCOPE, "expires_at": expires_at}

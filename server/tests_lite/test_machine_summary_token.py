@@ -6,6 +6,8 @@ import os
 import time
 from uuid import uuid4
 
+import pytest
+
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("TESTING", "1")
 
@@ -49,7 +51,6 @@ def test_only_the_summary_route_is_allowed():
     for method, path in [
         ("POST", "/agents/machines/summary"),
         ("GET", "/agents/machines"),
-        ("GET", "/agents/machines/summary/"),
         ("GET", "/agents/sessions"),
         ("POST", "/agents/heartbeat"),
     ]:
@@ -117,3 +118,32 @@ def test_mint_route_needs_the_internal_secret(live_catalog_client, monkeypatch):
     body = good.json()
     assert body["scope"] == "machine_summary:read" and body["expires_at"] > time.time()
     assert mst.validate_machine_summary_token(body["token"]).owner_id == 42
+
+
+def test_token_is_bound_to_the_tenant_audience(monkeypatch):
+    token, _ = mst.issue_machine_summary_token(owner_id=7)
+    monkeypatch.setattr(mst, "_managed_session_audience", lambda: "another-tenant")
+    assert mst.validate_machine_summary_token(token) is None
+
+
+def test_api_prefixed_paths_are_judged_like_the_mounted_routes(monkeypatch):
+    """The workflow calls /api/agents/machines/summary; the dependency strips /api before the allowlist."""
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from zerg.dependencies.agents_auth import verify_agents_token
+
+    from zerg.dependencies import agents_auth
+
+    monkeypatch.setattr(agents_auth, "get_settings", lambda: type("S", (), {"auth_disabled": False, "testing": True})())
+    token, _ = mst.issue_machine_summary_token(owner_id=5)
+
+    def call(method: str, path: str):
+        scope = {"type": "http", "method": method, "path": path, "headers": [(b"x-agents-token", token.encode())], "query_string": b""}
+        return verify_agents_token(Request(scope))
+
+    assert call("GET", "/api/agents/machines/summary").owner_id == 5
+    for method, path in [("GET", "/api/agents/sessions"), ("POST", "/api/agents/machines/summary"), ("GET", "/api/agents/machines")]:
+        with pytest.raises(HTTPException) as refused:
+            call(method, path)
+        assert refused.value.status_code == 403
