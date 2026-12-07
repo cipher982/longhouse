@@ -219,12 +219,14 @@ def _is_history_import(request: Request, lane: str) -> bool:
 
 
 async def _admit_historical_storage(*, admitted_bytes: int, path: str, lane: str, import_history: bool = False) -> None:
+    from zerg.services.historical_admission import committed_bytes_since_snapshot
     from zerg.services.historical_admission import evaluate_historical_admission
     from zerg.services.historical_admission import tenant_stored_bytes_ceiling
     from zerg.services.storage_telemetry_snapshot import get_storage_telemetry_snapshot
 
     snapshot = get_storage_telemetry_snapshot()
     stored_ceiling_enabled = tenant_stored_bytes_ceiling() > 0
+    refreshed_at = getattr(snapshot, "refreshed_at_monotonic", None)
     decision = evaluate_historical_admission(
         root=storage_v2_root(),
         admitted_bytes=admitted_bytes,
@@ -233,9 +235,21 @@ async def _admit_historical_storage(*, admitted_bytes: int, path: str, lane: str
         ),
         enforce_byte_budget=lane == "repair",
         import_history=import_history,
+        committed_since_snapshot=committed_bytes_since_snapshot(refreshed_at),
     )
     if not decision.admitted:
         _raise_historical_storage_backpressure(decision, path=path, lane=lane)
+
+
+def _record_committed_storage_bytes(committed_bytes: int) -> None:
+    from zerg.services.historical_admission import record_committed_storage_bytes
+    from zerg.services.storage_telemetry_snapshot import get_storage_telemetry_snapshot
+
+    snapshot = get_storage_telemetry_snapshot()
+    record_committed_storage_bytes(
+        committed_bytes,
+        snapshot_refreshed_at=getattr(snapshot, "refreshed_at_monotonic", None),
+    )
 
 
 class _EnvelopeTooLarge(Exception):
@@ -816,6 +830,8 @@ async def put_storage_v2_media(
         )
         # An image that arrives after the rows naming it changes those rows:
         # wake their pages (their transcript revision moved in the commit).
+        if result.get("created") is True:
+            _record_committed_storage_bytes(int(sealed.byte_size))
         if result.get("changed"):
             for affected_session_id in result.get("affected_session_ids") or ():
                 _publish_storage_ingest_wake(session_id=str(affected_session_id), provider="", events_inserted=0)
@@ -1594,6 +1610,8 @@ async def _commit_admitted_envelope(
         # unrelated commit happened to wake the page. An exact replay changes
         # nothing, so it stays silent.
         if committed.get("created") is True:
+            committed_bytes = int(sealed.compressed_size) + (int(sealed_render.compressed_size) if sealed_render is not None else 0)
+            _record_committed_storage_bytes(committed_bytes)
             parent_session_id = committed.get("delegation_parent_session_id")
             _publish_storage_ingest_wake(
                 session_id=str(spec.session_id),

@@ -125,6 +125,7 @@ pub(crate) enum CursorStorageV2ShipResult {
     Shipped(StorageV2ShipOutcome),
     Current,
     WaitingOnClaim,
+    Held(Duration),
     Continue,
 }
 
@@ -10730,6 +10731,430 @@ mod tests {
             .find(|fact| fact.kind == "delegation.metadata")
             .expect("re-shipped envelope should include updated delegation.metadata");
         assert_eq!(replacement_meta.payload["metadata"]["finished"], true);
+    }
+
+    #[tokio::test]
+    async fn compressed_codex_rollout_already_shipped_is_current_not_held_during_budget_hold() {
+        let _hold_guard = crate::import_history::hold_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let plain_path = dir.path().join("rollout-2026-01-01T00-00-00-abc.jsonl");
+        let zst_path = dir.path().join("rollout-2026-01-01T00-00-00-abc.jsonl.zst");
+        let content = concat!(
+            r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"019c638d-0000-0000-0000-0000000000bb","cwd":"/tmp/proj"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-01-01T00:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}"#,
+            "\n",
+        );
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+        encoder
+            .set_pledged_src_size(Some(content.len() as u64))
+            .unwrap();
+        encoder.include_contentsize(true).unwrap();
+        encoder.write_all(content.as_bytes()).unwrap();
+        let compressed = encoder.finish().unwrap();
+        fs::write(&zst_path, &compressed).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(3 * 86_400);
+        fs::File::options()
+            .write(true)
+            .open(&zst_path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let config = ShipperConfig {
+            api_url: "http://127.0.0.1:9".to_string(),
+            ..Default::default()
+        };
+        let client = ShipperClient::with_compression(&config, CompressionAlgo::Gzip).unwrap();
+
+        // While unshipped and under a budget hold, both the `.zst` path and its
+        // plain `.jsonl` alias report Held.
+        crate::import_history::hold_for(Duration::from_secs(600));
+        assert!(history_has_unshipped_bytes(&conn, "codex", &zst_path));
+        assert!(history_has_unshipped_bytes(&conn, "codex", &plain_path));
+        let held = ship_next_envelope_or_hold(
+            &mut conn,
+            &client,
+            &capabilities(),
+            &zst_path,
+            "codex",
+            None,
+            "repair",
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(held, FileShipNext::Held(_)));
+
+        // Once the uncompressed identity has been fully shipped, `.jsonl.zst`
+        // (and its plain alias) must report Current, not Held.
+        let canonical_identity = stable_source_path(&plain_path);
+        let opaque = opaque_source_id(&canonical_identity.to_string_lossy());
+        let _resolution = source_epoch::observe_source(
+            &mut conn,
+            "codex",
+            &opaque,
+            "compressed-fixture",
+            content.len() as u64,
+            SourceLane::Durable,
+            content.len() as u64,
+            None,
+            None,
+            SourceChangeHint::None,
+        )
+        .unwrap();
+        assert!(!history_has_unshipped_bytes(&conn, "codex", &zst_path));
+        assert!(!history_has_unshipped_bytes(&conn, "codex", &plain_path));
+        let current = ship_next_envelope_or_hold(
+            &mut conn,
+            &client,
+            &capabilities(),
+            &zst_path,
+            "codex",
+            None,
+            "repair",
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(current, FileShipNext::Current));
+    }
+
+    async fn spawn_accepting_envelope_server(
+        count: usize,
+    ) -> (
+        String,
+        tokio::task::JoinHandle<Vec<(String, serde_json::Value)>>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for _ in 0..count {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 8192];
+                let header_end = loop {
+                    let read = stream.read(&mut buf).await.unwrap();
+                    assert!(read > 0);
+                    raw.extend_from_slice(&buf[..read]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos;
+                    }
+                };
+                let headers = String::from_utf8_lossy(&raw[..header_end]).to_ascii_lowercase();
+                let content_length = headers
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(k, _)| k.trim() == "content-length")
+                    .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                let body_start = header_end + 4;
+                while raw.len() - body_start < content_length {
+                    let read = stream.read(&mut buf).await.unwrap();
+                    assert!(read > 0);
+                    raw.extend_from_slice(&buf[..read]);
+                }
+                let body_bytes = &raw[body_start..body_start + content_length];
+                let parsed: serde_json::Value = serde_json::from_slice(body_bytes).unwrap();
+                let envelope_id = parsed["expected_envelope_id"].as_str().unwrap().to_string();
+                let receipt = serde_json::json!({
+                    "v": 2,
+                    "envelope_id": envelope_id,
+                    "object_hash": "a".repeat(64),
+                    "commit_seq": "1",
+                    "raw_state": "durable",
+                    "render_state": "ready",
+                    "media_state": "complete",
+                    "missing_media_hashes": []
+                })
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{receipt}",
+                    receipt.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+                seen.push((headers, parsed));
+            }
+            seen
+        });
+        (format!("http://{address}"), handle)
+    }
+
+    #[tokio::test]
+    async fn opencode_import_budget_holds_old_sessions_without_recording_rest_and_prevents_live_lane_smuggling(
+    ) {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let _hold_guard = crate::import_history::hold_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("opencode.db");
+        create_opencode_db(&db_path);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let old_ms = now_ms - 3 * 86_400 * 1_000;
+        let recent_ms = now_ms - 60_000;
+        {
+            let oc = Connection::open(&db_path).unwrap();
+            oc.execute("DELETE FROM part", []).unwrap();
+            oc.execute("DELETE FROM message", []).unwrap();
+            oc.execute("DELETE FROM session", []).unwrap();
+        }
+        add_opencode_session(&db_path, "ses-recent", recent_ms);
+        add_opencode_session(&db_path, "ses-old", old_ms);
+
+        // Rest the DB file so opencode_rest_key returns Some(...) and we can
+        // prove Held does not record opencode_database_rest.
+        rest_cursor_store(&db_path);
+
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let (api_url, server) = spawn_accepting_envelope_server(2).await;
+        let config = ShipperConfig {
+            api_url,
+            ..Default::default()
+        };
+        let client = ShipperClient::with_compression(&config, CompressionAlgo::Gzip).unwrap();
+
+        // While held, the recent session still ships on `live`, then the old
+        // session returns Held without writing `opencode_database_rest`.
+        crate::import_history::hold_for(Duration::from_secs(600));
+        let first = ship_next_opencode_envelope(
+            &mut conn,
+            &client,
+            &capabilities(),
+            &db_path,
+            "live",
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(first, FileShipNext::Shipped(_)));
+
+        let second = ship_next_opencode_envelope(
+            &mut conn,
+            &client,
+            &capabilities(),
+            &db_path,
+            "live",
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(second, FileShipNext::Held(_)));
+        let rest_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM opencode_database_rest", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            rest_rows, 0,
+            "a budget-held OpenCode walk must not record opencode_database_rest"
+        );
+
+        // Once the hold lifts, even if triggered from `lane == "live"`, the old
+        // OpenCode session must ship on `repair` with `X-Longhouse-Import: history`.
+        crate::import_history::clear_hold();
+        let third = ship_next_opencode_envelope(
+            &mut conn,
+            &client,
+            &capabilities(),
+            &db_path,
+            "live",
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(third, FileShipNext::Shipped(_)));
+
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].0.contains("x-longhouse-storage-lane: live\r\n"));
+        assert!(!requests[0].0.contains("x-longhouse-import: history\r\n"));
+        assert!(
+            requests[1]
+                .0
+                .contains("x-longhouse-storage-lane: repair\r\n"),
+            "old OpenCode session must never smuggle on live lane: {}",
+            requests[1].0
+        );
+        assert!(
+            requests[1].0.contains("x-longhouse-import: history\r\n"),
+            "old OpenCode session must carry history import header: {}",
+            requests[1].0
+        );
+    }
+
+    #[test]
+    fn opencode_history_session_shrinks_inline_images_under_image_shrink_scope() {
+        use image::ImageEncoder as _;
+
+        let _guard = crate::console_adapter::agent_state_guard();
+        let _hold_guard = crate::import_history::hold_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("opencode.db");
+        create_opencode_db(&db_path);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let old_ms = now_ms - 3 * 86_400 * 1_000;
+
+        let (w, h) = (1400u32, 400u32);
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut pixels = Vec::with_capacity((w * h * 3) as usize);
+        for _ in 0..(w * h) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            pixels.push((state & 0xff) as u8);
+            pixels.push(((state >> 8) & 0xff) as u8);
+            pixels.push(((state >> 16) & 0xff) as u8);
+        }
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&pixels, w, h, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let original_len = png.len();
+        let data_url = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&png));
+        let part_json = serde_json::json!({
+            "type": "file",
+            "mime": "image/png",
+            "url": data_url,
+        })
+        .to_string();
+
+        {
+            let oc = Connection::open(&db_path).unwrap();
+            oc.execute("DELETE FROM part", []).unwrap();
+            oc.execute("DELETE FROM message", []).unwrap();
+            oc.execute("DELETE FROM session", []).unwrap();
+            oc.execute(
+                "INSERT INTO session VALUES ('ses-img', 'project-1', NULL, '/tmp/longhouse', '/tmp/longhouse', 'ses-img', '1', ?1, ?1)",
+                rusqlite::params![old_ms],
+            )
+            .unwrap();
+            oc.execute(
+                "INSERT INTO message VALUES ('msg-img', 'ses-img', ?1, ?1, '{\"role\":\"user\"}')",
+                rusqlite::params![old_ms],
+            )
+            .unwrap();
+            oc.execute(
+                "INSERT INTO part VALUES ('prt-img', 'msg-img', 'ses-img', ?1, ?1, ?2)",
+                rusqlite::params![old_ms, part_json],
+            )
+            .unwrap();
+        }
+
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let outcome =
+            prepare_next_opencode_envelope_outcome(&mut conn, &capabilities(), &db_path).unwrap();
+        let (prepared, is_history) = match outcome {
+            OpenCodePreparationOutcome::Envelope {
+                prepared,
+                is_history,
+            } => (prepared, is_history),
+            _ => panic!("expected an OpenCode envelope"),
+        };
+        assert!(is_history);
+        assert_eq!(prepared.media_objects.len(), 1);
+        assert!(
+            prepared.media_objects[0].byte_size < original_len / 2,
+            "historical OpenCode image must be shrunk ({} vs original {})",
+            prepared.media_objects[0].byte_size,
+            original_len
+        );
+    }
+
+    #[tokio::test]
+    async fn cursor_store_import_budget_holds_unsettled_old_store_without_opening_it() {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let _hold_guard = crate::import_history::hold_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join(CURSOR_CONVERSATION_ID).join("store.db");
+        fs::create_dir_all(store_path.parent().unwrap()).unwrap();
+        // Invalid SQLite bytes: if `ship_next_cursor_envelope` opened the store
+        // before checking the hold, it would fail instead of returning `Held`.
+        fs::write(&store_path, b"not-a-sqlite-database").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(3 * 86_400);
+        fs::File::options()
+            .write(true)
+            .open(&store_path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let config = ShipperConfig {
+            api_url: "http://127.0.0.1:9".to_string(),
+            ..Default::default()
+        };
+        let client = ShipperClient::with_compression(&config, CompressionAlgo::Gzip).unwrap();
+
+        crate::import_history::hold_for(Duration::from_secs(600));
+        let outcome = ship_next_cursor_envelope(
+            &mut conn,
+            &client,
+            &capabilities(),
+            &store_path,
+            "repair",
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(outcome, CursorStorageV2ShipResult::Held(_)),
+            "unsettled old Cursor store must return Held without opening store.db: {outcome:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cursor_acp_import_budget_holds_old_source_and_marks_history_on_wire() {
+        let _hold_guard = crate::import_history::hold_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("11111111-2222-3333-4444-555555555555");
+        fs::create_dir_all(&session_dir).unwrap();
+        let acp_path = session_dir.join("run-1.jsonl");
+        fs::write(&acp_path, b"{\"type\":\"message\",\"text\":\"hello\"}\n").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(3 * 86_400);
+        fs::File::options()
+            .write(true)
+            .open(&acp_path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let (api_url, server) = spawn_accepting_envelope_server(1).await;
+        let config = ShipperConfig {
+            api_url,
+            ..Default::default()
+        };
+        let client = ShipperClient::with_compression(&config, CompressionAlgo::Gzip).unwrap();
+
+        crate::import_history::hold_for(Duration::from_secs(600));
+        let held = ship_next_cursor_acp_envelope(
+            &mut conn,
+            &client,
+            &capabilities(),
+            &acp_path,
+            "repair",
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(held, FileShipNext::Held(_)));
+
+        crate::import_history::clear_hold();
+        let shipped = ship_next_cursor_acp_envelope(
+            &mut conn,
+            &client,
+            &capabilities(),
+            &acp_path,
+            "repair",
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(shipped, FileShipNext::Shipped(_)));
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].0.contains("x-longhouse-import: history\r\n"));
     }
 }
 

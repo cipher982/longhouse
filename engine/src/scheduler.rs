@@ -5,7 +5,8 @@
 //! watcher events get more slots without starving retry/scan work.
 
 use parking_lot::Mutex;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -358,28 +359,74 @@ struct InFlightJob {
     rerun_estimated_bytes: Option<u64>,
 }
 
-/// FIFO within each provider, round-robin across whichever providers currently
-/// have work.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+struct FairQueueKey {
+    /// `false` for prioritized continuations so they sort ahead of normal entries.
+    not_prioritized: bool,
+    /// Newer timestamps sort first.
+    observed_at_desc: Reverse<i64>,
+    /// Deterministic tie-breaker when timestamps match.
+    path: PathBuf,
+}
+
+#[derive(Default)]
+struct ProviderQueueBucket {
+    ordered: BTreeSet<FairQueueKey>,
+    keys: HashMap<PathBuf, FairQueueKey>,
+}
+
+impl ProviderQueueBucket {
+    fn insert(&mut self, path: PathBuf, observed_at_ms: i64, prioritized: bool) {
+        let key = FairQueueKey {
+            not_prioritized: !prioritized,
+            observed_at_desc: Reverse(observed_at_ms),
+            path: path.clone(),
+        };
+        if let Some(previous) = self.keys.insert(path, key.clone()) {
+            self.ordered.remove(&previous);
+        }
+        self.ordered.insert(key);
+    }
+
+    fn pop_first(&mut self) -> Option<PathBuf> {
+        let key = self.ordered.pop_first()?;
+        self.keys.remove(&key.path);
+        Some(key.path)
+    }
+
+    fn remove(&mut self, path: &Path) {
+        if let Some(previous) = self.keys.remove(path) {
+            self.ordered.remove(&previous);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.ordered.is_empty()
+    }
+}
+
+/// Newest-first within each provider (with prioritized continuations ahead of
+/// normal entries), round-robin across whichever providers currently have work.
 #[derive(Default)]
 struct ProviderFairQueue {
-    queues: BTreeMap<&'static str, VecDeque<PathBuf>>,
+    queues: BTreeMap<&'static str, ProviderQueueBucket>,
     rotation: VecDeque<&'static str>,
 }
 
 impl ProviderFairQueue {
-    fn push_back(&mut self, provider: &'static str, path: PathBuf) {
+    fn push(&mut self, provider: &'static str, path: PathBuf, observed_at_ms: i64) {
         let queue = self.queues.entry(provider).or_default();
         if queue.is_empty() {
             self.rotation.push_back(provider);
         }
-        queue.push_back(path);
+        queue.insert(path, observed_at_ms, false);
     }
 
     fn pop_front(&mut self) -> Option<PathBuf> {
         while let Some(provider) = self.rotation.pop_front() {
             let (path, still_active) = match self.queues.get_mut(provider) {
                 Some(queue) => {
-                    let path = queue.pop_front();
+                    let path = queue.pop_first();
                     (path, !queue.is_empty())
                 }
                 None => (None, false),
@@ -400,10 +447,14 @@ impl ProviderFairQueue {
 
     /// Put a continuation ahead of later work from the same provider while
     /// leaving that provider's global rotation position unchanged.
-    fn prioritize_within_provider(&mut self, provider: &'static str, path: &Path) {
+    fn prioritize_within_provider(
+        &mut self,
+        provider: &'static str,
+        path: &Path,
+        observed_at_ms: i64,
+    ) {
         let queue = self.queues.entry(provider).or_default();
-        queue.retain(|candidate| candidate != path);
-        queue.push_front(path.to_path_buf());
+        queue.insert(path.to_path_buf(), observed_at_ms, true);
         if !self.rotation.contains(&provider) {
             self.rotation.push_back(provider);
         }
@@ -412,7 +463,7 @@ impl ProviderFairQueue {
     fn remove(&mut self, provider: &'static str, path: &Path) {
         let emptied = match self.queues.get_mut(provider) {
             Some(queue) => {
-                queue.retain(|candidate| candidate != path);
+                queue.remove(path);
                 queue.is_empty()
             }
             None => false,
@@ -561,7 +612,7 @@ impl PathScheduler {
             priority == WorkPriority::Live && observation.source == "wake_socket";
         if let Some(ready) = self.ready_jobs.get_mut(&path) {
             let mut reposition_from = None;
-            let mut reposition_same_lane = false;
+            let mut reposition_same_lane = None;
             if priority < ready.priority {
                 reposition_from = Some((ready.provider, ready.priority));
                 ready.priority = priority;
@@ -570,18 +621,27 @@ impl PathScheduler {
             } else if priority == ready.priority
                 && should_replace_observation(&ready.observation, &observation)
             {
+                let previous_observed_at_ms = ready.observation.observed_at_ms;
                 ready.observation = observation;
                 if estimated_bytes.is_some() {
                     ready.estimated_bytes = estimated_bytes;
                 }
-                reposition_same_lane = urgent_managed_wake;
+                if urgent_managed_wake
+                    || (priority != WorkPriority::Live
+                        && ready.observation.observed_at_ms != previous_observed_at_ms)
+                {
+                    reposition_same_lane = Some(ready.provider);
+                }
             } else if estimated_bytes.is_some() {
                 ready.estimated_bytes = estimated_bytes;
             }
             if let Some((provider, previous_priority)) = reposition_from {
                 self.remove_ready_path(provider, &path, previous_priority);
                 self.push_ready_path(path, priority, urgent_managed_wake);
-            } else if reposition_same_lane {
+            } else if let Some(provider) = reposition_same_lane {
+                if priority != WorkPriority::Live {
+                    self.remove_ready_path(provider, &path, priority);
+                }
                 self.push_ready_path(path, priority, urgent_managed_wake);
             }
             return;
@@ -661,9 +721,9 @@ impl PathScheduler {
         };
 
         if let Some(priority) = merge_priority(in_flight.rerun_priority, task_rerun) {
-            let prioritize_opencode_scan_continuation = priority == WorkPriority::Scan
-                && task_rerun == Some(WorkPriority::Scan)
-                && in_flight.provider == "opencode";
+            let prioritize_scan_continuation = in_flight.priority == WorkPriority::Scan
+                && priority == WorkPriority::Scan
+                && task_rerun == Some(WorkPriority::Scan);
             let observation = in_flight.rerun_observation.unwrap_or(in_flight.observation);
             let estimated_bytes = in_flight
                 .rerun_estimated_bytes
@@ -675,9 +735,13 @@ impl PathScheduler {
                 observation,
                 estimated_bytes,
             );
-            if prioritize_opencode_scan_continuation {
-                self.scan_queue_for(path)
-                    .prioritize_within_provider(in_flight.provider, path);
+            if prioritize_scan_continuation {
+                let observed_at_ms = self.ready_jobs[path].observation.observed_at_ms;
+                self.scan_queue_for(path).prioritize_within_provider(
+                    in_flight.provider,
+                    path,
+                    observed_at_ms,
+                );
             }
         }
     }
@@ -806,12 +870,17 @@ impl PathScheduler {
             }
             WorkPriority::Live => self.ready_live.push_back(path),
             WorkPriority::Retry => {
-                let provider = self.ready_jobs[&path].provider;
-                self.ready_retry.push_back(provider, path);
+                let ready = &self.ready_jobs[&path];
+                let provider = ready.provider;
+                let observed_at_ms = ready.observation.observed_at_ms;
+                self.ready_retry.push(provider, path, observed_at_ms);
             }
             WorkPriority::Scan => {
-                let provider = self.ready_jobs[&path].provider;
-                self.scan_queue_for(&path).push_back(provider, path);
+                let ready = &self.ready_jobs[&path];
+                let provider = ready.provider;
+                let observed_at_ms = ready.observation.observed_at_ms;
+                self.scan_queue_for(&path)
+                    .push(provider, path, observed_at_ms);
             }
         }
     }
@@ -1353,9 +1422,10 @@ mod tests {
         let mut scheduler = PathScheduler::new(1);
         let path_a = PathBuf::from("/tmp/a.jsonl");
         let path_b = PathBuf::from("/tmp/b.jsonl");
+        let now = now_ms();
 
-        scheduler.enqueue(path_a.clone(), "claude", WorkPriority::Retry);
-        scheduler.enqueue(path_b.clone(), "claude", WorkPriority::Retry);
+        scheduler.enqueue_observed(path_a.clone(), "claude", WorkPriority::Retry, "retry", now);
+        scheduler.enqueue_observed(path_b.clone(), "claude", WorkPriority::Retry, "retry", now);
 
         let first = scheduler.pop_launchable().unwrap();
         assert_eq!(first.path, path_a);
@@ -1428,14 +1498,15 @@ mod tests {
         let codex_old = PathBuf::from("/tmp/codex-old.jsonl");
         let claude_new = PathBuf::from("/tmp/claude-new.jsonl");
         let claude_old = PathBuf::from("/tmp/claude-old.jsonl");
+        let now = now_ms();
 
-        for (path, provider) in [
-            (codex_new.clone(), "codex"),
-            (codex_old.clone(), "codex"),
-            (claude_new.clone(), "claude"),
-            (claude_old.clone(), "claude"),
+        for (path, provider, observed_at_ms) in [
+            (codex_new.clone(), "codex", now),
+            (codex_old.clone(), "codex", now - 1_000),
+            (claude_new.clone(), "claude", now),
+            (claude_old.clone(), "claude", now - 1_000),
         ] {
-            scheduler.enqueue(path, provider, WorkPriority::Scan);
+            scheduler.enqueue_observed(path, provider, WorkPriority::Scan, "scan", observed_at_ms);
         }
 
         for expected in [codex_new, claude_new, codex_old, claude_old] {
@@ -1448,26 +1519,15 @@ mod tests {
     #[test]
     fn recent_scan_work_across_providers_precedes_old_scan_work() {
         let mut scheduler = PathScheduler::new(16);
-        let old = now_ms() - RECENT_SCAN_WINDOW_MS - 1;
+        let now = now_ms();
+        let old = now - RECENT_SCAN_WINDOW_MS - 1;
         let recent_a = PathBuf::from("/tmp/recent-a.jsonl");
         let recent_b = PathBuf::from("/tmp/recent-b.jsonl");
         let old_a = PathBuf::from("/tmp/old-a.jsonl");
 
         scheduler.enqueue_observed(old_a.clone(), "claude", WorkPriority::Scan, "scan", old);
-        scheduler.enqueue_observed(
-            recent_a.clone(),
-            "codex",
-            WorkPriority::Scan,
-            "scan",
-            now_ms(),
-        );
-        scheduler.enqueue_observed(
-            recent_b.clone(),
-            "codex",
-            WorkPriority::Scan,
-            "scan",
-            now_ms(),
-        );
+        scheduler.enqueue_observed(recent_a.clone(), "codex", WorkPriority::Scan, "scan", now);
+        scheduler.enqueue_observed(recent_b.clone(), "codex", WorkPriority::Scan, "scan", now);
 
         for expected in [recent_a, recent_b, old_a] {
             let job = scheduler.pop_launchable().unwrap();
@@ -1479,6 +1539,7 @@ mod tests {
     #[test]
     fn recent_scan_work_round_robins_providers() {
         let mut scheduler = PathScheduler::new(16);
+        let now = now_ms();
         let claude_a = PathBuf::from("/tmp/claude-a.jsonl");
         let claude_b = PathBuf::from("/tmp/claude-b.jsonl");
         let codex_a = PathBuf::from("/tmp/codex-a.jsonl");
@@ -1490,7 +1551,7 @@ mod tests {
             (codex_a.clone(), "codex"),
             (codex_b.clone(), "codex"),
         ] {
-            scheduler.enqueue_observed(path, provider, WorkPriority::Scan, "scan", now_ms());
+            scheduler.enqueue_observed(path, provider, WorkPriority::Scan, "scan", now);
         }
 
         for expected in [claude_a, codex_a, claude_b, codex_b] {
@@ -1614,13 +1675,16 @@ mod tests {
         let codex_a = PathBuf::from("/tmp/codex-a.jsonl");
         let codex_b = PathBuf::from("/tmp/codex-b.jsonl");
         let future_provider = PathBuf::from("/tmp/future-provider.jsonl");
+        let now = now_ms();
 
-        scheduler.enqueue(codex_a.clone(), "codex", WorkPriority::Retry);
-        scheduler.enqueue(codex_b.clone(), "codex", WorkPriority::Retry);
-        scheduler.enqueue(
+        scheduler.enqueue_observed(codex_a.clone(), "codex", WorkPriority::Retry, "retry", now);
+        scheduler.enqueue_observed(codex_b.clone(), "codex", WorkPriority::Retry, "retry", now);
+        scheduler.enqueue_observed(
             future_provider.clone(),
             "provider-added-later",
             WorkPriority::Retry,
+            "retry",
+            now,
         );
 
         for expected in [codex_a, future_provider, codex_b] {
@@ -1633,25 +1697,141 @@ mod tests {
     #[test]
     fn test_priority_promotion_cannot_resurrect_a_stale_queue_position() {
         let mut scheduler = PathScheduler::new(4);
+        let now = now_ms();
         let newest = PathBuf::from("/tmp/newest.jsonl");
         let middle = PathBuf::from("/tmp/middle.jsonl");
         let oldest = PathBuf::from("/tmp/oldest.jsonl");
 
-        for path in [&newest, &middle, &oldest] {
-            scheduler.enqueue(path.clone(), "codex", WorkPriority::Scan);
-        }
-        scheduler.enqueue(newest.clone(), "codex", WorkPriority::Retry);
+        scheduler.enqueue_observed(newest.clone(), "codex", WorkPriority::Scan, "scan", now);
+        scheduler.enqueue_observed(
+            middle.clone(),
+            "codex",
+            WorkPriority::Scan,
+            "scan",
+            now - 1_000,
+        );
+        scheduler.enqueue_observed(
+            oldest.clone(),
+            "codex",
+            WorkPriority::Scan,
+            "scan",
+            now - 2_000,
+        );
+        // Promote `oldest` out of Scan into Retry while keeping its older timestamp.
+        scheduler.enqueue_observed(
+            oldest.clone(),
+            "codex",
+            WorkPriority::Retry,
+            "retry",
+            now - 2_000,
+        );
 
         let promoted = scheduler.pop_launchable().unwrap();
-        assert_eq!(promoted.path, newest);
+        assert_eq!(promoted.path, oldest);
         assert_eq!(promoted.priority, WorkPriority::Retry);
         scheduler.complete(&promoted.path, Some(WorkPriority::Scan));
 
-        for expected in [middle, oldest, newest] {
+        for expected in [newest, middle, oldest] {
             let job = scheduler.pop_launchable().unwrap();
             assert_eq!(job.path, expected);
             scheduler.complete(&job.path, None);
         }
+        assert!(scheduler.pop_launchable().is_none());
+    }
+
+    #[test]
+    fn scan_queues_order_newest_first_even_when_enqueued_out_of_order_and_break_ties_by_path() {
+        let mut scheduler = PathScheduler::new(16);
+        let old_base = now_ms() - RECENT_SCAN_WINDOW_MS - 10_000_000;
+        let older = PathBuf::from("/tmp/history-older.jsonl");
+        let tie_b = PathBuf::from("/tmp/history-tie-b.jsonl");
+        let tie_a = PathBuf::from("/tmp/history-tie-a.jsonl");
+        let newest = PathBuf::from("/tmp/history-newest.jsonl");
+
+        // Enqueue oldest first, then tied pair out of order, then newest last
+        // (matching deferred retries / post-hold drains re-entering behind older paths).
+        scheduler.enqueue_observed(
+            older.clone(),
+            "claude",
+            WorkPriority::Scan,
+            "scan",
+            old_base - 5_000,
+        );
+        scheduler.enqueue_observed(
+            tie_b.clone(),
+            "claude",
+            WorkPriority::Scan,
+            "scan",
+            old_base,
+        );
+        scheduler.enqueue_observed(
+            tie_a.clone(),
+            "claude",
+            WorkPriority::Scan,
+            "scan",
+            old_base,
+        );
+        scheduler.enqueue_observed(
+            newest.clone(),
+            "claude",
+            WorkPriority::Scan,
+            "scan",
+            old_base + 5_000,
+        );
+
+        for expected in [newest, tie_a, tie_b, older] {
+            let job = scheduler.pop_launchable().unwrap();
+            assert_eq!(job.path, expected);
+            scheduler.complete(&job.path, None);
+        }
+    }
+
+    #[test]
+    fn non_opencode_scan_continuation_stays_ahead_of_older_files_while_yielding_across_providers() {
+        let mut scheduler = PathScheduler::new(4);
+        let old_base = now_ms() - RECENT_SCAN_WINDOW_MS - 10_000_000;
+        let claude_large = PathBuf::from("/tmp/claude-large.jsonl");
+        let claude_older = PathBuf::from("/tmp/claude-older.jsonl");
+        let codex_file = PathBuf::from("/tmp/codex-file.jsonl");
+
+        scheduler.enqueue_observed(
+            claude_large.clone(),
+            "claude",
+            WorkPriority::Scan,
+            "scan",
+            old_base + 1_000,
+        );
+        let first = scheduler.pop_launchable().unwrap();
+        assert_eq!(first.path, claude_large);
+
+        scheduler.enqueue_observed(
+            codex_file.clone(),
+            "codex",
+            WorkPriority::Scan,
+            "scan",
+            old_base,
+        );
+        scheduler.enqueue_observed(
+            claude_older.clone(),
+            "claude",
+            WorkPriority::Scan,
+            "scan",
+            old_base - 5_000,
+        );
+        // Simulate has_more continuation for Claude.
+        scheduler.complete(&claude_large, Some(WorkPriority::Scan));
+
+        // Round-robin still yields to Codex first.
+        let other = scheduler.pop_launchable().unwrap();
+        assert_eq!(other.path, codex_file);
+        scheduler.complete(&other.path, None);
+
+        // Claude continuation runs ahead of older Claude files.
+        let continuation = scheduler.pop_launchable().unwrap();
+        assert_eq!(continuation.path, claude_large);
+        scheduler.complete(&continuation.path, None);
+
+        assert_eq!(scheduler.pop_launchable().unwrap().path, claude_older);
     }
 
     /// `backlog_cap` is what Retry and Scan share, and the snapshot has to
@@ -1729,9 +1909,10 @@ mod tests {
         let retry_a = PathBuf::from("/tmp/retry-a.jsonl");
         let retry_b = PathBuf::from("/tmp/retry-b.jsonl");
         let live = PathBuf::from("/tmp/live.jsonl");
+        let now = now_ms();
 
-        scheduler.enqueue(retry_a.clone(), "codex", WorkPriority::Retry);
-        scheduler.enqueue(retry_b.clone(), "codex", WorkPriority::Retry);
+        scheduler.enqueue_observed(retry_a.clone(), "codex", WorkPriority::Retry, "retry", now);
+        scheduler.enqueue_observed(retry_b.clone(), "codex", WorkPriority::Retry, "retry", now);
 
         let first = scheduler.pop_launchable().unwrap();
         assert_eq!(first.path, retry_a);

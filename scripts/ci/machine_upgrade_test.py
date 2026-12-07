@@ -363,6 +363,30 @@ def refuse_unless_disposable() -> None:
         raise SystemExit("machine_upgrade_test.py replaces the user's service and binaries; it runs only on a GitHub-hosted runner")
 
 
+def _check_prerelease_channel_support(
+    *,
+    follow_channel: bool,
+    to_is_prerelease: bool,
+    from_tag: str,
+    from_version: str,
+    to_tag: str,
+    status: dict[str, Any],
+) -> None:
+    if (
+        follow_channel
+        and to_is_prerelease
+        and status.get("checked_at")
+        and status.get("update_channel") is None
+        and status.get("latest_version") == from_version
+    ):
+        raise Failed(
+            f'{from_tag} predates channel: "candidate" support, so --follow-channel cannot resolve '
+            f"prerelease {to_tag} (update status checked at {status.get('checked_at')} reported "
+            f"latest_version={from_version} with update_channel=None); re-run without --follow-channel "
+            "or from a newer baseline"
+        )
+
+
 def run_test(args: argparse.Namespace, evidence: dict[str, Any]) -> None:
     facts = platform_facts()
     evidence.update(platform=facts["platform"], target=facts["target"])
@@ -469,6 +493,14 @@ def run_test(args: argparse.Namespace, evidence: dict[str, Any]) -> None:
                 and logs.count("Daemon ready") >= 2
             ):
                 break
+            _check_prerelease_channel_support(
+                follow_channel=bool(args.follow_channel),
+                to_is_prerelease=bool(release["isPrerelease"]),
+                from_tag=from_tag,
+                from_version=from_version,
+                to_tag=to_tag,
+                status=status,
+            )
             if status.get("restart_required") and status.get("apply_blocked_reason") == "supervisor_would_not_restart":
                 # The engine swapped the binaries but, by its own safety rule, did not exit: it does not trust the
                 # installed service definition to bring it back. Without the fallback that is the failure.

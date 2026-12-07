@@ -159,12 +159,17 @@ pub(super) fn drain_due_local_retries(
     deferred_retries: &mut HashMap<PathBuf, DeferredRetry>,
 ) {
     let now = Instant::now();
-    let ready_paths: Vec<_> = deferred_retries
+    let mut ready_paths: Vec<_> = deferred_retries
         .iter()
-        .filter_map(|(path, retry)| (retry.due_at <= now).then_some(path.clone()))
+        .filter_map(|(path, retry)| {
+            (retry.due_at <= now).then_some((retry.observation.observed_at_ms, path.clone()))
+        })
         .collect();
+    // Preserve newest-first ordering when multiple retries or post-hold paths
+    // become due at once.
+    ready_paths.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
 
-    for path in ready_paths {
+    for (_, path) in ready_paths {
         if let Some(retry) = deferred_retries.remove(&path) {
             scheduler.enqueue_observation(path, retry.provider, retry.priority, retry.observation);
         }
@@ -310,11 +315,14 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
             timeout,
         )
         .await
-        .map(|outcome| {
-            outcome.map_or(
-                PathStorageV2ShipResult::Current,
-                PathStorageV2ShipResult::Shipped,
-            )
+        .map(|outcome| match outcome {
+            crate::storage_v2_shipper::FileShipNext::Shipped(outcome) => {
+                PathStorageV2ShipResult::Shipped(outcome)
+            }
+            crate::storage_v2_shipper::FileShipNext::Current => PathStorageV2ShipResult::Current,
+            crate::storage_v2_shipper::FileShipNext::Held(delay) => {
+                PathStorageV2ShipResult::Held(delay)
+            }
         })
     } else if is_cursor_database_job(&result.job) {
         crate::storage_v2_shipper::ship_next_cursor_envelope(
@@ -336,6 +344,9 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
             crate::storage_v2_shipper::CursorStorageV2ShipResult::WaitingOnClaim => {
                 PathStorageV2ShipResult::WaitingOnClaim
             }
+            crate::storage_v2_shipper::CursorStorageV2ShipResult::Held(delay) => {
+                PathStorageV2ShipResult::Held(delay)
+            }
             crate::storage_v2_shipper::CursorStorageV2ShipResult::Continue => {
                 PathStorageV2ShipResult::Continue
             }
@@ -350,11 +361,14 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
             timeout,
         )
         .await
-        .map(|outcome| {
-            outcome.map_or(
-                PathStorageV2ShipResult::Current,
-                PathStorageV2ShipResult::Shipped,
-            )
+        .map(|outcome| match outcome {
+            crate::storage_v2_shipper::FileShipNext::Shipped(outcome) => {
+                PathStorageV2ShipResult::Shipped(outcome)
+            }
+            crate::storage_v2_shipper::FileShipNext::Current => PathStorageV2ShipResult::Current,
+            crate::storage_v2_shipper::FileShipNext::Held(delay) => {
+                PathStorageV2ShipResult::Held(delay)
+            }
         })
     } else {
         crate::storage_v2_shipper::ship_next_envelope_or_hold(
@@ -428,10 +442,19 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
             return finish_path_task(result, task_started);
         }
         Ok(PathStorageV2ShipResult::Held(delay)) => {
-            // Come back when the claim window closes. The deferred retry is
-            // one per path, so a burst of writes inside the window costs one
-            // retry, not one per write.
-            result.local_retry_priority = Some(result.job.priority);
+            // Come back when the claim window or import budget hold closes.
+            // OpenCode's DB only returns Held for historical candidates after
+            // recent/live ones have been processed, so defer it on Scan rather
+            // than holding a Live retry slot.
+            result.local_retry_priority = Some(
+                if result.job.priority == WorkPriority::Live
+                    && is_opencode_database_job(&result.job)
+                {
+                    WorkPriority::Scan
+                } else {
+                    result.job.priority
+                },
+            );
             result.local_retry_after = Some(delay);
             return finish_path_task(result, task_started);
         }
@@ -492,14 +515,18 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
                 result.local_retry_after = Some(local_retry_delay(WorkPriority::Retry));
                 return finish_path_task(result, task_started);
             }
-            let backpressure =
-                error.downcast_ref::<crate::shipping::client::StorageV2Backpressure>();
+            let backpressure = error.chain().find_map(|cause| {
+                cause.downcast_ref::<crate::shipping::client::StorageV2Backpressure>()
+            });
+            let is_import_budget = backpressure.is_some_and(|bp| bp.import_budget_reached);
             task_context.ship_stats.record_with_lane_detail_and_stages(
                 stats_lane,
                 ShipAttemptOutcome::RetryableClientError,
                 ship_started.elapsed().as_millis() as u64,
                 backpressure.map(|_| 503),
-                Some(if backpressure.is_some() {
+                Some(if is_import_budget {
+                    crate::import_history::BUDGET_REACHED_CODE
+                } else if backpressure.is_some() {
                     "storage_lane_busy"
                 } else {
                     "storage_v2_ship_failed"
@@ -507,18 +534,31 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
                 Some(&error.to_string()),
                 0,
                 0,
-                backpressure.is_some(),
+                backpressure.is_some() && !is_import_budget,
                 None,
             );
             if let Some(backpressure) = backpressure {
-                task_context
-                    .limiter
-                    .observe_backpressure(Some(backpressure.retry_after));
+                if !backpressure.import_budget_reached {
+                    task_context
+                        .limiter
+                        .observe_backpressure(Some(backpressure.retry_after));
+                }
             }
             if crate::shipping::client::is_connect_error(&error) {
                 result.had_connect_error = true;
             }
-            if task_context
+            if is_import_budget {
+                tracing::debug!(
+                    path = %result.job.path.display(),
+                    provider = result.job.provider,
+                    lane,
+                    retry_after_secs = backpressure.map(|value| value.retry_after.as_secs_f64()),
+                    "Imported history paused at tenant import budget"
+                );
+                if result.job.priority == WorkPriority::Live {
+                    result.local_retry_priority = Some(WorkPriority::Scan);
+                }
+            } else if task_context
                 .client
                 .host_link()
                 .explains_failure(&format!("{error:#}"))
@@ -543,11 +583,15 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
             result.local_retry_after = Some(
                 backpressure
                     .map(|value| {
-                        storage_v2_backpressure_retry_delay(
-                            result.job.priority,
-                            value.retry_after,
-                            task_context.client.host_link().is_updating(),
-                        )
+                        if value.import_budget_reached {
+                            value.retry_after
+                        } else {
+                            storage_v2_backpressure_retry_delay(
+                                result.job.priority,
+                                value.retry_after,
+                                task_context.client.host_link().is_updating(),
+                            )
+                        }
                     })
                     .unwrap_or_else(|| local_retry_delay(result.job.priority)),
             );

@@ -30,6 +30,7 @@ pub const BUDGET_REACHED_CODE: &str = "import_budget_reached";
 
 /// A source untouched for this long is history.
 const HISTORY_MIN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const HISTORY_MIN_AGE_MS: i64 = 24 * 60 * 60 * 1_000;
 /// Longest a budget hold lasts before the next probe, whatever the host asked.
 pub const MAX_BUDGET_HOLD: Duration = Duration::from_secs(60 * 60);
 
@@ -63,6 +64,25 @@ pub fn hold_remaining() -> Option<Duration> {
 #[cfg(test)]
 pub fn clear_hold() {
     BUDGET_HOLD_UNTIL_MS.store(0, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub struct HoldTestGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+impl Drop for HoldTestGuard {
+    fn drop(&mut self) {
+        clear_hold();
+    }
+}
+
+#[cfg(test)]
+pub fn hold_test_guard() -> HoldTestGuard {
+    static LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
+    let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    clear_hold();
+    HoldTestGuard(guard)
 }
 
 /// Store each history record that carried an inline image as its redacted
@@ -109,6 +129,39 @@ pub fn redact_history_records(
 /// can be: live work is never held, shrunk or counted against the budget.
 pub fn is_history(lane: &str, path: &Path) -> bool {
     lane == "repair" && source_age(path).is_some_and(|age| age >= HISTORY_MIN_AGE)
+}
+
+/// Whether a source whose newest activity timestamp is `updated_ms` (Unix ms)
+/// counts as imported history. Non-positive timestamps are treated as history.
+pub fn is_timestamp_ms_history(updated_ms: i64) -> bool {
+    if updated_ms <= 0 {
+        return true;
+    }
+    let now = i64::try_from(now_ms()).unwrap_or(i64::MAX);
+    now.saturating_sub(updated_ms) >= HISTORY_MIN_AGE_MS
+}
+
+/// Whether a WAL-backed SQLite database (`db_path` and optional `<db_path>-wal`)
+/// on `lane` is imported history. Only the backlog lane can be, and the newest
+/// modification time across both files decides the age.
+pub fn is_wal_db_history(lane: &str, db_path: &Path) -> bool {
+    if lane != "repair" {
+        return false;
+    }
+    let db_mtime = std::fs::metadata(db_path)
+        .ok()
+        .and_then(|meta| meta.modified().ok());
+    let mut wal_path = db_path.as_os_str().to_owned();
+    wal_path.push("-wal");
+    let wal_mtime = std::fs::metadata(wal_path)
+        .ok()
+        .and_then(|meta| meta.modified().ok());
+    let Some(newest) = db_mtime.into_iter().chain(wal_mtime).max() else {
+        return false;
+    };
+    SystemTime::now()
+        .duration_since(newest)
+        .is_ok_and(|age| age >= HISTORY_MIN_AGE)
 }
 
 /// How long ago the source was last written. A compressed Codex rollout is
@@ -197,6 +250,43 @@ mod tests {
         assert!(!is_history(
             "repair",
             Path::new("/nonexistent/source.jsonl")
+        ));
+    }
+
+    #[test]
+    fn timestamp_ms_history_checks_24h_boundary_and_non_positive_values() {
+        let now = now_ms() as i64;
+        assert!(is_timestamp_ms_history(0));
+        assert!(is_timestamp_ms_history(-1));
+        assert!(is_timestamp_ms_history(now - HISTORY_MIN_AGE_MS - 1_000));
+        assert!(!is_timestamp_ms_history(now - 60_000));
+        assert!(!is_timestamp_ms_history(now + 60_000));
+    }
+
+    #[test]
+    fn wal_db_history_uses_newest_mtime_across_db_and_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = aged(dir.path(), "store.db", Duration::from_secs(3 * 86_400));
+        assert!(is_wal_db_history("repair", &db));
+        assert!(!is_wal_db_history("live", &db));
+
+        // A recent -wal write means the store is active even if the main db
+        // file has not checkpointed yet.
+        let wal = aged(dir.path(), "store.db-wal", Duration::from_secs(60));
+        assert!(!is_wal_db_history("repair", &db));
+
+        // Once both the db and -wal are older than 24h, it is history again.
+        let old = SystemTime::now() - Duration::from_secs(2 * 86_400);
+        File::options()
+            .write(true)
+            .open(&wal)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(old))
+            .unwrap();
+        assert!(is_wal_db_history("repair", &db));
+        assert!(!is_wal_db_history(
+            "repair",
+            Path::new("/nonexistent/store.db")
         ));
     }
 }

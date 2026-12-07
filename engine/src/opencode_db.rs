@@ -37,6 +37,9 @@ pub struct OpenCodeSessionCandidate {
     pub provider_session_id: String,
     pub source_key: String,
     pub version: u64,
+    /// Newest activity timestamp (Unix ms) across the session and its rows,
+    /// used to classify imported history vs recent/live OpenCode sessions.
+    pub updated_ms: i64,
     /// The session's row and its message and part counts, read with the
     /// listing: a cheap witness for changes `version` misses (a row written
     /// with an older timestamp, a title set without touching `time_updated`).
@@ -354,6 +357,7 @@ fn list_opencode_sessions_inner(
             source_key: opencode_source_key(db_path, &provider_session_id),
             provider_session_id,
             version: version_from_ms(version_ms),
+            updated_ms: version_ms,
             shape,
             fingerprint: String::new(),
             created_ms: row.get(2)?,

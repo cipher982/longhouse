@@ -1612,6 +1612,60 @@ async def test_storage_v2_media_must_be_durable_before_complete_receipt(monkeypa
                     )
                     assert allowed.status_code == 200, (lane, allowed.text)
 
+                # Overshoot guard: while the telemetry snapshot stays frozen at
+                # 100 bytes (budget 500), locally committed bytes + incoming
+                # payload size still stop history before it can blow past the
+                # budget within the 15 s refresh window.
+                budget_patch.setattr(
+                    telemetry,
+                    "get_storage_telemetry_snapshot",
+                    lambda: SimpleNamespace(
+                        fresh=True,
+                        last_error=None,
+                        total_stored_bytes=100,
+                        refreshed_at_monotonic=500.0,
+                    ),
+                )
+                first_chunk = b"a" * 250
+                first_hash = hashlib.sha256(first_chunk).hexdigest()
+                first_put = await client.put(
+                    f"/agents/storage/v2/media/{first_hash}",
+                    content=first_chunk,
+                    headers=history_headers,
+                )
+                assert first_put.status_code == 200, first_put.text
+
+                second_chunk = b"b" * 250
+                second_hash = hashlib.sha256(second_chunk).hexdigest()
+                second_put = await client.put(
+                    f"/agents/storage/v2/media/{second_hash}",
+                    content=second_chunk,
+                    headers=history_headers,
+                )
+                assert second_put.status_code == 503, second_put.text
+                second_detail = second_put.json()["detail"]
+                assert second_detail["details"]["reason"] == "import_budget_reached"
+                assert second_detail["details"]["stored_bytes"] == 350
+
+                # Once a newer snapshot lands with room below the budget, the
+                # local delta resets and history resumes.
+                budget_patch.setattr(
+                    telemetry,
+                    "get_storage_telemetry_snapshot",
+                    lambda: SimpleNamespace(
+                        fresh=True,
+                        last_error=None,
+                        total_stored_bytes=150,
+                        refreshed_at_monotonic=515.0,
+                    ),
+                )
+                resumed_put = await client.put(
+                    f"/agents/storage/v2/media/{second_hash}",
+                    content=second_chunk,
+                    headers=history_headers,
+                )
+                assert resumed_put.status_code == 200, resumed_put.text
+
             alias_claim = await client.post(
                 "/agents/storage/v2/media/claims",
                 json={

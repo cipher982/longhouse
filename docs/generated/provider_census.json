@@ -642,6 +642,13 @@
       ]
     },
     {
+      "path": "engine/src/storage_v2_shipper/ship.rs",
+      "providers": [
+        "codex",
+        "cursor"
+      ]
+    },
+    {
       "path": "engine/src/turn_claims.rs",
       "providers": [
         "claude",

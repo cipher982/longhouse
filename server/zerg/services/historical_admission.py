@@ -143,9 +143,60 @@ class _HistoricalByteBucket:
             self._configuration = None
 
 
+class _CommittedBytesSinceSnapshot:
+    """Thread-safe local counter of bytes committed since the current telemetry snapshot.
+
+    Telemetry refreshes periodically (default 15 s). Without tracking commits
+    since the snapshot's refresh timestamp, a fast import can overshoot the
+    import budget by hundreds of megabytes before `total_stored_bytes` catches up.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._snapshot_refreshed_at: float | None = None
+        self._committed_bytes: int = 0
+
+    def observe_snapshot(self, refreshed_at_monotonic: float | None) -> int:
+        if refreshed_at_monotonic is None:
+            return 0
+        with self._lock:
+            if self._snapshot_refreshed_at is None or refreshed_at_monotonic > self._snapshot_refreshed_at:
+                self._snapshot_refreshed_at = refreshed_at_monotonic
+                self._committed_bytes = 0
+            return self._committed_bytes
+
+    def record_committed(self, committed_bytes: int, snapshot_refreshed_at: float | None) -> int:
+        if snapshot_refreshed_at is None:
+            return 0
+        amount = max(0, int(committed_bytes))
+        with self._lock:
+            if self._snapshot_refreshed_at is None or snapshot_refreshed_at > self._snapshot_refreshed_at:
+                self._snapshot_refreshed_at = snapshot_refreshed_at
+                self._committed_bytes = amount
+            elif snapshot_refreshed_at == self._snapshot_refreshed_at:
+                self._committed_bytes += amount
+            return self._committed_bytes
+
+    def reset(self) -> None:
+        with self._lock:
+            self._snapshot_refreshed_at = None
+            self._committed_bytes = 0
+
+
 _budget = _HistoricalByteBucket()
+_committed_since_snapshot = _CommittedBytesSinceSnapshot()
 _disk_lock = threading.Lock()
 _disk_cache: dict[Path, DiskSnapshot] = {}
+
+
+def committed_bytes_since_snapshot(refreshed_at_monotonic: float | None) -> int:
+    """Return committed bytes accumulated since `refreshed_at_monotonic`, resetting on a newer snapshot."""
+    return _committed_since_snapshot.observe_snapshot(refreshed_at_monotonic)
+
+
+def record_committed_storage_bytes(committed_bytes: int, *, snapshot_refreshed_at: float | None = None) -> int:
+    """Record newly committed storage bytes against the current telemetry snapshot."""
+    return _committed_since_snapshot.record_committed(committed_bytes, snapshot_refreshed_at)
 
 
 def evaluate_historical_admission(
@@ -156,6 +207,7 @@ def evaluate_historical_admission(
     enforce_stored_ceiling: bool = True,
     enforce_byte_budget: bool = True,
     import_history: bool = False,
+    committed_since_snapshot: int = 0,
 ) -> HistoricalAdmissionDecision:
     """Evaluate shared storage safety and, when requested, historical pacing.
 
@@ -183,9 +235,10 @@ def evaluate_historical_admission(
             disk_free_bytes=disk.free_bytes,
             disk_free_ratio=disk.free_ratio,
         )
+    effective_stored = (stored_bytes + max(0, committed_since_snapshot)) if stored_bytes is not None else None
     stored_ceiling = tenant_stored_bytes_ceiling() if enforce_stored_ceiling else 0
     if stored_ceiling > 0:
-        if stored_bytes is None:
+        if effective_stored is None:
             return HistoricalAdmissionDecision(
                 False,
                 "stored_usage_unavailable",
@@ -194,27 +247,29 @@ def evaluate_historical_admission(
                 disk_free_ratio=disk.free_ratio,
                 stored_ceiling_bytes=stored_ceiling,
             )
-        if stored_bytes >= stored_ceiling:
+        if effective_stored >= stored_ceiling:
             return HistoricalAdmissionDecision(
                 False,
                 "stored_byte_ceiling",
                 300,
                 disk_free_bytes=disk.free_bytes,
                 disk_free_ratio=disk.free_ratio,
-                stored_bytes=stored_bytes,
+                stored_bytes=effective_stored,
                 stored_ceiling_bytes=stored_ceiling,
             )
     budget = import_budget_bytes() if import_history and enforce_stored_ceiling else 0
-    if budget > 0 and stored_bytes is not None and stored_bytes >= budget:
-        return HistoricalAdmissionDecision(
-            False,
-            "import_budget_reached",
-            IMPORT_BUDGET_RETRY_SECONDS,
-            disk_free_bytes=disk.free_bytes,
-            disk_free_ratio=disk.free_ratio,
-            stored_bytes=stored_bytes,
-            stored_ceiling_bytes=budget,
-        )
+    if budget > 0 and effective_stored is not None:
+        projected_stored = effective_stored + max(0, admitted_bytes)
+        if effective_stored >= budget or projected_stored > budget:
+            return HistoricalAdmissionDecision(
+                False,
+                "import_budget_reached",
+                IMPORT_BUDGET_RETRY_SECONDS,
+                disk_free_bytes=disk.free_bytes,
+                disk_free_ratio=disk.free_ratio,
+                stored_bytes=effective_stored,
+                stored_ceiling_bytes=budget,
+            )
     if enforce_byte_budget:
         rate, burst = _byte_budget_configuration()
         if rate > 0 and burst > 0 and admitted_bytes > burst:
@@ -224,7 +279,7 @@ def evaluate_historical_admission(
                 300,
                 disk_free_bytes=disk.free_bytes,
                 disk_free_ratio=disk.free_ratio,
-                stored_bytes=stored_bytes,
+                stored_bytes=effective_stored,
                 stored_ceiling_bytes=stored_ceiling or None,
             )
         admitted, retry_after, _available = _budget.consume(max(0, admitted_bytes))
@@ -235,7 +290,7 @@ def evaluate_historical_admission(
                 retry_after,
                 disk_free_bytes=disk.free_bytes,
                 disk_free_ratio=disk.free_ratio,
-                stored_bytes=stored_bytes,
+                stored_bytes=effective_stored,
                 stored_ceiling_bytes=stored_ceiling or None,
             )
     return HistoricalAdmissionDecision(
@@ -244,7 +299,7 @@ def evaluate_historical_admission(
         0,
         disk_free_bytes=disk.free_bytes,
         disk_free_ratio=disk.free_ratio,
-        stored_bytes=stored_bytes,
+        stored_bytes=effective_stored,
         stored_ceiling_bytes=stored_ceiling or None,
     )
 
@@ -295,6 +350,7 @@ def sample_storage_disk(root: Path, *, force: bool = False) -> DiskSnapshot:
 
 def reset_historical_admission_for_tests() -> None:
     _budget.reset()
+    _committed_since_snapshot.reset()
     with _disk_lock:
         _disk_cache.clear()
 
@@ -302,8 +358,10 @@ def reset_historical_admission_for_tests() -> None:
 __all__ = [
     "DiskSnapshot",
     "HistoricalAdmissionDecision",
+    "committed_bytes_since_snapshot",
     "evaluate_historical_admission",
     "import_budget_bytes",
+    "record_committed_storage_bytes",
     "reset_historical_admission_for_tests",
     "sample_storage_disk",
     "tenant_stored_bytes_ceiling",

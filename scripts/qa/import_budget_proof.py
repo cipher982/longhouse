@@ -75,7 +75,7 @@ def unique_png(png: bytes, rng: random.Random) -> bytes:
     image = Image.open(BytesIO(png)).convert("RGB")
     image.putpixel((0, 0), (rng.randrange(256), rng.randrange(256), rng.randrange(256)))
     out = BytesIO()
-    image.save(out, format="PNG", compress_level=1)
+    image.save(out, format="PNG", compress_level=6)
     return out.getvalue()
 
 
@@ -88,9 +88,19 @@ def image_pool(image_dir: Path) -> list[bytes]:
 
 def record(kind: str, session: str, parent: str | None, stamp: datetime, message: dict[str, Any]) -> tuple[str, str]:
     uid = str(uuid.uuid4())
-    line = {"parentUuid": parent, "isSidechain": False, "type": kind, "userType": "external", "message": message, "uuid": uid,
-            "timestamp": stamp.isoformat().replace("+00:00", "Z"), "cwd": "/tmp/import-budget-proof", "sessionId": session,
-            "version": "2.1.283", "entrypoint": "cli"}
+    line = {
+        "parentUuid": parent,
+        "isSidechain": False,
+        "type": kind,
+        "userType": "external",
+        "message": message,
+        "uuid": uid,
+        "timestamp": stamp.isoformat().replace("+00:00", "Z"),
+        "cwd": "/tmp/import-budget-proof",
+        "sessionId": session,
+        "version": "2.1.283",
+        "entrypoint": "cli",
+    }
     # Compact JSON like the real transcripts: the image scanner looks for `"media_type":"image/`.
     return uid, json.dumps(line, separators=(",", ":")) + "\n"
 
@@ -116,36 +126,62 @@ def build_fixture(home: Path, sessions: int, texts: list[str], images: list[byte
                 for _ in range(rng.randint(1, 2)):
                     png = unique_png(rng.choice(images), rng)
                     image_bytes += len(png)
-                    blocks.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(png).decode()}})
+                    blocks.append(
+                        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(png).decode()}}
+                    )
                 content = blocks
             parent, line = record("user", session, parent, stamp, {"role": "user", "content": content})
             lines.append(line)
-            parent, line = record("assistant", session, parent, stamp + timedelta(seconds=8),
-                                  {"role": "assistant", "content": [{"type": "text", "text": rng.choice(texts)}], "model": "claude-fixture"})
+            parent, line = record(
+                "assistant",
+                session,
+                parent,
+                stamp + timedelta(seconds=8),
+                {"role": "assistant", "content": [{"type": "text", "text": rng.choice(texts)}], "model": "claude-fixture"},
+            )
             lines.append(line)
         path = project / f"{session}.jsonl"
         path.write_text("".join(lines), encoding="utf-8")
         mtime = (started + timedelta(minutes=5)).timestamp()
         os.utime(path, (mtime, mtime))
-        manifest.append({"rank": rank, "session": session, "age_days": round(age_days, 1), "source_bytes": path.stat().st_size,
-                         "image_bytes": image_bytes, "path": str(path)})
+        manifest.append(
+            {
+                "rank": rank,
+                "session": session,
+                "age_days": round(age_days, 1),
+                "source_bytes": path.stat().st_size,
+                "image_bytes": image_bytes,
+                "path": str(path),
+            }
+        )
     return manifest
 
 
 def stored_bytes(ssh_target: str | None, tenant: str | None) -> dict[str, float] | None:
     if not ssh_target or not tenant:
         return None
-    cmd = ["ssh", ssh_target, f"docker exec longhouse-{tenant} sh -c 'du -sb /data/objects-v2/raw /data/objects-v2/render /data/longhouse-live.db /data/longhouse-live.db-wal'"]
+    cmd = [
+        "ssh",
+        ssh_target,
+        f"docker exec longhouse-{tenant} sh -c 'du -sb /data/objects-v2/raw /data/objects-v2/render /data/longhouse-live.db /data/longhouse-live.db-wal'",
+    ]
     try:
         out = subprocess.run(cmd, check=True, text=True, capture_output=True, timeout=60).stdout
     except Exception:
         return None
     found = {Path(path).name: float(size) for size, path in (line.split(None, 1) for line in out.strip().splitlines())}
-    query = ("import sqlite3;c=sqlite3.connect('file:/data/longhouse-live.db?mode=ro',uri=True);"
-             "print(*c.execute('select count(*),coalesce(sum(byte_size),0),coalesce(max(byte_size),0) from media_objects').fetchone())")
+    query = (
+        "import sqlite3;c=sqlite3.connect('file:/data/longhouse-live.db?mode=ro',uri=True);"
+        "print(*c.execute('select count(*),coalesce(sum(byte_size),0),coalesce(max(byte_size),0) from media_objects').fetchone())"
+    )
     try:
-        count, total, largest = subprocess.run(["ssh", ssh_target, f"docker exec longhouse-{tenant} python3 -c \"{query}\""],
-                                               check=True, text=True, capture_output=True, timeout=60).stdout.split()
+        count, total, largest = subprocess.run(
+            ["ssh", ssh_target, f'docker exec longhouse-{tenant} python3 -c "{query}"'],
+            check=True,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        ).stdout.split()
         found.update({"media_objects": float(count), "media_bytes": float(total), "media_largest_bytes": float(largest)})
     except Exception:
         pass
@@ -185,23 +221,54 @@ def main() -> int:
         home.mkdir()
         manifest = build_fixture(home, args.sessions, text_pool(), image_pool(args.image_dir), rng)
         by_session = {m["session"].lower(): m for m in manifest}
-        result["fixture"] = {"sessions": len(manifest), "source_bytes": sum(m["source_bytes"] for m in manifest),
-                             "image_bytes": sum(m["image_bytes"] for m in manifest),
-                             "sessions_with_images": sum(1 for m in manifest if m["image_bytes"])}
+        result["fixture"] = {
+            "sessions": len(manifest),
+            "source_bytes": sum(m["source_bytes"] for m in manifest),
+            "image_bytes": sum(m["image_bytes"] for m in manifest),
+            "sessions_with_images": sum(1 for m in manifest if m["image_bytes"]),
+        }
         longhouse_home = home / ".longhouse"
         (longhouse_home / "machine").mkdir(parents=True, mode=0o700)
-        (longhouse_home / "machine" / "import-scope.json").write_text(json.dumps(
-            {"schema_version": 1, "since": None, "projects": [], "chosen_at": datetime.now(UTC).isoformat(), "chosen_via": "cli"}))
+        (longhouse_home / "machine" / "import-scope.json").write_text(
+            json.dumps(
+                {"schema_version": 1, "since": None, "projects": [], "chosen_at": datetime.now(UTC).isoformat(), "chosen_via": "cli"}
+            )
+        )
         result["stored_before"] = stored_bytes(args.ssh_target, args.tenant)
         # No provider CLI on PATH, ever.
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "LONGHOUSE_HOME": str(longhouse_home),
-               "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local/share"),
-               "CLAUDE_CONFIG_DIR": str(home / ".claude"), "RUST_LOG": "info"}
+        env = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(home),
+            "LONGHOUSE_HOME": str(longhouse_home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local/share"),
+            "CLAUDE_CONFIG_DIR": str(home / ".claude"),
+            "RUST_LOG": "info",
+        }
         log_dir = scratch / "engine-logs"
         log = (scratch / "engine.log").open("w")
-        engine = subprocess.Popen([str(args.engine_bin), "connect", "--url", base_url, "--token", token, "--db", str(scratch / "engine.db"),
-                                   "--compression", "zstd", "--log-dir", str(log_dir), "--machine-name", args.device_id],
-                                  env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        engine = subprocess.Popen(
+            [
+                str(args.engine_bin),
+                "connect",
+                "--url",
+                base_url,
+                "--token",
+                token,
+                "--db",
+                str(scratch / "engine.db"),
+                "--compression",
+                "zstd",
+                "--log-dir",
+                str(log_dir),
+                "--machine-name",
+                args.device_id,
+            ],
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
         try:
             bench.wait_for_engine_watching(log_dir, engine)
         except RuntimeError as error:

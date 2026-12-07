@@ -132,37 +132,62 @@ pub(super) fn opencode_database_is_settled(
     Ok(at_rest && !pending_source_envelope::exists_for_provider(conn, "opencode")?)
 }
 
+pub(crate) enum OpenCodePreparationOutcome {
+    Envelope {
+        prepared: PreparedStorageV2Envelope,
+        is_history: bool,
+    },
+    Current,
+    Held(Duration),
+}
+
 /// Walking an OpenCode database reads every session's every message and part.
 /// The scan does that to learn that nothing moved, so a database that has not
 /// moved since a walk found nothing to ship is not walked again.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn prepare_next_opencode_envelope(
     conn: &mut Connection,
     capabilities: &StorageV2Capabilities,
     db_path: &Path,
 ) -> Result<Option<PreparedStorageV2Envelope>> {
+    Ok(
+        match prepare_next_opencode_envelope_outcome(conn, capabilities, db_path)? {
+            OpenCodePreparationOutcome::Envelope { prepared, .. } => Some(prepared),
+            OpenCodePreparationOutcome::Current | OpenCodePreparationOutcome::Held(_) => None,
+        },
+    )
+}
+
+pub(crate) fn prepare_next_opencode_envelope_outcome(
+    conn: &mut Connection,
+    capabilities: &StorageV2Capabilities,
+    db_path: &Path,
+) -> Result<OpenCodePreparationOutcome> {
     // Stamped before anything is read, so a write that lands while the walk
     // runs is seen as a change by the next one.
     let rest_key = opencode_rest_key(conn, db_path)?;
     if opencode_database_is_settled(conn, db_path, rest_key.as_deref())? {
-        return Ok(None);
+        return Ok(OpenCodePreparationOutcome::Current);
     }
     let mut waited = false;
     let mut wake_ms = None;
     let unread_before = crate::dir_cache::unread_files();
-    let prepared = walk_opencode_database(conn, capabilities, db_path, &mut waited, &mut wake_ms)?;
-    // A session held back for its managed binding is waiting on the clock, not
-    // on the database, so it is not a walk that found nothing to ship. Nor is
-    // one that could not read a managed-state file: the key vouches for what a
-    // stat can see, and a file made readable again (a `chmod`) changes none of
-    // it, so a walk that missed the file must be repeated until it does not.
+    let outcome = walk_opencode_database(conn, capabilities, db_path, &mut waited, &mut wake_ms)?;
+    // A session held back for its managed binding or for the import budget is
+    // not a walk that found nothing to ship. Nor is one that could not read a
+    // managed-state file: the key vouches for what a stat can see, and a file
+    // made readable again (a `chmod`) changes none of it, so a walk that missed
+    // the file must be repeated until it does not.
     let saw_every_binding = crate::dir_cache::unread_files() == unread_before;
-    if let (None, false, true, Some(rest_key)) = (&prepared, waited, saw_every_binding, rest_key) {
+    if let (OpenCodePreparationOutcome::Current, false, true, Some(rest_key)) =
+        (&outcome, waited, saw_every_binding, rest_key)
+    {
         record_opencode_rest(conn, db_path, &rest_key, wake_ms);
         if let Ok(mut rests) = OPENCODE_AT_REST.lock() {
             rests.insert(db_path.to_path_buf(), (rest_key, wake_ms));
         }
     }
-    Ok(prepared)
+    Ok(outcome)
 }
 
 fn load_opencode_rest(conn: &Connection, db_path: &Path) -> Option<(String, Option<i64>)> {
@@ -208,7 +233,7 @@ pub(super) fn walk_opencode_database(
     db_path: &Path,
     waited: &mut bool,
     wake_ms: &mut Option<i64>,
-) -> Result<Option<PreparedStorageV2Envelope>> {
+) -> Result<OpenCodePreparationOutcome> {
     let canonical_path = stable_source_path(db_path);
     let path_text = canonical_path.to_string_lossy();
     // One database holds every OpenCode session the machine ever ran, so the
@@ -231,6 +256,7 @@ pub(super) fn walk_opencode_database(
             if !candidate.in_import_scope(&import_scope) {
                 continue;
             }
+            let is_history = crate::import_history::is_timestamp_ms_history(candidate.updated_ms);
             let opaque_source_id = opaque_source_id(&format!(
                 "{path_text}\0opencode-session\0{}",
                 candidate.provider_session_id
@@ -239,7 +265,15 @@ pub(super) fn walk_opencode_database(
                 continue;
             }
             if let Some(pending) = load_pending_for_source(conn, "opencode", &opaque_source_id)? {
-                return Ok(Some(pending));
+                if is_history {
+                    if let Some(wait) = crate::import_history::hold_remaining() {
+                        return Ok(OpenCodePreparationOutcome::Held(wait));
+                    }
+                }
+                return Ok(OpenCodePreparationOutcome::Envelope {
+                    prepared: pending,
+                    is_history,
+                });
             }
             let rest_key = (db_path.to_path_buf(), candidate.provider_session_id.clone());
             // `Some(unread binding files when this session was reached)` while
@@ -335,6 +369,11 @@ pub(super) fn walk_opencode_database(
                 }
                 continue;
             }
+            if is_history {
+                if let Some(wait) = crate::import_history::hold_remaining() {
+                    return Ok(OpenCodePreparationOutcome::Held(wait));
+                }
+            }
             let (range_end, raw_bytes) = bounded_record_ordinal_end(
                 &stream.records,
                 range_start,
@@ -345,7 +384,10 @@ pub(super) fn walk_opencode_database(
                 result: parse_result,
                 line_ordinals,
                 context,
-            } = opencode_db::parse_opencode_stream(db_path, &stream)?;
+            } = {
+                let _shrink = crate::media_redaction::ImageShrinkScope::enter(is_history);
+                opencode_db::parse_opencode_stream(db_path, &stream)?
+            };
             let mut capture_witness = stream.capture_witness(&context, range_start, range_end);
             let source_ordinals: Vec<(u64, u64)> = parse_result
                 .source_lines
@@ -529,10 +571,15 @@ pub(super) fn walk_opencode_database(
                 has_more: range_end < logical_len || candidate_index + 1 < candidates.len(),
                 media_objects,
             };
-            return persist_prepared(conn, &path_text, prepared).map(Some);
+            return persist_prepared(conn, &path_text, prepared).map(|prepared| {
+                OpenCodePreparationOutcome::Envelope {
+                    prepared,
+                    is_history,
+                }
+            });
         }
     }
-    Ok(None)
+    Ok(OpenCodePreparationOutcome::Current)
 }
 
 /// The capture witness for one OpenCode envelope, first among its facts.

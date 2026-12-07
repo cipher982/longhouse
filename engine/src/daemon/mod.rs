@@ -5333,6 +5333,163 @@ mod tests {
     }
 
     #[test]
+    fn test_drain_due_local_retries_preserves_newest_first_order() {
+        let mut scheduler = PathScheduler::new(16);
+        let now = Instant::now();
+        let base_ms = now_ms() - 10 * 24 * 60 * 60 * 1_000;
+        let oldest = PathBuf::from("/tmp/retry-oldest.jsonl");
+        let middle = PathBuf::from("/tmp/retry-middle.jsonl");
+        let newest = PathBuf::from("/tmp/retry-newest.jsonl");
+        let make_retry = |observed_at_ms: i64| DeferredRetry {
+            due_at: now - Duration::from_secs(1),
+            provider: "claude",
+            priority: WorkPriority::Scan,
+            observation: ObservationTrace {
+                source: "reconciliation_scan",
+                observed_at_ms,
+                latest_observed_at_ms: None,
+                wake_received_at_ms: None,
+                enqueued_at_ms: 0,
+                session_id: None,
+                turn_id: None,
+                wake_reason: None,
+                file_len_hint: None,
+            },
+        };
+        let mut deferred_retries = HashMap::from([
+            (oldest.clone(), make_retry(base_ms - 5_000)),
+            (newest.clone(), make_retry(base_ms + 5_000)),
+            (middle.clone(), make_retry(base_ms)),
+        ]);
+
+        drain_due_local_retries(&mut scheduler, &mut deferred_retries);
+        assert!(deferred_retries.is_empty());
+
+        for expected in [newest, middle, oldest] {
+            let launched = scheduler.pop_launchable().unwrap();
+            assert_eq!(launched.path, expected);
+            scheduler.complete(&launched.path, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn import_budget_reached_does_not_penalize_adaptive_limiter() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _hold_guard = crate::import_history::hold_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("shipper.db");
+        let _conn = open_db(Some(&db_path)).unwrap();
+        let transcript = dir
+            .path()
+            .join("11111111-2222-3333-4444-555555555555.jsonl");
+        std::fs::write(
+            &transcript,
+            concat!(
+                r#"{"type":"user","uuid":"u1","timestamp":"2026-01-01T00:00:00Z","message":{"content":"hi"}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let old_time = SystemTime::now() - Duration::from_secs(3 * 86_400);
+        std::fs::File::options()
+            .write(true)
+            .open(&transcript)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 8192];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buf).await.unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buf[..n]);
+            }
+            let body = r#"{"detail":{"code":"historical_admission_paused","details":{"reason":"import_budget_reached"}}}"#;
+            let response = format!(
+                "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 900\r\nX-Longhouse-Storage-Admission-State: import_budget_reached\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let config = ShipperConfig {
+            api_url: format!("http://{addr}"),
+            machine_name: "test-machine".to_string(),
+            ..Default::default()
+        };
+        let client = ShipperClient::with_compression(&config, CompressionAlgo::Gzip).unwrap();
+        let limiter = crate::scheduler::AdaptiveLimiter::new();
+        let db_pool = ConnectionPool::new(Some(&db_path), 2).unwrap();
+        let (shutdown, _) = watch::channel(false);
+        let capabilities = Arc::new(StorageV2Capabilities {
+            protocol_version: 2,
+            cutover: true,
+            tenant_id: "tenant".to_string(),
+            machine_id: "test-machine".to_string(),
+            ingest_path: "/api/agents/storage/v2/envelopes".to_string(),
+            max_wire_body_bytes: 32 * 1024 * 1024,
+            max_raw_record_bytes: 4 * 1024 * 1024,
+            max_records: 1_000,
+            media_claim_path: "/api/agents/storage/v2/media/claims".to_string(),
+            media_upload_path_template: "/api/agents/storage/v2/media/{sha256}".to_string(),
+            max_media_bytes: 32 * 1024 * 1024,
+            max_media_claims: 512,
+            range_kinds: vec!["byte_offset".to_string(), "record_ordinal".to_string()],
+            lanes: vec!["live".to_string(), "repair".to_string()],
+            lane_header: crate::storage_v2_wire::STORAGE_V2_LANE_HEADER.to_string(),
+            envelope_content_encodings: vec![],
+            envelope_record_encodings: vec!["utf8".to_string(), "base64".to_string()],
+            source_resume_path: None,
+            host_render: false,
+            render_item_facts: false,
+        });
+        let ctx = PathTaskContext {
+            client,
+            tracker: ErrorTracker::new(),
+            ship_stats: RecentShipStatsTracker::new(),
+            limiter: Arc::clone(&limiter),
+            db_pool,
+            storage_v2: capabilities,
+            claim_generations: Arc::new(ProviderClaimGenerations::default()),
+            shutdown,
+        };
+        let job = PathJob {
+            path: transcript,
+            provider: "claude",
+            priority: WorkPriority::Scan,
+            observation: ObservationTrace {
+                source: "reconciliation_scan",
+                observed_at_ms: now_ms() - 3 * 86_400 * 1_000,
+                latest_observed_at_ms: None,
+                wake_received_at_ms: None,
+                enqueued_at_ms: now_ms(),
+                session_id: None,
+                turn_id: None,
+                wake_reason: None,
+                file_len_hint: None,
+            },
+        };
+
+        let result = run_path_job(job, ctx).await;
+        server.await.unwrap();
+
+        let snap = limiter.snapshot();
+        assert_eq!(
+            snap.total_backpressure, 0,
+            "import_budget_reached must not penalize AdaptiveLimiter"
+        );
+        assert_eq!(snap.backpressure_cooldown_remaining_ms, None);
+        assert_eq!(result.local_retry_after, Some(Duration::from_secs(900)));
+        assert!(crate::import_history::hold_remaining().is_some());
+    }
+
+    #[test]
     fn test_storage_v2_pending_retry_is_queued_immediately() {
         let db = tempfile::NamedTempFile::new().unwrap();
         let transcript = tempfile::NamedTempFile::new().unwrap();

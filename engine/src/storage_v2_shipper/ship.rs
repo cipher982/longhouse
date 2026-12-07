@@ -100,15 +100,78 @@ pub(crate) async fn ship_next_envelope_or_hold(
         .map(FileShipNext::Shipped)
 }
 
-/// Whether a history source still has bytes to send. Unknown counts as yes: an
-/// unreadable plain name is a compressed rollout, which `is_history` found.
-fn history_has_unshipped_bytes(conn: &Connection, provider: &str, path: &Path) -> bool {
+/// Whether a history source still has bytes to send. Handles both plain files
+/// and compressed Codex `.jsonl.zst` rollouts (whose durable identity is the
+/// uncompressed `.jsonl` path and whose decompressed length comes from zstd
+/// frame headers via `compressed_source`).
+pub(super) fn history_has_unshipped_bytes(conn: &Connection, provider: &str, path: &Path) -> bool {
+    if provider.eq_ignore_ascii_case("codex") {
+        let compressed_path = if crate::compressed_source::is_compressed_transcript(path) {
+            Some(path.to_path_buf())
+        } else if !path.exists() {
+            let mut candidate = path.as_os_str().to_os_string();
+            candidate.push(".zst");
+            let candidate = PathBuf::from(candidate);
+            candidate.exists().then_some(candidate)
+        } else {
+            None
+        };
+        if let Some(compressed) = compressed_path {
+            let identity = crate::compressed_source::uncompressed_path(&compressed);
+            if identity.exists() {
+                // Mid-compression both exist; the plain file owns the source until it goes.
+                return false;
+            }
+            let canonical_identity = stable_source_path(&identity);
+            return match durable_lane_position(conn, "codex", &canonical_identity.to_string_lossy())
+            {
+                Ok(Some(position)) => {
+                    !crate::compressed_source::fully_shipped(&compressed, position).unwrap_or(false)
+                }
+                Ok(None) => crate::compressed_source::content_size(&compressed)
+                    .map_or(true, |size| size > 0),
+                Err(_) => true,
+            };
+        }
+    }
     let Ok(metadata) = std::fs::metadata(path) else {
         return true;
     };
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical = stable_source_path(path);
     match durable_lane_position(conn, provider, &canonical.to_string_lossy()) {
         Ok(Some(position)) => metadata.len() > position,
+        Ok(None) => metadata.len() > 0,
+        Err(_) => true,
+    }
+}
+
+fn cursor_acp_has_unshipped_bytes(conn: &Connection, path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return true;
+    };
+    let Some(session_id) = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|v| v.to_str())
+    else {
+        return true;
+    };
+    let Some(run_id) = path.file_stem().and_then(|v| v.to_str()) else {
+        return true;
+    };
+    let opaque_source_id = format!("cursor-acp-v1:{session_id}:{run_id}");
+    if pending_source_envelope::load_for_source(conn, "cursor", &opaque_source_id)
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return true;
+    }
+    match source_epoch::active_source_epoch(conn, "cursor", &opaque_source_id) {
+        Ok(Some(epoch)) => match source_epoch::lane_position(conn, epoch, SourceLane::Durable) {
+            Ok(position) => metadata.len() > position,
+            Err(_) => true,
+        },
         Ok(None) => metadata.len() > 0,
         Err(_) => true,
     }
@@ -297,15 +360,39 @@ pub(crate) async fn ship_next_opencode_envelope(
     db_path: &Path,
     lane: &str,
     request_timeout: Duration,
-) -> Result<Option<StorageV2ShipOutcome>> {
-    let Some(prepared) =
-        preparation_result(prepare_next_opencode_envelope(conn, capabilities, db_path))?
-    else {
-        return Ok(None);
+) -> Result<FileShipNext> {
+    let (prepared, is_history) = match preparation_result(prepare_next_opencode_envelope_outcome(
+        conn,
+        capabilities,
+        db_path,
+    ))? {
+        OpenCodePreparationOutcome::Envelope {
+            prepared,
+            is_history,
+        } => (prepared, is_history),
+        OpenCodePreparationOutcome::Current => return Ok(FileShipNext::Current),
+        OpenCodePreparationOutcome::Held(delay) => return Ok(FileShipNext::Held(delay)),
     };
-    ship_prepared_envelope(conn, client, capabilities, prepared, lane, request_timeout)
-        .await
-        .map(Some)
+    // One SQLite database holds both active and historical OpenCode sessions.
+    // A live wake on the DB must never smuggle a stale history candidate past
+    // the host's import budget on the live lane.
+    let history_client;
+    let (effective_client, effective_lane) = if is_history {
+        history_client = client.for_history_import();
+        (&history_client, "repair")
+    } else {
+        (client, lane)
+    };
+    ship_prepared_envelope(
+        conn,
+        effective_client,
+        capabilities,
+        prepared,
+        effective_lane,
+        request_timeout,
+    )
+    .await
+    .map(FileShipNext::Shipped)
 }
 
 pub(crate) async fn ship_next_cursor_envelope(
@@ -316,17 +403,38 @@ pub(crate) async fn ship_next_cursor_envelope(
     lane: &str,
     request_timeout: Duration,
 ) -> Result<CursorStorageV2ShipResult> {
+    let history = crate::import_history::is_wal_db_history(lane, db_path);
+    let history_client;
+    let client = if history {
+        if let Some(wait) = crate::import_history::hold_remaining() {
+            let canonical_path = stable_source_path(db_path);
+            let path_text = canonical_path.to_string_lossy();
+            let store_stamp = wal_database_stamp(db_path);
+            let settled =
+                cursor_store_is_settled(conn, &path_text, store_stamp.as_deref()).unwrap_or(false);
+            if !settled {
+                return Ok(CursorStorageV2ShipResult::Held(wait));
+            }
+        }
+        history_client = client.for_history_import();
+        &history_client
+    } else {
+        client
+    };
     let maximum_batch_bytes = if lane == "live" {
         LIVE_TARGET_BATCH_BYTES as u64
     } else {
         capabilities.max_raw_record_bytes
     };
-    let prepared = preparation_result(prepare_next_cursor_envelope_outcome_with_limit(
-        conn,
-        capabilities,
-        db_path,
-        maximum_batch_bytes,
-    ))?;
+    let prepared = {
+        let _shrink = crate::media_redaction::ImageShrinkScope::enter(history);
+        preparation_result(prepare_next_cursor_envelope_outcome_with_limit(
+            conn,
+            capabilities,
+            db_path,
+            maximum_batch_bytes,
+        ))?
+    };
     match prepared {
         CursorPreparationOutcome::Envelope(prepared) => {
             if let Some(pending) =
@@ -367,13 +475,28 @@ pub(crate) async fn ship_next_cursor_acp_envelope(
     path: &Path,
     lane: &str,
     request_timeout: Duration,
-) -> Result<Option<StorageV2ShipOutcome>> {
-    let Some(prepared) =
+) -> Result<FileShipNext> {
+    let history = crate::import_history::is_history(lane, path);
+    let history_client;
+    let client = if history {
+        if let Some(wait) = crate::import_history::hold_remaining() {
+            if cursor_acp_has_unshipped_bytes(conn, path) {
+                return Ok(FileShipNext::Held(wait));
+            }
+        }
+        history_client = client.for_history_import();
+        &history_client
+    } else {
+        client
+    };
+    let prepared = {
+        let _shrink = crate::media_redaction::ImageShrinkScope::enter(history);
         preparation_result(prepare_next_cursor_acp_envelope(conn, capabilities, path))?
-    else {
-        return Ok(None);
+    };
+    let Some(prepared) = prepared else {
+        return Ok(FileShipNext::Current);
     };
     ship_prepared_envelope(conn, client, capabilities, prepared, lane, request_timeout)
         .await
-        .map(Some)
+        .map(FileShipNext::Shipped)
 }

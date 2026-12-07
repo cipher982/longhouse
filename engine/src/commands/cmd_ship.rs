@@ -89,34 +89,82 @@ async fn ship_path_storage_v2(
     let mut events_shipped = 0usize;
     let mut backpressure_attempts = 0u32;
     loop {
-        let prepared = if provider == "opencode" && opencode_db::is_opencode_database_path(path) {
-            crate::storage_v2_shipper::prepare_next_opencode_envelope(conn, capabilities, path)?
-        } else if provider == "cursor" && crate::cursor_store::is_cursor_store_database_path(path) {
-            match crate::storage_v2_shipper::prepare_next_cursor_envelope_outcome(
+        let (prepared, is_history) = if provider == "opencode"
+            && opencode_db::is_opencode_database_path(path)
+        {
+            match crate::storage_v2_shipper::prepare_next_opencode_envelope_outcome(
                 conn,
                 capabilities,
                 path,
             )? {
+                crate::storage_v2_shipper::OpenCodePreparationOutcome::Envelope {
+                    prepared,
+                    is_history,
+                } => (prepared, is_history),
+                crate::storage_v2_shipper::OpenCodePreparationOutcome::Current
+                | crate::storage_v2_shipper::OpenCodePreparationOutcome::Held(_) => {
+                    return Ok((events_shipped, false));
+                }
+            }
+        } else if provider == "cursor" && crate::cursor_store::is_cursor_store_database_path(path) {
+            let is_history = crate::import_history::is_wal_db_history("repair", path);
+            if is_history && crate::import_history::hold_remaining().is_some() {
+                return Ok((events_shipped, false));
+            }
+            let prepared = {
+                let _shrink = crate::media_redaction::ImageShrinkScope::enter(is_history);
+                crate::storage_v2_shipper::prepare_next_cursor_envelope_outcome(
+                    conn,
+                    capabilities,
+                    path,
+                )?
+            };
+            match prepared {
                 crate::storage_v2_shipper::CursorPreparationOutcome::Envelope(prepared) => {
-                    Some(prepared)
+                    (prepared, is_history)
                 }
                 crate::storage_v2_shipper::CursorPreparationOutcome::Continue => continue,
                 crate::storage_v2_shipper::CursorPreparationOutcome::Current
-                | crate::storage_v2_shipper::CursorPreparationOutcome::WaitingOnClaim => None,
+                | crate::storage_v2_shipper::CursorPreparationOutcome::WaitingOnClaim => {
+                    return Ok((events_shipped, false));
+                }
             }
         } else if provider == "cursor_acp" {
-            crate::storage_v2_shipper::prepare_next_cursor_acp_envelope(conn, capabilities, path)?
+            let is_history = crate::import_history::is_history("repair", path);
+            if is_history && crate::import_history::hold_remaining().is_some() {
+                return Ok((events_shipped, false));
+            }
+            let prepared = {
+                let _shrink = crate::media_redaction::ImageShrinkScope::enter(is_history);
+                crate::storage_v2_shipper::prepare_next_cursor_acp_envelope(
+                    conn,
+                    capabilities,
+                    path,
+                )?
+            };
+            let Some(prepared) = prepared else {
+                return Ok((events_shipped, false));
+            };
+            (prepared, is_history)
         } else {
-            crate::storage_v2_shipper::prepare_next_envelope(
-                conn,
-                capabilities,
-                path,
-                provider,
-                session_id_override,
-            )?
-        };
-        let Some(prepared) = prepared else {
-            return Ok((events_shipped, false));
+            let is_history = crate::import_history::is_history("repair", path);
+            if is_history && crate::import_history::hold_remaining().is_some() {
+                return Ok((events_shipped, false));
+            }
+            let prepared = {
+                let _shrink = crate::media_redaction::ImageShrinkScope::enter(is_history);
+                crate::storage_v2_shipper::prepare_next_envelope(
+                    conn,
+                    capabilities,
+                    path,
+                    provider,
+                    session_id_override,
+                )?
+            };
+            let Some(prepared) = prepared else {
+                return Ok((events_shipped, false));
+            };
+            (prepared, is_history)
         };
         if require_reply_evidence && !prepared.has_reply_evidence {
             let discarded = crate::state::pending_source_envelope::discard_unattempted(
@@ -130,9 +178,16 @@ async fn ship_path_storage_v2(
             // Another sender already attempted this durable intent. It is now
             // the retry authority and cannot be discarded by a product gate.
         }
+        let history_client;
+        let effective_client = if is_history {
+            history_client = client.for_history_import();
+            &history_client
+        } else {
+            client
+        };
         let outcome = match crate::storage_v2_shipper::ship_prepared_envelope(
             conn,
-            client,
+            effective_client,
             capabilities,
             prepared,
             "repair",
@@ -142,6 +197,21 @@ async fn ship_path_storage_v2(
         {
             Ok(outcome) => outcome,
             Err(error) => {
+                let hit_import_budget = is_history
+                    && (crate::import_history::hold_remaining().is_some()
+                        || error.chain().any(|cause| {
+                            cause
+                                .downcast_ref::<crate::shipping::client::StorageV2Backpressure>()
+                                .is_some_and(|bp| bp.import_budget_reached)
+                        }));
+                if hit_import_budget {
+                    tracing::info!(
+                        path = %path.display(),
+                        provider,
+                        "Runtime Host import budget reached; pausing older history in one-shot ship"
+                    );
+                    return Ok((events_shipped, false));
+                }
                 // The daemon keeps a refused envelope and retries it after the
                 // host's Retry-After. A one-shot ship does the same, bounded:
                 // the envelope is durable, so the next loop turn re-prepares
@@ -678,6 +748,253 @@ mod tests {
         assert_eq!(
             backpressure_pause(&anyhow::anyhow!("storage-v2 envelope POST returned 422"), 1),
             None
+        );
+    }
+
+    #[test]
+    fn one_shot_ship_marks_history_shrinks_images_and_stops_cleanly_at_import_budget() {
+        use base64::Engine as _;
+        use image::ImageEncoder as _;
+
+        let _hold_guard = crate::import_history::hold_test_guard();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+
+        // Build a noisy 1400x400 PNG (~1.7 MB, well under the 4 MB raw-record
+        // cap after base64) so ImageShrinkScope downscales and recompresses it.
+        let (w, h) = (1400u32, 400u32);
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut pixels = Vec::with_capacity((w * h * 3) as usize);
+        for _ in 0..(w * h) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            pixels.push((state & 0xff) as u8);
+            pixels.push(((state >> 8) & 0xff) as u8);
+            pixels.push(((state >> 16) & 0xff) as u8);
+        }
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&pixels, w, h, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let original_png_len = png.len();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+        let old_with_image = make_claude_file(
+            &dir,
+            "11111111-2222-3333-4444-555555555501.jsonl",
+            &format!(
+                r#"{{"type":"user","uuid":"u1","timestamp":"2026-01-01T00:00:00Z","message":{{"role":"user","content":[{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{b64}"}}}}]}}}}"#,
+            ),
+        );
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&old_with_image)
+            .unwrap()
+            .write_all(b"\n")
+            .unwrap();
+        let old_second =
+            make_claude_file(&dir, "11111111-2222-3333-4444-555555555502.jsonl", ONE_TURN);
+        let recent_file =
+            make_claude_file(&dir, "11111111-2222-3333-4444-555555555503.jsonl", ONE_TURN);
+        let three_days_ago = std::time::SystemTime::now() - Duration::from_secs(3 * 86_400);
+        for old_path in [&old_with_image, &old_second] {
+            std::fs::File::options()
+                .write(true)
+                .open(old_path)
+                .unwrap()
+                .set_modified(three_days_ago)
+                .unwrap();
+        }
+
+        // Mock server:
+        // 1. POST /media/claims -> reports the shrunk media sha256 as needed
+        // 2. PUT /media/{sha} -> returns 503 import_budget_reached
+        // 3. POST /envelopes (for recent_file) -> returns 200 OK receipt
+        // Note: old_second must be skipped with 0 network requests while held!
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut log: Vec<(String, String, usize)> = Vec::new();
+            let mut accepted_envelopes = 0usize;
+            while accepted_envelopes == 0 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 8192];
+                let header_end = loop {
+                    let read = stream.read(&mut buf).unwrap();
+                    assert!(read > 0);
+                    raw.extend_from_slice(&buf[..read]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos;
+                    }
+                };
+                let headers = String::from_utf8_lossy(&raw[..header_end]).to_ascii_lowercase();
+                let first_line = headers.lines().next().unwrap_or("").to_string();
+                let content_length = headers
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(k, _)| k.trim() == "content-length")
+                    .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                let body_start = header_end + 4;
+                while raw.len() - body_start < content_length {
+                    let read = stream.read(&mut buf).unwrap();
+                    assert!(read > 0);
+                    raw.extend_from_slice(&buf[..read]);
+                }
+                let body = &raw[body_start..body_start + content_length];
+                log.push((first_line.clone(), headers.clone(), body.len()));
+
+                let response = if first_line.contains("/media/claims") {
+                    let claim: serde_json::Value = serde_json::from_slice(body).unwrap();
+                    let needed: Vec<String> = claim["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|item| item["sha256"].as_str().unwrap().to_string())
+                        .collect();
+                    let resp_body = serde_json::json!({
+                        "needed": needed,
+                        "present": [],
+                        "rejected": []
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    )
+                } else if first_line.starts_with("put ") {
+                    let resp_body = r#"{"detail":{"code":"historical_admission_paused","details":{"reason":"import_budget_reached"}}}"#;
+                    format!(
+                        "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 900\r\nX-Longhouse-Storage-Admission-State: import_budget_reached\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    )
+                } else {
+                    accepted_envelopes += 1;
+                    let env: serde_json::Value = serde_json::from_slice(body).unwrap();
+                    let envelope_id = env["expected_envelope_id"].as_str().unwrap();
+                    let resp_body = serde_json::json!({
+                        "v": 2,
+                        "envelope_id": envelope_id,
+                        "object_hash": "a".repeat(64),
+                        "commit_seq": "1",
+                        "raw_state": "durable",
+                        "render_state": "ready",
+                        "media_state": "complete",
+                        "missing_media_hashes": []
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    )
+                };
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            log
+        });
+
+        let mut conn = open_db(Some(&dir.path().join("engine.db"))).unwrap();
+        let config = ShipperConfig {
+            api_url: format!("http://{addr}"),
+            ..Default::default()
+        };
+        let client = ShipperClient::with_compression(&config, CompressionAlgo::Gzip).unwrap();
+        let capabilities = crate::storage_v2_wire::StorageV2Capabilities {
+            protocol_version: 2,
+            cutover: true,
+            tenant_id: "tenant".to_string(),
+            machine_id: "machine".to_string(),
+            ingest_path: "/api/agents/storage/v2/envelopes".to_string(),
+            max_wire_body_bytes: 32 * 1024 * 1024,
+            max_raw_record_bytes: 4 * 1024 * 1024,
+            max_records: 1_000,
+            media_claim_path: "/api/agents/storage/v2/media/claims".to_string(),
+            media_upload_path_template: "/api/agents/storage/v2/media/{sha256}".to_string(),
+            max_media_bytes: 32 * 1024 * 1024,
+            max_media_claims: 512,
+            range_kinds: vec!["byte_offset".to_string(), "record_ordinal".to_string()],
+            lanes: vec!["live".to_string(), "repair".to_string()],
+            lane_header: crate::storage_v2_wire::STORAGE_V2_LANE_HEADER.to_string(),
+            envelope_content_encodings: vec![],
+            envelope_record_encodings: vec!["utf8".to_string(), "base64".to_string()],
+            source_resume_path: None,
+            host_render: false,
+            render_item_facts: false,
+        };
+
+        let started = Instant::now();
+        let (old_events, _) = rt
+            .block_on(ship_path_storage_v2(
+                &mut conn,
+                &client,
+                &capabilities,
+                &old_with_image,
+                "claude",
+                None,
+                false,
+                Duration::from_secs(5),
+            ))
+            .expect("import_budget_reached must stop cleanly in one-shot ship");
+        assert_eq!(old_events, 0);
+        assert!(crate::import_history::hold_remaining().is_some());
+
+        // Second history file is skipped immediately while held.
+        let (second_events, _) = rt
+            .block_on(ship_path_storage_v2(
+                &mut conn,
+                &client,
+                &capabilities,
+                &old_second,
+                "claude",
+                None,
+                false,
+                Duration::from_secs(5),
+            ))
+            .expect("held history file must skip cleanly");
+        assert_eq!(second_events, 0);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "one-shot ship must not sleep on import_budget_reached"
+        );
+
+        // Recent (<24h) file still ships without the history marker.
+        let (recent_events, _) = rt
+            .block_on(ship_path_storage_v2(
+                &mut conn,
+                &client,
+                &capabilities,
+                &recent_file,
+                "claude",
+                None,
+                false,
+                Duration::from_secs(5),
+            ))
+            .expect("recent file must still ship while history is held");
+        assert!(recent_events > 0);
+
+        let log = server.join().unwrap();
+        let put = log
+            .iter()
+            .find(|(line, _, _)| line.starts_with("put "))
+            .expect("expected a media PUT for the historical image");
+        assert!(
+            put.1.contains("x-longhouse-import: history\r\n"),
+            "historical media PUT must carry X-Longhouse-Import: history"
+        );
+        assert!(
+            put.2 < original_png_len / 2,
+            "historical inline image must be shrunk before upload ({} vs original {})",
+            put.2,
+            original_png_len
+        );
+        let env_post = log
+            .iter()
+            .find(|(line, _, _)| line.contains("/envelopes"))
+            .expect("expected envelope POST for recent file");
+        assert!(
+            !env_post.1.contains("x-longhouse-import: history\r\n"),
+            "recent file must not carry history marker"
         );
     }
 }
