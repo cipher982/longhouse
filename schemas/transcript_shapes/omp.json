@@ -1176,10 +1176,11 @@
   "session": {
    "classification": "state:session_header",
    "first_seen_version": "18.1.16",
-   "last_seen_version": "18.9.0",
+   "last_seen_version": "19.4.8",
    "entrypoints": [],
    "keys": [
     "cwd",
+    "forkTrigger",
     "id",
     "parentSession",
     "providerPromptCacheKey",

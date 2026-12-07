@@ -209,7 +209,6 @@ runs:
           echo "python: $(python3 --version 2>&1)"
           echo "node: $(node --version 2>&1)"
           echo "engine: $("$TT_ENGINE" --version 2>&1 | head -1)"
-          echo "longhouse: $(longhouse --version 2>&1 | head -1)"
           sed -n 's/^cache=/engine build cache: /p' "$TT_OUT/engine.txt"
           python3 scripts/ci/terminal_truth_providers.py verify --providers "$TT_PROVIDERS"
           echo "verify-exit: $?"

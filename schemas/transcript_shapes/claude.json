@@ -180,7 +180,7 @@
     "assistant/text": {
       "classification": "transcript",
       "first_seen_version": "2.0.76",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.337",
       "entrypoints": [
         "claude-desktop",
         "cli",
@@ -225,7 +225,12 @@
         "session_id",
         "slug",
         "streamCutCause",
+        "supersedesUuids",
+        "thinkingDisplay",
+        "thinkingDurationMs",
         "timestamp",
+        "toolInputStreamMs",
+        "toolLimits",
         "truncatedAfterOutput",
         "type",
         "usage.cache_creation",
@@ -242,7 +247,9 @@
         "usage.speed",
         "userType",
         "uuid",
-        "version"
+        "version",
+        "wireIngestContext",
+        "wireToolInputs"
       ],
       "required_keys": [
         "usage.input_tokens",
@@ -1041,7 +1048,7 @@
     "attachment/prompt_snapshot": {
       "classification": "chrome:attachment",
       "first_seen_version": "2.1.263",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.337",
       "entrypoints": [
         "cli",
         "sdk-cli"
@@ -1049,6 +1056,7 @@
       "keys": [
         "cliPrefix",
         "contextRendering",
+        "cutAtBoundary",
         "echoWireToolInputs",
         "inlineTools",
         "keptReminders",
@@ -2644,7 +2652,7 @@
     "user/string": {
       "classification": "transcript",
       "first_seen_version": "2.0.76",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.337",
       "entrypoints": [
         "claude-desktop",
         "cli",
@@ -2673,6 +2681,7 @@
         "session_id",
         "slug",
         "timestamp",
+        "toolLimits",
         "turnOrigin",
         "turnPosition",
         "turnPromptId",
@@ -2877,6 +2886,7 @@
         "thinkingDurationMs",
         "timestamp",
         "toolInputStreamMs",
+        "toolLimits",
         "truncatedAfterOutput",
         "type",
         "usage.cache_creation",
