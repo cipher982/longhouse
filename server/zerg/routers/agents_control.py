@@ -273,6 +273,7 @@ async def machine_control_websocket(websocket: WebSocket) -> None:
                 engine_build=str(hello.get("engine_build") or "") or None,
                 supports=supports,
                 provider_readiness=hello.get("provider_readiness"),
+                provider_models=hello.get("provider_models"),
                 websocket=websocket,
             )
             await websocket.send_json(runtime.host_lifecycle())
@@ -341,6 +342,7 @@ async def machine_control_websocket(websocket: WebSocket) -> None:
                     websocket=websocket,
                     supports=[str(item) for item in supports_raw] if isinstance(supports_raw, list) else None,
                     provider_readiness=message.get("provider_readiness"),
+                    provider_models=message.get("provider_models"),
                 )
             elif message_type == "runtime_events":
                 await registry.mark_seen(owner_id=owner_id, device_id=device_id)

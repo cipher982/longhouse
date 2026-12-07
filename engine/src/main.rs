@@ -115,6 +115,7 @@ mod plaintext_http;
 mod process_group;
 mod process_identity;
 mod provider_auth;
+mod provider_models;
 mod provider_readiness;
 mod pty_relay;
 mod qa_fault;

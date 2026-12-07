@@ -217,17 +217,10 @@ def machine_models(
     device_id: str,
     provider: str,
     limit: int,
-    days_back: int,
 ) -> dict[str, Any]:
     return _call(
         "machine.models.list.v2",
-        {
-            "owner_id": owner_id,
-            "device_id": device_id,
-            "provider": provider,
-            "limit": limit,
-            "days_back": days_back,
-        },
+        {"owner_id": owner_id, "device_id": device_id, "provider": provider, "limit": limit},
     )
 
 

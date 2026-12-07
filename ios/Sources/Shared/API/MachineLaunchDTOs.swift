@@ -199,25 +199,71 @@ public struct WorkspaceSuggestionsResponse: Decodable, Sendable {
     public let deviceId: String
     public let workspaces: [WorkspaceSuggestion]
 }
-public struct RecentModel: Codable, Sendable, Hashable, Identifiable {
+/// One pickable model. `machine` rows are what the provider CLI on that
+/// machine lists from its own files; `history` rows are models Longhouse saw run.
+public struct MachineModel: Codable, Sendable, Hashable, Identifiable {
+    public enum Source: String, Codable, Sendable {
+        case machine
+        case history
+    }
+
     public let model: String
+    public let label: String
+    public let source: Source
+    /// Machine that listed or last ran it; differs from the requested machine when borrowed.
+    public let deviceId: String
     public let lastUsedAt: String?
-    public let deviceId: String?
 
     public var id: String { model }
 
-    public init(model: String, lastUsedAt: String? = nil, deviceId: String? = nil) {
+    public init(model: String, label: String? = nil, source: Source, deviceId: String, lastUsedAt: String? = nil) {
         self.model = model
-        self.lastUsedAt = lastUsedAt
+        self.label = label ?? model
+        self.source = source
         self.deviceId = deviceId
+        self.lastUsedAt = lastUsedAt
     }
 }
 
-public struct RecentModelsResponse: Decodable, Sendable {
-    public let deviceId: String
-    public let provider: String
-    public let daysBack: Int?
-    public let models: [RecentModel]
+/// What the CLI runs when Longhouse sends no model. `model` is nil when the
+/// CLI names it in a form it does not take back as an id.
+public struct MachineModelDefault: Codable, Sendable, Hashable {
+    public let model: String?
+    public let label: String
+
+    public init(model: String?, label: String) {
+        self.model = model
+        self.label = label
+    }
+}
+
+/// The server's merged model list for one machine and provider, rendered in order.
+public struct MachineModelsResponse: Codable, Sendable, Hashable {
+    public var configuredDefault: MachineModelDefault?
+    public var models: [MachineModel]
+
+    enum CodingKeys: String, CodingKey {
+        case configuredDefault = "default"
+        case models
+    }
+
+    public static let empty = MachineModelsResponse(configuredDefault: nil, models: [])
+
+    public init(configuredDefault: MachineModelDefault?, models: [MachineModel]) {
+        self.configuredDefault = configuredDefault
+        self.models = models
+    }
+
+    public var listed: [MachineModel] { models.filter { $0.source == .machine } }
+    public var history: [MachineModel] { models.filter { $0.source == .history } }
+
+    /// The model a new session starts on: none when the machine named its
+    /// CLI's default (the CLI decides, and the picker says which), else the
+    /// model last run, else the first one the machine lists.
+    public var launchStartModel: String? {
+        guard configuredDefault == nil else { return nil }
+        return (history.first ?? models.first)?.model
+    }
 }
 
 

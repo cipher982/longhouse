@@ -7,8 +7,9 @@
  * images) is sent as the session's first input right after the create returns.
  *
  * The agent starts on the server's default, the provider the owner used most
- * recently that the machine can launch, and the model on the newest one that
- * agent reported. Neither is a "let the machine decide" blank.
+ * recently that the machine can launch. The model starts on that agent's
+ * configured default when the machine named it, else the one it last ran;
+ * never on a default the reader cannot see.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -16,13 +17,12 @@ import { useQuery } from "@tanstack/react-query";
 import {
   ApiError,
   createConsoleSession,
-  fetchRecentModels,
   fetchWorkspaceSuggestions,
   postSessionInput,
   postSessionInputMultipart,
   type MachineDirectoryEntry,
 } from "@/shared/api/index";
-import { getStarterModels } from "@/shared/lib/providers";
+import { useMachineModels } from "./ModelPicker";
 import { lastSeenLabel } from "@/features/machines/machineStatus";
 import { useMachineDirectory } from "@/features/machines/useMachines";
 import { useComposerAttachments } from "@/features/session/chat/useComposerAttachments";
@@ -191,14 +191,8 @@ export function useLaunchForm({
     staleTime: 15_000,
   });
   const workspaces = useMemo(() => workspacesQuery.data?.workspaces ?? [], [workspacesQuery.data]);
-  // Same query key as ModelPicker, so the two share one fetch.
-  const recentModelsQuery = useQuery({
-    queryKey: ["recent-models", deviceId, provider],
-    queryFn: () => fetchRecentModels(deviceId, provider),
-    enabled: Boolean(deviceId && provider),
-    staleTime: 15_000,
-    refetchOnMount: "always",
-  });
+  // The picker's own query, so the two share one fetch.
+  const modelsQuery = useMachineModels(deviceId || null, provider);
   const filteredWorkspaces = useMemo(() => {
     const q = workspaceSearch.trim().toLowerCase();
     if (!q) return workspaces;
@@ -233,20 +227,23 @@ export function useLaunchForm({
     }
   }, [selectedMachine, provider, modelByProvider]);
 
-  // An agent with no model picked here starts on the newest model it
-  // reported (this machine first, then the reader's others), else its first
-  // starter alias. Once per agent: clearing the box afterwards is the reader's call.
+  // An agent with no model picked here starts on its CLI's own default when
+  // the machine named it (sent as no model, shown as "Default · <name>"), else
+  // the model it last ran, else the first one its machine lists. Once per
+  // agent: clearing the box afterwards is the reader's call.
   useEffect(() => {
     if (!provider || autoModelProviderRef.current === provider) return;
     if (model) {
       autoModelProviderRef.current = provider;
       return;
     }
-    if (!recentModelsQuery.isSuccess && !recentModelsQuery.isError) return;
+    if (!modelsQuery.isSuccess && !modelsQuery.isError) return;
     autoModelProviderRef.current = provider;
-    const newest = recentModelsQuery.data?.models[0]?.model ?? getStarterModels(provider)[0]?.model ?? "";
-    if (newest) setModelState(newest);
-  }, [provider, model, recentModelsQuery.isSuccess, recentModelsQuery.isError, recentModelsQuery.data]);
+    const data = modelsQuery.data;
+    if (!data || data.default) return;
+    const start = data.models.find((row) => row.source === "history") ?? data.models[0];
+    if (start) setModelState(start.model);
+  }, [provider, model, modelsQuery.isSuccess, modelsQuery.isError, modelsQuery.data]);
 
   // Auto-select a workspace once per machine when suggestions arrive (preferring
   // the same git_repo across a machine switch). Never fight the user clearing "Other path".

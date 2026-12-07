@@ -1424,14 +1424,19 @@ mod tests {
 
     #[test]
     fn readiness_update_is_sent_only_when_capabilities_change() {
+        let models = json!({"cursor": {"models": [{"model": "kimi-k3"}]}});
         let signed_out = json!({
             "supports": ["claude.turn_start"],
             "provider_readiness": {"claude": {"state": "not_authenticated"}},
+            "provider_models": models,
         });
         let signed_in = json!({
             "supports": ["claude.turn_start"],
             "provider_readiness": {"claude": {"state": "ready", "detail": "max plan"}},
+            "provider_models": models,
         });
+        let mut switched_model = signed_in.clone();
+        switched_model["provider_models"] = json!({"cursor": {"models": [{"model": "grok-4.7"}]}});
 
         assert_eq!(readiness_update_frame(&signed_out, &signed_out), None);
         assert_eq!(
@@ -1440,7 +1445,12 @@ mod tests {
                 "type": "readiness_update",
                 "supports": ["claude.turn_start"],
                 "provider_readiness": {"claude": {"state": "ready", "detail": "max plan"}},
+                "provider_models": models,
             }))
+        );
+        assert_eq!(
+            readiness_update_frame(&signed_in, &switched_model).unwrap()["provider_models"],
+            switched_model["provider_models"]
         );
     }
 

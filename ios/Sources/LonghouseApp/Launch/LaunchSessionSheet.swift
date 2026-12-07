@@ -41,7 +41,7 @@ struct LaunchSessionSheet: View {
     let onLaunchSelection: ((ConsoleLaunchSelection) -> Void)?
     private let previewMachines: [MachineDirectoryEntry]?
     private let previewWorkspaces: [WorkspaceSuggestion]?
-    private let previewRecentModels: [RecentModel]?
+    private let previewModelChoices: MachineModelsResponse?
     private let preselectedDeviceId: String?
     @State private var machines: [MachineDirectoryEntry]
     @State private var loadError: String?
@@ -55,7 +55,7 @@ struct LaunchSessionSheet: View {
     // to its own default, and the next machine that can gets it back.
     @State private var preferredProvider: String = ""
     @State private var selectedModel: String?
-    @State private var recentModels: [RecentModel]
+    @State private var modelChoices: MachineModelsResponse
     @State private var loadingModels = false
     @State private var modelError: String?
     @State private var workspaces: [WorkspaceSuggestion]
@@ -71,20 +71,20 @@ struct LaunchSessionSheet: View {
     init(
         previewMachines: [MachineDirectoryEntry]? = nil,
         previewWorkspaces: [WorkspaceSuggestion]? = nil,
-        previewRecentModels: [RecentModel]? = nil,
+        previewModelChoices: MachineModelsResponse? = nil,
         preselectedDeviceId: String? = nil,
         onLaunchSelection: ((ConsoleLaunchSelection) -> Void)? = nil,
         onLaunched: @escaping (String) -> Void
     ) {
         self.previewMachines = previewMachines
         self.previewWorkspaces = previewWorkspaces
-        self.previewRecentModels = previewRecentModels
+        self.previewModelChoices = previewModelChoices
         self.preselectedDeviceId = preselectedDeviceId
         self.onLaunchSelection = onLaunchSelection
         self.onLaunched = onLaunched
         _machines = State(initialValue: previewMachines ?? [])
-        _recentModels = State(initialValue: previewRecentModels ?? [])
-        _selectedModel = State(initialValue: previewRecentModels?.first?.model)
+        _modelChoices = State(initialValue: previewModelChoices ?? .empty)
+        _selectedModel = State(initialValue: previewModelChoices?.launchStartModel)
         _workspaces = State(initialValue: previewWorkspaces ?? [])
         if let selected = preselectedDeviceId,
            let machine = previewMachines?.first(where: { $0.deviceId == selected }) {
@@ -126,11 +126,12 @@ struct LaunchSessionSheet: View {
         return value.isEmpty ? nil : value
     }
 
-    // No "Default": a new session with no model runs whatever the machine's
-    // config says, which the reader cannot see. The newest model the agent
-    // reported is filled in once the recent list loads.
+    // "Default" only when the machine named the model its CLI would run; a
+    // default the reader cannot see is never the starting choice.
     private var selectedModelTitle: String {
-        normalizedModel ?? (loadingModels ? "Loading models…" : "Choose a model")
+        if let normalizedModel { return normalizedModel }
+        if let configured = modelChoices.configuredDefault { return configured.label }
+        return loadingModels ? "Loading models…" : "Choose a model"
     }
 
     private var availableProviders: [String] {
@@ -194,7 +195,7 @@ struct LaunchSessionSheet: View {
             await loadWorkspaceSuggestions(for: selectedDeviceId)
         }
         .task(id: "\(selectedDeviceId)|\(selectedProvider)") {
-            await loadRecentModels(for: selectedDeviceId, provider: selectedProvider)
+            await loadModelChoices(for: selectedDeviceId, provider: selectedProvider)
         }
     }
 
@@ -236,7 +237,7 @@ struct LaunchSessionSheet: View {
                                 preferredProvider = provider
                                 selectedProvider = provider
                                 selectedModel = nil
-                                recentModels = []
+                                modelChoices = .empty
                                 modelError = nil
                                 submitError = nil
                             }
@@ -273,7 +274,7 @@ struct LaunchSessionSheet: View {
 
                     NavigationLink {
                         ModelSelectionView(
-                            models: $recentModels,
+                            choices: $modelChoices,
                             selectedModel: normalizedModel,
                             currentDeviceId: selectedDeviceId,
                             machineNamesByDeviceId: Dictionary(
@@ -422,7 +423,7 @@ struct LaunchSessionSheet: View {
                 selectedDeviceId = first.deviceId
                 selectedProvider = first.defaultProvider ?? ""
                 selectedModel = nil
-                recentModels = []
+                modelChoices = .empty
                 modelError = nil
                 cwd = ""
                 workspaceSelectionSource = .implicitDefault
@@ -447,7 +448,7 @@ struct LaunchSessionSheet: View {
             selectedProvider = nextProvider
             selectedModel = nil
         }
-        recentModels = []
+        modelChoices = .empty
         modelError = nil
         cwd = ""
         workspaceSelectionSource = .implicitDefault
@@ -509,7 +510,7 @@ struct LaunchSessionSheet: View {
             logger.error("workspace suggestions load failed device=\(deviceId, privacy: .public) elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public) error=\(error.localizedDescription, privacy: .public)")
         }
     }
-    private func loadRecentModels(for deviceId: String, provider: String) async {
+    private func loadModelChoices(for deviceId: String, provider: String) async {
         guard !usesPreviewData, !deviceId.isEmpty, !provider.isEmpty,
               let api = LonghouseAPI(host: appState.serverURL)
         else {
@@ -524,16 +525,16 @@ struct LaunchSessionSheet: View {
             }
         }
         do {
-            let models = try await api.recentModels(deviceId: deviceId, provider: provider)
+            let choices = try await api.machineModels(deviceId: deviceId, provider: provider)
             guard !Task.isCancelled, deviceId == selectedDeviceId, provider == selectedProvider else { return }
-            recentModels = models
-            if normalizedModel == nil, let newest = models.first?.model {
-                selectedModel = newest
+            modelChoices = choices
+            if normalizedModel == nil, let start = choices.launchStartModel {
+                selectedModel = start
             }
         } catch {
             guard deviceId == selectedDeviceId, provider == selectedProvider else { return }
-            recentModels = []
-            modelError = "Recent models unavailable."
+            modelChoices = .empty
+            modelError = "Models unavailable."
         }
     }
 
@@ -603,7 +604,7 @@ struct LaunchSessionSheet: View {
                 ? preferredProvider
                 : machine.defaultProvider ?? ""
             selectedModel = nil
-            recentModels = []
+            modelChoices = .empty
             modelError = nil
         }
     }
@@ -770,19 +771,29 @@ private func previewMachine(
     .emberChrome()
 }
 
-private func previewRecentModels(localDeviceId: String = previewMachine().deviceId) -> [RecentModel] {
+private func previewModelChoices(
+    localDeviceId: String = previewMachine().deviceId,
+    configuredDefault: MachineModelDefault? = nil
+) -> MachineModelsResponse {
     let formatter = ISO8601DateFormatter()
     let now = Date()
-    return [
-        RecentModel(model: "gpt-5.6-luna", lastUsedAt: formatter.string(from: now.addingTimeInterval(-2 * 60 * 60)), deviceId: localDeviceId),
-        RecentModel(model: "gpt-5.5", lastUsedAt: formatter.string(from: now.addingTimeInterval(-26 * 60 * 60)), deviceId: "other-mac"),
-    ]
+    return MachineModelsResponse(
+        configuredDefault: configuredDefault,
+        models: [
+            MachineModel(model: "gpt-6.2-sol", label: "GPT-6.2-Sol", source: .machine, deviceId: localDeviceId),
+            MachineModel(model: "gpt-5.6-luna", source: .history, deviceId: localDeviceId, lastUsedAt: formatter.string(from: now.addingTimeInterval(-2 * 60 * 60))),
+            MachineModel(model: "gpt-5.5", source: .history, deviceId: "other-mac", lastUsedAt: formatter.string(from: now.addingTimeInterval(-26 * 60 * 60))),
+        ]
+    )
 }
 
 #Preview("Model picker · borrowed") {
     NavigationStack {
         ModelSelectionView(
-            models: .constant(previewRecentModels(localDeviceId: "preview-dev")),
+            choices: .constant(previewModelChoices(
+                localDeviceId: "preview-dev",
+                configuredDefault: MachineModelDefault(model: "gpt-5.6-luna", label: "GPT-5.6-Luna")
+            )),
             selectedModel: nil,
             currentDeviceId: "preview-dev",
             machineNamesByDeviceId: ["preview-dev": "Workbench", "other-mac": "MacBook"],
@@ -838,7 +849,7 @@ private func previewRecentModels(localDeviceId: String = previewMachine().device
                 sessionCount: 31
             ),
         ],
-        previewRecentModels: previewRecentModels()
+        previewModelChoices: previewModelChoices()
     ) { _ in }
     .environmentObject(AppState())
     .preferredColorScheme(.dark)
@@ -881,7 +892,7 @@ struct LaunchSessionUITestFixtureView: View {
                 WorkspaceSuggestion(path: "/Users/example/git/longhouse", label: "longhouse", score: 100, sessionCount: 20),
                 WorkspaceSuggestion(path: "/Users/example/git/g55", label: "g55", score: 90, sessionCount: 12),
             ],
-            previewRecentModels: previewRecentModels(),
+            previewModelChoices: previewModelChoices(),
             onLaunched: { _ in }
         )
     }

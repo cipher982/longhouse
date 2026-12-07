@@ -485,6 +485,18 @@
       ]
     },
     {
+      "path": "engine/src/provider_models.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "engine/src/provider_readiness.rs",
       "providers": [
         "antigravity",
@@ -1473,9 +1485,12 @@
     {
       "path": "server/tests_lite/test_console_model_selection.py",
       "providers": [
+        "antigravity",
         "claude",
         "codex",
-        "omp"
+        "cursor",
+        "omp",
+        "pi"
       ]
     },
     {

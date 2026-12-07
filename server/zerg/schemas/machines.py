@@ -8,7 +8,6 @@ from typing import Literal
 
 from pydantic import ConfigDict
 from pydantic import Field
-from pydantic import model_validator
 
 from zerg.utils.time import UTCBaseModel
 
@@ -228,33 +227,29 @@ class WorkspaceSuggestionsResponse(UTCBaseModel):
     workspaces: list[WorkspaceSuggestion] = Field(default_factory=list)
 
 
-class RecentModel(UTCBaseModel):
-    model: str = Field(..., description="Provider model id, preserving the provider's exact casing.")
-    last_used_at: datetime = Field(..., description="When this model was last reported by a completed turn.")
-    label: str | None = Field(
-        None,
-        description="Short display name ('opus 5.5'), the same naming as usage_latest.label; clients render it verbatim.",
+class MachineModel(UTCBaseModel):
+    model: str = Field(..., description="Provider model id, exactly as the provider CLI takes it.")
+    label: str = Field(..., description="Display name: the provider's own, else a short form of the id ('opus 5.5').")
+    source: Literal["machine", "history"] = Field(
+        ...,
+        description="machine: the provider CLI on device_id lists it. history: Longhouse saw it run.",
     )
-    device_id: str | None = Field(
-        default=None,
-        description="Machine that most recently ran this model; differs from response device_id when borrowed from another machine.",
+    device_id: str = Field(..., description="Machine that listed or last ran it; differs from the response device_id when borrowed.")
+    last_used_at: datetime | None = Field(None, description="When Longhouse last saw it run, if it has.")
+
+
+class MachineModelDefault(UTCBaseModel):
+    model: str | None = Field(None, description="The id the CLI's config names, when it is one the CLI accepts as --model.")
+    label: str = Field(..., description="What the CLI runs when Longhouse sends no model.")
+
+
+class MachineModelsResponse(UTCBaseModel):
+    device_id: str = Field(..., description="Machine the models are for.")
+    provider: str = Field(..., description="Provider CLI the models are for.")
+    default: MachineModelDefault | None = Field(
+        None, description="What this machine's CLI runs with no model sent; null when the machine has not said."
     )
-
-    @model_validator(mode="after")
-    def _derive_label(self) -> "RecentModel":
-        if self.label is None:
-            # Lazy: the services package imports schemas.
-            from zerg.services.session_provider_facts import short_model_name
-
-            self.label = short_model_name(self.model)
-        return self
-
-
-class RecentModelsResponse(UTCBaseModel):
-    device_id: str = Field(..., description="Machine the models are scoped to.")
-    provider: str = Field(..., description="Provider whose usage facts supplied the models.")
-    days_back: int = Field(..., description="Lookback window used to select sessions.")
-    models: list[RecentModel] = Field(default_factory=list)
+    models: list[MachineModel] = Field(default_factory=list, description="Machine rows in provider order, then history rows newest first.")
 
 
 class ArchiveBacklogResponse(UTCBaseModel):

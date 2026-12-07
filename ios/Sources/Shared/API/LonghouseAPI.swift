@@ -1640,9 +1640,9 @@ extension LonghouseAPI {
         }
         return try JSONDecoder.snakeCase.decode(WorkspaceSuggestionsResponse.self, from: data).workspaces
     }
-    /// Server-owned recent model ids for the launch picker. The provider CLI
-    /// remains authoritative; this is only a usage-based history.
-    static func recentModelsURL(baseURL: URL, deviceId: String, provider: String, limit: Int = 12) -> URL {
+    /// The launch picker's models for one machine and provider: what the CLI
+    /// there lists, then what Longhouse saw run. The CLI stays the authority.
+    static func machineModelsURL(baseURL: URL, deviceId: String, provider: String, limit: Int = 12) -> URL {
         var components = URLComponents(
             url: baseURL.appendingPathComponent("/api/timeline/machines/\(deviceId)/providers/\(provider)/models"),
             resolvingAgainstBaseURL: false
@@ -1651,9 +1651,9 @@ extension LonghouseAPI {
         return components.url!
     }
 
-    func recentModels(deviceId: String, provider: String, limit: Int = 12) async throws -> [RecentModel] {
+    func machineModels(deviceId: String, provider: String, limit: Int = 12) async throws -> MachineModelsResponse {
         var request = URLRequest(
-            url: Self.recentModelsURL(
+            url: Self.machineModelsURL(
                 baseURL: baseURL,
                 deviceId: deviceId,
                 provider: provider,
@@ -1665,7 +1665,7 @@ extension LonghouseAPI {
         guard (200..<300).contains(httpResponse.statusCode) else {
             throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
         }
-        return try JSONDecoder.snakeCase.decode(RecentModelsResponse.self, from: data).models
+        return try JSONDecoder.snakeCase.decode(MachineModelsResponse.self, from: data)
     }
 
 

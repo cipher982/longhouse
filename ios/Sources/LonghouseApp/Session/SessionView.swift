@@ -25,7 +25,7 @@ struct SessionView: View {
     @State private var composerModel: String?
     @State private var composerModelSessionId: String?
     @State private var composerModelWasChosen = false
-    @State private var recentComposerModels: [RecentModel] = []
+    @State private var composerModelChoices: MachineModelsResponse = .empty
     @State private var loadingComposerModels = false
     @State private var composerModelError: String?
     @FocusState private var composerFocused: Bool
@@ -266,7 +266,7 @@ struct SessionView: View {
         .sheet(isPresented: $isShowingModelPicker) {
             NavigationStack {
                 ModelSelectionView(
-                    models: $recentComposerModels,
+                    choices: $composerModelChoices,
                     selectedModel: composerModel,
                     currentDeviceId: viewModel.selectedContinuationTarget?.deviceId ?? viewModel.detail?.deviceId,
                     loading: $loadingComposerModels,
@@ -278,7 +278,7 @@ struct SessionView: View {
                     isShowingModelPicker = false
                 }
             }
-            .task { await loadRecentComposerModels() }
+            .task { await loadComposerModelChoices() }
         }
         .sheet(isPresented: $isShowingBugReport, onDismiss: finishBugReportDismissal) {
             BugReportSheet(
@@ -343,7 +343,7 @@ struct SessionView: View {
         }
     }
 
-    private func loadRecentComposerModels() async {
+    private func loadComposerModelChoices() async {
         guard let detail = viewModel.detail,
               (detail.sendsViaConsole || viewModel.selectedContinuationTarget != nil),
               let deviceId = viewModel.selectedContinuationTarget?.deviceId ?? detail.deviceId,
@@ -351,20 +351,20 @@ struct SessionView: View {
               !detail.provider.isEmpty,
               let api = LonghouseAPI(host: appState.serverURL)
         else {
-            recentComposerModels = []
+            composerModelChoices = .empty
             return
         }
         loadingComposerModels = true
         composerModelError = nil
         defer { loadingComposerModels = false }
         do {
-            recentComposerModels = try await api.recentModels(
+            composerModelChoices = try await api.machineModels(
                 deviceId: deviceId,
                 provider: detail.provider
             )
         } catch {
-            recentComposerModels = []
-            composerModelError = "Recent models unavailable."
+            composerModelChoices = .empty
+            composerModelError = "Models unavailable."
         }
     }
 
@@ -812,7 +812,7 @@ struct SessionView: View {
             focused: $composerFocused,
             model: composerModel,
             onModelTap: {
-                recentComposerModels = []
+                composerModelChoices = .empty
                 composerModelError = nil
                 isShowingModelPicker = true
             },

@@ -267,7 +267,7 @@ describe("SessionChat", () => {
           device_id: "cinder",
           provider: "codex",
           models: [
-            { model: "gpt-5.6-luna", last_used_at: "2026-09-25T12:00:00Z" },
+            { source: "history", model: "gpt-5.6-luna", last_used_at: "2026-09-25T12:00:00Z" },
           ],
         });
       }
@@ -358,7 +358,7 @@ describe("SessionChat", () => {
           device_id: "cinder",
           provider: "codex",
           models: [
-            { model: "gpt-5.6-luna", label: "gpt 5.6 luna", last_used_at: "2026-09-25T12:00:00Z" },
+            { source: "history", model: "gpt-5.6-luna", label: "gpt 5.6 luna", last_used_at: "2026-09-25T12:00:00Z" },
           ],
         });
       }
@@ -411,9 +411,9 @@ describe("SessionChat", () => {
           device_id: "cinder",
           provider: "codex",
           models: [
-            { model: "gpt-5.6-luna", last_used_at: "2026-09-25T12:00:00Z" },
-            { model: "gpt-5.5", last_used_at: "2026-09-24T12:00:00Z" },
-            { model: "gpt-5.4-mini", last_used_at: "2026-09-23T12:00:00Z" },
+            { source: "history", model: "gpt-5.6-luna", last_used_at: "2026-09-25T12:00:00Z" },
+            { source: "history", model: "gpt-5.5", last_used_at: "2026-09-24T12:00:00Z" },
+            { source: "history", model: "gpt-5.4-mini", last_used_at: "2026-09-23T12:00:00Z" },
           ],
         });
       }

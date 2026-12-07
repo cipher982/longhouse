@@ -4224,7 +4224,6 @@ export function SessionChat({
                       provider={session.provider}
                       value={selectedModel}
                       onChange={handleSelectedModelChange}
-                      compact
                       testId="session-model-select"
                     />
                     {session.selected_effort ? (

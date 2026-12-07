@@ -333,7 +333,6 @@ export default function NewSessionComposer({
                 pickerRef={modelPickerRef}
                 deviceLabels={deviceLabels}
                 testId="launch-model-select"
-                compact
                 allowDefault={false}
               />
 

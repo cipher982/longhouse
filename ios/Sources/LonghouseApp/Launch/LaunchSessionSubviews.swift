@@ -326,12 +326,13 @@ struct ModelSelectionView: View {
     // Bound, not copied: a pushed destination keeps the values it was built
     // with, so opening the picker before the async load finished froze it
     // on an empty list with no spinner.
-    @Binding var models: [RecentModel]
+    @Binding var choices: MachineModelsResponse
     let selectedModel: String?
     var currentDeviceId: String? = nil
     var machineNamesByDeviceId: [String: String] = [:]
-    // A live session's picker keeps "Default" (no model: the session goes on
-    // with the one it has). The launch sheet does not offer it.
+    // A live session's picker always keeps "Default" (no model: the session
+    // goes on with the one it has). The launch sheet offers it only when the
+    // machine named what its CLI's default is.
     var allowsDefault: Bool = true
     @Binding var loading: Bool
     @Binding var errorMessage: String?
@@ -344,6 +345,8 @@ struct ModelSelectionView: View {
         return value.isEmpty ? nil : value
     }
 
+    private var showsDefault: Bool { allowsDefault || choices.configuredDefault != nil }
+
     private func relativeLastUsed(_ value: String?) -> String? {
         guard let value, let date = LonghouseDateParser.parse(value) else { return nil }
         let formatter = RelativeDateTimeFormatter()
@@ -351,43 +354,55 @@ struct ModelSelectionView: View {
         return formatter.localizedString(for: date, relativeTo: Date())
     }
 
-    nonisolated static func recentModelSubtitle(
-        for recent: RecentModel,
+    nonisolated static func machineName(_ deviceId: String?, names: [String: String]) -> String {
+        let id = deviceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !id.isEmpty else { return "this machine" }
+        let name = names[id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? id : name
+    }
+
+    /// Second line of a row: the exact id when the name differs, the machine
+    /// it ran on when that is another one, and when it last ran.
+    nonisolated static func modelSubtitle(
+        for row: MachineModel,
         currentDeviceId: String?,
         machineNamesByDeviceId: [String: String] = [:],
         relativeLastUsed: String?
     ) -> String? {
-        let sourceId = recent.deviceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let targetId = currentDeviceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let borrowedLabel: String?
-        if !sourceId.isEmpty, !targetId.isEmpty, sourceId != targetId {
-            let name = machineNamesByDeviceId[sourceId]?.trimmingCharacters(in: .whitespacesAndNewlines)
-            borrowedLabel = "From \((name?.isEmpty == false ? name! : sourceId))"
-        } else {
-            borrowedLabel = nil
+        var parts: [String] = []
+        if row.label != row.model {
+            parts.append(row.model)
         }
+        if row.source == .history, let currentDeviceId, row.deviceId != currentDeviceId {
+            parts.append("On \(machineName(row.deviceId, names: machineNamesByDeviceId))")
+        }
+        if let relativeLastUsed {
+            parts.append("Last used \(relativeLastUsed)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
 
-        switch (borrowedLabel, relativeLastUsed) {
-        case let (borrowed?, lastUsed?):
-            return "\(borrowed) · Last used \(lastUsed)"
-        case let (borrowed?, nil):
-            return borrowed
-        case let (nil, lastUsed?):
-            return "Last used \(lastUsed)"
-        case (nil, nil):
-            return nil
-        }
+    private var listedHeading: String {
+        let listedOn = choices.listed.first?.deviceId
+        let name = Self.machineName(listedOn ?? currentDeviceId, names: machineNamesByDeviceId)
+        return listedOn != nil && listedOn != currentDeviceId ? "Listed on \(name)" : "On \(name)"
     }
 
     var body: some View {
         List {
-            if allowsDefault {
+            if showsDefault {
                 Button {
                     onSelect(nil)
                     dismiss()
                 } label: {
                     HStack {
-                        Text("Default").foregroundStyle(Ember.text)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(choices.configuredDefault.map { "Default · \($0.label)" } ?? "Default")
+                                .foregroundStyle(Ember.text)
+                            Text("The agent's config on \(Self.machineName(currentDeviceId, names: machineNamesByDeviceId)) decides")
+                                .font(.caption)
+                                .foregroundStyle(Ember.textMuted)
+                        }
                         Spacer()
                         if selectedModel == nil {
                             Image(systemName: "checkmark")
@@ -403,49 +418,23 @@ struct ModelSelectionView: View {
             }
 
             if loading {
-                ProgressView("Loading recent models…")
+                ProgressView("Loading models…")
                     .listRowBackground(Ember.card)
             }
-            if let errorMessage, models.isEmpty {
+            if let errorMessage, choices.models.isEmpty {
                 Text(errorMessage)
                     .foregroundStyle(.secondary)
                     .listRowBackground(Ember.card)
             }
-            if !models.isEmpty {
-                Section("Recent") {
-                    ForEach(models) { recent in
-                        Button {
-                            onSelect(recent.model)
-                            dismiss()
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(recent.model)
-                                        .foregroundStyle(Ember.text)
-                                        .lineLimit(1)
-                                    if let subtitle = Self.recentModelSubtitle(
-                                        for: recent,
-                                        currentDeviceId: currentDeviceId,
-                                        machineNamesByDeviceId: machineNamesByDeviceId,
-                                        relativeLastUsed: relativeLastUsed(recent.lastUsedAt)
-                                    ) {
-                                        Text(subtitle)
-                                            .font(.caption)
-                                            .foregroundStyle(Ember.textMuted)
-                                    }
-                                }
-                                Spacer()
-                                if recent.model == selectedModel {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("launch-model-row-\(recent.model)")
-                        .accessibilityAddTraits(recent.model == selectedModel ? .isSelected : [])
-                    }
+            if !choices.listed.isEmpty {
+                Section(listedHeading) {
+                    ForEach(choices.listed) { row in modelRow(row) }
+                }
+                .listRowBackground(Ember.card)
+            }
+            if !choices.history.isEmpty {
+                Section("Used before") {
+                    ForEach(choices.history) { row in modelRow(row) }
                 }
                 .listRowBackground(Ember.card)
             }
@@ -466,6 +455,41 @@ struct ModelSelectionView: View {
         .emberListGround()
         .navigationTitle("Choose Model")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func modelRow(_ row: MachineModel) -> some View {
+        Button {
+            onSelect(row.model)
+            dismiss()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.label)
+                        .foregroundStyle(Ember.text)
+                        .lineLimit(1)
+                    if let subtitle = Self.modelSubtitle(
+                        for: row,
+                        currentDeviceId: currentDeviceId,
+                        machineNamesByDeviceId: machineNamesByDeviceId,
+                        relativeLastUsed: relativeLastUsed(row.lastUsedAt)
+                    ) {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(Ember.textMuted)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                if row.model == selectedModel {
+                    Image(systemName: "checkmark")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("launch-model-row-\(row.model)")
+        .accessibilityAddTraits(row.model == selectedModel ? .isSelected : [])
     }
 }
 

@@ -823,11 +823,14 @@ export async function installSceneMocks(
           body: JSON.stringify({
             device_id: "device-cinder",
             provider: "claude",
-            days_back: 90,
+            default: { model: "claude-opus-5-5", label: "opus 5.5" },
             models: [
-              { model: "claude-opus-5-5", label: "opus 5.5", last_used_at: hoursBeforeFixtureNow(0.05) },
-              { model: "claude-sonnet-5-5", label: "sonnet 5.5", last_used_at: hoursBeforeFixtureNow(72) },
-              { model: "claude-fable-5-1", label: "fable 5.1", last_used_at: hoursBeforeFixtureNow(24 * 8) },
+              { model: "opus", label: "opus", source: "machine", device_id: "device-cinder", last_used_at: null },
+              { model: "sonnet", label: "sonnet", source: "machine", device_id: "device-cinder", last_used_at: null },
+              { model: "haiku", label: "haiku", source: "machine", device_id: "device-cinder", last_used_at: null },
+              { model: "claude-opus-5-5", label: "opus 5.5", source: "history", device_id: "device-cinder", last_used_at: hoursBeforeFixtureNow(0.05) },
+              { model: "claude-sonnet-5-5", label: "sonnet 5.5", source: "history", device_id: "device-cinder", last_used_at: hoursBeforeFixtureNow(72) },
+              { model: "claude-fable-5-1", label: "fable 5.1", source: "history", device_id: "device-cinder", last_used_at: hoursBeforeFixtureNow(24 * 8) },
             ],
           }),
         });
@@ -1155,8 +1158,8 @@ export async function installSceneMocks(
           body: JSON.stringify({
             device_id: "cinder",
             provider: "claude",
-            days_back: 90,
-            models: [{ model: "claude-sonnet-4-5", last_used_at: "2026-04-15T14:12:00Z" }],
+            default: null,
+            models: [{ model: "claude-sonnet-4-5", label: "sonnet 4.5", source: "history", device_id: "cinder", last_used_at: "2026-04-15T14:12:00Z" }],
           }),
         });
         return;
@@ -1477,11 +1480,15 @@ export async function installSceneMocks(
         body: JSON.stringify({
           device_id: "workbench",
           provider: "codex",
-          days_back: 90,
+          // What Codex on the workbench reports from its own files, then history.
+          default: { model: "gpt-5.6-luna", label: "GPT-5.6-Luna" },
           models: [
-            { model: "gpt-5.6-luna", last_used_at: hoursBeforeFixtureNow(2) },
-            { model: "gpt-5.6-sol", last_used_at: hoursBeforeFixtureNow(26) },
-            { model: "gpt-5.5", last_used_at: hoursBeforeFixtureNow(24 * 5) },
+            { model: "gpt-6.2-sol", label: "GPT-6.2-Sol", source: "machine", device_id: "workbench", last_used_at: null },
+            { model: "gpt-6.2-astra", label: "GPT-6.2-Astra", source: "machine", device_id: "workbench", last_used_at: null },
+            { model: "gpt-6.1-terra", label: "GPT-6.1 Terra", source: "machine", device_id: "workbench", last_used_at: null },
+            { model: "gpt-5.6-luna", label: "GPT-5.6-Luna", source: "machine", device_id: "workbench", last_used_at: hoursBeforeFixtureNow(2) },
+            { model: "gpt-5.6-sol", label: "gpt 5.6 sol", source: "history", device_id: "workbench", last_used_at: hoursBeforeFixtureNow(26) },
+            { model: "gpt-5.5", label: "gpt 5.5", source: "history", device_id: "cinder", last_used_at: hoursBeforeFixtureNow(24 * 5) },
           ],
         }),
       });
@@ -1880,7 +1887,7 @@ async function captureBundle(
   }
 
   // Open the launch sheet and expand its Model row so the frame carries the
-  // recents the launch picker offers on this machine.
+  // machine's named default, its own model list and history.
   if (scene === "launch-model-picker") {
     await openLaunchSheet(page, "[data-testid='launch-model-select']");
     await page.click("[data-testid='launch-model-select'] summary");
@@ -1892,7 +1899,7 @@ async function captureBundle(
   if (scene === "launch-model-picked") {
     await openLaunchSheet(page, "[data-testid='launch-model-select']");
     await page.click("[data-testid='launch-model-select'] summary");
-    await page.getByRole("button", { name: /gpt-5\.6-luna/ }).click();
+    await page.getByRole("button", { name: /gpt-6\.2-sol/ }).click();
   }
 
   if (scene === "new-session-input-error") {

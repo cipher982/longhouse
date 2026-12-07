@@ -330,19 +330,6 @@
     color: var(--color-text-secondary);
     font-size: var(--font-size-sm);
   }
-  .model-picker-panel > .launch-option-row > span:first-child {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 0.16rem;
-  }
-
-  .model-picker-panel > .launch-option-row small {
-    color: var(--color-text-muted);
-    font-size: var(--font-size-sm);
-    font-weight: 400;
-  }
-
   .launch-machine-group-label {
     padding: 0.35rem 0.5rem 0.15rem;
     color: var(--color-text-muted);

@@ -47,6 +47,7 @@ from zerg.catalogd.store import _settle_console_turns_from_runtime
 from zerg.catalogd.store import _StageTimer
 from zerg.catalogd.store import _write_transaction
 from zerg.catalogd.store import prepare_heartbeat_evidence
+from zerg.models.live_store import LiveConsoleTurn
 from zerg.models.live_store import LiveDeviceToken
 from zerg.models.live_store import LiveHeartbeatStamp
 from zerg.models.live_store import LiveSession
@@ -60,6 +61,11 @@ from zerg.services.workspace_suggestion_projection import WorkspaceSessionFacts
 from zerg.services.workspace_suggestion_projection import rank_human_workspace_candidates
 
 HEARTBEAT_PRUNE_BATCH = 500
+
+
+# Recent sessions searched for usage facts; a model last used further back
+# than this many sessions is not "recent" for a picker.
+_MODEL_HISTORY_SESSION_CAP = 200
 
 
 class MachinesMixin:
@@ -709,99 +715,99 @@ class MachinesMixin:
         device_id: str,
         provider: str,
         limit: int,
-        days_back: int,
     ) -> dict[str, Any]:
-        """Return recent provider-reported models for one enrolled machine, filling from the owner's other machines."""
+        """Models the owner ran with ``provider``, newest first.
+
+        Two records say a model ran: a completed turn's usage fact (any session,
+        however it started; providers whose transcripts carry no usage never
+        write one) and a Console turn Longhouse launched with an explicit model
+        (every provider). The target machine's models come first, then the
+        owner's other machines', each with the machine that last ran it.
+        """
 
         observed_at = datetime.now(UTC)
         token = LiveDeviceToken.__table__
         catalog = LiveSessionCatalog.__table__
         facts = SessionProviderFact.__table__
+        turns = LiveConsoleTurn.__table__
         with _read_snapshot(self.engine) as connection:
-            owner_device_ids = [
-                str(row.device_id)
-                for row in connection.execute(
-                    select(token.c.device_id)
-                    .where(
-                        token.c.owner_id == owner_id,
-                        token.c.revoked_at.is_(None),
-                    )
-                    .distinct()
-                ).all()
-                if str(row.device_id or "").strip()
-            ]
-            models: list[dict[str, Any]] = []
+            owner_device_ids = sorted(
+                {
+                    str(row.device_id)
+                    for row in connection.execute(
+                        select(token.c.device_id).where(token.c.owner_id == owner_id, token.c.revoked_at.is_(None))
+                    ).all()
+                    if str(row.device_id or "").strip()
+                }
+            )
+            # (model, last_used_at, device_id) from both records.
+            used: list[tuple[str, datetime, str]] = []
             if device_id in owner_device_ids:
-                seen: set[str] = set()
-                session_cap = min(max(limit * 4, limit), 200)
-
-                def _collect_for_devices(target_device_ids: list[str]) -> None:
-                    if not target_device_ids or len(models) >= limit:
-                        return
-                    session_rows = connection.execute(
-                        select(catalog.c.session_id, catalog.c.device_id)
-                        .where(
-                            catalog.c.device_id.in_(target_device_ids),
-                            catalog.c.provider == provider,
-                            or_(
-                                catalog.c.environment.is_(None),
-                                func.lower(catalog.c.environment).notin_(("test", "e2e")),
-                            ),
-                        )
-                        .order_by(
-                            func.coalesce(catalog.c.last_activity_at, catalog.c.started_at).desc(),
-                            catalog.c.session_id.desc(),
-                        )
-                        .limit(session_cap)
-                    ).all()
-                    session_device_map = {str(row.session_id): str(row.device_id) for row in session_rows}
-                    if not session_device_map:
-                        return
+                session_rows = connection.execute(
+                    select(catalog.c.session_id, catalog.c.device_id)
+                    .where(
+                        catalog.c.device_id.in_(owner_device_ids),
+                        catalog.c.provider == provider,
+                        or_(
+                            catalog.c.environment.is_(None),
+                            func.lower(catalog.c.environment).notin_(("test", "e2e")),
+                        ),
+                    )
+                    .order_by(func.coalesce(catalog.c.last_activity_at, catalog.c.started_at).desc())
+                    .limit(_MODEL_HISTORY_SESSION_CAP)
+                ).all()
+                session_devices = {str(row.session_id): str(row.device_id) for row in session_rows}
+                if session_devices:
                     model_expr = func.json_extract(facts.c.payload_json, "$.model")
-                    fact_rows = connection.execute(
-                        select(
-                            model_expr.label("model"),
-                            func.max(facts.c.at).label("last_at"),
-                            facts.c.session_id,
-                        )
+                    for row in connection.execute(
+                        select(model_expr.label("model"), func.max(facts.c.at).label("last_at"), facts.c.session_id)
                         .where(
-                            facts.c.session_id.in_(list(session_device_map)),
+                            facts.c.session_id.in_(list(session_devices)),
                             facts.c.kind == "step.usage",
-                            model_expr.is_not(None),
                             func.typeof(model_expr) == "text",
-                            func.trim(model_expr) != "",
                         )
-                        .group_by(func.lower(model_expr))
-                        .order_by(func.max(facts.c.at).desc())
-                        .limit(limit + len(seen))
-                    ).all()
-                    for row in fact_rows:
-                        model = row.model
-                        if not isinstance(model, str) or not model.strip():
-                            continue
-                        key = model.casefold()
-                        if key in seen:
-                            continue
-                        seen.add(key)
-                        models.append(
-                            {
-                                "model": model,
-                                "last_used_at": _encode_datetime(_as_aware_utc(row.last_at)),
-                                "device_id": session_device_map.get(str(row.session_id), device_id),
-                            }
-                        )
-                        if len(models) >= limit:
-                            break
+                        .group_by(model_expr, facts.c.session_id)
+                    ).all():
+                        used.append((row.model, _as_aware_utc(row.last_at), session_devices[str(row.session_id)]))
+                for row in connection.execute(
+                    select(turns.c.model, func.max(turns.c.created_at).label("last_at"), turns.c.device_id)
+                    .where(
+                        turns.c.device_id.in_(owner_device_ids),
+                        turns.c.provider == provider,
+                        turns.c.model.is_not(None),
+                    )
+                    .group_by(turns.c.model, turns.c.device_id)
+                ).all():
+                    used.append((row.model, _as_aware_utc(row.last_at), str(row.device_id)))
 
-                _collect_for_devices([device_id])
-                other_device_ids = [other for other in owner_device_ids if other != device_id]
-                _collect_for_devices(other_device_ids)
+            # Newest use per model id (case-insensitive), then this machine first.
+            newest: dict[str, tuple[str, datetime, str]] = {}
+            local_newest: dict[str, datetime] = {}
+            for model, last_at, used_on in used:
+                if not isinstance(model, str) or not model.strip() or last_at is None:
+                    continue
+                key = model.strip().casefold()
+                if key not in newest or last_at > newest[key][1]:
+                    newest[key] = (model.strip(), last_at, used_on)
+                if used_on == device_id and (key not in local_newest or last_at > local_newest[key]):
+                    local_newest[key] = last_at
+            ranked = sorted(
+                newest.items(),
+                key=lambda item: (item[0] not in local_newest, -(local_newest.get(item[0]) or item[1][1]).timestamp()),
+            )
+            models = [
+                {
+                    "model": model,
+                    "last_used_at": _encode_datetime(local_newest.get(key) or last_at),
+                    "device_id": device_id if key in local_newest else used_on,
+                }
+                for key, (model, last_at, used_on) in ranked[:limit]
+            ]
             return {
                 "commit_seq": str(_current_commit_seq(connection)),
                 "observed_at": observed_at.isoformat(),
                 "device_id": device_id,
                 "provider": provider,
-                "days_back": days_back,
                 "models": models,
             }
 

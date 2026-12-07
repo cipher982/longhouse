@@ -275,6 +275,7 @@ pub(super) async fn run_once(
         // cannot -- the reason the browser previously never received.
         "supports": last_capabilities["supports"].clone(),
         "provider_readiness": last_capabilities["provider_readiness"].clone(),
+        "provider_models": last_capabilities["provider_models"].clone(),
     });
     send_control_message(
         &mut stream,
@@ -541,9 +542,16 @@ pub(super) fn heartbeat_frame() -> Value {
 }
 
 pub(super) async fn capabilities_snapshot() -> Value {
+    // File reads only, but some caches are megabytes of JSON: off the reactor.
+    let provider_models = tokio::task::spawn_blocking(|| {
+        crate::provider_models::snapshot(&crate::provider_models::Roots::from_env())
+    })
+    .await
+    .unwrap_or_else(|_| json!({}));
     json!({
         "supports": control_supports(),
         "provider_readiness": provider_readiness_snapshot().await,
+        "provider_models": provider_models,
     })
 }
 
@@ -557,5 +565,6 @@ pub(super) fn readiness_update_frame(previous: &Value, current: &Value) -> Optio
         "type": "readiness_update",
         "supports": current["supports"].clone(),
         "provider_readiness": current["provider_readiness"].clone(),
+        "provider_models": current["provider_models"].clone(),
     }))
 }

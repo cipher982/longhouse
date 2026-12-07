@@ -6,8 +6,10 @@ import asyncio
 import logging
 import uuid
 from dataclasses import dataclass
+from dataclasses import replace
 from datetime import datetime
 from datetime import timezone
+from types import MappingProxyType
 from typing import Any
 from typing import Mapping
 
@@ -38,6 +40,10 @@ class MachineControlConnectionInfo:
     provider_readiness: Mapping[str, Mapping[str, Any]]
     connected_at: datetime
     last_seen_at: datetime
+    # Per-provider models the CLI on this machine reports from its own files:
+    # ``{"default": {"model", "label"} | None, "models": [{"model", "label"}]}``.
+    # See ``engine/src/provider_models.rs``; the launch picker merges it with history.
+    provider_models: Mapping[str, Mapping[str, Any]] = MappingProxyType({})
 
 
 def _normalized_readiness(payload: Mapping[str, Any] | None) -> Mapping[str, Mapping[str, Any]]:
@@ -65,6 +71,50 @@ def _normalized_readiness(payload: Mapping[str, Any] | None) -> Mapping[str, Map
                 if isinstance(entry.get(key), str)
             },
         }
+    return normalized
+
+
+# One provider's rows are a menu, not a dump. The engine sends at most 40
+# (provider_models.rs MAX_MODELS); this bounds an engine we do not control.
+MAX_REPORTED_MODELS = 50
+
+
+def _clean_text(value: Any, limit: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text[:limit] if text else None
+
+
+def _normalized_provider_models(payload: Mapping[str, Any] | None) -> Mapping[str, Mapping[str, Any]]:
+    """Keep only well-formed model reports; an older engine sends none."""
+
+    if not isinstance(payload, Mapping):
+        return {}
+    normalized: dict[str, Mapping[str, Any]] = {}
+    for provider, entry in payload.items():
+        if not isinstance(entry, Mapping):
+            continue
+        models: list[dict[str, str | None]] = []
+        seen: set[str] = set()
+        raw_models = entry.get("models")
+        for row in raw_models if isinstance(raw_models, list) else []:
+            model = _clean_text(row.get("model"), 255) if isinstance(row, Mapping) else None
+            if model is None or model.casefold() in seen:
+                continue
+            seen.add(model.casefold())
+            models.append({"model": model, "label": _clean_text(row.get("label"), 120)})
+            if len(models) >= MAX_REPORTED_MODELS:
+                break
+        default = None
+        raw_default = entry.get("default")
+        if isinstance(raw_default, Mapping):
+            model = _clean_text(raw_default.get("model"), 255)
+            label = _clean_text(raw_default.get("label"), 120)
+            if model or label:
+                default = {"model": model, "label": label}
+        if models or default:
+            normalized[str(provider)] = {"default": default, "models": models}
     return normalized
 
 
@@ -144,6 +194,7 @@ class MachineControlChannelRegistry:
         engine_build: str | None,
         supports: list[str] | tuple[str, ...] | set[str] | frozenset[str],
         provider_readiness: Mapping[str, Any] | None = None,
+        provider_models: Mapping[str, Any] | None = None,
         websocket: WebSocket,
     ) -> None:
         key = (owner_id, device_id)
@@ -157,6 +208,7 @@ class MachineControlChannelRegistry:
             provider_readiness=_normalized_readiness(provider_readiness),
             connected_at=now,
             last_seen_at=now,
+            provider_models=_normalized_provider_models(provider_models),
         )
         async with self._lock:
             if key in self._connections:
@@ -179,8 +231,9 @@ class MachineControlChannelRegistry:
         websocket: WebSocket,
         supports: list[str] | tuple[str, ...] | set[str] | frozenset[str] | None,
         provider_readiness: Mapping[str, Any] | None,
+        provider_models: Mapping[str, Any] | None = None,
     ) -> bool:
-        """Replace supports/readiness from a live ``readiness_update`` frame.
+        """Replace supports/readiness/models from a live ``readiness_update`` frame.
 
         The hello frame is only a snapshot: a user who signs in to a provider
         or installs its CLI after the engine connected would otherwise stay
@@ -195,19 +248,18 @@ class MachineControlChannelRegistry:
             info = connection.info
             next_supports = frozenset(str(item) for item in supports if str(item).strip()) if supports is not None else info.supports
             next_readiness = _normalized_readiness(provider_readiness) if provider_readiness is not None else info.provider_readiness
+            next_models = _normalized_provider_models(provider_models) if provider_models is not None else info.provider_models
             changed = next_supports != info.supports or next_readiness != info.provider_readiness
-            connection.info = MachineControlConnectionInfo(
-                owner_id=info.owner_id,
-                device_id=info.device_id,
-                machine_name=info.machine_name,
-                engine_build=info.engine_build,
+            connection.info = replace(
+                info,
                 supports=next_supports,
                 provider_readiness=next_readiness,
-                connected_at=info.connected_at,
+                provider_models=next_models,
                 last_seen_at=_utc_now(),
             )
         # An engine repeats its readiness when nothing moved; only a real
-        # change is worth rebuilding every open directory for.
+        # change is worth rebuilding every open directory for. Models are read
+        # on demand by the launch picker and never need a directory rebuild.
         if changed:
             self._notify_changed()
             publish_machines_update(owner_id=owner_id, device_id=device_id, reason="capabilities")
@@ -218,6 +270,12 @@ class MachineControlChannelRegistry:
         if info is None:
             return None
         return info.provider_readiness.get(provider)
+
+    def provider_models(self, *, owner_id: int, device_id: str, provider: str) -> Mapping[str, Any] | None:
+        info = self.info(owner_id=owner_id, device_id=device_id)
+        if info is None:
+            return None
+        return info.provider_models.get(provider)
 
     async def unregister(self, *, owner_id: int, device_id: str, websocket: WebSocket) -> bool:
         key = (owner_id, device_id)
@@ -238,17 +296,7 @@ class MachineControlChannelRegistry:
             connection = self._connections.get(key)
             if connection is None:
                 return
-            info = connection.info
-            connection.info = MachineControlConnectionInfo(
-                owner_id=info.owner_id,
-                device_id=info.device_id,
-                machine_name=info.machine_name,
-                engine_build=info.engine_build,
-                supports=info.supports,
-                provider_readiness=info.provider_readiness,
-                connected_at=info.connected_at,
-                last_seen_at=_utc_now(),
-            )
+            connection.info = replace(connection.info, last_seen_at=_utc_now())
 
     def info(self, *, owner_id: int, device_id: str) -> MachineControlConnectionInfo | None:
         connection = self._connections.get((owner_id, device_id))

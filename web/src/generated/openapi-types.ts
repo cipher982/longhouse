@@ -2091,7 +2091,7 @@ export interface paths {
         };
         /**
          * List Machine Models
-         * @description Recent provider-reported model ids for one enrolled machine.
+         * @description The launch picker's models for one machine and provider (see services/machine_models.py).
          */
         get: operations["list_machine_models_agents_machines__device_id__providers__provider__models_get"];
         put?: never;
@@ -5173,6 +5173,68 @@ export interface components {
              */
             remediation?: string | null;
         };
+        /** MachineModel */
+        MachineModel: {
+            /**
+             * Model
+             * @description Provider model id, exactly as the provider CLI takes it.
+             */
+            model: string;
+            /**
+             * Label
+             * @description Display name: the provider's own, else a short form of the id ('opus 5.5').
+             */
+            label: string;
+            /**
+             * Source
+             * @description machine: the provider CLI on device_id lists it. history: Longhouse saw it run.
+             * @enum {string}
+             */
+            source: "machine" | "history";
+            /**
+             * Device Id
+             * @description Machine that listed or last ran it; differs from the response device_id when borrowed.
+             */
+            device_id: string;
+            /**
+             * Last Used At
+             * @description When Longhouse last saw it run, if it has.
+             */
+            last_used_at?: string | null;
+        };
+        /** MachineModelDefault */
+        MachineModelDefault: {
+            /**
+             * Model
+             * @description The id the CLI's config names, when it is one the CLI accepts as --model.
+             */
+            model?: string | null;
+            /**
+             * Label
+             * @description What the CLI runs when Longhouse sends no model.
+             */
+            label: string;
+        };
+        /** MachineModelsResponse */
+        MachineModelsResponse: {
+            /**
+             * Device Id
+             * @description Machine the models are for.
+             */
+            device_id: string;
+            /**
+             * Provider
+             * @description Provider CLI the models are for.
+             */
+            provider: string;
+            /** @description What this machine's CLI runs with no model sent; null when the machine has not said. */
+            default?: components["schemas"]["MachineModelDefault"] | null;
+            /**
+             * Models
+             * @description Machine rows in provider order, then history rows newest first.
+             */
+            models?: components["schemas"]["MachineModel"][];
+        };
         /** MachinePresenceIn */
         MachinePresenceIn: {
             /**
@@ -6420,50 +6482,6 @@ export interface components {
             snippet_unavailable_reason?: string | null;
             /** Matched By */
             matched_by: ("lexical" | "dense")[];
-        };
-        /** RecentModel */
-        RecentModel: {
-            /**
-             * Model
-             * @description Provider model id, preserving the provider's exact casing.
-             */
-            model: string;
-            /**
-             * Last Used At
-             * Format: date-time
-             * @description When this model was last reported by a completed turn.
-             */
-            last_used_at: string;
-            /**
-             * Label
-             * @description Short display name ('opus 5.5'), the same naming as usage_latest.label; clients render it verbatim.
-             */
-            label?: string | null;
-            /**
-             * Device Id
-             * @description Machine that most recently ran this model; differs from response device_id when borrowed from another machine.
-             */
-            device_id?: string | null;
-        };
-        /** RecentModelsResponse */
-        RecentModelsResponse: {
-            /**
-             * Device Id
-             * @description Machine the models are scoped to.
-             */
-            device_id: string;
-            /**
-             * Provider
-             * @description Provider whose usage facts supplied the models.
-             */
-            provider: string;
-            /**
-             * Days Back
-             * @description Lookback window used to select sessions.
-             */
-            days_back: number;
-            /** Models */
-            models?: components["schemas"]["RecentModel"][];
         };
         /** RefreshOut */
         RefreshOut: {
@@ -13563,10 +13581,8 @@ export interface operations {
     list_browser_machine_models_timeline_machines__device_id__providers__provider__models_get: {
         parameters: {
             query?: {
-                /** @description Max recent models to return */
+                /** @description Max history rows to return */
                 limit?: number;
-                /** @description Lookback window for recent sessions */
-                days_back?: number;
             };
             header?: never;
             path: {
@@ -13583,7 +13599,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RecentModelsResponse"];
+                    "application/json": components["schemas"]["MachineModelsResponse"];
                 };
             };
             /** @description Validation Error */
@@ -14659,10 +14675,8 @@ export interface operations {
     list_machine_models_agents_machines__device_id__providers__provider__models_get: {
         parameters: {
             query?: {
-                /** @description Max recent models to return */
+                /** @description Max history rows to return */
                 limit?: number;
-                /** @description Lookback window for recent sessions */
-                days_back?: number;
             };
             header?: never;
             path: {
@@ -14679,7 +14693,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RecentModelsResponse"];
+                    "application/json": components["schemas"]["MachineModelsResponse"];
                 };
             };
             /** @description Validation Error */

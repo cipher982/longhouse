@@ -150,52 +150,45 @@ struct MachinesTests {
     }
 
     @Test
-    func recentModelsDecodeSourceDeviceAndLabelBorrowedEntries() throws {
+    func machineModelsDecodeDefaultSourcesAndBorrowedHistory() throws {
         let data = try #require("""
         {
           "device_id": "workbench",
-          "provider": "omp",
-          "days_back": 45,
+          "provider": "cursor",
+          "default": {"model": "kimi-k3", "label": "Kimi K3 Max"},
           "models": [
-            {"model": "gemini-4-neon", "last_used_at": "2026-11-23T19:05:00Z", "device_id": "laptop"},
-            {"model": "claude-opus-5-5", "last_used_at": "2026-11-23T18:00:00Z", "device_id": "workbench"},
-            {"model": "legacy-model", "last_used_at": null}
+            {"model": "kimi-k3", "label": "Kimi K3 Max", "source": "machine", "device_id": "workbench", "last_used_at": null},
+            {"model": "grok-4.7", "label": "grok 4.7", "source": "history", "device_id": "laptop", "last_used_at": "2026-11-23T19:05:00Z"},
+            {"model": "composer-2.5", "label": "composer-2.5", "source": "history", "device_id": "workbench", "last_used_at": null}
           ]
         }
         """.data(using: .utf8))
 
-        let response = try JSONDecoder.snakeCase.decode(RecentModelsResponse.self, from: data)
-        #expect(response.models.count == 3)
-        #expect(response.models[0].deviceId == "laptop")
-        #expect(response.models[1].deviceId == "workbench")
-        #expect(response.models[2].deviceId == nil)
+        let response = try JSONDecoder.snakeCase.decode(MachineModelsResponse.self, from: data)
+        #expect(response.configuredDefault == MachineModelDefault(model: "kimi-k3", label: "Kimi K3 Max"))
+        #expect(response.listed.map(\.model) == ["kimi-k3"])
+        #expect(response.history.map(\.model) == ["grok-4.7", "composer-2.5"])
+        // A named default is the starting choice: the launch sends no model.
+        #expect(response.launchStartModel == nil)
+        #expect(MachineModelsResponse(configuredDefault: nil, models: response.models).launchStartModel == "grok-4.7")
 
         #expect(
-            ModelSelectionView.recentModelSubtitle(
-                for: response.models[0],
+            ModelSelectionView.modelSubtitle(
+                for: response.models[1],
                 currentDeviceId: "workbench",
                 machineNamesByDeviceId: ["laptop": "MacBook Pro"],
                 relativeLastUsed: "2h ago"
-            ) == "From MacBook Pro · Last used 2h ago"
+            ) == "grok-4.7 · On MacBook Pro · Last used 2h ago"
         )
         #expect(
-            ModelSelectionView.recentModelSubtitle(
+            ModelSelectionView.modelSubtitle(
                 for: response.models[0],
                 currentDeviceId: "workbench",
-                machineNamesByDeviceId: [:],
                 relativeLastUsed: nil
-            ) == "From laptop"
+            ) == "kimi-k3"
         )
         #expect(
-            ModelSelectionView.recentModelSubtitle(
-                for: response.models[1],
-                currentDeviceId: "workbench",
-                machineNamesByDeviceId: ["workbench": "Workbench"],
-                relativeLastUsed: "3h ago"
-            ) == "Last used 3h ago"
-        )
-        #expect(
-            ModelSelectionView.recentModelSubtitle(
+            ModelSelectionView.modelSubtitle(
                 for: response.models[2],
                 currentDeviceId: "workbench",
                 relativeLastUsed: nil

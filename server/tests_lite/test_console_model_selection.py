@@ -337,7 +337,7 @@ def test_recent_models_dedupes_orders_and_serves_both_machine_routes(live_catalo
 
     direct = live_catalog.rpc(
         "machine.models.list.v2",
-        {"owner_id": owner_id, "device_id": "cinder", "provider": "codex", "limit": 12, "days_back": 45},
+        {"owner_id": owner_id, "device_id": "cinder", "provider": "codex", "limit": 12},
     )
     assert [item["model"] for item in direct["models"]] == ["model-a", "Model-B"]
     assert all(item["last_used_at"] for item in direct["models"])
@@ -345,29 +345,170 @@ def test_recent_models_dedupes_orders_and_serves_both_machine_routes(live_catalo
     with live_catalog.http_client() as client:
         agents = client.get(
             "/agents/machines/cinder/providers/codex/models",
-            params={"limit": 12, "days_back": 45},
+            params={"limit": 12},
             headers={"X-Agents-Token": token},
         )
         assert agents.status_code == 200, agents.text
         assert [item["model"] for item in agents.json()["models"]] == ["model-a", "Model-B"]
         browser = client.get(
             "/timeline/machines/cinder/providers/codex/models",
-            params={"limit": 12, "days_back": 45},
+            params={"limit": 12},
             cookies={"longhouse_session": live_catalog.browser_cookie(owner_id=owner_id, email="recent-models@example.test")},
         )
         assert browser.status_code == 200, browser.text
         assert [item["model"] for item in browser.json()["models"]] == ["model-a", "Model-B"]
         # Display names use the session header's naming, so the composer's
-        # model chip and usage_latest.label never disagree.
+        # model chip and usage_latest.label never disagree. No machine is
+        # connected here, so every row is history and there is no default.
         for response in (agents, browser):
-            assert [item["label"] for item in response.json()["models"]] == ["model a", "model b"]
+            body = response.json()
+            assert [item["label"] for item in body["models"]] == ["model a", "model b"]
+            assert {item["source"] for item in body["models"]} == {"history"}
+            assert body["default"] is None
 
 
-def test_recent_model_label_matches_usage_label_naming():
-    from zerg.schemas.machines import RecentModel
+def test_console_launch_models_count_as_history_for_providers_without_usage(live_catalog):
+    """Cursor transcripts carry no usage, so a model Longhouse launched with is its only history."""
 
-    assert RecentModel(model="claude-opus-5-5", last_used_at="2026-10-06T00:00:00Z").label == "opus 5.5"
-    assert RecentModel(model="openai/gpt-6.1-sol", last_used_at="2026-10-06T00:00:00Z").label == "gpt 6.1 sol"
+    owner_id = live_catalog.create_user("launch-history@example.test")
+    live_catalog.create_device_token(owner_id=owner_id, device_id="cinder")
+    session_id = str(uuid4())
+    created = live_catalog.rpc(
+        "session.console.create.v2",
+        {
+            "session": {
+                "session_id": session_id,
+                "thread_id": str(uuid4()),
+                "owner_id": owner_id,
+                "provider": "cursor",
+                "device_id": "cinder",
+                "cwd": "/tmp/launch-history",
+                "project": "launch-history",
+                "launch_actor": "user",
+                "provider_config": {"model": "kimi-k3"},
+                "started_at": datetime.now(UTC).isoformat(),
+            }
+        },
+    )
+    assert created["created"] is True
+    for index, model in enumerate(["grok-4.7", None, "kimi-k3"]):
+        turn = {
+            "session_id": session_id,
+            "owner_id": owner_id,
+            "message": f"turn {index}",
+            "client_request_id": f"launch-history-{index}",
+            "created_at": (datetime.now(UTC) + timedelta(seconds=index)).isoformat(),
+        }
+        if model is not None:
+            turn["model"] = model
+        live_catalog.rpc("session.console.turn.enqueue.v2", {"turn": turn})
+
+    result = live_catalog.rpc(
+        "machine.models.list.v2",
+        {"owner_id": owner_id, "device_id": "cinder", "provider": "cursor", "limit": 12},
+    )
+    assert [(row["model"], row["device_id"]) for row in result["models"]] == [("kimi-k3", "cinder"), ("grok-4.7", "cinder")]
+
+
+class _ReportRegistry:
+    """The registry surface machine_model_choices reads: per-machine provider reports."""
+
+    def __init__(self, reports: dict[str, dict[str, object]]) -> None:
+        from zerg.services.machine_control_channel import _normalized_provider_models
+
+        self._infos = {
+            device_id: SimpleNamespace(device_id=device_id, machine_name=device_id, provider_models=_normalized_provider_models(report))
+            for device_id, report in reports.items()
+        }
+
+    def provider_models(self, *, owner_id: int, device_id: str, provider: str):
+        info = self._infos.get(device_id)
+        return info.provider_models.get(provider) if info else None
+
+    def list_for_owner(self, *, owner_id: int):
+        return list(self._infos.values())
+
+
+def _choices(monkeypatch, registry, *, device_id: str, provider: str, history: list[dict[str, object]]):
+    from zerg.services import machine_models
+
+    monkeypatch.setattr(machine_models, "machine_model_history", lambda **_kwargs: {"models": history})
+    return machine_models.machine_model_choices(registry, owner_id=1, device_id=device_id, provider=provider, limit=12)
+
+
+def test_machine_list_leads_history_follows_and_default_is_named(monkeypatch):
+    registry = _ReportRegistry(
+        {
+            "cinder": {
+                "codex": {
+                    "default": {"model": "gpt-5.6-luna", "label": "GPT-5.6-Luna"},
+                    "models": [
+                        {"model": "gpt-6.2-sol", "label": "GPT-6.2-Sol"},
+                        {"model": "gpt-5.6-luna", "label": "GPT-5.6-Luna"},
+                    ],
+                }
+            }
+        }
+    )
+    used = "2026-12-01T00:00:00Z"
+    result = _choices(
+        monkeypatch,
+        registry,
+        device_id="cinder",
+        provider="codex",
+        history=[
+            {"model": "GPT-5.6-luna", "last_used_at": used, "device_id": "cinder"},
+            {"model": "gpt-5.5", "last_used_at": used, "device_id": "cube-ws"},
+        ],
+    )
+    assert result.default is not None
+    assert (result.default.model, result.default.label) == ("gpt-5.6-luna", "GPT-5.6-Luna")
+    assert [(row.model, row.label, row.source, row.device_id) for row in result.models] == [
+        ("gpt-6.2-sol", "GPT-6.2-Sol", "machine", "cinder"),
+        ("gpt-5.6-luna", "GPT-5.6-Luna", "machine", "cinder"),
+        ("gpt-5.5", "gpt 5.5", "history", "cube-ws"),
+    ]
+    assert result.models[0].last_used_at is None
+    assert result.models[1].last_used_at is not None
+
+
+def test_a_machine_without_a_list_borrows_one_but_never_another_machines_default(monkeypatch):
+    registry = _ReportRegistry(
+        {
+            "cube-ws": {"cursor": {"default": {"model": "grok-4.7"}, "models": [{"model": "grok-4.7"}]}},
+            "cinder": {
+                "cursor": {
+                    "default": {"model": "kimi-k3", "label": "Kimi K3 Max"},
+                    "models": [{"model": "kimi-k3", "label": "Kimi K3 Max"}],
+                }
+            },
+            "wisp": {"antigravity": {"default": {"label": "Gemini 4 Neon (High)"}}},
+        }
+    )
+    borrowed = _choices(monkeypatch, registry, device_id="wisp", provider="cursor", history=[])
+    assert borrowed.default is None
+    assert [(row.model, row.device_id) for row in borrowed.models] == [("kimi-k3", "cinder")]
+
+    label_only = _choices(monkeypatch, registry, device_id="wisp", provider="antigravity", history=[])
+    assert label_only.default is not None
+    assert (label_only.default.model, label_only.default.label) == (None, "Gemini 4 Neon (High)")
+    assert label_only.models == []
+
+    nothing = _choices(monkeypatch, registry, device_id="unknown-box", provider="pi", history=[])
+    assert nothing.default is None and nothing.models == []
+
+
+def test_reported_models_are_normalized_from_an_engine_we_do_not_control():
+    from zerg.services.machine_control_channel import _normalized_provider_models
+
+    assert _normalized_provider_models(None) == {}
+    assert _normalized_provider_models(
+        {
+            "codex": {"models": [{"model": " a "}, {"model": "A"}, {"model": ""}, "junk", {"label": "no id"}], "default": {"model": "  "}},
+            "empty": {"models": []},
+            "bad": "nope",
+        }
+    ) == {"codex": {"default": None, "models": [{"model": "a", "label": None}]}}
 
 
 class _SlowStartRegistry(_Registry):
@@ -477,7 +618,7 @@ def test_recent_models_borrows_from_other_enrolled_machines_with_local_first(liv
 
     result = live_catalog.rpc(
         "machine.models.list.v2",
-        {"owner_id": owner_id, "device_id": "cube-ws", "provider": "claude", "limit": 12, "days_back": 45},
+        {"owner_id": owner_id, "device_id": "cube-ws", "provider": "claude", "limit": 12},
     )
     assert [(m["model"], m["device_id"]) for m in result["models"]] == [
         ("claude-haiku-5-5", "cube-ws"),

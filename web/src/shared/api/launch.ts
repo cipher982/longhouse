@@ -77,26 +77,38 @@ export async function fetchWorkspaceSuggestions(
   );
 }
 
-export type RecentModel = {
+/**
+ * One pickable model. `machine` rows are what the provider CLI on that machine
+ * lists from its own files; `history` rows are models Longhouse saw run.
+ */
+export type MachineModel = {
   model: string;
+  /** The provider's own display name, else a short form of the id ("opus 5.5"). */
+  label: string;
+  source: "machine" | "history";
+  /** Machine that listed or last ran it; differs from the response device_id when borrowed. */
+  device_id: string;
   last_used_at: string | null;
-  /** Server-owned short name ("opus 5.5"), the same naming as usage_latest.label. */
-  label?: string | null;
-  /** Machine that most recently ran this model; differs from response device_id when borrowed from another machine. */
-  device_id?: string | null;
 };
 
-export type RecentModelsResponse = {
+/** What the CLI runs when Longhouse sends no model. `model` is null when the CLI names it in a form it does not take back as an id. */
+export type MachineModelDefault = {
+  model: string | null;
+  label: string;
+};
+
+export type MachineModelsResponse = {
   device_id: string;
   provider: string;
-  models: RecentModel[];
+  default: MachineModelDefault | null;
+  models: MachineModel[];
 };
 
-export async function fetchRecentModels(
+export async function fetchMachineModels(
   deviceId: string,
   provider: string,
-): Promise<RecentModelsResponse> {
-  return request<RecentModelsResponse>(
+): Promise<MachineModelsResponse> {
+  return request<MachineModelsResponse>(
     `/timeline/machines/${encodeURIComponent(deviceId)}/providers/${encodeURIComponent(provider)}/models`,
   );
 }

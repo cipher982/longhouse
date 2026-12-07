@@ -1152,7 +1152,7 @@ class CatalogDaemon:
         ),
         "machine.models.list.v2": _Route(
             "_list_machine_models",
-            frozenset({"days_back", "device_id", "limit", "owner_id", "provider"}),
+            frozenset({"device_id", "limit", "owner_id", "provider"}),
             "machine.models.list.v2 has invalid parameters",
         ),
         "session.provider_recency.list.v2": _Route(
@@ -3534,8 +3534,6 @@ class CatalogDaemon:
             return self._error(request, "invalid_request", "provider must contain 1 to 64 characters")
         if type(params["limit"]) is not int or not 1 <= params["limit"] <= 50:
             return self._error(request, "invalid_request", "limit must be an integer from 1 through 50")
-        if type(params["days_back"]) is not int or not 1 <= params["days_back"] <= 180:
-            return self._error(request, "invalid_request", "days_back must be an integer from 1 through 180")
         assert self._store is not None
         result = await self._run_read_store(self._store.list_machine_models, **params)
         return CatalogRpcResponse(id=request.id, result=result)

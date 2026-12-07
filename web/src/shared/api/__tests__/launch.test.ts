@@ -7,7 +7,7 @@ const baseMocks = vi.hoisted(() => ({
 
 vi.mock("../base", () => baseMocks);
 
-import { createConsoleSession, fetchRecentModels, fetchWorkspaceSuggestions, listMachines } from "../launch";
+import { createConsoleSession, fetchMachineModels, fetchWorkspaceSuggestions, listMachines } from "../launch";
 
 describe("fetchWorkspaceSuggestions", () => {
   beforeEach(() => {
@@ -43,7 +43,7 @@ describe("fetchWorkspaceSuggestions", () => {
   });
 });
 
-describe("fetchRecentModels", () => {
+describe("fetchMachineModels", () => {
   beforeEach(() => {
     baseMocks.request.mockReset();
     baseMocks.request.mockResolvedValue({
@@ -55,7 +55,7 @@ describe("fetchRecentModels", () => {
   });
 
   it("reads recent models through the cookie-authed browser timeline route", async () => {
-    await fetchRecentModels("cinder", "codex");
+    await fetchMachineModels("cinder", "codex");
 
     expect(baseMocks.request).toHaveBeenCalledWith(
       "/timeline/machines/cinder/providers/codex/models",
@@ -63,7 +63,7 @@ describe("fetchRecentModels", () => {
   });
 
   it("url-encodes the device id and provider", async () => {
-    await fetchRecentModels("dev/box", "open/code");
+    await fetchMachineModels("dev/box", "open/code");
 
     expect(baseMocks.request).toHaveBeenCalledWith(
       "/timeline/machines/dev%2Fbox/providers/open%2Fcode/models",

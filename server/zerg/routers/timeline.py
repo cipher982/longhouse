@@ -45,14 +45,12 @@ from zerg.routers import agents_sessions as _sessions_router
 from zerg.routers.backpressure import catalog_read_unavailable
 from zerg.schemas.machines import ImportStatusResponse
 from zerg.schemas.machines import MachineDirectoryResponse
+from zerg.schemas.machines import MachineModelsResponse
 from zerg.schemas.machines import MachinesSummaryResponse
-from zerg.schemas.machines import RecentModel
-from zerg.schemas.machines import RecentModelsResponse
 from zerg.schemas.machines import WorkspaceSuggestion
 from zerg.schemas.machines import WorkspaceSuggestionsResponse
 from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.catalog_read_gateway import enrolled_machines
-from zerg.services.catalog_read_gateway import machine_models
 from zerg.services.catalog_read_gateway import machine_workspaces
 from zerg.services.catalogd_supervisor import get_catalogd_client
 from zerg.services.import_status import read_import_status
@@ -61,6 +59,8 @@ from zerg.services.live_catalog_timeline import list_live_catalog_timeline
 from zerg.services.live_catalog_timeline import read_live_catalog_session
 from zerg.services.live_catalog_timeline import read_live_catalog_sessions
 from zerg.services.live_catalog_timeline import stream_live_catalog_timeline
+from zerg.services.machine_control_channel import get_machine_control_channel_registry
+from zerg.services.machine_models import machine_model_choices
 from zerg.services.machines_directory import recent_provider_order
 from zerg.services.machines_directory_stream import machines_directory_response
 from zerg.services.machines_directory_stream import stream_machines_directory
@@ -313,32 +313,25 @@ def list_browser_machine_workspaces(
     )
 
 
-@router.get("/machines/{device_id}/providers/{provider}/models", response_model=RecentModelsResponse)
+@router.get("/machines/{device_id}/providers/{provider}/models", response_model=MachineModelsResponse)
 def list_browser_machine_models(
     device_id: str,
     provider: str,
-    limit: int = Query(12, ge=1, le=50, description="Max recent models to return"),
-    days_back: int = Query(45, ge=1, le=180, description="Lookback window for recent sessions"),
+    limit: int = Query(12, ge=1, le=50, description="Max history rows to return"),
     current_user=Depends(get_current_browser_caller),
-) -> RecentModelsResponse:
+) -> MachineModelsResponse:
     """Browser launch-picker models. Same body shape as the agents route."""
     owner_id = int(current_user.owner_id)
     try:
-        payload = machine_models(
+        return machine_model_choices(
+            get_machine_control_channel_registry(),
             owner_id=owner_id,
             device_id=device_id,
             provider=provider,
             limit=limit,
-            days_back=days_back,
         )
     except CatalogReadError as exc:
         raise catalog_read_unavailable(exc) from exc
-    return RecentModelsResponse(
-        device_id=device_id,
-        provider=provider,
-        days_back=days_back,
-        models=[RecentModel(**item) for item in payload.get("models", [])],
-    )
 
 
 @router.get(
