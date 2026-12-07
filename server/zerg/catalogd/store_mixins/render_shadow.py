@@ -433,6 +433,7 @@ class RenderShadowMixin:
                     "tool_calls": item["tool_calls"],
                     "abandoned_events": item.get("abandoned_events"),
                     "first_user_message_preview": item["first_user_message_preview"],
+                    "first_user_message_title_source": item.get("first_user_message_title_source"),
                     "last_visible_text_preview": item["last_visible_text_preview"],
                     "user_turns": item.get("user_turns"),
                     "turn_tail": item.get("turn_tail"),

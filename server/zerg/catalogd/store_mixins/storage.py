@@ -744,7 +744,9 @@ class StorageMixin:
             "sessions": [
                 {
                     "session_id": str(row["session_id"]),
-                    "first_user_message": row["first_user_message_preview"],
+                    # The full first message (or its head and tail) when the
+                    # ingest recorded it; older rows only have the preview.
+                    "first_user_message": row["title_source_text"] or row["first_user_message_preview"],
                     "provider": str(row["provider"]),
                     "project": row["project"],
                     "git_branch": row["git_branch"],
@@ -2704,6 +2706,7 @@ class StorageMixin:
                         assistant_messages=int(item["assistant_messages"]),
                         tool_calls=int(item["tool_calls"]),
                         first_user_message_preview=item.get("first_user_message_preview"),
+                        first_user_message_title_source=item.get("first_user_message_title_source"),
                         last_visible_text_preview=item.get("last_visible_text_preview"),
                         # A correction without a turn list clears the stale one;
                         # the turn index read then decodes this object instead.

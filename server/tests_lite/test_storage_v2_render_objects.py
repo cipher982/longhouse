@@ -1882,3 +1882,33 @@ async def test_rows_the_parser_classified_skip_raw_replay():
     )
 
     assert recovered == {}
+
+
+def test_title_source_keeps_short_first_message_whole(tmp_path):
+    sealed = seal_render_object(tmp_path, _spec())
+    assert sealed.first_user_message_title_source == "Build it"
+    assert sealed.first_user_message_preview == "Build it"
+
+
+def test_title_source_keeps_head_and_tail_of_a_long_first_message(tmp_path):
+    from dataclasses import replace
+
+    from zerg.storage_v2.render_objects import TITLE_SOURCE_GAP
+    from zerg.storage_v2.render_objects import TITLE_SOURCE_MAX_BYTES
+    from zerg.storage_v2.render_objects import title_source_excerpt
+
+    preamble = "You are a worker. Read AGENTS.md first. " * 300
+    task = "TASK: make the iOS timeline stop jumping when new events arrive."
+    spec = _spec()
+    long_user = replace(spec.records[0], content_text=preamble + task)
+    sealed = seal_render_object(tmp_path, replace(spec, records=(long_user, *spec.records[1:])))
+    source = sealed.first_user_message_title_source
+    assert source is not None and source.endswith(task)
+    assert source.startswith(preamble[:3000])
+    assert TITLE_SOURCE_GAP in source
+    assert len(source) == 3000 + len(TITLE_SOURCE_GAP) + 3000
+    assert len(source.encode()) <= TITLE_SOURCE_MAX_BYTES
+    # The display preview is unchanged.
+    assert sealed.first_user_message_preview == (preamble + task)[:500]
+    assert title_source_excerpt("x" * 6000) == "x" * 6000
+    assert title_source_excerpt(None) is None

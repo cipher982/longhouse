@@ -75,6 +75,7 @@ def render_manifest(spec: Any, sealed: Any) -> dict[str, Any]:
         "tool_calls": sealed.tool_calls,
         "abandoned_events": sealed.abandoned_events,
         "first_user_message_preview": sealed.first_user_message_preview,
+        "first_user_message_title_source": sealed.first_user_message_title_source,
         "last_visible_text_preview": sealed.last_visible_text_preview,
         "user_turns": list(sealed.user_turns),
         "turn_tail": sealed.turn_tail,

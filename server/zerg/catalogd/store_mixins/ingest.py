@@ -1666,6 +1666,7 @@ class IngestMixin:
                         tool_calls=render_manifest["tool_calls"],
                         abandoned_events=render_manifest.get("abandoned_events"),
                         first_user_message_preview=render_manifest["first_user_message_preview"],
+                        first_user_message_title_source=render_manifest.get("first_user_message_title_source"),
                         last_visible_text_preview=render_manifest["last_visible_text_preview"],
                         user_turns=render_manifest.get("user_turns"),
                         turn_tail=render_manifest.get("turn_tail"),
@@ -1708,6 +1709,8 @@ class IngestMixin:
                         projection_values["summary_title"] = immediate_title
                     if not (existing_session or {}).get("first_user_message_preview") and render_manifest["first_user_message_preview"]:
                         projection_values["first_user_message_preview"] = render_manifest["first_user_message_preview"]
+                        # Set with the preview it belongs to, never later on its own.
+                        projection_values["title_source_text"] = render_manifest.get("first_user_message_title_source")
                     if render_manifest["last_visible_text_preview"]:
                         projection_values["last_visible_text_preview"] = render_manifest["last_visible_text_preview"]
                     # Fold this object's turn tail onto the session's. A session

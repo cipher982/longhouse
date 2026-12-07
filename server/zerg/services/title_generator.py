@@ -13,6 +13,7 @@ from zerg.services.session_processing import safe_parse_json
 from zerg.services.session_processing.summarize import ai_titles_and_summaries_enabled
 from zerg.services.transcript_content import redact_secrets
 from zerg.services.transcript_content import strip_noise
+from zerg.storage_v2.render_objects import title_source_excerpt
 
 # The reply is constrained to this shape by the provider, not parsed out of
 # prose. Hosted session e425ca05 froze "Great to hear you simplified your..."
@@ -67,8 +68,6 @@ Bad titles:
 
 _FENCE_MARKER_RE = re.compile(r"^\s*```[a-zA-Z0-9_-]*\s*$", re.MULTILINE)
 _IMAGE_MARKER_RE = re.compile(r"\[Image\s+#?\d+[^\]]*\]", re.IGNORECASE)
-# The stored first-message preview is shorter than this; the cap bounds any other caller.
-TITLE_SOURCE_MAX_CHARS = 2000
 
 
 _SESSION_TAG_RE = re.compile(r"</?\s*session_start\s*>", re.IGNORECASE)
@@ -82,7 +81,8 @@ def prepare_title_source(first_user_message: str) -> str | None:
     message = _IMAGE_MARKER_RE.sub("", message)
     message = _SESSION_TAG_RE.sub(" ", message)
     message = re.sub(r"\n{3,}", "\n\n", message).strip()
-    return message[:TITLE_SOURCE_MAX_CHARS] or None
+    # Same head-and-tail rule the ingest used, applied again after cleaning.
+    return title_source_excerpt(message)
 
 
 def _build_initial_session_title_prompt(

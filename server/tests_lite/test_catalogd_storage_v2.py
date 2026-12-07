@@ -5994,3 +5994,75 @@ async def test_hatch_label_never_moves_a_human_launch_under_another_session(daem
     finally:
         await client.close()
         await daemon.close()
+
+
+@pytest.mark.asyncio
+async def test_ready_render_manifest_records_title_source(daemon_paths):
+    database_path, socket_path = daemon_paths
+    now = datetime.now(UTC).replace(microsecond=0)
+    epoch = UUID("018f0c3a-7b2d-7f10-8a11-123456789abc")
+    session_id = uuid4()
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = _catalog_client(socket_path)
+    try:
+        raw = _raw_params(epoch=epoch, session_id=session_id, start=0, end=6, records=(b"hello\n",), sealed_at=now)
+        manifest = _render_manifest(uuid4())
+        manifest["first_user_message_title_source"] = "Build it, the whole request with the task at the end"
+        raw.update(render_state="ready", render_manifest=manifest)
+        await client.call("storage.raw_object.commit.v2", raw)
+    finally:
+        await client.close()
+        await daemon.close()
+
+    engine = create_catalog_engine(database_path)
+    with Session(engine) as db:
+        row = db.get(StorageSession, str(session_id))
+        assert row.first_user_message_preview == "Build it"
+        assert row.title_source_text == "Build it, the whole request with the task at the end"
+    store = CatalogStore(engine)
+    with Session(engine) as db:
+        db.get(StorageSession, str(session_id)).semantic_projection_version = 1
+        db.commit()
+    candidates = store.list_storage_title_candidates(limit=10)["sessions"]
+    assert [item["first_user_message"] for item in candidates if item["session_id"] == str(session_id)] == [
+        "Build it, the whole request with the task at the end"
+    ]
+    engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_render_manifest_without_title_source_still_validates(daemon_paths):
+    database_path, socket_path = daemon_paths
+    now = datetime.now(UTC).replace(microsecond=0)
+    epoch = UUID("018f0c3a-7b2d-7f10-8a11-123456789abc")
+    session_id = uuid4()
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = _catalog_client(socket_path)
+    try:
+        raw = _raw_params(epoch=epoch, session_id=session_id, start=0, end=6, records=(b"hello\n",), sealed_at=now)
+        raw.update(render_state="ready", render_manifest=_render_manifest(uuid4()))
+        await client.call("storage.raw_object.commit.v2", raw)
+        oversized = _raw_params(epoch=epoch, session_id=uuid4(), start=0, end=6, records=(b"other\n",), sealed_at=now)
+        manifest = _render_manifest(uuid4(), seed=b"oversized")
+        manifest["first_user_message_title_source"] = "x" * 40_000
+        oversized.update(render_state="ready", render_manifest=manifest)
+        with pytest.raises(Exception):
+            await client.call("storage.raw_object.commit.v2", oversized)
+    finally:
+        await client.close()
+        await daemon.close()
+
+    engine = create_catalog_engine(database_path)
+    with Session(engine) as db:
+        row = db.get(StorageSession, str(session_id))
+        assert row.first_user_message_preview == "Build it"
+        assert row.title_source_text is None
+    store = CatalogStore(engine)
+    with Session(engine) as db:
+        db.get(StorageSession, str(session_id)).semantic_projection_version = 1
+        db.commit()
+    candidates = store.list_storage_title_candidates(limit=10)["sessions"]
+    assert [item["first_user_message"] for item in candidates if item["session_id"] == str(session_id)] == ["Build it"]
+    engine.dispose()

@@ -4278,6 +4278,8 @@ def _recompute_render_generation_projection(
             ),
         ),
         "first_user_message_preview": (str(first_preview_row["first_user_message_preview"]) if first_preview_row is not None else None),
+        # From the same object as the preview, so title input and preview agree.
+        "title_source_text": (first_preview_row["first_user_message_title_source"] if first_preview_row is not None else None),
         "last_visible_text_preview": (str(last_preview_row["last_visible_text_preview"]) if last_preview_row is not None else None),
         "turn_state": encode_turn_json(_fold_generation_turn_state(rows)),
     }

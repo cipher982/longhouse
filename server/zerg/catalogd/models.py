@@ -194,6 +194,9 @@ class StorageSession(CatalogBase):
     # to re-arm terminal rows after the shared dependency recovers.
     title_dependency_incident_id = Column(String(36), nullable=True, index=True)
     first_user_message_preview = Column(Text, nullable=True)
+    # The first user message as AI-title input (whole, or head and tail when
+    # long); the preview above stays short for display. NULL before it existed.
+    title_source_text = Column(Text, nullable=True)
     last_visible_text_preview = Column(Text, nullable=True)
     # JSON: the current turn's start and running calls, folded from the
     # served render objects' turn tails (storage_v2.turn_state).
@@ -410,6 +413,8 @@ class RenderObject(CatalogBase):
     object_parser_revision = Column(String(128), nullable=True)
     abandoned_events = Column(Integer, nullable=True)
     first_user_message_preview = Column(Text, nullable=True)
+    # Title input for this object's first user message; NULL on older objects.
+    first_user_message_title_source = Column(Text, nullable=True)
     last_visible_text_preview = Column(Text, nullable=True)
     # JSON list, one entry per user turn in this object (see
     # storage_v2.render_objects._user_turn). NULL on objects sealed before the

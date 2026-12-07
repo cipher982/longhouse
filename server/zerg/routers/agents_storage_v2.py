@@ -1575,7 +1575,8 @@ async def _commit_admitted_envelope(
             schedule_storage_session_title(
                 {
                     "session_id": str(spec.session_id),
-                    "first_user_message": render_manifest["first_user_message_preview"],
+                    "first_user_message": render_manifest.get("first_user_message_title_source")
+                    or render_manifest["first_user_message_preview"],
                     "provider": spec.provider,
                     "project": parsed["session_facts"].get("project"),
                     "git_branch": parsed["session_facts"].get("git_branch"),

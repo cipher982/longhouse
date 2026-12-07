@@ -58,6 +58,7 @@ from zerg.storage_v2.fields import bounded_text
 from zerg.storage_v2.fields import canonical_text
 from zerg.storage_v2.fields import parse_session_facts
 from zerg.storage_v2.render_objects import SEMANTIC_PROJECTION_VERSION
+from zerg.storage_v2.render_objects import TITLE_SOURCE_MAX_BYTES
 from zerg.storage_v2.turn_state import validate_turn_tail
 
 logger = logging.getLogger(__name__)
@@ -4434,7 +4435,8 @@ class CatalogDaemon:
                     "last_visible_text_preview",
                 }
                 count_fields = {"object_id", "event_count", "abandoned_events"}
-                if set(item) != count_fields and set(item) - {"user_turns", "semantic_projection_version"} != object_expected:
+                optional_fields = {"user_turns", "semantic_projection_version", "first_user_message_title_source"}
+                if set(item) != count_fields and set(item) - optional_fields != object_expected:
                     raise ValueError("semantic repair object has invalid fields")
                 version = item.get("semantic_projection_version", 1)
                 if type(version) is not int or not 1 <= version <= SEMANTIC_PROJECTION_VERSION:
@@ -4451,6 +4453,12 @@ class CatalogDaemon:
                     value = item[field]
                     if value is not None:
                         item[field] = bounded_text(value, f"semantic repair {field}", 2_000)
+                if item.get("first_user_message_title_source") is not None:
+                    item["first_user_message_title_source"] = bounded_text(
+                        item["first_user_message_title_source"],
+                        "semantic repair first_user_message_title_source",
+                        TITLE_SOURCE_MAX_BYTES,
+                    )
                 if "user_turns" in item:
                     item["user_turns"] = _user_turns_json(item["user_turns"], item["user_messages"], "semantic repair")
                 objects.append(dict(item))
@@ -5697,6 +5705,8 @@ def _validate_render_manifest(value: object, *, render_state: str) -> dict | Non
         "render_source",
         "object_parser_revision",
         "host_generation",
+        # Absent from manifests sealed before it existed.
+        "first_user_message_title_source",
     }
     expected |= optional
     if not expected - optional <= set(value) <= expected:
@@ -5750,6 +5760,11 @@ def _validate_render_manifest(value: object, *, render_state: str) -> dict | Non
         raw = result[field]
         if raw is not None:
             result[field] = bounded_text(raw, f"render_manifest.{field}", 2_000)
+    result.setdefault("first_user_message_title_source", None)
+    if result["first_user_message_title_source"] is not None:
+        result["first_user_message_title_source"] = bounded_text(
+            result["first_user_message_title_source"], "render_manifest.first_user_message_title_source", TITLE_SOURCE_MAX_BYTES
+        )
     result["user_turns"] = _user_turns_json(result.get("user_turns"), result["user_messages"], "render_manifest")
     result["turn_tail"] = validate_turn_tail(result.get("turn_tail"))
     if result["event_count"] == 0 and (result["first_order_key"] is not None or result["last_order_key"] is not None):

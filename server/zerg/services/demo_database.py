@@ -334,6 +334,7 @@ def _demo_raw_commit(
             "tool_calls": sealed_render.tool_calls,
             "abandoned_events": sealed_render.abandoned_events,
             "first_user_message_preview": sealed_render.first_user_message_preview,
+            "first_user_message_title_source": sealed_render.first_user_message_title_source,
             "last_visible_text_preview": sealed_render.last_visible_text_preview,
             "user_turns": list(sealed_render.user_turns),
             "turn_tail": sealed_render.turn_tail,

@@ -134,6 +134,10 @@ class SealedRenderObject:
     user_turns: tuple[dict[str, object], ...]
     turn_tail: dict[str, object]
     reused: bool
+    # The first user message as session-title input: whole up to
+    # TITLE_SOURCE_MAX_CHARS, else its head and tail (a preamble often
+    # precedes the actual task). The preview stays short for display.
+    first_user_message_title_source: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -414,6 +418,7 @@ def _aggregate(spec: RenderObjectSpec) -> dict[str, object]:
         "tool_calls": sum(record.tool_name is not None and not is_tool_start(record.item) for record in records),
         "abandoned_events": sum(record.branch_kind == "abandoned" for record in semantic_records),
         "first_user_message_preview": _preview(first_user),
+        "first_user_message_title_source": title_source_excerpt(first_user),
         "last_visible_text_preview": _preview(last_visible),
         "user_turns": tuple(_user_turn(spec, record, turn=id(record) in shown_ids) for record in records if record.role == "user"),
         "turn_tail": turn_tail(spec.provider, records),
@@ -469,6 +474,22 @@ def _preview(value: str | None) -> str | None:
     if value is None:
         return None
     return value[:500]
+
+
+TITLE_SOURCE_MAX_CHARS = 6000
+TITLE_SOURCE_SIDE_CHARS = 3000
+TITLE_SOURCE_GAP = "\n[…]\n"
+# Bound for validators: every character may be four UTF-8 bytes.
+TITLE_SOURCE_MAX_BYTES = 4 * (TITLE_SOURCE_MAX_CHARS + len(TITLE_SOURCE_GAP))
+
+
+def title_source_excerpt(value: str | None) -> str | None:
+    """Whole text up to TITLE_SOURCE_MAX_CHARS, else its first and last 3,000 characters."""
+    if not value:
+        return None
+    if len(value) <= TITLE_SOURCE_MAX_CHARS:
+        return value
+    return value[:TITLE_SOURCE_SIDE_CHARS] + TITLE_SOURCE_GAP + value[-TITLE_SOURCE_SIDE_CHARS:]
 
 
 def _safe_path(root: Path, relative: Path) -> Path:

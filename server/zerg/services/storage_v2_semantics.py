@@ -812,6 +812,7 @@ async def repair_storage_session_semantic_projection(
                     "tool_calls": int(aggregate["tool_calls"]),
                     "abandoned_events": int(aggregate["abandoned_events"]),
                     "first_user_message_preview": aggregate["first_user_message_preview"],
+                    "first_user_message_title_source": aggregate["first_user_message_title_source"],
                     "last_visible_text_preview": aggregate["last_visible_text_preview"],
                     "user_turns": list(aggregate["user_turns"]),
                 }

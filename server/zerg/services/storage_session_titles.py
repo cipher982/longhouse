@@ -17,6 +17,8 @@ from zerg.provider_contract.session_title import sanitize_timeline_title
 from zerg.provider_contract.session_title import sanitize_title
 from zerg.services.session_processing.summarize import ai_titles_and_summaries_enabled
 
+AI_TITLE_MAX_WORDS = 12
+
 logger = logging.getLogger(__name__)
 
 STORAGE_TITLE_MAX_CONCURRENCY = 4
@@ -315,7 +317,9 @@ async def generate_storage_session_title(candidate: dict[str, Any]) -> bool:
             # Recovery makes every row the outage parked due at once.
             request_storage_title_reconcile()
         failure_scope = "row"
-        title = sanitize_timeline_title(raw_title, max_words=7)
+        # The prompt asks for at most 50 characters; only the sanitizer's
+        # character cap applies, so a model title is never cut mid-phrase.
+        title = sanitize_timeline_title(raw_title, max_words=AI_TITLE_MAX_WORDS)
         if not title:
             # empty_model_response retries without limit (a flaky model). A relay
             # title Longhouse rejects (a bare path) would be rejected again, so it
