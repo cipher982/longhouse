@@ -179,7 +179,10 @@ def _storage_pause_message(decision) -> str:
 
 
 def _gib(value) -> str:
-    return "unknown" if value is None else f"{value / 1024**3:.1f} GiB"
+    if value is None:
+        return "unknown"
+    # A small budget (an operator override) reads as MiB, not "0.0 GiB".
+    return f"{value / 1024**3:.1f} GiB" if value >= 1024**3 else f"{value / 1024**2:.0f} MiB"
 
 
 def _raise_historical_storage_backpressure(decision, *, path: str, lane: str) -> None:

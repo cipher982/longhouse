@@ -30,7 +30,6 @@ import importlib.util
 import json
 import os
 import random
-import re
 import shutil
 import subprocess
 import sys
@@ -64,8 +63,8 @@ def text_pool() -> list[str]:
     return chunks
 
 
-def image_pool() -> list[bytes]:
-    images = [p.read_bytes() for p in sorted((ROOT / ".playwright-mcp").glob("*.png")) if p.stat().st_size > 150 * 1024]
+def image_pool(image_dir: Path) -> list[bytes]:
+    images = [p.read_bytes() for p in sorted(image_dir.glob("*.png")) if p.stat().st_size > 150 * 1024]
     if not images:
         raise SystemExit("no screenshots of at least 150 KB under .playwright-mcp/")
     return images
@@ -76,7 +75,8 @@ def record(kind: str, session: str, parent: str | None, stamp: datetime, message
     line = {"parentUuid": parent, "isSidechain": False, "type": kind, "userType": "external", "message": message, "uuid": uid,
             "timestamp": stamp.isoformat().replace("+00:00", "Z"), "cwd": "/tmp/import-budget-proof", "sessionId": session,
             "version": "2.1.283", "entrypoint": "cli"}
-    return uid, json.dumps(line) + "\n"
+    # Compact JSON like the real transcripts: the image scanner looks for `"media_type":"image/`.
+    return uid, json.dumps(line, separators=(",", ":")) + "\n"
 
 
 def build_fixture(home: Path, sessions: int, texts: list[str], images: list[bytes], rng: random.Random) -> list[dict[str, Any]]:
@@ -98,7 +98,8 @@ def build_fixture(home: Path, sessions: int, texts: list[str], images: list[byte
             if with_images and turn == 1:
                 blocks: list[dict[str, Any]] = [{"type": "text", "text": content}]
                 for _ in range(rng.randint(1, 3)):
-                    png = rng.choice(images)
+                    # Trailing bytes after IEND make each copy a distinct object (the host dedupes by hash).
+                    png = rng.choice(images) + rng.randbytes(16)
                     image_bytes += len(png)
                     blocks.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(png).decode()}})
                 content = blocks
@@ -119,21 +120,22 @@ def build_fixture(home: Path, sessions: int, texts: list[str], images: list[byte
 def stored_bytes(ssh_target: str | None, tenant: str | None) -> dict[str, float] | None:
     if not ssh_target or not tenant:
         return None
-    cmd = ["ssh", ssh_target, f"docker exec longhouse-{tenant} python3 -c \"import urllib.request;print(urllib.request.urlopen('http://127.0.0.1:8000/metrics').read().decode())\""]
+    cmd = ["ssh", ssh_target, f"docker exec longhouse-{tenant} sh -c 'du -sb /data/objects-v2/raw /data/objects-v2/render /data/longhouse-live.db /data/longhouse-live.db-wal'"]
     try:
         out = subprocess.run(cmd, check=True, text=True, capture_output=True, timeout=60).stdout
     except Exception:
         return None
-    found: dict[str, float] = {}
-    for match in re.finditer(r"^longhouse_storage_(object_stored_bytes|total_stored_bytes)(\{[^}]*\})?\s+([0-9.e+]+)$", out, re.M):
-        found[match.group(1) + (match.group(2) or "")] = float(match.group(3))
+    found = {Path(path).name: float(size) for size, path in (line.split(None, 1) for line in out.strip().splitlines())}
     return found or None
 
 
-def import_state(base_url: str, token: str) -> dict[str, Any]:
+def import_state(base_url: str, token: str, device_id: str) -> dict[str, Any]:
     status, body, _ = bench.http("GET", f"{base_url}/api/agents/machines/import-status", token=token, timeout=30)
     machines = body.get("machines", []) if status == 200 else []
-    return machines[0] if machines else {"state": f"http {status}"}
+    for machine in machines:
+        if device_id in (machine.get("device_id"), machine.get("machine_name")):
+            return machine
+    return {"state": f"no status for {device_id} (http {status})"}
 
 
 def main() -> int:
@@ -142,21 +144,23 @@ def main() -> int:
     parser.add_argument("--token-file", type=Path, required=True)
     parser.add_argument("--engine-bin", type=Path, required=True)
     parser.add_argument("--sessions", type=int, default=90)
+    parser.add_argument("--image-dir", type=Path, default=ROOT / ".playwright-mcp", help="PNG screenshots of at least 150 KB")
     parser.add_argument("--settle-seconds", type=int, default=120, help="no new session for this long means the import has stopped")
     parser.add_argument("--timeout-seconds", type=int, default=1800)
+    parser.add_argument("--device-id", default="import-budget-proof", help="the device id the token was minted for")
     parser.add_argument("--ssh-target")
     parser.add_argument("--tenant")
     args = parser.parse_args()
     base_url = args.remote_url.rstrip("/")
     token = args.token_file.read_text(encoding="utf-8").strip()
     rng = random.Random(20261207)
-    scratch = Path(tempfile.mkdtemp(prefix="import-budget-proof-"))
+    scratch = Path(tempfile.mkdtemp(prefix="ibp-", dir="/tmp"))
     engine: subprocess.Popen[Any] | None = None
     result: dict[str, Any] = {"remote_url": base_url, "status": "fail"}
     try:
         home = scratch / "home"
         home.mkdir()
-        manifest = build_fixture(home, args.sessions, text_pool(), image_pool(), rng)
+        manifest = build_fixture(home, args.sessions, text_pool(), image_pool(args.image_dir), rng)
         by_session = {m["session"].lower(): m for m in manifest}
         result["fixture"] = {"sessions": len(manifest), "source_bytes": sum(m["source_bytes"] for m in manifest),
                              "image_bytes": sum(m["image_bytes"] for m in manifest),
@@ -166,27 +170,32 @@ def main() -> int:
         (longhouse_home / "machine" / "import-scope.json").write_text(json.dumps(
             {"schema_version": 1, "since": None, "projects": [], "chosen_at": datetime.now(UTC).isoformat(), "chosen_via": "cli"}))
         result["stored_before"] = stored_bytes(args.ssh_target, args.tenant)
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "LONGHOUSE_HOME": str(longhouse_home),
+        # No provider CLI on PATH, ever.
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "LONGHOUSE_HOME": str(longhouse_home),
                "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local/share"),
                "CLAUDE_CONFIG_DIR": str(home / ".claude"), "RUST_LOG": "info"}
         log_dir = scratch / "engine-logs"
         log = (scratch / "engine.log").open("w")
         engine = subprocess.Popen([str(args.engine_bin), "connect", "--url", base_url, "--token", token, "--db", str(scratch / "engine.db"),
-                                   "--compression", "zstd", "--log-dir", str(log_dir), "--machine-name", bench.DEVICE_ID],
+                                   "--compression", "zstd", "--log-dir", str(log_dir), "--machine-name", args.device_id],
                                   env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        bench.wait_for_engine_watching(log_dir, engine)
+        try:
+            bench.wait_for_engine_watching(log_dir, engine)
+        except RuntimeError as error:
+            raise RuntimeError(f"{error}: {(scratch / 'engine.log').read_text(errors='replace')[-1500:]}") from error
         started = time.monotonic()
         arrival: dict[str, float] = {}
         last_change = started
         states: list[tuple[float, str]] = []
         while time.monotonic() - started < args.timeout_seconds:
             if engine.poll() is not None:
-                raise RuntimeError(f"Machine Agent exited ({engine.returncode})")
+                tail = (scratch / "engine.log").read_text(errors="replace")[-1500:]
+                raise RuntimeError(f"Machine Agent exited ({engine.returncode}): {tail}")
             visible = {sid for sid in bench.visible_sessions(base_url, token, {200: 0}) if sid in by_session}
             for sid in visible - arrival.keys():
                 arrival[sid] = round(time.monotonic() - started, 1)
                 last_change = time.monotonic()
-            state = import_state(base_url, token).get("state", "?")
+            state = import_state(base_url, token, args.device_id).get("state", "?")
             if not states or states[-1][1] != state:
                 states.append((round(time.monotonic() - started, 1), state))
             if time.monotonic() - last_change > args.settle_seconds and arrival:
@@ -206,7 +215,7 @@ def main() -> int:
             "arrival_order_ranks_first_20": newest_first[:20],
             "imported_source_bytes": sum(m["source_bytes"] for m in manifest if m["rank"] in imported),
             "import_status_states": states,
-            "final_import_status": import_state(base_url, token),
+            "final_import_status": import_state(base_url, token, args.device_id),
         }
         result["stored_after_import"] = stored_bytes(args.ssh_target, args.tenant)
         live = bench.LiveProbe(home, base_url, token)
