@@ -287,6 +287,7 @@ ImportState = Literal[
     "waiting_for_machine",
     "paused",
     "backpressured",
+    "limit_reached",
     "blocked",
     "current",
     "unknown",
@@ -304,6 +305,8 @@ class MachineImportStatus(UTCBaseModel):
             "discovering: the Machine Agent is still listing its history. running: shipping now. "
             "waiting_for_machine: the machine has stopped reporting (asleep or offline), progress resumes when it wakes. "
             "paused: archive import was paused on purpose. backpressured: the host asked it to slow down. "
+            "limit_reached: the newest history is imported and the rest stays on the machine, because the tenant's "
+            "import budget is spent; new sessions still sync. "
             "blocked: a source file cannot be shipped. current: everything is imported."
         ),
     )

@@ -11,6 +11,13 @@ from pathlib import Path
 
 from zerg import metrics
 
+# Imported history may fill this share of a tenant's stored-byte ceiling and no
+# more, so a fresh import never leaves a new user without room for the sessions
+# they run next (control-plane `import-budget.md`).
+IMPORT_BUDGET_FRACTION = 0.5
+IMPORT_BUDGET_RETRY_SECONDS = 900
+IMPORT_HEADER = "X-Longhouse-Import"
+IMPORT_HEADER_VALUE = "history"
 DEFAULT_MIN_FREE_BYTES = 5 * 1024 * 1024 * 1024
 DEFAULT_MIN_FREE_RATIO = 0.05
 _DISK_SAMPLE_TTL_SECONDS = 2.0
@@ -148,11 +155,14 @@ def evaluate_historical_admission(
     stored_bytes: int | None,
     enforce_stored_ceiling: bool = True,
     enforce_byte_budget: bool = True,
+    import_history: bool = False,
 ) -> HistoricalAdmissionDecision:
     """Evaluate shared storage safety and, when requested, historical pacing.
 
     Live ingestion uses the shared disk and stored-usage checks but must not
-    consume the historical repair byte bucket.
+    consume the historical repair byte bucket. Imported history (`import_history`)
+    is also stopped at the tenant's import budget, which sits below the ceiling
+    live work is held to.
     """
 
     min_free_bytes, min_free_ratio = _disk_watermark_configuration()
@@ -194,6 +204,17 @@ def evaluate_historical_admission(
                 stored_bytes=stored_bytes,
                 stored_ceiling_bytes=stored_ceiling,
             )
+    budget = import_budget_bytes() if import_history and enforce_stored_ceiling else 0
+    if budget > 0 and stored_bytes is not None and stored_bytes >= budget:
+        return HistoricalAdmissionDecision(
+            False,
+            "import_budget_reached",
+            IMPORT_BUDGET_RETRY_SECONDS,
+            disk_free_bytes=disk.free_bytes,
+            disk_free_ratio=disk.free_ratio,
+            stored_bytes=stored_bytes,
+            stored_ceiling_bytes=budget,
+        )
     if enforce_byte_budget:
         rate, burst = _byte_budget_configuration()
         if rate > 0 and burst > 0 and admitted_bytes > burst:
@@ -232,6 +253,20 @@ def tenant_stored_bytes_ceiling() -> int:
     return max(0, _env_int("LONGHOUSE_TENANT_STORED_BYTES_CEILING", 0))
 
 
+def import_budget_bytes() -> int:
+    """Stored bytes at which imported history stops; 0 when the tenant has no ceiling.
+
+    `LONGHOUSE_IMPORT_BUDGET_BYTES` overrides the share for one tenant (an
+    operator raising it on request); it is never above the ceiling.
+    """
+
+    ceiling = tenant_stored_bytes_ceiling()
+    if ceiling <= 0:
+        return 0
+    explicit = max(0, _env_int("LONGHOUSE_IMPORT_BUDGET_BYTES", 0))
+    return min(ceiling, explicit or int(ceiling * IMPORT_BUDGET_FRACTION))
+
+
 def sample_storage_disk(root: Path, *, force: bool = False) -> DiskSnapshot:
     path = root.expanduser().resolve()
     now = time.monotonic()
@@ -267,6 +302,7 @@ __all__ = [
     "DiskSnapshot",
     "HistoricalAdmissionDecision",
     "evaluate_historical_admission",
+    "import_budget_bytes",
     "reset_historical_admission_for_tests",
     "sample_storage_disk",
     "tenant_stored_bytes_ceiling",

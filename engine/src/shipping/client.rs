@@ -308,6 +308,10 @@ pub struct ShipperClient {
     /// the storage-v2 lane). A 429 or lane 503 paces only later requests on
     /// the same lane, so backpressure on one route never stalls another.
     lane_retry_after: Arc<Mutex<std::collections::HashMap<String, Instant>>>,
+    /// Whether requests through this handle ship imported history (see
+    /// `import_history`): they carry the history header and pace on their own
+    /// retry lane, so a budget refusal never slows live work.
+    import_history: bool,
 }
 
 impl ShipperClient {
@@ -361,6 +365,7 @@ impl ShipperClient {
             host_link: HostLink::new(),
             retry_after: Arc::new(Mutex::new(None)),
             lane_retry_after: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            import_history: false,
         })
     }
 
@@ -409,6 +414,23 @@ impl ShipperClient {
         );
         Ok(())
     }
+    /// A handle for shipping imported history: same connection and shared
+    /// state, history header and retry lane.
+    pub fn for_history_import(&self) -> Self {
+        Self {
+            import_history: true,
+            ..self.clone()
+        }
+    }
+
+    fn history_retry_lane(&self, lane: String) -> String {
+        if self.import_history {
+            format!("{lane}-history")
+        } else {
+            lane
+        }
+    }
+
     /// Wait out both the host-wide restart pause and this lane's cooldown.
     /// Both are re-read after every sleep, so a pause or a longer cooldown
     /// recorded by a concurrent request while this one waits still applies.
@@ -497,6 +519,11 @@ impl ShipperClient {
         }
         let host_wide = self.host_link.observe_http_rejection(status, body);
         let retry_after = parse_retry_after_seconds(headers).map(Duration::from_secs_f64);
+        if status == 503 && body.contains(crate::import_history::BUDGET_REACHED_CODE) {
+            crate::import_history::hold_for(
+                retry_after.unwrap_or(crate::import_history::MAX_BUDGET_HOLD),
+            );
+        }
         if host_wide {
             self.record_retry_after(retry_after);
         } else if let (true, Some(delay)) = (matches!(status, 429 | 503), retry_after) {
@@ -882,7 +909,7 @@ impl ShipperClient {
             .find(|(name, _)| name.eq_ignore_ascii_case(STORAGE_V2_LANE_HEADER))
             .map(|(_, value)| value.as_str())
             .unwrap_or("default");
-        let retry_lane = format!("media-put#{storage_lane}");
+        let retry_lane = self.history_retry_lane(format!("media-put#{storage_lane}"));
         self.wait_for_retry_after(&retry_lane).await;
         let url = self.ingest_url.replace("/api/agents/ingest", path_suffix);
         let mut request = self
@@ -894,6 +921,12 @@ impl ShipperClient {
             .body(body);
         for (name, value) in headers {
             request = request.header(name, value);
+        }
+        if self.import_history {
+            request = request.header(
+                crate::import_history::IMPORT_HEADER,
+                crate::import_history::IMPORT_HEADER_VALUE,
+            );
         }
         if let Some(request_timeout) = request_timeout {
             request = request.timeout(request_timeout);
@@ -1045,7 +1078,7 @@ impl ShipperClient {
         if lane != "live" && lane != "repair" {
             anyhow::bail!("storage-v2 lane must be live or repair");
         }
-        let retry_lane = format!("{ingest_path}#{lane}");
+        let retry_lane = self.history_retry_lane(format!("{ingest_path}#{lane}"));
         self.wait_for_retry_after(&retry_lane).await;
         let url = self.ingest_url.replace("/api/agents/ingest", ingest_path);
         let mut request = self
@@ -1056,6 +1089,12 @@ impl ShipperClient {
             .header(reqwest::header::CONTENT_ENCODING, encoding.header_value())
             .header(STORAGE_V2_LANE_HEADER, lane)
             .body(body);
+        if self.import_history {
+            request = request.header(
+                crate::import_history::IMPORT_HEADER,
+                crate::import_history::IMPORT_HEADER_VALUE,
+            );
+        }
         if let Some(request_timeout) = request_timeout {
             request = request.timeout(request_timeout);
         }
@@ -1611,6 +1650,71 @@ mod tests {
             .await;
         let request = server.await.unwrap();
         assert!(request.contains("content-encoding: zstd\r\n"), "{request}");
+    }
+
+    /// History is marked on the wire, a budget refusal holds history only, and
+    /// the hold ends on its own.
+    #[tokio::test]
+    async fn history_requests_carry_the_marker_and_a_budget_refusal_holds_only_history() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = socket.read(&mut buffer).await.unwrap();
+                assert!(read > 0);
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let body = r#"{"detail":{"code":"historical_admission_paused","details":{"reason":"import_budget_reached"}}}"#;
+            let response = format!(
+                "HTTP/1.1 503 Service Unavailable\r\nretry-after: 600\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&request).to_ascii_lowercase()
+        });
+        let config = crate::config::ShipperConfig {
+            api_url: format!("http://{address}"),
+            ..Default::default()
+        };
+        let live = super::ShipperClient::with_compression(
+            &config,
+            crate::pipeline::compressor::CompressionAlgo::Gzip,
+        )
+        .unwrap();
+        let history = live.for_history_import();
+        crate::import_history::clear_hold();
+        let result = history
+            .ship_storage_v2_body(
+                crate::storage_v2_wire::STORAGE_V2_ENVELOPES_PATH,
+                "repair",
+                b"{}".to_vec(),
+                crate::storage_v2_wire::StorageV2BodyEncoding::Identity,
+                "envelope",
+                Some(Duration::from_secs(5)),
+            )
+            .await;
+        assert!(result.is_err());
+        let request = server.await.unwrap();
+        assert!(
+            request.contains("x-longhouse-import: history\r\n"),
+            "{request}"
+        );
+        // Process-wide, so a hold set by one history job gates them all.
+        let hold = crate::import_history::hold_remaining().expect("refusal holds history");
+        assert!(hold > Duration::from_secs(590) && hold <= Duration::from_secs(600));
+        // A refusal's Retry-After is capped at one hour.
+        let mut headers = HeaderMap::new();
+        headers.insert("Retry-After", HeaderValue::from_static("86400"));
+        live.note_rejection("lane", 503, &headers, "import_budget_reached");
+        let capped = crate::import_history::hold_remaining().unwrap();
+        assert!(capped <= crate::import_history::MAX_BUDGET_HOLD);
+        assert!(capped > Duration::from_secs(3000));
+        crate::import_history::clear_hold();
     }
 
     #[test]

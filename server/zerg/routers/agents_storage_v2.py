@@ -166,6 +166,13 @@ def _storage_pause_message(decision) -> str:
             "New session history is paused and existing sessions stay readable. "
             "Ask the operator to raise the limit, or move to a machine you own."
         )
+    if decision.reason == "import_budget_reached":
+        used = _gib(decision.stored_bytes)
+        limit = _gib(decision.stored_ceiling_bytes)
+        return (
+            f"Older history has filled the share of storage kept for importing ({used} of {limit}). "
+            "Sessions you start now keep syncing; the rest of your older history stays on your machine."
+        )
     if decision.reason in {"disk_watermark", "disk_sample_unavailable"}:
         return "The hosting disk is nearly full, so new session history is paused. Existing sessions stay readable."
     return "Historical storage work is paused; live traffic remains reserved."
@@ -200,7 +207,15 @@ def _raise_historical_storage_backpressure(decision, *, path: str, lane: str) ->
     )
 
 
-async def _admit_historical_storage(*, admitted_bytes: int, path: str, lane: str) -> None:
+def _is_history_import(request: Request, lane: str) -> bool:
+    """The Machine Agent marks backlog uploads of old sources; live work never is."""
+    from zerg.services.historical_admission import IMPORT_HEADER
+    from zerg.services.historical_admission import IMPORT_HEADER_VALUE
+
+    return lane == "repair" and request.headers.get(IMPORT_HEADER, "").strip().lower() == IMPORT_HEADER_VALUE
+
+
+async def _admit_historical_storage(*, admitted_bytes: int, path: str, lane: str, import_history: bool = False) -> None:
     from zerg.services.historical_admission import evaluate_historical_admission
     from zerg.services.historical_admission import tenant_stored_bytes_ceiling
     from zerg.services.storage_telemetry_snapshot import get_storage_telemetry_snapshot
@@ -214,6 +229,7 @@ async def _admit_historical_storage(*, admitted_bytes: int, path: str, lane: str
             snapshot.total_stored_bytes if not stored_ceiling_enabled or (snapshot.fresh and snapshot.last_error is None) else None
         ),
         enforce_byte_budget=lane == "repair",
+        import_history=import_history,
     )
     if not decision.admitted:
         _raise_historical_storage_backpressure(decision, path=path, lane=lane)
@@ -767,7 +783,12 @@ async def put_storage_v2_media(
                     "created": False,
                     "commit_seq": replay.get("commit_seq"),
                 }
-        await _admit_historical_storage(admitted_bytes=len(data), path="storage_v2_media", lane=lane)
+        await _admit_historical_storage(
+            admitted_bytes=len(data),
+            path="storage_v2_media",
+            lane=lane,
+            import_history=_is_history_import(request, lane),
+        )
         async with workers.admission(lane):
             sealed = await workers.seal_media(
                 MediaObjectSpec(media_hash=canonical_hash, mime_type=mime_type, data=data),
@@ -1428,6 +1449,7 @@ async def _commit_admitted_envelope(
             admitted_bytes=sum(len(record.data) for record in spec.records),
             path="storage_v2",
             lane=lane,
+            import_history=_is_history_import(request, lane),
         )
         timer.mark("storage_admission")
 

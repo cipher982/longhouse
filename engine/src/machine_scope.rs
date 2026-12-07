@@ -248,7 +248,7 @@ What should Longhouse import?\n\
   1) Nothing old: only sessions you start from now on (recommended)\n\
   2) Nothing old, plus the full history of project folders you name\n\
   3) Sessions since a date\n\
-  4) Everything on this computer"
+  4) Everything on this computer, newest first (a hosted workspace stops at its import limit and the rest stays here)"
     )?;
     let choice = ask(input, out, "Choice [1]: ")?;
     let mut scope = ImportScope::starting(now, "prompt");

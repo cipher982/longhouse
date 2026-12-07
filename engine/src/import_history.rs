@@ -1,0 +1,202 @@
+//! What counts as imported history, and what the Machine Agent does differently
+//! for it (control-plane `import-budget.md`).
+//!
+//! A source is history when its last write is more than a day old: it is being
+//! shipped because the machine was connected, not because a session is running.
+//! History differs from live work in three ways, all decided here and nowhere
+//! else:
+//!
+//! - its envelopes carry `X-Longhouse-Import: history`, so the Runtime Host can
+//!   stop them at the tenant's import budget while live work keeps the rest of
+//!   the plan's storage;
+//! - after the host says the budget is reached, history waits (`BudgetHold`)
+//!   instead of preparing and uploading envelopes that would be refused;
+//! - inline images are downscaled and recompressed before they leave the
+//!   machine (`media_redaction::ImageShrinkScope`), and the raw record that
+//!   carried the inline image is stored as its redacted line (below). The
+//!   source file is never written.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Request header that marks an envelope or media upload as imported history.
+pub const IMPORT_HEADER: &str = "X-Longhouse-Import";
+pub const IMPORT_HEADER_VALUE: &str = "history";
+/// The typed refusal code the Runtime Host answers a history request with once
+/// the import budget is spent.
+pub const BUDGET_REACHED_CODE: &str = "import_budget_reached";
+
+/// A source untouched for this long is history.
+const HISTORY_MIN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// Longest a budget hold lasts before the next probe, whatever the host asked.
+pub const MAX_BUDGET_HOLD: Duration = Duration::from_secs(60 * 60);
+
+/// When the budget hold ends, in Unix milliseconds; 0 when there is none. One
+/// per process because one Runtime Host serves it, and the heartbeat reads it
+/// to report the import as paused rather than importing.
+static BUDGET_HOLD_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+/// The host refused history because the import budget is spent: wait `wait`
+/// (at most [`MAX_BUDGET_HOLD`]) before asking again.
+pub fn hold_for(wait: Duration) {
+    let until = now_ms() + wait.min(MAX_BUDGET_HOLD).as_millis() as u64;
+    BUDGET_HOLD_UNTIL_MS.fetch_max(until, Ordering::Relaxed);
+}
+
+/// How much longer history must wait, if it must.
+pub fn hold_remaining() -> Option<Duration> {
+    let until = BUDGET_HOLD_UNTIL_MS.load(Ordering::Relaxed);
+    until
+        .checked_sub(now_ms())
+        .filter(|remaining| *remaining > 0)
+        .map(Duration::from_millis)
+}
+
+#[cfg(test)]
+pub fn clear_hold() {
+    BUDGET_HOLD_UNTIL_MS.store(0, Ordering::Relaxed);
+}
+
+/// Store each history record that carried an inline image as its redacted
+/// line: the line with every image replaced by its media reference, padded with
+/// spaces before the line terminator to the length of the source line.
+///
+/// The raw archive is byte-offset framed, so records must still cover the
+/// source range exactly; the padding keeps that true while the image bytes,
+/// which a raw copy would store at full size beside the media object, are gone.
+/// The result is the same JSON line the parser reads everywhere else, and the
+/// spaces compress to nothing. `redacted` is the parse's `source_lines`.
+pub fn redact_history_records(
+    records: &mut [crate::raw_records::RawRecord],
+    redacted: &[crate::pipeline::parser::ParsedSourceLine],
+) {
+    let by_offset: HashMap<u64, &str> = redacted
+        .iter()
+        .filter(|line| line.raw_line.contains("longhouse_media_ref:sha256="))
+        .map(|line| (line.source_offset, line.raw_line.as_str()))
+        .collect();
+    if by_offset.is_empty() {
+        return;
+    }
+    for record in records {
+        let Some(line) = by_offset.get(&record.range_start) else {
+            continue;
+        };
+        let body = record.bytes.strip_suffix(b"\n").unwrap_or(&record.bytes);
+        let body = body.strip_suffix(b"\r").unwrap_or(body);
+        let body_len = body.len();
+        if line.len() >= body_len || !record.bytes.ends_with(b"\n") {
+            continue;
+        }
+        let mut rewritten = Vec::with_capacity(record.bytes.len());
+        rewritten.extend_from_slice(line.as_bytes());
+        rewritten.resize(body_len, b' ');
+        rewritten.extend_from_slice(&record.bytes[body_len..]);
+        debug_assert_eq!(rewritten.len(), record.bytes.len());
+        record.bytes = rewritten;
+    }
+}
+
+/// Whether shipping `path` on `lane` is imported history. Only the backlog lane
+/// can be: live work is never held, shrunk or counted against the budget.
+pub fn is_history(lane: &str, path: &Path) -> bool {
+    lane == "repair" && source_age(path).is_some_and(|age| age >= HISTORY_MIN_AGE)
+}
+
+/// How long ago the source was last written. A compressed Codex rollout is
+/// known by the plain name it replaced, so that name is tried with `.zst`.
+fn source_age(path: &Path) -> Option<Duration> {
+    let modified = std::fs::metadata(path)
+        .or_else(|_| {
+            let mut compressed = path.as_os_str().to_owned();
+            compressed.push(".zst");
+            std::fs::metadata(compressed)
+        })
+        .ok()?
+        .modified()
+        .ok()?;
+    SystemTime::now().duration_since(modified).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::{File, FileTimes};
+
+    fn aged(dir: &Path, name: &str, age: Duration) -> std::path::PathBuf {
+        let path = dir.join(name);
+        let file = File::create(&path).unwrap();
+        file.set_times(FileTimes::new().set_modified(SystemTime::now() - age))
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn old_sources_on_the_backlog_lane_are_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = aged(dir.path(), "old.jsonl", Duration::from_secs(3 * 86_400));
+        let fresh = aged(dir.path(), "fresh.jsonl", Duration::from_secs(60));
+        assert!(is_history("repair", &old));
+        assert!(!is_history("repair", &fresh));
+        assert!(!is_history("live", &old), "live work is never history");
+    }
+
+    #[test]
+    fn a_compressed_rollout_is_judged_by_its_compressed_file() {
+        let dir = tempfile::tempdir().unwrap();
+        aged(
+            dir.path(),
+            "rollout.jsonl.zst",
+            Duration::from_secs(9 * 86_400),
+        );
+        assert!(is_history("repair", &dir.path().join("rollout.jsonl")));
+    }
+
+    #[test]
+    fn a_redacted_record_keeps_the_length_and_terminator_of_its_source_line() {
+        use crate::pipeline::parser::ParsedSourceLine;
+        use crate::raw_records::RawRecord;
+        let long = "x".repeat(900);
+        let original = format!("{{\"data\":\"{long}\"}}\r\n").into_bytes();
+        let untouched = b"{\"a\":1}\n".to_vec();
+        let mut records = vec![
+            RawRecord {
+                range_start: 0,
+                range_end: original.len() as u64,
+                bytes: original.clone(),
+            },
+            RawRecord {
+                range_start: original.len() as u64,
+                range_end: (original.len() + untouched.len()) as u64,
+                bytes: untouched.clone(),
+            },
+        ];
+        let redacted = vec![ParsedSourceLine {
+            source_offset: 0,
+            raw_line: "{\"data\":\"longhouse_media_ref:sha256=ab;mime=image/jpeg;bytes=1;original_chars=900\"}".into(),
+        }];
+        redact_history_records(&mut records, &redacted);
+        assert_eq!(records[0].bytes.len(), original.len());
+        assert!(records[0].bytes.ends_with(b"}  \r\n") || records[0].bytes.ends_with(b" \r\n"));
+        assert!(records[0]
+            .bytes
+            .starts_with(b"{\"data\":\"longhouse_media_ref:"));
+        assert_eq!(records[1].bytes, untouched);
+    }
+
+    #[test]
+    fn an_unreadable_source_is_not_history() {
+        assert!(!is_history(
+            "repair",
+            Path::new("/nonexistent/source.jsonl")
+        ));
+    }
+}

@@ -7541,6 +7541,107 @@ mod tests {
         );
     }
 
+    /// Imported history stores an inline image once, shrunk, as media: the raw
+    /// record is the redacted line padded to the source line's length, so the
+    /// byte-offset framing still covers the source range exactly.
+    #[test]
+    fn imported_history_stores_shrunk_media_and_a_padded_redacted_record() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let image = image::RgbImage::from_fn(1600, 1000, |x, y| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let noise = (state & 0x03) as u8;
+            image::Rgb([(x / 8) as u8 ^ noise, (y / 8) as u8 ^ noise, noise])
+        });
+        let mut png = Vec::new();
+        image::ImageEncoder::write_image(
+            image::codecs::png::PngEncoder::new(&mut png),
+            image.as_raw(),
+            1600,
+            1000,
+            image::ExtendedColorType::Rgb8,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join("019c638d-0000-0000-0000-000000000099.jsonl");
+        let session = "019c638d-0000-0000-0000-000000000099";
+        let line = |role: &str, content: String| {
+            format!(
+                "{{\"type\":\"{role}\",\"uuid\":\"u-{role}\",\"sessionId\":\"{session}\",\"timestamp\":\"2026-03-01T10:00:00Z\",\"cwd\":\"/work\",\"message\":{{\"role\":\"{role}\",\"content\":{content}}}}}\n"
+            )
+        };
+        let with_image = line(
+            "user",
+            format!(
+                "[{{\"type\":\"image\",\"source\":{{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"{}\"}}}},{{\"type\":\"text\",\"text\":\"look\"}}]",
+                BASE64_STANDARD.encode(&png)
+            ),
+        );
+        let plain = line(
+            "assistant",
+            "[{\"type\":\"text\",\"text\":\"ok\"}]".to_string(),
+        );
+        let source = format!("{with_image}{plain}").into_bytes();
+        fs::write(&path, &source).unwrap();
+
+        let prepare = |shrink: bool, state: &str| {
+            let _scope = crate::media_redaction::ImageShrinkScope::enter(shrink);
+            let mut conn = open_db(Some(&dir.path().join(state))).unwrap();
+            prepare_next_envelope(&mut conn, &capabilities(), &path, "claude", None)
+                .unwrap()
+                .unwrap()
+        };
+
+        let live = prepare(false, "live.db");
+        assert_eq!(
+            live.envelope.records[0].bytes().unwrap(),
+            source[..with_image.len()].to_vec()
+        );
+        assert_eq!(live.media_objects[0].bytes, png);
+
+        let history = prepare(true, "history.db");
+        let records: Vec<Vec<u8>> = history
+            .envelope
+            .records
+            .iter()
+            .map(|record| record.bytes().unwrap())
+            .collect();
+        assert_eq!(
+            records.concat().len(),
+            source.len(),
+            "records still cover the source range"
+        );
+        assert_eq!(history.envelope.range_end, source.len() as u64);
+        assert_eq!(
+            records[1],
+            source[with_image.len()..].to_vec(),
+            "a line with no image is untouched"
+        );
+        let rewritten = String::from_utf8(records[0].clone()).unwrap();
+        assert!(rewritten.contains("longhouse_media_ref:sha256="));
+        assert!(!rewritten.contains(&BASE64_STANDARD.encode(&png)[..200]));
+        assert!(rewritten.ends_with(" \n"));
+        serde_json::from_str::<serde_json::Value>(rewritten.trim_end())
+            .expect("still one JSON line");
+        assert_eq!(history.media_objects.len(), 1);
+        let media = &history.media_objects[0];
+        assert_eq!(media.mime_type, "image/jpeg");
+        assert!(media.bytes.len() * 4 < png.len());
+        assert!(
+            rewritten.contains(&media.sha256),
+            "the record names the stored media"
+        );
+        assert_ne!(
+            history.envelope.records[0].bytes().unwrap(),
+            live.envelope.records[0].bytes().unwrap()
+        );
+        // The anchor and the source file are the source's own bytes.
+        assert_eq!(fs::read(&path).unwrap(), source);
+    }
+
     #[test]
     fn media_is_declared_without_changing_exact_provider_bytes() {
         let dir = tempfile::tempdir().unwrap();

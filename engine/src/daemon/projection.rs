@@ -254,7 +254,10 @@ pub(super) fn build_local_status_projection_with_omp(
     );
     payload.history_import.apply_runtime_state(
         is_offline,
-        payload.archive_backlog.mode == "paused",
+        // Imported history waiting on the tenant's import budget is not
+        // moving data either; the host must not read it as an import to yield to.
+        payload.archive_backlog.mode == "paused"
+            || crate::import_history::hold_remaining().is_some(),
         background_active,
     );
     let now = chrono::Utc::now();

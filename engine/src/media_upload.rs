@@ -57,7 +57,7 @@ pub struct DerivedPreview {
 const MAX_DECODE_EDGE: u32 = 20_000;
 const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
 
-fn decode_limits() -> image::Limits {
+pub(crate) fn decode_limits() -> image::Limits {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_DECODE_EDGE);
     limits.max_image_height = Some(MAX_DECODE_EDGE);
@@ -69,7 +69,7 @@ fn decode_limits() -> image::Limits {
 ///
 /// Most of what users paste is a screenshot with transparency, and `to_rgb8`
 /// discards alpha by ignoring it, which renders those as black smears.
-fn flatten_onto_white(image: &image::DynamicImage) -> image::RgbImage {
+pub(crate) fn flatten_onto_white(image: &image::DynamicImage) -> image::RgbImage {
     let rgba = image.to_rgba8();
     let mut rgb = image::RgbImage::new(rgba.width(), rgba.height());
     for (x, y, pixel) in rgba.enumerate_pixels() {

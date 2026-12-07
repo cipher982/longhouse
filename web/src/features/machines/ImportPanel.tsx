@@ -14,6 +14,10 @@ export function importStateLine(item: MachineImportStatus): string {
       const left = item.eta_seconds != null ? `${formatEta(item.eta_seconds)} left` : "Estimating the time left";
       return item.bytes_remaining != null ? `${formatBytes(item.bytes_remaining)} to go · ${left}` : left;
     }
+    case "limit_reached": {
+      const left = item.bytes_remaining ? `The other ${formatBytes(item.bytes_remaining)} of older history` : "Older history";
+      return `${left} stays on ${item.machine_name}, so there is room for your new sessions. They keep syncing as you work.`;
+    }
     case "waiting_for_machine": {
       const seen = item.last_seen_at ? ` Last heard from ${relativeTime(item.last_seen_at)}.` : "";
       return `${item.machine_name} is asleep or offline. The import picks up where it stopped when it is back.${seen}`;
@@ -74,14 +78,22 @@ function MachineImport({ item }: { item: MachineImportStatus }) {
 export default function ImportPanel({ variant = "page" }: { variant?: "page" | "inline" }) {
   const { data } = useImportStatus();
   if (!data?.active) return null;
-  const machines = data.machines.filter((item) => item.state !== "current" && item.state !== "unknown");
+  // A spent budget is settled, not in progress: the Machines page says so, the timeline stays quiet.
+  const machines = data.machines.filter(
+    (item) => item.state !== "current" && item.state !== "unknown" && (variant === "page" || item.state !== "limit_reached"),
+  );
   if (machines.length === 0) return null;
   // The timeline already says when search is behind; the Machines page does not.
   const search = variant === "page" ? indexingLine(data.indexing) : null;
+  const settled = machines.every((item) => item.state === "limit_reached");
   return (
     <section className={`import-panel import-panel--${variant}`} role="status" aria-label="History import" data-testid="import-panel">
-      <h2 className="import-title">Importing your history</h2>
-      <p className="import-sub">Your newest sessions are already here and open normally. Older ones fill in behind them.</p>
+      <h2 className="import-title">{settled ? "Your newest history is imported" : "Importing your history"}</h2>
+      <p className="import-sub">
+        {settled
+          ? "Your recent sessions are here and open normally."
+          : "Your newest sessions are already here and open normally. Older ones fill in behind them."}
+      </p>
       <ul className="import-machines">
         {machines.map((item) => (
           <MachineImport key={item.device_id} item={item} />

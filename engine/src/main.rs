@@ -64,6 +64,7 @@ mod heartbeat;
 mod helm_control;
 mod hook_outbox;
 mod host_link;
+mod import_history;
 mod import_scope;
 mod input_attachments;
 mod input_identity;

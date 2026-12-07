@@ -52,6 +52,22 @@ pub(crate) async fn ship_next_envelope_or_hold(
     lane: &str,
     request_timeout: Duration,
 ) -> Result<FileShipNext> {
+    // Imported history waits once the Runtime Host has said the tenant's import
+    // budget is spent, and only when it has bytes to send: a finished source is
+    // current, not held.
+    let history = crate::import_history::is_history(lane, path);
+    let history_client;
+    let client = if history {
+        if let Some(wait) = crate::import_history::hold_remaining() {
+            if history_has_unshipped_bytes(conn, provider, path) {
+                return Ok(FileShipNext::Held(wait));
+            }
+        }
+        history_client = client.for_history_import();
+        &history_client
+    } else {
+        client
+    };
     // A source this machine never shipped may already be on the host (reinstall,
     // migration, wiped state): continue its epoch instead of replaying the file.
     adopt_host_epoch_if_unshipped(conn, client, capabilities, path, provider, request_timeout)
@@ -62,21 +78,40 @@ pub(crate) async fn ship_next_envelope_or_hold(
         BACKLOG_TARGET_BATCH_BYTES
     };
     let mut hold = None;
-    let Some(prepared) = preparation_result(prepare_next_envelope_or_hold(
-        conn,
-        capabilities,
-        path,
-        provider,
-        session_id_override,
-        maximum_batch_bytes,
-        &mut hold,
-    ))?
-    else {
+    let prepared = {
+        // Images in imported history are shrunk here, once, before they are
+        // hashed, stored in the outbox or uploaded. No `.await` in this scope.
+        let _shrink = crate::media_redaction::ImageShrinkScope::enter(history);
+        preparation_result(prepare_next_envelope_or_hold(
+            conn,
+            capabilities,
+            path,
+            provider,
+            session_id_override,
+            maximum_batch_bytes,
+            &mut hold,
+        ))?
+    };
+    let Some(prepared) = prepared else {
         return Ok(hold.map_or(FileShipNext::Current, FileShipNext::Held));
     };
     ship_prepared_envelope(conn, client, capabilities, prepared, lane, request_timeout)
         .await
         .map(FileShipNext::Shipped)
+}
+
+/// Whether a history source still has bytes to send. Unknown counts as yes: an
+/// unreadable plain name is a compressed rollout, which `is_history` found.
+fn history_has_unshipped_bytes(conn: &Connection, provider: &str, path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return true;
+    };
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    match durable_lane_position(conn, provider, &canonical.to_string_lossy()) {
+        Ok(Some(position)) => metadata.len() > position,
+        Ok(None) => metadata.len() > 0,
+        Err(_) => true,
+    }
 }
 
 pub(crate) async fn ship_prepared_envelope(

@@ -73,6 +73,7 @@ def machine_import_status(
     *,
     machine_name: str,
     owner_id: int,
+    budget_reached: bool = False,
 ) -> MachineImportStatus:
     history: HistoryImportSnapshot = item.history_import
     inventory, progress = history.inventory, history.progress
@@ -87,6 +88,10 @@ def machine_import_status(
     # A machine that stopped reporting is not shipping, whatever its last report said.
     away = item.is_stale or item.is_offline
     state = _state(history.state, away=away)
+    if budget_reached and state in {"running", "paused", "backpressured"} and remaining:
+        # The Machine Agent holds history once the host stops it at the import
+        # budget, and reports that as paused; here the host knows why.
+        state = "limit_reached"
     if state != "running":
         rate = None
     eta = int(remaining / rate) if rate and rate > 0 and remaining else None
@@ -139,16 +144,35 @@ def _last_error(item: MachineTransportHealthSummary, state: str) -> str | None:
     return None
 
 
+def _import_budget_reached() -> bool:
+    """Whether this tenant's stored bytes have reached the import budget."""
+    from zerg.services.historical_admission import import_budget_bytes
+    from zerg.services.storage_telemetry_snapshot import get_storage_telemetry_snapshot
+
+    budget = import_budget_bytes()
+    if budget <= 0:
+        return False
+    snapshot = get_storage_telemetry_snapshot()
+    stored = snapshot.total_stored_bytes if snapshot.fresh and snapshot.last_error is None else None
+    return stored is not None and stored >= budget
+
+
 def build_import_status(*, owner_id: int, indexing: dict[str, Any] | None) -> ImportStatusResponse:
     enrollments = enrolled_machines(owner_id).get("enrollments", [])
     directory = build_machines_directory(owner_id=owner_id, enrollments=enrollments)
     names = {
         entry.to_response()["device_id"]: entry.to_response().get("machine_name") or entry.to_response()["device_id"] for entry in directory
     }
+    budget_reached = _import_budget_reached()
     heartbeats = machine_heartbeats(owner_id=owner_id, device_id=None, recent_after=None, limit=100)
     summaries, _total = machine_transport_health_from_catalog_rows(heartbeats.get("heartbeats", []), limit=100)
     machines = [
-        machine_import_status(item, machine_name=str(names.get(item.device_id) or item.device_id), owner_id=owner_id)
+        machine_import_status(
+            item,
+            machine_name=str(names.get(item.device_id) or item.device_id),
+            owner_id=owner_id,
+            budget_reached=budget_reached,
+        )
         for item in summaries
         if item.device_id in names
     ]

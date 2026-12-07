@@ -116,3 +116,37 @@ def test_legacy_archive_can_skip_storage_ceiling_but_keeps_disk_watermark(monkey
     )
 
     assert decision.admitted is True
+
+
+def test_import_budget_stops_history_below_the_ceiling_live_work_keeps_the_rest(monkeypatch, tmp_path):
+    admission.reset_historical_admission_for_tests()
+    monkeypatch.setenv("LONGHOUSE_HISTORICAL_MIN_FREE_BYTES", "0")
+    monkeypatch.setenv("LONGHOUSE_HISTORICAL_MIN_FREE_RATIO", "0")
+    monkeypatch.setenv("LONGHOUSE_TENANT_STORED_BYTES_CEILING", "1000")
+    monkeypatch.setattr(admission.shutil, "disk_usage", lambda _path: _disk_usage(free=900))
+
+    assert admission.import_budget_bytes() == 500
+
+    def decide(stored: int, *, history: bool):
+        return admission.evaluate_historical_admission(
+            root=tmp_path, admitted_bytes=10, stored_bytes=stored, enforce_byte_budget=False, import_history=history
+        )
+
+    assert decide(499, history=True).admitted is True
+    at_budget = decide(500, history=True)
+    assert (at_budget.admitted, at_budget.reason, at_budget.retry_after_seconds) == (False, "import_budget_reached", 900)
+    assert at_budget.stored_ceiling_bytes == 500
+    # The same stored bytes do not stop live work, which has the whole ceiling.
+    assert decide(500, history=False).admitted is True
+    assert decide(999, history=False).admitted is True
+    assert decide(1000, history=False).reason == "stored_byte_ceiling"
+
+
+def test_import_budget_override_and_no_ceiling(monkeypatch):
+    monkeypatch.delenv("LONGHOUSE_TENANT_STORED_BYTES_CEILING", raising=False)
+    monkeypatch.setenv("LONGHOUSE_IMPORT_BUDGET_BYTES", "300")
+    assert admission.import_budget_bytes() == 0, "a tenant with no ceiling has no import budget"
+    monkeypatch.setenv("LONGHOUSE_TENANT_STORED_BYTES_CEILING", "1000")
+    assert admission.import_budget_bytes() == 300
+    monkeypatch.setenv("LONGHOUSE_IMPORT_BUDGET_BYTES", "5000")
+    assert admission.import_budget_bytes() == 1000, "never above the ceiling"

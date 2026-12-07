@@ -1579,6 +1579,39 @@ async def test_storage_v2_media_must_be_durable_before_complete_receipt(monkeypa
             assert live_upload.headers["X-Longhouse-Storage-Lane"] == "live"
             monkeypatch.delenv("LONGHOUSE_TENANT_STORED_BYTES_CEILING")
 
+            # Imported history stops at the import budget, half the ceiling by
+            # default; live work and unmarked repair traffic keep the rest.
+            import zerg.services.storage_telemetry_snapshot as telemetry
+
+            with monkeypatch.context() as budget_patch:
+                budget_patch.setenv("LONGHOUSE_TENANT_STORED_BYTES_CEILING", "1000")
+                budget_patch.setattr(
+                    telemetry,
+                    "get_storage_telemetry_snapshot",
+                    lambda: SimpleNamespace(fresh=True, last_error=None, total_stored_bytes=600),
+                )
+                budget_bytes = b"history-stops-at-the-import-budget"
+                budget_hash = hashlib.sha256(budget_bytes).hexdigest()
+                history_headers = {
+                    "Content-Type": "image/png",
+                    "X-Longhouse-Storage-Lane": "repair",
+                    "X-Longhouse-Import": "history",
+                }
+                refused_history = await client.put(f"/agents/storage/v2/media/{budget_hash}", content=budget_bytes, headers=history_headers)
+                assert refused_history.status_code == 503, refused_history.text
+                refusal = refused_history.json()["detail"]
+                assert refusal["code"] == "historical_admission_paused"
+                assert refusal["details"]["reason"] == "import_budget_reached"
+                assert refusal["details"]["stored_ceiling_bytes"] == 500
+                assert refused_history.headers["Retry-After"] == "900"
+                for lane, extra in (("live", {"X-Longhouse-Import": "history"}), ("repair", {})):
+                    allowed = await client.put(
+                        f"/agents/storage/v2/media/{budget_hash}",
+                        content=budget_bytes,
+                        headers={"Content-Type": "image/png", "X-Longhouse-Storage-Lane": lane, **extra},
+                    )
+                    assert allowed.status_code == 200, (lane, allowed.text)
+
             alias_claim = await client.post(
                 "/agents/storage/v2/media/claims",
                 json={

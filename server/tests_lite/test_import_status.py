@@ -165,6 +165,24 @@ def test_paused_blocked_and_backpressured_each_have_their_own_word(pinned):
     assert (blocked.state, blocked.last_error) == ("blocked", "source_unreadable")
 
 
+def test_a_spent_import_budget_is_its_own_state_and_only_while_history_remains(pinned, monkeypatch):
+    at = pinned - timedelta(seconds=30)
+    (held,), _ = machine_transport_health_from_catalog_rows(
+        [_row("a", at, history_import(state="paused", shipped_bytes=GIB))], stale_after_seconds=3600
+    )
+    limited = import_status.machine_import_status(held, machine_name="cinder", owner_id=1, budget_reached=True)
+    assert limited.state == "limit_reached"
+    assert limited.bytes_remaining and limited.bytes_remaining > 0
+    assert limited.rate_bytes_per_second is None
+    # Budget not spent: a paused import stays paused.
+    assert _status(_row("b", at, history_import(state="paused", shipped_bytes=GIB)), now=pinned).state == "paused"
+    # Nothing left on the machine: the import is current whatever the budget says.
+    (done,), _ = machine_transport_health_from_catalog_rows(
+        [_row("c", at, history_import(state="current", shipped_bytes=TOTAL_BYTES))], stale_after_seconds=3600
+    )
+    assert import_status.machine_import_status(done, machine_name="cinder", owner_id=1, budget_reached=True).state == "current"
+
+
 def test_current_import_is_finished_and_carries_no_rate_or_error(pinned):
     done = _status(
         _row(

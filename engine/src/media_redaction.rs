@@ -23,6 +23,92 @@ use std::path::PathBuf;
 pub const INLINE_IMAGE_DATA_URL_REDACT_THRESHOLD_CHARS: usize = 512;
 
 const DATA_IMAGE_PREFIX: &str = "data:image/";
+
+// Imported history shrinks its images; live work never does (see
+// `import_history`). The parser reaches `media_redaction` through many
+// call sites, so the decision rides a thread-local scope, as the parser's
+// fallback clock does, rather than a parameter on every one of them.
+thread_local! {
+    static SHRINK_IMPORTED_IMAGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While alive, images redacted on this thread are downscaled and recompressed.
+/// Never hold one across an `.await`.
+pub struct ImageShrinkScope {
+    previous: bool,
+}
+
+impl ImageShrinkScope {
+    pub fn enter(enabled: bool) -> Self {
+        Self {
+            previous: SHRINK_IMPORTED_IMAGES.with(|cell| cell.replace(enabled)),
+        }
+    }
+}
+
+impl Drop for ImageShrinkScope {
+    fn drop(&mut self) {
+        SHRINK_IMPORTED_IMAGES.with(|cell| cell.set(self.previous));
+    }
+}
+
+/// Whether this thread is currently preparing imported history.
+pub fn shrinking_imported_images() -> bool {
+    SHRINK_IMPORTED_IMAGES.with(|cell| cell.get())
+}
+
+/// Smaller images are already cheap to store.
+pub const SHRINK_MIN_BYTES: usize = 150 * 1024;
+/// Longest edge kept. Measured on 383 unique images from real Claude sessions:
+/// 1280 px at JPEG quality 75 left 45% of the bytes of JPEG sources and 28% of
+/// PNG sources; Claude's own vision input tops out near 1568 px.
+pub const SHRINK_MAX_EDGE: u32 = 1280;
+pub const SHRINK_JPEG_QUALITY: u8 = 75;
+/// A result is kept only when it saves at least a tenth.
+const SHRINK_KEEP_PERCENT: usize = 90;
+
+/// A smaller JPEG standing in for a large image, or the original when it cannot
+/// be made smaller. GIFs are left alone (they may be animated). Transparency is
+/// flattened onto white, as the timeline previews do. Anything that does not
+/// decode within the bounds `media_upload` applies to previews is kept as is.
+pub fn shrink_imported_image(bytes: Vec<u8>, mime_type: &'static str) -> (Vec<u8>, &'static str) {
+    use image::codecs::jpeg::JpegEncoder;
+    use image::ImageEncoder;
+    if bytes.len() < SHRINK_MIN_BYTES || mime_type == "image/gif" {
+        return (bytes, mime_type);
+    }
+    let shrunk = (|| {
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .ok()?;
+        reader.limits(crate::media_upload::decode_limits());
+        let decoded = reader.decode().ok()?;
+        let resized = if decoded.width().max(decoded.height()) > SHRINK_MAX_EDGE {
+            decoded.resize(
+                SHRINK_MAX_EDGE,
+                SHRINK_MAX_EDGE,
+                image::imageops::FilterType::Triangle,
+            )
+        } else {
+            decoded
+        };
+        let flat = crate::media_upload::flatten_onto_white(&resized);
+        let mut out = Vec::new();
+        JpegEncoder::new_with_quality(&mut out, SHRINK_JPEG_QUALITY)
+            .write_image(
+                flat.as_raw(),
+                flat.width(),
+                flat.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .ok()?;
+        (out.len() * 100 < bytes.len() * SHRINK_KEEP_PERCENT).then_some(out)
+    })();
+    match shrunk {
+        Some(out) => (out, "image/jpeg"),
+        None => (bytes, mime_type),
+    }
+}
 const BASE64_MARKER: &str = ";base64,";
 /// Pi and OMP reference a pasted image by content digest instead of inlining it.
 const PI_BLOB_PREFIX: &str = "blob:sha256:";
@@ -105,6 +191,11 @@ fn media_redaction(
     mime_type: &'static str,
     original_chars: usize,
 ) -> InlineImageRedaction {
+    let (bytes, mime_type) = if shrinking_imported_images() {
+        shrink_imported_image(bytes, mime_type)
+    } else {
+        (bytes, mime_type)
+    };
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
     let placeholder = format!(
         "longhouse_media_ref:sha256={sha256};mime={mime_type};bytes={};original_chars={original_chars}",
@@ -479,6 +570,7 @@ fn find_json_string_end(raw: &str, start: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::ImageEncoder;
 
     #[test]
     fn redacts_large_data_image_url_with_sha_placeholder() {
@@ -499,6 +591,90 @@ mod tests {
             .placeholder
             .contains(&format!(";original_chars={}", url.len())));
         assert!(!redaction.placeholder.contains(&data));
+    }
+
+    /// A noisy 2400x1600 PNG: large enough to shrink, and incompressible enough
+    /// that the PNG is far bigger than any JPEG of it.
+    fn big_png() -> Vec<u8> {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let image = image::RgbImage::from_fn(2400, 1600, |x, y| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let noise = (state & 0x1f) as u8;
+            image::Rgb([
+                ((x / 8) as u8).wrapping_add(noise),
+                ((y / 8) as u8).wrapping_add(noise),
+                noise,
+            ])
+        });
+        let mut out = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut out)
+            .write_image(image.as_raw(), 2400, 1600, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn imported_history_shrinks_large_images_and_live_work_does_not() {
+        let png = big_png();
+        assert!(png.len() > SHRINK_MIN_BYTES);
+        let url = format!(
+            "data:image/png;base64,{}",
+            general_purpose::STANDARD.encode(&png)
+        );
+
+        let live = redact_inline_image_data_url(&url).unwrap();
+        assert_eq!(live.bytes, png, "live work keeps every byte");
+        assert_eq!(live.mime_type, "image/png");
+
+        let shrunk = {
+            let _scope = ImageShrinkScope::enter(true);
+            redact_inline_image_data_url(&url).unwrap()
+        };
+        assert_eq!(shrunk.mime_type, "image/jpeg");
+        assert!(
+            shrunk.bytes.len() * 4 < png.len(),
+            "{} vs {}",
+            shrunk.bytes.len(),
+            png.len()
+        );
+        assert_eq!(shrunk.byte_size, shrunk.bytes.len());
+        assert_eq!(
+            shrunk.sha256,
+            format!("{:x}", Sha256::digest(&shrunk.bytes))
+        );
+        assert!(shrunk.placeholder.contains(";mime=image/jpeg;"));
+        assert_eq!(
+            shrunk.original_chars,
+            url.len(),
+            "the line records what the source held"
+        );
+        let decoded = image::load_from_memory(&shrunk.bytes).unwrap();
+        assert_eq!(decoded.width().max(decoded.height()), SHRINK_MAX_EDGE);
+
+        let again = redact_inline_image_data_url(&url).unwrap();
+        assert_eq!(again.bytes, png, "the scope ends with its guard");
+    }
+
+    #[test]
+    fn shrink_keeps_what_it_cannot_improve() {
+        let _scope = ImageShrinkScope::enter(true);
+        let small = vec![9u8; 4096];
+        assert_eq!(
+            shrink_imported_image(small.clone(), "image/png"),
+            (small, "image/png")
+        );
+        let garbage = vec![0xffu8; SHRINK_MIN_BYTES + 1];
+        assert_eq!(
+            shrink_imported_image(garbage.clone(), "image/jpeg"),
+            (garbage.clone(), "image/jpeg"),
+            "undecodable bytes stay as they are"
+        );
+        assert_eq!(
+            shrink_imported_image(garbage.clone(), "image/gif").1,
+            "image/gif"
+        );
     }
 
     #[test]

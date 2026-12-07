@@ -780,6 +780,17 @@ fn prepare_file_envelope(
             }
         }
     }
+    if crate::media_redaction::shrinking_imported_images()
+        && framing == RawSourceFraming::LfDelimited
+    {
+        // Imported history stores its inline images once, as shrunk media
+        // objects, not again inside the raw record. The anchor above was taken
+        // from the source's own bytes.
+        crate::import_history::redact_history_records(
+            &mut raw_batch.records,
+            &parse_result.source_lines,
+        );
+    }
     let raw_bytes: Vec<Vec<u8>> = raw_batch
         .records
         .iter()

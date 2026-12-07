@@ -104,4 +104,27 @@ describe("ImportPanel", () => {
     await vi.waitFor(() => expect(api.getImportStatus).toHaveBeenCalled());
     expect(container).toBeEmptyDOMElement();
   });
+
+  it("says older history stays on the machine once the import budget is spent", async () => {
+    api.getImportStatus.mockResolvedValue(
+      status([machine({ state: "limit_reached", bytes_remaining: 9 * GB, rate_bytes_per_second: null, eta_seconds: null })]),
+    );
+    renderPanel();
+    const row = await screen.findByTestId("import-machine-cinder");
+    expect(within(row).getByText(/The other 9\.0 GB of older history stays on cinder/)).toBeTruthy();
+    expect(screen.getByText("Your newest history is imported")).toBeTruthy();
+    expect(screen.queryByText(/left/)).toBeNull();
+  });
+
+  it("stays out of the timeline once the import budget is spent", async () => {
+    api.getImportStatus.mockResolvedValue(status([machine({ state: "limit_reached", bytes_remaining: 9 * GB })]));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ImportPanel variant="inline" />
+      </QueryClientProvider>,
+    );
+    await vi.waitFor(() => expect(api.getImportStatus).toHaveBeenCalled());
+    expect(screen.queryByTestId("import-panel")).toBeNull();
+  });
 });
