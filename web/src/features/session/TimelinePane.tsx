@@ -2390,17 +2390,18 @@ export const TimelinePane = memo(function TimelinePane({
     };
 
     // Where each send stands, as the index of the row it goes before. A settled
-    // send stands among the saved rows by time, and before the live rows when
-    // it is newer than all of them; a send on its way stands among the live
+    // send stands among the rows by time, live ones included: placed above
+    // all live rows, a send sat over replies that came before it whenever the
+    // saved rows lag the live ones. A send on its way stands among the live
     // rows (tailPosition).
     const splits = new Map<number, OutboxEntry[]>();
     const put = (at: number, entry: OutboxEntry) => splits.set(at, [...(splits.get(at) ?? []), entry]);
     let next = 0;
-    for (let i = 0; i < livePreviewStart && next < placedOutbox.length; i++) {
+    for (let i = 0; i < filteredItems.length && next < placedOutbox.length; i++) {
       const itemMs = timelineItemTimeMs(filteredItems[i]);
       while (next < placedOutbox.length && outboxTimeMs(placedOutbox[next]) < itemMs) put(i, placedOutbox[next++]);
     }
-    while (next < placedOutbox.length) put(livePreviewStart, placedOutbox[next++]);
+    while (next < placedOutbox.length) put(filteredItems.length, placedOutbox[next++]);
     for (const entry of tailOutbox) put(livePreviewStart + tailPosition(entry), entry);
 
     const cuts = [...splits.keys()].filter((at) => at < filteredItems.length).sort((x, y) => x - y);
