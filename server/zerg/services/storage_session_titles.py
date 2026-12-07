@@ -167,6 +167,19 @@ def _is_dependency_auth_failure(exc: Exception) -> bool:
 def _dependency_failure_class(exc: Exception) -> str | None:
     """Classify failures shared by every title obligation using this binding."""
 
+    from zerg.services.title_generator import TitleRelayError
+
+    if isinstance(exc, TitleRelayError):
+        # The relay answers 422 only for this session's text; 401/403 mean this
+        # tenant's secret or workspace is refused; anything else (control plane
+        # down, quota, provider outage, an unexpected status during a rollout)
+        # is shared by every session, so it parks the queue instead of spending
+        # row attempts.
+        if exc.status_code == 422:
+            return None
+        if exc.status_code in {401, 403}:
+            return "authentication"
+        return "availability"
     if _is_dependency_auth_failure(exc):
         return "authentication"
     status_code = getattr(exc, "status_code", None)
@@ -304,7 +317,10 @@ async def generate_storage_session_title(candidate: dict[str, Any]) -> bool:
         failure_scope = "row"
         title = sanitize_timeline_title(raw_title, max_words=7)
         if not title:
-            raise ValueError("empty_model_response")
+            # empty_model_response retries without limit (a flaky model). A relay
+            # title Longhouse rejects (a bare path) would be rejected again, so it
+            # spends the bounded row budget instead.
+            raise ValueError("relay_title_rejected" if raw_title and get_settings().title_relay_enabled else "empty_model_response")
         failure_scope = "catalog"
         result = await _catalog_call(
             "storage.session.title.complete.v2",
