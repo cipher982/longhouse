@@ -1030,6 +1030,10 @@ class MockHandler(BaseHTTPRequestHandler):
                 else:
                     self._gemini(payload, model, stream=method == "streamGenerateContent")
                 return
+        except TimeoutError as exc:
+            print(f"POST {path} -> 504 {exc}", flush=True)
+            self._send_json(504, {"error": {"message": str(exc), "type": "gate_timeout"}})
+            return
         except ValueError as exc:
             print(f"POST {path} -> 400 {exc}", flush=True)
             self._send_json(400, {"error": {"message": str(exc), "type": "invalid_request_error"}})
@@ -1933,7 +1937,7 @@ class ThreadedServer(ThreadingHTTPServer):
         self.dump_dir = dump_dir
         self.gate_dir = gate_dir
         if self.gate_dir is not None and self.gate_dir.is_dir():
-            for existing_gate in self.gate_dir.iterdir():
+            for existing_gate in self.gate_dir.glob("*.gate"):
                 if existing_gate.is_file():
                     existing_gate.unlink(missing_ok=True)
         self.log_all_frames = log_all_frames  # also log unpaced frames (a tool call's arguments), for harnesses that time them
@@ -1958,6 +1962,11 @@ class ThreadedServer(ThreadingHTTPServer):
                 self._gates[name] = ev
             return ev
 
+    def _gate_marker_path(self, name: str) -> Path | None:
+        if self.gate_dir is None:
+            return None
+        return self.gate_dir / f"{name}.gate"
+
     def open_gate(self, name: str) -> None:
         ev = self._gate_event(name)
         now = time.monotonic()
@@ -1966,21 +1975,25 @@ class ThreadedServer(ThreadingHTTPServer):
             ev.set()
             if not already:
                 self._gate_events.append({"gate": name, "action": "open", "t": now})
-        if self.gate_dir is not None:
-            self.gate_dir.mkdir(parents=True, exist_ok=True)
-            marker = self.gate_dir / name
-            if not marker.exists():
-                marker.write_text("open\n", encoding="ascii")
+            marker = self._gate_marker_path(name)
+            if marker is not None and not marker.exists():
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                tmp = marker.with_name(f".{marker.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+                tmp.write_text("open\n", encoding="ascii")
+                os.replace(tmp, marker)
 
     def wait_gate(self, name: str, *, timeout_s: float = 30.0) -> None:
         ev = self._gate_event(name)
         deadline = time.monotonic() + timeout_s
         while not ev.is_set():
-            if self.gate_dir is not None and (self.gate_dir / name).is_file():
+            marker = self._gate_marker_path(name)
+            if marker is not None and marker.is_file():
                 self.open_gate(name)
                 break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                with self._gate_lock:
+                    self._gate_events.append({"gate": name, "action": "timeout", "t": time.monotonic()})
                 raise TimeoutError(f"scripted model timed out waiting on gate {name!r} after {timeout_s:.1f}s")
             ev.wait(timeout=min(0.05, remaining))
         with self._gate_lock:

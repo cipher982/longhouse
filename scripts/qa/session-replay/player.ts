@@ -101,7 +101,12 @@ export class Player {
       this.subagents = structuredClone(tape.subagents);
     }
     const p = this.workspace.projection;
-    p.items.push(...tape.before);
+    const isSnapshotTape = tape.steps.some((entry) => entry.step.kind === "workspace_snapshot");
+    if (isSnapshotTape) {
+      p.items = [...tape.before];
+    } else {
+      p.items.push(...tape.before);
+    }
     p.generation_id = "gen-replay";
     p.head_session_id ??= this.sessionId;
     p.has_more = false;
@@ -184,7 +189,9 @@ export class Player {
     this.page = await this.context.newPage();
     this.page.on("pageerror", (err) => console.error("[pageerror]", err.message));
     await this.page.goto(`${baseUrl}/timeline/${this.sessionId}`, { waitUntil: "load", timeout: 90_000 });
-    await this.page.locator('[data-testid="session-timeline-row"]').first().waitFor({ state: "visible", timeout: 30_000 });
+    if (this.workspace.projection.items.length > 0) {
+      await this.page.locator('[data-testid="session-timeline-row"]').first().waitFor({ state: "visible", timeout: 30_000 });
+    }
     await this.page.locator(".session-chat-composer textarea").waitFor({ state: "visible", timeout: 15_000 });
     await sleep(600);
     if (this.tape.reader === "away") {

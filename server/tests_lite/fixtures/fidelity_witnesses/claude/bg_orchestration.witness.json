@@ -580,6 +580,7 @@
           "W2: first import experience"
         ],
         "usage_used_percent": 38.0,
+        "compaction_threshold": 500000,
         "turn_end_pending_agents": 1,
         "required_timeline_substrings": [
           "&& echo <done>"

@@ -34,6 +34,7 @@ from zerg.qa.fidelity_witness import shift_timestamp  # noqa: E402
 from zerg.qa.fidelity_witness import stage_witness_session  # noqa: E402
 from zerg.qa.fidelity_witness import substitute_placeholders  # noqa: E402
 from zerg.qa.fidelity_witness import verify_chunk_split_equivalence  # noqa: E402
+from zerg.qa.fidelity_witness import verify_precomputed_fact_parity  # noqa: E402
 from zerg.routers.agents_storage_v2 import _select_provider_title  # noqa: E402
 from zerg.services.session_runtime import runtime_key_for_session  # noqa: E402
 from zerg.storage_v2.raw_objects import RawObjectSpec  # noqa: E402
@@ -335,7 +336,16 @@ def replay_witness(
                 staged_path = stage_witness_session(staging, resolved_spec)
                 engine_events = run_engine_parse(binary, staged_path, provider=provider, mode="events")
                 engine_facts = run_engine_parse(binary, staged_path, provider=provider, mode="facts")
-                if check_chunk_splits and not is_subagent:
+                if spec.get("precomputed_facts") is not None:
+                    resolved_pre = substitute_placeholders(spec["precomputed_facts"], replacements, base_now=base_now)
+                    result.failures.extend(
+                        verify_precomputed_fact_parity(
+                            session_key=key,
+                            live_facts=engine_facts,
+                            precomputed_facts=resolved_pre,
+                        )
+                    )
+                if check_chunk_splits and len(raw_lines_str) >= 2:
                     chunk_failures = verify_chunk_split_equivalence(binary, staged_path, provider=provider)
                     result.chunk_split_checked = True
                     result.failures.extend(chunk_failures)

@@ -28,7 +28,6 @@ export type Step =
       session_state?: Record<string, unknown>;
       pending_background_agent_count?: number | null;
       usage_latest?: Record<string, unknown> | null;
-      delegation?: Record<string, unknown> | null;
       items?: Item[];
       subagents?: Array<Record<string, unknown>>;
     }

@@ -180,9 +180,68 @@ def test_scripted_model_server_parallel_tool_calls_gates_and_ledger(tmp_path: Pa
         assert l_status == 200
         assert ledger["gates"]["gates"]["release_turn"] is True
         assert ledger["gates"]["gates"]["turn_emitted"] is True
-        assert (gate_dir / "turn_emitted").is_file()
+        assert (gate_dir / "turn_emitted.gate").is_file()
         assert any("a3e27cb37ec3ea27a" in entry["observed_task_notification_ids"] for entry in ledger["turns"])
         assert all(len(entry["emitted_calls"]) == 2 for entry in ledger["turns"])
+    finally:
+        server.shutdown()
+        server.server_close()
+        serve_thread.join(timeout=2.0)
+
+
+def test_scripted_model_server_gate_timeout_returns_504_and_preserves_unrelated_files(tmp_path: Path):
+    import urllib.error
+
+    gate_dir = tmp_path / "gates"
+    gate_dir.mkdir()
+    unrelated = gate_dir / "keep-me.txt"
+    unrelated.write_text("do not delete\n", encoding="utf-8")
+    stale_gate = gate_dir / "never_opened.gate"
+    stale_gate.write_text("open\n", encoding="ascii")
+
+    script_path = tmp_path / "timeout_script.json"
+    script_path.write_text(
+        json.dumps(
+            {
+                "turns": [
+                    {
+                        "id": "blocked_turn",
+                        "match": "WAIT_FOREVER",
+                        "wait_gate": "never_opened",
+                        "gate_timeout_s": 0.15,
+                        "reply": "should time out",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    turns, sha = load_script(script_path)
+    server = ThreadedServer(("127.0.0.1", 0), MockHandler, script_turns=turns, script_sha256=sha, gate_dir=gate_dir)
+    serve_thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    serve_thread.start()
+    try:
+        assert unrelated.is_file()
+        assert not stale_gate.exists()
+
+        req = urllib.request.Request(
+            f"{server.endpoint}/v1/messages",
+            data=json.dumps(
+                {"model": "claude-opus-4-6", "stream": False, "messages": [{"role": "user", "content": "WAIT_FOREVER"}]}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            raise AssertionError("Expected HTTP 504 on gate timeout")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 504
+            body = json.loads(exc.read().decode("utf-8"))
+            assert body["error"]["type"] == "gate_timeout"
+
+        _, ledger = _http_get_json(f"{server.endpoint}/_scripted_model/ledger")
+        assert any(ev["gate"] == "never_opened" and ev["action"] == "timeout" for ev in ledger["gates"]["events"])
     finally:
         server.shutdown()
         server.server_close()
@@ -241,7 +300,13 @@ def test_mutation_01_disabling_interim_detection_is_caught(live_catalog, live_ca
 
     monkeypatch.setattr(store_mod, "_is_interim_task_notification", lambda _payload: False)
     witness = load_witness(DEFAULT_WITNESS_ROOT / "claude" / "bg_orchestration.witness.json")
-    res = replay_witness(witness, live=live_catalog, client=live_catalog_client, check_chunk_splits=False)
+    res = replay_witness(
+        witness,
+        live=live_catalog,
+        client=live_catalog_client,
+        require_engine=_REQUIRE_ENGINE,
+        check_chunk_splits=False,
+    )
     assert not res.ok
     invariants = {(f.checkpoint, f.invariant) for f in res.failures}
     assert ("cp_01_active_bg_work", "ledger_active_item_ids") in invariants or (
@@ -250,27 +315,34 @@ def test_mutation_01_disabling_interim_detection_is_caught(live_catalog, live_ca
     ) in invariants
 
 
-def test_mutation_02_raw_xml_entity_leak_is_caught():
-    leaked_workspace = {
-        "session": {"provider": "claude", "session_state": {"delegation": {"state": "none", "count": 0, "items": [], "recent_items": []}}},
-        "projection": {
-            "items": [
-                {
-                    "event": {
-                        "id": "ev-xml-leak",
-                        "interaction_kind": "provider_notification",
-                        "content_text": 'Background command "[ &quot;$s&quot; = ok ] &amp;&amp; echo" completed',
-                        "task_notification": {
-                            "summary": 'Background command "[ &quot;$s&quot; = ok ] &amp;&amp; echo" completed',
-                            "stream_label": '[ "$s" = ok ] &amp;&amp; echo',
-                        },
-                    }
+def test_mutation_02_raw_xml_entity_leak_through_projection_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
+    import zerg.services.storage_v2_workspace as ws_mod
+
+    original_page_items = ws_mod._page_items
+
+    def _leaking_page_items(*args, **kwargs):
+        items, turn_ends = original_page_items(*args, **kwargs)
+        for row in items:
+            ev = row.get("event") if isinstance(row, dict) else None
+            if isinstance(ev, dict) and isinstance(ev.get("task_notification"), dict):
+                ev["task_notification"] = {
+                    **ev["task_notification"],
+                    "entries": [{"summary": 'Background command "[ &quot;$s&quot; = ok ] &amp;&amp; echo" completed'}],
                 }
-            ]
-        },
-    }
-    failures = check_universal_invariants(checkpoint="xml_mutation", workspace=leaked_workspace, subagents=[])
-    assert any(f.invariant == "no_raw_xml_entities" and f.layer == "projection" for f in failures)
+                break
+        return items, turn_ends
+
+    monkeypatch.setattr(ws_mod, "_page_items", _leaking_page_items)
+    witness = load_witness(DEFAULT_WITNESS_ROOT / "claude" / "bg_orchestration.witness.json")
+    res = replay_witness(
+        witness,
+        live=live_catalog,
+        client=live_catalog_client,
+        require_engine=_REQUIRE_ENGINE,
+        check_chunk_splits=False,
+    )
+    assert not res.ok
+    assert any(f.checkpoint == "cp_01_active_bg_work" and f.invariant == "no_raw_xml_entities" for f in res.failures), res.failures
 
 
 def test_mutation_03_disabling_subagent_queue_operation_filter_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
@@ -278,7 +350,13 @@ def test_mutation_03_disabling_subagent_queue_operation_filter_is_caught(live_ca
 
     monkeypatch.setattr(ws_mod, "_filter_subagent_queue_operations", lambda *, items, **_kw: items)
     witness = load_witness(DEFAULT_WITNESS_ROOT / "claude" / "bg_orchestration.witness.json")
-    res = replay_witness(witness, live=live_catalog, client=live_catalog_client, check_chunk_splits=False)
+    res = replay_witness(
+        witness,
+        live=live_catalog,
+        client=live_catalog_client,
+        require_engine=_REQUIRE_ENGINE,
+        check_chunk_splits=False,
+    )
     assert not res.ok
     assert any(
         f.checkpoint == "cp_01_active_bg_work"
@@ -288,38 +366,54 @@ def test_mutation_03_disabling_subagent_queue_operation_filter_is_caught(live_ca
     ), res.failures
 
 
-def test_mutation_04_disabling_subagent_title_fallback_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
-    import tests_lite.fidelity_witness_harness as fw_mod
+def test_mutation_04_blocking_provider_titles_on_subagents_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
+    from zerg.catalogd.store_mixins.storage import StorageMixin
 
-    monkeypatch.setattr(fw_mod, "_select_provider_title", lambda _facts: None)
+    original_complete = StorageMixin.complete_storage_title
+
+    def _pre_fix_complete(self, *, session_id, title, completed_at, source="ai"):
+        if source == "provider":
+            return original_complete(self, session_id=session_id, title=title, completed_at=completed_at, source="ai")
+        return original_complete(self, session_id=session_id, title=title, completed_at=completed_at, source=source)
+
+    monkeypatch.setattr(StorageMixin, "complete_storage_title", _pre_fix_complete)
     witness = load_witness(DEFAULT_WITNESS_ROOT / "claude" / "bg_orchestration.witness.json")
-    res = replay_witness(witness, live=live_catalog, client=live_catalog_client, check_chunk_splits=False)
+    res = replay_witness(
+        witness,
+        live=live_catalog,
+        client=live_catalog_client,
+        require_engine=_REQUIRE_ENGINE,
+        check_chunk_splits=False,
+    )
     assert not res.ok
     assert any(f.checkpoint == "cp_01_active_bg_work" and f.invariant == "ledger_child_workspace_titles" for f in res.failures), (
         res.failures
     )
 
 
-def test_mutation_05_mixing_compaction_cap_into_used_percent_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
-    import zerg.services.storage_v2_workspace as ws_mod
+def test_mutation_05_stripping_compaction_threshold_in_store_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
+    import zerg.catalogd.store as store_mod
 
-    original_hud = ws_mod.project_session_hud
+    original_sanitize = store_mod._sanitize_runtime_usage
 
-    def _buggy_hud(*args, **kwargs):
-        hud = original_hud(*args, **kwargs)
-        usage = hud.get("usage_latest")
-        if isinstance(usage, dict) and usage.get("compaction_threshold") == 500000:
-            usage = {**usage, "used_percent": 76.0}
-            hud = {**hud, "usage_latest": usage}
-        return hud
+    def _pre_fix_sanitize(raw):
+        cleaned = original_sanitize(raw)
+        if isinstance(cleaned, dict) and isinstance(cleaned.get("context"), dict):
+            cleaned["context"].pop("compaction_threshold", None)
+            cleaned["context"].pop("auto_compact_window", None)
+        return cleaned
 
-    monkeypatch.setattr(ws_mod, "project_session_hud", _buggy_hud)
+    monkeypatch.setattr(store_mod, "_sanitize_runtime_usage", _pre_fix_sanitize)
     witness = load_witness(DEFAULT_WITNESS_ROOT / "claude" / "bg_orchestration.witness.json")
-    res = replay_witness(witness, live=live_catalog, client=live_catalog_client, check_chunk_splits=False)
-    assert not res.ok
-    assert any(f.checkpoint == "cp_01_active_bg_work" and f.invariant == "context_window_denominator_honesty" for f in res.failures), (
-        res.failures
+    res = replay_witness(
+        witness,
+        live=live_catalog,
+        client=live_catalog_client,
+        require_engine=_REQUIRE_ENGINE,
+        check_chunk_splits=False,
     )
+    assert not res.ok
+    assert any(f.checkpoint == "cp_01_active_bg_work" and f.invariant == "ledger_compaction_threshold" for f in res.failures), res.failures
 
 
 def test_mutation_06_disabling_cross_provider_child_projection_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
@@ -327,9 +421,164 @@ def test_mutation_06_disabling_cross_provider_child_projection_is_caught(live_ca
 
     monkeypatch.setattr(proj_mod, "_with_active_child_sessions", lambda delegation, **_kw: delegation)
     witness = load_witness(DEFAULT_WITNESS_ROOT / "codex" / "bg_orchestration.witness.json")
-    res = replay_witness(witness, live=live_catalog, client=live_catalog_client, check_chunk_splits=False)
+    res = replay_witness(
+        witness,
+        live=live_catalog,
+        client=live_catalog_client,
+        require_engine=_REQUIRE_ENGINE,
+        check_chunk_splits=False,
+    )
     assert not res.ok
     assert any(f.checkpoint == "cp_01_active_bg_work" and f.invariant == "ledger_delegation_state" for f in res.failures), res.failures
+
+
+def test_mutation_07_ignoring_activity_head_kind_field_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
+    import zerg.catalogd.store as store_mod
+
+    def _pre_fix_extract(value):
+        raw_state = str(value.get("state") or "").strip().lower()
+        if raw_state in {"thinking", "running"}:
+            return "running", value.get("tool"), value.get("summary")
+        if raw_state in {"waiting", "idle"}:
+            return raw_state, None, None
+        return None, None, None
+
+    monkeypatch.setattr(store_mod, "_extract_activity_head_state", _pre_fix_extract)
+    witness = load_witness(DEFAULT_WITNESS_ROOT / "codex" / "bg_orchestration.witness.json")
+    res = replay_witness(
+        witness,
+        live=live_catalog,
+        client=live_catalog_client,
+        require_engine=_REQUIRE_ENGINE,
+        check_chunk_splits=False,
+    )
+    assert not res.ok
+    assert any(
+        f.checkpoint == "cp_01_active_bg_work" and f.invariant in {"ledger_child_live_status", "ledger_delegation_state"}
+        for f in res.failures
+    ), res.failures
+
+
+def test_universal_noun_check_allows_executing_tool_phrase_and_rejects_delegated_legacy_noun():
+    executing_ws = {
+        "session": {
+            "provider": "claude",
+            "session_state": {
+                "delegation": {"state": "none", "count": 0, "items": [], "recent_items": []},
+                "presentation": {"primary": {"key": "executing", "label": "Running a subagent"}},
+            },
+        },
+        "projection": {"items": []},
+    }
+    assert check_universal_invariants(checkpoint="exec", workspace=executing_ws, subagents=[]) == []
+
+    delegated_ws = {
+        "session": {
+            "provider": "claude",
+            "session_state": {
+                "delegation": {"state": "pending", "count": 1, "items": [{"id": "a1", "kind": "subagent"}], "recent_items": []},
+                "presentation": {"primary": {"key": "delegated_work", "label": "1 subagent still running"}},
+            },
+        },
+        "projection": {"items": []},
+    }
+    failures = check_universal_invariants(checkpoint="deleg", workspace=delegated_ws, subagents=[])
+    assert any(f.invariant == "unified_delegation_nouns" for f in failures)
+
+
+def test_presence_internal_flag_and_subagent_activity_transitions(live_catalog, live_catalog_client):  # noqa: F811
+    from datetime import UTC
+    from datetime import datetime
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from zerg.catalogd.store import _extract_activity_head_state
+
+    assert _extract_activity_head_state({"kind": "executing", "tool_name": "Bash", "summary": "Running"}) == (
+        "running",
+        "Bash",
+        "Running",
+    )
+    assert _extract_activity_head_state({"kind": "blocked", "tool_name": "Bash", "summary": "Needs approval"}) == (
+        "waiting",
+        None,
+        "Needs approval",
+    )
+    assert _extract_activity_head_state({"kind": "idle", "tool_name": "Bash", "summary": "Old step"}) == ("idle", None, None)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    owner = live_catalog.create_user("presence-internal@example.test")
+    token = live_catalog.create_device_token(owner_id=owner, device_id="witness-bench")
+    sid = uuid4()
+    tid = uuid4()
+    live_catalog.rpc(
+        "session.console.create.v2",
+        {
+            "session": {
+                "session_id": str(sid),
+                "thread_id": str(tid),
+                "owner_id": owner,
+                "provider": "claude",
+                "device_id": "witness-bench",
+                "cwd": "/workspace/presence-internal",
+                "started_at": (now - timedelta(minutes=5)).isoformat(),
+            }
+        },
+    )
+    live_catalog.commit_session(
+        owner_id=owner,
+        session_id=sid,
+        device_id="witness-bench",
+        provider="claude",
+        project="presence-internal",
+    )
+    enqueued = live_catalog.rpc(
+        "session.console.turn.enqueue.v2",
+        {
+            "turn": {
+                "session_id": str(sid),
+                "owner_id": owner,
+                "message": "check internal presence",
+                "client_request_id": f"pi-{sid}",
+                "report_id": None,
+                "attachments": [],
+                "attachments_digest": None,
+                "created_at": (now - timedelta(minutes=5)).isoformat(),
+            }
+        },
+    )
+    run_id = str(enqueued["turn"]["run_id"])
+    resp = live_catalog_client.post(
+        "/agents/presence",
+        headers={"X-Agents-Token": token},
+        json={
+            "session_id": str(sid),
+            "provider": "claude",
+            "run_id": run_id,
+            "occurred_at": now.isoformat(),
+            "hook_event_name": "Stop",
+            "dedupe_key": "presence-internal-1",
+            "delegation": {
+                "observed_at": now.isoformat(),
+                "freshness_ms": 120000,
+                "count": 1,
+                "kinds": {"subagent": 1},
+                "items": [
+                    {"id": "agent-visible", "kind": "subagent", "status": "running", "description": "Visible agent"},
+                    {"id": "mon-hidden", "kind": "monitor", "status": "running", "description": "Internal watcher", "internal": True},
+                ],
+            },
+        },
+    )
+    assert resp.status_code == 204, resp.text
+    live_catalog_client.cookies.set(
+        "longhouse_session", live_catalog.browser_cookie(owner_id=owner, email="presence-internal@example.test")
+    )
+    ws = live_catalog_client.get(f"/timeline/sessions/{sid}/workspace")
+    assert ws.status_code == 200, ws.text
+    deleg = ws.json()["session"]["session_state"]["delegation"]
+    assert deleg["count"] == 1
+    assert [it["id"] for it in deleg["items"] if not it.get("internal")] == ["agent-visible"]
 
 
 # ---------------------------------------------------------------------------

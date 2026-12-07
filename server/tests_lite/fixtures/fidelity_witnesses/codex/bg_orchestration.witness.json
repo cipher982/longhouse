@@ -165,6 +165,9 @@
         "subagent_titles": [
           "Ptolemy"
         ],
+        "child_live_status": {
+          "Ptolemy": "running"
+        },
         "child_workspace_titles": [
           "Ptolemy"
         ]

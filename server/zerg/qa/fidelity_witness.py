@@ -133,8 +133,8 @@ def run_engine_parse(
             continue
         try:
             obj = json.loads(stripped)
-        except ValueError:
-            continue
+        except ValueError as exc:
+            raise RuntimeError(f"longhouse-engine parse emitted malformed JSON line: {stripped[:200]!r}") from exc
         if not isinstance(obj, dict) or "bytes_processed" in obj:
             continue
         rows.append(obj)
@@ -207,12 +207,17 @@ def verify_chunk_split_equivalence(
     return failures
 
 
+def _fact_offset(fact: Mapping[str, Any]) -> int:
+    raw = fact.get("source_offset") if fact.get("source_offset") is not None else fact.get("source_position")
+    return int(raw or 0)
+
+
 def _dedupe_facts(facts: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     seen: set[str] = set()
     out: list[dict[str, Any]] = []
     for fact in facts:
         sig = json.dumps(
-            {"kind": fact.get("kind"), "source_offset": fact.get("source_offset"), "payload": fact.get("payload")},
+            {"kind": fact.get("kind"), "source_offset": _fact_offset(fact), "payload": fact.get("payload")},
             sort_keys=True,
             separators=(",", ":"),
         )
@@ -227,13 +232,35 @@ def _canonical_fact_signatures(facts: Sequence[Mapping[str, Any]]) -> list[tuple
     sigs = [
         (
             str(fact.get("kind") or ""),
-            int(fact.get("source_offset") or fact.get("source_position") or 0),
+            _fact_offset(fact),
             json.dumps(fact.get("payload") or {}, sort_keys=True, separators=(",", ":")),
         )
         for fact in facts
     ]
     sigs.sort()
     return sigs
+
+
+def verify_precomputed_fact_parity(
+    *,
+    session_key: str,
+    live_facts: Sequence[Mapping[str, Any]],
+    precomputed_facts: Sequence[Mapping[str, Any]],
+) -> list[WitnessCheckFailure]:
+    """Ensure stored precomputed_facts match the current compiled Rust engine (catch fixture drift)."""
+    if _canonical_fact_signatures(live_facts) == _canonical_fact_signatures(precomputed_facts):
+        return []
+    return [
+        WitnessCheckFailure(
+            layer="engine_parser",
+            checkpoint=f"precomputed_parity_{session_key}",
+            invariant="precomputed_fact_parity",
+            detail=(
+                f"Session {session_key!r}: live Rust engine produced {len(live_facts)} facts "
+                f"vs {len(precomputed_facts)} stored precomputed_facts (regenerate fixture)."
+            ),
+        )
+    ]
 
 
 def load_witness(path: Path) -> dict[str, Any]:
@@ -347,22 +374,27 @@ def check_universal_invariants(
     projection = workspace.get("projection") if isinstance(workspace.get("projection"), Mapping) else {}
     items = projection.get("items") if isinstance(projection.get("items"), list) else []
 
-    # 1. No raw XML entities or raw <task-notification> markup in served notice/item text.
+    # 1. No raw XML entities or raw <task-notification> markup in served notice/item text
+    # (checks both top-level task_notification fields and multi-entry entries[]).
     for row in items:
         ev = row.get("event") if isinstance(row, Mapping) and isinstance(row.get("event"), Mapping) else {}
         tn = ev.get("task_notification") if isinstance(ev.get("task_notification"), Mapping) else None
         if tn is not None:
-            for field_name in ("summary", "stream_label"):
-                val = tn.get(field_name)
-                if isinstance(val, str) and (RAW_XML_ENTITY_RE.search(val) or "<task-notification>" in val):
-                    failures.append(
-                        WitnessCheckFailure(
-                            layer="projection",
-                            checkpoint=checkpoint,
-                            invariant="no_raw_xml_entities",
-                            detail=f"Event {ev.get('id')} task_notification.{field_name} leaked raw XML: {val[:120]!r}",
+            tn_containers: list[Mapping[str, Any]] = [tn]
+            if isinstance(tn.get("entries"), list):
+                tn_containers.extend(entry for entry in tn["entries"] if isinstance(entry, Mapping))
+            for container in tn_containers:
+                for field_name in ("summary", "stream_label"):
+                    val = container.get(field_name)
+                    if isinstance(val, str) and (RAW_XML_ENTITY_RE.search(val) or "<task-notification>" in val):
+                        failures.append(
+                            WitnessCheckFailure(
+                                layer="projection",
+                                checkpoint=checkpoint,
+                                invariant="no_raw_xml_entities",
+                                detail=f"Event {ev.get('id')} task_notification.{field_name} leaked raw XML: {val[:120]!r}",
+                            )
                         )
-                    )
         if ev.get("interaction_kind") == "provider_notification":
             text = ev.get("content_text")
             if isinstance(text, str) and (RAW_XML_ENTITY_RE.search(text) or "<task-notification>" in text):
@@ -401,11 +433,17 @@ def check_universal_invariants(
             )
         )
 
-    # 3. Unified nouns in served presentation labels (agent/command/monitor, never subagent/shell).
+    # 3. Unified nouns in delegated presentation labels (agent/command/monitor, never subagent/shell).
+    # Scoped to delegated_work / *_with_background so tool phrases like "Running a subagent" never false-fail.
     presentation = state.get("presentation") if isinstance(state.get("presentation"), Mapping) else {}
     primary = presentation.get("primary") if isinstance(presentation.get("primary"), Mapping) else {}
+    primary_key = str(primary.get("key") or "")
     primary_label = primary.get("label")
-    if isinstance(primary_label, str) and LEGACY_DELEGATION_NOUN_RE.search(primary_label):
+    if (
+        (primary_key == "delegated_work" or primary_key.endswith("_with_background"))
+        and isinstance(primary_label, str)
+        and LEGACY_DELEGATION_NOUN_RE.search(primary_label)
+    ):
         failures.append(
             WitnessCheckFailure(
                 layer="state_contract",
@@ -423,13 +461,14 @@ def check_universal_invariants(
         cap = usage.get("compaction_threshold")
         pct = usage.get("used_percent")
         if (
-            isinstance(cw, int)
+            type(cw) is int
             and cw > 0
-            and isinstance(ct, int)
+            and type(ct) is int
             and ct > 0
-            and isinstance(cap, int)
+            and type(cap) is int
             and cap != cw
             and isinstance(pct, (int, float))
+            and not isinstance(pct, bool)
         ):
             expected_pct = round((ct / cw) * 100.0, 1)
             if abs(float(pct) - expected_pct) > 0.15:
@@ -603,6 +642,31 @@ def check_checkpoint_ledger(
                     detail=f"Expected usage_latest.used_percent={expect['usage_used_percent']}, got {actual_pct}",
                 )
             )
+    if "compaction_threshold" in expect:
+        usage = session.get("usage_latest") if isinstance(session.get("usage_latest"), Mapping) else {}
+        actual_cap = usage.get("compaction_threshold")
+        if actual_cap != expect["compaction_threshold"]:
+            failures.append(
+                WitnessCheckFailure(
+                    layer="hud_projection",
+                    checkpoint=name,
+                    invariant="ledger_compaction_threshold",
+                    detail=f"Expected usage_latest.compaction_threshold={expect['compaction_threshold']}, got {actual_cap}",
+                )
+            )
+    if "child_live_status" in expect:
+        status_by_title = {str(c.get("title") or "").strip(): c.get("live_status") for c in subagents if isinstance(c, Mapping)}
+        for child_title, want_status in expect["child_live_status"].items():
+            got_status = status_by_title.get(child_title)
+            if got_status != want_status:
+                failures.append(
+                    WitnessCheckFailure(
+                        layer="subagents_read",
+                        checkpoint=name,
+                        invariant="ledger_child_live_status",
+                        detail=f"Expected subagent {child_title!r} live_status={want_status!r}, got {got_status!r}",
+                    )
+                )
     if "subagent_titles" in expect:
         actual_titles = {str(c.get("title") or "").strip() for c in subagents}
         expected_titles = set(expect["subagent_titles"])
@@ -719,7 +783,6 @@ def export_session_replay_tape(result: ReplayResult, *, output_path: Path) -> Pa
     for idx, (cp_name, obs) in enumerate(result.checkpoints.items()):
         session = obs.workspace.get("session") or {}
         state = session.get("session_state") or {}
-        delegation = state.get("delegation") or {}
         steps.append(
             {
                 "at": (idx + 1) * 400,
@@ -729,7 +792,6 @@ def export_session_replay_tape(result: ReplayResult, *, output_path: Path) -> Pa
                     "session_state": state,
                     "pending_background_agent_count": session.get("pending_background_agent_count"),
                     "usage_latest": session.get("usage_latest"),
-                    "delegation": delegation,
                     "items": (obs.workspace.get("projection") or {}).get("items") or [],
                     "subagents": obs.subagents,
                 },
