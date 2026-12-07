@@ -130,7 +130,7 @@ def build_checks(tree: Path, files: list[str], run_tests: bool) -> list[Check]:
                 if not shutil.which("docker") or not run(["docker", "info"], tree, timeout=15)[0]:
                     return "skip", "no isolated test runtime (docker daemon) on this machine; CI runs them"
                 target = " ".join(t.removeprefix("server/") for t in tests)
-                ok, out = run(["make", "test-backend-single", f"TEST={target}"], tree, timeout=TEST_TIMEOUT)
+                ok, out = run(["make", "test-backend-single", f"TEST={target}", "ARGS="], tree, timeout=TEST_TIMEOUT)
                 if not ok and out.startswith("timed out"):
                     return "skip", f"tests {out} (cold image build?); CI runs them"
                 return result(ok, out)
