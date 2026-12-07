@@ -2,11 +2,15 @@ name: Schema window
 
 # A schema deploy stops david010 while it takes a recovery point and migrates, so Release never starts one by itself
 # during working hours (release.yml, scripts/ops/release_plan.py "Quiet window"). It holds the schema lane and says so
-# in its run summary. This workflow is what starts the held release: it wakes every 30 minutes across the hours that
-# cover the window in both CST and CDT, and release_plan.py window-dispatch dispatches the release of main's head only
-# when the window (repository variable DOGFOOD_SCHEMA_WINDOW, default "02:00-06:00 America/Chicago") is open with an
-# hour left and dogfood is waiting on a schema range. Dispatching again is harmless: a Release for that commit that is
-# already running or queued is not duplicated.
+# in its run summary. This workflow is what starts the held release: release_plan.py window-dispatch dispatches the
+# release of main's head only when the window (repository variable DOGFOOD_SCHEMA_WINDOW, default "02:00-06:00
+# America/Chicago") is open with an hour left and dogfood is waiting on a schema range. Dispatching again is harmless: a
+# Release for that commit that is already running or queued is not duplicated, and outside the window it is a no-op.
+#
+# What actually starts it: the Sauron job longhouse-schema-window on clifford (sauron-jobs repo), which dispatches this
+# workflow every 30 minutes from 02:00 to 06:30 America/Chicago. The cron below is only a backup: GitHub starts this
+# repository's schedules hours late or skips them (2026-12-07 it never ran overnight, see launch-gate.yml), so do not
+# rely on it. It wakes at 07-11 UTC, which covers the window in both CST and CDT.
 
 on:
   schedule:
