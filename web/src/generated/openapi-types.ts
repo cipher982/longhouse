@@ -2976,6 +2976,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/storage/v2/sessions/{session_id}/native-state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Storage V2 Session Native State
+         * @description Download a cached compressed native-state snapshot for cross-device fork.
+         */
+        get: operations["get_storage_v2_session_native_state_agents_storage_v2_sessions__session_id__native_state_get"];
+        /**
+         * Put Storage V2 Session Native State
+         * @description Store a compressed native-state snapshot for cross-device continuation.
+         */
+        put: operations["put_storage_v2_session_native_state_agents_storage_v2_sessions__session_id__native_state_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents/storage/v2/sessions/{session_id}/events": {
         parameters: {
             query?: never;
@@ -16286,6 +16310,73 @@ export interface operations {
                 /** @description Maximum raw objects to batch per export page */
                 max_objects?: number;
             };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_storage_v2_session_native_state_agents_storage_v2_sessions__session_id__native_state_get: {
+        parameters: {
+            query?: {
+                /** @description Provider whose cached native state to download */
+                provider?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_storage_v2_session_native_state_agents_storage_v2_sessions__session_id__native_state_put: {
+        parameters: {
+            query?: never;
             header?: never;
             path: {
                 session_id: string;

@@ -97,6 +97,12 @@ const COMMAND_ARCHIVE_BACKLOG_CONTROL_V2: &str = "archive.backlog_control.v2";
 /// Advertised so the server sends `attachments` on `session.turn.steer` only to
 /// engines that stage and deliver them; an older engine would drop the images.
 const CAPABILITY_CONSOLE_TURN_STEER_ATTACHMENTS: &str = "console.turn_steer_attachments";
+/// Control command allowing the Runtime Host to request an on-demand read-only
+/// compressed snapshot of local provider state (e.g. Antigravity SQLite `.db`).
+const COMMAND_EXPORT_NATIVE_STATE: &str = "session.export_native_state";
+/// Advertised when this engine can download, decompress, re-key, and resume a
+/// cross-device Antigravity native fork from cached native state.
+const CAPABILITY_ANTIGRAVITY_NATIVE_FORK: &str = "antigravity.native_fork";
 const DEFAULT_CODEX_BIN: &str = "codex";
 const DEFAULT_CURSOR_BIN: &str = "cursor-agent";
 const DEFAULT_OPENCODE_BIN: &str = "opencode";
@@ -2316,6 +2322,7 @@ mod tests {
                 "archive.backlog_control".to_string(),
                 "archive.backlog_control.v2".to_string(),
                 "console.turn_steer_attachments".to_string(),
+                "session.export_native_state".to_string(),
                 "opencode.send".to_string(),
                 "opencode.interrupt".to_string(),
                 "opencode.steer".to_string(),
@@ -2335,6 +2342,7 @@ mod tests {
                 "archive.backlog_control".to_string(),
                 "archive.backlog_control.v2".to_string(),
                 "console.turn_steer_attachments".to_string(),
+                "session.export_native_state".to_string(),
                 "opencode.send".to_string(),
                 "opencode.interrupt".to_string(),
                 "opencode.steer".to_string(),
@@ -2389,6 +2397,7 @@ mod tests {
             "archive.backlog_control".to_string(),
             "archive.backlog_control.v2".to_string(),
             "console.turn_steer_attachments".to_string(),
+            "session.export_native_state".to_string(),
         ];
         for contract in managed_provider_contract_items() {
             expected.extend(
@@ -2401,6 +2410,9 @@ mod tests {
                     .map(str::to_string),
             );
             let provider = contract.get("provider").and_then(Value::as_str).unwrap();
+            if provider == "antigravity" {
+                expected.push("antigravity.native_fork".to_string());
+            }
             if crate::sign_in::declared_sign_in(contract).is_some() {
                 expected.push(format!("{provider}.sign_in"));
             }

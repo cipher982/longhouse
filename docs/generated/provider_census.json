@@ -152,6 +152,7 @@
     {
       "path": "engine/src/control_channel/capabilities.rs",
       "providers": [
+        "antigravity",
         "claude",
         "codex",
         "omp"
@@ -299,6 +300,7 @@
     {
       "path": "engine/src/fork_staging.rs",
       "providers": [
+        "antigravity",
         "claude",
         "codex",
         "cursor"
@@ -2835,6 +2837,13 @@
       ]
     },
     {
+      "path": "server/zerg/routers/agents_storage_v2.py",
+      "providers": [
+        "antigravity",
+        "cursor"
+      ]
+    },
+    {
       "path": "server/zerg/routers/heartbeat.py",
       "providers": [
         "antigravity",
@@ -3017,6 +3026,7 @@
     {
       "path": "server/zerg/services/session_continuation.py",
       "providers": [
+        "antigravity",
         "claude",
         "codex"
       ]

@@ -48,6 +48,12 @@ logger = logging.getLogger(__name__)
 # Providers proven to fork cleanly from staged verbatim raw bytes across
 # different directories and fresh provider homes.
 CROSS_DEVICE_NATIVE_FORK_PROVIDERS = frozenset({"claude", "codex"})
+# Providers proven to fork cleanly by exporting + re-keying their local native
+# SQLite conversation state across machines.
+NATIVE_STATE_FORK_PROVIDERS = frozenset({"antigravity"})
+EXPORT_NATIVE_STATE_COMMAND = "session.export_native_state"
+ANTIGRAVITY_NATIVE_FORK_CAPABILITY = "antigravity.native_fork"
+NATIVE_STATE_EXPORT_TIMEOUT_SECS = 45
 
 ContinuationMechanism = Literal["native_fork", "handoff_brief"]
 TargetMechanism = Literal["in_place", "native_fork", "handoff_brief"]
@@ -131,9 +137,12 @@ def resolve_continuation_mechanism(
     provider: str | None,
     has_raw_archive: bool,
     has_provider_thread_id: bool,
+    has_native_state_source: bool = False,
 ) -> ContinuationMechanism:
     normalized = str(provider or "").strip().lower()
     if normalized in CROSS_DEVICE_NATIVE_FORK_PROVIDERS and has_raw_archive and has_provider_thread_id:
+        return "native_fork"
+    if normalized in NATIVE_STATE_FORK_PROVIDERS and has_provider_thread_id and has_native_state_source:
         return "native_fork"
     return "handoff_brief"
 
@@ -513,6 +522,7 @@ async def list_continuation_targets(
     """List enrolled machines that can run or continue this session."""
 
     from zerg.services.catalogd_supervisor import get_catalogd_client
+    from zerg.services.continuation_native_state import has_native_state_snapshot
 
     control = registry or get_machine_control_channel_registry()
     cat = catalog or get_catalogd_client()
@@ -542,6 +552,26 @@ async def list_continuation_targets(
 
     targets: list[ContinuationTarget] = []
     origin_clean = (origin_device_id or "").strip()
+    native_state_source_available = False
+    if normalized_provider in NATIVE_STATE_FORK_PROVIDERS and has_provider_thread_id:
+        has_cached_native_state = has_native_state_snapshot(
+            owner_id=owner_id,
+            session_id=parent_session_id,
+            provider=normalized_provider,
+        )
+        origin_entry = next((item for item in entries if origin_clean and item.device_id == origin_clean), None)
+        origin_can_export = bool(
+            origin_entry is not None
+            and origin_entry.online
+            and await capability_ready(
+                control,
+                owner_id=owner_id,
+                device_id=origin_clean,
+                capability=EXPORT_NATIVE_STATE_COMMAND,
+            )
+        )
+        native_state_source_available = has_cached_native_state or origin_can_export
+
     for entry in entries:
         is_origin = bool(origin_clean and entry.device_id == origin_clean)
         workspace_rows = _target_workspaces_for_machine(owner_id, entry.device_id) if (entry.online or is_origin) else []
@@ -581,13 +611,31 @@ async def list_continuation_targets(
                 break
         workspace_paths = tuple(workspace_paths_list)
 
+        if is_origin:
+            entry_mechanism: TargetMechanism = "in_place"
+        elif normalized_provider in NATIVE_STATE_FORK_PROVIDERS:
+            target_supports_native = (not entry.online) or await capability_ready(
+                control,
+                owner_id=owner_id,
+                device_id=entry.device_id,
+                capability=ANTIGRAVITY_NATIVE_FORK_CAPABILITY,
+            )
+            entry_mechanism = resolve_continuation_mechanism(
+                provider=normalized_provider,
+                has_raw_archive=False,
+                has_provider_thread_id=has_provider_thread_id,
+                has_native_state_source=native_state_source_available and target_supports_native,
+            )
+        else:
+            entry_mechanism = cross_device_mechanism
+
         targets.append(
             ContinuationTarget(
                 device_id=entry.device_id,
                 machine_name=entry.machine_name,
                 online=entry.online,
                 is_origin=is_origin,
-                mechanism="in_place" if is_origin else cross_device_mechanism,
+                mechanism=entry_mechanism,
                 default_cwd=default_cwd,
                 workspaces=workspace_paths,
                 provider_available=provider_available,
@@ -619,6 +667,7 @@ async def create_continuation_with_first_turn(
     origin_project: str | None,
     summary_title: str | None,
     has_provider_thread_id: bool,
+    parent_provider_thread_id: str | None = None,
     target_device_id: str,
     target_cwd: str | None,
     message: str,
@@ -784,14 +833,69 @@ async def create_continuation_with_first_turn(
             target_workspaces=workspace_rows,
         )
 
+    from zerg.services.continuation_native_state import has_native_state_snapshot
+
     has_raw = False
     if normalized_provider in CROSS_DEVICE_NATIVE_FORK_PROVIDERS and has_provider_thread_id:
         has_raw = await _session_has_raw_archive(catalog, session_id=parent_session_id, owner_id=owner_id)
+
+    has_native_state_source = False
+    if normalized_provider in NATIVE_STATE_FORK_PROVIDERS and has_provider_thread_id:
+        target_supports_native = await capability_ready(
+            control,
+            owner_id=owner_id,
+            device_id=target_device,
+            capability=ANTIGRAVITY_NATIVE_FORK_CAPABILITY,
+        )
+        if target_supports_native:
+            origin_clean = (origin_device_id or "").strip()
+            parent_thread_clean = str(parent_provider_thread_id or "").strip()
+            origin_entry_live = next((entry for entry in entries if origin_clean and entry.device_id == origin_clean), None)
+            if (
+                origin_entry_live is not None
+                and origin_entry_live.online
+                and parent_thread_clean
+                and await capability_ready(
+                    control,
+                    owner_id=owner_id,
+                    device_id=origin_clean,
+                    capability=EXPORT_NATIVE_STATE_COMMAND,
+                )
+            ):
+                export_resp = await control.send_command(
+                    owner_id=owner_id,
+                    device_id=origin_clean,
+                    session_id=str(parent_session_id),
+                    command_type=EXPORT_NATIVE_STATE_COMMAND,
+                    payload={
+                        "provider": normalized_provider,
+                        "provider_thread_id": parent_thread_clean,
+                        "session_id": str(parent_session_id),
+                    },
+                    timeout_secs=NATIVE_STATE_EXPORT_TIMEOUT_SECS,
+                )
+                export_ok = bool(
+                    export_resp.transport_ok and isinstance(export_resp.message, Mapping) and export_resp.message.get("ok") is True
+                )
+                if not export_ok:
+                    logger.warning(
+                        "Native state export from origin=%s failed for parent=%s (transport_ok=%s error=%s); checking cached snapshot",
+                        origin_clean,
+                        parent_session_id,
+                        export_resp.transport_ok,
+                        export_resp.error or (export_resp.message or {}).get("error") if isinstance(export_resp.message, Mapping) else None,
+                    )
+            has_native_state_source = has_native_state_snapshot(
+                owner_id=owner_id,
+                session_id=parent_session_id,
+                provider=normalized_provider,
+            )
 
     mechanism = resolve_continuation_mechanism(
         provider=normalized_provider,
         has_raw_archive=has_raw,
         has_provider_thread_id=has_provider_thread_id,
+        has_native_state_source=has_native_state_source,
     )
 
     async def _build_prefix(selected: ContinuationMechanism) -> str:

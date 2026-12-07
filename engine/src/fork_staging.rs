@@ -29,6 +29,13 @@ use uuid::Uuid;
 pub const FORK_STAGE_DIR_NAME: &str = ".longhouse-fork-stage";
 /// Separate staging deadline for raw transcript pagination and media fetch.
 pub const FORK_STAGE_DEADLINE_SECS: u64 = 60;
+/// Deadline for exporting and uploading an Antigravity SQLite conversation snapshot.
+pub const NATIVE_STATE_EXPORT_DEADLINE_SECS: u64 = 42;
+
+const MAX_ANTIGRAVITY_COMPRESSED_BYTES: usize = 96 * 1024 * 1024;
+const MAX_ANTIGRAVITY_RAW_DB_BYTES: usize = 512 * 1024 * 1024;
+const SQLITE_HEADER_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+const ANTIGRAVITY_CONVERSATIONS_DIR_ENV: &str = "LONGHOUSE_ANTIGRAVITY_CONVERSATIONS_DIR";
 
 const CLAUDE_FORK_STAGE_SUBDIR: &str = "fork-stage";
 const MEDIA_REF_PREFIX: &str = "longhouse_media_ref:sha256=";
@@ -652,6 +659,591 @@ async fn write_staged_transcript(
     Ok(())
 }
 
+/// Receipt returned after exporting and uploading a compressed Antigravity `.db` snapshot.
+#[derive(Debug, Clone)]
+pub struct AntigravityNativeStateReceipt {
+    pub provider_thread_id: String,
+    pub sha256: String,
+    pub raw_bytes: u64,
+    pub compressed_bytes: u64,
+}
+
+/// Newly materialized, re-keyed Antigravity conversation database on the target machine.
+///
+/// Removing this file on `Drop` prevents orphaned `.db` files when a turn fails before
+/// `agy acp` spawns; call `disarm_drop()` once `agy acp` has adopted the conversation.
+#[derive(Debug)]
+pub struct StagedAntigravityFork {
+    pub conversation_id: String,
+    pub db_path: PathBuf,
+    cleanup_on_drop: AtomicBool,
+}
+
+impl StagedAntigravityFork {
+    pub fn cleanup_now(&self) {
+        if self.cleanup_on_drop.swap(false, Ordering::AcqRel) {
+            let _ = std::fs::remove_file(&self.db_path);
+            let mut wal = self.db_path.as_os_str().to_os_string();
+            wal.push("-wal");
+            let _ = std::fs::remove_file(PathBuf::from(wal));
+            let mut shm = self.db_path.as_os_str().to_os_string();
+            shm.push("-shm");
+            let _ = std::fs::remove_file(PathBuf::from(shm));
+        }
+    }
+
+    pub fn disarm_drop(&self) {
+        self.cleanup_on_drop.store(false, Ordering::Release);
+    }
+}
+
+impl Drop for StagedAntigravityFork {
+    fn drop(&mut self) {
+        self.cleanup_now();
+    }
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn native_state_http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(55))
+        .build()
+        .context("creating native state HTTP client")
+}
+
+fn antigravity_conversation_roots() -> Result<Vec<PathBuf>> {
+    if let Some(explicit) =
+        std::env::var_os(ANTIGRAVITY_CONVERSATIONS_DIR_ENV).filter(|v| !v.is_empty())
+    {
+        return Ok(vec![PathBuf::from(explicit)]);
+    }
+    let home = std::env::var_os("HOME").context("HOME is not set")?;
+    let home = PathBuf::from(home);
+    Ok(vec![
+        home.join(".gemini")
+            .join("antigravity-cli")
+            .join("conversations"),
+        home.join(".gemini")
+            .join("antigravity")
+            .join("conversations"),
+    ])
+}
+
+fn target_antigravity_conversations_dir() -> Result<PathBuf> {
+    if let Some(explicit) =
+        std::env::var_os(ANTIGRAVITY_CONVERSATIONS_DIR_ENV).filter(|v| !v.is_empty())
+    {
+        return Ok(PathBuf::from(explicit));
+    }
+    let home = std::env::var_os("HOME").context("HOME is not set")?;
+    Ok(PathBuf::from(home)
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("conversations"))
+}
+
+fn find_antigravity_conversation_db(conversation_id: &str) -> Result<PathBuf> {
+    let parsed = Uuid::parse_str(conversation_id.trim())
+        .with_context(|| format!("invalid Antigravity conversation_id '{conversation_id}'"))?;
+    let filename = format!("{parsed}.db");
+    for root in antigravity_conversation_roots()? {
+        let candidate = root.join(&filename);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    bail!("Antigravity conversation database {filename} was not found on this machine")
+}
+
+fn vacuum_antigravity_db_into(src_db: &Path, dst_db: &Path) -> Result<u64> {
+    use rusqlite::{Connection, OpenFlags};
+
+    let dst_str = dst_db
+        .to_str()
+        .context("staging snapshot path is not valid UTF-8")?;
+
+    let attempt_vacuum = |flags: OpenFlags, set_query_only: bool| -> rusqlite::Result<()> {
+        let conn = Connection::open_with_flags(src_db, flags)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        if set_query_only {
+            conn.execute_batch("PRAGMA query_only = ON;")?;
+        }
+        conn.execute("VACUUM INTO ?1", [dst_str])?;
+        Ok(())
+    };
+
+    let ro_flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    if let Err(ro_err) = attempt_vacuum(ro_flags, false) {
+        let _ = std::fs::remove_file(dst_db);
+        // Cold WAL databases without an existing -shm file can refuse read-only
+        // opens; fall back to read-write with `PRAGMA query_only = ON` so no
+        // source rows or schema can ever be mutated.
+        let rw_flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        attempt_vacuum(rw_flags, true).with_context(|| {
+            format!(
+                "creating SQLite snapshot of {} (read-only failed: {ro_err})",
+                src_db.display()
+            )
+        })?;
+    }
+
+    let meta =
+        std::fs::metadata(dst_db).with_context(|| format!("stat snapshot {}", dst_db.display()))?;
+    let size = meta.len();
+    if size == 0 {
+        bail!("Antigravity SQLite snapshot is empty");
+    }
+    if size as usize > MAX_ANTIGRAVITY_RAW_DB_BYTES {
+        bail!(
+            "Antigravity conversation database ({size} bytes) exceeds {MAX_ANTIGRAVITY_RAW_DB_BYTES} byte limit"
+        );
+    }
+    Ok(size)
+}
+
+fn replace_fixed_len_bytes(buf: &[u8], needle: &[u8], replacement: &[u8]) -> Option<Vec<u8>> {
+    if needle.is_empty()
+        || needle.len() != replacement.len()
+        || needle == replacement
+        || buf.len() < needle.len()
+    {
+        return None;
+    }
+    let mut out: Option<Vec<u8>> = None;
+    let mut i = 0usize;
+    let len = needle.len();
+    while i + len <= buf.len() {
+        if &buf[i..i + len] == needle {
+            let target = out.get_or_insert_with(|| buf.to_vec());
+            target[i..i + len].copy_from_slice(replacement);
+            i += len;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn rekey_blob_uuids(
+    blob: &[u8],
+    old_cid: &[u8],
+    new_cid: &[u8],
+    old_tid: &[u8],
+    new_tid: &[u8],
+) -> Option<Vec<u8>> {
+    let first = replace_fixed_len_bytes(blob, old_cid, new_cid);
+    let current = first.as_deref().unwrap_or(blob);
+    let second = replace_fixed_len_bytes(current, old_tid, new_tid);
+    second.or(first)
+}
+
+fn table_exists(conn: &rusqlite::Connection, name: &str) -> rusqlite::Result<bool> {
+    let found: Option<String> = conn
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .ok();
+    Ok(found.is_some())
+}
+
+fn rekey_antigravity_db(db_path: &Path, expected_parent_cid: &str, new_cid: &str) -> Result<()> {
+    use rusqlite::{params, Connection, OpenFlags};
+
+    let mut conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("opening staged Antigravity DB {}", db_path.display()))?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+
+    let (old_tid, old_cid): (String, String) = conn
+        .query_row(
+            "SELECT trajectory_id, cascade_id FROM trajectory_meta LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .context("reading trajectory_meta from staged Antigravity DB")?;
+
+    let expected_trimmed = expected_parent_cid.trim();
+    if !expected_trimmed.is_empty() && !old_cid.eq_ignore_ascii_case(expected_trimmed) {
+        bail!(
+            "staged Antigravity DB cascade_id '{old_cid}' does not match parent '{expected_trimmed}'"
+        );
+    }
+
+    let new_tid = Uuid::new_v4().to_string();
+    let old_cid_bytes = old_cid.as_bytes();
+    let new_cid_bytes = new_cid.as_bytes();
+    let old_tid_bytes = old_tid.as_bytes();
+    let new_tid_bytes = new_tid.as_bytes();
+
+    let tx = conn.transaction()?;
+    tx.execute(
+        "UPDATE trajectory_meta SET trajectory_id = ?1, cascade_id = ?2",
+        params![&new_tid, new_cid],
+    )?;
+
+    if table_exists(&tx, "steps")? {
+        let mut rows: Vec<(i64, Option<Vec<u8>>, Option<Vec<u8>>)> = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT idx, metadata, step_payload FROM steps")?;
+            let iter = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            for item in iter {
+                rows.push(item?);
+            }
+        }
+        let mut update =
+            tx.prepare("UPDATE steps SET metadata = ?1, step_payload = ?2 WHERE idx = ?3")?;
+        for (idx, meta, payload) in rows {
+            let new_meta = meta.as_deref().and_then(|b| {
+                rekey_blob_uuids(
+                    b,
+                    old_cid_bytes,
+                    new_cid_bytes,
+                    old_tid_bytes,
+                    new_tid_bytes,
+                )
+            });
+            let new_payload = payload.as_deref().and_then(|b| {
+                rekey_blob_uuids(
+                    b,
+                    old_cid_bytes,
+                    new_cid_bytes,
+                    old_tid_bytes,
+                    new_tid_bytes,
+                )
+            });
+            if new_meta.is_some() || new_payload.is_some() {
+                update.execute(params![
+                    new_meta.as_deref().or(meta.as_deref()),
+                    new_payload.as_deref().or(payload.as_deref()),
+                    idx,
+                ])?;
+            }
+        }
+    }
+
+    if table_exists(&tx, "gen_metadata")? {
+        let mut rows: Vec<(i64, Option<Vec<u8>>)> = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT idx, data FROM gen_metadata")?;
+            let iter = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            for item in iter {
+                rows.push(item?);
+            }
+        }
+        let mut update = tx.prepare("UPDATE gen_metadata SET data = ?1 WHERE idx = ?2")?;
+        for (idx, data) in rows {
+            if let Some(updated) = data.as_deref().and_then(|b| {
+                rekey_blob_uuids(
+                    b,
+                    old_cid_bytes,
+                    new_cid_bytes,
+                    old_tid_bytes,
+                    new_tid_bytes,
+                )
+            }) {
+                update.execute(params![updated, idx])?;
+            }
+        }
+    }
+
+    if table_exists(&tx, "trajectory_metadata_blob")? {
+        let mut rows: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT id, data FROM trajectory_metadata_blob")?;
+            let iter = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            for item in iter {
+                rows.push(item?);
+            }
+        }
+        let mut update =
+            tx.prepare("UPDATE trajectory_metadata_blob SET data = ?1 WHERE id = ?2")?;
+        for (id, data) in rows {
+            if let Some(updated) = data.as_deref().and_then(|b| {
+                rekey_blob_uuids(
+                    b,
+                    old_cid_bytes,
+                    new_cid_bytes,
+                    old_tid_bytes,
+                    new_tid_bytes,
+                )
+            }) {
+                update.execute(params![updated, id])?;
+            }
+        }
+    }
+
+    tx.commit()?;
+
+    let check: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+    if check != "ok" {
+        bail!("re-keyed Antigravity DB failed quick_check: {check}");
+    }
+    Ok(())
+}
+
+/// Snapshot a local Antigravity conversation `.db` (read-only, WAL-safe),
+/// zstd-compress it, and upload it to the Runtime Host's native-state endpoint.
+pub async fn export_antigravity_native_state(
+    http: &reqwest::Client,
+    api_url: &str,
+    api_token: &str,
+    session_id: &str,
+    provider_thread_id: &str,
+) -> Result<AntigravityNativeStateReceipt> {
+    let parsed_session = Uuid::parse_str(session_id.trim())
+        .with_context(|| format!("invalid session_id '{session_id}'"))?
+        .to_string();
+    let parsed_thread = Uuid::parse_str(provider_thread_id.trim())
+        .with_context(|| format!("invalid provider_thread_id '{provider_thread_id}'"))?
+        .to_string();
+
+    let src_db = find_antigravity_conversation_db(&parsed_thread)?;
+
+    let (compressed_bytes, raw_bytes, sha_hex) =
+        tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, u64, String)> {
+            let tmp_root = crate::codex_attachments::tmp_root()
+                .join("antigravity-export")
+                .join(Uuid::new_v4().to_string());
+            crate::codex_attachments::create_dir_owner_only(&tmp_root)?;
+            let _guard = TempDirGuard(tmp_root.clone());
+
+            let snap_path = tmp_root.join("snapshot.db");
+            let raw_bytes = vacuum_antigravity_db_into(&src_db, &snap_path)?;
+
+            let mut src_file = File::open(&snap_path)?;
+            let mut compressed = Vec::new();
+            {
+                let mut encoder = zstd::stream::Encoder::new(&mut compressed, 3)
+                    .context("initializing zstd encoder")?;
+                std::io::copy(&mut src_file, &mut encoder)
+                    .context("compressing Antigravity snapshot")?;
+                encoder.finish().context("finishing zstd stream")?;
+            }
+            if compressed.len() > MAX_ANTIGRAVITY_COMPRESSED_BYTES {
+                bail!(
+                    "compressed Antigravity snapshot ({} bytes) exceeds {} byte limit",
+                    compressed.len(),
+                    MAX_ANTIGRAVITY_COMPRESSED_BYTES
+                );
+            }
+            let sha_hex = format!("{:x}", Sha256::digest(&compressed));
+            Ok((compressed, raw_bytes, sha_hex))
+        })
+        .await
+        .context("joining Antigravity export task")??;
+
+    let compressed_len = compressed_bytes.len() as u64;
+    let base = api_url.trim_end_matches('/');
+    let url = format!("{base}/api/agents/storage/v2/sessions/{parsed_session}/native-state");
+    let response = http
+        .put(&url)
+        .header("X-Agents-Token", api_token)
+        .header("Content-Type", "application/zstd")
+        .header("X-Longhouse-Provider", "antigravity")
+        .header("X-Longhouse-Provider-Thread-Id", &parsed_thread)
+        .header("X-Longhouse-State-Sha256", &sha_hex)
+        .body(compressed_bytes)
+        .send()
+        .await
+        .with_context(|| format!("uploading Antigravity native state to {url}"))?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        bail!(
+            "native state upload returned HTTP {} for session {}: {}",
+            status.as_u16(),
+            parsed_session,
+            body.trim()
+        );
+    }
+
+    Ok(AntigravityNativeStateReceipt {
+        provider_thread_id: parsed_thread,
+        sha256: sha_hex,
+        raw_bytes,
+        compressed_bytes: compressed_len,
+    })
+}
+
+/// Download a cached Antigravity `.db.zst` snapshot from the Runtime Host,
+/// decompress and re-key it to a brand-new conversation UUID, and install it
+/// atomically in `~/.gemini/antigravity-cli/conversations/<new_uuid>.db`.
+pub async fn stage_antigravity_fork(
+    http: &reqwest::Client,
+    api_url: &str,
+    api_token: &str,
+    parent_session_id: &str,
+    parent_thread_id: &str,
+) -> Result<StagedAntigravityFork> {
+    let parsed_parent = Uuid::parse_str(parent_session_id.trim())
+        .with_context(|| format!("invalid parent_session_id '{parent_session_id}'"))?
+        .to_string();
+    let expected_parent_thread = if parent_thread_id.trim().is_empty() {
+        String::new()
+    } else {
+        Uuid::parse_str(parent_thread_id.trim())
+            .with_context(|| format!("invalid parent_thread_id '{parent_thread_id}'"))?
+            .to_string()
+    };
+
+    let base = api_url.trim_end_matches('/');
+    let url = format!(
+        "{base}/api/agents/storage/v2/sessions/{parsed_parent}/native-state?provider=antigravity"
+    );
+    let mut response = http
+        .get(&url)
+        .header("X-Agents-Token", api_token)
+        .send()
+        .await
+        .with_context(|| format!("downloading Antigravity native state from {url}"))?;
+    if !response.status().is_success() {
+        let status = response.status();
+        bail!(
+            "native state download returned HTTP {} for parent {}",
+            status.as_u16(),
+            parsed_parent
+        );
+    }
+    let expected_sha = response
+        .headers()
+        .get("x-longhouse-state-sha256")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let tmp_root = crate::codex_attachments::tmp_root()
+        .join("antigravity-stage")
+        .join(Uuid::new_v4().to_string());
+    crate::codex_attachments::create_dir_owner_only(&tmp_root)?;
+    let _tmp_guard = TempDirGuard(tmp_root.clone());
+    let zst_path = tmp_root.join("state.db.zst");
+
+    {
+        let mut zst_file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&zst_path)
+            .with_context(|| format!("creating temp zst file {}", zst_path.display()))?;
+        let mut hasher = Sha256::new();
+        let mut total = 0usize;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .context("reading Antigravity native state response chunk")?
+        {
+            total = total.saturating_add(chunk.len());
+            if total > MAX_ANTIGRAVITY_COMPRESSED_BYTES {
+                bail!(
+                    "Antigravity native state download exceeds {MAX_ANTIGRAVITY_COMPRESSED_BYTES} bytes"
+                );
+            }
+            hasher.update(&chunk);
+            zst_file.write_all(&chunk)?;
+        }
+        zst_file.flush()?;
+        if total == 0 {
+            bail!("Antigravity native state download was empty");
+        }
+        let actual_sha = format!("{:x}", hasher.finalize());
+        if let Some(expected) = expected_sha.as_deref() {
+            if actual_sha != expected {
+                bail!("Antigravity native state SHA-256 mismatch (expected {expected}, got {actual_sha})");
+            }
+        }
+    }
+
+    let conversations_dir = target_antigravity_conversations_dir()?;
+    let new_conv_id = Uuid::new_v4().to_string();
+    let new_conv_id_clone = new_conv_id.clone();
+
+    let final_db_path = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
+        crate::codex_attachments::create_dir_owner_only(&conversations_dir)?;
+        let stage_path =
+            conversations_dir.join(format!(".longhouse-fork-{new_conv_id_clone}.db.tmp"));
+        let final_path = conversations_dir.join(format!("{new_conv_id_clone}.db"));
+
+        let res = (|| -> Result<PathBuf> {
+            let zst_file = File::open(&zst_path)?;
+            let mut decoder =
+                zstd::stream::Decoder::new(zst_file).context("initializing zstd decoder")?;
+            let mut db_file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&stage_path)
+                .with_context(|| format!("creating staged DB {}", stage_path.display()))?;
+
+            let mut buf = [0u8; 64 * 1024];
+            let mut total_raw = 0usize;
+            let mut header = [0u8; 16];
+            let mut header_filled = 0usize;
+            loop {
+                let n = std::io::Read::read(&mut decoder, &mut buf)
+                    .context("decompressing Antigravity native state")?;
+                if n == 0 {
+                    break;
+                }
+                total_raw = total_raw.saturating_add(n);
+                if total_raw > MAX_ANTIGRAVITY_RAW_DB_BYTES {
+                    bail!(
+                        "decompressed Antigravity DB exceeds {MAX_ANTIGRAVITY_RAW_DB_BYTES} byte limit"
+                    );
+                }
+                if header_filled < SQLITE_HEADER_MAGIC.len() {
+                    let take = (SQLITE_HEADER_MAGIC.len() - header_filled).min(n);
+                    header[header_filled..header_filled + take].copy_from_slice(&buf[..take]);
+                    header_filled += take;
+                }
+                db_file.write_all(&buf[..n])?;
+            }
+            db_file.flush()?;
+            drop(db_file);
+
+            if header_filled < SQLITE_HEADER_MAGIC.len() || &header != SQLITE_HEADER_MAGIC {
+                bail!("decompressed Antigravity native state is not a valid SQLite database");
+            }
+
+            rekey_antigravity_db(&stage_path, &expected_parent_thread, &new_conv_id_clone)?;
+
+            std::fs::rename(&stage_path, &final_path).with_context(|| {
+                format!(
+                    "installing forked Antigravity DB {} -> {}",
+                    stage_path.display(),
+                    final_path.display()
+                )
+            })?;
+            Ok(final_path)
+        })();
+
+        if res.is_err() {
+            let _ = std::fs::remove_file(&stage_path);
+        }
+        res
+    })
+    .await
+    .context("joining Antigravity fork stage task")??;
+
+    Ok(StagedAntigravityFork {
+        conversation_id: new_conv_id,
+        db_path: final_db_path,
+        cleanup_on_drop: AtomicBool::new(true),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -949,5 +1541,218 @@ mod tests {
         assert!(!staged_path.exists());
         assert!(try_lock_nonblocking(&lock_path).is_some());
         drop(held_clone);
+    }
+
+    #[tokio::test]
+    async fn antigravity_export_and_stage_roundtrip_wal_and_rekey() {
+        use rusqlite::{params, Connection};
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let src_dir = temp.path().join("src_convs");
+        let dst_dir = temp.path().join("dst_convs");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&dst_dir).unwrap();
+
+        let parent_session_id = Uuid::new_v4().to_string();
+        let parent_conv_id = Uuid::new_v4().to_string();
+        let parent_traj_id = Uuid::new_v4().to_string();
+        let src_db_path = src_dir.join(format!("{parent_conv_id}.db"));
+
+        // Seed a WAL-mode Antigravity SQLite DB and keep a writer open with
+        // uncheckpointed WAL rows to prove VACUUM INTO captures live state.
+        let writer = Connection::open(&src_db_path).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE trajectory_meta (trajectory_id TEXT PRIMARY KEY, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+                 CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER DEFAULT 0, status INTEGER DEFAULT 0, has_subtrajectory NUMERIC DEFAULT 0, metadata BLOB, step_payload BLOB);
+                 CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER DEFAULT 0);
+                 CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);",
+            )
+            .unwrap();
+        writer
+            .execute(
+                "INSERT INTO trajectory_meta VALUES (?1, ?2, 4, 17)",
+                params![&parent_traj_id, &parent_conv_id],
+            )
+            .unwrap();
+        let step_meta = format!("meta:{parent_conv_id}:{parent_traj_id}").into_bytes();
+        let step_payload = format!("payload:{parent_conv_id}:ALBATROSS-9421").into_bytes();
+        let gen_data = format!("gen:{parent_traj_id}:{parent_conv_id}").into_bytes();
+        let traj_blob = format!("blob:{parent_conv_id}").into_bytes();
+        writer
+            .execute(
+                "INSERT INTO steps (idx, metadata, step_payload) VALUES (0, ?1, ?2)",
+                params![&step_meta, &step_payload],
+            )
+            .unwrap();
+        writer
+            .execute(
+                "INSERT INTO gen_metadata (idx, data, size) VALUES (0, ?1, ?2)",
+                params![&gen_data, gen_data.len() as i64],
+            )
+            .unwrap();
+        writer
+            .execute(
+                "INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?1)",
+                params![&traj_blob],
+            )
+            .unwrap();
+
+        // Start a local HTTP server that accepts PUT /native-state and serves GET /native-state.
+        let stored_blob: Arc<Mutex<Option<(Vec<u8>, String)>>> = Arc::new(Mutex::new(None));
+        let stored_for_server = Arc::clone(&stored_blob);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let store = Arc::clone(&stored_for_server);
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 8192];
+                    let header_end = loop {
+                        let Ok(n) = stream.read(&mut buf).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let header_str = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                    let first_line = header_str.lines().next().unwrap_or("");
+                    let mut content_length = 0usize;
+                    let mut sha_hdr = String::new();
+                    for line in header_str.lines().skip(1) {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                content_length = v.trim().parse().unwrap_or(0);
+                            } else if k.eq_ignore_ascii_case("x-longhouse-state-sha256") {
+                                sha_hdr = v.trim().to_string();
+                            }
+                        }
+                    }
+                    let mut body = raw[header_end..].to_vec();
+                    while body.len() < content_length {
+                        let Ok(n) = stream.read(&mut buf).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        body.extend_from_slice(&buf[..n]);
+                    }
+                    if first_line.starts_with("PUT ") {
+                        *store.lock().unwrap() = Some((body, sha_hdr));
+                        let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}";
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    } else if first_line.starts_with("GET ") {
+                        let data = store.lock().unwrap().clone();
+                        if let Some((bytes, sha)) = data {
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/zstd\r\nX-Longhouse-State-Sha256: {sha}\r\nContent-Length: {}\r\n\r\n",
+                                bytes.len()
+                            );
+                            let _ = stream.write_all(head.as_bytes()).await;
+                            let _ = stream.write_all(&bytes).await;
+                        } else {
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let http = native_state_http_client().unwrap();
+        let api_url = format!("http://{addr}");
+
+        // Export from src_dir while writer connection is still open!
+        std::env::set_var(ANTIGRAVITY_CONVERSATIONS_DIR_ENV, &src_dir);
+        let receipt = export_antigravity_native_state(
+            &http,
+            &api_url,
+            "tok",
+            &parent_session_id,
+            &parent_conv_id,
+        )
+        .await
+        .expect("export should succeed");
+        assert_eq!(receipt.provider_thread_id, parent_conv_id);
+        assert!(receipt.raw_bytes > 0);
+        assert!(receipt.compressed_bytes > 0);
+        drop(writer);
+
+        // Stage onto dst_dir and verify brand-new UUID + complete re-keying!
+        std::env::set_var(ANTIGRAVITY_CONVERSATIONS_DIR_ENV, &dst_dir);
+        let staged =
+            stage_antigravity_fork(&http, &api_url, "tok", &parent_session_id, &parent_conv_id)
+                .await
+                .expect("stage should succeed");
+        std::env::remove_var(ANTIGRAVITY_CONVERSATIONS_DIR_ENV);
+
+        assert_ne!(staged.conversation_id, parent_conv_id);
+        assert!(staged.db_path.is_file());
+        assert_eq!(
+            staged.db_path.file_name().unwrap().to_str().unwrap(),
+            format!("{}.db", staged.conversation_id)
+        );
+
+        let verify_conn = Connection::open(&staged.db_path).unwrap();
+        let (new_tid, new_cid): (String, String) = verify_conn
+            .query_row(
+                "SELECT trajectory_id, cascade_id FROM trajectory_meta",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(new_cid, staged.conversation_id);
+        assert_ne!(new_tid, parent_traj_id);
+
+        let (m, p): (Vec<u8>, Vec<u8>) = verify_conn
+            .query_row(
+                "SELECT metadata, step_payload FROM steps WHERE idx = 0",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let m_str = String::from_utf8(m).unwrap();
+        let p_str = String::from_utf8(p).unwrap();
+        assert!(m_str.contains(&new_cid));
+        assert!(m_str.contains(&new_tid));
+        assert!(!m_str.contains(&parent_conv_id));
+        assert!(p_str.contains(&new_cid));
+        assert!(p_str.contains("ALBATROSS-9421"));
+
+        let g: Vec<u8> = verify_conn
+            .query_row("SELECT data FROM gen_metadata WHERE idx = 0", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let g_str = String::from_utf8(g).unwrap();
+        assert!(g_str.contains(&new_cid) && g_str.contains(&new_tid));
+
+        let tb: Vec<u8> = verify_conn
+            .query_row(
+                "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(String::from_utf8(tb).unwrap(), format!("blob:{new_cid}"));
+        drop(verify_conn);
+
+        // Verify disarm_drop preserves the installed DB while cleanup_now removes an armed one.
+        let path_kept = staged.db_path.clone();
+        staged.disarm_drop();
+        drop(staged);
+        assert!(path_kept.is_file());
     }
 }

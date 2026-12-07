@@ -1696,6 +1696,7 @@ async def create_session_continuation_endpoint(
             origin_project=parent.project,
             summary_title=parent.summary_title,
             has_provider_thread_id=bool(parent.provider_session_id),
+            parent_provider_thread_id=parent.provider_session_id,
             target_device_id=body.target_device_id,
             target_cwd=body.target_cwd,
             message=body.message,

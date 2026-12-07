@@ -204,73 +204,134 @@ pub(super) async fn execute_turn_start(
     let (staging_dir, staged) =
         stage_console_attachments(config, session_id, &cwd, &staging_scope_id, &attachments)
             .await?;
-    let staged_fork = if let Some(parent_session_id) = fork_from_session_id.as_deref() {
-        if matches!(provider.as_str(), "claude" | "codex") {
-            let api_token = config.api_token.as_deref().ok_or_else(|| {
-                if let Some(dir) = staging_dir.as_ref() {
-                    crate::input_attachments::cleanup_dir(dir);
-                }
-                CommandError {
-                    code: "fork_stage_failed".to_string(),
-                    message: "cannot fetch parent transcript without the Machine Agent token"
-                        .to_string(),
-                }
-            })?;
-            let http = attachment_http_client().inspect_err(|_| {
-                if let Some(dir) = staging_dir.as_ref() {
-                    crate::input_attachments::cleanup_dir(dir);
-                }
-            })?;
-            let parent_thread_id = fork_provider_thread_id.as_deref().unwrap_or("");
-            match tokio::time::timeout(
-                Duration::from_secs(crate::fork_staging::FORK_STAGE_DEADLINE_SECS),
-                crate::fork_staging::stage_parent_transcript(
-                    &http,
-                    &config.api_url,
-                    api_token,
-                    &provider,
-                    parent_session_id,
-                    parent_thread_id,
-                    &staging_scope_id,
-                ),
-            )
-            .await
-            {
-                Ok(Ok(staged_parent)) => Some(staged_parent),
-                Ok(Err(error)) => {
+    let (staged_fork, staged_antigravity_fork) =
+        if let Some(parent_session_id) = fork_from_session_id.as_deref() {
+            if matches!(provider.as_str(), "claude" | "codex") {
+                let api_token = config.api_token.as_deref().ok_or_else(|| {
                     if let Some(dir) = staging_dir.as_ref() {
                         crate::input_attachments::cleanup_dir(dir);
                     }
-                    return Err(CommandError {
+                    CommandError {
+                        code: "fork_stage_failed".to_string(),
+                        message: "cannot fetch parent transcript without the Machine Agent token"
+                            .to_string(),
+                    }
+                })?;
+                let http = attachment_http_client().inspect_err(|_| {
+                    if let Some(dir) = staging_dir.as_ref() {
+                        crate::input_attachments::cleanup_dir(dir);
+                    }
+                })?;
+                let parent_thread_id = fork_provider_thread_id.as_deref().unwrap_or("");
+                match tokio::time::timeout(
+                    Duration::from_secs(crate::fork_staging::FORK_STAGE_DEADLINE_SECS),
+                    crate::fork_staging::stage_parent_transcript(
+                        &http,
+                        &config.api_url,
+                        api_token,
+                        &provider,
+                        parent_session_id,
+                        parent_thread_id,
+                        &staging_scope_id,
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(staged_parent)) => (Some(staged_parent), None),
+                    Ok(Err(error)) => {
+                        if let Some(dir) = staging_dir.as_ref() {
+                            crate::input_attachments::cleanup_dir(dir);
+                        }
+                        return Err(CommandError {
+                            code: "fork_stage_failed".to_string(),
+                            message: error.to_string(),
+                        });
+                    }
+                    Err(_) => {
+                        if let Some(dir) = staging_dir.as_ref() {
+                            crate::input_attachments::cleanup_dir(dir);
+                        }
+                        return Err(CommandError {
+                            code: "fork_stage_failed".to_string(),
+                            message: format!(
+                                "parent transcript staging exceeded {}s",
+                                crate::fork_staging::FORK_STAGE_DEADLINE_SECS
+                            ),
+                        });
+                    }
+                }
+            } else if provider == "antigravity" {
+                let api_token = config.api_token.as_deref().ok_or_else(|| {
+                    if let Some(dir) = staging_dir.as_ref() {
+                        crate::input_attachments::cleanup_dir(dir);
+                    }
+                    CommandError {
+                        code: "fork_stage_failed".to_string(),
+                        message:
+                            "cannot fetch Antigravity native state without the Machine Agent token"
+                                .to_string(),
+                    }
+                })?;
+                let http = crate::fork_staging::native_state_http_client().map_err(|error| {
+                    if let Some(dir) = staging_dir.as_ref() {
+                        crate::input_attachments::cleanup_dir(dir);
+                    }
+                    CommandError {
                         code: "fork_stage_failed".to_string(),
                         message: error.to_string(),
-                    });
-                }
-                Err(_) => {
-                    if let Some(dir) = staging_dir.as_ref() {
-                        crate::input_attachments::cleanup_dir(dir);
                     }
-                    return Err(CommandError {
-                        code: "fork_stage_failed".to_string(),
-                        message: format!(
-                            "parent transcript staging exceeded {}s",
-                            crate::fork_staging::FORK_STAGE_DEADLINE_SECS
-                        ),
-                    });
+                })?;
+                let parent_thread_id = fork_provider_thread_id.as_deref().unwrap_or("");
+                match tokio::time::timeout(
+                    Duration::from_secs(crate::fork_staging::FORK_STAGE_DEADLINE_SECS),
+                    crate::fork_staging::stage_antigravity_fork(
+                        &http,
+                        &config.api_url,
+                        api_token,
+                        parent_session_id,
+                        parent_thread_id,
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(staged_agy)) => (None, Some(staged_agy)),
+                    Ok(Err(error)) => {
+                        if let Some(dir) = staging_dir.as_ref() {
+                            crate::input_attachments::cleanup_dir(dir);
+                        }
+                        return Err(CommandError {
+                            code: "fork_stage_failed".to_string(),
+                            message: error.to_string(),
+                        });
+                    }
+                    Err(_) => {
+                        if let Some(dir) = staging_dir.as_ref() {
+                            crate::input_attachments::cleanup_dir(dir);
+                        }
+                        return Err(CommandError {
+                            code: "fork_stage_failed".to_string(),
+                            message: format!(
+                                "Antigravity native fork staging exceeded {}s",
+                                crate::fork_staging::FORK_STAGE_DEADLINE_SECS
+                            ),
+                        });
+                    }
                 }
+            } else {
+                (None, None)
             }
         } else {
-            None
-        }
-    } else {
-        None
-    };
+            (None, None)
+        };
     let cleanup_staging = || {
         if let Some(dir) = staging_dir.as_ref() {
             crate::input_attachments::cleanup_dir(dir);
         }
         if let Some(fork_stage) = staged_fork.as_ref() {
             fork_stage.cleanup_now();
+        }
+        if let Some(agy_stage) = staged_antigravity_fork.as_ref() {
+            agy_stage.cleanup_now();
         }
     };
     let claim_started = std::time::Instant::now();
@@ -644,7 +705,10 @@ pub(super) async fn execute_turn_start(
             prompt: message,
             image_paths: image_paths.clone(),
             model: payload_optional_string(payload, "model"),
-            conversation_id: resume_provider_thread_id,
+            conversation_id: staged_antigravity_fork
+                .as_ref()
+                .map(|staged_agy| staged_agy.conversation_id.clone())
+                .or(resume_provider_thread_id),
             machine_name: config.machine_name.clone(),
             local_db_path,
         })
@@ -731,6 +795,10 @@ pub(super) async fn execute_turn_start(
                     staged_parent.disarm_drop();
                     crate::input_attachments::schedule_console_cleanup(dir, run_id.clone());
                 }
+            }
+            if let Some(staged_agy) = staged_antigravity_fork.as_ref() {
+                // Transfer ownership of the newly forked conversation DB to agy.
+                staged_agy.disarm_drop();
             }
             if matches!(
                 result.get("transport").and_then(Value::as_str),

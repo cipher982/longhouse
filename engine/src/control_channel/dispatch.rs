@@ -133,6 +133,9 @@ pub(super) async fn execute_command(
     let durable_command_id = frame.get("command_id").and_then(Value::as_str);
 
     match command_type.as_str() {
+        COMMAND_EXPORT_NATIVE_STATE => {
+            execute_export_native_state(&payload, &session_id, config).await
+        }
         COMMAND_INVOCATION_CLOSE => {
             execute_invocation_close(frame, &payload, &session_id, config).await
         }
@@ -1743,6 +1746,63 @@ pub(super) fn claude_pause_answer_values(value: &Value) -> Vec<String> {
             }
         }
         other => vec![other.to_string()],
+    }
+}
+
+pub(super) async fn execute_export_native_state(
+    payload: &Value,
+    session_id: &str,
+    config: &ShipperConfig,
+) -> std::result::Result<Value, CommandError> {
+    let provider = payload_required_string(payload, "provider")?
+        .trim()
+        .to_ascii_lowercase();
+    if provider != "antigravity" {
+        return Err(CommandError {
+            code: "native_state_unsupported".to_string(),
+            message: format!("native state export is not supported for provider={provider}"),
+        });
+    }
+    let provider_thread_id = payload_required_string(payload, "provider_thread_id")?;
+    let api_token = config.api_token.as_deref().ok_or_else(|| CommandError {
+        code: "native_state_export_failed".to_string(),
+        message: "cannot upload native state without the Machine Agent token".to_string(),
+    })?;
+    let http = crate::fork_staging::native_state_http_client().map_err(|error| CommandError {
+        code: "native_state_export_failed".to_string(),
+        message: error.to_string(),
+    })?;
+    match tokio::time::timeout(
+        Duration::from_secs(crate::fork_staging::NATIVE_STATE_EXPORT_DEADLINE_SECS),
+        crate::fork_staging::export_antigravity_native_state(
+            &http,
+            &config.api_url,
+            api_token,
+            session_id,
+            &provider_thread_id,
+        ),
+    )
+    .await
+    {
+        Ok(Ok(receipt)) => Ok(json!({
+            "provider": "antigravity",
+            "session_id": session_id,
+            "provider_thread_id": receipt.provider_thread_id,
+            "sha256": receipt.sha256,
+            "raw_bytes": receipt.raw_bytes,
+            "compressed_bytes": receipt.compressed_bytes,
+        })),
+        Ok(Err(error)) => Err(CommandError {
+            code: "native_state_export_failed".to_string(),
+            message: error.to_string(),
+        }),
+        Err(_) => Err(CommandError {
+            code: "native_state_export_failed".to_string(),
+            message: format!(
+                "Antigravity native state export exceeded {}s",
+                crate::fork_staging::NATIVE_STATE_EXPORT_DEADLINE_SECS
+            ),
+        }),
     }
 }
 

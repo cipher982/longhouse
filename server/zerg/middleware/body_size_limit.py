@@ -46,6 +46,9 @@ _LIMITS: tuple[tuple[str, int], ...] = (
     ("/api/agents/reports", 10 * _MIB),
 )
 _MULTIPART_LIMIT_BYTES = 10 * _MIB
+# Compressed native-state snapshot upload (Antigravity SQLite DBs up to ~433 MB
+# raw -> <= 96 MiB zstd + 4 MiB framing slack so route's typed 413 fires first).
+_NATIVE_STATE_LIMIT_BYTES = 100 * _MIB
 
 
 def limit_for(path: str) -> int:
@@ -57,6 +60,8 @@ def limit_for(path: str) -> int:
     # both the browser and the machine surface.
     if path.endswith("/inputs-multipart"):
         return _MULTIPART_LIMIT_BYTES
+    if path.endswith("/native-state"):
+        return _NATIVE_STATE_LIMIT_BYTES
     return DEFAULT_LIMIT_BYTES
 
 

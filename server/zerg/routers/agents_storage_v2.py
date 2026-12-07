@@ -2076,6 +2076,123 @@ async def read_storage_v2_session_raw(
     return result
 
 
+@router.put("/sessions/{session_id}/native-state")
+async def put_storage_v2_session_native_state(
+    session_id: UUID,
+    request: Request,
+    _auth: DeviceToken | object | None = Depends(verify_agents_caller),
+    _single: None = Depends(require_single_tenant),
+) -> dict[str, object]:
+    """Store a compressed native-state snapshot for cross-device continuation."""
+
+    from zerg.services.continuation_native_state import NativeStateTooLargeError
+    from zerg.services.continuation_native_state import NativeStateValidationError
+    from zerg.services.continuation_native_state import store_native_state_stream
+
+    owner_value = owner_id_from_caller(_auth)
+    catalogd = get_catalogd_client()
+    if catalogd is None:
+        raise _http_error(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "catalog_unavailable",
+            "The session catalog is temporarily unavailable.",
+        )
+    try:
+        manifest = await catalogd.call(
+            "storage.session.raw_manifest.v2",
+            {
+                "session_id": str(session_id),
+                "owner_id": str(owner_value),
+                "after_source_key": None,
+                "limit": 1,
+            },
+        )
+    except (CatalogUnavailable, CatalogRemoteError) as exc:
+        raise _http_error(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "catalog_unavailable",
+            "The session catalog is temporarily unavailable.",
+        ) from exc
+    if manifest.get("deleted") is True or manifest.get("found") is not True:
+        raise _http_error(status.HTTP_404_NOT_FOUND, "session_not_found", "Session was not found.")
+
+    provider = str(request.headers.get("X-Longhouse-Provider") or "").strip().lower()
+    provider_thread_id = str(request.headers.get("X-Longhouse-Provider-Thread-Id") or "").strip()
+    expected_sha256 = str(request.headers.get("X-Longhouse-State-Sha256") or "").strip().lower()
+    origin_device_id = getattr(_auth, "device_id", None)
+    try:
+        meta = await store_native_state_stream(
+            owner_id=int(owner_value),
+            session_id=session_id,
+            provider=provider,
+            provider_thread_id=provider_thread_id,
+            expected_sha256=expected_sha256,
+            chunks=request.stream(),
+            origin_device_id=origin_device_id,
+        )
+    except NativeStateTooLargeError as exc:
+        raise _http_error(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "native_state_too_large", str(exc)) from exc
+    except NativeStateValidationError as exc:
+        raise _http_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid_native_state", str(exc)) from exc
+    return meta
+
+
+@router.get("/sessions/{session_id}/native-state")
+async def get_storage_v2_session_native_state(
+    session_id: UUID,
+    provider: str = Query("antigravity", description="Provider whose cached native state to download"),
+    _auth: DeviceToken | object | None = Depends(verify_agents_caller),
+    _single: None = Depends(require_single_tenant),
+) -> Response:
+    """Download a cached compressed native-state snapshot for cross-device fork."""
+
+    from fastapi.responses import FileResponse
+
+    from zerg.services.continuation_native_state import read_native_state_snapshot
+
+    owner_value = owner_id_from_caller(_auth)
+    catalogd = get_catalogd_client()
+    if catalogd is None:
+        raise _http_error(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "catalog_unavailable",
+            "The session catalog is temporarily unavailable.",
+        )
+    try:
+        manifest = await catalogd.call(
+            "storage.session.raw_manifest.v2",
+            {
+                "session_id": str(session_id),
+                "owner_id": str(owner_value),
+                "after_source_key": None,
+                "limit": 1,
+            },
+        )
+    except (CatalogUnavailable, CatalogRemoteError) as exc:
+        raise _http_error(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "catalog_unavailable",
+            "The session catalog is temporarily unavailable.",
+        ) from exc
+    if manifest.get("deleted") is True or manifest.get("found") is not True:
+        raise _http_error(status.HTTP_404_NOT_FOUND, "session_not_found", "Session was not found.")
+
+    found = read_native_state_snapshot(owner_id=int(owner_value), session_id=session_id, provider=provider)
+    if found is None:
+        raise _http_error(
+            status.HTTP_404_NOT_FOUND,
+            "native_state_not_found",
+            "No native state snapshot is available for this session.",
+        )
+    blob_path, meta = found
+    headers = {
+        "X-Longhouse-Provider": str(meta.get("provider") or provider),
+        "X-Longhouse-Provider-Thread-Id": str(meta.get("provider_thread_id") or ""),
+        "X-Longhouse-State-Sha256": str(meta.get("sha256") or ""),
+    }
+    return FileResponse(path=blob_path, media_type="application/zstd", headers=headers)
+
+
 def _session_detail_read_lock(session_id: UUID) -> asyncio.Lock:
     """Return one process-local user-read lane for a session.
 

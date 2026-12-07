@@ -934,3 +934,356 @@ async def test_fork_stage_failed_auto_falls_back_to_brief_and_offline_retry_retu
     )
     assert replayed.created is False
     assert replayed.session_id == created.session_id
+
+
+@pytest.mark.asyncio
+async def test_antigravity_native_state_store_and_body_limit(tmp_path, monkeypatch):
+    import hashlib
+
+    import zstandard
+
+    from zerg.middleware.body_size_limit import limit_for
+    from zerg.services.continuation_native_state import NativeStateValidationError
+    from zerg.services.continuation_native_state import has_native_state_snapshot
+    from zerg.services.continuation_native_state import read_native_state_snapshot
+    from zerg.services.continuation_native_state import store_native_state_stream
+
+    monkeypatch.setenv("LONGHOUSE_CONTINUATION_STATE_ROOT", str(tmp_path / "native-state"))
+    assert limit_for("/api/agents/storage/v2/sessions/1234/native-state") >= 96 * 1024 * 1024
+
+    sid = uuid4()
+    tid = str(uuid4())
+    compressed = zstandard.ZstdCompressor(level=3).compress(b"SQLite format 3\x00" + b"payload" * 100)
+    sha = hashlib.sha256(compressed).hexdigest()
+
+    async def _chunks(data: bytes):
+        yield data[:17]
+        yield data[17:]
+
+    assert not has_native_state_snapshot(owner_id=1, session_id=sid, provider="antigravity")
+    meta = await store_native_state_stream(
+        owner_id=1,
+        session_id=sid,
+        provider="antigravity",
+        provider_thread_id=tid,
+        expected_sha256=sha,
+        chunks=_chunks(compressed),
+        origin_device_id="laptop",
+    )
+    assert meta["sha256"] == sha
+    assert meta["provider_thread_id"] == tid
+    assert has_native_state_snapshot(owner_id=1, session_id=sid, provider="antigravity")
+    loaded = read_native_state_snapshot(owner_id=1, session_id=sid, provider="antigravity")
+    assert loaded is not None
+    blob_path, loaded_meta = loaded
+    assert blob_path.read_bytes() == compressed
+    assert loaded_meta["origin_device_id"] == "laptop"
+
+    # Bad SHA-256 rejected
+    with pytest.raises(NativeStateValidationError, match="SHA-256"):
+        await store_native_state_stream(
+            owner_id=1,
+            session_id=uuid4(),
+            provider="antigravity",
+            provider_thread_id=tid,
+            expected_sha256="0" * 64,
+            chunks=_chunks(compressed),
+        )
+
+    # Non-zstd payload rejected
+    raw_bad = b"not-a-zstd-frame-at-all"
+    with pytest.raises(NativeStateValidationError, match="zstd"):
+        await store_native_state_stream(
+            owner_id=1,
+            session_id=uuid4(),
+            provider="antigravity",
+            provider_thread_id=tid,
+            expected_sha256=hashlib.sha256(raw_bad).hexdigest(),
+            chunks=_chunks(raw_bad),
+        )
+
+
+@pytest.mark.asyncio
+async def test_antigravity_continuation_targets_and_live_export_native_fork(tmp_path, monkeypatch):
+    import hashlib
+
+    import zstandard
+
+    from zerg.services.continuation_native_state import store_native_state_stream
+    from zerg.services.machine_control_channel import MachineControlCommandResponse
+    from zerg.services.session_continuation import ANTIGRAVITY_NATIVE_FORK_CAPABILITY
+    from zerg.services.session_continuation import EXPORT_NATIVE_STATE_COMMAND
+    from zerg.services.session_continuation import list_continuation_targets
+
+    monkeypatch.setenv("LONGHOUSE_CONTINUATION_STATE_ROOT", str(tmp_path / "native-state"))
+
+    assert (
+        resolve_continuation_mechanism(
+            provider="antigravity",
+            has_raw_archive=False,
+            has_provider_thread_id=True,
+            has_native_state_source=True,
+        )
+        == "native_fork"
+    )
+    assert (
+        resolve_continuation_mechanism(
+            provider="antigravity",
+            has_raw_archive=True,
+            has_provider_thread_id=True,
+            has_native_state_source=False,
+        )
+        == "handoff_brief"
+    )
+
+    store = _make_store(tmp_path)
+    parent_conv_id = str(uuid4())
+    parent = _seed_parent_session(store, provider="antigravity", device_id="laptop", provider_session_id=parent_conv_id)
+    parent_uuid = UUID(parent["session_id"])
+
+    class DummyWs:
+        async def send_json(self, _frame):
+            return None
+
+    registry = MachineControlChannelRegistry()
+    await registry.register(
+        owner_id=1,
+        device_id="laptop",
+        machine_name="laptop",
+        engine_build="0.1.95",
+        supports=["antigravity.turn_start", EXPORT_NATIVE_STATE_COMMAND, ANTIGRAVITY_NATIVE_FORK_CAPABILITY],
+        websocket=DummyWs(),
+    )
+    await registry.register(
+        owner_id=1,
+        device_id="workstation",
+        machine_name="workstation",
+        engine_build="0.1.95",
+        supports=["antigravity.turn_start", EXPORT_NATIVE_STATE_COMMAND, ANTIGRAVITY_NATIVE_FORK_CAPABILITY],
+        websocket=DummyWs(),
+    )
+    await registry.register(
+        owner_id=1,
+        device_id="old-box",
+        machine_name="old-box",
+        engine_build="0.1.94",
+        supports=["antigravity.turn_start"],
+        websocket=DummyWs(),
+    )
+
+    monkeypatch.setattr(
+        "zerg.services.session_continuation.enrolled_machines",
+        lambda _owner_id: {
+            "enrollments": [
+                {"device_id": "laptop", "machine_name": "laptop"},
+                {"device_id": "workstation", "machine_name": "workstation"},
+                {"device_id": "old-box", "machine_name": "old-box"},
+            ]
+        },
+    )
+    monkeypatch.setattr("zerg.services.session_continuation.recent_provider_order", lambda _owner_id: ["antigravity"])
+    monkeypatch.setattr("zerg.services.session_continuation._target_workspaces_for_machine", lambda _o, _d: [])
+
+    targets = await list_continuation_targets(
+        owner_id=1,
+        parent_session_id=parent_uuid,
+        provider="antigravity",
+        origin_device_id="laptop",
+        origin_cwd="/Users/example",
+        origin_git_repo=None,
+        origin_project="example",
+        has_provider_thread_id=True,
+        catalog=object(),
+        registry=registry,
+    )
+    by_id = {item.device_id: item for item in targets}
+    assert by_id["laptop"].mechanism == "in_place"
+    assert by_id["workstation"].mechanism == "native_fork"
+    assert by_id["old-box"].mechanism == "handoff_brief"
+
+    # Now test create_continuation_with_first_turn triggering live export on laptop -> native_fork on workstation!
+    commands: list[dict] = []
+    compressed = zstandard.ZstdCompressor(level=3).compress(b"SQLite format 3\x00" + b"agy-state")
+    sha = hashlib.sha256(compressed).hexdigest()
+
+    async def _chunks(data: bytes):
+        yield data
+
+    async def fake_send_command(
+        *,
+        owner_id: int,
+        device_id: str,
+        session_id: str | None,
+        command_type: str,
+        payload=None,
+        timeout_secs: int = 15,
+        command_id: str | None = None,
+    ):
+        commands.append(
+            {
+                "device_id": device_id,
+                "command_type": command_type,
+                "payload": dict(payload or {}),
+                "timeout_secs": timeout_secs,
+            }
+        )
+        if command_type == EXPORT_NATIVE_STATE_COMMAND:
+            await store_native_state_stream(
+                owner_id=owner_id,
+                session_id=parent_uuid,
+                provider="antigravity",
+                provider_thread_id=parent_conv_id,
+                expected_sha256=sha,
+                chunks=_chunks(compressed),
+                origin_device_id=device_id,
+            )
+            return MachineControlCommandResponse(transport_ok=True, message={"ok": True, "result": {"sha256": sha}})
+        return MachineControlCommandResponse(
+            transport_ok=True,
+            message={"ok": True, "result": {"run_id": payload["run_id"], "state": "active"}},
+        )
+
+    monkeypatch.setattr(registry, "send_command", fake_send_command)
+    monkeypatch.setattr("zerg.services.session_continuation.note_provider_launched", lambda *_a, **_k: None)
+
+    class FakeCatalog:
+        async def call(self, method: str, params: dict, **_kwargs):
+            if method == "session.continuation.lookup.v2":
+                return store.lookup_continuation_session(data=dict(params["lookup"]))
+            if method == "session.continuation.create.v2":
+                data = dict(params["continuation"])
+                data["created_at"] = datetime.fromisoformat(data["created_at"])
+                return store.create_continuation_session(data=data)
+            if method == "session.console.turn.update.v2":
+                turn_payload = dict(params["turn"])
+                return {"applied": True, "turn": {"state": turn_payload.get("state", "active"), "run_id": turn_payload.get("run_id")}}
+            raise AssertionError(f"Unexpected catalog RPC: {method}")
+
+    created = await create_continuation_with_first_turn(
+        owner_id=1,
+        parent_session_id=parent_uuid,
+        provider="antigravity",
+        origin_device_id="laptop",
+        origin_machine_name="laptop",
+        origin_cwd="/Users/example",
+        origin_git_repo=None,
+        origin_git_branch=None,
+        origin_project="example",
+        summary_title="Research notes",
+        has_provider_thread_id=True,
+        parent_provider_thread_id=parent_conv_id,
+        target_device_id="workstation",
+        target_cwd="~",
+        message="Continue this analysis on workstation.",
+        client_request_id=str(uuid4()),
+        client=FakeCatalog(),
+        registry=registry,
+    )
+    assert created.created is True
+    assert created.mechanism == "native_fork"
+    assert len(commands) == 2
+    assert commands[0]["device_id"] == "laptop"
+    assert commands[0]["command_type"] == EXPORT_NATIVE_STATE_COMMAND
+    assert commands[0]["payload"]["provider_thread_id"] == parent_conv_id
+    assert commands[1]["device_id"] == "workstation"
+    assert commands[1]["command_type"] == "session.turn.start"
+    assert commands[1]["payload"]["fork_from_session_id"] == str(parent_uuid)
+    assert commands[1]["payload"]["fork_from_provider_thread_id"] == parent_conv_id
+    assert commands[1]["timeout_secs"] >= 75
+
+    # Even if laptop later goes offline, cached snapshot keeps workstation on native_fork!
+    offline_origin_registry = MachineControlChannelRegistry()
+    await offline_origin_registry.register(
+        owner_id=1,
+        device_id="workstation",
+        machine_name="workstation",
+        engine_build="0.1.95",
+        supports=["antigravity.turn_start", EXPORT_NATIVE_STATE_COMMAND, ANTIGRAVITY_NATIVE_FORK_CAPABILITY],
+        websocket=DummyWs(),
+    )
+    cached_targets = await list_continuation_targets(
+        owner_id=1,
+        parent_session_id=parent_uuid,
+        provider="antigravity",
+        origin_device_id="laptop",
+        origin_cwd="/Users/example",
+        origin_git_repo=None,
+        origin_project="example",
+        has_provider_thread_id=True,
+        catalog=object(),
+        registry=offline_origin_registry,
+    )
+    assert next(t for t in cached_targets if t.device_id == "workstation").mechanism == "native_fork"
+
+
+def test_native_state_http_put_get_roundtrip_and_isolation(tmp_path, monkeypatch):
+    import hashlib
+    from types import SimpleNamespace
+
+    import zstandard
+    from fastapi.testclient import TestClient
+
+    from zerg.dependencies.agents_auth import verify_agents_caller
+    from zerg.main import api_app
+    from zerg.routers import agents_storage_v2
+
+    monkeypatch.setenv("LONGHOUSE_CONTINUATION_STATE_ROOT", str(tmp_path / "native-state"))
+    owned_session = uuid4()
+    other_session = uuid4()
+    conv_id = str(uuid4())
+
+    class FakeCatalog:
+        async def call(self, method: str, params: dict, **_kwargs):
+            assert method == "storage.session.raw_manifest.v2"
+            if params["session_id"] == str(owned_session) and params["owner_id"] == "1":
+                return {"found": True, "deleted": False, "objects": []}
+            return {"found": False, "deleted": False, "objects": []}
+
+    monkeypatch.setattr(agents_storage_v2, "get_catalogd_client", lambda: FakeCatalog())
+    caller = SimpleNamespace(owner_id=1, device_id="laptop")
+    api_app.dependency_overrides[verify_agents_caller] = lambda: caller
+    try:
+        client = TestClient(api_app)
+        raw_bytes = b"SQLite format 3\x00" + b"test-antigravity-db" * 32
+        compressed = zstandard.ZstdCompressor(level=3).compress(raw_bytes)
+        sha = hashlib.sha256(compressed).hexdigest()
+
+        # GET before PUT returns 404
+        missing = client.get(f"/agents/storage/v2/sessions/{owned_session}/native-state?provider=antigravity")
+        assert missing.status_code == 404
+
+        # PUT to unowned session returns 404
+        unowned = client.put(
+            f"/agents/storage/v2/sessions/{other_session}/native-state",
+            content=compressed,
+            headers={
+                "Content-Type": "application/zstd",
+                "X-Longhouse-Provider": "antigravity",
+                "X-Longhouse-Provider-Thread-Id": conv_id,
+                "X-Longhouse-State-Sha256": sha,
+            },
+        )
+        assert unowned.status_code == 404
+
+        # PUT to owned session returns 200
+        put_resp = client.put(
+            f"/agents/storage/v2/sessions/{owned_session}/native-state",
+            content=compressed,
+            headers={
+                "Content-Type": "application/zstd",
+                "X-Longhouse-Provider": "antigravity",
+                "X-Longhouse-Provider-Thread-Id": conv_id,
+                "X-Longhouse-State-Sha256": sha,
+            },
+        )
+        assert put_resp.status_code == 200, put_resp.text
+        assert put_resp.json()["sha256"] == sha
+
+        # GET returns exact bytes and matching headers
+        get_resp = client.get(f"/agents/storage/v2/sessions/{owned_session}/native-state?provider=antigravity")
+        assert get_resp.status_code == 200
+        assert get_resp.content == compressed
+        assert get_resp.headers["x-longhouse-state-sha256"] == sha
+        assert get_resp.headers["x-longhouse-provider-thread-id"] == conv_id
+    finally:
+        api_app.dependency_overrides.pop(verify_agents_caller, None)
