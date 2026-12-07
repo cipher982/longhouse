@@ -11,7 +11,8 @@ name: Promote Machine Release
 #   - the candidate's engine and facade passed engine-compat against the oldest server still serving users (this
 #     workflow's Compatibility job runs it and records the receipt `engine-compat-candidate/<commit>`);
 #   - the candidate machines' health shows no regression (broken, update errors, a pin below the candidate).
-# The machine signal is read from the maintainer's Runtime Host with the secret MACHINE_SUMMARY_TOKEN (a device token)
+# The machine signal is read from the maintainer's Runtime Host with the secret MACHINE_SUMMARY_TOKEN (a read-only zms_ token
+# that can read only that one route; POST /api/internal/machine-summary-token on the tenant mints one, auth X-Internal-Token)
 # and variables MACHINE_SUMMARY_URL (https://<tenant>.longhouse.ai/api/agents/machines/summary) and CANDIDATE_MACHINES
 # (comma-separated machine names). Without them the gate fails closed and the release stays a candidate; a person can
 # promote anyway with signal_override, whose reason is printed in the run.

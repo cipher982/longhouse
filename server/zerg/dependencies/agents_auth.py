@@ -17,6 +17,8 @@ from fastapi import Request
 from fastapi import status
 
 from zerg.auth.caller import Caller
+from zerg.auth.machine_summary_token import machine_summary_token_allowed
+from zerg.auth.machine_summary_token import validate_machine_summary_token
 from zerg.auth.managed_session_tokens import ManagedSessionToken
 from zerg.auth.managed_session_tokens import validate_managed_session_token
 from zerg.config import get_settings
@@ -430,6 +432,26 @@ def verify_agents_token(request: Request) -> DeviceToken | ManagedSessionToken |
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing authentication - provide X-Agents-Token header",
         )
+
+    if provided_token.startswith("zms_"):
+        # Read-only credential for one route (auth/machine_summary_token).
+        summary_token = validate_machine_summary_token(provided_token)
+        if summary_token is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired machine-summary token",
+            )
+        if not machine_summary_token_allowed(request.method, normalized_path):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="A machine-summary token can only read the machine summary",
+            )
+        request.state.principal = "machine-summary"
+        rate_key = "machine-summary:read"
+        request.state.agents_rate_key = rate_key
+        if not settings.testing:
+            _enforce_rate_limit(rate_key)
+        return summary_token
 
     if provided_token.startswith("zdt_"):
         device_token = resolve_device_token(provided_token)
