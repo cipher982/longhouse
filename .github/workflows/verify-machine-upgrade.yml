@@ -69,6 +69,11 @@ jobs:
             os: macos-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    # One output per platform (matrix cells do not overwrite each other's differently named outputs). The receipt
+    # store is internal and unreachable from hosted runners, so the `record` job writes it from ci-gate.
+    outputs:
+      receipt_linux: ${{ steps.receipt.outputs.receipt_linux }}
+      receipt_macos: ${{ steps.receipt.outputs.receipt_macos }}
     env:
       GH_TOKEN: ${{ github.token }}
       TO_TAG: ${{ inputs.to_tag }}
@@ -116,18 +121,13 @@ jobs:
           python3 scripts/ci/machine_upgrade_test.py "${args[@]}"
 
       - name: Summary and receipt
+        id: receipt
         if: always() && hashFiles('.build/machine-upgrade/receipt.json') != ''
-        env:
-          SHA: ${{ steps.target.outputs.sha }}
-          RECORD: ${{ inputs.record_receipt }}
         run: |
           set -euo pipefail
           jq -c '{result, platform, from_tag, to_tag, version_before, version_after, restart_mode, supervisor, shipped_session, reason}' \
             "$RECEIPT_DIR/receipt.json" | tee -a "$GITHUB_STEP_SUMMARY"
-          # `passed` is the only result the promotion accepts; a failed run records a `failed` one.
-          if [[ "$RECORD" == true ]]; then
-            python3 scripts/ops/ci_receipts.py put "machine-upgrade-${{ matrix.platform }}" "$SHA" "$RECEIPT_DIR/receipt.json"
-          fi
+          echo "receipt_${{ matrix.platform }}=$(base64 < "$RECEIPT_DIR/receipt.json" | tr -d '\n')" >> "$GITHUB_OUTPUT"
 
       # Debug evidence stays on the runner (no Actions artifact storage); a failure prints what it needs.
       - name: Evidence on failure
@@ -136,4 +136,33 @@ jobs:
           for f in "$RECEIPT_DIR"/evidence/*.log "$RECEIPT_DIR"/evidence/*.txt "$RECEIPT_DIR"/evidence/agent-logs/*; do
             [ -f "$f" ] || continue
             echo "::group::$f"; tail -n 120 "$f"; echo "::endgroup::"
+          done
+
+  # `passed` is the only result the promotion accepts; a failed run records a `failed` one. Written from ci-gate: the
+  # stamp names this run, which promote_machine_release.py resolves through the GitHub API before it trusts a receipt.
+  record:
+    name: Record the receipts
+    needs: upgrade
+    if: always() && inputs.record_receipt && needs.upgrade.result != 'skipped'
+    runs-on: ci-gate
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 1
+          show-progress: false
+      - name: Put the receipts
+        env:
+          RECEIPT_LINUX: ${{ needs.upgrade.outputs.receipt_linux }}
+          RECEIPT_MACOS: ${{ needs.upgrade.outputs.receipt_macos }}
+        run: |
+          set -euo pipefail
+          for platform in linux macos; do
+            var="RECEIPT_${platform^^}"
+            [[ -n "${!var}" ]] || { echo "no $platform receipt (the job did not produce one)"; continue; }
+            printf '%s' "${!var}" | base64 -d > "$RUNNER_TEMP/receipt.json"
+            sha="$(jq -r .source_sha "$RUNNER_TEMP/receipt.json")"
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "$platform receipt names no commit" >&2; exit 1; }
+            python3 scripts/ops/ci_receipts.py put "machine-upgrade-$platform" "$sha" "$RUNNER_TEMP/receipt.json"
+            jq -c '{result, platform, to_tag, restart_mode}' "$RUNNER_TEMP/receipt.json" | tee -a "$GITHUB_STEP_SUMMARY"
           done

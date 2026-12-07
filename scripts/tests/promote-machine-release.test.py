@@ -365,7 +365,8 @@ class Workflows(unittest.TestCase):
         text = (ROOT / ".github/workflows/verify-machine-upgrade.yml").read_text()
         self.assertIn("ubuntu-latest", text)
         self.assertIn("macos-latest", text)
-        self.assertIn('ci_receipts.py put "machine-upgrade-${{ matrix.platform }}"', text)
+        self.assertIn('ci_receipts.py put "machine-upgrade-$platform"', text)
+        self.assertIn("runs-on: ci-gate", text.split("\n  record:\n", 1)[1])  # the store is unreachable from hosted runners
         self.assertEqual(promote.UPGRADE_PLATFORMS, ("linux", "macos"))
         self.assertTrue(text.startswith("name: Verify Machine Upgrade"))
         self.assertTrue((ROOT / promote.UPGRADE_WORKFLOW_PATH).exists())
