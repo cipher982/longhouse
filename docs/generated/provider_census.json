@@ -1576,6 +1576,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_fidelity_witness.py",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_funnel_facts.py",
       "providers": [
         "claude",

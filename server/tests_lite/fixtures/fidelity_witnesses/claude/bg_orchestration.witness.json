@@ -1,0 +1,741 @@
+{
+  "schema_version": 1,
+  "provider": "claude",
+  "scenario_id": "bg_orchestration",
+  "cli_version": "2.1.114",
+  "sessions": [
+    {
+      "key": "parent",
+      "filename": "parent.jsonl",
+      "provider_session_id": "11111111-2222-3333-4444-555555555555",
+      "raw_jsonl": [
+        {
+          "type": "user",
+          "uuid": "u-1",
+          "timestamp": "2026-12-06T21:30:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "Ship the launch hardening tasks."
+          }
+        },
+        {
+          "type": "assistant",
+          "uuid": "a-1",
+          "timestamp": "2026-12-06T21:30:02.000Z",
+          "message": {
+            "role": "assistant",
+            "model": "claude-opus-4-6[1m]",
+            "usage": {
+              "input_tokens": 380000,
+              "output_tokens": 223,
+              "cache_read_input_tokens": 0,
+              "cache_creation_input_tokens": 0
+            },
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "toolu_agent_1",
+                "name": "Agent",
+                "input": {
+                  "description": "W2: first import experience",
+                  "prompt": "Check import",
+                  "run_in_background": true
+                }
+              },
+              {
+                "type": "tool_use",
+                "id": "toolu_parent_bg",
+                "name": "Bash",
+                "input": {
+                  "command": "[ \"$s\" = ok ] && echo <done>",
+                  "run_in_background": true
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "queue-operation",
+          "operation": "enqueue",
+          "timestamp": "2026-12-06T21:32:00.000Z",
+          "sessionId": "11111111-2222-3333-4444-555555555555",
+          "content": "<task-notification>\n<task-id>bparent1</task-id>\n<tool-use-id>toolu_parent_bg</tool-use-id>\n<status>completed</status>\n<summary>Background command \"[ &quot;$s&quot; = ok ] &amp;&amp; echo &lt;done&gt;\" completed (exit code 0)</summary>\n</task-notification>"
+        },
+        {
+          "type": "queue-operation",
+          "operation": "enqueue",
+          "timestamp": "2026-12-06T21:33:00.000Z",
+          "sessionId": "11111111-2222-3333-4444-555555555555",
+          "content": "<task-notification>\n<task-id>bleak1</task-id>\n<tool-use-id>toolu_child_bg_leak</tool-use-id>\n<status>completed</status>\n<summary>Background command \"subagent-private-poll\" completed (exit code 0)</summary>\n</task-notification>"
+        },
+        {
+          "type": "user",
+          "uuid": "u-interim",
+          "timestamp": "2026-12-06T21:34:00.000Z",
+          "origin": {
+            "kind": "task-notification",
+            "producer": "session-task"
+          },
+          "message": {
+            "role": "user",
+            "content": "<task-notification>\n<task-id>a3e27cb37ec3ea27a</task-id>\n<status>completed</status>\n<summary>Agent \"W2: first import experience\" is waiting on its own background work</summary>\n<note>This agent stopped with background work of its own still running. The result below may be interim.</note>\n<usage><subagent_tokens>247163</subagent_tokens><tool_uses>94</tool_uses><duration_ms>797261</duration_ms></usage>\n</task-notification>"
+          }
+        },
+        {
+          "type": "assistant",
+          "uuid": "a-2",
+          "timestamp": "2026-12-06T21:35:00.000Z",
+          "message": {
+            "role": "assistant",
+            "model": "claude-opus-4-6[1m]",
+            "usage": {
+              "input_tokens": 380000,
+              "output_tokens": 120
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Waiting on background agents to finish."
+              }
+            ]
+          }
+        },
+        {
+          "type": "system",
+          "subtype": "turn_duration",
+          "uuid": "s-td-1",
+          "timestamp": "2026-12-06T21:35:02.000Z",
+          "durationMs": 2000,
+          "pendingBackgroundAgentCount": 1
+        }
+      ],
+      "precomputed_events": [
+        {
+          "uuid": "u-1",
+          "session_id": "10b1813c-d76a-5f2a-a498-45b05cf476e0",
+          "timestamp": "2026-12-06T21:30:00Z",
+          "role": "user",
+          "content_text": "Ship the launch hardening tasks.",
+          "source_offset": 0,
+          "raw_type": "user",
+          "raw_line": "{\"type\":\"user\",\"uuid\":\"u-1\",\"timestamp\":\"2026-12-06T21:30:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"Ship the launch hardening tasks.\"}}"
+        },
+        {
+          "uuid": "a-1-tool-toolu_agent_1",
+          "session_id": "10b1813c-d76a-5f2a-a498-45b05cf476e0",
+          "timestamp": "2026-12-06T21:30:02Z",
+          "role": "assistant",
+          "tool_name": "Agent",
+          "tool_input_json": {
+            "description": "W2: first import experience",
+            "prompt": "Check import",
+            "run_in_background": true
+          },
+          "tool_call_id": "toolu_agent_1",
+          "source_offset": 139,
+          "raw_type": "assistant",
+          "item": {
+            "intent": "W2: first import experience"
+          },
+          "raw_line": "{\"type\":\"assistant\",\"uuid\":\"a-1\",\"timestamp\":\"2026-12-06T21:30:02.000Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6[1m]\",\"usage\":{\"input_tokens\":380000,\"output_tokens\":223,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0},\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_agent_1\",\"name\":\"Agent\",\"input\":{\"description\":\"W2: first import experience\",\"prompt\":\"Check import\",\"run_in_background\":true}},{\"type\":\"tool_use\",\"id\":\"toolu_parent_bg\",\"name\":\"Bash\",\"input\":{\"command\":\"[ \\\"$s\\\" = ok ] && echo <done>\",\"run_in_background\":true}}]}}"
+        },
+        {
+          "uuid": "a-1-tool-toolu_parent_bg",
+          "session_id": "10b1813c-d76a-5f2a-a498-45b05cf476e0",
+          "timestamp": "2026-12-06T21:30:02Z",
+          "role": "assistant",
+          "tool_name": "Bash",
+          "tool_input_json": {
+            "command": "[ \"$s\" = ok ] && echo <done>",
+            "run_in_background": true
+          },
+          "tool_call_id": "toolu_parent_bg",
+          "source_offset": 139,
+          "raw_type": "assistant"
+        },
+        {
+          "uuid": "queue-task-691",
+          "session_id": "10b1813c-d76a-5f2a-a498-45b05cf476e0",
+          "timestamp": "2026-12-06T21:32:00Z",
+          "role": "system",
+          "content_text": "Background command \"[ \"$s\" = ok ] && echo <done>\" completed (exit code 0)",
+          "source_offset": 691,
+          "raw_type": "claude_task_notification",
+          "raw_line": "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"timestamp\":\"2026-12-06T21:32:00.000Z\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"content\":\"<task-notification>\\n<task-id>bparent1</task-id>\\n<tool-use-id>toolu_parent_bg</tool-use-id>\\n<status>completed</status>\\n<summary>Background command \\\"[ &quot;$s&quot; = ok ] &amp;&amp; echo &lt;done&gt;\\\" completed (exit code 0)</summary>\\n</task-notification>\"}"
+        },
+        {
+          "uuid": "queue-task-1105",
+          "session_id": "10b1813c-d76a-5f2a-a498-45b05cf476e0",
+          "timestamp": "2026-12-06T21:33:00Z",
+          "role": "system",
+          "content_text": "Background command \"subagent-private-poll\" completed (exit code 0)",
+          "source_offset": 1105,
+          "raw_type": "claude_task_notification",
+          "raw_line": "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"timestamp\":\"2026-12-06T21:33:00.000Z\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"content\":\"<task-notification>\\n<task-id>bleak1</task-id>\\n<tool-use-id>toolu_child_bg_leak</tool-use-id>\\n<status>completed</status>\\n<summary>Background command \\\"subagent-private-poll\\\" completed (exit code 0)</summary>\\n</task-notification>\"}"
+        },
+        {
+          "uuid": "u-interim",
+          "session_id": "10b1813c-d76a-5f2a-a498-45b05cf476e0",
+          "timestamp": "2026-12-06T21:34:00Z",
+          "role": "system",
+          "content_text": "Agent \"W2: first import experience\" is waiting on its own background work",
+          "source_offset": 1490,
+          "raw_type": "claude_task_notification",
+          "raw_line": "{\"type\":\"user\",\"uuid\":\"u-interim\",\"timestamp\":\"2026-12-06T21:34:00.000Z\",\"origin\":{\"kind\":\"task-notification\",\"producer\":\"session-task\"},\"message\":{\"role\":\"user\",\"content\":\"<task-notification>\\n<task-id>a3e27cb37ec3ea27a</task-id>\\n<status>completed</status>\\n<summary>Agent \\\"W2: first import experience\\\" is waiting on its own background work</summary>\\n<note>This agent stopped with background work of its own still running. The result below may be interim.</note>\\n<usage><subagent_tokens>247163</subagent_tokens><tool_uses>94</tool_uses><duration_ms>797261</duration_ms></usage>\\n</task-notification>\"}}"
+        },
+        {
+          "uuid": "a-2-text-0",
+          "session_id": "10b1813c-d76a-5f2a-a498-45b05cf476e0",
+          "timestamp": "2026-12-06T21:35:00Z",
+          "role": "assistant",
+          "content_text": "Waiting on background agents to finish.",
+          "source_offset": 2099,
+          "raw_type": "assistant",
+          "raw_line": "{\"type\":\"assistant\",\"uuid\":\"a-2\",\"timestamp\":\"2026-12-06T21:35:00.000Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-4-6[1m]\",\"usage\":{\"input_tokens\":380000,\"output_tokens\":120},\"content\":[{\"type\":\"text\",\"text\":\"Waiting on background agents to finish.\"}]}}"
+        },
+        {
+          "uuid": "s-td-1-turn-end",
+          "session_id": "10b1813c-d76a-5f2a-a498-45b05cf476e0",
+          "timestamp": "2026-12-06T21:35:02Z",
+          "role": "system",
+          "source_offset": 2362,
+          "raw_type": "claude_turn_end",
+          "item": {
+            "kind": "turn_end",
+            "end_reason": "completed"
+          },
+          "raw_line": "{\"type\":\"system\",\"subtype\":\"turn_duration\",\"uuid\":\"s-td-1\",\"timestamp\":\"2026-12-06T21:35:02.000Z\",\"durationMs\":2000,\"pendingBackgroundAgentCount\":1}"
+        },
+        {
+          "uuid": "s-td-1-waiting-bg",
+          "session_id": "10b1813c-d76a-5f2a-a498-45b05cf476e0",
+          "timestamp": "2026-12-06T21:35:02Z",
+          "role": "system",
+          "content_text": "Waiting for 1 background agent to finish",
+          "source_offset": 2362,
+          "raw_type": "claude_waiting_background_agents"
+        }
+      ],
+      "precomputed_facts": [
+        {
+          "kind": "step.usage",
+          "at": "2026-12-06T21:30:02Z",
+          "source_offset": 139,
+          "payload": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "context_tokens": 380000,
+            "input_tokens": 380000,
+            "model": "claude-opus-4-6[1m]",
+            "output_tokens": 223
+          }
+        },
+        {
+          "kind": "tool.intent",
+          "at": "2026-12-06T21:30:02Z",
+          "source_offset": 139,
+          "payload": {
+            "intent": "W2: first import experience",
+            "items": [
+              {
+                "intent": "W2: first import experience",
+                "tool_call_id": "toolu_agent_1",
+                "tool_name": "Agent"
+              }
+            ],
+            "tool_call_id": "toolu_agent_1",
+            "tool_name": "Agent"
+          }
+        },
+        {
+          "kind": "input.queue",
+          "at": "2026-12-06T21:32:00Z",
+          "source_offset": 691,
+          "payload": {
+            "absorbed_task_notification": true,
+            "operation": "enqueue"
+          }
+        },
+        {
+          "kind": "delegation.task_notification",
+          "at": "2026-12-06T21:32:00Z",
+          "source_offset": 691,
+          "payload": {
+            "source": "queue_operation",
+            "status": "completed",
+            "stream_kind": "shell",
+            "stream_label": "[ \"$s\" = ok ] && echo <done>",
+            "summary": "Background command \"[ \"$s\" = ok ] && echo <done>\" completed (exit code 0)",
+            "task_id": "bparent1",
+            "tool_use_id": "toolu_parent_bg"
+          }
+        },
+        {
+          "kind": "input.queue",
+          "at": "2026-12-06T21:33:00Z",
+          "source_offset": 1105,
+          "payload": {
+            "absorbed_task_notification": true,
+            "operation": "enqueue"
+          }
+        },
+        {
+          "kind": "delegation.task_notification",
+          "at": "2026-12-06T21:33:00Z",
+          "source_offset": 1105,
+          "payload": {
+            "source": "queue_operation",
+            "status": "completed",
+            "stream_kind": "shell",
+            "stream_label": "subagent-private-poll",
+            "summary": "Background command \"subagent-private-poll\" completed (exit code 0)",
+            "task_id": "bleak1",
+            "tool_use_id": "toolu_child_bg_leak"
+          }
+        },
+        {
+          "kind": "delegation.task_notification",
+          "at": "2026-12-06T21:34:00Z",
+          "source_offset": 1490,
+          "payload": {
+            "duration_ms": 797261,
+            "interim": true,
+            "note": "This agent stopped with background work of its own still running. The result below may be interim.",
+            "source": "user_message",
+            "status": "completed",
+            "stream_kind": "agent",
+            "stream_label": "W2: first import experience",
+            "subagent_tokens": 247163,
+            "summary": "Agent \"W2: first import experience\" is waiting on its own background work",
+            "task_id": "a3e27cb37ec3ea27a",
+            "tool_uses": 94
+          }
+        },
+        {
+          "kind": "step.usage",
+          "at": "2026-12-06T21:35:00Z",
+          "source_offset": 2099,
+          "payload": {
+            "context_tokens": 380000,
+            "input_tokens": 380000,
+            "model": "claude-opus-4-6[1m]",
+            "output_tokens": 120
+          }
+        },
+        {
+          "kind": "turn.duration",
+          "at": "2026-12-06T21:35:02Z",
+          "source_offset": 2362,
+          "payload": {
+            "duration_ms": 2000,
+            "pending_background_agents": 1
+          }
+        },
+        {
+          "kind": "turn.end",
+          "at": "2026-12-06T21:35:02Z",
+          "source_offset": 2362,
+          "payload": {
+            "duration_ms": 2000,
+            "outcome": "completed",
+            "source": "turn_duration"
+          }
+        },
+        {
+          "kind": "delegation.background",
+          "at": "2026-12-06T21:35:02Z",
+          "source_offset": 2362,
+          "payload": {
+            "pending_background_agents": 1
+          }
+        },
+        {
+          "kind": "delegation.waiting",
+          "at": "2026-12-06T21:35:02Z",
+          "source_offset": 2362,
+          "payload": {
+            "pending_background_agents": 1
+          }
+        }
+      ]
+    },
+    {
+      "key": "child_w2",
+      "parent_key": "parent",
+      "parent_tool_call_id": "toolu_agent_1",
+      "provider_session_id": "a3e27cb37ec3ea27a",
+      "filename": "11111111-2222-3333-4444-555555555555/subagents/agent-a3e27cb37ec3ea27a.jsonl",
+      "sidecars": {
+        "agent-a3e27cb37ec3ea27a.meta.json": {
+          "agentType": "general-purpose",
+          "description": "W2: first import experience",
+          "model": "claude-opus-4-6[1m]"
+        }
+      },
+      "raw_jsonl": [
+        {
+          "type": "user",
+          "isSidechain": true,
+          "agentId": "a3e27cb37ec3ea27a",
+          "sessionId": "11111111-2222-3333-4444-555555555555",
+          "uuid": "cu-1",
+          "timestamp": "2026-12-06T21:30:05.000Z",
+          "message": {
+            "role": "user",
+            "content": "Check import experience"
+          }
+        },
+        {
+          "type": "assistant",
+          "isSidechain": true,
+          "agentId": "a3e27cb37ec3ea27a",
+          "sessionId": "11111111-2222-3333-4444-555555555555",
+          "uuid": "ca-1",
+          "timestamp": "2026-12-06T21:30:08.000Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Auditing first import flow."
+              }
+            ]
+          }
+        }
+      ],
+      "precomputed_events": [
+        {
+          "uuid": "cu-1",
+          "session_id": "7689a262-3ad4-5528-a562-2c4a1593ecde",
+          "timestamp": "2026-12-06T21:30:05Z",
+          "role": "user",
+          "content_text": "Check import experience",
+          "source_offset": 0,
+          "raw_type": "user",
+          "raw_line": "{\"type\":\"user\",\"isSidechain\":true,\"agentId\":\"a3e27cb37ec3ea27a\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"uuid\":\"cu-1\",\"timestamp\":\"2026-12-06T21:30:05.000Z\",\"message\":{\"role\":\"user\",\"content\":\"Check import experience\"}}"
+        },
+        {
+          "uuid": "ca-1-text-0",
+          "session_id": "7689a262-3ad4-5528-a562-2c4a1593ecde",
+          "timestamp": "2026-12-06T21:30:08Z",
+          "role": "assistant",
+          "content_text": "Auditing first import flow.",
+          "source_offset": 231,
+          "raw_type": "assistant",
+          "raw_line": "{\"type\":\"assistant\",\"isSidechain\":true,\"agentId\":\"a3e27cb37ec3ea27a\",\"sessionId\":\"11111111-2222-3333-4444-555555555555\",\"uuid\":\"ca-1\",\"timestamp\":\"2026-12-06T21:30:08.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Auditing first import flow.\"}]}}"
+        }
+      ],
+      "precomputed_facts": [
+        {
+          "kind": "delegation.metadata",
+          "at": "2026-12-06T21:30:05Z",
+          "source_offset": 0,
+          "payload": {
+            "metadata": {
+              "agent_type": "general-purpose",
+              "description": "W2: first import experience",
+              "model": "claude-opus-4-6[1m]"
+            },
+            "parent_provider_session_id": "11111111-2222-3333-4444-555555555555",
+            "provider_session_id": "a3e27cb37ec3ea27a"
+          }
+        }
+      ]
+    }
+  ],
+  "checkpoints": [
+    {
+      "name": "cp_01_active_bg_work",
+      "runtime_events": [
+        {
+          "source": "claude_mod_state",
+          "kind": "phase_signal",
+          "phase": "idle",
+          "tool_name": null,
+          "at_offset_s": -2100,
+          "freshness_ms": 120000,
+          "dedupe_key": "seed-stale-snapshot",
+          "payload": {
+            "delegation_update": {
+              "operation": "snapshot",
+              "source_event": "Stop",
+              "observed_at": "@now -2100",
+              "items": [
+                {
+                  "id": "a3e27cb37ec3ea27a",
+                  "kind": "subagent",
+                  "status": "running",
+                  "description": "W2: first import experience",
+                  "session_id": "@child_w2_session_id"
+                },
+                {
+                  "id": "mon-stale",
+                  "kind": "monitor",
+                  "status": "running",
+                  "description": "old gh watch"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "source": "claude_mod_state",
+          "kind": "phase_signal",
+          "phase": "idle",
+          "tool_name": null,
+          "at_offset_s": -600,
+          "freshness_ms": 120000,
+          "dedupe_key": "seed-fresh-mon",
+          "payload": {
+            "delegation_update": {
+              "operation": "observe",
+              "source_event": "TaskCreated",
+              "membership": "upsert",
+              "item": {
+                "id": "mon-fresh",
+                "kind": "monitor",
+                "status": "running",
+                "description": "active gh watch"
+              }
+            }
+          }
+        },
+        {
+          "source": "claude_mod_state",
+          "kind": "phase_signal",
+          "phase": "idle",
+          "tool_name": null,
+          "at_offset_s": -500,
+          "freshness_ms": 120000,
+          "dedupe_key": "seed-internal-mon",
+          "payload": {
+            "delegation_update": {
+              "operation": "observe",
+              "source_event": "TaskCreated",
+              "membership": "upsert",
+              "item": {
+                "id": "mon-internal",
+                "kind": "monitor",
+                "status": "running",
+                "description": "internal poll",
+                "internal": true
+              }
+            }
+          }
+        },
+        {
+          "source": "claude_mod_state",
+          "kind": "phase_signal",
+          "phase": "idle",
+          "tool_name": null,
+          "at_offset_s": -10,
+          "freshness_ms": 120000,
+          "dedupe_key": "sync-active-agents",
+          "payload": {
+            "delegation_update": {
+              "operation": "sync_agents",
+              "source_event": "ClaudeModState",
+              "observed_at": "@now -10",
+              "items": [
+                {
+                  "id": "a3e27cb37ec3ea27a",
+                  "kind": "subagent",
+                  "status": "running",
+                  "description": "W2: first import experience",
+                  "session_id": "@child_w2_session_id"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "presence_events": [
+        {
+          "at_offset_s": -5,
+          "hook_event_name": "ClaudeModState",
+          "dedupe_key": "mod-usage-1m-500k",
+          "session_usage": {
+            "context": {
+              "tokens": 380000,
+              "window": 1000000,
+              "percent": 76.0,
+              "auto_compact_window": 500000
+            },
+            "cost_usd": 69.93
+          },
+          "permission_mode": "bypassPermissions"
+        }
+      ],
+      "expect": {
+        "delegation_state": "pending",
+        "delegation_count": 2,
+        "active_item_ids": [
+          "a3e27cb37ec3ea27a",
+          "mon-fresh"
+        ],
+        "active_agent_descriptions": [
+          "W2: first import experience"
+        ],
+        "subagent_titles": [
+          "W2: first import experience"
+        ],
+        "usage_used_percent": 38.0,
+        "turn_end_pending_agents": 1,
+        "required_timeline_substrings": [
+          "&& echo <done>"
+        ],
+        "forbidden_timeline_substrings": [
+          "&amp;&amp;",
+          "&lt;done&gt;",
+          "subagent-private-poll"
+        ],
+        "child_workspace_titles": [
+          "W2: first import experience"
+        ]
+      },
+      "provider_facts_batches": [
+        {
+          "target_session_key": "parent",
+          "provider_facts": [
+            {
+              "kind": "delegation.task_notification",
+              "at": "@now -8",
+              "source_position": 8888,
+              "payload": {
+                "task_id": "a3e27cb37ec3ea27a",
+                "status": "completed",
+                "summary": "Agent \"W2: first import experience\" is waiting on its own background work",
+                "note": "This agent stopped with background work of its own still running. The result below may be interim.",
+                "interim": true,
+                "subagent_tokens": 247163,
+                "tool_uses": 94,
+                "duration_ms": 797261
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "cp_02_pause_and_resume",
+      "runtime_events": [
+        {
+          "source": "claude_mod_state",
+          "kind": "phase_signal",
+          "phase": "idle",
+          "tool_name": null,
+          "at_offset_s": -4,
+          "freshness_ms": 120000,
+          "dedupe_key": "sync-pause-w2",
+          "payload": {
+            "delegation_update": {
+              "operation": "sync_agents",
+              "source_event": "ClaudeModState",
+              "observed_at": "@now -4",
+              "items": []
+            }
+          }
+        },
+        {
+          "source": "claude_mod_state",
+          "kind": "phase_signal",
+          "phase": "idle",
+          "tool_name": null,
+          "at_offset_s": -2,
+          "freshness_ms": 120000,
+          "dedupe_key": "sync-resume-w2",
+          "payload": {
+            "delegation_update": {
+              "operation": "sync_agents",
+              "source_event": "ClaudeModState",
+              "observed_at": "@now -2",
+              "items": [
+                {
+                  "id": "a3e27cb37ec3ea27a",
+                  "kind": "subagent",
+                  "status": "running",
+                  "description": "W2: first import experience",
+                  "session_id": "@child_w2_session_id"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expect": {
+        "delegation_state": "pending",
+        "delegation_count": 2,
+        "active_item_ids": [
+          "a3e27cb37ec3ea27a",
+          "mon-fresh"
+        ],
+        "recent_item_ids_absent": [
+          "a3e27cb37ec3ea27a"
+        ]
+      }
+    },
+    {
+      "name": "cp_03_terminal_done_with_ooo_stop",
+      "provider_facts_batches": [
+        {
+          "target_session_key": "parent",
+          "provider_facts": [
+            {
+              "kind": "delegation.task_notification",
+              "at": "@now +10",
+              "source_position": 9999,
+              "payload": {
+                "task_id": "a3e27cb37ec3ea27a",
+                "status": "completed",
+                "summary": "Agent \"W2: first import experience\" finished",
+                "subagent_tokens": 365223,
+                "tool_uses": 137,
+                "duration_ms": 968915
+              }
+            }
+          ]
+        }
+      ],
+      "runtime_events": [
+        {
+          "source": "claude_mod_state",
+          "kind": "phase_signal",
+          "phase": "idle",
+          "tool_name": null,
+          "at_offset_s": -3,
+          "freshness_ms": 120000,
+          "dedupe_key": "ooo-delayed-stop",
+          "payload": {
+            "delegation_update": {
+              "operation": "snapshot",
+              "source_event": "Stop",
+              "observed_at": "@now -3",
+              "items": [
+                {
+                  "id": "a3e27cb37ec3ea27a",
+                  "kind": "subagent",
+                  "status": "running",
+                  "description": "W2: first import experience",
+                  "session_id": "@child_w2_session_id"
+                },
+                {
+                  "id": "mon-fresh",
+                  "kind": "monitor",
+                  "status": "running",
+                  "description": "active gh watch"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "expect": {
+        "delegation_state": "pending",
+        "delegation_count": 1,
+        "active_item_ids": [
+          "mon-fresh"
+        ]
+      }
+    }
+  ]
+}

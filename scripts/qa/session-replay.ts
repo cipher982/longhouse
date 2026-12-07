@@ -27,7 +27,7 @@ import { FAULT_TAPES, FAULTS } from "./session-replay/faults";
 import { dump, judge, type Check } from "./session-replay/judge";
 import { Player } from "./session-replay/player";
 import { stateTapes } from "./session-replay/states";
-import { tapeFromCapture, type Tape } from "./session-replay/tape";
+import { tapeFromFile, type Tape } from "./session-replay/tape";
 
 const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
 const only = arg("only")?.split(",").filter(Boolean);
@@ -42,7 +42,7 @@ const everyTape = Boolean(file) || process.argv.includes("--every-tape");
 const plays = (fault: string, tape: Tape) => everyTape || !FAULT_TAPES[fault] || FAULT_TAPES[fault]!.includes(tape.name);
 let tapes: Tape[];
 if (file) {
-  tapes = [tapeFromCapture(path.basename(file, ".json"), JSON.parse(readFileSync(file, "utf8")), Number(arg("limit") ?? 80))];
+  tapes = [tapeFromFile(path.basename(file, ".json"), JSON.parse(readFileSync(file, "utf8")), Number(arg("limit") ?? 80))];
 } else {
   const all = stateTapes();
   // A renamed tape must not silently drop out of a fault's scope.
@@ -61,7 +61,7 @@ try {
   const next = async (): Promise<void> => {
     const job = runs.shift();
     if (!job) return;
-    const player = new Player(job.tape);
+    const player = new Player(job.tape, undefined, { fast: process.argv.includes("--fast") });
     try {
       await player.open(chrome, BASE_URL);
       const played = await player.play(async (label) => {

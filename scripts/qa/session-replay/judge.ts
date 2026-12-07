@@ -5,6 +5,8 @@ import type { Tape } from "./tape";
 export interface Check { name: string; value: number; budget: number; unit: string; pass: boolean; evidence?: string }
 
 const STALL_MS = 100;
+const RAW_XML_ENTITY_RE = /&(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);|<task-notification>/;
+const LEGACY_DELEGATION_NOUN_RE = /\b(?:subagents?|shells?)\b/i;
 /** Words only: the page renders markdown, so its marks never match. */
 const squash = (s: string) => s.replace(/[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim();
 const isMessage = (r: RowSample) => r.kind === "message" || r.kind.startsWith("session-outbox");
@@ -158,6 +160,23 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
     }
   }
   add("work rows between messages", pile, 1, "rows", pileAt);
+
+  // 7. Fidelity DOM invariants: no leaked XML entities in provider notification rows, and no
+  // legacy delegation nouns ("subagent"/"shell") in the composer status header.
+  const rawXml: Array<{ t: number; what: string }> = [];
+  const legacyNouns: Array<{ t: number; what: string }> = [];
+  for (const f of frames) {
+    for (const r of f.rows) {
+      if (r.kind === "provider-notification" && RAW_XML_ENTITY_RE.test(r.text)) {
+        rawXml.push({ t: f.t, what: `${r.kind} "${r.text.slice(0, 80)}"` });
+      }
+    }
+    if (f.composerHead && LEGACY_DELEGATION_NOUN_RE.test(f.composerHead)) {
+      legacyNouns.push({ t: f.t, what: `composer head "${f.composerHead.slice(0, 80)}"` });
+    }
+  }
+  add("raw XML entities in DOM", rawXml.length, 0, "hits", first(rawXml));
+  add("legacy delegation nouns in head", legacyNouns.length, 0, "frames", first(legacyNouns));
   return out;
 }
 

@@ -21,6 +21,17 @@ export type Step =
   | { kind: "preview"; preview: Preview }
   /** Saved rows. `served: false` is a host that saved them and serves nothing. */
   | { kind: "ingest"; items: Item[]; served?: boolean }
+  /** Full server-projected workspace + subagent checkpoint (from fidelity witness export). */
+  | {
+      kind: "workspace_snapshot";
+      checkpoint?: string;
+      session_state?: Record<string, unknown>;
+      pending_background_agent_count?: number | null;
+      usage_latest?: Record<string, unknown> | null;
+      delegation?: Record<string, unknown> | null;
+      items?: Item[];
+      subagents?: Array<Record<string, unknown>>;
+    }
   | { kind: "send"; text: string }
   | { kind: "drop-stream" }
   | { kind: "reconnect" };
@@ -42,6 +53,8 @@ export interface Tape {
   provider: string;
   /** Rows on the page before the first step. */
   before: Item[];
+  /** Subagent children served on `/subagents` when the tape includes delegated workers. */
+  subagents?: Array<Record<string, unknown>>;
   steps: Array<{ at: number; step: Step }>;
   /** Where the reader is: following the bottom, or scrolled up into the history. */
   reader?: "pinned" | "away";
@@ -159,4 +172,23 @@ export function tapeFromCapture(name: string, capture: Capture, limit: number): 
   const length = (at: number) => (asks.find((next) => next > at) ?? items.length) - at;
   const from = asks.reduce((best, at) => (length(at) > length(best) ? at : best), asks[0] ?? Math.max(0, items.length - limit));
   return tapeFromItems(name, session.provider, items, { from, limit });
+}
+
+/**
+ * Load either a prebuilt tape JSON (e.g. exported by `fidelity_witness.py`)
+ * or a `capture-live-status.ts` capture file.
+ */
+export function tapeFromFile(name: string, raw: any, limit: number): Tape {
+  if (raw && Array.isArray(raw.steps) && !raw.workspace) {
+    return {
+      name: typeof raw.name === "string" && raw.name ? raw.name : name,
+      about: typeof raw.about === "string" && raw.about ? raw.about : `${raw.provider ?? "claude"}: witness replay`,
+      provider: typeof raw.provider === "string" && raw.provider ? raw.provider : "claude",
+      before: Array.isArray(raw.before) ? raw.before : [],
+      subagents: Array.isArray(raw.subagents) ? raw.subagents : undefined,
+      steps: raw.steps,
+      dockMayGrow: raw.dockMayGrow ?? true,
+    };
+  }
+  return tapeFromCapture(name, raw as Capture, limit);
 }

@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "provider": "codex",
+  "scenario_id": "bg_orchestration",
+  "cli_version": "0.118.0",
+  "sessions": [
+    {
+      "key": "parent",
+      "filename": "rollout-parent.jsonl",
+      "provider_session_id": "codex-parent-1",
+      "raw_jsonl": [
+        {
+          "timestamp": "2026-12-06T21:30:00.000Z",
+          "type": "session_meta",
+          "payload": {
+            "id": "codex-parent-1",
+            "cwd": "/workspace/witness",
+            "originator": "codex_cli_rs"
+          }
+        },
+        {
+          "timestamp": "2026-12-06T21:30:01.000Z",
+          "type": "response_item",
+          "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Explore repository layout"
+              }
+            ]
+          }
+        },
+        {
+          "timestamp": "2026-12-06T21:30:03.000Z",
+          "type": "response_item",
+          "payload": {
+            "type": "function_call",
+            "name": "spawn_agent",
+            "arguments": "{\"agent_type\":\"explorer\",\"message\":\"Inspect layout\"}",
+            "call_id": "call_codex_spawn_1"
+          }
+        }
+      ],
+      "precomputed_events": [
+        {
+          "uuid": "line-152",
+          "session_id": "99616a9d-0c4a-539e-b973-80e8325f8398",
+          "timestamp": "2026-12-06T21:30:01Z",
+          "role": "user",
+          "content_text": "Explore repository layout",
+          "source_offset": 152,
+          "raw_type": "codex_user",
+          "raw_line": "{\"timestamp\":\"2026-12-06T21:30:01.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Explore repository layout\"}]}}"
+        },
+        {
+          "uuid": "line-328-tool-call_codex_spawn_1",
+          "session_id": "99616a9d-0c4a-539e-b973-80e8325f8398",
+          "timestamp": "2026-12-06T21:30:03Z",
+          "role": "assistant",
+          "tool_name": "spawn_agent",
+          "tool_input_json": {
+            "agent_type": "explorer",
+            "message": "Inspect layout"
+          },
+          "tool_call_id": "call_codex_spawn_1",
+          "source_offset": 328,
+          "raw_type": "codex_function_call",
+          "raw_line": "{\"timestamp\":\"2026-12-06T21:30:03.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"spawn_agent\",\"arguments\":\"{\\\"agent_type\\\":\\\"explorer\\\",\\\"message\\\":\\\"Inspect layout\\\"}\",\"call_id\":\"call_codex_spawn_1\"}}"
+        }
+      ],
+      "precomputed_facts": []
+    },
+    {
+      "key": "child_explorer",
+      "parent_key": "parent",
+      "parent_tool_call_id": "call_codex_spawn_1",
+      "provider_session_id": "codex-child-1",
+      "filename": "rollout-child.jsonl",
+      "raw_jsonl": [
+        {
+          "timestamp": "2026-12-06T21:30:05.000Z",
+          "type": "session_meta",
+          "payload": {
+            "id": "codex-child-1",
+            "cwd": "/workspace/witness",
+            "originator": "codex_cli_rs",
+            "source": {
+              "subagent": {
+                "thread_spawn": {
+                  "parent_thread_id": "codex-parent-1",
+                  "depth": 1,
+                  "agent_nickname": "Ptolemy",
+                  "agent_role": "explorer"
+                }
+              }
+            }
+          }
+        },
+        {
+          "timestamp": "2026-12-06T21:30:06.000Z",
+          "type": "response_item",
+          "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [
+              {
+                "type": "input_text",
+                "text": "Inspect layout"
+              }
+            ]
+          }
+        }
+      ],
+      "precomputed_events": [
+        {
+          "uuid": "line-289",
+          "session_id": "b731fdb8-4a38-5a42-9f09-612befe90545",
+          "timestamp": "2026-12-06T21:30:06Z",
+          "role": "user",
+          "content_text": "Inspect layout",
+          "source_offset": 289,
+          "raw_type": "codex_user",
+          "raw_line": "{\"timestamp\":\"2026-12-06T21:30:06.000Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Inspect layout\"}]}}"
+        }
+      ],
+      "precomputed_facts": [
+        {
+          "kind": "delegation.metadata",
+          "at": "2026-12-06T21:30:05Z",
+          "source_offset": 0,
+          "payload": {
+            "metadata": {
+              "agent_nickname": "Ptolemy",
+              "agent_role": "explorer",
+              "depth": 1,
+              "source": {
+                "subagent": {
+                  "thread_spawn": {
+                    "agent_nickname": "Ptolemy",
+                    "agent_role": "explorer",
+                    "depth": 1,
+                    "parent_thread_id": "codex-parent-1"
+                  }
+                }
+              }
+            },
+            "parent_provider_session_id": "codex-parent-1",
+            "provider_session_id": "codex-child-1"
+          }
+        }
+      ]
+    }
+  ],
+  "checkpoints": [
+    {
+      "name": "cp_01_active_bg_work",
+      "expect": {
+        "delegation_state": "pending",
+        "delegation_count": 1,
+        "active_agent_descriptions": [
+          "Ptolemy"
+        ],
+        "subagent_titles": [
+          "Ptolemy"
+        ],
+        "child_workspace_titles": [
+          "Ptolemy"
+        ]
+      },
+      "presence_events": [
+        {
+          "target_session_key": "child_explorer",
+          "state": "running",
+          "tool_name": "Bash",
+          "at_offset_s": -5,
+          "dedupe_key": "codex-child-running"
+        }
+      ]
+    }
+  ]
+}

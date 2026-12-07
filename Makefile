@@ -64,7 +64,7 @@ PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 .PHONY: terminal-truth terminal-truth-selfcheck terminal-truth-mutations terminal-truth-all terminal-truth-engine web-paint
 .PHONY: test-opencode-console-steer-live-canary
 .PHONY: test-antigravity-conversation-reset test-claude-conversation-reset test-codex-conversation-reset test-cursor-conversation-reset test-opencode-conversation-reset
-.PHONY: provider-fidelity-coverage test-provider-fidelity-coverage fidelity-coverage-gate
+.PHONY: provider-fidelity-coverage test-provider-fidelity-coverage fidelity-coverage-gate fidelity-matrix
 .PHONY: validate-dogfood-runtime validate-actions-storage validate-workflow-fork-guard validate-terminal-truth-ci test-storage-v2-b2 test-shipper-synthetic-live-bench
 .PHONY: phone-shot phone-deploy phone-logs sim-deploy sim-shot sim-logs simlab-run ios-ui-shot ios-previews
 .PHONY: validate-playwright-install
@@ -334,6 +334,13 @@ test-provider-fidelity-coverage: ## @internal Focused provider-fidelity coverage
 fidelity-coverage-gate: ## Gate Pi/OMP transcript fidelity (ARGS="--all-live", --coverage-floor, --stall-age-ms)
 	@python3 scripts/ops/managed_profiler/transcript_coverage.py $(or $(ARGS),--all-live)
 	@echo "fidelity coverage gate passed"
+
+fidelity-matrix: ## Replay provider fidelity witnesses through real longhouse-engine + LiveCatalog + 6-bug mutation proofs
+	@python3 scripts/build/generate_build_identity.py
+	@$(CARGO_ENGINE) build --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) --bin longhouse-engine
+	@engine_rel="$$( $(CARGO_ARTIFACT) --profile $(ENGINE_TEST_PROFILE) --bin longhouse-engine )"; \
+	engine_bin="$$( python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$$engine_rel" )"; \
+	cd server && LONGHOUSE_ENGINE_BIN="$$engine_bin" LONGHOUSE_REQUIRE_ENGINE=1 uv run --extra dev pytest tests_lite/test_fidelity_witness.py tests_lite/test_agents_ingest_health.py tests_lite/test_delegation_reconciliation.py -v
 
 historical-convergence-check: ## Read-only historical publication diagnosis or bounded --wait qualification
 	@cd server && uv run python -m zerg.cli.historical_convergence $(ARGS)

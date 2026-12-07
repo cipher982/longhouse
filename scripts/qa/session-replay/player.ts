@@ -13,11 +13,14 @@ const FETCH_MS = 120;
 const PRESENT_TONE: Record<string, string> = { executing: "running", thinking: "thinking", delegated_work: "active", needs_answer: "blocked", needs_approval: "blocked", provider_auth_required: "blocked", stalled: "stalled", activity_unknown: "unknown", closed: "closed" };
 
 export interface RowSample { node: number; kind: string; text: string; count: number; top: number; height: number }
+export interface TurnEndSample { outcome: string; tone: string; text: string }
 export interface Frame {
   t: number;
   rows: RowSample[];
   dock: number;
   live: string;
+  composerHead?: string;
+  turnEnds?: TurnEndSample[];
   gap: number;
   scrollTop: number;
 }
@@ -59,7 +62,14 @@ const INIT = `
     const plan = dock?.querySelector(".session-plan");
     const planHeight = plan ? plan.getBoundingClientRect().height + (parseFloat(getComputedStyle(plan.parentElement).rowGap) || 0) : 0;
     const live = document.querySelector("[data-testid=session-live-box]") || document.querySelector(".session-chat-composer__head-label");
+    const head = document.querySelector("[data-testid=session-chat-composer-head]");
+    const turnEnds = Array.from(document.querySelectorAll("[data-testid=session-turn-end]")).map((el) => ({
+      outcome: el.getAttribute("data-turn-outcome") || "",
+      tone: el.getAttribute("data-turn-tone") || "",
+      text: flat(el),
+    }));
     return { t: performance.now() - t0, rows, dock: dock ? dock.getBoundingClientRect().height - planHeight : 0, live: flat(live),
+      composerHead: flat(head), turnEnds,
       gap: list ? list.scrollHeight - list.clientHeight - list.scrollTop : 0, scrollTop: list ? list.scrollTop : 0 };
   }
   function tick() { if (!on) return; frames.push(read()); requestAnimationFrame(tick); }
@@ -74,12 +84,22 @@ export class Player {
   fixture = buildSessionProseIdleFixture();
   sessionId = this.fixture.session.id as string;
   workspace = structuredClone(this.fixture.workspace) as Record<string, any>;
+  subagents: Array<Record<string, unknown>> = [];
   receipt: Record<string, unknown> | null = null;
   requestId: string | null = null;
   seq = 1;
   t0 = 0;
+  fetchMs = FETCH_MS;
+  tailSettleMs = 1_800;
 
-  constructor(readonly tape: Tape, readonly viewport = { width: 1440, height: 900 }) {
+  constructor(readonly tape: Tape, readonly viewport = { width: 1440, height: 900 }, options?: { fast?: boolean }) {
+    if (options?.fast) {
+      this.fetchMs = 15;
+      this.tailSettleMs = 450;
+    }
+    if (Array.isArray(tape.subagents)) {
+      this.subagents = structuredClone(tape.subagents);
+    }
     const p = this.workspace.projection;
     p.items.push(...tape.before);
     p.generation_id = "gen-replay";
@@ -142,11 +162,11 @@ export class Player {
           const at = body.items.findIndex((item: Item) => (item.event as any)?.cursor === cursor);
           body.items = url.searchParams.get("anchor") === "tail" ? (at < 0 ? [] : body.items.slice(0, at)) : body.items.slice(at + 1);
         }
-        await sleep(FETCH_MS);
+        await sleep(this.fetchMs);
         return json(route, body);
       }
       if (p === `${base}/turns`) return json(route, this.fixture.turns);
-      if (p === `${base}/subagents`) return json(route, { subagents: [] });
+      if (p === `${base}/subagents`) return json(route, { found: true, session_id: this.sessionId, children: this.subagents, child_references: [] });
       if (p.endsWith("/lock")) return json(route, { locked: false });
       if (p.endsWith("/input") && route.request().method() === "POST") {
         const body = JSON.parse(route.request().postData() ?? "{}");
@@ -195,7 +215,29 @@ export class Player {
       const snapshot = structuredClone(this.workspace.projection);
       setTimeout(() => {
         void this.emit("projection_delta", { delta: { ...snapshot, anchor_cursor: (tail[0].event as any)?.cursor, items: structuredClone(tail.slice(1)), has_more: false, next_cursor: null } }).catch(() => {});
-      }, FETCH_MS / 2);
+      }, Math.max(5, Math.floor(this.fetchMs / 2)));
+    } else if (step.kind === "workspace_snapshot") {
+      this.workspace.session.transcript_preview = null;
+      if (step.session_state) {
+        this.workspace.session.session_state = withServedSignal(structuredClone(step.session_state) as any);
+      }
+      if (step.usage_latest !== undefined) {
+        this.workspace.session.usage_latest = structuredClone(step.usage_latest);
+      }
+      if (step.pending_background_agent_count !== undefined) {
+        this.workspace.session.pending_background_agent_count = step.pending_background_agent_count;
+      }
+      if (Array.isArray(step.subagents)) {
+        this.subagents = structuredClone(step.subagents);
+      }
+      if (Array.isArray(step.items)) {
+        const nextItems = structuredClone(step.items);
+        for (const item of nextItems) this.prepare(item);
+        this.workspace.projection.items = nextItems;
+        this.workspace.projection.total = nextItems.length;
+      }
+      this.workspace.projection.transcript_revision = (this.workspace.projection.transcript_revision ?? 1) + 1;
+      await this.emit("workspace_changed", { change_kind: "ingest", latest_event_id: this.seq++, transcript_preview: null });
     } else if (step.kind === "send") {
       const box = this.page.locator(".session-chat-composer textarea");
       await box.fill(step.text);
@@ -241,7 +283,7 @@ export class Player {
       truth.push({ t: Date.now() - this.t0, step });
       await this.apply(step);
     }
-    await sleep(1_800);
+    await sleep(this.tailSettleMs);
     if (onMoment) await onMoment("end");
     const frames = await this.page.evaluate(() => (window as unknown as Win).__film.stop());
     return { frames, truth };

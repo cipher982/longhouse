@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "provider": "opencode",
+  "scenario_id": "bg_orchestration",
+  "cli_version": "1.3.13",
+  "sessions": [
+    {
+      "key": "parent",
+      "use_rust_parser": false,
+      "provider_session_id": "oc-parent-1",
+      "raw_jsonl": [
+        {
+          "id": "oc-parent-1",
+          "type": "opencode_session"
+        }
+      ],
+      "precomputed_events": [
+        {
+          "uuid": "oc-u-1",
+          "role": "user",
+          "content_text": "Audit OpenCode background work",
+          "source_offset": 0,
+          "timestamp": "2026-12-06T21:30:00Z"
+        },
+        {
+          "uuid": "oc-a-1",
+          "role": "assistant",
+          "tool_name": "task",
+          "tool_call_id": "call_oc_task_1",
+          "tool_input_json": {
+            "description": "Audit OpenCode task stream"
+          },
+          "source_offset": 0,
+          "timestamp": "2026-12-06T21:30:02Z"
+        }
+      ],
+      "precomputed_facts": []
+    },
+    {
+      "key": "child_task",
+      "parent_key": "parent",
+      "parent_tool_call_id": "call_oc_task_1",
+      "use_rust_parser": false,
+      "provider_session_id": "oc-child-1",
+      "raw_jsonl": [
+        {
+          "id": "oc-child-1",
+          "type": "opencode_session"
+        }
+      ],
+      "precomputed_events": [
+        {
+          "uuid": "oc-cu-1",
+          "role": "user",
+          "content_text": "Audit OpenCode task stream",
+          "source_offset": 0,
+          "timestamp": "2026-12-06T21:30:04Z"
+        }
+      ],
+      "precomputed_facts": [
+        {
+          "kind": "delegation.metadata",
+          "at": "2026-12-06T21:30:04Z",
+          "source_offset": 0,
+          "payload": {
+            "provider_session_id": "oc-child-1",
+            "parent_provider_session_id": "oc-parent-1",
+            "metadata": {
+              "agent_type": "task",
+              "description": "Audit OpenCode task stream"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "checkpoints": [
+    {
+      "name": "cp_01_active_bg_work",
+      "expect": {
+        "delegation_state": "pending",
+        "delegation_count": 1,
+        "active_agent_descriptions": [
+          "Audit OpenCode task stream"
+        ],
+        "subagent_titles": [
+          "Audit OpenCode task stream"
+        ],
+        "child_workspace_titles": [
+          "Audit OpenCode task stream"
+        ]
+      },
+      "presence_events": [
+        {
+          "target_session_key": "child_task",
+          "state": "running",
+          "tool_name": "bash",
+          "at_offset_s": -5,
+          "dedupe_key": "opencode-child-running"
+        }
+      ]
+    }
+  ]
+}

@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -62,6 +63,17 @@ class GenerationPlan:
     tool_call: tuple[str, dict] | None
     turn_id: str | None = None
     pace: Pacing | None = None
+    tool_calls: tuple[tuple[str, dict], ...] = ()
+    wait_gate: str | None = None
+    gate_timeout_s: float = 30.0
+    open_gate: str | None = None
+
+    def effective_tool_calls(self) -> tuple[tuple[str, dict], ...]:
+        if self.tool_calls:
+            return self.tool_calls
+        if self.tool_call is not None:
+            return (self.tool_call,)
+        return ()
 
 
 _FILLER_WORDS = ("amber", "birch", "cedar", "dune", "ember", "fjord", "grove", "heath", "inlet", "juniper")
@@ -269,6 +281,19 @@ def load_script(path: Path) -> tuple[list[dict], str]:
         tool_call = turn.get("tool_call")
         if tool_call is not None and not isinstance(tool_call, dict):
             raise ValueError(f"turn {turn_id!r} tool_call must be an object")
+        tool_calls = turn.get("tool_calls")
+        if tool_calls is not None:
+            if not isinstance(tool_calls, list) or not tool_calls or not all(isinstance(item, dict) for item in tool_calls):
+                raise ValueError(f"turn {turn_id!r} tool_calls must be a non-empty list of objects")
+            if tool_call is not None:
+                raise ValueError(f"turn {turn_id!r} cannot set both tool_call and tool_calls")
+        for gate_key in ("wait_gate", "open_gate"):
+            gate_val = turn.get(gate_key)
+            if gate_val is not None and (not isinstance(gate_val, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", gate_val)):
+                raise ValueError(f"turn {turn_id!r} {gate_key} must be an alphanumeric/._- gate name")
+        gate_timeout = turn.get("gate_timeout_s")
+        if gate_timeout is not None and (isinstance(gate_timeout, bool) or not isinstance(gate_timeout, (int, float)) or gate_timeout <= 0):
+            raise ValueError(f"turn {turn_id!r} gate_timeout_s must be a positive number")
         history = turn.get("reply_from_history")
         if history is not None:
             if not isinstance(history, dict) or not isinstance(history.get("pattern"), str):
@@ -292,8 +317,8 @@ def load_script(path: Path) -> tuple[list[dict], str]:
             parsed = parse_pacing(pace, where=f"turn {turn_id!r} pace")
             if reply is None and parsed.tokens is None and history is None:
                 raise ValueError(f"turn {turn_id!r} pace needs tokens or a reply")
-        if reply is None and tool_call is None and history is None and pace is None:
-            raise ValueError(f"turn {turn_id!r} must contain a reply or tool_call")
+        if reply is None and tool_call is None and tool_calls is None and history is None and pace is None:
+            raise ValueError(f"turn {turn_id!r} must contain a reply or tool_call(s)")
     return turns, hashlib.sha256(raw).hexdigest()
 
 
@@ -726,11 +751,29 @@ def _scripted_plan(payload: dict, turns: list[dict]) -> GenerationPlan | None:
                 raise ValueError("scripted reply input-marker template has no matching marker in a user message")
             reply = reply.replace("{{input_marker}}", marker)
         tool_spec = turn.get("tool_call")
-        tool_call = _scripted_tool_call(payload, tool_spec) if tool_spec is not None else None
+        tool_specs = turn.get("tool_calls")
+        if tool_specs is not None:
+            resolved_calls = tuple(_scripted_tool_call(payload, spec) for spec in tool_specs)
+            tool_call = resolved_calls[0]
+        elif tool_spec is not None:
+            tool_call = _scripted_tool_call(payload, tool_spec)
+            resolved_calls = (tool_call,)
+        else:
+            tool_call = None
+            resolved_calls = ()
         pace = parse_pacing(turn["pace"]) if turn.get("pace") is not None else None
         if pace is not None and reply is None:
             reply = paced_text(pace)
-        return GenerationPlan(reply, tool_call, turn["id"], pace)
+        return GenerationPlan(
+            reply,
+            tool_call,
+            turn["id"],
+            pace,
+            tool_calls=resolved_calls,
+            wait_gate=turn.get("wait_gate"),
+            gate_timeout_s=float(turn.get("gate_timeout_s") or 30.0),
+            open_gate=turn.get("open_gate"),
+        )
     return None
 
 
@@ -907,7 +950,19 @@ class MockHandler(BaseHTTPRequestHandler):
             if self.server.script_sha256 is not None and _responses_tool_result_only(payload):
                 raise ValueError("scripted Responses tool-result continuation did not match a fixture turn")
             plan = _default_generation_plan(payload)
+        if plan.wait_gate:
+            self.server.wait_gate(plan.wait_gate, timeout_s=plan.gate_timeout_s)
         return plan
+
+    def _finish_plan(
+        self,
+        plan: GenerationPlan,
+        payload: dict,
+        emitted_calls: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.server.record_ledger_turn(plan=plan, payload=payload, emitted_calls=emitted_calls or [])
+        if plan.open_gate:
+            self.server.open_gate(plan.open_gate)
 
     def do_HEAD(self) -> None:
         self.send_response(200)
@@ -920,6 +975,12 @@ class MockHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/_scripted_model/receipt":
             self._send_json(200, self.server.receipt())
+            return
+        if path == "/_scripted_model/ledger":
+            self._send_json(200, self.server.ledger())
+            return
+        if path == "/_scripted_model/gates":
+            self._send_json(200, self.server.gates_status())
             return
         if path in {"/", "/healthz", "/api/hello", "/v1/oauth/hello"}:
             self._send_json(200, {"status": "ok"})
@@ -938,6 +999,12 @@ class MockHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
         try:
+            gate_match = re.fullmatch(r"/_scripted_model/gates/([A-Za-z0-9._-]+)/open", path)
+            if gate_match:
+                gate_name = gate_match.group(1)
+                self.server.open_gate(gate_name)
+                self._send_json(200, {"gate": gate_name, "opened": True})
+                return
             payload = self._read_json()
             dump_dir = getattr(self.server, "dump_dir", None)
             if dump_dir is not None:  # opt-in debugging: every request body, one file each, in arrival order
@@ -1012,13 +1079,15 @@ class MockHandler(BaseHTTPRequestHandler):
 
     def _responses(self, payload: dict) -> None:
         plan = self._generation_plan(payload)
-        kind = "tool" if plan.tool_call else "text"
+        calls = plan.effective_tool_calls()
+        kind = "tool" if calls else "text"
         print(
-            f"POST /responses -> {kind} {plan.tool_call[0] if plan.tool_call else ''}",
+            f"POST /responses -> {kind} {','.join(c[0] for c in calls)}",
             flush=True,
         )
-        if plan.tool_call:
-            self._responses_tool(payload, *plan.tool_call, text=plan.text, turn_id=plan.turn_id, pace=plan.pace)
+        if calls:
+            emitted = self._responses_tools(payload, calls, text=plan.text, turn_id=plan.turn_id, pace=plan.pace)
+            self._finish_plan(plan, payload, emitted)
             return
         text = plan.text or ""
         pace = plan.pace
@@ -1026,6 +1095,7 @@ class MockHandler(BaseHTTPRequestHandler):
         response_id = f"resp_{uuid4().hex}"
         if not payload.get("stream", True):
             self._send_model_json(_response_object(response_id, model, text, status="completed"), plan.turn_id)
+            self._finish_plan(plan, payload)
             return
 
         ro = 1 if _reasoning_on(pace) else 0
@@ -1131,16 +1201,19 @@ class MockHandler(BaseHTTPRequestHandler):
             ]
         )
         self._send_model_sse(frames, plan.turn_id)
+        self._finish_plan(plan, payload)
 
     def _anthropic(self, payload: dict) -> None:
         plan = self._generation_plan(payload)
-        kind = "tool" if plan.tool_call else "text"
+        calls = plan.effective_tool_calls()
+        kind = "tool" if calls else "text"
         print(
-            f"POST /messages -> {kind} {plan.tool_call[0] if plan.tool_call else ''}",
+            f"POST /messages -> {kind} {','.join(c[0] for c in calls)}",
             flush=True,
         )
-        if plan.tool_call:
-            self._anthropic_tool(payload, *plan.tool_call, text=plan.text, turn_id=plan.turn_id, pace=plan.pace)
+        if calls:
+            emitted = self._anthropic_tools(payload, calls, text=plan.text, turn_id=plan.turn_id, pace=plan.pace)
+            self._finish_plan(plan, payload, emitted)
             return
         text = plan.text or ""
         pace = plan.pace
@@ -1158,6 +1231,7 @@ class MockHandler(BaseHTTPRequestHandler):
         }
         if not payload.get("stream", False):
             self._send_model_json(message, plan.turn_id)
+            self._finish_plan(plan, payload)
             return
         ti = 1 if _reasoning_on(pace) and _thinking_requested(payload) else 0
         chunks = _text_chunks(text, pace)
@@ -1212,16 +1286,19 @@ class MockHandler(BaseHTTPRequestHandler):
             ]
         )
         self._send_model_sse(frames, plan.turn_id)
+        self._finish_plan(plan, payload)
 
     def _chat_completions(self, payload: dict) -> None:
         plan = self._generation_plan(payload)
-        kind = "tool" if plan.tool_call else "text"
+        calls = plan.effective_tool_calls()
+        kind = "tool" if calls else "text"
         print(
-            f"POST /chat/completions -> {kind} {plan.tool_call[0] if plan.tool_call else ''}",
+            f"POST /chat/completions -> {kind} {','.join(c[0] for c in calls)}",
             flush=True,
         )
-        if plan.tool_call:
-            self._chat_tool(payload, *plan.tool_call, text=plan.text, turn_id=plan.turn_id, pace=plan.pace)
+        if calls:
+            emitted = self._chat_tools(payload, calls, text=plan.text, turn_id=plan.turn_id, pace=plan.pace)
+            self._finish_plan(plan, payload, emitted)
             return
         text = plan.text or ""
         pace = plan.pace
@@ -1246,6 +1323,7 @@ class MockHandler(BaseHTTPRequestHandler):
                 },
                 plan.turn_id,
             )
+            self._finish_plan(plan, payload)
             return
         chunks = _text_chunks(text, pace)
         frames: list[tuple] = [
@@ -1322,44 +1400,49 @@ class MockHandler(BaseHTTPRequestHandler):
             ]
         )
         self._send_model_sse(frames, plan.turn_id)
+        self._finish_plan(plan, payload)
 
-    def _responses_tool(
+    def _responses_tools(
         self,
         payload: dict,
-        name: str,
-        args: dict,
+        tool_calls: tuple[tuple[str, dict], ...],
         *,
         text: str | None = None,
         turn_id: str | None = None,
         pace: Pacing | None = None,
-    ) -> None:
+    ) -> list[dict[str, Any]]:
         model = str(payload.get("model") or "mock-model")
         response_id = f"resp_{uuid4().hex}"
-        custom = _is_custom_tool(payload, name)
-        arguments = args["input"] if custom else json.dumps(args)
-        if custom:
-            call = {
-                "id": f"ctc_{uuid4().hex}",
-                "type": "custom_tool_call",
-                "call_id": f"call_{uuid4().hex}",
-                "name": name,
-                "input": arguments,
-                "status": "completed",
-            }
-        else:
-            call = {
-                "id": f"fc_{uuid4().hex}",
-                "type": "function_call",
-                "call_id": f"call_{uuid4().hex}",
-                "name": name,
-                "arguments": arguments,
-                "status": "completed",
-            }
-            namespace = _tool_namespace(payload, name)
-            if namespace:
-                call["namespace"] = namespace
-        if turn_id is None and _has_user_prompt(payload):
-            _issue(_reply_text(payload), f"id:{call['call_id']}")
+        built_calls: list[tuple[dict[str, Any], bool, str]] = []
+        emitted: list[dict[str, Any]] = []
+        for name, args in tool_calls:
+            custom = _is_custom_tool(payload, name)
+            arguments = args["input"] if custom else json.dumps(args)
+            if custom:
+                call: dict[str, Any] = {
+                    "id": f"ctc_{uuid4().hex}",
+                    "type": "custom_tool_call",
+                    "call_id": f"call_{uuid4().hex}",
+                    "name": name,
+                    "input": arguments,
+                    "status": "completed",
+                }
+            else:
+                call = {
+                    "id": f"fc_{uuid4().hex}",
+                    "type": "function_call",
+                    "call_id": f"call_{uuid4().hex}",
+                    "name": name,
+                    "arguments": arguments,
+                    "status": "completed",
+                }
+                namespace = _tool_namespace(payload, name)
+                if namespace:
+                    call["namespace"] = namespace
+            if turn_id is None and _has_user_prompt(payload):
+                _issue(_reply_text(payload), f"id:{call['call_id']}")
+            built_calls.append((call, custom, arguments))
+            emitted.append({"call_id": call["call_id"], "name": name, "arguments": args})
         text_item = {
             "id": f"msg_{response_id}",
             "type": "message",
@@ -1368,12 +1451,16 @@ class MockHandler(BaseHTTPRequestHandler):
             "status": "completed",
         }
         final = _response_object(response_id, model, text or "", status="completed")
-        final["output"] = ([text_item] if text is not None else []) + [call]
+        if len(built_calls) > 1:
+            final["parallel_tool_calls"] = True
+        final["output"] = ([text_item] if text is not None else []) + [call for call, _, _ in built_calls]
         if not payload.get("stream", True):
             self._send_model_json(final, turn_id)
-            return
+            return emitted
 
         created = _response_object(response_id, model, text or "", status="in_progress")
+        if len(built_calls) > 1:
+            created["parallel_tool_calls"] = True
         ro = 1 if _reasoning_on(pace) and text is not None else 0
         call_index = (1 if text is not None else 0) + ro
         frames: list[tuple] = [
@@ -1464,70 +1551,74 @@ class MockHandler(BaseHTTPRequestHandler):
                     ),
                 ]
             )
-        ref = {"item_id": call["id"], "output_index": call_index}
-        field, kind = ("input", "custom_tool_call_input") if custom else ("arguments", "function_call_arguments")
-        frames.extend(
-            [
-                (
-                    "response.output_item.added",
-                    {
-                        "type": "response.output_item.added",
-                        "output_index": call_index,
-                        "item": {**call, field: "", "status": "in_progress"},
-                    },
-                ),
-                (
-                    f"response.{kind}.delta",
-                    {
-                        "type": f"response.{kind}.delta",
-                        **ref,
-                        "delta": arguments,
-                    },
-                ),
-                (
-                    f"response.{kind}.done",
-                    {
-                        "type": f"response.{kind}.done",
-                        **ref,
-                        field: arguments,
-                    },
-                ),
-                (
-                    "response.output_item.done",
-                    {
-                        "type": "response.output_item.done",
-                        "output_index": call_index,
-                        "item": call,
-                    },
-                ),
-                (
-                    "response.completed",
-                    {"type": "response.completed", "response": final},
-                ),
-            ]
-        )
+        for offset, (call, custom, arguments) in enumerate(built_calls):
+            out_idx = call_index + offset
+            ref = {"item_id": call["id"], "output_index": out_idx}
+            field, kind = ("input", "custom_tool_call_input") if custom else ("arguments", "function_call_arguments")
+            frames.extend(
+                [
+                    (
+                        "response.output_item.added",
+                        {
+                            "type": "response.output_item.added",
+                            "output_index": out_idx,
+                            "item": {**call, field: "", "status": "in_progress"},
+                        },
+                    ),
+                    (
+                        f"response.{kind}.delta",
+                        {
+                            "type": f"response.{kind}.delta",
+                            **ref,
+                            "delta": arguments,
+                        },
+                    ),
+                    (
+                        f"response.{kind}.done",
+                        {
+                            "type": f"response.{kind}.done",
+                            **ref,
+                            field: arguments,
+                        },
+                    ),
+                    (
+                        "response.output_item.done",
+                        {
+                            "type": "response.output_item.done",
+                            "output_index": out_idx,
+                            "item": call,
+                        },
+                    ),
+                ]
+            )
+        frames.append(("response.completed", {"type": "response.completed", "response": final}))
         self._send_model_sse(frames, turn_id)
+        return emitted
 
-    def _anthropic_tool(
+    def _anthropic_tools(
         self,
         payload: dict,
-        name: str,
-        args: dict,
+        tool_calls: tuple[tuple[str, dict], ...],
         *,
         text: str | None = None,
         turn_id: str | None = None,
         pace: Pacing | None = None,
-    ) -> None:
+    ) -> list[dict[str, Any]]:
         model = str(payload.get("model") or "mock-model")
-        block = {
-            "type": "tool_use",
-            "id": f"toolu_{uuid4().hex}",
-            "name": name,
-            "input": args,
-        }
-        if turn_id is None and _has_user_prompt(payload):
-            _issue(_reply_text(payload), f"id:{block['id']}")
-        content = ([{"type": "text", "text": text}] if text is not None else []) + [block]
+        blocks: list[dict[str, Any]] = []
+        emitted: list[dict[str, Any]] = []
+        for name, args in tool_calls:
+            block = {
+                "type": "tool_use",
+                "id": f"toolu_{uuid4().hex}",
+                "name": name,
+                "input": args,
+            }
+            if turn_id is None and _has_user_prompt(payload):
+                _issue(_reply_text(payload), f"id:{block['id']}")
+            blocks.append(block)
+            emitted.append({"call_id": block["id"], "name": name, "arguments": args})
+        content = ([{"type": "text", "text": text}] if text is not None else []) + blocks
         message = {
             "id": f"msg_{uuid4().hex}",
             "type": "message",
@@ -1540,7 +1631,7 @@ class MockHandler(BaseHTTPRequestHandler):
         }
         if not payload.get("stream", False):
             self._send_model_json(message, turn_id)
-            return
+            return emitted
         start = {
             **message,
             "content": [],
@@ -1579,31 +1670,37 @@ class MockHandler(BaseHTTPRequestHandler):
             )
             frames.append(("content_block_stop", {"type": "content_block_stop", "index": ti}))
             tool_index = ti + 1
+        for offset, (block, (_name, args)) in enumerate(zip(blocks, tool_calls, strict=True)):
+            idx = tool_index + offset
+            frames.extend(
+                [
+                    (
+                        "content_block_start",
+                        {
+                            "type": "content_block_start",
+                            "index": idx,
+                            "content_block": {**block, "input": {}},
+                        },
+                    ),
+                    (
+                        "content_block_delta",
+                        {
+                            "type": "content_block_delta",
+                            "index": idx,
+                            "delta": {
+                                "type": "input_json_delta",
+                                "partial_json": json.dumps(args),
+                            },
+                        },
+                    ),
+                    (
+                        "content_block_stop",
+                        {"type": "content_block_stop", "index": idx},
+                    ),
+                ]
+            )
         frames.extend(
             [
-                (
-                    "content_block_start",
-                    {
-                        "type": "content_block_start",
-                        "index": tool_index,
-                        "content_block": {**block, "input": {}},
-                    },
-                ),
-                (
-                    "content_block_delta",
-                    {
-                        "type": "content_block_delta",
-                        "index": tool_index,
-                        "delta": {
-                            "type": "input_json_delta",
-                            "partial_json": json.dumps(args),
-                        },
-                    },
-                ),
-                (
-                    "content_block_stop",
-                    {"type": "content_block_stop", "index": tool_index},
-                ),
                 (
                     "message_delta",
                     {
@@ -1616,27 +1713,32 @@ class MockHandler(BaseHTTPRequestHandler):
             ]
         )
         self._send_model_sse(frames, turn_id)
+        return emitted
 
-    def _chat_tool(
+    def _chat_tools(
         self,
         payload: dict,
-        name: str,
-        args: dict,
+        tool_calls: tuple[tuple[str, dict], ...],
         *,
         text: str | None = None,
         turn_id: str | None = None,
         pace: Pacing | None = None,
-    ) -> None:
+    ) -> list[dict[str, Any]]:
         model = str(payload.get("model") or "mock-model")
         completion_id = f"chatcmpl_{uuid4().hex}"
         created = int(time.time())
-        call = {
-            "id": f"call_{uuid4().hex}",
-            "type": "function",
-            "function": {"name": name, "arguments": json.dumps(args)},
-        }
-        if turn_id is None and _has_user_prompt(payload):
-            _issue(_reply_text(payload), f"id:{call['id']}")
+        calls: list[dict[str, Any]] = []
+        emitted: list[dict[str, Any]] = []
+        for name, args in tool_calls:
+            call = {
+                "id": f"call_{uuid4().hex}",
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(args)},
+            }
+            if turn_id is None and _has_user_prompt(payload):
+                _issue(_reply_text(payload), f"id:{call['id']}")
+            calls.append(call)
+            emitted.append({"call_id": call["id"], "name": name, "arguments": args})
         if not payload.get("stream", False):
             self._send_model_json(
                 {
@@ -1650,7 +1752,7 @@ class MockHandler(BaseHTTPRequestHandler):
                             "message": {
                                 "role": "assistant",
                                 "content": text,
-                                "tool_calls": [call],
+                                "tool_calls": calls,
                             },
                             "finish_reason": "tool_calls",
                         }
@@ -1659,7 +1761,7 @@ class MockHandler(BaseHTTPRequestHandler):
                 },
                 turn_id,
             )
-            return
+            return emitted
         chunk = {
             "id": completion_id,
             "object": "chat.completion.chunk",
@@ -1709,21 +1811,23 @@ class MockHandler(BaseHTTPRequestHandler):
                 )
                 for content, at in chunks
             )
+        frames.append(
+            (
+                None,
+                {
+                    **chunk,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"tool_calls": [{"index": idx, **call} for idx, call in enumerate(calls)]},
+                            "finish_reason": None,
+                        }
+                    ],
+                },
+            )
+        )
         frames.extend(
             [
-                (
-                    None,
-                    {
-                        **chunk,
-                        "choices": [
-                            {
-                                "index": 0,
-                                "delta": {"tool_calls": [{"index": 0, **call}]},
-                                "finish_reason": None,
-                            }
-                        ],
-                    },
-                ),
                 (
                     None,
                     {
@@ -1736,11 +1840,18 @@ class MockHandler(BaseHTTPRequestHandler):
             ]
         )
         self._send_model_sse(frames, turn_id)
+        return emitted
 
-    def _gemini_payload(self, text: str | None, model: str, *, call: tuple[str, dict] | None = None) -> dict:
-        parts = [{"text": text}] if text is not None else []
-        if call:
-            parts.append({"functionCall": {"name": call[0], "args": call[1]}})
+    def _gemini_payload(
+        self,
+        text: str | None,
+        model: str,
+        *,
+        calls: tuple[tuple[str, dict], ...] = (),
+    ) -> dict:
+        parts: list[dict[str, Any]] = [{"text": text}] if text is not None else []
+        for name, args in calls:
+            parts.append({"functionCall": {"name": name, "args": args}})
         return {
             "candidates": [
                 {
@@ -1761,14 +1872,19 @@ class MockHandler(BaseHTTPRequestHandler):
 
     def _gemini(self, payload: dict, model: str, *, stream: bool) -> None:
         plan = self._generation_plan(payload)
-        kind = "tool" if plan.tool_call else "text"
+        calls = plan.effective_tool_calls()
+        kind = "tool" if calls else "text"
         print(
-            f"POST gemini -> {kind} {plan.tool_call[0] if plan.tool_call else ''}",
+            f"POST gemini -> {kind} {','.join(c[0] for c in calls)}",
             flush=True,
         )
-        if plan.tool_call and plan.turn_id is None and _has_user_prompt(payload):
-            _issue(_reply_text(payload), f"gemini:{plan.tool_call[0]}:{uuid4().hex}")
-        result = self._gemini_payload(plan.text, model, call=plan.tool_call)
+        emitted: list[dict[str, Any]] = []
+        for name, args in calls:
+            cid = f"gemini:{name}:{uuid4().hex}"
+            if plan.turn_id is None and _has_user_prompt(payload):
+                _issue(_reply_text(payload), cid)
+            emitted.append({"call_id": cid, "name": name, "arguments": args})
+        result = self._gemini_payload(plan.text, model, calls=calls)
         if stream and plan.pace is not None and plan.text is not None:
             chunks = _text_chunks(plan.text, plan.pace)
             frames = []
@@ -1781,7 +1897,7 @@ class MockHandler(BaseHTTPRequestHandler):
                     frames.append((None, thought, at))
             for index, (chunk, at) in enumerate(chunks):
                 last = index == len(chunks) - 1
-                piece = self._gemini_payload(chunk, model, call=plan.tool_call if last else None)
+                piece = self._gemini_payload(chunk, model, calls=calls if last else ())
                 if not last:
                     del piece["candidates"][0]["finishReason"]
                     del piece["usageMetadata"]
@@ -1791,6 +1907,7 @@ class MockHandler(BaseHTTPRequestHandler):
             self._send_model_sse([(None, result)], plan.turn_id)
         else:
             self._send_model_json(result, plan.turn_id)
+        self._finish_plan(plan, payload, emitted)
 
 
 class ThreadedServer(ThreadingHTTPServer):
@@ -1809,10 +1926,16 @@ class ThreadedServer(ThreadingHTTPServer):
         stream_log: Path | None = None,
         log_all_frames: bool = False,
         dump_dir: Path | None = None,
+        gate_dir: Path | None = None,
     ):
         super().__init__(server_address, request_handler_class, bind_and_activate)
         self.stream_log = stream_log
         self.dump_dir = dump_dir
+        self.gate_dir = gate_dir
+        if self.gate_dir is not None and self.gate_dir.is_dir():
+            for existing_gate in self.gate_dir.iterdir():
+                if existing_gate.is_file():
+                    existing_gate.unlink(missing_ok=True)
         self.log_all_frames = log_all_frames  # also log unpaced frames (a tool call's arguments), for harnesses that time them
         self._stream_log_lock = threading.Lock()
         self.script_turns = script_turns or []
@@ -1820,8 +1943,82 @@ class ThreadedServer(ThreadingHTTPServer):
         self.receipt_file = receipt_file
         self.endpoint = f"http://{HOST}:{self.server_port}"
         self._requests: list[dict] = []
+        self._ledger_turns: list[dict[str, Any]] = []
+        self._gates: dict[str, threading.Event] = {}
+        self._gate_events: list[dict[str, Any]] = []
+        self._gate_lock = threading.Lock()
         self._receipt_lock = threading.Lock()
         self._write_receipt_locked()
+
+    def _gate_event(self, name: str) -> threading.Event:
+        with self._gate_lock:
+            ev = self._gates.get(name)
+            if ev is None:
+                ev = threading.Event()
+                self._gates[name] = ev
+            return ev
+
+    def open_gate(self, name: str) -> None:
+        ev = self._gate_event(name)
+        now = time.monotonic()
+        with self._gate_lock:
+            already = ev.is_set()
+            ev.set()
+            if not already:
+                self._gate_events.append({"gate": name, "action": "open", "t": now})
+        if self.gate_dir is not None:
+            self.gate_dir.mkdir(parents=True, exist_ok=True)
+            marker = self.gate_dir / name
+            if not marker.exists():
+                marker.write_text("open\n", encoding="ascii")
+
+    def wait_gate(self, name: str, *, timeout_s: float = 30.0) -> None:
+        ev = self._gate_event(name)
+        deadline = time.monotonic() + timeout_s
+        while not ev.is_set():
+            if self.gate_dir is not None and (self.gate_dir / name).is_file():
+                self.open_gate(name)
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"scripted model timed out waiting on gate {name!r} after {timeout_s:.1f}s")
+            ev.wait(timeout=min(0.05, remaining))
+        with self._gate_lock:
+            self._gate_events.append({"gate": name, "action": "passed", "t": time.monotonic()})
+
+    def gates_status(self) -> dict[str, Any]:
+        with self._gate_lock:
+            return {
+                "gates": {name: ev.is_set() for name, ev in sorted(self._gates.items())},
+                "events": list(self._gate_events),
+            }
+
+    def record_ledger_turn(
+        self,
+        *,
+        plan: GenerationPlan,
+        payload: dict,
+        emitted_calls: list[dict[str, Any]],
+    ) -> None:
+        all_text = "\n".join(_string_leaves({k: v for k, v in payload.items() if k != "tools"}))
+        task_ids = sorted(set(re.findall(r"<task-id>\s*([^<\s]+)\s*</task-id>", all_text)))
+        entry = {
+            "t": time.monotonic(),
+            "turn_id": plan.turn_id,
+            "reply_preview": (plan.text or "")[:160] if plan.text is not None else None,
+            "emitted_calls": emitted_calls,
+            "observed_task_notification_ids": task_ids,
+        }
+        with self._receipt_lock:
+            self._ledger_turns.append(entry)
+
+    def ledger(self) -> dict[str, Any]:
+        with self._receipt_lock:
+            turns = list(self._ledger_turns)
+        return {
+            "turns": turns,
+            "gates": self.gates_status(),
+        }
 
     def _receipt_locked(self) -> dict:
         return {
@@ -1907,6 +2104,12 @@ def main() -> int:
         help="with --stream-log, also log frames that are not paced (tool calls)",
     )
     parser.add_argument("--dump-requests", type=Path, help="debugging: write every request body into this directory")
+    parser.add_argument(
+        "--gate-dir",
+        type=Path,
+        default=os.environ.get("LONGHOUSE_SCRIPTED_MODEL_GATE_DIR") or None,
+        help="directory of synchronization gate files shared with scripted shell tools",
+    )
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
@@ -1928,6 +2131,7 @@ def main() -> int:
         stream_log=args.stream_log,
         log_all_frames=args.stream_log_all,
         dump_dir=args.dump_requests,
+        gate_dir=args.gate_dir,
     )
     if args.dump_requests:
         args.dump_requests.mkdir(parents=True, exist_ok=True)
