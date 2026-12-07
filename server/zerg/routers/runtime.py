@@ -47,6 +47,7 @@ from zerg.services.session_live_previews import preview_kind
 from zerg.services.session_live_previews import preview_lane
 from zerg.services.session_live_previews import preview_payload_from_runtime_event
 from zerg.services.session_live_previews import reasoning_step
+from zerg.services.session_pubsub import continues_text
 from zerg.services.session_runtime import RuntimeEventBatchIngest
 from zerg.services.session_runtime import RuntimeEventBatchResult
 from zerg.services.session_runtime import _is_bridge_transcript_event
@@ -459,6 +460,15 @@ def _publish_live_transcript_previews(events, *, now: datetime) -> None:
         )
         key = (sid, preview_lane(candidate) if candidate is not None else "")
         existing = latest_by_lane.get(key)
+        if (
+            existing is not None
+            and key[1] in {"reply", "thinking"}
+            and not continues_text(str(existing[1].get("text") or ""), str(preview.get("text") or ""))
+        ):
+            # The lane moved on to its next block within this batch: the block
+            # it ends is published too, or its last words never reach a client.
+            latest_by_lane[(sid, f"{key[1]}#{len(latest_by_lane)}")] = existing
+            existing = None
         if existing is not None:
             if candidate is not None and existing[2] is not None:
                 if not candidate_supersedes(candidate, existing[2]):

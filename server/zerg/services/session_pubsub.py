@@ -111,7 +111,9 @@ _SAME_START_CHARS = 64
 _LONG_TEXT_CHARS = 1_000
 
 
-def _continues(held: str, text: str) -> bool:
+def continues_text(held: str, text: str) -> bool:
+    """Whether cumulative ``text`` is more of ``held`` rather than the next block."""
+
     held, text = held.strip(), text.strip()
     if not held:
         return True
@@ -145,7 +147,7 @@ class LiveTurns:
         if kind in {"reply", "thinking"}:
             current = self._current.setdefault(session_id, {})
             key = current.get(kind)
-            if key is None or key not in items or not _continues(str(items[key].get("text") or ""), str(preview.get("text") or "")):
+            if key is None or key not in items or not continues_text(str(items[key].get("text") or ""), str(preview.get("text") or "")):
                 self._blocks += 1
                 key = f"{kind}#{self._blocks}"
                 current[kind] = key

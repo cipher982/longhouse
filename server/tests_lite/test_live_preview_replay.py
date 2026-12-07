@@ -132,12 +132,14 @@ def test_resent_batch_publishes_each_live_event_once(live_catalog, live_catalog_
     session_id, batch = _resent_batch()
 
     _post(live_catalog_client, token, batch)
-    assert [frame["text"] for frame in _published_previews(session_id)] == ["Second message"]
+    # The first message ended inside the post, so its last words are published before the second.
+    first_post = ["Checking the queue", "Second message"]
+    assert [frame["text"] for frame in _published_previews(session_id)] == first_post
 
     # The machine never saw the response, so it sends the identical batch again.
     resent = _post(live_catalog_client, token, batch)
 
-    assert [frame["text"] for frame in _published_previews(session_id)] == ["Second message"]
+    assert [frame["text"] for frame in _published_previews(session_id)] == first_post
     assert resent["updated_runtime_keys"] == [], "a replay must not wake runtime subscribers"
 
 
@@ -324,7 +326,21 @@ def test_within_the_reply_text_an_older_item_still_cannot_step_the_client_backwa
     straggler = _live_event(SID, seq=9, item="msg-1", text="first message, late", at_ms=40)
 
     assert _published([[newer], [straggler]]) == [("reply", 1)]
-    assert _published([[straggler, newer]]) == [("reply", 1)], "one reply preview per post: the newest message's"
+    # In one post, the older message's text is published first and the newer one after it, so the client
+    # still ends on the newer message and keeps the older one's last words.
+    assert _published([[straggler, newer]]) == [("reply", 9), ("reply", 1)]
+
+
+def test_a_block_that_ends_inside_a_post_is_published_before_the_next_one() -> None:
+    """The publish step kept one frame per lane per post, so a message (or thinking block) that ended
+    inside a post lost its last words until the turn was saved."""
+    start = _live_event(SID, seq=1, item="msg-1", text="Reading the notes", at_ms=0)
+    end = _live_event(SID, seq=2, item="msg-1", text="Reading the notes, then the tickets.", at_ms=10)
+    next_block = _live_event(SID, seq=3, item="msg-2", text="Three tickets are open.", at_ms=20)
+
+    assert _published([[start, end, next_block]]) == [("reply", 2), ("reply", 3)]
+    # More of the same block in one post is still one frame.
+    assert _published([[start, end]]) == [("reply", 2)]
 
 
 def test_a_resent_post_republishes_neither_the_reply_nor_the_call() -> None:
