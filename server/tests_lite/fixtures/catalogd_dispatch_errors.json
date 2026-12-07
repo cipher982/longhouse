@@ -1524,6 +1524,22 @@
    "retryable": false
   }
  },
+ "session.continuation.create.v2": {
+  "empty": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "session.continuation.create.v2 requires continuation",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "extra": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "session.continuation.create.v2 requires continuation",
+   "retry_after_ms": null,
+   "retryable": false
+  }
+ },
  "session.input.activity.read.v2": {
   "declared_nulls": {
    "code": "invalid_request",

@@ -615,10 +615,9 @@ def test_scripted_tool_emission_skips_legacy_user_text_planner(monkeypatch) -> N
         lambda _payload: pytest.fail("scripted tool emission used the legacy user-text planner"),
     )
 
-    handler._responses_tool(
+    handler._responses_tools(
         {"model": "mock-model", "stream": False, "messages": [{"role": "user", "content": "fixture prompt"}]},
-        "exec_command",
-        {"cmd": "echo scripted"},
+        (("exec_command", {"cmd": "echo scripted"}),),
         turn_id="scripted-turn",
     )
 
