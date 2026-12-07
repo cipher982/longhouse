@@ -78,8 +78,10 @@ choose_import_scope() {
   if [[ -t 0 ]] && longhouse machine scope --prompt; then
     return
   fi
-  # No terminal, or the question was abandoned: import only what starts from now.
-  longhouse machine scope --since now \
+  # No terminal, or the question was abandoned: everything, newest first. A hosted
+  # workspace stops at its import limit and the rest stays on this Mac.
+  log "Importing everything on this Mac, newest first. Change it with: longhouse machine scope --since now|all|DATE"
+  longhouse machine scope --since all \
     || log "WARNING: could not record the import choice; the Machine Agent still defaults to sessions that start from now on."
 }
 

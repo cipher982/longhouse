@@ -379,9 +379,9 @@ def _runtime_host_command() -> list[str]:
 def _choose_import_scope() -> None:
     """Ask what history the Machine Agent may import, before anything is imported.
 
-    Old transcripts can hold code and secrets from any project, so a machine
-    imports only sessions that start from now on unless the person says
-    otherwise. A native `longhouse` that predates import scopes (or none at all)
+    The default is everything on the machine, newest first (a hosted workspace
+    stops at its import limit, control-plane import-budget.md); the person can
+    choose "from now on" or a date. A native `longhouse` that predates import scopes (or none at all)
     is reported, never silently skipped: it will import everything.
     """
     facade = shutil.which("longhouse")
@@ -411,11 +411,14 @@ def _choose_import_scope() -> None:
     elif interactive:
         args = [facade, "machine", "scope", "--prompt"]
     else:
-        args = [facade, "machine", "scope", "--since", "now"]
+        args = [facade, "machine", "scope", "--since", "all"]
     try:
         subprocess.run(args, check=False)
     except OSError as error:
-        typer.secho(f"  [WARN] Could not record an import choice ({error}); only new sessions will be imported.", fg=typer.colors.YELLOW)
+        typer.secho(
+            f"  [WARN] Could not record an import choice ({error}); the Machine Agent will import only new sessions.",
+            fg=typer.colors.YELLOW,
+        )
 
 
 def _run_initial_import(api_url: str) -> tuple[bool, str]:

@@ -102,15 +102,17 @@ longhouse machine repair --repair-service`}
       <h2>3. Choose what history to import</h2>
       <p>
         Setup asks what to do with sessions your agents already saved on this
-        computer. Old transcripts can hold code and secrets from any project you
-        ever ran an agent in, so the default imports <strong>nothing old</strong>:
-        only sessions you start from now on. Import history when you want it,
-        for one project or for everything:
+        computer. The default imports <strong>everything, newest first</strong>.
+        A hosted workspace stops at its import limit, so there is room for the
+        sessions you start next, and the rest stays on your computer. Old
+        transcripts can hold code and secrets from any project you ever ran an
+        agent in, so you can choose only sessions from now on, or a date:
       </p>
       <CodeBlock title="terminal">
         {`longhouse machine scope                        # what is imported, what is left out
-longhouse machine scope --project ~/git/app    # add one project's full history
-longhouse machine scope --since all            # import everything on this computer`}
+longhouse machine scope --since now            # only sessions you start from now on
+longhouse machine scope --since 2026-09-01     # sessions since a date
+longhouse machine scope --since all            # everything, newest first (the default)`}
       </CodeBlock>
       <p>
         Changing the scope backfills what became eligible; nothing older than

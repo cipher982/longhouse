@@ -467,7 +467,7 @@ export default function SessionsPage() {
         <div className="sessions-hero-empty">
           <EmptyState
             title="Connect your first machine"
-            description="New sessions you start from now on appear here. To import older history, choose it on the machine with longhouse machine scope."
+            description="Your sessions appear here once a machine is connected. To change how much old history is imported, use longhouse machine scope on the machine."
           />
           <div className="sessions-guided-steps">
             <ConnectMachine />

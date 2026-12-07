@@ -141,18 +141,20 @@ longhouse machine repair --repair-service`}
       <h3>longhouse machine scope</h3>
       <p>
         Choose which existing session history the Machine Agent may import.
-        Old transcripts can hold code and secrets from any project you ever ran
-        an agent in, so a newly connected machine that has not chosen imports
-        only sessions that <em>start</em> from now on. A machine that was
-        already shipping history before scopes existed keeps shipping all of
-        it. Sessions you start later always ship. Changing the scope later
+        A newly connected machine that has not chosen imports everything on it,
+        newest first. A hosted workspace stops at its import limit (half of the
+        plan&apos;s storage, so new sessions still fit) and the older rest stays
+        on your computer; imported images are shrunk. Old transcripts can hold
+        code and secrets from any project you ever ran an agent in, so you can
+        choose only sessions that <em>start</em> from now on, or a date.
+        Sessions you start later always ship. Changing the scope later
         backfills whatever became eligible.
       </p>
       <CodeBlock title="terminal">
         {`longhouse machine scope                      # show the scope and what it leaves out
-longhouse machine scope --since now          # only new sessions (the default)
+longhouse machine scope --since now          # only new sessions
 longhouse machine scope --since 2026-09-01   # sessions started on or after a date
-longhouse machine scope --since all          # everything on this computer
+longhouse machine scope --since all          # everything on this computer, newest first (the default)
 longhouse machine scope --project ~/git/app  # also the full history of a folder
 longhouse machine scope --no-projects        # drop the per-folder opt-ins
 longhouse machine scope --prompt             # ask (needs a terminal)`}

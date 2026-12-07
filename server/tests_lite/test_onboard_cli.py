@@ -485,12 +485,12 @@ def _scope_calls(monkeypatch, tmp_path, *, facade: str | None, help_returncode: 
     return calls
 
 
-def test_onboard_asks_what_to_import_before_importing_and_defaults_to_new_sessions(monkeypatch, tmp_path):
+def test_onboard_asks_what_to_import_before_importing_and_defaults_to_everything_newest_first(monkeypatch, tmp_path):
     calls = _scope_calls(monkeypatch, tmp_path, facade="/x/longhouse")
     onboard_cli._choose_import_scope()
     assert calls == [
         ["/x/longhouse", "machine", "scope", "--help"],
-        ["/x/longhouse", "machine", "scope", "--since", "now"],
+        ["/x/longhouse", "machine", "scope", "--since", "all"],
     ]
 
 

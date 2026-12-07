@@ -243,18 +243,21 @@ fn prompt_for_scope(
     }
     writeln!(
         out,
-        "Old sessions can hold code and secrets from any project you ever ran an agent in.\n\
+        "Newest sessions are imported first. A hosted workspace stops at its import limit, which leaves room for\n\
+the sessions you start next; whatever did not fit stays on this computer. Old sessions can hold code and\n\
+secrets from any project you ever ran an agent in.\n\
 What should Longhouse import?\n\
-  1) Nothing old: only sessions you start from now on (recommended)\n\
-  2) Nothing old, plus the full history of project folders you name\n\
-  3) Sessions since a date\n\
-  4) Everything on this computer, newest first (a hosted workspace stops at its import limit and the rest stays here)"
+  1) Everything on this computer, newest first (recommended)\n\
+  2) Nothing old: only sessions you start from now on\n\
+  3) Nothing old, plus the full history of project folders you name\n\
+  4) Sessions since a date"
     )?;
     let choice = ask(input, out, "Choice [1]: ")?;
     let mut scope = ImportScope::starting(now, "prompt");
     match choice.trim() {
-        "" | "1" => {}
-        "2" => {
+        "" | "1" => scope.since = None,
+        "2" => {}
+        "3" => {
             let mut folders: Vec<PathBuf> = Vec::new();
             loop {
                 let folder = ask(input, out, "Project folder (blank to finish): ")?;
@@ -276,7 +279,7 @@ What should Longhouse import?\n\
             }
             scope.projects = folders;
         }
-        "3" => loop {
+        "4" => loop {
             let date = ask(input, out, "Import sessions since (YYYY-MM-DD): ")?;
             match parse_since(&date, now) {
                 Ok(since @ Some(_)) => {
@@ -290,7 +293,6 @@ What should Longhouse import?\n\
                 Err(error) => writeln!(out, "  {error:#}")?,
             }
         },
-        "4" => scope.since = None,
         other => bail!("`{other}` is not one of the choices"),
     }
     Ok(scope)
@@ -427,14 +429,18 @@ mod tests {
     }
 
     #[test]
-    fn the_default_answer_imports_nothing_old_and_says_how_much_that_hides() {
+    fn the_default_answer_imports_everything_newest_first_and_says_what_that_means() {
         let summary = serde_json::json!({"total_in_scope": 0, "total_outside_scope": 1203});
         let (scope, shown) = scripted("\n", Some(summary));
         let scope = scope.unwrap();
-        assert_eq!(scope.since, Some(now()));
-        assert!(scope.projects.is_empty());
+        assert!(scope.is_unrestricted());
         assert_eq!(scope.chosen_via, "prompt");
         assert!(shown.contains("1203 coding-agent sessions"), "{shown}");
+        assert!(
+            shown.contains("Newest sessions are imported first"),
+            "{shown}"
+        );
+        assert!(shown.contains("stays on this computer"), "{shown}");
     }
 
     #[test]
@@ -442,22 +448,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().canonicalize().unwrap();
         let (scope, _) = scripted(
-            &format!("2\n{}\n/no/such/place\n\n", folder.display()),
+            &format!("3\n{}\n/no/such/place\n\n", folder.display()),
             None,
         );
         let scope = scope.unwrap();
         assert_eq!(scope.since, Some(now()));
         assert_eq!(scope.projects, vec![folder]);
 
-        let (scope, shown) = scripted("3\nlast tuesday\n2026-09-01\n", None);
+        let (scope, shown) = scripted("4\nlast tuesday\n2026-09-01\n", None);
         assert!(scope.unwrap().since.unwrap() < now());
         assert!(
             shown.contains("expected `now`"),
             "a bad date is explained and asked again: {shown}"
         );
 
-        let (scope, _) = scripted("4\n", None);
-        assert!(scope.unwrap().is_unrestricted());
+        let (scope, _) = scripted("2\n", None);
+        assert_eq!(scope.unwrap().since, Some(now()));
     }
 
     #[test]

@@ -45,7 +45,7 @@ longhouse-server onboard                           # starts it, installs the Mac
 
 ### What gets imported
 
-Old transcripts can hold code and secrets from any project you ever ran an agent in. A new machine therefore imports only sessions that start from now on, unless you choose otherwise. The installer asks, and falls back to "from now on" without a terminal. `LONGHOUSE_IMPORT_SCOPE=now|all|2026-09-01` answers it non-interactively. Machines that were already shipping before scopes existed keep shipping everything.
+Old transcripts can hold code and secrets from any project you ever ran an agent in. A new machine imports everything on it by default, newest first. A hosted workspace stops at its import limit (half of the plan's storage, so new sessions still fit) and the rest stays on your computer; imported images are shrunk. The installer asks and shows what will import; choose "from now on" or a date instead if you prefer, and it imports everything without a terminal. `LONGHOUSE_IMPORT_SCOPE=now|all|2026-09-01` answers it non-interactively. Machines that were already shipping before scopes existed keep shipping everything.
 
 ```bash
 longhouse machine scope                        # current scope and what it leaves out

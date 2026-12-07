@@ -33,11 +33,13 @@ export default function ConnectMachine() {
         </Button>
       </div>
       <p className="connect-machine-hint">
-        It installs Longhouse and opens this site so you can approve the machine. New sessions you start from
-        now on appear here as they import.
+        It installs Longhouse and opens this site so you can approve the machine. Sessions appear here as
+        they import.
       </p>
       <p className="connect-machine-hint">
-        Existing history stays on the machine unless you choose it with <code>longhouse machine scope</code>.
+        The installer imports the history already on the machine, newest first, up to this workspace&apos;s import limit; the
+        rest stays on the machine. It asks first, and you can pick "from now on" or a date, or change it later with{" "}
+        <code>longhouse machine scope</code>.
       </p>
       <p className="connect-machine-hint">
         No browser on that machine? <Link to="/settings/devices">Create a server command</Link> in Settings →

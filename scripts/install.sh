@@ -1018,7 +1018,8 @@ connect_this_machine() {
 # code and secrets from any project they ever ran an agent in) are imported only
 # once they say so. Order of authority: an explicit LONGHOUSE_IMPORT_SCOPE
 # (now, all, or a date), a previous choice on this machine, a question when a
-# terminal is available, and otherwise "from now on".
+# terminal is available, and otherwise everything, newest first (a hosted
+# workspace stops at its import limit; the rest stays on this computer).
 choose_import_scope() {
     CURRENT_INSTALL_STAGE="import_scope"
     local longhouse_bin="$HOME/.local/bin/longhouse"
@@ -1045,12 +1046,13 @@ choose_import_scope() {
         if "$longhouse_bin" machine scope --prompt < /dev/tty; then
             return 0
         fi
-        warn "Could not record a choice; only sessions you start from now on will be imported."
+        warn "Could not record a choice; importing everything on this computer, newest first."
     fi
-    if "$longhouse_bin" machine scope --since now; then
-        info "Older sessions stay on this computer. To import history later: longhouse machine scope --since all"
+    if "$longhouse_bin" machine scope --since all; then
+        info "Importing everything on this computer, newest first. A hosted workspace stops at its import limit and the rest stays here."
+        info "Change it any time: longhouse machine scope --since now|all|DATE  (or set LONGHOUSE_IMPORT_SCOPE before installing)"
     else
-        warn "Could not write the import choice. The Machine Agent still defaults to sessions that start from now on."
+        warn "Could not write the import choice. The Machine Agent will import only sessions that start from now on."
     fi
 }
 
