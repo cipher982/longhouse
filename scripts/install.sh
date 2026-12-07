@@ -1046,7 +1046,9 @@ choose_import_scope() {
         if "$longhouse_bin" machine scope --prompt < /dev/tty; then
             return 0
         fi
-        warn "Could not record a choice; importing everything on this computer, newest first."
+        warn "Could not record a choice; only sessions you start from now on will be imported. Change it: longhouse machine scope --since all"
+        "$longhouse_bin" machine scope --since now || true
+        return 0
     fi
     if "$longhouse_bin" machine scope --since all; then
         info "Importing everything on this computer, newest first. A hosted workspace stops at its import limit and the rest stays here."

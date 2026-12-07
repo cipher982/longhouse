@@ -252,9 +252,19 @@ What should Longhouse import?\n\
   3) Nothing old, plus the full history of project folders you name\n\
   4) Sessions since a date"
     )?;
-    let choice = ask(input, out, "Choice [1]: ")?;
     let mut scope = ImportScope::starting(now, "prompt");
-    match choice.trim() {
+    // An answer that is not a choice is asked again; only ended input gives up.
+    let choice = loop {
+        let answer = ask(input, out, "Choice [1]: ")?;
+        match answer.trim() {
+            "" | "1" | "2" | "3" | "4" => break answer.trim().to_string(),
+            other => writeln!(
+                out,
+                "  `{other}` is not one of the choices; type 1, 2, 3 or 4."
+            )?,
+        }
+    };
+    match choice.as_str() {
         "" | "1" => scope.since = None,
         "2" => {}
         "3" => {
@@ -293,7 +303,7 @@ What should Longhouse import?\n\
                 Err(error) => writeln!(out, "  {error:#}")?,
             }
         },
-        other => bail!("`{other}` is not one of the choices"),
+        _ => unreachable!("the loop above only returns a listed choice"),
     }
     Ok(scope)
 }
@@ -468,7 +478,9 @@ mod tests {
 
     #[test]
     fn the_prompt_refuses_an_unknown_choice_and_ended_input() {
-        assert!(scripted("9\n", None).0.is_err());
         assert!(scripted("", None).0.is_err());
+        let (scope, shown) = scripted("all\n2\n", None);
+        assert_eq!(scope.unwrap().since, Some(now()));
+        assert!(shown.contains("`all` is not one of the choices"), "{shown}");
     }
 }

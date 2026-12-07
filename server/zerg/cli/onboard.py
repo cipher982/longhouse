@@ -413,7 +413,13 @@ def _choose_import_scope() -> None:
     else:
         args = [facade, "machine", "scope", "--since", "all"]
     try:
-        subprocess.run(args, check=False)
+        result = subprocess.run(args, check=False)
+        if interactive and not explicit and getattr(result, "returncode", 0) != 0:
+            # The question was abandoned: stay on the safe side, say so.
+            typer.echo(
+                "  No choice recorded; importing only sessions you start from now on (longhouse machine scope --since all changes it)"
+            )
+            subprocess.run([facade, "machine", "scope", "--since", "now"], check=False)
     except OSError as error:
         typer.secho(
             f"  [WARN] Could not record an import choice ({error}); the Machine Agent will import only new sessions.",
@@ -662,7 +668,7 @@ def onboard(
             typer.echo("  Importing the sessions your import scope allows now...")
             imported, detail = _run_initial_import(api_url)
             if imported:
-                typer.secho("  [OK] Import finished (older history only if you chose it: longhouse machine scope)", fg=typer.colors.GREEN)
+                typer.secho("  [OK] Import finished (what was imported: longhouse machine scope)", fg=typer.colors.GREEN)
             else:
                 typer.secho("  [WARN] Initial import failed", fg=typer.colors.YELLOW)
                 if detail:

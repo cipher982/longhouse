@@ -102,7 +102,7 @@ longhouse machine repair --repair-service`}
       <h2>3. Choose what history to import</h2>
       <p>
         Setup asks what to do with sessions your agents already saved on this
-        computer. The default imports <strong>everything, newest first</strong>.
+        computer. The installer imports <strong>everything, newest first</strong> by default.
         A hosted workspace stops at its import limit, so there is room for the
         sessions you start next, and the rest stays on your computer. Old
         transcripts can hold code and secrets from any project you ever ran an

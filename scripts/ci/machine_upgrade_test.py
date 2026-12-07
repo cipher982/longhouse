@@ -404,6 +404,8 @@ def run_test(args: argparse.Namespace, evidence: dict[str, Any]) -> None:
             env={
                 **machine.env,
                 "LONGHOUSE_INSTALL_VERSION": from_tag,
+                # The installer defaults to everything; this fixture ships nothing old.
+                "LONGHOUSE_IMPORT_SCOPE": "now",
                 "LONGHOUSE_MACOS_APP_INSTALL_DIR": str(machine.home / "Applications"),
             },
             timeout=600,

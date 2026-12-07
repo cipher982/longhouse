@@ -37,7 +37,7 @@ export default function ConnectMachine() {
         they import.
       </p>
       <p className="connect-machine-hint">
-        The installer imports the history already on the machine, newest first, up to this workspace&apos;s import limit; the
+        The installer imports the history already on the machine, newest first, up to this workspace&apos;s import limit if it has one; the
         rest stays on the machine. It asks first, and you can pick "from now on" or a date, or change it later with{" "}
         <code>longhouse machine scope</code>.
       </p>

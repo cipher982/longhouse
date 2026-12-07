@@ -141,8 +141,9 @@ longhouse machine repair --repair-service`}
       <h3>longhouse machine scope</h3>
       <p>
         Choose which existing session history the Machine Agent may import.
-        A newly connected machine that has not chosen imports everything on it,
-        newest first. A hosted workspace stops at its import limit (half of the
+        The installer imports everything on the computer, newest first, unless you
+        choose otherwise (connecting by hand with <code>longhouse auth</code>
+        starts from now on until you choose). A hosted workspace stops at its import limit (half of the
         plan&apos;s storage, so new sessions still fit) and the older rest stays
         on your computer; imported images are shrunk. Old transcripts can hold
         code and secrets from any project you ever ran an agent in, so you can
