@@ -519,7 +519,10 @@ impl ShipperClient {
         }
         let host_wide = self.host_link.observe_http_rejection(status, body);
         let retry_after = parse_retry_after_seconds(headers).map(Duration::from_secs_f64);
-        if status == 503 && body.contains(crate::import_history::BUDGET_REACHED_CODE) {
+        if self.import_history
+            && status == 503
+            && body.contains(crate::import_history::BUDGET_REACHED_CODE)
+        {
             crate::import_history::hold_for(
                 retry_after.unwrap_or(crate::import_history::MAX_BUDGET_HOLD),
             );
@@ -1710,7 +1713,10 @@ mod tests {
         // A refusal's Retry-After is capped at one hour.
         let mut headers = HeaderMap::new();
         headers.insert("Retry-After", HeaderValue::from_static("86400"));
+        crate::import_history::clear_hold();
         live.note_rejection("lane", 503, &headers, "import_budget_reached");
+        assert!(crate::import_history::hold_remaining().is_none());
+        history.note_rejection("lane", 503, &headers, "import_budget_reached");
         let capped = crate::import_history::hold_remaining().unwrap();
         assert!(capped <= crate::import_history::MAX_BUDGET_HOLD);
         assert!(capped > Duration::from_secs(3000));

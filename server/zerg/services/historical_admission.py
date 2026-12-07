@@ -264,6 +264,7 @@ def import_budget_bytes() -> int:
     if ceiling <= 0:
         return 0
     explicit = max(0, _env_int("LONGHOUSE_IMPORT_BUDGET_BYTES", 0))
+    # 0 or unset means the default share, never "no limit".
     return min(ceiling, explicit or int(ceiling * IMPORT_BUDGET_FRACTION))
 
 
