@@ -29,10 +29,6 @@ type Preview = NonNullable<AgentSession["transcript_preview"]>;
  */
 export const LIVE_ROW_PROVIDERS: ReadonlySet<string> = new Set(["omp", "pi"]);
 
-export interface HoldOptions {
-  /** Hold calls and thoughts as rows, not only replies. */
-  rows: boolean;
-}
 
 const squash = (text: string) => text.replace(/\s+/g, " ").trim();
 const at = (stamp: string | null | undefined) => Date.parse(stamp ?? "") || 0;
@@ -43,11 +39,15 @@ function sameReply(a: Preview, b: Preview): boolean {
   return x.startsWith(y) || y.startsWith(x);
 }
 
-/** More of the same thought: its text grew, or its kept tail moved on. */
+/**
+ * More of the same thought: its text grew, or the kept tail of a long one
+ * moved on. A shorter text is a new block (the engine starts one at each
+ * `thinking_start`), even when it opens with the same words.
+ */
 function sameThought(held: Preview, next: Preview): boolean {
   const [x, y] = [squash(held.text), squash(next.text)];
-  if (!x || !y) return false;
-  return y.startsWith(x.slice(0, 60)) || x.startsWith(y.slice(0, 60)) || y.includes(x.slice(-60));
+  if (!x || !y || y.length < x.length) return false;
+  return y.startsWith(x.slice(0, 60)) || y.includes(x.slice(-60));
 }
 
 const isCall = (preview: Preview) => {
@@ -55,7 +55,13 @@ const isCall = (preview: Preview) => {
   return kind === "tool" || kind === "subagent";
 };
 
-/** `held`, updated in place: the item keeps the identity and time it was first seen. */
+/** What a call's start says and its end may not: OMP's `tool_execution_end` carries no arguments. */
+const CALL_FIELDS = ["tool_name", "tool_input_json", "tool_intent", "tool_intent_source", "tool_target"] as const;
+
+/**
+ * `held`, updated in place: the item keeps the identity and time it was first
+ * seen, and what an earlier frame said that this one leaves out.
+ */
 function grow(held: readonly Preview[], index: number, preview: Preview): readonly Preview[] {
   const was = held[index];
   if (
@@ -65,15 +71,13 @@ function grow(held: readonly Preview[], index: number, preview: Preview): readon
   ) {
     return held;
   }
-  return held.map((item, i) => (i === index ? { ...preview, event_id: was.event_id, timestamp: was.timestamp } : item));
+  const kept = Object.fromEntries(CALL_FIELDS.flatMap((field) => (preview[field] == null && was[field] != null ? [[field, was[field]]] : [])));
+  const next: Preview = { ...preview, ...kept, event_id: was.event_id, timestamp: was.timestamp };
+  return held.map((item, i) => (i === index ? next : item));
 }
 
 /** `held` with this live frame in it. Same array back when nothing changed. */
-export function holdLive(
-  held: readonly Preview[],
-  preview: Preview | null | undefined,
-  { rows }: HoldOptions,
-): readonly Preview[] {
+export function holdLive(held: readonly Preview[], preview: Preview | null | undefined): readonly Preview[] {
   if (!preview || preview.is_stale || !preview.timestamp) return held;
   const kind = transcriptPreviewKind(preview);
   if (kind === "reply") {
@@ -81,7 +85,6 @@ export function holdLive(
     const index = held.findIndex((item) => transcriptPreviewKind(item) === "reply" && sameReply(item, preview));
     return index < 0 ? [...held, preview] : grow(held, index, preview);
   }
-  if (!rows) return held;
   if (isCall(preview)) {
     const id = preview.tool_call_id;
     if (!id || !preview.tool_name) return held;
@@ -90,9 +93,11 @@ export function holdLive(
   }
   if (kind === "thinking") {
     if (!squash(preview.text)) return held;
-    let index = held.length - 1;
-    while (index >= 0 && transcriptPreviewKind(held[index]) !== "thinking") index -= 1;
-    return index >= 0 && sameThought(held[index], preview) ? grow(held, index, preview) : [...held, preview];
+    // Only the newest item grows: a thought after a call is the next block.
+    const index = held.length - 1;
+    return index >= 0 && transcriptPreviewKind(held[index]) === "thinking" && sameThought(held[index], preview)
+      ? grow(held, index, preview)
+      : [...held, preview];
   }
   return held;
 }
@@ -100,18 +105,21 @@ export function holdLive(
 const isReasoning = (event: AgentEvent) => event.item?.kind === "reasoning" || event.interaction_kind === "provider_reasoning";
 
 /**
- * The saved transcript reached past `stamp`: the agent's own rows (a message,
- * a call, a result, a thought) are as new. A user row is not: a steer lands
- * while the work runs. Nor is a provisional tool start, which OMP saves while
- * the rest of the turn is still unsaved.
+ * The agent said or thought something newer than `stamp` and it is saved: a
+ * live item older than that was saved too, or never will be. Calls and their
+ * results do not count (a parallel call can finish while another runs), nor
+ * does a user row (a steer lands while the work runs).
  */
 function caughtUp(stamp: number, items: readonly AgentSessionProjectionItem[]): boolean {
   return items.some(({ event }) => {
-    if (!event || isLivePreviewEvent(event) || event.role === "user" || event.item?.kind === "tool_start") return false;
-    if (event.role === "system" && !isReasoning(event)) return false;
+    if (!event || isLivePreviewEvent(event) || event.tool_name) return false;
+    if (!(event.role === "assistant" || isReasoning(event))) return false;
     return at(event.timestamp) > stamp;
   });
 }
+
+/** A provisional call start OMP saves mid-turn says less than the live call; it gives way to it instead. */
+const isToolStart = (event: AgentEvent) => event.item?.kind === "tool_start";
 
 function drawn(item: Preview, items: readonly AgentSessionProjectionItem[]): boolean {
   const kind = transcriptPreviewKind(item);
@@ -131,11 +139,18 @@ function drawn(item: Preview, items: readonly AgentSessionProjectionItem[]): boo
   if (isCall(item)) {
     const id = item.tool_call_id;
     return (
-      items.some(({ event }) => Boolean(event && !isLivePreviewEvent(event) && event.tool_call_id === id && event.tool_name)) ||
+      items.some(({ event }) =>
+        Boolean(event && !isLivePreviewEvent(event) && !isToolStart(event) && event.tool_call_id === id && event.tool_name),
+      ) ||
       caughtUp(stamp, items)
     );
   }
-  return caughtUp(stamp, items);
+  // A thought: its saved row by its words, or the agent moved past it.
+  const opening = squash(item.text).slice(0, 40);
+  return (
+    caughtUp(stamp, items) ||
+    items.some(({ event }) => Boolean(event && !isLivePreviewEvent(event) && isReasoning(event) && squash(event.content_text ?? "").includes(opening)))
+  );
 }
 
 export function unsavedLive(
@@ -205,19 +220,29 @@ function liveEvents(item: Preview): AgentEvent[] {
   ];
 }
 
-/** The saved rows, then every live item not saved yet, in the order the stream sent them. */
+/**
+ * The saved rows with every live item not saved yet, in the order the stream
+ * sent them, each before the first saved user row newer than it: a steer that
+ * lands while the work runs reads after the work it came after. Calls and
+ * thoughts only with `rows`; replies always.
+ */
 export function withLive(
   items: AgentSessionProjectionItem[],
   held: readonly Preview[],
   sessionId: string,
+  { rows }: { rows: boolean },
 ): AgentSessionProjectionItem[] {
-  if (held.length === 0) return items;
-  return [
-    ...items,
-    ...held.flatMap((item) =>
-      liveEvents(item).map(
-        (event): AgentSessionProjectionItem => ({ kind: "event", session_id: sessionId, timestamp: event.timestamp, event }),
-      ),
-    ),
-  ];
+  const shown = rows ? held : held.filter((item) => transcriptPreviewKind(item) === "reply");
+  if (shown.length === 0) return items;
+  const userAt = items.flatMap(({ event }, index) => (event?.role === "user" && !isLivePreviewEvent(event) ? [{ index, stamp: at(event.timestamp) }] : []));
+  const before = new Map<number, AgentSessionProjectionItem[]>();
+  for (const item of shown) {
+    const stamp = at(item.timestamp);
+    const index = userAt.find((user) => user.stamp > stamp)?.index ?? items.length;
+    const drawn = liveEvents(item).map(
+      (event): AgentSessionProjectionItem => ({ kind: "event", session_id: sessionId, timestamp: event.timestamp, event }),
+    );
+    before.set(index, [...(before.get(index) ?? []), ...drawn]);
+  }
+  return [...items.flatMap((item, index) => [...(before.get(index) ?? []), item]), ...(before.get(items.length) ?? [])];
 }

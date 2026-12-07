@@ -202,6 +202,27 @@ export function stateTapes(): Tape[] {
       }
       b.push({ kind: "ingest", items: [...saved, row("assistant", b.clock, { content_text: FINAL })] }).end();
     }, { provider: "omp", sends: "REPLAY_SEND" }),
+    tape("omp_later_turn", "OMP over Cursor, a later turn: the session file exists, so OMP saves a trimmed start row for each call a moment after the stream names it, while thoughts and results stay live until the turn is saved at its end.", (b) => {
+      const saved: Item[] = [];
+      b.push({ kind: "activity", state: "thinking" }, 10);
+      for (let i = 0; i < 3; i++) {
+        const thought = `Comparing ticket ${i} with what the standup notes promised.`;
+        b.push({ kind: "preview", preview: { kind: "thinking", text: thought, timestamp: ts(b.clock) } }, 2_500);
+        const callId = `${i}_tool_later${i}`;
+        const call = row("assistant", b.clock, { tool_name: "Bash", tool_input_json: { command: `tickets ${i}` }, tool_call_id: callId, tool_call_state: "running", tool_intent: `Read ticket ${i}`, tool_intent_source: "authored" });
+        b.push({ kind: "activity", state: "executing" }, 10);
+        b.push({ kind: "preview", preview: toolPreview(call.event!, "running") }, 600);
+        b.push({ kind: "ingest", items: [row("assistant", b.clock, { tool_name: "Bash", tool_input_json: { command: `tickets ${i}` }, tool_call_id: callId, tool_call_state: "running", item: { kind: "tool_start" } })] }, 2_500);
+        b.push({ kind: "preview", preview: toolPreview(call.event!, "completed", `ticket ${i}`) }, 200);
+        b.push({ kind: "activity", state: "thinking" }, 10);
+        saved.push(
+          row("system", b.clock, { interaction_kind: "provider_reasoning", item: { kind: "reasoning", visibility: "full" }, content_text: thought }),
+          { ...call, event: { ...call.event!, tool_call_state: "completed" } } as Item,
+          row("tool", b.clock, { tool_name: "Bash", tool_call_id: callId, tool_output_text: `ticket ${i}`, tool_call_state: "completed" }),
+        );
+      }
+      b.push({ kind: "ingest", items: [...saved, row("assistant", b.clock, { content_text: FINAL })] }).end();
+    }, { provider: "omp" }),
     tape("reader_away", "The reader is up in the history while the agent works.", (b) => {
       for (let i = 0; i < 8; i++) b.think(`Thought ${i} about the layout.`).call(i % 2 ? edit(i) : bash(i));
       b.say(FINAL).end();

@@ -197,15 +197,14 @@ export function useSessionWorkspace(
   const [streamTranscriptPreview, setStreamTranscriptPreview] = useState<
     SessionTranscriptPreview | null | undefined
   >(undefined);
-  // Every live item this page drew and the transcript does not show yet:
-  // replies, and for providers in LIVE_ROW_PROVIDERS calls and thoughts. Fed
-  // frame by frame from the stream, so two frames in one render both count.
+  // Every live item this page saw and the transcript does not show yet:
+  // replies, calls and thoughts. Fed frame by frame from the stream, so two
+  // frames in one render both count, and before the session has loaded.
   const liveRef = useRef<{ sessionId: string | null; held: readonly SessionTranscriptPreview[] }>({
     sessionId: null,
     held: [],
   });
   const [liveVersion, setLiveVersion] = useState(0);
-  const liveProviderRef = useRef<string | null>(null);
   const observeLive = useCallback(
     (preview: SessionTranscriptPreview | null | undefined) => {
       const store = liveRef.current;
@@ -213,9 +212,7 @@ export function useSessionWorkspace(
         store.sessionId = sessionId;
         store.held = [];
       }
-      const next = holdLive(store.held, preview, {
-        rows: LIVE_ROW_PROVIDERS.has(liveProviderRef.current ?? ""),
-      });
+      const next = holdLive(store.held, preview);
       if (next === store.held) return;
       store.held = next;
       setLiveVersion((version) => version + 1);
@@ -387,9 +384,8 @@ export function useSessionWorkspace(
       heldPreview = transcriptPreview;
       setStreamTranscriptPreview(transcriptPreview);
       observeLive(transcriptPreview);
-      // Reply text ends the thought; a call or subagent starting does not. A
-      // provider that writes no durable row for minutes (OMP over Cursor) has
-      // only these two live items to show while it works.
+      // Reply text ends the dock's thought; a call or subagent starting does
+      // not, so the dock line keeps the thought beside a running call.
       const endsThought = !transcriptPreview || transcriptPreviewKind(transcriptPreview) === "reply";
       if (!keepThinking && endsThought) setStreamThinking(null);
       queryClient.setQueriesData<AgentSessionWorkspaceResponse>(
@@ -999,6 +995,7 @@ export function useSessionWorkspace(
             previewPayload.timestamp ?? null,
             previewPayload.text ?? null,
             previewPayload.tool_name ?? null,
+            previewPayload.tool_call_id ?? null,
             previewPayload.tool_call_state ?? null,
             previewPayload.tool_output_text ?? null,
             previewPayload.is_provisional ?? null,
@@ -1010,11 +1007,10 @@ export function useSessionWorkspace(
   const sessionRef = useRef(session);
   sessionRef.current = session;
 
-  liveProviderRef.current = session?.provider ?? null;
   // The saved rows, then every live item they do not show yet. A call or a
   // thought is drawn from the stream for providers whose saved file lags
   // (OMP over Cursor writes nothing until the turn ends) and its saved row
-  // replaces it under the same work row.
+  // replaces it under the same work row. A closed session runs nothing.
   const liveItems = useMemo(() => {
     const store = liveRef.current;
     if (store.sessionId !== sessionId) {
@@ -1022,20 +1018,19 @@ export function useSessionWorkspace(
       store.held = [];
     }
     store.held = unsavedLive(
-      holdLive(store.held, previewKey !== null ? sessionRef.current?.transcript_preview : null, {
-        rows: LIVE_ROW_PROVIDERS.has(session?.provider ?? ""),
-      }),
+      holdLive(store.held, previewKey !== null ? sessionRef.current?.transcript_preview : null),
       settledProjectionItems,
     );
     return store.held;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- liveVersion is the store's identity, previewKey the payload's
-  }, [settledProjectionItems, previewKey, sessionId, liveVersion, session?.provider]);
+  }, [settledProjectionItems, previewKey, sessionId, liveVersion]);
+  const liveRows = settleMode === "open" && LIVE_ROW_PROVIDERS.has(session?.provider ?? "");
   const visibleProjectionItems = useMemo(
     () =>
       previewSessionId
-        ? withLive(settledProjectionItems, liveItems, previewSessionId)
+        ? withLive(settledProjectionItems, liveItems, previewSessionId, { rows: liveRows })
         : settledProjectionItems,
-    [settledProjectionItems, liveItems, previewSessionId],
+    [settledProjectionItems, liveItems, previewSessionId, liveRows],
   );
   const liveActivity = useMemo(
     () => ({

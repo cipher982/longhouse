@@ -100,12 +100,11 @@ function withoutLiveWork(items: AgentSessionProjectionItem[]): AgentSessionProje
             tool_name: null,
           }
         : null,
-      { rows: false },
     ),
     saved,
   );
   heldReplies = { sessionId, held };
-  return withLive(saved, held, sessionId);
+  return withLive(saved, held, sessionId, { rows: false });
 }
 
 /// Native sends served events and its own state; the shared model builds the
