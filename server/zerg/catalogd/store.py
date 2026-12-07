@@ -902,8 +902,11 @@ def _live_console_turn_dto(
         "resume_provider_thread_id": turn.resume_provider_thread_id,
         "resume_session_file": resume_session_file,
         "fork_from_provider_thread_id": turn.fork_from_provider_thread_id,
-        "fork_from_session_id": getattr(turn, "fork_from_session_id", None),
-        "provider_prompt_prefix": getattr(turn, "provider_prompt_prefix", None),
+        "fork_from_session_id": turn.fork_from_session_id,
+        # Only emit the continuation prompt prefix while the turn still needs
+        # dispatch/replay; once active or terminal, avoid carrying KB-scale
+        # briefs on every subsequent turn-state read.
+        "provider_prompt_prefix": (turn.provider_prompt_prefix if turn.state in {"queued", "starting"} else None),
         "error_code": error_code,
         "error": turn.error,
         # Reconciliation uses updated_at as the start time of the current

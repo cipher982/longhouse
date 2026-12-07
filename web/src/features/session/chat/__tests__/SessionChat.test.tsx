@@ -5733,4 +5733,157 @@ describe("SessionChat composer status", () => {
     expect(typeof continuedPayloads[0].body.client_request_id).toBe("string");
     expect(onContinued).toHaveBeenCalledWith("sess-child-workstation");
   });
+
+  it("blocks origin Tab/Follow-up, intercepts Enter in folder input, resets offline origin cleanly, and clears origin model on relocation", async () => {
+    const user = userEvent.setup();
+    const sentPaths: Array<{ path: string; body: Record<string, unknown> }> = [];
+    requestMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (path.endsWith("/continuations") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+        sentPaths.push({ path, body });
+        return Promise.resolve({
+          session_id: "sess-child-2",
+          thread_id: "thread-child-2",
+          turn_id: "turn-child-2",
+          run_id: "run-child-2",
+          state: "active",
+          created: true,
+          mechanism: "native_fork",
+          target_device_id: "workstation",
+          target_machine_name: "workstation",
+          target_cwd: "/home/example/git/app",
+        });
+      }
+      if (path.endsWith("/input") && init?.method === "POST") {
+        sentPaths.push({ path, body: JSON.parse(String(init.body ?? "{}")) as Record<string, unknown> });
+        return Promise.resolve({ status: "queued" });
+      }
+      if (path.includes("/lock")) {
+        return Promise.resolve({ locked: true });
+      }
+      return Promise.resolve([]);
+    });
+
+    const targets = [
+      {
+        device_id: "laptop",
+        machine_name: "laptop",
+        online: true,
+        is_origin: true,
+        mechanism: "in_place" as const,
+        default_cwd: "/Users/example/git/app",
+        workspaces: ["/Users/example/git/app"],
+        provider_available: true,
+        unavailable_reason: null,
+      },
+      {
+        device_id: "workstation",
+        machine_name: "workstation",
+        online: true,
+        is_origin: false,
+        mechanism: "native_fork" as const,
+        default_cwd: "/home/example/git/app",
+        workspaces: ["/home/example/git/app"],
+        provider_available: true,
+        unavailable_reason: null,
+      },
+    ];
+
+    const activeOriginSession = makeSession({
+      id: "sess-running-origin",
+      provider: "claude",
+      device_id: "laptop",
+      cwd: "/Users/example/git/app",
+      selected_model: "claude-opus-origin-only",
+      capabilities: {
+        composer_enabled: true,
+        input_mode: "live_send",
+        target_machine_name: "laptop",
+        target_machine_online: true,
+        can_follow_up: true,
+        can_steer_active_turn: true,
+      },
+      session_state: {
+        ...makeSession().session_state,
+        mode: "console",
+        activity: {
+          state: "executing",
+          observed_at: new Date().toISOString(),
+          valid_until: new Date(Date.now() + 60_000).toISOString(),
+          raw_kind: "tool_call",
+        },
+      },
+    });
+
+    const firstRender = renderSessionChat({
+      chatMode: "managed_local",
+      session: activeOriginSession,
+      canFollowUp: true,
+      canSteerActiveTurn: true,
+      continuationTargets: targets,
+    });
+
+    // While on origin during an executing turn, Follow up button is visible.
+    expect(screen.getByRole("button", { name: "Follow up" })).toBeTruthy();
+
+    // Relocate to workstation.
+    await user.click(screen.getByTestId("session-machine-chip"));
+    await user.click(screen.getByTestId("session-machine-option-workstation"));
+
+    // Follow up button must disappear and banner must note origin is running.
+    expect(screen.queryByRole("button", { name: "Follow up" })).toBeNull();
+    expect(screen.getByTestId("session-continuation-banner")).toHaveTextContent(
+      "origin running (forks current state)",
+    );
+
+    // Pressing Enter inside the folder input must close popover WITHOUT submitting.
+    await user.click(screen.getByTestId("session-machine-chip"));
+    const cwdInput = screen.getByTestId("session-continuation-cwd-input");
+    await user.type(cwdInput, "{Enter}");
+    expect(screen.queryByTestId("session-machine-popover")).toBeNull();
+    expect(sentPaths).toHaveLength(0);
+
+    // Pressing Tab in textarea must NOT dispatch a follow-up to origin.
+    const textbox = screen.getByRole("textbox", { name: "Next instruction" });
+    await user.type(textbox, "Run tests on workstation");
+    await user.keyboard("{Tab}");
+    expect(sentPaths).toHaveLength(0);
+
+    // Submitting sends to /continuations without carrying over origin's model.
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await waitFor(() => expect(sentPaths).toHaveLength(1));
+    expect(sentPaths[0].path).toBe("/sessions/sess-running-origin/continuations");
+    expect(sentPaths[0].body.model).toBeUndefined();
+
+    firstRender.unmount();
+
+    // Offline origin: clicking Continue on workstation then Reset must restore
+    // the offline unavailable card with Continue on workstation (not latch a broken dock).
+    const offlineSession = makeSession({
+      id: "sess-offline-reset",
+      provider: "antigravity",
+      device_id: "laptop",
+      cwd: "/Users/example/git/app",
+      capabilities: {
+        composer_enabled: false,
+        input_mode: "offline",
+        target_machine_name: "laptop",
+        target_machine_online: false,
+      },
+    });
+    renderSessionChat({
+      chatMode: "managed_local",
+      session: offlineSession,
+      composerDisabledReason: "laptop is offline",
+      continuationTargets: [
+        { ...targets[0], online: false, provider_available: false, unavailable_reason: "Machine is offline" },
+        targets[1],
+      ],
+    });
+
+    await user.click(screen.getByTestId("session-continue-on-workstation"));
+    expect(screen.getByTestId("session-continuation-banner")).toBeTruthy();
+    await user.click(screen.getByTestId("session-continuation-reset"));
+    expect(screen.getByTestId("session-continue-on-workstation")).toBeTruthy();
+  });
 });

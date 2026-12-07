@@ -263,6 +263,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     let selectedContinuationCwd: String
     let continuationErrorMessage: String?
     let onSelectContinuationTarget: ((SessionContinuationTarget) -> Void)?
+    let onSelectContinuationCwd: ((String) -> Void)?
     let onResetContinuationTarget: (() -> Void)?
     let actionMenu: (_ context: SessionComposerMenuContext) -> ActionMenu
     let attachmentTray: AttachmentTray
@@ -301,6 +302,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         selectedContinuationCwd: String = "",
         continuationErrorMessage: String? = nil,
         onSelectContinuationTarget: ((SessionContinuationTarget) -> Void)? = nil,
+        onSelectContinuationCwd: ((String) -> Void)? = nil,
         onResetContinuationTarget: (() -> Void)? = nil,
         @ViewBuilder actionMenu: @escaping (_ context: SessionComposerMenuContext) -> ActionMenu,
         @ViewBuilder attachmentTray: () -> AttachmentTray
@@ -333,6 +335,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         self.selectedContinuationCwd = selectedContinuationCwd
         self.continuationErrorMessage = continuationErrorMessage
         self.onSelectContinuationTarget = onSelectContinuationTarget
+        self.onSelectContinuationCwd = onSelectContinuationCwd
         self.onResetContinuationTarget = onResetContinuationTarget
         self.actionMenu = actionMenu
         self.attachmentTray = attachmentTray()
@@ -340,7 +343,9 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
 
     var body: some View {
         let stopLabel = SessionComposerControlState.stopActionLabel(for: detail)
-        let hasContent = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachmentIsEmpty
+        let isRelocated = selectedContinuationTarget != nil
+        let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasContent = isRelocated ? hasText : (hasText || !attachmentIsEmpty)
         let inputRowVisible = detail.activePauseRequest == nil || focused || !text.isEmpty || !attachmentIsEmpty
         let notice = SessionComposerControlState.statusNotice(
             stopError: stopErrorMessage,
@@ -385,6 +390,11 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                 if continuationTargets.count > 1 || selectedContinuationTarget != nil {
                     continuationMachineBar
                 }
+                if isRelocated && !attachmentIsEmpty {
+                    Text("Images don't carry over when switching machines.")
+                        .font(.caption)
+                        .foregroundStyle(Ember.gold)
+                }
                 if let continuationErrorMessage {
                     Text(continuationErrorMessage)
                         .font(.caption)
@@ -393,7 +403,6 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                 if pendingApprovalConfirm {
                     headlessApprovalConfirmCard
                 }
-                let isRelocated = selectedContinuationTarget != nil
                 let sendIsEnabled = (isRelocated || detail.canSendLive)
                     && detail.activePauseRequest == nil
                     && hasContent
@@ -402,7 +411,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                     && !isLoadingPickerItems
                 let menu = SessionComposerMenuContext(
                     model: model,
-                    onModelTap: detail.sendsViaConsole ? onModelTap : nil,
+                    onModelTap: (detail.sendsViaConsole || isRelocated) ? onModelTap : nil,
                     stopLabel: stopLabel,
                     armStop: armStop
                 )
@@ -540,12 +549,15 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             // Hardware keyboard only: Return sends (Shift-Return keeps the
             // newline), Tab follows up after the running turn ends.
             .onKeyPress(keys: [.return], phases: .down) { press in
-                guard !press.modifiers.contains(.shift), detail.canSendLive, detail.activePauseRequest == nil else { return .ignored }
+                guard !press.modifiers.contains(.shift),
+                      (selectedContinuationTarget != nil || detail.canSendLive),
+                      detail.activePauseRequest == nil else { return .ignored }
                 triggerSend(intent: nil)
                 return .handled
             }
             .onKeyPress(keys: [.tab], phases: .down) { _ in
-                guard detail.activePauseRequest == nil,
+                guard selectedContinuationTarget == nil,
+                      detail.activePauseRequest == nil,
                       SessionComposerControlState.showsSecondaryFollowUpAction(for: detail, asOf: evidenceNow) else { return .ignored }
                 Task { await onSend(SessionComposerControlState.followUpIntent) }
                 return .handled
@@ -679,16 +691,20 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                     let isSelected = target.isOrigin
                         ? selectedContinuationTarget == nil
                         : selectedContinuationTarget?.deviceId == target.deviceId
-                    let mechanismText = target.isOrigin
-                        ? "current"
-                        : target.mechanism == "native_fork"
-                            ? "full history"
-                            : "handoff brief"
+                    let detailLabel: String = {
+                        if target.isOrigin {
+                            return target.online ? "current" : "current · asleep"
+                        }
+                        if !target.providerAvailable {
+                            return target.unavailableReason ?? (target.online ? "unavailable" : "asleep")
+                        }
+                        return target.mechanism == "native_fork" ? "full history" : "handoff brief"
+                    }()
                     Button {
                         onSelectContinuationTarget?(target)
                     } label: {
                         Label(
-                            "\(target.machineName) · \(target.online ? mechanismText : "asleep")",
+                            "\(target.machineName) · \(detailLabel)",
                             systemImage: isSelected ? "checkmark" : (target.online ? "circle.fill" : "circle")
                         )
                     }
@@ -719,16 +735,52 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             .accessibilityIdentifier("session-machine-chip")
 
             if let target = selectedContinuationTarget {
-                Text(
-                    target.mechanism == "native_fork"
-                        ? "Linked · full history"
-                        : "Linked · handoff brief"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+                let effectiveCwd = selectedContinuationCwd.isEmpty ? target.defaultCwd : selectedContinuationCwd
+                let folderOptions: [String] = {
+                    var seen = Set<String>()
+                    var list: [String] = []
+                    for candidate in [target.defaultCwd] + target.workspaces where !candidate.isEmpty {
+                        if seen.insert(candidate).inserted {
+                            list.append(candidate)
+                        }
+                    }
+                    return list
+                }()
+                let shortCwd = effectiveCwd
+                    .split(separator: "/")
+                    .suffix(2)
+                    .joined(separator: "/")
+                if folderOptions.count > 1, let onSelectContinuationCwd {
+                    Menu {
+                        ForEach(folderOptions, id: \.self) { folder in
+                            Button {
+                                onSelectContinuationCwd(folder)
+                            } label: {
+                                Label(
+                                    folder,
+                                    systemImage: folder == effectiveCwd ? "checkmark" : "folder"
+                                )
+                            }
+                        }
+                    } label: {
+                        Label(shortCwd.isEmpty ? effectiveCwd : shortCwd, systemImage: "folder")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .accessibilityIdentifier("session-continuation-folder-menu")
+                } else {
+                    Text(
+                        target.mechanism == "native_fork"
+                            ? "Linked · full history"
+                            : "Linked · handoff brief"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
                 Spacer(minLength: 0)
-                if detail.canSendLive, let onResetContinuationTarget {
+                if let onResetContinuationTarget {
                     Button("Reset", action: onResetContinuationTarget)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(Ember.gold)
@@ -816,7 +868,11 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                 ProgressView()
                     .frame(width: 30, height: 30)
             } else {
-                Image(systemName: SessionComposerControlState.sendIcon(for: detail, asOf: evidenceNow))
+                Image(
+                    systemName: selectedContinuationTarget != nil
+                        ? "arrow.up"
+                        : SessionComposerControlState.sendIcon(for: detail, asOf: evidenceNow)
+                )
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(enabled ? Ember.gold : Ember.textMuted)
                     .frame(width: 34, height: 34)
@@ -831,13 +887,17 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
         .disabled(!enabled)
-        .accessibilityLabel(detail.activePauseRequest == nil
-            ? SessionComposerControlState.sendAccessibilityLabel(for: detail, asOf: evidenceNow)
-            : "Answer the pending request before sending")
+        .accessibilityLabel(
+            detail.activePauseRequest != nil
+                ? "Answer the pending request before sending"
+                : selectedContinuationTarget.map { "Continue on \($0.machineName)" }
+                    ?? SessionComposerControlState.sendAccessibilityLabel(for: detail, asOf: evidenceNow)
+        )
         .accessibilityIdentifier("session-chat-send")
         .contextMenu {
             // Tap already steers; long-press offers the other choice.
-            if detail.activePauseRequest == nil
+            if selectedContinuationTarget == nil
+                && detail.activePauseRequest == nil
                 && SessionComposerControlState.showsSecondaryFollowUpAction(for: detail, asOf: evidenceNow) {
                 Button {
                     Task { await onSend(SessionComposerControlState.followUpIntent) }

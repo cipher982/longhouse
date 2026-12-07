@@ -896,7 +896,10 @@ class LaunchMixin:
                 )
                 if existing is not None:
                     receipt, child_thread = existing
-                    turn = orm.query(LiveConsoleTurn).filter(LiveConsoleTurn.receipt_id == receipt.id).one()
+                    turn = orm.query(LiveConsoleTurn).filter(LiveConsoleTurn.receipt_id == receipt.id).first()
+                    if turn is None:
+                        orm.rollback()
+                        return {"found": True, "unavailable": "continuation_turn_missing"}
                     exact = (
                         receipt.text == data["message"]
                         and str(child_thread.device_id or "") == target_device_id
@@ -940,11 +943,13 @@ class LaunchMixin:
                     )
                     .first()
                 )
+                if mechanism == "native_fork" and (parent_alias is None or not parent_alias.alias_value):
+                    # Fail explicitly instead of attaching a native-fork relocation note
+                    # to a child with no native parent thread; caller falls back cleanly
+                    # with a real handoff brief.
+                    orm.rollback()
+                    return {"found": True, "unavailable": "native_fork_identity_missing"}
                 effective_mechanism = mechanism
-                if effective_mechanism == "native_fork" and (parent_alias is None or not parent_alias.alias_value):
-                    # If the parent has no provider_session_id recorded yet, degrade
-                    # explicitly to handoff_brief rather than failing silently.
-                    effective_mechanism = "handoff_brief"
 
                 child_session_id = str(data["session_id"])
                 child_thread_id = str(data["thread_id"])
@@ -966,6 +971,8 @@ class LaunchMixin:
                     "device_id": target_device_id,
                     "cwd": target_cwd,
                     "project": parent.project,
+                    "git_repo": parent.git_repo,
+                    "git_branch": parent.git_branch,
                     "display_name": data.get("display_name"),
                     "provider_config": child_provider_config,
                     "launch_actor": "user",

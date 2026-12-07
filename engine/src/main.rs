@@ -1797,6 +1797,7 @@ fn main() -> anyhow::Result<()> {
     if matches!(cli.command, Commands::Connect { .. }) {
         crate::codex_attachments::cleanup_orphan_tmpdirs();
         crate::input_attachments::cleanup_orphan_console_staging();
+        crate::fork_staging::cleanup_orphan_fork_staging();
     }
 
     // The daemon and terminal-owning commands use the rolling log file; every

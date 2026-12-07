@@ -2401,15 +2401,22 @@ class CatalogDaemon:
         }
         if not required.issubset(data):
             return self._error(request, "invalid_request", "continuation is missing required fields")
+        if not isinstance(data.get("owner_id"), int) or isinstance(data.get("owner_id"), bool):
+            return self._error(request, "invalid_request", "continuation owner_id must be an integer")
+        if not _is_string(data.get("message"), maximum=200_000):
+            return self._error(request, "invalid_request", "continuation message is invalid")
+        if not _is_string(data.get("client_request_id"), maximum=255):
+            return self._error(request, "invalid_request", "continuation client_request_id is invalid")
         for field in ("target_device_id", "target_cwd"):
             if not _is_string(data[field], maximum=1024):
                 return self._error(request, "invalid_request", f"continuation {field} is invalid")
         mechanism = str(data.get("mechanism") or "handoff_brief")
         if mechanism not in {"native_fork", "handoff_brief"}:
             return self._error(request, "invalid_request", "continuation mechanism must be native_fork or handoff_brief")
+        for field in ("parent_session_id", "session_id", "thread_id"):
+            if not _is_canonical_uuid(data[field]):
+                return self._error(request, "invalid_request", f"continuation {field} must be a canonical UUID")
         try:
-            for field in ("parent_session_id", "session_id", "thread_id"):
-                uuid.UUID(str(data[field]))
             data["created_at"] = _parse_datetime(data["created_at"], "continuation.created_at")
         except ValueError as exc:
             return self._error(request, "invalid_request", str(exc))

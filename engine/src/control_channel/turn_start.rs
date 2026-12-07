@@ -146,6 +146,12 @@ pub(super) async fn execute_turn_start(
     let fork_provider_thread_id = payload_optional_string(payload, "fork_from_provider_thread_id");
     let fork_from_session_id = payload_optional_string(payload, "fork_from_session_id");
     let provider_prompt_prefix = payload_optional_string(payload, "provider_prompt_prefix");
+    if provider_prompt_prefix.is_some() && crate::slash_input::command(&message).is_some() {
+        return Err(CommandError {
+            code: "slash_command_unsupported_on_continuation".to_string(),
+            message: "Slash commands cannot be sent on the first turn of a cross-device continuation; send a normal message first.".to_string(),
+        });
+    }
     // Permissions are not a per-turn choice: every Console launcher takes its
     // posture from `console_permission`. A `permission_mode` an older client
     // still sends is ignored.
@@ -186,7 +192,7 @@ pub(super) async fn execute_turn_start(
             })?;
             let parent_thread_id = fork_provider_thread_id.as_deref().unwrap_or("");
             match tokio::time::timeout(
-                Duration::from_secs(REPORT_STAGE_DEADLINE_SECS),
+                Duration::from_secs(crate::fork_staging::FORK_STAGE_DEADLINE_SECS),
                 crate::fork_staging::stage_parent_transcript(
                     &http,
                     &config.api_url,
@@ -194,7 +200,7 @@ pub(super) async fn execute_turn_start(
                     &provider,
                     parent_session_id,
                     parent_thread_id,
-                    &run_id,
+                    &staging_scope_id,
                 ),
             )
             .await
@@ -216,7 +222,8 @@ pub(super) async fn execute_turn_start(
                     return Err(CommandError {
                         code: "fork_stage_failed".to_string(),
                         message: format!(
-                            "parent transcript staging exceeded {REPORT_STAGE_DEADLINE_SECS}s"
+                            "parent transcript staging exceeded {}s",
+                            crate::fork_staging::FORK_STAGE_DEADLINE_SECS
                         ),
                     });
                 }
@@ -659,7 +666,7 @@ pub(super) async fn execute_turn_start(
                 launch_surface,
                 resume_thread_id: resume_provider_thread_id,
                 fork_thread_id: fork_provider_thread_id,
-                fork_staged_rollout: staged_fork.as_ref().map(|item| item.path.clone()),
+                fork_staged_rollout: staged_fork.clone(),
                 machine_name: config.machine_name.clone(),
                 local_db_path,
                 transcript_wake_socket: None,
@@ -688,11 +695,12 @@ pub(super) async fn execute_turn_start(
             if let Some(dir) = staging_dir.clone() {
                 crate::input_attachments::schedule_console_cleanup(dir, run_id.clone());
             }
-            if let Some(dir) = staged_fork
-                .as_ref()
-                .and_then(|item| item.cleanup_dir.clone())
-            {
-                crate::input_attachments::schedule_console_cleanup(dir, run_id.clone());
+            if let Some(staged_parent) = staged_fork.as_ref() {
+                if let Some(dir) = staged_parent.cleanup_dir.clone() {
+                    // Transfer cleanup ownership from Drop to the run-exit monitor.
+                    staged_parent.disarm_drop();
+                    crate::input_attachments::schedule_console_cleanup(dir, run_id.clone());
+                }
             }
             if matches!(
                 result.get("transport").and_then(Value::as_str),

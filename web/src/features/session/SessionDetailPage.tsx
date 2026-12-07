@@ -363,19 +363,20 @@ function SessionDetailWorkspaceRoute({
     }
   }, [session, hidingSession, queryClient, handleBack]);
 
+  const continuationTargetSessionId = (currentThreadSession?.id || session?.id) ?? null;
   const { data: continuationTargetsData } = useQuery({
-    queryKey: ["session-continuation-targets", session?.id ?? null],
+    queryKey: ["session-continuation-targets", continuationTargetSessionId],
     queryFn: async () => {
-      if (!session?.id || typeof fetchSessionContinuationTargets !== "function") {
+      if (!continuationTargetSessionId) {
         return null;
       }
       try {
-        return await fetchSessionContinuationTargets(session.id);
+        return await fetchSessionContinuationTargets(continuationTargetSessionId);
       } catch {
         return null;
       }
     },
-    enabled: Boolean(session?.id) && !config.demoMode,
+    enabled: Boolean(continuationTargetSessionId) && !config.demoMode,
     staleTime: 15_000,
     retry: false,
   });

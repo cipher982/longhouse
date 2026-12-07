@@ -112,8 +112,9 @@ final class SessionViewModel: ObservableObject {
     @Published var branchMessage: String = ""
     @Published var isBranching = false
     @Published var branchErrorMessage: String?
-    /// Set when a branch starts, so the view can follow it.
+    /// Set when a branch or continuation starts, so the view can follow it.
     @Published var branchedSessionId: String?
+    @Published var lastCreatedWasContinuation = false
     @Published var continuationTargets: [SessionContinuationTarget] = []
     @Published var selectedContinuationTargetId: String? = nil
     @Published var selectedContinuationCwd: String = ""
@@ -1001,6 +1002,11 @@ final class SessionViewModel: ObservableObject {
         continuationErrorMessage = nil
     }
 
+    func selectContinuationCwd(_ cwd: String) {
+        selectedContinuationCwd = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        continuationErrorMessage = nil
+    }
+
     func resetContinuationTarget() {
         selectedContinuationTargetId = nil
         selectedContinuationCwd = ""
@@ -1044,10 +1050,18 @@ final class SessionViewModel: ObservableObject {
             continuationAttempt = nil
             selectedContinuationTargetId = nil
             selectedContinuationCwd = ""
+            lastCreatedWasContinuation = true
             branchedSessionId = created.sessionId
             return true
         } catch {
-            continuationErrorMessage = "Couldn't continue on \(target.machineName). Try again."
+            if let apiError = error as? LonghouseAPIError,
+               let detailMessage = apiError.errorDescription,
+               !detailMessage.isEmpty {
+                continuationErrorMessage = detailMessage
+            } else {
+                continuationErrorMessage = "Couldn't continue on \(target.machineName). Try again."
+            }
+            await loadContinuationTargets(sessionId: sessionId, appState: appState)
             return false
         }
     }
@@ -1076,6 +1090,7 @@ final class SessionViewModel: ObservableObject {
             // typed is the worst possible answer to a failure they can retry.
             branchAttempt = nil
             branchMessage = ""
+            lastCreatedWasContinuation = false
             branchedSessionId = branch.sessionId
         } catch {
             branchErrorMessage = "Couldn't start the branch. Try again."

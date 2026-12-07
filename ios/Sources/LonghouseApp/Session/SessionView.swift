@@ -162,6 +162,7 @@ struct SessionView: View {
             case .active:
                 Task {
                     await viewModel.start(sessionId: sessionId, appState: appState)
+                    await viewModel.loadContinuationTargets(sessionId: sessionId, appState: appState)
                     await viewModel.acknowledgeUnreadIfNeeded(
                         sessionId: sessionId,
                         appState: appState,
@@ -234,7 +235,7 @@ struct SessionView: View {
             } else {
                 branchedSessionRoute = SessionRoute(
                     sessionId: childSessionID,
-                    fallbackTitle: "New branch",
+                    fallbackTitle: viewModel.lastCreatedWasContinuation ? "Continued session" : "New branch",
                     fallbackSubtitle: viewModel.detail?.displayTitle ?? fallbackTitle
                 )
             }
@@ -267,7 +268,7 @@ struct SessionView: View {
                 ModelSelectionView(
                     models: $recentComposerModels,
                     selectedModel: composerModel,
-                    currentDeviceId: viewModel.detail?.deviceId,
+                    currentDeviceId: viewModel.selectedContinuationTarget?.deviceId ?? viewModel.detail?.deviceId,
                     loading: $loadingComposerModels,
                     errorMessage: $composerModelError
                 ) { model in
@@ -344,8 +345,8 @@ struct SessionView: View {
 
     private func loadRecentComposerModels() async {
         guard let detail = viewModel.detail,
-              detail.sendsViaConsole,
-              let deviceId = detail.deviceId,
+              (detail.sendsViaConsole || viewModel.selectedContinuationTarget != nil),
+              let deviceId = viewModel.selectedContinuationTarget?.deviceId ?? detail.deviceId,
               !deviceId.isEmpty,
               !detail.provider.isEmpty,
               let api = LonghouseAPI(host: appState.serverURL)
@@ -837,16 +838,28 @@ struct SessionView: View {
             continuationErrorMessage: viewModel.continuationErrorMessage,
             onSelectContinuationTarget: { target in
                 viewModel.selectContinuationTarget(target)
+                if target.isOrigin {
+                    composerModelWasChosen = false
+                    synchronizeComposerModelFromSessionIfUnchosen()
+                } else {
+                    composerModel = nil
+                    composerModelWasChosen = true
+                }
+            },
+            onSelectContinuationCwd: { cwd in
+                viewModel.selectContinuationCwd(cwd)
             },
             onResetContinuationTarget: {
                 viewModel.resetContinuationTarget()
+                composerModelWasChosen = false
+                synchronizeComposerModelFromSessionIfUnchosen()
             },
             actionMenu: { menu in
                 SessionComposerActionMenu(
                     detail: detail,
                     attachmentSlotsLeft: attachmentStore.slotsLeft,
                     isProcessing: attachmentStore.isProcessing || isLoadingPickerItems,
-                    isSending: viewModel.isSending,
+                    isSending: viewModel.isSending || viewModel.isContinuing,
                     onAttach: { isShowingPhotoPicker = true },
                     onPasteImage: clipboardHasImages ? { pasteClipboardImages() } : nil,
                     model: menu.model,
@@ -995,6 +1008,8 @@ struct SessionView: View {
                 ForEach(viewModel.otherAvailableContinuationTargets) { target in
                     Button {
                         viewModel.selectContinuationTarget(target)
+                        composerModel = nil
+                        composerModelWasChosen = true
                         composerFocused = true
                     } label: {
                         Label(

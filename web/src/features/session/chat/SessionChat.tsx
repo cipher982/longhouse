@@ -844,7 +844,7 @@ export function SessionChat({
   const attachImagesEnabled =
     !isRelocatedTarget && isManagedLocal && Boolean(session.capabilities?.attach_images);
   const hasHadComposer = useRef(false);
-  if (!isComposerDisabled) hasHadComposer.current = true;
+  if (!isOriginComposerDisabled) hasHadComposer.current = true;
   const retainDockComposer =
     hasHadComposer.current && !composerDisabledAction;
   const showComposerUnavailableState =
@@ -2315,8 +2315,8 @@ export function SessionChat({
     session.session_state,
   ]);
 
-  const canSteerNow = isSendLocked && canSteerActiveTurn;
-  const canFollowUpNow = isSendLocked && canFollowUp && !followUpsFull;
+  const canSteerNow = !isRelocatedTarget && isSendLocked && canSteerActiveTurn;
+  const canFollowUpNow = !isRelocatedTarget && isSendLocked && canFollowUp && !followUpsFull;
   const canInterruptTurn =
     isManagedLocal &&
     session.session_state.control.actions.interrupt.state === "available";
@@ -2340,9 +2340,11 @@ export function SessionChat({
   // Primary send is blocked when there's no available action.
   const isSendBlocked =
     !isRelocatedTarget && isSendLocked && !canSteerNow && !canFollowUpNow;
-  // Attachment-only sends and follow-ups are valid.
-  const hasComposerContent =
-    Boolean(draft.trim()) || composerAttachments.attachments.length > 0;
+  // Attachment-only sends and follow-ups are valid in place; cross-device
+  // continuation requires text because staged images do not transfer.
+  const hasComposerContent = isRelocatedTarget
+    ? Boolean(draft.trim())
+    : Boolean(draft.trim()) || composerAttachments.attachments.length > 0;
 
   const readSkipHeadlessApprovalConfirm = () => {
     try {
@@ -2447,6 +2449,9 @@ export function SessionChat({
           setSelectedTargetCwd("");
           onContinued?.(created.session_id);
         } catch (caught: unknown) {
+          void queryClient.invalidateQueries({
+            queryKey: ["session-continuation-targets", session.id],
+          });
           setError(
             caught instanceof ApiError
               ? caught.message
@@ -2475,6 +2480,7 @@ export function SessionChat({
       isSubmitting,
       needsHeadlessApprovalConfirm,
       onContinued,
+      queryClient,
       selectedContinuationTarget,
       selectedModel,
       selectedTargetCwd,
@@ -2540,7 +2546,7 @@ export function SessionChat({
   );
 
   const handleSecondaryFollowUp = useCallback(async () => {
-    if (isSubmitting || isComposerDisabled || !canFollowUpNow) return;
+    if (isSubmitting || isComposerDisabled || isRelocatedTarget || !canFollowUpNow) return;
     if (composerAttachments.isCompressing) return;
     const message = draft.trim();
     const pendingAttachments = composerAttachments.attachments;
@@ -2565,6 +2571,7 @@ export function SessionChat({
     editingPendingId,
     isSubmitting,
     isComposerDisabled,
+    isRelocatedTarget,
     canFollowUpNow,
     handleManagedLocalSend,
   ]);
@@ -3119,15 +3126,17 @@ export function SessionChat({
           : followUpsFull
             ? "Too many follow-ups"
             : "Waiting";
-  const turnNoticeText = canSteerNow
-    ? canFollowUpNow
-      ? "Enter steers this into the running turn. Tab follows up after it ends."
-      : "Enter steers this into the running turn."
-    : canFollowUpNow
-      ? "Enter follows up after the running turn."
-      : followUpsFull
-        ? "Too many follow-ups are waiting for this turn to end."
-        : "Wait for the running turn to end.";
+  const turnNoticeText = isRelocatedTarget
+    ? undefined
+    : canSteerNow
+      ? canFollowUpNow
+        ? "Enter steers this into the running turn. Tab follows up after it ends."
+        : "Enter steers this into the running turn."
+      : canFollowUpNow
+        ? "Enter follows up after the running turn."
+        : followUpsFull
+          ? "Too many follow-ups are waiting for this turn to end."
+          : "Wait for the running turn to end.";
 
   // Composer status line: ember + the server's working label + a mono timer
   // while a turn is active, ember + the server's attention copy when a
@@ -3290,23 +3299,31 @@ export function SessionChat({
     : targetMachineOnline;
   const showMachineChip = hasComposerToolbar && Boolean(activeMachineName);
   const hasMultipleMachineTargets = continuationTargets.length > 1;
+  const resetContinuationTarget = useCallback(() => {
+    setSelectedTargetDeviceId(null);
+    setSelectedTargetCwd("");
+    continuationAttemptRef.current = null;
+    selectedModelChoiceRef.current = { sessionId: session.id, explicit: false };
+    setSelectedModel(session.selected_model?.trim() ?? "");
+  }, [session.id, session.selected_model]);
   const selectContinuationTarget = useCallback(
     (target: SessionContinuationTarget) => {
       if (target.is_origin) {
-        setSelectedTargetDeviceId(null);
-        setSelectedTargetCwd("");
+        resetContinuationTarget();
         setMachinePopoverOpen(false);
         return;
       }
       if (!target.provider_available) return;
       setSelectedTargetDeviceId(target.device_id);
       setSelectedTargetCwd(target.default_cwd || "~");
+      selectedModelChoiceRef.current = { sessionId: session.id, explicit: true };
+      setSelectedModel("");
       setPendingApprovalConfirm(false);
       setError(null);
       setMachinePopoverOpen(false);
       requestAnimationFrame(() => composerTextareaRef.current?.focus());
     },
-    [],
+    [resetContinuationTarget, session.id],
   );
   const providerDisplayName =
     session.provider ? session.provider.charAt(0).toUpperCase() + session.provider.slice(1) : "agent";
@@ -3675,9 +3692,12 @@ export function SessionChat({
               <div
                 className="session-continuation-banner"
                 data-testid="session-continuation-banner"
-                role="status"
               >
-                <span className="session-continuation-banner__copy">
+                <span
+                  className="session-continuation-banner__copy"
+                  role="status"
+                  aria-live="polite"
+                >
                   Continues on <strong>{selectedContinuationTarget.machine_name}</strong>
                   {" · "}
                   <code>{selectedTargetCwd || selectedContinuationTarget.default_cwd}</code>
@@ -3685,29 +3705,46 @@ export function SessionChat({
                   {selectedContinuationTarget.mechanism === "native_fork"
                     ? "full history"
                     : "handoff brief"}
+                  {isSessionExecuting ? " · origin running (forks current state)" : ""}
                 </span>
                 <div className="session-continuation-banner__actions">
                   <button
                     type="button"
                     className="session-continuation-banner__link"
-                    onClick={() => setMachinePopoverOpen(true)}
+                    onClick={() => {
+                      void queryClient.invalidateQueries({
+                        queryKey: ["session-continuation-targets", session.id],
+                      });
+                      setMachinePopoverOpen(true);
+                    }}
                   >
                     Folder
                   </button>
-                  {!isOriginComposerDisabled ? (
-                    <button
-                      type="button"
-                      className="session-continuation-banner__link"
-                      data-testid="session-continuation-reset"
-                      onClick={() => {
-                        setSelectedTargetDeviceId(null);
-                        setSelectedTargetCwd("");
-                      }}
-                    >
-                      Reset
-                    </button>
-                  ) : null}
+                  <button
+                    type="button"
+                    className="session-continuation-banner__link"
+                    data-testid="session-continuation-reset"
+                    onClick={resetContinuationTarget}
+                  >
+                    Reset
+                  </button>
                 </div>
+              </div>
+            ) : null}
+            {isRelocatedTarget && composerAttachments.attachments.length > 0 ? (
+              <div
+                className="session-continuation-attachments-note"
+                data-testid="session-continuation-attachments-note"
+                role="status"
+              >
+                <span>Images don&apos;t carry over when switching machines.</span>
+                <button
+                  type="button"
+                  className="session-continuation-banner__link"
+                  onClick={() => composerAttachments.clear()}
+                >
+                  Clear images
+                </button>
               </div>
             ) : null}
             {pendingApprovalConfirm ? (
@@ -3827,7 +3864,14 @@ export function SessionChat({
                           data-testid="session-machine-chip"
                           aria-haspopup="dialog"
                           aria-expanded={machinePopoverOpen}
-                          onClick={() => setMachinePopoverOpen((open) => !open)}
+                          onClick={() => {
+                            if (!machinePopoverOpen) {
+                              void queryClient.invalidateQueries({
+                                queryKey: ["session-continuation-targets", session.id],
+                              });
+                            }
+                            setMachinePopoverOpen((open) => !open);
+                          }}
                           title={
                             isRelocatedTarget
                               ? `Continues on ${activeMachineName}`
@@ -3947,6 +3991,14 @@ export function SessionChat({
                                       data-testid="session-continuation-cwd-input"
                                       value={selectedTargetCwd}
                                       onChange={(event) => setSelectedTargetCwd(event.target.value)}
+                                      onKeyDown={(event) => {
+                                        if (event.key === "Enter") {
+                                          event.preventDefault();
+                                          event.stopPropagation();
+                                          setMachinePopoverOpen(false);
+                                          requestAnimationFrame(() => composerTextareaRef.current?.focus());
+                                        }
+                                      }}
                                       placeholder={selectedContinuationTarget.default_cwd}
                                     />
                                     {selectedContinuationTarget.workspaces.length > 0 ? (

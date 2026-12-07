@@ -865,9 +865,10 @@ pub struct CodexExecRunConfig {
     /// them is how the first branching design ended up appending two
     /// conversations to a single rollout.
     pub fork_thread_id: Option<String>,
-    /// Temporary staged parent rollout file under `$CODEX_HOME/sessions/.longhouse-fork-stage/`
-    /// for cross-device native fork. Unlinked immediately once `thread/fork` finishes.
-    pub fork_staged_rollout: Option<PathBuf>,
+    /// Temporary staged parent rollout handle under `$CODEX_HOME/sessions/.longhouse-fork-stage/`
+    /// for cross-device native fork. Holds the per-parent flock and unlinks immediately
+    /// once `thread/fork` finishes (or on drop if launch fails early).
+    pub fork_staged_rollout: Option<Arc<crate::fork_staging::StagedParentTranscript>>,
     pub machine_name: String,
     pub local_db_path: Option<PathBuf>,
     /// Where the completion wake goes. `None` is the socket the daemon
@@ -924,6 +925,8 @@ pub fn codex_exec_args(config: &CodexExecRunConfig) -> Vec<OsString> {
 
 fn warm_pool_compatible(config: &CodexExecRunConfig) -> bool {
     config.codex_bin == DEFAULT_CODEX_BIN
+        && config.fork_thread_id.is_none()
+        && config.fork_staged_rollout.is_none()
         && normalized_optional(&config.approval_policy).as_deref()
             == Some(DEFAULT_CONSOLE_APPROVAL_POLICY)
         && normalized_optional(&config.sandbox).as_deref() == Some(DEFAULT_CONSOLE_SANDBOX)
@@ -2520,8 +2523,8 @@ async fn start_app_server_thread(
         thread_params["threadId"] = Value::String(thread_id.to_string());
     }
     let response_result = rpc.request(method, thread_params, sink, projection).await;
-    if let Some(staged) = config.fork_staged_rollout.as_deref() {
-        let _ = std::fs::remove_file(staged);
+    if let Some(staged) = config.fork_staged_rollout.as_ref() {
+        staged.cleanup_now();
     }
     let response = response_result?;
     let provider_thread_id = json_string(&response, &["thread", "id"])
@@ -4598,7 +4601,11 @@ fn find_codex_rollout_path(
         .into_iter()
         .filter_map(|entry| entry.ok())
         .find(|entry| {
-            entry.file_type().is_file() && entry.file_name().to_string_lossy().ends_with(&suffix)
+            entry.file_type().is_file()
+                && !entry.path().components().any(|component| {
+                    component.as_os_str() == crate::fork_staging::FORK_STAGE_DIR_NAME
+                })
+                && entry.file_name().to_string_lossy().ends_with(&suffix)
         })
         .map(|entry| entry.into_path())
 }

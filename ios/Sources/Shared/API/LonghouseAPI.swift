@@ -1238,6 +1238,24 @@ struct LonghouseAPI: Sendable {
 
         let (data, httpResponse) = try await data(for: request)
         guard (200..<300).contains(httpResponse.statusCode) else {
+            if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let detail = object["detail"] as? [String: Any] {
+                    let code = (detail["code"] as? String) ?? (detail["error_code"] as? String) ?? ""
+                    let msg = (detail["message"] as? String) ?? ""
+                    if !code.isEmpty || !msg.isEmpty {
+                        throw LonghouseAPIError.structured(
+                            status: httpResponse.statusCode,
+                            errorCode: code.isEmpty ? "continuation_unavailable" : code,
+                            message: msg
+                        )
+                    }
+                } else if let detailMessage = object["detail"] as? String, !detailMessage.isEmpty {
+                    throw LonghouseAPIError.httpRejected(
+                        status: httpResponse.statusCode,
+                        message: detailMessage
+                    )
+                }
+            }
             throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
         }
         return try JSONDecoder.snakeCase.decode(SessionContinuation.self, from: data)

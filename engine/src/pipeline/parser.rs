@@ -1158,7 +1158,7 @@ pub fn parse_source(
     Ok(result)
 }
 
-fn strip_longhouse_continuation_wrapper(text: &str) -> Option<&str> {
+pub(crate) fn strip_longhouse_continuation_wrapper(text: &str) -> Option<&str> {
     const CTX_OPEN: &str = "<longhouse_continuation_context>";
     const CTX_CLOSE: &str = "</longhouse_continuation_context>";
     const MSG_OPEN: &str = "<longhouse_user_message>";
@@ -1168,9 +1168,22 @@ fn strip_longhouse_continuation_wrapper(text: &str) -> Option<&str> {
     if !trimmed.starts_with(CTX_OPEN) {
         return None;
     }
-    let close_ctx = trimmed.find(CTX_CLOSE)?;
-    let after_ctx = trimmed[close_ctx + CTX_CLOSE.len()..].trim_start();
-    let after_open = after_ctx.strip_prefix(MSG_OPEN)?;
+    // Use the LAST `<longhouse_user_message>` delimiter that immediately follows
+    // a closing `</longhouse_continuation_context>` tag so quoted tags inside
+    // the brief cannot hijack unwrapping.
+    let mut search_end = trimmed.len();
+    let msg_open_idx = loop {
+        let candidate = trimmed[..search_end].rfind(MSG_OPEN)?;
+        let before = trimmed[..candidate].trim_end();
+        if before.ends_with(CTX_CLOSE) {
+            break candidate;
+        }
+        if candidate == 0 {
+            return None;
+        }
+        search_end = candidate;
+    };
+    let after_open = &trimmed[msg_open_idx + MSG_OPEN.len()..];
     let body = after_open.strip_prefix('\n').unwrap_or(after_open);
     let body = body.trim_end().strip_suffix(MSG_CLOSE)?;
     let body = body.strip_suffix('\n').unwrap_or(body);
