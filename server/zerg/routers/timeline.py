@@ -1801,6 +1801,32 @@ async def _live_catalog_workspace_stream(
                     }
                 ),
             }
+        if last_event_id is None or replay_gap:
+            # A page that opens a session mid-turn is shown the turn so far: the
+            # newest frame of each live item, oldest first. These carry no id, so
+            # the resume cursor stays where the topic is; the page drops each
+            # item once its saved row is drawn.
+            for item in bus.live_turns.replay(str(session_id)):
+                preview = _workspace_transcript_preview_from_payload({"transcript_preview": item})
+                if preview is None:
+                    continue
+                if preview.get("kind") not in (None, "reply", "tool", "subagent") and preview.get("kind") not in accepted_preview_kinds:
+                    continue
+                yield {
+                    "event": "workspace_changed",
+                    "data": json.dumps(
+                        {
+                            "session_id": str(session_id),
+                            "stream_epoch": current_stream_epoch,
+                            "change_kind": "transcript_preview",
+                            "latest_event_id": 0,
+                            "server_now_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
+                            "replayed": True,
+                            "transcript_preview": preview,
+                        },
+                        default=str,
+                    ),
+                }
         last_heartbeat = monotonic()
         # One projection read at a time; an ingest that lands during it asks
         # for one more read when it finishes, which covers both.

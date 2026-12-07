@@ -398,3 +398,63 @@ def test_opencode_run_reasoning_is_thinking_and_a_running_tool_shows_the_output_
     tool = lp.live_preview_candidate_from_runtime_event(run({"type": "tool_use", "part": part}, 2), observation_id="o2")
     assert tool is not None and tool.tool_output_text == "one\ntwo" and tool.tool_call_state == "running"
     assert (tool.effective_kind, tool.tool_name) == ("tool", "bash")
+
+
+# ---- a page that attaches mid-turn is shown the turn so far -------------------------------------------------------------------------
+
+
+def test_a_fresh_attachment_replays_each_live_item_of_the_turn_once_in_order() -> None:
+    """OMP over Cursor saves nothing until the turn ends. A page that opened the session mid-turn
+    (a reload, or back from another session) used to show none of the turn's thoughts and calls."""
+    from zerg.services.session_pubsub import get_pubsub
+    from zerg.services.session_pubsub import publish_session_transcript_preview_update
+    from zerg.services.session_pubsub import reset_pubsub_for_test
+
+    reset_pubsub_for_test()
+    sid = str(uuid4())
+    call = {"tool_name": "bash", "tool_call_id": "0_tool_a"}
+    frames = [
+        _preview("thinking", "Reading the notes first"),
+        _preview("thinking", "Reading the notes first, then the tickets."),
+        _preview("tool", "cat notes.md", **call, tool_input_json={"command": "cat notes.md"}, tool_call_state="running"),
+        _preview("tool", "cat notes.md", **call, tool_call_state="completed", tool_output_text="ok"),
+        _preview("thinking", "Now the tickets."),
+        _preview("reply", "Done. Three tickets"),
+        _preview("reply", "Done. Three tickets are open."),
+    ]
+    start = datetime.now(timezone.utc)
+    for i, preview in enumerate(frames):
+        stamp = (start + __import__("datetime").timedelta(seconds=i)).isoformat()
+        publish_session_transcript_preview_update(
+            session_id=sid, provider="omp", source="omp_print", transcript_preview={**preview, "event_id": i + 1, "timestamp": stamp}
+        )
+
+    async def attach() -> list[dict]:
+        out = []
+        async for frame in timeline_mod._live_catalog_workspace_stream(
+            _Disconnect(0),
+            session_id=__import__("uuid").UUID(sid),
+            skip_initial=False,
+            last_event_id=None,
+            accepted_preview_kinds=frozenset({"thinking"}),
+        ):
+            out.append(frame)
+        return out
+
+    sent = [__import__("json").loads(f["data"]) for f in asyncio.run(attach()) if f.get("event") == "workspace_changed"]
+    replayed = [f["transcript_preview"] for f in sent if f.get("replayed")]
+    assert [(p.get("kind"), p["text"]) for p in replayed] == [
+        ("thinking", "Reading the notes first, then the tickets."),
+        ("tool", "cat notes.md"),
+        ("thinking", "Now the tickets."),
+        ("reply", "Done. Three tickets are open."),
+    ]
+    finished = replayed[1]
+    # The newest frame of the call, keeping the arguments its end frame left out, and its first identity.
+    assert finished["tool_call_state"] == "completed" and finished["tool_input_json"] == {"command": "cat notes.md"}
+    assert finished["event_id"] == 3 and finished["timestamp"] == (start + __import__("datetime").timedelta(seconds=2)).isoformat()
+    # Nothing replayed moves the resume cursor.
+    assert all("id" not in f for f in asyncio.run(attach()) if f.get("event") == "workspace_changed" and "replayed" in f["data"])
+    # Past the age cap an item is not replayed.
+    later = start + __import__("datetime").timedelta(hours=3)
+    assert get_pubsub().live_turns.replay(sid, now=later) == []

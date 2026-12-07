@@ -100,6 +100,85 @@ class _TopicState:
     next_seq: int = 1
 
 
+# A page that attaches mid-turn is shown the turn so far (see LiveTurns): at most
+# this many items per session, for this many sessions, no older than this.
+LIVE_TURN_MAX_ITEMS = 128
+LIVE_TURN_MAX_SESSIONS = 1024
+LIVE_TURN_MAX_AGE_SECONDS = 2 * 60 * 60
+# A cumulative text whose start no longer matches is the next block. Past the
+# stream's live-text cap only the tail is kept, so a long text is matched by it.
+_SAME_START_CHARS = 64
+_LONG_TEXT_CHARS = 1_000
+
+
+def _continues(held: str, text: str) -> bool:
+    held, text = held.strip(), text.strip()
+    if not held:
+        return True
+    if text.startswith(held[:_SAME_START_CHARS]):
+        return True
+    return len(held) >= _LONG_TEXT_CHARS and held[-200:] in text
+
+
+class LiveTurns:
+    """The newest live preview of every item each session showed lately.
+
+    Live previews are fanned out and forgotten: a page that opens a session in
+    the middle of a turn whose provider saves nothing until the turn ends (OMP
+    over Cursor) saw none of the turn's thoughts and calls. This keeps the
+    newest frame of each item (each reply and thinking block, each call by its
+    id) so a fresh stream attachment can replay them. The page drops each one
+    once its saved row is drawn, so items of a finished turn cost nothing.
+    """
+
+    def __init__(self) -> None:
+        self._sessions: OrderedDict[str, OrderedDict[str, dict[str, Any]]] = OrderedDict()
+        self._current: dict[str, dict[str, str]] = {}
+        self._blocks = 0
+
+    def remember(self, session_id: str, preview: dict[str, Any]) -> None:
+        if not str(preview.get("text") or "").strip() or preview.get("is_stale"):
+            return
+        kind = str(preview.get("kind") or ("tool" if preview.get("tool_name") else "reply"))
+        items = self._sessions.setdefault(session_id, OrderedDict())
+        self._sessions.move_to_end(session_id)
+        if kind in {"reply", "thinking"}:
+            current = self._current.setdefault(session_id, {})
+            key = current.get(kind)
+            if key is None or key not in items or not _continues(str(items[key].get("text") or ""), str(preview.get("text") or "")):
+                self._blocks += 1
+                key = f"{kind}#{self._blocks}"
+                current[kind] = key
+        else:
+            key = f"call:{preview.get('tool_call_id') or preview.get('event_id')}"
+        held = items.get(key, {})
+        # Newest frame, keeping what it leaves out (a call's end carries no
+        # arguments) and the item's first identity and time, as the page does.
+        items[key] = {**held, **{k: v for k, v in preview.items() if v is not None}}
+        for field_name in ("event_id", "timestamp"):
+            if field_name in held:
+                items[key][field_name] = held[field_name]
+        while len(items) > LIVE_TURN_MAX_ITEMS:
+            items.popitem(last=False)
+        while len(self._sessions) > LIVE_TURN_MAX_SESSIONS:
+            forgotten, _items = self._sessions.popitem(last=False)
+            self._current.pop(forgotten, None)
+
+    def replay(self, session_id: str, *, now: datetime | None = None) -> list[dict[str, Any]]:
+        """The session's items in the order they first appeared, newest frame of each."""
+
+        cutoff = (now or datetime.now(timezone.utc)).timestamp() - LIVE_TURN_MAX_AGE_SECONDS
+        out = []
+        for item in (self._sessions.get(session_id) or {}).values():
+            try:
+                at = datetime.fromisoformat(str(item.get("timestamp") or "").replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                continue
+            if at >= cutoff:
+                out.append(dict(item))
+        return out
+
+
 class SessionPubsub:
     """Process-local topic pubsub with per-topic replay buffer.
 
@@ -114,6 +193,7 @@ class SessionPubsub:
         # summarises what this bus's subscribers were shown: a new bus has new
         # subscribers and a new stream_epoch, and starts with no head.
         self.preview_heads: OrderedDict[str, Any] = OrderedDict()
+        self.live_turns = LiveTurns()
         self._topics: dict[str, _TopicState] = defaultdict(_TopicState)
         self._subscriber_queue_size = subscriber_queue_size
         self._buffer_size = buffer_size
@@ -449,7 +529,9 @@ def publish_session_transcript_preview_update(
         "server_fanout_at_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
         "transcript_preview": transcript_preview,
     }
-    get_pubsub().publish(topic_session(session_id), payload)
+    bus = get_pubsub()
+    bus.live_turns.remember(session_id, transcript_preview)
+    bus.publish(topic_session(session_id), payload)
 
 
 TOPIC_MACHINES = "machines"
