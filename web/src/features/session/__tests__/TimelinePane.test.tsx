@@ -2159,6 +2159,47 @@ describe("TimelinePane outbox", () => {
     vi.unstubAllGlobals();
   });
 
+  it("places a settled receipt among live replies by time when the saved rows lag", () => {
+    const row = (id: number, timestamp: string, text: string): TimelineItem => {
+      const item = makeTimelineMessage(id, text);
+      if (item.kind !== "message") throw new Error("fixture must be a message");
+      return { ...item, event: { ...item.event, timestamp } };
+    };
+    // Saved rows end before both replies; the replies are still live.
+    const saved = row(10, "2026-03-19T16:00:00Z", "saved");
+    const reply1 = row(-1, "2026-03-19T16:01:00Z", "first reply");
+    const reply2 = row(-2, "2026-03-19T16:03:00Z", "second reply");
+    render(
+      <TimelinePane
+        totalEntries={3}
+        loadedEntries={3}
+        abandonedEvents={0}
+        showAbandonedBranches={false}
+        onShowAbandonedBranchesChange={vi.fn()}
+        hasPreviousPage={false}
+        isFetchingPreviousPage={false}
+        onFetchPreviousPage={vi.fn()}
+        selectedKey={null}
+        onSelectKey={vi.fn()}
+        items={[saved, reply1, reply2]}
+        outbox={[
+          { key: "a", text: "early send", state: "delivered" as const, at: "2026-03-19T16:02:00Z" },
+          { key: "b", text: "late send", state: "delivered" as const, at: "2026-03-19T16:04:00Z" },
+        ]}
+      />,
+    );
+    const texts = [...document.querySelectorAll(".timeline-pane__rows .tl-msg__body")].map(
+      (node) => node.textContent?.replace(/\s+/g, " ").trim(),
+    );
+    expect(texts.filter((text) => /saved|reply|send/.test(text ?? ""))).toEqual([
+      expect.stringContaining("saved"),
+      expect.stringContaining("first reply"),
+      "early send",
+      expect.stringContaining("second reply"),
+      "late send",
+    ]);
+  });
+
   it("keeps a placed receipt under the messages filter, even with no message rows", () => {
     render(
       <TimelinePane

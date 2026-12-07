@@ -2310,6 +2310,11 @@ export const TimelinePane = memo(function TimelinePane({
   const foldsWork = eventFilter === "all" && !debouncedSearch.trim();
   flatRowsRef.current = !foldsWork;
 
+  // Settled sends newer than every saved row. They stand among the live rows
+  // by time (renderTail): placed above all of them, a send sits over replies
+  // that came before it whenever the saved rows lag the live ones.
+  let trailingPlaced: OutboxEntry[] = [];
+
   function renderDurableRows(): ReactNode[] {
     const rows: ReactNode[] = [];
     let next = 0;
@@ -2373,9 +2378,7 @@ export const TimelinePane = memo(function TimelinePane({
       }
     }
     flushTier3Run();
-    for (const entry of placedOutbox.slice(next)) {
-      rows.push(renderOutboxEntry(entry));
-    }
+    trailingPlaced = placedOutbox.slice(next);
     return rows;
   }
 
@@ -2421,19 +2424,25 @@ export const TimelinePane = memo(function TimelinePane({
   // Every row in one array: a send moving from the tail into the durable
   // rows keeps its key, so React moves its DOM node instead of remounting it.
   function renderRows(): ReactNode[] {
-    return [
-      ...renderDurableRows(),
-      ...renderTail(),
-    ];
+    const durable = renderDurableRows();
+    return [...durable, ...renderTail()];
   }
 
   function renderTail(): ReactNode[] {
     const placed = tailOutbox.map((entry) => ({ entry, at: tailPosition(entry) }));
     const sendsAt = (at: number) => placed.filter((send) => send.at === at).map((send) => renderOutboxEntry(send.entry));
-    return [
-      ...livePreviewItems.flatMap((item, index) => [...sendsAt(index), renderTimelineItem(item, livePreviewStart + index)]),
-      ...sendsAt(livePreviewItems.length),
-    ];
+    const rows: ReactNode[] = [];
+    let next = 0;
+    livePreviewItems.forEach((item, index) => {
+      const itemMs = timelineItemTimeMs(item);
+      while (next < trailingPlaced.length && outboxTimeMs(trailingPlaced[next]) < itemMs) {
+        rows.push(renderOutboxEntry(trailingPlaced[next++]));
+      }
+      rows.push(...sendsAt(index), renderTimelineItem(item, livePreviewStart + index));
+    });
+    for (const entry of trailingPlaced.slice(next)) rows.push(renderOutboxEntry(entry));
+    rows.push(...sendsAt(livePreviewItems.length));
+    return rows;
   }
 
   function renderOutboxEntry(entry: OutboxEntry): ReactNode {
