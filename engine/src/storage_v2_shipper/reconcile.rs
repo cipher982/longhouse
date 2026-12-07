@@ -431,9 +431,34 @@ pub(super) async fn examine_blocked_source(
                 )?;
                 return Ok(true);
             }
-            Err(_) => {
-                // Still refused. Fall through to the backoff below rather than
-                // surfacing a second identical block.
+            Err(error) => {
+                // Still refused. A server-older block whose refusal no longer
+                // reads like a version mismatch is an ordinary rejection now:
+                // relabel it so it takes the slow backoff and shows the real
+                // reason instead of "waiting for the server to update".
+                if pending.block_kind.as_deref() == Some(pending_source_envelope::SERVER_OLDER_KIND)
+                {
+                    if let Some(rejected) =
+                        error.downcast_ref::<crate::shipping::client::StorageV2EnvelopeRejected>()
+                    {
+                        if !pending_source_envelope::refusal_is_server_older(
+                            &rejected.code,
+                            &rejected.message,
+                        ) {
+                            pending_source_envelope::relabel_block(
+                                conn,
+                                prepared.source_epoch,
+                                "envelope_rejected",
+                                &format!(
+                                    "Runtime Host rejected the envelope as invalid ({}: {}). Details: {}",
+                                    rejected.code, rejected.message, rejected.response_body
+                                ),
+                            )?;
+                        }
+                    }
+                }
+                // Fall through to the backoff below rather than surfacing a
+                // second identical block.
             }
         }
     }

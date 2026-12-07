@@ -66,6 +66,7 @@ import { errorDetails } from "@/shared/ui/errorDetails";
 
 const PAGE_SIZE = 50;
 const ALL_HISTORY_DAYS_BACK = 3650;
+const DEFAULT_WINDOW_DAYS = 14;
 // The timeline API caps `limit` at 100 and readSessionsUrlState clamps to it,
 // so "Load More" can't page past 100. Keep this in sync with that clamp and the
 // API cap so the button hides instead of dead-ending.
@@ -394,7 +395,13 @@ export default function SessionsPage() {
   const hasFilters = !!(project || provider || deviceId || daysBack !== null || searchQuery || includeHidden);
   const defaultWindowEmpty =
     !widenedToAllHistory && !hasFilters && !isLoading && !!data && !timelineResult.isPlaceholderData && sessions.length === 0;
-  const showingOlderHistory = widenedToAllHistory && !hasFilters && sessions.length > 0;
+  // Only while everything shown really is older than the default window.
+  const olderCutoffMs = Date.now() - DEFAULT_WINDOW_DAYS * 86_400_000;
+  const showingOlderHistory =
+    widenedToAllHistory &&
+    !hasFilters &&
+    sessions.length > 0 &&
+    sessions.every((session) => Date.parse(session.head.last_activity_at ?? session.head.started_at ?? "") < olderCutoffMs);
   // Widening is in flight: neither the empty state nor an empty list yet.
   const wideningPending = (defaultWindowEmpty || (widenedToAllHistory && !hasFilters && timelineResult.isPlaceholderData)) &&
     sessions.length === 0;
@@ -415,7 +422,7 @@ export default function SessionsPage() {
   ].filter(Boolean).length;
 
   // Ready signal for E2E
-  useReadinessFlag({ ready: !isLoading, screenshotReady: !isLoading });
+  useReadinessFlag({ ready: !isLoading && !wideningPending, screenshotReady: !isLoading && !wideningPending });
 
   // Loading state
   if ((isLoading || wideningPending) && sessions.length === 0) {

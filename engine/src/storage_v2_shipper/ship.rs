@@ -218,8 +218,9 @@ pub(crate) async fn ship_prepared_envelope(
                         prepared.source_epoch,
                         pending_source_envelope::SERVER_OLDER_KIND,
                         &format!(
-                            "{} Host said ({}: {}).",
+                            "{} {} Host said ({}: {}).",
                             pending_source_envelope::SERVER_OLDER_MESSAGE,
+                            pending_source_envelope::SERVER_OLDER_HINT,
                             rejected.code,
                             rejected.message
                         ),

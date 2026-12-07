@@ -204,6 +204,10 @@ const SERVER_OLDER_MAX_WAIT_MINUTES: i64 = 5;
 pub const SERVER_OLDER_MESSAGE: &str =
     "The server is older than this engine and rejected uploads; waiting for the server to update.";
 
+/// The refusal wording cannot say which side is older, so the stored detail
+/// also names the other fix.
+pub const SERVER_OLDER_HINT: &str = "If the server is already up to date, update this machine instead: curl -fsSL https://get.longhouse.ai/install.sh | bash";
+
 /// Whether a host refusal means "I am older than you" rather than "this
 /// envelope is bad". Matches the protocol or schema version wording the host
 /// uses; a plain structural 422 stays an `envelope_rejected`.
@@ -721,6 +725,21 @@ pub fn wake_blocked_for_new_engine(conn: &Connection) -> Result<usize> {
         [sortable_wake_at(&Utc::now())],
     )?;
     Ok(changed)
+}
+
+/// Change the kind and detail of an existing block (the host's verdict changed).
+pub fn relabel_block(
+    conn: &Connection,
+    source_epoch: Uuid,
+    kind: &str,
+    detail: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_source_envelope SET block_kind = ?2, block_detail = ?3
+         WHERE source_epoch = ?1 AND blocked_at IS NOT NULL",
+        params![source_epoch.to_string(), kind, detail],
+    )?;
+    Ok(())
 }
 
 /// Make every server-older block due now. Called when the Runtime Host's build
@@ -2621,6 +2640,28 @@ mod tests {
         let due = retry_paths(&conn).unwrap();
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].source_path, "/tmp/older.jsonl");
+    }
+
+    #[test]
+    fn a_changed_verdict_relabels_a_server_older_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let epoch = Uuid::new_v4();
+        register_epoch(&conn, epoch, "codex");
+        persist_or_load(&mut conn, &candidate(epoch, "/tmp/older.jsonl")).unwrap();
+        quarantine(&mut conn, epoch, super::SERVER_OLDER_KIND, "old server").unwrap();
+        super::relabel_block(&conn, epoch, "envelope_rejected", "really bad").unwrap();
+        let (kind, detail): (String, String) = conn
+            .query_row(
+                "SELECT block_kind, block_detail FROM pending_source_envelope",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (kind.as_str(), detail.as_str()),
+            ("envelope_rejected", "really bad")
+        );
     }
 
     #[test]
