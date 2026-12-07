@@ -775,11 +775,14 @@ test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
       await taskNotif.getByRole("button").click();
       await expect(page.getByTestId("session-task-notification-result")).toContainText("Found 0 blockers");
 
-      await expect(page.getByTestId("session-waiting-background-agents")).toContainText(
-        "Waiting for 2 background agents to finish",
-      );
+      // The turn end carries the pending background agents, so the same
+      // turn_duration record's separate waiting row is folded into it.
+      const turnEnd = page.getByTestId("session-turn-end");
+      await expect(turnEnd).toContainText("18s");
+      await expect(turnEnd).toContainText("2 agents in background");
+      await expect(turnEnd).toHaveAttribute("data-turn-tone", "pending");
+      await expect(page.getByTestId("session-waiting-background-agents")).toHaveCount(0);
       await expect(page.getByTestId("session-api-error-notice")).toContainText("retry 1/4 · in 4s");
-      await expect(page.getByTestId("session-turn-end")).toContainText("18s");
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
