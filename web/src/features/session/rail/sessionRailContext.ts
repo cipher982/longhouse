@@ -16,6 +16,8 @@ export interface RailActiveSession {
   needsUser?: boolean;
   /** Canonical failed run/launch state; independent of unread-result wording. */
   failed?: boolean;
+  /** The server's tier for the session (`working_set` "open", not closed). */
+  open?: boolean;
 }
 
 /** One rail row: the session, its Timeline tier, and the Timeline's lamp. */

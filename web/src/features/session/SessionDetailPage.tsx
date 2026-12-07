@@ -462,6 +462,7 @@ function SessionDetailWorkspaceRoute({
       statusKey: primary?.key ?? null,
       needsUser,
       failed,
+      open: session.session_state.disposition.state !== "closed" && session.session_state.working_set === "open",
     };
   }, [session, nowMs, turnStartMs]);
   useReportActiveSession(railReport);

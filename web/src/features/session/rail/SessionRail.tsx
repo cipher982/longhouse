@@ -237,25 +237,27 @@ export function buildRailRows(
   ];
   // A listed session reads from its pushed card like every other row, so
   // opening it never changes how it looks. Only a session outside the list
-  // (opened from older history) borrows the open page's own state.
+  // (opened from older history, or one so new it has no saved rows yet)
+  // borrows the open page's own state, its tier included.
   if (!active || rows.some((row) => row.id === active.id)) return rows;
   const lamp = LAMP_FOR_TONE[active.tone];
   const needsUser = active.needsUser ?? false;
-  return [
-    {
-      ...active,
-      lamp,
-      statusKey: active.statusKey ?? null,
-      needsUser,
-      group: "history",
-      hearth: undefined,
-      detail:
-        lamp === "working" || needsUser || active.statusKey === "delegated_work"
-          ? active.stateText
-          : undefined,
-    },
-    ...rows,
-  ];
+  const group = active.open ? "open" : "history";
+  const row: RailRow = {
+    ...active,
+    lamp,
+    statusKey: active.statusKey ?? null,
+    needsUser,
+    group,
+    hearth: undefined,
+    detail:
+      lamp === "working" || needsUser || active.statusKey === "delegated_work"
+        ? active.stateText
+        : undefined,
+  };
+  // First in its own tier: the top of Open, or the top of History.
+  const at = group === "open" ? 0 : rows.findIndex((entry) => entry.group === "history");
+  return at < 0 ? [...rows, row] : [...rows.slice(0, at), row, ...rows.slice(at)];
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {

@@ -538,6 +538,27 @@ describe("rail rows follow the Timeline's tiers", () => {
     expect(rows[1].lamp).toBe("working");
   });
 
+  it("files an open session the list does not carry yet by its own tier, not under History", () => {
+    // A new OMP session has no saved rows until its first turn ends, so the list does not carry it.
+    const cards = [
+      card("working", {}, { activity: "thinking", access: "live_control" }),
+      card("idle", {}, { activity: "quiescent", access: "live_control" }),
+    ];
+    const active = { id: "new", title: "New", provider: "omp", host: null, stateText: "Running a command", tone: "live" as const };
+    const tiers = (open: boolean) =>
+      buildRailRows(cards, Date.now(), { ...active, open }).map((row) => [row.id, row.group]);
+    expect(tiers(true)).toEqual([
+      ["new", "open"],
+      ["working", "open"],
+      ["idle", "history"],
+    ]);
+    expect(tiers(false)).toEqual([
+      ["working", "open"],
+      ["new", "history"],
+      ["idle", "history"],
+    ]);
+  });
+
   it("lists automation runs only when asked, for the switcher", () => {
     const cards = [
       card("a", {}, { activity: "quiescent" }),
