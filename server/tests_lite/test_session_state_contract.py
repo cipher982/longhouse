@@ -1993,3 +1993,52 @@ def test_expired_work_reported_after_the_run_ended_is_not_idle(observed, raw_kin
 
     assert primary is not None
     assert (primary.key, primary.label) == (key, label)
+
+
+@pytest.mark.parametrize(
+    ("raw_kind", "observed", "expected"),
+    [
+        # Thinking reported after the owner marked it Done, then expired between events: still Open.
+        ("thinking", NOW, "open"),
+        ("running", NOW, "open"),
+        # The last thing seen after Done was the agent going idle: History.
+        ("idle", NOW, "history"),
+        # Work from before it was marked Done does not reopen it.
+        ("thinking", NOW - timedelta(days=2), "history"),
+    ],
+)
+def test_work_reported_after_done_keeps_a_console_session_open_between_reports(raw_kind, observed, expected):
+    """2026-12-07: a fine-tuning agent woken by its own jobs dropped from Open to
+    History each time its thinking report expired, and came back on the next one."""
+    from zerg.services.session_state_contract import SessionActionAvailability
+    from zerg.services.session_state_contract import SessionActivityFacts
+    from zerg.services.session_state_contract import SessionControlActions
+    from zerg.services.session_state_contract import SessionControlFacts
+    from zerg.services.session_state_contract import SessionDispositionFacts
+    from zerg.services.session_state_contract import SessionRunFacts
+    from zerg.services.session_state_contract import _working_set
+
+    unavailable = SessionActionAvailability(state="unavailable", reason="test")
+    assert (
+        _working_set(
+            mode="console",
+            run=SessionRunFacts(lifecycle="ended", ended_at=NOW - timedelta(days=1)),
+            disposition=SessionDispositionFacts(state="open"),
+            activity=SessionActivityFacts(state="unknown", raw_kind=raw_kind, observed_at=observed),
+            control=SessionControlFacts(
+                ownership="owned",
+                connection="not_applicable",
+                actions=SessionControlActions(
+                    send_input=unavailable,
+                    interrupt=unavailable,
+                    terminate=unavailable,
+                    reattach=unavailable,
+                    resume=unavailable,
+                ),
+            ),
+            interaction=None,
+            last_console_result_at=NOW - timedelta(days=1, hours=1),
+            done_at=NOW - timedelta(days=1),
+        )
+        == expected
+    )

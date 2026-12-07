@@ -1061,6 +1061,13 @@ def _working_set(
         normalized_done = normalize_utc(done_at)
         normalized_result = normalize_utc(last_console_result_at)
         if normalized_done is not None and (normalized_result is None or normalized_result <= normalized_done):
+            # Work the agent reported after it was put away (a job it started
+            # woke it) brings it back for as long as that was the last thing
+            # seen: a report that expires between events must not drop it to
+            # History and back each time.
+            observed = normalize_utc(activity.observed_at)
+            if activity.raw_kind in _WORKING_RAW_KINDS and observed is not None and observed > normalized_done:
+                return "open"
             return "history"
         return "open"
     # Delegated work keeps an idle Helm/Shadow session in Open while workers
