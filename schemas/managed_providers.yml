@@ -1797,11 +1797,19 @@ providers:
       trigger: first_turn
       owner_action: "freeze session.title from the OpenCode session row"
     step.usage:
-      disposition: not_implemented
-      raw_source: sidecar:opencode.db/message.data.tokens
+      disposition: implemented
+      raw_source: "sidecar:opencode.db/part step-finish tokens (input, output, reasoning, cache read and write) + message.data.modelID"
+      fixture: engine/tests/fixtures/golden/opencode/items.json
       canary: opencode_transcript_signals
       trigger: turn_end
-      owner_action: "parse message.data.tokens, modelID and cost into step.usage"
+      fields:
+        context_tokens: derived
+        context_window: absent
+        output_tokens: native
+        thinking_tokens: native
+        cache_tokens: native
+        cost_usd: absent
+        effort: absent
     step.api_error:
       disposition: implemented
       raw_source: "sidecar:opencode.db/message.data.error (APIError with data.message and statusCode; a failed request often writes no part, so the fact rides the message record)"

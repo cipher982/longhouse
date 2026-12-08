@@ -720,6 +720,17 @@ fn parse_rows_with_context(
                 raw_line: None,
             });
         }
+        // Each finished model step reports its tokens: the step's usage, and
+        // proof that a request succeeded after any earlier failure.
+        if let Some(payload) = opencode_step_usage(&message_data, &part_data) {
+            push_opencode_fact(
+                &mut provider_facts,
+                "step.usage",
+                timestamp_from_ms(part.time_updated.max(message.time_created)),
+                source_offset,
+                payload,
+            );
+        }
         if let Some(spawn) = opencode_task_spawn_evidence(&part_data) {
             let parent_claim = spawn
                 .metadata
@@ -938,6 +949,38 @@ fn parse_rows_with_context(
         fact_ordinals,
         context,
     })
+}
+
+/// `step.usage` of a `step-finish` part: `tokens: {input, output, reasoning,
+/// cache: {read, write}}` and the message's `modelID` (OpenCode 1.19).
+fn opencode_step_usage(message_data: &Value, part_data: &Value) -> Option<Value> {
+    if part_data.get("type").and_then(Value::as_str) != Some("step-finish") {
+        return None;
+    }
+    let tokens = part_data.get("tokens")?;
+    let count = |pointer: &str| tokens.pointer(pointer).and_then(Value::as_u64);
+    let output = count("/output")?;
+    let mut payload = serde_json::Map::new();
+    payload.insert("output_tokens".to_string(), Value::from(output));
+    for (pointer, canonical) in [
+        ("/input", "input_tokens"),
+        ("/cache/read", "cache_read_input_tokens"),
+        ("/cache/write", "cache_creation_input_tokens"),
+        ("/reasoning", "thinking_tokens"),
+    ] {
+        if let Some(value) = count(pointer) {
+            payload.insert(canonical.to_string(), Value::from(value));
+        }
+    }
+    let context_tokens: u64 = ["/input", "/cache/read", "/cache/write"]
+        .iter()
+        .filter_map(|pointer| count(pointer))
+        .sum();
+    payload.insert("context_tokens".to_string(), Value::from(context_tokens));
+    if let Some(model) = message_data.get("modelID").and_then(Value::as_str) {
+        payload.insert("model".to_string(), Value::from(model));
+    }
+    Some(Value::Object(payload))
 }
 
 /// Where a message's own fact sits: odd, so it never meets a part's offset
@@ -3916,6 +3959,31 @@ mod tests {
             ],
         )
         .unwrap();
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, time_updated, data)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                "msg_answered",
+                "ses_test",
+                1_779_000_300_000_i64,
+                1_779_000_301_000_i64,
+                r#"{"role":"assistant","modelID":"mock-model","time":{"created":1779000300000,"completed":1779000301000},"finish":"stop"}"#,
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                "prt_finish",
+                "msg_answered",
+                "ses_test",
+                1_779_000_300_900_i64,
+                1_779_000_301_000_i64,
+                r#"{"reason":"stop","type":"step-finish","tokens":{"total":40,"input":32,"output":8,"reasoning":0,"cache":{"write":0,"read":0}},"cost":0}"#,
+            ],
+        )
+        .unwrap();
         drop(conn);
 
         let result = parse_opencode_session(&db_path, "ses_test").unwrap();
@@ -3939,6 +4007,25 @@ mod tests {
             })
         );
         assert_eq!(errors[0].at, timestamp_from_ms(1_779_000_170_000));
+        let usage: Vec<_> = result
+            .provider_facts
+            .iter()
+            .filter(|fact| fact.kind == "step.usage")
+            .map(|fact| fact.payload.clone())
+            .collect();
+        assert_eq!(
+            usage,
+            vec![json!({
+                "output_tokens": 8,
+                "input_tokens": 32,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0,
+                "thinking_tokens": 0,
+                "context_tokens": 32,
+                "model": "mock-model",
+            })],
+            "the step that answered after the failure reports its tokens"
+        );
 
         // Shipped, the fact rides the message's own record.
         let stream = opencode_session_stream(&db_path, "ses_test", stream_now_ms()).unwrap();
