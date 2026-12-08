@@ -87,7 +87,14 @@ def test_a_provider_without_the_surface_reports_absent_not_unproven():
     assert pi["background_task_status"].state == ActionCoverageState.ABSENT
 
 
-def test_contract_false_operation_derives_unsupported_without_manual_matrix_cell():
+def test_contract_false_operation_derives_unsupported_without_manual_matrix_cell(monkeypatch):
+    # Every launch provider now declares reattach, so take one and turn it off.
+    import dataclasses
+
+    from zerg.provider_contract import provider_action_coverage as coverage_module
+
+    contract = coverage_module.contract_for_provider("antigravity")
+    monkeypatch.setattr(coverage_module, "contract_for_provider", lambda provider: dataclasses.replace(contract, reattach=False))
     coverage = derive_provider_action_coverage("antigravity")
 
     assert coverage["reattach"].state == ActionCoverageState.UNSUPPORTED

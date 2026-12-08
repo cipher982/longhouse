@@ -28,14 +28,14 @@ def test_console_thread_fork_is_not_applicable_without_declared_fork_thread(prov
     assert result["disposition"] == "fork_thread_not_declared"
 
 
-def test_maintenance_provider_resume_is_typed_and_side_effect_free() -> None:
-    result = run_provider_resume_scenario("antigravity", "resume_unsupported")
-    assert result["status"] == "pass"
-    assert result["observation"] == {
-        "disposition": "policy_disabled",
-        "registration_count": 0,
-        "provider_spawn_count": 0,
-    }
+def test_antigravity_helm_resume_runs_the_catalog_resume_transaction() -> None:
+    # Antigravity Helm resumes its own conversation (`agy --conversation <full id>`),
+    # so the provider-neutral cold resume holds for it and the unsupported path does not apply.
+    result = run_provider_resume_scenario("antigravity", "helm_cold_resume")
+    assert result["status"] == "pass", result
+    assert all(result["assertions"].values())
+    unsupported = run_provider_resume_scenario("antigravity", "resume_unsupported")
+    assert unsupported["status"] == "not_applicable"
 
 
 def test_source_only_resume_contracts_are_bound_to_ordinary_ci() -> None:
@@ -49,11 +49,10 @@ def test_source_only_resume_contracts_are_bound_to_ordinary_ci() -> None:
         "one_local_provider_owner_wins",
         "stale_input_is_not_replayed",
         "failed_resume_closes_attempt_and_restores_contract",
-        "unsupported_resume_is_typed_and_side_effect_free",
     }
 
     assertions = [assertion for assertion in load_capability_assertions() if assertion.assertion_id in source_only]
 
-    assert len(assertions) == 34
+    assert len(assertions) == 33
     assert {assertion.assertion_id for assertion in assertions} == source_only
     assert {assertion.assurance_priority for assertion in assertions} == {"ordinary_ci"}

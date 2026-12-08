@@ -108,7 +108,7 @@ fn posix_shell_quote(value: &str) -> String {
 pub fn helm_resume_command(provider_cli: &str, cwd: &Path, session_id: &str) -> Option<String> {
     let flag = match provider_cli {
         "claude" => "--resume",
-        "codex" | "cursor" | "opencode" | "omp" | "pi" => "--resume-session",
+        "antigravity" | "codex" | "cursor" | "opencode" | "omp" | "pi" => "--resume-session",
         _ => return None,
     };
     let cwd_str = cwd.to_string_lossy();
@@ -397,7 +397,7 @@ mod tests {
             helm_resume_command("claude", Path::new("/Users/david/repo"), sid).as_deref(),
             Some("longhouse claude --cwd /Users/david/repo --resume 2b78c4f2-2667-4158-8f28-1b41f452d8bc")
         );
-        for provider in ["codex", "cursor", "opencode", "omp", "pi"] {
+        for provider in ["antigravity", "codex", "cursor", "opencode", "omp", "pi"] {
             assert_eq!(
                 helm_resume_command(provider, Path::new("/tmp/my repo"), sid).as_deref(),
                 Some(
@@ -407,7 +407,7 @@ mod tests {
             );
         }
         assert_eq!(
-            helm_resume_command("antigravity", Path::new("/tmp/repo"), sid),
+            helm_resume_command("unknown", Path::new("/tmp/repo"), sid),
             None
         );
     }

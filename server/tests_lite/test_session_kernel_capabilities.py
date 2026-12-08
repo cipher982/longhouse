@@ -333,8 +333,9 @@ def test_known_provider_control_plane_clamps_capability_bits_to_contract(db):
     assert coverage["abort"].state == ActionCoverageState.SUPPORTED
     assert caps.can_terminate is True
     assert contract_for_provider("antigravity").terminate is True
-    assert caps.can_resume is False
-    assert coverage["reattach"].state == ActionCoverageState.UNSUPPORTED
+    # Helm resumes its own conversation (`agy --conversation <full id>`).
+    assert caps.can_resume is True
+    assert coverage["reattach"].state != ActionCoverageState.UNSUPPORTED
     assert caps.can_tail_output is True
     assert coverage["observe_transcript"].state == ActionCoverageState.SUPPORTED
 
@@ -368,7 +369,7 @@ def test_all_manifest_control_planes_clamp_session_capabilities_to_contract(db, 
 @pytest.mark.parametrize(
     ("provider", "control_plane", "expected"),
     [
-        ("antigravity", "antigravity_process", {"send": True, "interrupt": True, "terminate": True, "resume": False}),
+        ("antigravity", "antigravity_process", {"send": True, "interrupt": True, "terminate": True, "resume": True}),
         ("opencode", "opencode_process", {"send": True, "interrupt": True, "terminate": True, "resume": True}),
     ],
 )

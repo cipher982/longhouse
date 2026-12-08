@@ -389,6 +389,7 @@
     {
       "path": "engine/src/managed_resume_scan.rs",
       "providers": [
+        "antigravity",
         "claude",
         "codex",
         "cursor",
@@ -3102,6 +3103,7 @@
     {
       "path": "server/zerg/services/session_resume.py",
       "providers": [
+        "antigravity",
         "claude",
         "codex",
         "cursor",

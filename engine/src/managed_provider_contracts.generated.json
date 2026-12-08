@@ -3050,7 +3050,7 @@
       "harness_real_managed_session_e2e": true,
       "launch_local": true,
       "run_once": false,
-      "reattach": false,
+      "reattach": true,
       "send_input": true,
       "interrupt": true,
       "steer_active_turn": true,
@@ -3090,8 +3090,8 @@
           ]
         },
         "session.resume.helm": {
-          "disposition": "policy_disabled",
-          "reason_code": "policy_disabled",
+          "disposition": "implemented",
+          "reason_code": "semantic_proof_missing",
           "policy_key": "provider.antigravity.resume_helm",
           "action_gate": "strict",
           "contexts": {
@@ -3104,16 +3104,20 @@
           ],
           "required_assertions": [
             {
-              "id": "unsupported_resume_is_typed_and_side_effect_free",
-              "variant": "policy_disabled",
-              "scenario_id": "resume_unsupported",
-              "assurance_priority": "ordinary_ci",
-              "oracle_source": "server/zerg/qa/provider_resume_oracles.py",
-              "minimum_scenario_revision": 1,
+              "id": "antigravity_helm_cold_resume",
+              "scenario_id": "antigravity_helm_lifecycle",
+              "oracle_source": "server/zerg/qa/antigravity_helm_lifecycle.py",
+              "minimum_scenario_revision": 3,
               "acceptable_evidence": [
-                "hermetic"
+                "scripted_model"
               ],
-              "max_age_seconds": 604800
+              "required_evidence_classes": [
+                "scripted_model"
+              ],
+              "max_age_seconds": 1800,
+              "max_age_seconds_by_evidence_class": {
+                "scripted_model": 1800
+              }
             }
           ]
         },
@@ -3360,13 +3364,13 @@
           ]
         }
       },
-      "can_resume": false,
+      "can_resume": true,
       "turn_start": true,
       "fork_thread": false,
       "operation_evidence": {
         "fork_thread": {
           "level": "none",
-          "source": "not implemented; Console turns here are hermetic-graded with no reattach story",
+          "source": "not implemented; agy has no fork command (checked on 1.5.9)",
           "disposition": "not_implemented",
           "owner_action": "revisit only after Antigravity Console turns are proven beyond hermetic"
         },
@@ -3412,12 +3416,29 @@
           "observed_provider_version": "1.5.9"
         },
         "reattach": {
-          "level": "none",
-          "source": "not implemented; provider reattach surface verified present",
-          "disposition": "not_implemented",
-          "reason": "Upstream supports it: `agy --conversation <full id>`, `-c` and ACP `session/resume` resume an existing conversation with intact history, including after the previous process was killed. Verified on 1.5.9. A short id prefix silently starts a new conversation, so the engine must pass the full id. Longhouse has not built the reattach path (antigravity-parity.md steps 2 and 4).",
+          "disposition": "implemented",
+          "reason": "Helm: `longhouse antigravity --resume-session <session id>` reads the session's retained launch contract (managed-local/contracts/antigravity) and the hook state it points at, refuses a live previous owner (conversation lock, recorded agy pid and start time), registers a new run of the same Longhouse session and starts `agy --conversation <full conversation id>` under the launcher's PTY. The full id matters: agy reads a short prefix as a new conversation. The machine reports the contract as Resume evidence (managed_resume_scan), so the app offers Resume once the run has ended. Console resumes the same conversation with ACP `session/resume` on every turn.",
+          "required_assertions": [
+            {
+              "id": "antigravity_helm_cold_resume",
+              "scenario_id": "antigravity_helm_lifecycle",
+              "oracle_source": "server/zerg/qa/antigravity_helm_lifecycle.py",
+              "minimum_scenario_revision": 3,
+              "acceptable_evidence": [
+                "scripted_model"
+              ],
+              "required_evidence_classes": [
+                "scripted_model"
+              ],
+              "max_age_seconds": 1800,
+              "max_age_seconds_by_evidence_class": {
+                "scripted_model": 1800
+              }
+            }
+          ],
           "observed_provider_version": "1.5.9",
-          "owner_action": "Helm reattach through --conversation with the full id, plus a canary (step 4). Console resume already passes the full id to ACP session/resume on every turn."
+          "level": "scripted_model",
+          "source": "factory assertions: antigravity_helm_cold_resume"
         },
         "send_input": {
           "level": "live_token",

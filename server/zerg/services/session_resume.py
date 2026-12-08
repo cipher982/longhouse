@@ -25,6 +25,7 @@ class SessionResumeIntentResponse(BaseModel):
 
 
 _RESUME_FLAG = {
+    "antigravity": "--resume-session",
     "codex": "--resume-session",
     "claude": "--resume",
     "cursor": "--resume-session",

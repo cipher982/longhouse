@@ -490,6 +490,9 @@ struct AntigravityLaunchArgs {
     token: Option<String>,
     #[arg(long)]
     antigravity_bin: Option<String>,
+    /// Resume an ended managed Antigravity Helm session in its own conversation.
+    #[arg(long)]
+    resume_session: Option<String>,
     #[command(flatten)]
     remote: remote_session::RemoteTargetArgs,
     /// Pass-through arguments handed to the stock `agy` TUI.
@@ -1878,6 +1881,7 @@ fn serialize_antigravity_remote_args(args: &AntigravityLaunchArgs) -> Vec<String
     push_str_opt(&mut out, "--url", &args.url);
     push_str_opt(&mut out, "--token", &args.token);
     push_str_opt(&mut out, "--antigravity-bin", &args.antigravity_bin);
+    push_str_opt(&mut out, "--resume-session", &args.resume_session);
     if !args.antigravity_args.is_empty() {
         out.push("--".to_string());
         out.extend(args.antigravity_args.iter().cloned());
@@ -1937,20 +1941,21 @@ fn launch_managed_antigravity(args: AntigravityLaunchArgs) -> anyhow::Result<()>
             "longhouse antigravity Helm needs an interactive terminal. For headless launches use the Longhouse web/iOS Console."
         );
     }
-    // Antigravity owns conversation identity through its own resume picker;
-    // accepting a selector here would mint a managed session bound to a
-    // conversation the hook may never report.
+    // A raw selector would bind a new managed session to a conversation the
+    // hook may never report, or to whatever a short id prefix happens to
+    // start. Resume goes through `--resume-session`, which takes the full
+    // conversation id from the session's own retained contract.
     for arg in &args.antigravity_args {
         if matches!(
             arg.split('=').next(),
             Some("--conversation" | "--continue" | "-c")
         ) {
             anyhow::bail!(
-                "Antigravity Helm owns native session identity; resume/continue selectors are not accepted as passthrough args."
+                "Antigravity Helm owns native session identity; resume a managed session with `longhouse antigravity --resume-session <session id>` instead of passing --conversation or --continue."
             );
         }
     }
-    let cwd = std::fs::canonicalize(&args.cwd)?;
+    let mut cwd = std::fs::canonicalize(&args.cwd)?;
     // Check the local prerequisite before the network one. The hook is what
     // makes the session managed at all, and reporting a missing device token
     // first sends the operator to re-authenticate a launch that would still
@@ -1964,6 +1969,18 @@ fn launch_managed_antigravity(args: AntigravityLaunchArgs) -> anyhow::Result<()>
         "--antigravity-bin",
     )?;
     let (url, token, machine_name) = resolve_codex_config(args.url, args.token)?;
+    let resume_target = args
+        .resume_session
+        .as_deref()
+        .map(|session_id| validate_antigravity_resume_target(session_id, &binary))
+        .transpose()?;
+    let _resume_lock = resume_target
+        .as_ref()
+        .map(|target| acquire_provider_session_lock("antigravity", &target.session_id))
+        .transpose()?;
+    if let Some(target) = &resume_target {
+        cwd = target.cwd.clone();
+    }
 
     let mut payload = ManagedLaunchRegistration {
         provider: "antigravity",
@@ -1975,13 +1992,22 @@ fn launch_managed_antigravity(args: AntigravityLaunchArgs) -> anyhow::Result<()>
         // permission flag: agy keeps the user's own settings.
         permission_mode: PermissionMode::ProviderLocal,
         provenance: ManagedLaunchProvenance::interactive_helm(),
-        extra: vec![],
+        extra: match &resume_target {
+            Some(target) => vec![
+                ("session_id", json!(target.session_id)),
+                ("resume_attempt_id", json!(Uuid::new_v4().to_string())),
+                ("provider_thread_id", json!(target.conversation_id)),
+            ],
+            None => vec![],
+        },
     }
     .to_json();
     // Mint locally so a degraded launch still owns a stable session id: the
     // hook stamps every presence and claim receipt with it, and a session that
     // changed identity mid-run would strand those receipts.
-    payload["session_id"] = json!(Uuid::new_v4().to_string());
+    if resume_target.is_none() {
+        payload["session_id"] = json!(Uuid::new_v4().to_string());
+    }
     let expected_session_id = payload
         .get("session_id")
         .and_then(serde_json::Value::as_str)
@@ -1998,6 +2024,12 @@ fn launch_managed_antigravity(args: AntigravityLaunchArgs) -> anyhow::Result<()>
         managed_launch_lifecycle::FOREGROUND_REGISTRATION_TIMEOUT,
     ) {
         Ok(response) => Some(response),
+        // A resume is a second run of a session the Runtime Host already
+        // knows; starting agy uncontrolled would give that session an owner
+        // the host never admitted.
+        Err(error) if resume_target.is_some() => {
+            anyhow::bail!("Antigravity Resume was refused: {error:#}")
+        }
         Err(error) => {
             eprintln!(
                 "Longhouse warning: starting Antigravity without Longhouse control because registration failed ({error:#})"
@@ -2014,7 +2046,9 @@ fn launch_managed_antigravity(args: AntigravityLaunchArgs) -> anyhow::Result<()>
         &longhouse_home()?,
         "antigravity",
         &session_id,
-        None,
+        resume_target
+            .as_ref()
+            .map(|target| target.conversation_id.as_str()),
     )?;
     let run_id = response
         .as_ref()
@@ -2032,8 +2066,15 @@ fn launch_managed_antigravity(args: AntigravityLaunchArgs) -> anyhow::Result<()>
     // observation the reducer cannot bind.
     let (connection_id, lease_generation) =
         seed_antigravity_control_identity(&session_id, &run_id, &cwd)?;
+    if let Err(error) = record_antigravity_contract(&session_id, &run_id, &cwd, &binary) {
+        eprintln!("Longhouse warning: this Antigravity session will not offer Resume: {error:#}");
+    }
 
     let mut command = Command::new(&binary);
+    if let Some(target) = &resume_target {
+        // The full id: agy reads a short prefix as a new conversation.
+        command.args(["--conversation", &target.conversation_id]);
+    }
     command
         .args(&args.antigravity_args)
         .current_dir(&cwd)
@@ -2135,7 +2176,7 @@ fn launch_managed_antigravity(args: AntigravityLaunchArgs) -> anyhow::Result<()>
         elapsed: run_elapsed,
         terminal_reason,
         exit_code: Some(exit),
-        resumable: false,
+        resumable: antigravity_conversation_id(&session_id).is_some(),
     }
     .print();
     std::process::exit(exit);
@@ -2243,6 +2284,150 @@ fn start_antigravity_degraded_registration(
     )
 }
 
+/// `ps -o lstart=` for one pid: what Antigravity records as the provider's
+/// birth, so a recycled pid never reads as the same process.
+fn process_start_time(pid: u32) -> Option<String> {
+    Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "lstart="])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+struct AntigravityResumeTarget {
+    session_id: String,
+    conversation_id: String,
+    cwd: PathBuf,
+}
+
+fn antigravity_state_path(session_id: &str) -> anyhow::Result<PathBuf> {
+    validate_session_id(session_id)?;
+    Ok(longhouse_home()?
+        .join("managed-local/antigravity/sessions")
+        .join(format!("{session_id}.json")))
+}
+
+fn antigravity_contract_path(session_id: &str) -> anyhow::Result<PathBuf> {
+    validate_session_id(session_id)?;
+    Ok(longhouse_home()?
+        .join("managed-local/contracts/antigravity")
+        .join(format!("{session_id}.json")))
+}
+
+/// The full conversation id the hook bound this session to, if it ever did.
+fn antigravity_conversation_id(session_id: &str) -> Option<String> {
+    let state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(antigravity_state_path(session_id).ok()?).ok()?)
+            .ok()?;
+    state
+        .get("conversation_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| Uuid::parse_str(value).is_ok())
+        .map(str::to_owned)
+}
+
+/// The retained launch contract Resume reads: which binary and workspace the
+/// session ran with, and where its hook state (and so its conversation id) is.
+fn record_antigravity_contract(
+    session_id: &str,
+    run_id: &str,
+    cwd: &Path,
+    binary: &str,
+) -> anyhow::Result<()> {
+    let payload = json!({
+        "schema_version": 1,
+        "provider": "antigravity",
+        "session_id": session_id,
+        "run_id": run_id,
+        "created_at": chrono::Utc::now().to_rfc3339(),
+        "provider_binary": {"path": binary},
+        "workspace": {"cwd": cwd, "canonical_cwd": std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf())},
+        "control": {"kind": "antigravity_hook_inbox", "state_path": antigravity_state_path(session_id)?},
+    });
+    write_private_json(&antigravity_contract_path(session_id)?, &payload)
+}
+
+fn validate_antigravity_resume_target(
+    session_id: &str,
+    binary: &str,
+) -> anyhow::Result<AntigravityResumeTarget> {
+    validate_session_id(session_id).context("--resume-session must be a Longhouse session UUID")?;
+    let contract: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(antigravity_contract_path(session_id)?).context(
+            "Antigravity Resume is unavailable because its retained launch contract is missing",
+        )?,
+    )
+    .context("Antigravity retained launch contract is invalid")?;
+    if contract
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        != Some(1)
+        || contract.get("provider").and_then(serde_json::Value::as_str) != Some("antigravity")
+        || contract
+            .get("session_id")
+            .and_then(serde_json::Value::as_str)
+            != Some(session_id)
+    {
+        anyhow::bail!("Antigravity retained launch contract does not match this session");
+    }
+    let recorded_binary = contract
+        .pointer("/provider_binary/path")
+        .and_then(serde_json::Value::as_str)
+        .context("Antigravity retained launch contract has no provider binary")?;
+    if std::fs::canonicalize(recorded_binary).ok() != std::fs::canonicalize(binary).ok() {
+        anyhow::bail!("Antigravity provider binary changed since this session ended");
+    }
+    let cwd = contract
+        .pointer("/workspace/canonical_cwd")
+        .and_then(serde_json::Value::as_str)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute() && path.is_dir())
+        .context("Antigravity session workspace is unavailable")?;
+    let state: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(antigravity_state_path(session_id)?)
+            .context("Antigravity Resume is unavailable because the session state is missing")?,
+    )
+    .context("Antigravity session state is invalid")?;
+    let conversation_id = antigravity_conversation_id(session_id)
+        .context("Antigravity Resume is unavailable: the session never bound a conversation")?;
+    let history_retained = state
+        .get("transcript_path")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|path| Path::new(path).is_file());
+    if !history_retained {
+        anyhow::bail!(
+            "Antigravity Resume is unavailable because the conversation history is missing"
+        );
+    }
+    // One session has one owner. The previous launcher's conversation lock
+    // covers a live launcher; this covers an agy that outlived it.
+    let recorded_pid = state
+        .get("provider_pid")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok())
+        .filter(|pid| *pid > 1);
+    let recorded_start = state
+        .get("provider_process_start_time")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let (Some(pid), Some(started)) = (recorded_pid, recorded_start) {
+        if process_start_time(pid).as_deref() == Some(started) {
+            anyhow::bail!(
+                "Antigravity session {session_id} is still running (pid {pid}); stop it before resuming"
+            );
+        }
+    }
+    Ok(AntigravityResumeTarget {
+        session_id: session_id.to_owned(),
+        conversation_id,
+        cwd,
+    })
+}
+
 /// Seed the control identity the hook cannot mint for itself.
 ///
 /// The hook maintains this file but has no way to know whether Longhouse owns
@@ -2273,14 +2458,7 @@ fn record_antigravity_provider_process(session_id: &str) {
     state.insert("provider_process_group_id".into(), json!(pgrp));
     // The engine compares this with its own process facts' `lstart`, which is
     // `ps -o lstart=` on macOS and the same rendering from /proc on Linux.
-    let started = Command::new("ps")
-        .args(["-p", &pgrp.to_string(), "-o", "lstart="])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .filter(|value| !value.is_empty());
-    if let Some(started) = started {
+    if let Some(started) = process_start_time(pgrp as u32) {
         state.insert("provider_process_start_time".into(), json!(started));
     }
     if !state.contains_key("state") {
@@ -7262,6 +7440,80 @@ mod tests {
                 ("HOME", Some(temp.path().join("home").display().to_string())),
             ],
             || assert_eq!(longhouse_home().unwrap(), temp.path().join(".longhouse")),
+        );
+    }
+
+    #[test]
+    fn antigravity_resume_target_needs_the_full_conversation_and_no_live_owner() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().join("workspace");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let agy = temp.path().join("agy");
+        std::fs::write(&agy, "#!/bin/sh\n").unwrap();
+        let transcript = temp.path().join("transcript_full.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let session_id = "11111111-1111-4111-8111-111111111111";
+        let conversation = "22222222-2222-4222-8222-222222222222";
+        temp_env::with_vars(
+            [
+                ("LONGHOUSE_HOME", Some(temp.path().display().to_string())),
+                ("CLAUDE_CONFIG_DIR", None::<String>),
+            ],
+            || {
+                let binary = agy.to_str().unwrap();
+                let write_state = |state: serde_json::Value| {
+                    write_private_json(&antigravity_state_path(session_id).unwrap(), &state)
+                        .unwrap()
+                };
+                // No contract: nothing to resume.
+                assert!(validate_antigravity_resume_target(session_id, binary).is_err());
+                record_antigravity_contract(session_id, "run-1", &cwd, binary).unwrap();
+                write_state(json!({
+                    "session_id": session_id,
+                    "conversation_id": conversation,
+                    "transcript_path": transcript,
+                }));
+                let target = validate_antigravity_resume_target(session_id, binary).unwrap();
+                assert_eq!(target.session_id, session_id);
+                assert_eq!(target.conversation_id, conversation);
+                assert_eq!(target.cwd, std::fs::canonicalize(&cwd).unwrap());
+
+                // agy would read a prefix as a new conversation.
+                write_state(json!({
+                    "session_id": session_id,
+                    "conversation_id": "22222222",
+                    "transcript_path": transcript,
+                }));
+                assert!(validate_antigravity_resume_target(session_id, binary).is_err());
+
+                // The recorded agy is this very process: still running, so no second owner.
+                let me = std::process::id();
+                write_state(json!({
+                    "session_id": session_id,
+                    "conversation_id": conversation,
+                    "transcript_path": transcript,
+                    "provider_pid": me,
+                    "provider_process_start_time": process_start_time(me).unwrap(),
+                }));
+                let refused = validate_antigravity_resume_target(session_id, binary)
+                    .err()
+                    .unwrap()
+                    .to_string();
+                assert!(refused.contains("still running"), "{refused}");
+
+                // A different binary than the session ran with is refused.
+                let other = temp.path().join("other-agy");
+                std::fs::write(&other, "#!/bin/sh\n").unwrap();
+                write_state(json!({
+                    "session_id": session_id,
+                    "conversation_id": conversation,
+                    "transcript_path": transcript,
+                }));
+                assert!(
+                    validate_antigravity_resume_target(session_id, other.to_str().unwrap())
+                        .is_err()
+                );
+            },
         );
     }
 

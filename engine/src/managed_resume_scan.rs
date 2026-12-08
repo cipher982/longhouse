@@ -29,8 +29,9 @@ pub struct ResumeContractObservation {
 /// Retained provider contracts are machine evidence, not provider transcript
 /// state. The daemon watches these directories so a contract created or
 /// removed after startup triggers a fresh evidence projection.
-pub fn resume_contract_dirs(longhouse_home: &Path) -> [PathBuf; 6] {
+pub fn resume_contract_dirs(longhouse_home: &Path) -> [PathBuf; 7] {
     [
+        longhouse_home.join("managed-local/contracts/antigravity"),
         longhouse_home.join("managed-local/contracts/codex"),
         longhouse_home.join("managed-local/contracts/claude"),
         longhouse_home.join("managed-local/cursor-helm/binding-probes"),
@@ -58,7 +59,8 @@ pub fn scan_resume_contracts_with_process_facts(
     process_facts: Option<&HashMap<u32, ProcessFact>>,
 ) -> Vec<ResumeContractObservation> {
     let mut observations = Vec::new();
-    let validators: [(&str, Validator); 6] = [
+    let validators: [(&str, Validator); 7] = [
+        ("antigravity", validate_antigravity),
         ("codex", validate_codex),
         ("claude", validate_claude),
         ("cursor", validate_cursor),
@@ -213,6 +215,44 @@ fn validate_codex(
     let provider_session_id = nonempty(state.get("thread_id")).ok_or("provider_state_missing")?;
     let thread_path = nonempty(state.get("thread_path")).ok_or("provider_state_missing")?;
     if !Path::new(&thread_path).is_file() {
+        return Err("provider_state_missing");
+    }
+    Ok((provider_session_id, cwd))
+}
+
+/// `longhouse antigravity` writes the contract; the hook state it points at
+/// holds the conversation id agy resumes by (`agy --conversation <full id>`).
+fn validate_antigravity(
+    path: &Path,
+    session_id: &str,
+    value: &Value,
+    _context: &mut ScanContext<'_>,
+) -> Result<(String, String), &'static str> {
+    validate_common(value, session_id, "antigravity", 1)?;
+    let cwd = valid_directory(value.pointer("/workspace/canonical_cwd"))?;
+    valid_file(value.pointer("/provider_binary/path"))?;
+    let state_path = value
+        .pointer("/control/state_path")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .ok_or("provider_state_missing")?;
+    let longhouse_home = path.ancestors().nth(4).ok_or("contract_invalid")?;
+    if !canonical_path_is_within(&state_path, longhouse_home) {
+        return Err("contract_invalid");
+    }
+    let state: Value = fs::read(&state_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or("provider_state_missing")?;
+    if state.get("session_id").and_then(Value::as_str) != Some(session_id) {
+        return Err("contract_invalid");
+    }
+    // A short prefix silently starts a new conversation, so only a full id resumes.
+    let provider_session_id = nonempty(state.get("conversation_id"))
+        .filter(|value| Uuid::parse_str(value).is_ok())
+        .ok_or("provider_state_missing")?;
+    let transcript = nonempty(state.get("transcript_path")).ok_or("provider_state_missing")?;
+    if !Path::new(&transcript).is_file() {
         return Err("provider_state_missing");
     }
     Ok((provider_session_id, cwd))
@@ -609,8 +649,39 @@ mod tests {
             }),
         );
 
+        let antigravity_id = "55555555-5555-4555-8555-555555555555";
+        let conversation = "66666666-6666-4666-8666-666666666666";
+        let agy_transcript = root.path().join("transcript_full.jsonl");
+        fs::write(&agy_transcript, b"{}").unwrap();
+        let agy_state_dir = root.path().join("managed-local/antigravity/sessions");
+        fs::create_dir_all(&agy_state_dir).unwrap();
+        let agy_state = agy_state_dir.join(format!("{antigravity_id}.json"));
+        fs::write(
+            &agy_state,
+            serde_json::to_vec(&json!({
+                "session_id": antigravity_id,
+                "conversation_id": conversation,
+                "transcript_path": agy_transcript,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        write_contract(
+            root.path(),
+            "managed-local/contracts/antigravity",
+            antigravity_id,
+            json!({
+                "schema_version": 1,
+                "provider": "antigravity",
+                "session_id": antigravity_id,
+                "workspace": {"canonical_cwd": cwd},
+                "provider_binary": {"path": binary},
+                "control": {"state_path": agy_state},
+            }),
+        );
+
         let observations = scan_resume_contracts(root.path(), Utc::now());
-        assert_eq!(observations.len(), 3);
+        assert_eq!(observations.len(), 4);
         assert!(observations
             .iter()
             .all(|item| item.contract_state == "valid"));
@@ -619,7 +690,31 @@ mod tests {
                 .iter()
                 .map(|item| item.provider.as_str())
                 .collect::<Vec<_>>(),
-            vec!["codex", "cursor", "opencode"]
+            vec!["antigravity", "codex", "cursor", "opencode"]
+        );
+        let agy = &observations[0];
+        assert_eq!(agy.provider_session_id.as_deref(), Some(conversation));
+
+        // A conversation id agy would read as a prefix, or a lost history, offers no Resume.
+        fs::write(
+            &agy_state,
+            serde_json::to_vec(&json!({
+                "session_id": antigravity_id,
+                "conversation_id": "66666666",
+                "transcript_path": agy_transcript,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let observations = scan_resume_contracts(root.path(), Utc::now() + Duration::seconds(1));
+        let agy = observations
+            .iter()
+            .find(|item| item.provider == "antigravity")
+            .unwrap();
+        assert_eq!(agy.contract_state, "invalid");
+        assert_eq!(
+            agy.unavailable_reason.as_deref(),
+            Some("provider_state_missing")
         );
     }
 

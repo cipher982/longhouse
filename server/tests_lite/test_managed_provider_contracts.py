@@ -557,7 +557,8 @@ def test_antigravity_contract_serves_hook_send_and_acp_console_turns():
         "can_interrupt": 1,
         "can_terminate": 1,
         "can_tail_output": 1,
-        "can_resume": 0,
+        # Helm resumes its own conversation (`agy --conversation <full id>`).
+        "can_resume": 1,
     }
 
 

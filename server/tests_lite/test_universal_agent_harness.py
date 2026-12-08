@@ -2052,11 +2052,10 @@ def test_resume_reattach_uses_claude_command_shape_and_types_antigravity_as_work
         )
     )
 
-    # Claude passes; Antigravity reattach is unfinished Longhouse work, so the
-    # run is Yellow. It read Green until 2026-08-20, when reattach was typed as
-    # an upstream absence against a 1.1.5 observation. `agy --conversation <id>`
-    # resumes an existing conversation with intact history, so the surface is
-    # there and the absence was the stale part.
+    # Claude passes; Antigravity declares reattach (Helm resumes through
+    # `agy --conversation <full id>`, proven by antigravity_helm_cold_resume),
+    # but this hermetic harness has no Antigravity command-shape adapter, so
+    # the run stays Yellow on the adapter gap, not on a product gap.
     assert payload["verdict"] == "yellow"
     assert {result["provider"] for result in payload["results"]} == {"claude", "antigravity"}
     by_provider = {result["provider"]: result for result in payload["results"]}
@@ -2075,12 +2074,9 @@ def test_resume_reattach_uses_claude_command_shape_and_types_antigravity_as_work
         "uses_resume_flag": True,
     }
     assert Path(claude["data"]["raw_resume_command_path"]).is_file()
-    # Antigravity's reattach surface exists upstream and Longhouse has not built
-    # the path, so this is unfinished work and must hold the verdict at Yellow.
     antigravity = by_provider["antigravity"]
     assert antigravity["status"] == "unsupported_gap"
-    assert antigravity["failure_code"] == "resume_reattach_unsupported"
-    assert antigravity["data"]["disposition"] == "not_implemented"
+    assert antigravity["failure_code"] == "resume_reattach_adapter_missing"
 
 
 def test_antigravity_separates_unfinished_work_from_an_answerable_pause(tmp_path: Path) -> None:
@@ -2109,8 +2105,7 @@ def test_antigravity_separates_unfinished_work_from_an_answerable_pause(tmp_path
 
     resume = by_scenario["resume_reattach"]
     assert resume["status"] == "unsupported_gap"
-    assert resume["failure_code"] == "resume_reattach_unsupported"
-    assert resume["data"]["disposition"] == "not_implemented"
+    assert resume["failure_code"] == "resume_reattach_adapter_missing"
 
     # Answering a pause is implemented: a Console agy that declares no
     # elicitation support cancels ask_question and prints it as chat, so the

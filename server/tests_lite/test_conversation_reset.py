@@ -136,7 +136,9 @@ def test_generated_fake_harness_runs_reset_for_every_provider(tmp_path: Path) ->
         assert (tmp_path / "evidence" / provider / "conversation_reset" / "observations" / "conversation_reset.json").is_file()
 
 
-def test_reset_resume_is_not_applicable_for_antigravity(tmp_path: Path) -> None:
+def test_reset_resume_runs_for_antigravity_now_that_it_resumes(tmp_path: Path) -> None:
+    # Antigravity Helm resumes its own conversation (`agy --conversation <full id>`), so the reset-then-resume
+    # scenario applies to it like the other resuming providers.
     build_root = tmp_path / "builds" / "antigravity"
     build_root.mkdir(parents=True)
     result = run_scenario(
@@ -145,7 +147,7 @@ def test_reset_resume_is_not_applicable_for_antigravity(tmp_path: Path) -> None:
         evidence_root=tmp_path / "evidence",
     )
 
-    assert result.status == "not_applicable"
+    assert result.status == "pass"
     assert result.failure_code is None
 
 
