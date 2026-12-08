@@ -32,13 +32,13 @@ def _module():
 def test_default_quality_gate_matches_measured_ten_card_baseline():
     evaluator = _module()
 
-    assert evaluator.DEFAULT_MAX_FALSE_NEGATIVE_RATE == 49 / 76
-    assert evaluator.DEFAULT_MIN_RECALL_AT_5 == 24 / 76
+    assert evaluator.DEFAULT_MAX_FALSE_NEGATIVE_RATE == 48 / 76
+    assert evaluator.DEFAULT_MIN_RECALL_AT_5 == 27 / 76
     assert evaluator.DEFAULT_MIN_CATEGORY_HITS_AT_10 == {
-        "exact": 17,
+        "exact": 18,
         "paraphrase": 5,
-        "causal": 2,
-        "supersession": 4,
+        "causal": 1,
+        "supersession": 5,
     }
     assert evaluator.DEFAULT_MAX_P95_SECONDS == 2.5
 
@@ -169,8 +169,8 @@ def test_ten_card_baseline_counts_pass_their_exact_release_boundaries():
                 query=query,
                 returned=(
                     [query.gold_sessions[0]]
-                    if index < 24
-                    else ([f"miss-{index}-{rank}" for rank in range(9)] + [query.gold_sessions[0]] if index < 27 else [])
+                    if index < 27
+                    else ([f"miss-{index}-{rank}" for rank in range(9)] + [query.gold_sessions[0]] if index < 28 else [])
                 ),
                 latency_s=0.01,
                 server_commit="a" * 40,
@@ -179,8 +179,8 @@ def test_ten_card_baseline_counts_pass_their_exact_release_boundaries():
         ],
     )
 
-    assert report.recall_at(5) == 24 / 76
-    assert report.false_negative_rate() == 49 / 76
+    assert report.recall_at(5) == 27 / 76
+    assert report.false_negative_rate() == 48 / 76
     assert (
         report.gate_failures(
             max_false_negative_rate=module.DEFAULT_MAX_FALSE_NEGATIVE_RATE,

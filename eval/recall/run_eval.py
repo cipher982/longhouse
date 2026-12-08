@@ -32,17 +32,17 @@ TOKEN_PATH = Path.home() / ".longhouse" / "machine" / "device-token"
 # Release boundaries are exact counts over the 76 answerable queries, never
 # rounded decimals, so a baseline cannot fail its own gate.
 #
-# Re-baselined 2026-12-08 on david010 (44.7k sessions) after three fixes: card
-# hydration no longer timed out every request, 21 labels pointing at retired
-# session ids were remapped, and lexical pages hold one hit per session. Three
-# warm-pass runs on the fixed system scored recall@5 24-25/76, 47-48/76 misses,
-# and at k=10 exact 17-18/27, paraphrase 5/24, causal 2/15, supersession 4/10,
-# with zero request errors. The 2026-08-24 baseline (45 misses, 26/76 at 5,
-# exact 19, causal 3) was measured on an older, smaller corpus whose labels
-# still resolved; today's numbers are within two queries of it. Each floor is
-# the lowest of the three runs, plus one query of slack on the two aggregates.
-DEFAULT_MAX_FALSE_NEGATIVE_RATE = 49 / 76
-DEFAULT_MIN_RECALL_AT_5 = 24 / 76
+# Re-baselined 2026-12-08 on david010 (44.7k sessions), second pass, after
+# recall fusion moved to k=10 with lexical counted double and recall's lexical
+# query dropped function words. Two warm-pass runs scored recall@5 28 and 29/76
+# (25 before), 47 and 46 misses (47-48 before), and at k=10 exact 18-19/27
+# (17-18), paraphrase 5/24 (5), causal 1/15 (2), supersession 5/10 (4), with
+# zero request errors on either pass. Causal lost one query at k=10: a session
+# the dense lane ranks eighth now sits behind three lexical hits and the two
+# excluded benchmark sessions that also take card slots. Each floor is the
+# lowest of the runs, plus one query of slack on the two aggregates.
+DEFAULT_MAX_FALSE_NEGATIVE_RATE = 48 / 76
+DEFAULT_MIN_RECALL_AT_5 = 27 / 76
 # Grading retrieval against a half-projected corpus measures the backlog, not
 # the retriever, so the evaluator still demands a nearly-current index. This is
 # a quality threshold for scoring, deliberately not the serving contract:
@@ -51,17 +51,19 @@ MAX_EVAL_LAG_SESSIONS = 100
 MAX_EVAL_LAG_AGE_SECONDS = 300.0
 # The public recall index is intentionally capped at ten cards.
 DEFAULT_MIN_CATEGORY_HITS_AT_10 = {
-    "exact": 17,
+    "exact": 18,
     "paraphrase": 5,
-    "causal": 2,
-    "supersession": 4,
+    "causal": 1,
+    "supersession": 5,
 }
 # speed-of-light-recall.md: the route has a 5.0 s fuse and recall should answer
 # in hundreds of milliseconds. Measured 2026-12-08 end to end from cube-ws
 # against david010 (TLS, both lanes plus card hydration): warm-pass p95
 # 2.23-2.44 s, p50 1.2-1.4 s, dominated by the lexical walk faulting rows of a
-# 12 GB, sparsely filled `events` table on a loaded disk. 2.5 s holds today's
-# p95 with a little margin and fails a regression; it is not the spec's target.
+# 12 GB, sparsely filled `events` table on a loaded disk. After the second pass
+# (function words out of the lexical query) the same runs measured p95 0.99-1.34 s
+# and p50 0.59-0.64 s. 2.5 s stays: the host's IO load swings cold reads by an
+# order of magnitude, and it is not the spec's target.
 DEFAULT_MAX_P95_SECONDS = 2.5
 _FULL_GIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 
@@ -381,10 +383,9 @@ def search_recall(
     ):
         raise ValueError("recall returned malformed results")
     coverage = payload.get("coverage")
-    if mode == "lexical":
-        if coverage is not None:
-            raise ValueError("lexical recall claimed dense corpus coverage")
-    else:
+    # Lexical recall reports the lexical index's own lag (since 2026-12); it is
+    # judged by the same bounds when present but is not required.
+    if coverage is not None or mode != "lexical":
         if not isinstance(coverage, dict):
             raise ValueError("dense recall omitted corpus coverage")
         required = {

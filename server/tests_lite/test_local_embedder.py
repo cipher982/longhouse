@@ -289,3 +289,26 @@ def test_query_session_never_waits_for_a_document_pass():
     finally:
         release_document.set()
         document_thread.join(2)
+
+
+def test_startup_connects_a_shared_embedder_but_leaves_a_local_model_for_first_use(monkeypatch):
+    """The first query after a restart must not be the one that connects."""
+
+    from types import SimpleNamespace
+
+    from zerg import lifespan
+    from zerg.services import embeddings_v2_projector
+    import zerg.services.local_embedder as local_embedder_module
+
+    requested: list[int] = []
+    monkeypatch.setattr(embeddings_v2_projector, "start_embeddings_v2_projector", lambda: True)
+    monkeypatch.setattr(local_embedder_module, "request_local_embedder_initialization", lambda: requested.append(1))
+    monkeypatch.delenv("LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED", raising=False)
+
+    monkeypatch.delenv("LONGHOUSE_EMBEDDER_URL", raising=False)
+    lifespan._start_local_embedding_projector(SimpleNamespace(state=SimpleNamespace()))
+    assert requested == []
+
+    monkeypatch.setenv("LONGHOUSE_EMBEDDER_URL", "unix:///run/longhouse-embedd/embedd.sock")
+    lifespan._start_local_embedding_projector(SimpleNamespace(state=SimpleNamespace()))
+    assert requested == [1]

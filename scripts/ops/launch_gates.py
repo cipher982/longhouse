@@ -70,12 +70,12 @@ IMPORT_BENCH_MACHINE_ID = "8e447278-31b2-42e2-9518-3713dc9ef6cc"
 # room for a slower runner, not for the 865 ms spinner it replaced.
 COLD_OPEN_BUDGET_MS = {"header": 250, "firstRow": 1500}
 # The recall eval (eval/recall) against dogfood, scored on its warm pass, held here so a later change to the
-# evaluator's own defaults cannot loosen launch. Floors re-baselined 2026-12-08 after the hydration, label and
-# one-hit-per-session fixes: three runs scored recall@5 24-25/76 and 47-48/76 misses with zero errors, warm p95
-# 2.2-2.4 s. Launch takes the evaluator's floors (24/76, at most 49/76 misses, p95 2.5 s); the receipt rounds
-# to three decimals, hence 0.315 and 0.645.
-RECALL_LAUNCH_MIN = {"recall_at_5": 0.315}
-RECALL_LAUNCH_MAX = {"false_negative_rate": 0.645, "p95_s": 2.5}
+# evaluator's own defaults cannot loosen launch. Floors raised 2026-12-08 after the fusion and lexical-query
+# change: two runs scored recall@5 28-29/76 and 46-47/76 misses with zero errors, warm p95 0.99-1.34 s. Launch
+# takes the evaluator's floors (27/76, at most 48/76 misses, p95 2.5 s); the receipt rounds to three decimals,
+# hence 0.355 and 0.632.
+RECALL_LAUNCH_MIN = {"recall_at_5": 0.355}
+RECALL_LAUNCH_MAX = {"false_negative_rate": 0.632, "p95_s": 2.5}
 
 
 # --------------------------------------------------------------------------------------------------------------------

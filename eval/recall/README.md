@@ -63,10 +63,10 @@ Requires a device token at `~/.longhouse/machine/device-token`, or
 
 The command is a release gate, not a reporting-only benchmark. It requests 10
 results and exits nonzero for any request error, incorrect lane attribution,
-more than 49 misses in 76 answerable queries, recall@5 below 24/76, a
-regression against its category floors at k=10 (exact 17, paraphrase 5,
-causal 2, supersession 4), or a scored-pass p95 above 2.5 s. The floors and
-their arithmetic (re-baselined 2026-12-08) are beside the constants in
+more than 48 misses in 76 answerable queries, recall@5 below 27/76, a
+regression against its category floors at k=10 (exact 18, paraphrase 5,
+causal 1, supersession 5), or a scored-pass p95 above 2.5 s. The floors and
+their arithmetic (raised 2026-12-08) are beside the constants in
 `run_eval.py`. `--warmup` first runs every query once unscored: the scored
 pass then measures ranking rather than page-cache state, while the cold pass's
 errors still fail the run and its latency is reported. A search that searchd

@@ -40,6 +40,15 @@ def _start_local_embedding_projector(app: FastAPI) -> None:
         app.state.embeddings_v2_projector_started = start_embeddings_v2_projector()
         if not app.state.embeddings_v2_projector_started:
             logger.warning("Embeddings-v2 projector is degraded; hot Runtime Host readiness is unaffected")
+        from zerg.services.local_embedder import configured_remote_embedder_url
+        from zerg.services.local_embedder import request_local_embedder_initialization
+
+        # A shared daemon costs one health check to connect, so connect now. Left
+        # to the first query, that query's dense lane failed "not loaded" on
+        # every restart (david010, 2026-12-08). A local model still loads on
+        # first use: it is a 600 MB download.
+        if configured_remote_embedder_url():
+            request_local_embedder_initialization()
     except Exception:
         app.state.embeddings_v2_projector_started = False
         logger.exception("Failed to start embeddings-v2 projector (non-fatal)")
