@@ -1,5 +1,5 @@
 {
-  "event_count": 22,
+  "event_count": 23,
   "events": [
     {
       "kind": "event",
@@ -188,6 +188,15 @@
       "item": {
         "phase": "final",
         "phase_source": "derived"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_turn_end",
+      "item": {
+        "end_reason": "completed",
+        "kind": "turn_end"
       }
     }
   ]

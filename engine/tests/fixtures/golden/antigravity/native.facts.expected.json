@@ -1,5 +1,5 @@
 {
-  "fact_count": 6,
+  "fact_count": 8,
   "facts": [
     {
       "kind": "step.usage",
@@ -23,6 +23,15 @@
         "input_tokens": 2633,
         "model": "gemini-3.6-flash-low",
         "output_tokens": 51
+      }
+    },
+    {
+      "kind": "turn.end",
+      "at": "2026-11-14T22:01:22Z",
+      "source_offset": 1208,
+      "payload": {
+        "outcome": "completed",
+        "source": "antigravity_planner"
       }
     },
     {
@@ -68,6 +77,15 @@
       "payload": {
         "post_tokens": 700,
         "pre_tokens": 13100
+      }
+    },
+    {
+      "kind": "turn.end",
+      "at": "2026-11-14T22:04:02Z",
+      "source_offset": 3080,
+      "payload": {
+        "outcome": "interrupted",
+        "source": "antigravity_planner"
       }
     }
   ]

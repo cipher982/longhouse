@@ -1,5 +1,5 @@
 {
-  "event_count": 10,
+  "event_count": 13,
   "events": [
     {
       "kind": "event",
@@ -55,6 +55,15 @@
     },
     {
       "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_turn_end",
+      "item": {
+        "end_reason": "completed",
+        "kind": "turn_end"
+      }
+    },
+    {
+      "kind": "event",
       "role": "assistant",
       "raw_type": "antigravity_tool_call",
       "tool_name": "INVOKE_SUBAGENT",
@@ -79,6 +88,21 @@
       "role": "system",
       "raw_type": "antigravity_system",
       "content_text": "# Resuming from a compaction\n\nYou are continuing work on the task described above."
+    },
+    {
+      "kind": "event",
+      "role": "user",
+      "raw_type": "antigravity_user",
+      "content_text": "List the files, then summarise them."
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_turn_end",
+      "item": {
+        "end_reason": "interrupted",
+        "kind": "turn_end"
+      }
     }
   ]
 }

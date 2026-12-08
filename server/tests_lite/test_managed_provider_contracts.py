@@ -1276,9 +1276,10 @@ def test_outstanding_factory_work_names_unprojected_transcript_signals():
         ("codex", "transcript_signal:input.queue"),
         ("claude", "transcript_signal:delegation.workflow"),
         ("claude", "transcript_signal:delegation.peer_message"),
-        ("antigravity", "transcript_signal:turn.end"),
+        ("antigravity", "transcript_signal:session.goal"),
     }
     assert all(row["owner_action"] for row in rows), "every open signal names the work that closes it"
+    assert ("antigravity", "transcript_signal:turn.end") not in {(row["provider"], row["operation"]) for row in rows}
     for provider in ("claude", "codex"):
         assert not any(
             row["provider"] == provider

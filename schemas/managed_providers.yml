@@ -2289,11 +2289,11 @@ providers:
       canary: antigravity_orchestration_signals
       trigger: turn_end
     turn.end:
-      disposition: not_implemented
-      raw_source: "no transcript record; Helm Stop hook terminationReason and Console ACP prompt stopReason are live control signals, not stored raw"
+      disposition: implemented
+      raw_source: "PLANNER_RESPONSE.status (DONE with an answer and no tool_calls: completed; CANCELED: interrupted). No dedicated record; a turn that runs out of model retries, or a Helm interrupt landing after a tool call, writes no end"
+      fixture: engine/tests/fixtures/golden/antigravity/native.jsonl
       canary: antigravity_orchestration_signals
       trigger: turn_end
-      owner_action: "capture the Stop hook terminationReason (Helm) and the ACP stopReason (Console) into the raw stream as a witnessed record so the host normalizer can emit the turn end"
     tool.intent:
       disposition: implemented
       raw_source: "PLANNER_RESPONSE.tool_calls[].args.toolSummary"

@@ -695,6 +695,9 @@ fn golden_antigravity_items() {
         serde_json::json!({"phase": "final", "phase_source": "derived"}),
         serde_json::json!({"kind": "reasoning", "visibility": "full"}),
         serde_json::json!({"intent": "Sleep 6 seconds"}),
+        // A finished answer-only planner ends its turn; a CANCELED one was stopped.
+        serde_json::json!({"kind": "turn_end", "end_reason": "completed"}),
+        serde_json::json!({"kind": "turn_end", "end_reason": "interrupted"}),
     ] {
         assert!(has_item(&snapshot, expected.clone()), "missing {expected}");
     }

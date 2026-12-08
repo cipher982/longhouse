@@ -1053,10 +1053,17 @@ fn apply_antigravity_child(
     };
     // The batch ends in the child's answer: a planner step that called no
     // tool. A batch ending in a call, a result or a swarm wait is work still
-    // under way, as far as this batch can say.
-    let answered = last.role == Role::Assistant
-        && last.tool_call_id.is_none()
-        && last.item.phase == Some(Phase::Final);
+    // under way, as far as this batch can say. The answer's record also yields
+    // its turn end, so look at every event of that last record.
+    let answered = result
+        .events
+        .iter()
+        .filter(|event| event.source_offset == last.source_offset)
+        .any(|event| {
+            event.role == Role::Assistant
+                && event.tool_call_id.is_none()
+                && event.item.phase == Some(Phase::Final)
+        });
     let mut fields = serde_json::Map::new();
     if let Some(agent_type) = child.agent_type() {
         fields.insert("agent_type".to_string(), Value::from(agent_type));
@@ -6878,6 +6885,34 @@ fn antigravity_status(obj: &RawLine) -> Option<&str> {
     obj.status.as_ref().and_then(Value::as_str).map(str::trim)
 }
 
+/// Antigravity writes no turn-end record; its planner step says it. agy's loop
+/// calls the model until a response calls no tool, so a finished (`DONE`)
+/// planner with an answer and no tool calls is the turn's last step, and a
+/// planner the user or Longhouse stopped is written `CANCELED`. Across 411 real
+/// transcripts (agy 1.5.x, 2026-12-07) every finished answer-only planner was
+/// followed by idle and then a new input; the three exceptions were older steps
+/// written again, which `max_step` already skips. An empty `DONE` planner is a model output error agy retries, not an end. A
+/// turn that runs out of model retries, or that a Helm interrupt stops after
+/// its tool call, writes nothing that ends it.
+fn antigravity_turn_end(obj: &RawLine) -> Option<EndReason> {
+    match antigravity_status(obj)? {
+        "CANCELED" => Some(EndReason::Interrupted),
+        "DONE" => {
+            let answered = obj
+                .content
+                .as_ref()
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty());
+            let calls_tools = obj
+                .tool_calls
+                .as_ref()
+                .is_some_and(|calls| !calls.is_empty());
+            (answered && !calls_tools).then_some(EndReason::Completed)
+        }
+        _ => None,
+    }
+}
+
 /// `Tool is running as a background task with task id: <conversation>/task-N`:
 /// the handle a backgrounded `run_command` or `schedule` returns. `task-N` is
 /// the step index of this very record, and every later notice, poll and kill
@@ -7697,6 +7732,35 @@ fn extract_antigravity_record(
             next_result_step: obj.step_index.map(|step| step + 1),
             ..AntigravityPending::default()
         };
+    }
+
+    if event_type == "PLANNER_RESPONSE" && source == "MODEL" {
+        if let Some(reason) = antigravity_turn_end(obj) {
+            let outcome = match reason {
+                EndReason::Interrupted => "interrupted",
+                _ => "completed",
+            };
+            push_bounded_provider_fact(
+                facts,
+                "turn.end",
+                timestamp,
+                line_offset,
+                json!({ "outcome": outcome, "source": "antigravity_planner" }),
+            );
+            events.push(turn_end_event(
+                antigravity_uuid(obj, line_offset, "turn-end"),
+                None,
+                session_id,
+                timestamp,
+                line_offset,
+                (!emitted_raw_line).then(|| {
+                    emitted_raw_line = true;
+                    raw_line.to_string()
+                }),
+                reason,
+                "antigravity_turn_end",
+            ));
+        }
     }
 
     // Update call/result pairing state for THIS record, independent of whether it
