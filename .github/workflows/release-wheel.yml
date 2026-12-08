@@ -1,0 +1,64 @@
+name: Build Release Wheel
+
+# Cut Release dispatches this on the tag while the GitHub release is still a draft: it builds the `longhouse` wheel and
+# attaches it to the draft, so `cut_release.py verify` sees it with the other assets before the release is published.
+# The PyPI upload is publish.yml, which Cut Release runs only after the release is verified and published
+# (scripts/ops/cut_release.py). This job holds no PyPI environment or id-token.
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Existing git tag to build from (for example v0.1.5)"
+        required: true
+        type: string
+
+jobs:
+  build:
+    timeout-minutes: 30
+    runs-on: ci-fast
+    env:
+      RELEASE_TAG: ${{ inputs.tag_name }}
+    permissions:
+      contents: write  # attach the wheel to the draft release
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: Build frontend
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4.2.0
+        with:
+          version: "0.13.13"  # explicit: no "latest" lookup on the network (see the terminal-truth action)
+
+      # A dispatched run (Cut Release dispatches this one) runs on a branch ref; the identity is the tag's.
+      - name: Generate build identity
+        run: env -u GITHUB_SHA GITHUB_REF="refs/tags/${RELEASE_TAG}" python3 scripts/build/generate_build_identity.py
+
+      # The tag is the release version; main's manifests are not bumped first (RELEASE.md).
+      - name: Stamp the release version
+        run: python3 scripts/build/stamp_release_version.py "$RELEASE_TAG"
+
+      - name: Build package
+        working-directory: server
+        run: uv build --wheel
+
+      - name: Verify wheel archive
+        run: python3 scripts/qa/check-wheel.py server/dist/longhouse-*.whl
+
+      - name: Attach the wheel to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          WHEEL=$(find server/dist -maxdepth 1 -name 'longhouse-*.whl' | head -1)
+          gh release upload "$RELEASE_TAG" "$WHEEL" --clobber

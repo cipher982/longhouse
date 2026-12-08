@@ -44,7 +44,7 @@ on:
       - "scripts/build/resolve-swift-product-path.sh"
   # No `release` trigger: that run started with the release, waited 15 min for artifacts that notarization can
   # hold back for hours, and failed v0.1.87's verification while everything published fine. Cut Release
-  # dispatches the release check (release_tag) after local-runtime-release.yml and publish.yml have succeeded.
+  # dispatches the release check (release_tag) after the release is published and publish.yml has put its wheel on PyPI.
   workflow_dispatch:
     inputs:
       release_tag:

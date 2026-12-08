@@ -1,99 +1,46 @@
 name: Publish to PyPI
 
-# Cut Release dispatches this on the tag while the GitHub release is still a draft; it never runs on a published
-# release, which is immutable (scripts/ops/cut_release.py).
+# Cut Release dispatches this only after the GitHub release is verified (every asset, the checksum signature,
+# notarization) and published. Until 2026-12-08 the upload ran while the release was still a draft, so a failed
+# verify left PyPI ahead of GitHub: v0.1.96 reached PyPI while its GitHub release stayed a draft that could never
+# publish. Build Release Wheel (release-wheel.yml) builds the wheel and attaches it to the draft; this job only
+# downloads that wheel from the published release, which is immutable, and uploads it. It runs no repository code,
+# so the pypi environment and its id-token (PyPI trusted publishing is bound to this file) never meet a checkout.
 on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Existing git tag to publish from (for example v0.1.5)"
+        description: "Published release tag to upload the wheel of (for example v0.1.5)"
         required: true
         type: string
 
-# Two jobs so the pypi environment (and the id-token that PyPI trusted publishing accepts) never runs repository
-# code: build checks out the tag, builds and checks the wheel and attaches it to the draft release, with neither;
-# publish has both and only downloads that wheel, checks it is the one build made, and uploads it to PyPI.
 jobs:
-  build:
-    timeout-minutes: 30
-    runs-on: ci-fast
-    env:
-      RELEASE_TAG: ${{ inputs.tag_name }}
-    permissions:
-      contents: write  # attach the wheel to the draft release
-    outputs:
-      wheel: ${{ steps.wheel.outputs.name }}
-      sha256: ${{ steps.wheel.outputs.sha256 }}
-
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ env.RELEASE_TAG }}
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-
-      - name: Build frontend
-        working-directory: web
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4.2.0
-        with:
-          version: "0.13.13"  # explicit: no "latest" lookup on the network (see the terminal-truth action)
-
-      # A dispatched run (Cut Release dispatches this one) runs on a branch ref; the identity is the tag's.
-      - name: Generate build identity
-        run: env -u GITHUB_SHA GITHUB_REF="refs/tags/${RELEASE_TAG}" python3 scripts/build/generate_build_identity.py
-
-      # The tag is the release version; main's manifests are not bumped first (RELEASE.md).
-      - name: Stamp the release version
-        run: python3 scripts/build/stamp_release_version.py "$RELEASE_TAG"
-
-      - name: Build package
-        working-directory: server
-        run: uv build --wheel
-
-      - name: Verify wheel archive
-        run: python3 scripts/qa/check-wheel.py server/dist/longhouse-*.whl
-
-      - name: Attach the wheel to the draft release
-        id: wheel
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          WHEEL=$(find server/dist -maxdepth 1 -name 'longhouse-*.whl' | head -1)
-          gh release upload "$RELEASE_TAG" "$WHEEL" --clobber
-          echo "name=$(basename "$WHEEL")" >> "$GITHUB_OUTPUT"
-          echo "sha256=$(sha256sum "$WHEEL" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
   publish:
-    needs: build
     timeout-minutes: 15
     runs-on: ci-fast
     environment: pypi
     env:
       RELEASE_TAG: ${{ inputs.tag_name }}
-      WHEEL: ${{ needs.build.outputs.wheel }}
-      WHEEL_SHA256: ${{ needs.build.outputs.sha256 }}
     permissions:
-      contents: write  # read the draft release (drafts are visible only with push access)
+      contents: read  # read the published release
       id-token: write  # PyPI trusted publishing
 
     steps:
       # No checkout: this job runs no repository code.
-      - name: Download the wheel the build job made
+      - name: Download the wheel from the published, immutable release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          state="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq '"\(.draft) \(.immutable)"')"
+          if [ "$state" != "false true" ]; then
+            echo "::error::$RELEASE_TAG is not a published, immutable release (draft immutable: $state); PyPI waits for GitHub"
+            exit 1
+          fi
+          wheel="longhouse-${RELEASE_TAG#v}-py3-none-any.whl"
           mkdir -p dist
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$WHEEL" --dir dist
-          echo "$WHEEL_SHA256  dist/$WHEEL" | sha256sum --strict --check
-          [ "$(find dist -type f | wc -l)" = 1 ]
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$wheel" --dir dist
+          [ "$(find dist -type f | wc -l)" = 1 ] && [ -f "dist/$wheel" ]
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2

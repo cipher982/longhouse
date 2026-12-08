@@ -5,8 +5,9 @@ name: Cut Release
 # holds each step and its reasons.
 #
 #   plan ──> release: pin the candidate ─> CI, Release, Launch Gate and the canary for that exact commit
-#                     ─> tag + GitHub release ─> publish.yml and local-runtime-release.yml (dispatched: a release
-#                        made with this run's token fires no `release` event) ─> assets and notarization
+#                     ─> tag + draft GitHub release ─> release-wheel.yml and local-runtime-release.yml (dispatched: a
+#                        release made with this run's token fires no `release` event) ─> assets and notarization
+#                     ─> publish the GitHub release ─> publish.yml (PyPI), only now
 #                     ─> Launch Gate install check of the published release ─> Machine Agent upgrade check
 #                        (previous stable -> candidate on macOS and Linux runners) ─> launch readiness
 #                     ─> "Record released version X" on main
@@ -200,6 +201,15 @@ jobs:
       - name: Publish the release
         if: env.DRY_RUN != 'true'
         run: python3 scripts/ops/cut_release.py finalize --version "$VERSION"
+
+      # PyPI only after GitHub: a verify failure must not leave a PyPI version with no GitHub release (v0.1.96).
+      - name: Upload the wheel to PyPI
+        if: env.DRY_RUN != 'true'
+        run: |
+          set -euo pipefail
+          args=(pypi --version "$VERSION")
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || args+=(--rerun-failed)
+          python3 scripts/ops/cut_release.py "${args[@]}"
 
       # Launch Gate's install and upgrade check against the published release, started only now that every
       # artifact exists (on the `release` event it gave up while notarization ran, v0.1.87).

@@ -7,7 +7,7 @@ stamps the tag's version into its own checkout right before it builds:
 
     python3 scripts/build/stamp_release_version.py v0.1.90
 
-`publish.yml` and `local-runtime-release.yml` run it after `generate_build_identity.py`, so the
+`release-wheel.yml` and `local-runtime-release.yml` run it after `generate_build_identity.py`, so the
 identity stays clean (the stamped files are the build's, not the commit's). After a release has
 shipped, the Cut Release workflow runs it on a fresh main and pushes the result as
 "Record released version X", so development builds, the hosted runtime and the iOS app report

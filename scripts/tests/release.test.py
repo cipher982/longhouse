@@ -373,7 +373,7 @@ def test_the_pre_release_gate_is_the_one_the_laptop_release_used() -> None:
 
 
 def test_release_builds_stamp_the_tags_version_after_the_identity() -> None:
-    for name, count in (("publish.yml", 1), ("local-runtime-release.yml", 3)):
+    for name, count in (("release-wheel.yml", 1), ("local-runtime-release.yml", 3)):
         text = (ROOT / ".github" / "workflows" / name).read_text()
         assert text.count('stamp_release_version.py "$RELEASE_TAG"') == count, name
         for identity, stamp in zip(re.finditer("generate_build_identity.py", text), re.finditer("stamp_release_version.py", text)):
@@ -447,20 +447,22 @@ def test_a_release_is_a_draft_until_every_asset_is_signed_and_verified() -> None
 
 def test_the_release_workflows_never_upload_to_a_published_release() -> None:
     workflows = ROOT / ".github" / "workflows"
-    for name in ("publish.yml", "local-runtime-release.yml"):
+    for name in ("release-wheel.yml", "publish.yml", "local-runtime-release.yml"):
         text = (workflows / name).read_text(encoding="utf-8")
         triggers = "\n" + text.split("\non:\n", 1)[1].split("\njobs:", 1)[0]
-        assert "\n  release:" not in triggers, name  # only Cut Release starts them, on the draft
+        assert "\n  release:" not in triggers, name  # only Cut Release starts them
+    wheel = (workflows / "release-wheel.yml").read_text(encoding="utf-8")
+    assert "bun install --frozen-lockfile" in wheel and 'gh release upload "$RELEASE_TAG"' in wheel
+    wheel_jobs = wheel.split("\njobs:", 1)[1]
+    assert "environment:" not in wheel_jobs and "id-token" not in wheel_jobs and "pypi" not in wheel_jobs.lower()
+    # The pypi environment and its id-token never run repository code, and upload only a published, immutable
+    # release's own wheel.
     publish = (workflows / "publish.yml").read_text(encoding="utf-8")
     assert "github.event.release" not in publish
-    assert "bun install --frozen-lockfile" in publish
-    # The pypi environment and its id-token never run repository code: build has neither, publish has no checkout.
-    build_job = publish[publish.index("  build:"):publish.index("  publish:")]
-    publish_job = publish[publish.index("  publish:"):]
-    assert "environment:" not in build_job and "id-token" not in build_job
-    assert "environment: pypi" in publish_job and "id-token: write" in publish_job
-    assert "actions/checkout" not in publish_job and "run: python" not in publish_job and "uv " not in publish_job
-    assert "sha256sum --strict --check" in publish_job
+    assert "environment: pypi" in publish and "id-token: write" in publish
+    assert "actions/checkout" not in publish and "run: python" not in publish and "uv " not in publish
+    assert '!= "false true"' in publish and "releases/tags/$RELEASE_TAG" in publish
+    assert "gh release upload" not in publish
     runtime = (workflows / "local-runtime-release.yml").read_text(encoding="utf-8")
     assert "verify-install-from-release" not in runtime
     sign = runtime[runtime.index("  sign-checksums:"):]
@@ -570,6 +572,38 @@ def test_the_candidate_gets_a_ci_run_no_main_push_can_cancel() -> None:
     # The workflow asks for it right after pinning the candidate branch.
     workflow = (ROOT / ".github" / "workflows" / "cut-release.yml").read_text(encoding="utf-8")
     assert workflow.index('cut_release.py ci --sha "$SHA" --ref "$CANDIDATE_REF"') < workflow.index("launch-readiness.py")
+
+
+def test_pypi_gets_the_wheel_only_after_github_publishes_the_release() -> None:
+    """v0.1.96 reached PyPI while its GitHub release stayed a draft that verify refused to publish."""
+    workflow = (ROOT / ".github" / "workflows" / "cut-release.yml").read_text(encoding="utf-8")
+    steps = [name.strip() for name in re.findall(r"^      - name: (.+)$", workflow, re.MULTILINE)]
+    order = [steps.index(name) for name in ("Tag, release and publish", "Verify assets, the checksum signature and notarization",
+                                            "Publish the release", "Upload the wheel to PyPI")]
+    assert order == sorted(order), steps
+    assert 'cut_release.py "${args[@]}"' in workflow and "args=(pypi --version" in workflow
+    # The build step dispatches the wheel build, never the PyPI upload.
+    assert [name for name, _, _ in cr.PUBLISH_WORKFLOWS] == ["release-wheel.yml", "local-runtime-release.yml"]
+    assert cr.PYPI_UPLOAD[0] == "publish.yml"
+
+    calls: list[str] = []
+    original_gh, original_wait = cr.gh_retry, cr.wait_for_run
+    cr.wait_for_run = lambda workflow, *args, **kwargs: calls.append(workflow)
+    try:
+        cr.gh_retry = lambda *a, **k: '{"isDraft": true}'
+        try:
+            cr.pypi("v0.1.2", rerun_failed=False)
+        except cr.Refused:
+            pass
+        else:
+            raise AssertionError("a draft release must not reach PyPI")
+        assert calls == []
+        cr.gh_retry = lambda *a, **k: '{"isDraft": false}'
+        cr.pypi("v0.1.2", rerun_failed=False)
+        assert calls == ["publish.yml"]
+    finally:
+        cr.gh_retry, cr.wait_for_run = original_gh, original_wait
+
 
 if __name__ == "__main__":
     tests = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]

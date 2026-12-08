@@ -12,7 +12,7 @@ separately to TestFlight with `make testflight`.
 
 | Tag | Workflow | Ships |
 |---|---|---|
-| `vX.Y.Z` | `cut-release.yml`, which dispatches `publish.yml`, `local-runtime-release.yml` and Launch Gate's install check | PyPI wheel, `longhouse` and `longhouse-engine` binaries, signed macOS DMG |
+| `vX.Y.Z` | `cut-release.yml`, which dispatches `release-wheel.yml`, `local-runtime-release.yml`, then (after the GitHub release is published) `publish.yml`, and Launch Gate's install check | PyPI wheel, `longhouse` and `longhouse-engine` binaries, signed macOS DMG |
 
 `vX.Y.Z` is what ships to users. The tag is the release version: main's
 manifests are not bumped before a release.
@@ -50,7 +50,7 @@ What the run does (steps and reasons in `scripts/ops/cut_release.py`):
    rerun at most twice, and a skipped Release behind a superseded CI waits for
    its cover).
 3. **Tag and release.** Pushes the tag, creates the GitHub release as a
-   draft, and dispatches `publish.yml` (PyPI wheel) and
+   draft, and dispatches `release-wheel.yml` (the `longhouse` wheel) and
    `local-runtime-release.yml` (engine and CLI binaries, signed and notarized
    DMG; notarization runs on `wisp`) on the tag. Both attach their assets to
    the draft. The last job, `sign-checksums`, checks every binary against
@@ -59,7 +59,10 @@ What the run does (steps and reasons in `scripts/ops/cut_release.py`):
 4. **Verify and publish.** Every expected asset is on the release, the
    checksums signature verifies against `config/release-signing-public-key.pem`
    and both notarization fields read `notarized`; only then is the draft
-   published. Releases are immutable once published (repository setting), so
+   published, and only after that does `publish.yml` upload the release's own
+   wheel to PyPI (it refuses a draft). Uploading earlier left v0.1.96 on PyPI
+   with no published GitHub release; in this order a failure leaves GitHub
+   ahead of PyPI, and a rerun of the PyPI step completes it. Releases are immutable once published (repository setting), so
    no asset or tag changes after this. Then Launch Gate and
    `verify-release-install.yml` install the published release (and upgrade to
    it from the previous one) on Linux and `wisp`; then launch readiness of the
