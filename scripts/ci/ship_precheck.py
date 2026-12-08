@@ -7,6 +7,9 @@ the paths the commit changed (merge-base of origin/main and the commit, never th
 
   ruff format + ruff check   changed Python under server/zerg and server/tests_lite
   rustfmt --check            changed Rust under engine/ (skipped when no rustfmt is installed)
+  normalizer closure         changed engine/ files: every `crate::` module the hosted `longhouse-normalizer` reaches is
+                             declared in engine/src/normalizer.rs (scripts/ops/normalizer_closure.py --check, a few
+                             seconds; otherwise Release's image build is the first to fail, after the push)
   public-surface scan        always (0.05 s)
   separation of duties       always: no commit in the push changes the verifier and the code it judges (CI refuses
                              it after the push, and a landed commit cannot be split)
@@ -108,6 +111,10 @@ def build_checks(tree: Path, files: list[str], run_tests: bool, mb: str, sha: st
     if rs and shutil.which("rustfmt"):
         rs_paths = [str(tree / f) for f in rs]
         checks.append(("rustfmt", lambda p=rs_paths: result(*run(["rustfmt", "--edition", "2021", "--check", *p], tree))))
+
+    if matching(files, "engine/*"):
+        closure = [sys.executable, "scripts/ops/normalizer_closure.py", "--check", sha]
+        checks.append(("normalizer closure", lambda: result(*run(closure, tree))))
 
     scan = [sys.executable, "scripts/tests/public-surface-scan.test.py"]
     checks.append(("public-surface scan", lambda: result(*run(scan, tree))))

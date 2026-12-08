@@ -12,7 +12,13 @@ modules name by #[path] or include!/include_str!, and the build inputs (Cargo.to
 Anything it cannot follow (an include with a computed path, a module file it cannot read) raises Unresolvable
 and the caller restarts. Unsure means restart.
 
-  normalizer_closure.py [REV]     print the closure for REV (default HEAD)
+missing_modules() is the cheap half of the compiler's proof: a `crate::<module>` path in a closure file that names
+no module the root declares is a build the image will fail (2026-12-07, `crate::media_upload` reached from the
+normalizer's closure broke Release's image build). It reads source only, so the ship precheck and CI run it in
+milliseconds, before any image is built.
+
+  normalizer_closure.py [REV]           print the closure for REV (default HEAD)
+  normalizer_closure.py --check [REV]   exit 1 naming each crate path the normalizer root does not declare
 """
 
 from __future__ import annotations
@@ -168,10 +174,73 @@ def closure(repo, rev: str = "HEAD") -> set[str]:
     return files
 
 
+_ROOT_ITEM = re.compile(
+    r"^(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*(?:fn|struct|enum|trait|type|const|static|mod|macro_rules!)\s+(\w+)",
+    re.M,
+)
+
+
+def _crate_paths(text: str) -> set[tuple[str, ...]]:
+    """The first two segments of every `crate::` path, including each branch of `use crate::{a, b::c}`."""
+    out: set[tuple[str, ...]] = set()
+    for m in re.finditer(r"\bcrate::", text):
+        i = m.end()
+        if text.startswith("{", i):
+            depth, j, start, items = 1, i + 1, i + 1, []
+            while j < len(text) and depth:
+                if text[j] == "{":
+                    depth += 1
+                elif text[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        items.append(text[start:j])
+                elif text[j] == "," and depth == 1:
+                    items.append(text[start:j])
+                    start = j + 1
+                j += 1
+            for item in items:
+                segs = re.findall(r"\w+", item.split("{", 1)[0])
+                if segs and segs[0] not in ("self", "super", "as"):
+                    out.add(tuple(segs[:2]))
+            continue
+        segs = re.match(r"(\w+)(?:::(\w+))?", text[i:])
+        if segs:
+            out.add(tuple(x for x in segs.groups() if x))
+    return out
+
+
+def missing_modules(repo, rev: str = "HEAD") -> list[str]:
+    """`file: crate::path` for each crate path in the closure that the normalizer root does not declare."""
+    root = _strip_comments(_git(repo, "show", f"{rev}:{ROOT_FILE}"))
+    known = set(_ROOT_ITEM.findall(root))
+    known |= {alias for alias in re.findall(r"^\s*(?:pub\s+)?use\s[^;]*\bas\s+(\w+)\s*;", root, flags=re.M)}
+    inline = {parent: set(re.findall(r"\bmod\s+(\w+)\s*;", inner)) for parent, inner in re.findall(r"^\s*(?:pub\s+)?mod\s+(\w+)\s*\{([^{}]*)\}", root, flags=re.M)}
+    problems = []
+    for f in sorted(closure(repo, rev)):
+        if not f.endswith(".rs") or f == ROOT_FILE:
+            continue
+        for path in sorted(_crate_paths(_strip_comments(_git(repo, "show", f"{rev}:{f}")))):
+            head = path[0]
+            if head not in known:
+                problems.append(f"{f}: crate::{head}")
+            elif head in inline and len(path) > 1 and path[1] not in inline[head]:
+                problems.append(f"{f}: crate::{head}::{path[1]}")
+    return list(dict.fromkeys(problems))
+
+
 def main() -> int:
-    rev = sys.argv[1] if len(sys.argv) > 1 else "HEAD"
+    args = sys.argv[1:]
+    check = bool(args) and args[0] == "--check"
+    if check:
+        args = args[1:]
+    rev = args[0] if args else "HEAD"
     repo = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
     try:
+        if check:
+            problems = missing_modules(repo, rev)
+            for problem in problems:
+                print(f"{problem}: not declared in {ROOT_FILE}; the runtime image build will fail", file=sys.stderr)
+            return 1 if problems else 0
         files = closure(repo, rev)
     except Unresolvable as exc:
         print(f"unresolvable: {exc}", file=sys.stderr)
