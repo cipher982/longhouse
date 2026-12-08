@@ -2,6 +2,12 @@
 // read to confirm the topic is really there, then the query was rewritten to omit
 // that term. This is 89 queries across three mining passes; see README.md.
 //
+// A gold is the session that holds the evidence now. When ingest moves a source
+// into another session, the old id is retired and drops out of the index, so its
+// label is remapped, not relabelled: on 2026-12-08 ten retired ids (21 labels)
+// were replaced by the session their source moved to, found by the
+// provider_session_id alias or by the session that holds the moved raw objects.
+//
 // These sessions quote this query file or its generated evaluation output. They
 // are benchmark artifacts rather than recall evidence and are excluded before
 // scoring.
@@ -10,7 +16,7 @@
 // --- exact: identifiers, flags, env vars, error strings. Lexical should ace
 // these, so they are the regression guard against dense retrieval replacing it.
 {"id": "exact-remote-launch-flag", "category": "exact", "query": "REMOTE_LAUNCH_SMOKE_ENABLED", "gold_sessions": ["82e9f3e8", "d5bcbf19"], "note": "repo variable gating the launch smoke workflow"}
-{"id": "exact-vacuum-into", "category": "exact", "query": "VACUUM INTO", "gold_sessions": ["2fa180da", "019f0ed2"], "note": "backup script comment explaining the choice"}
+{"id": "exact-vacuum-into", "category": "exact", "query": "VACUUM INTO", "gold_sessions": ["2fa180da"], "note": "backup script comment explaining the choice"}
 {"id": "exact-session-chat-backend", "category": "exact", "query": "SESSION_CHAT_BACKEND", "gold_sessions": ["019d5946", "019d6406"], "note": "hosted chat backend env var"}
 {"id": "exact-quick-check", "category": "exact", "query": "quick_check", "gold_sessions": ["c39dd291", "019d3b55"], "note": "sqlite integrity check during slim db build"}
 {"id": "exact-shipper-laptop", "category": "exact", "query": "shipper-laptop device_id", "gold_sessions": ["019cce63", "019d4441"], "note": "ghost device rows before the cinder rename"}
@@ -20,16 +26,16 @@
 // that would locate the session lexically.
 {"id": "para-tablet-wireless", "category": "paraphrase", "query": "how do I connect to the tablet over the network for debugging without a cable", "gold_sessions": ["28f3852e", "b07da0af", "97a30378"], "note": "adb wireless debugging; omits 'adb'"}
 {"id": "para-db-backup-cloud", "category": "paraphrase", "query": "how are the tenant databases backed up to offsite cloud storage", "gold_sessions": ["b72a6ff5", "d5bcbf19", "2fa180da"], "note": "kopia/B2; omits both product names"}
-{"id": "para-copy-hot-database", "category": "paraphrase", "query": "safe way to copy a large database that is being written to constantly", "gold_sessions": ["2fa180da", "019f0ed2"], "note": "VACUUM INTO vs online backup API; omits both"}
+{"id": "para-copy-hot-database", "category": "paraphrase", "query": "safe way to copy a large database that is being written to constantly", "gold_sessions": ["2fa180da"], "note": "VACUUM INTO vs online backup API; omits both"}
 {"id": "para-ci-faster-runners", "category": "paraphrase", "query": "using faster third party machines to speed up continuous integration", "gold_sessions": ["75f59493", "019da236", "9bdcb053"], "note": "WarpBuild; omits the vendor name"}
 {"id": "para-stay-logged-in", "category": "paraphrase", "query": "keeping users signed in without making them log in again every few minutes", "gold_sessions": ["df55df8c", "8941d62c", "035ad85e"], "note": "refresh token rotation; omits 'refresh token'"}
 {"id": "para-database-locked", "category": "paraphrase", "query": "fixing concurrent write contention so the database stops being locked", "gold_sessions": ["43f897ce", "5054f269", "65469543"], "note": "WriteSerializer; omits the class name"}
 {"id": "para-machine-renamed", "category": "paraphrase", "query": "the laptop showed up twice under two different names after we renamed it", "gold_sessions": ["019cce63", "019d4441"], "note": "device-id rename backfill; omits both names"}
-{"id": "para-reclaim-disk", "category": "paraphrase", "query": "getting disk space back from the oversized monolithic database", "gold_sessions": ["4a1ad237", "019ef4f7", "c39dd291"], "note": "Phase E reclaim; omits 'phase e'"}
+{"id": "para-reclaim-disk", "category": "paraphrase", "query": "getting disk space back from the oversized monolithic database", "gold_sessions": ["4a1ad237", "c39dd291"], "note": "Phase E reclaim; omits 'phase e'"}
 
 // --- causal: decisions and rejected approaches. Tests whether raw evidence
 // suffices or a derived decision layer is needed.
-{"id": "causal-why-not-backup-api", "category": "causal", "query": "why did we decide against the online backup API for the large database", "gold_sessions": ["2fa180da", "019f0ed2"], "note": "thrashes on a hot 124G db"}
+{"id": "causal-why-not-backup-api", "category": "causal", "query": "why did we decide against the online backup API for the large database", "gold_sessions": ["2fa180da"], "note": "thrashes on a hot 124G db"}
 {"id": "causal-why-fork-codex", "category": "causal", "query": "why were we carrying our own build of the codex CLI instead of the released one", "gold_sessions": ["723731f5", "b66637c1", "62cb4a4c"], "note": "upstream websocket disconnect bug"}
 {"id": "causal-why-observe-only", "category": "causal", "query": "why did some managed sessions come up as observe only instead of controllable", "gold_sessions": ["019d5946", "4a2ed532", "019d6406"], "note": "Bedrock channels launch race"}
 
@@ -50,25 +56,25 @@
 // Same mechanical method: mine a distinctive term, verify evidence, paraphrase.
 
 // exact
-{"id": "exact-coverage-overlay", "category": "exact", "query": "Gate release action-coverage overlay on artifact applicability", "gold_sessions": ["04757373", "019ef4f7", "4a1ad237"], "note": "epic2a coverage-truthfulness gate, commit 44ff6b1ec"}
+{"id": "exact-coverage-overlay", "category": "exact", "query": "Gate release action-coverage overlay on artifact applicability", "gold_sessions": ["04757373", "4a1ad237"], "note": "epic2a coverage-truthfulness gate, commit 44ff6b1ec"}
 {"id": "exact-continuation-readiness", "category": "exact", "query": "continuation-readiness endpoint", "gold_sessions": ["e1937a7f", "b3b7d55a", "43c019ae"], "note": "session-chat preflight readiness check"}
 {"id": "exact-custom-env-field", "category": "exact", "query": "custom_env payload field name", "gold_sessions": ["a3bbe963", "a4bcc4f2", "3fbfc798"], "note": "control-plane custom-env payload key is custom_env not env"}
 {"id": "exact-device-token-debounce", "category": "exact", "query": "device token last_used_at debounce once per hour", "gold_sessions": ["93a49016", "5f3ffff2", "019f4a24"], "note": "device_tokens.py:527 debounce comment"}
-{"id": "exact-launchctl-kickstart", "category": "exact", "query": "launchctl kickstart gui ai.longhouse.app", "gold_sessions": ["4af8499b", "9595ed25", "cd28581e"], "note": "manual menu bar restart command"}
+{"id": "exact-launchctl-kickstart", "category": "exact", "query": "launchctl kickstart gui ai.longhouse.app", "gold_sessions": ["4af8499b", "9595ed25", "c3336106"], "note": "manual menu bar restart command"}
 {"id": "exact-waitforexistence", "category": "exact", "query": "waitForExistence pixel-luminance keyboard test", "gold_sessions": ["9595ed25", "c39dd291", "2ed279bd"], "note": "chat UI keyboard-open test asymmetry"}
-{"id": "exact-phase-e-reclaim-61gb", "category": "exact", "query": "Phase E reclaim 61GB disk", "gold_sessions": ["c39dd291", "019ef4f7", "4a1ad237"], "note": "one-time disk reclaim off the 117GB monolith"}
+{"id": "exact-phase-e-reclaim-61gb", "category": "exact", "query": "Phase E reclaim 61GB disk", "gold_sessions": ["c39dd291", "4a1ad237"], "note": "one-time disk reclaim off the 117GB monolith"}
 {"id": "exact-bundle-ssh-env-pin", "category": "exact", "query": "bundle-over-SSH .env image pin clifford", "gold_sessions": ["f045b6ce", "fef1ba04", "593a6b9b"], "note": "provider factory deploy mechanism"}
 {"id": "exact-fts-disable-bulk", "category": "exact", "query": "_disable_fts_triggers bulk ingest", "gold_sessions": ["b3b7d55a", "6312343e", "019f3edf"], "note": "FTS triggers dropped during bulk ingest, batch-backfilled after"}
 {"id": "exact-presence-cache-flush", "category": "exact", "query": "PresenceCache in-memory periodic DB flush", "gold_sessions": ["729be19a", "6670e7ee", "2ed279bd"], "note": "presence_cache.py process-singleton"}
 {"id": "exact-agents-md-symlink", "category": "exact", "query": "AGENTS.md CLAUDE.md symlink migration", "gold_sessions": ["1fcbc98e", "5be4aadc", "5ea9e20c"], "note": "converting repos to symlink CLAUDE.md -> AGENTS.md"}
-{"id": "exact-b2-provision", "category": "exact", "query": "b2-provision.py scoped key Infisical", "gold_sessions": ["24d558a6", "b72a6ff5", "6107b43e"], "note": "self-service B2 bucket + scoped key provisioning"}
+{"id": "exact-b2-provision", "category": "exact", "query": "b2-provision.py scoped key Infisical", "gold_sessions": ["b72a6ff5", "6107b43e"], "note": "self-service B2 bucket + scoped key provisioning"}
 {"id": "exact-filter-repo-forcepush", "category": "exact", "query": "filter-repo purged blobs force-pushed main single-user repo", "gold_sessions": ["7851415d", "82e9f3e8"], "note": "history rewrite to strip large blobs"}
 
 // paraphrase
 {"id": "para-mcp-rename-broke", "category": "paraphrase", "query": "why did the tools for finding peers and sending messages between sessions stop working after we renamed something", "gold_sessions": ["eb11c7d4", "a50bcf3a"], "note": "python->longhouse-server rename broke coordination tools; omits MCP/python/rust"}
-{"id": "para-runner-send-rejected", "category": "paraphrase", "query": "is there a path where the on-machine executor sends the steer command instead of going through the engine channel", "gold_sessions": ["019ef4f7", "4a1ad237", "eb11c7d4"], "note": "runner-backed send obsolete/rejected; omits those exact words"}
+{"id": "para-runner-send-rejected", "category": "paraphrase", "query": "is there a path where the on-machine executor sends the steer command instead of going through the engine channel", "gold_sessions": ["4a1ad237", "eb11c7d4"], "note": "runner-backed send obsolete/rejected; omits those exact words"}
 {"id": "para-ci-polling-annoyance", "category": "paraphrase", "query": "why shouldn't an agent keep checking on a long CI workflow in a tight loop", "gold_sessions": ["a7a659e0", "9e907a7a"], "note": "gh run watch fragility under rate limits; omits the command name"}
-{"id": "para-picker-empty-after-rename", "category": "paraphrase", "query": "the workspace selector showed nothing for a device right after it was renamed until something ran in the background", "gold_sessions": ["019e8e61", "d0854d40"], "note": "device-id rename backfill self-heals ghost rows; omits 'backfill'"}
+{"id": "para-picker-empty-after-rename", "category": "paraphrase", "query": "the workspace selector showed nothing for a device right after it was renamed until something ran in the background", "gold_sessions": ["d0854d40"], "note": "device-id rename backfill self-heals ghost rows; omits 'backfill'"}
 {"id": "para-env-filter-removed", "category": "paraphrase", "query": "confirm the old fallback that matched sessions by an environment string instead of the device identifier is really gone from the code", "gold_sessions": ["a57093d9", "9595ed25"], "note": "OR environment == device_id fallback dropped"}
 {"id": "para-agents-symlink-loop", "category": "paraphrase", "query": "we accidentally created a circular symlink between the two agent instruction file conventions used across repos", "gold_sessions": ["5ea9e20c", "1fcbc98e"], "note": "CLAUDE.md -> AGENTS.md -> CLAUDE.md loop; omits the filenames"}
 {"id": "para-history-purge-private-code", "category": "paraphrase", "query": "removing sensitive internal code from the entire git history without breaking the public repo", "gold_sessions": ["7851415d", "82e9f3e8"], "note": "omits 'filter-repo'"}
@@ -76,7 +82,7 @@
 
 // causal
 {"id": "causal-why-mcp-broke", "category": "causal", "query": "why did engine coordination tools like finding peers and sending messages stop working across every provider", "gold_sessions": ["eb11c7d4", "a50bcf3a"], "note": "the longhouse name moved to the Rust facade while config still pointed at Python"}
-{"id": "causal-why-runner-send-rejected", "category": "causal", "query": "why was sending a steer command through the on-machine runner rejected as a design", "gold_sessions": ["019ef4f7", "4a1ad237"], "note": "engine-channel only; runner-backed send obsolete"}
+{"id": "causal-why-runner-send-rejected", "category": "causal", "query": "why was sending a steer command through the on-machine runner rejected as a design", "gold_sessions": ["4a1ad237"], "note": "engine-channel only; runner-backed send obsolete"}
 {"id": "causal-why-drop-python-coordination", "category": "causal", "query": "why would the python coordination server implementation get deleted entirely", "gold_sessions": ["a50bcf3a"], "note": "parallel tool implementations once Rust facade is managed-provider default"}
 {"id": "causal-why-env-fallback-unsafe", "category": "causal", "query": "why was matching sessions by an environment string instead of device id considered unsafe", "gold_sessions": ["a57093d9", "9595ed25"], "note": "risk of cross-device collision on shared environment names"}
 {"id": "causal-why-fts-disabled-bulk", "category": "causal", "query": "why turn off full text search indexing while a large batch of history is being loaded", "gold_sessions": ["b3b7d55a", "6312343e"], "note": "avoids per-row trigger overhead; batch-backfilled after"}
@@ -84,7 +90,7 @@
 
 // supersession
 {"id": "super-mcp-facade-now", "category": "supersession", "query": "which implementation actually serves the peers and message coordination tools today", "gold_sessions": ["eb11c7d4", "a50bcf3a"], "note": "Rust facade, not the Python MCP server"}
-{"id": "super-send-path-now", "category": "supersession", "query": "what is the current path for sending a steer command into a running session", "gold_sessions": ["019ef4f7", "4a1ad237"], "note": "engine-channel only; runner path rejected"}
+{"id": "super-send-path-now", "category": "supersession", "query": "what is the current path for sending a steer command into a running session", "gold_sessions": ["4a1ad237"], "note": "engine-channel only; runner path rejected"}
 {"id": "super-fts-state-now", "category": "supersession", "query": "are full text search triggers currently on or off while a bulk ingest runs", "gold_sessions": ["b3b7d55a", "6312343e"], "note": "off during ingest, backfilled after"}
 {"id": "super-env-filter-now", "category": "supersession", "query": "does session filtering still ever fall back to matching on an environment string", "gold_sessions": ["a57093d9", "9595ed25"], "note": "already dropped, device_id only"}
 
@@ -103,34 +109,34 @@
 
 // exact
 {"id": "exact-session-chat-ambient", "category": "exact", "query": "SESSION_CHAT_BACKEND ambient default claude on PATH", "gold_sessions": ["6670e7ee", "2ed279bd", "019e14d0"], "note": "hosted session-chat backend config requirement"}
-{"id": "exact-auth-refresh-interceptor", "category": "exact", "query": "single-flight 401 interceptor auth-refresh.ts", "gold_sessions": ["b8561294", "1544f61f", "019ecca6"], "note": "frontend fetchWithRefresh implementation"}
-{"id": "exact-refresh-cookie-90day", "category": "exact", "query": "longhouse_refresh cookie 90-day max-age", "gold_sessions": ["b8561294", "a01ea7af", "019eccbf"], "note": "rotating refresh token cookie lifetime"}
+{"id": "exact-auth-refresh-interceptor", "category": "exact", "query": "single-flight 401 interceptor auth-refresh.ts", "gold_sessions": ["b8561294", "1544f61f", "243698e0"], "note": "frontend fetchWithRefresh implementation"}
+{"id": "exact-refresh-cookie-90day", "category": "exact", "query": "longhouse_refresh cookie 90-day max-age", "gold_sessions": ["b8561294", "a01ea7af", "2cb27d4c"], "note": "rotating refresh token cookie lifetime"}
 {"id": "exact-claude-print-adapter", "category": "exact", "query": "claude_print adapter worktree-companion-claude-print", "gold_sessions": ["d5bcbf19", "dd2be65e", "d5bef45d"], "note": "companion spec's dormant adapter branch"}
 {"id": "exact-continue-button-condition", "category": "exact", "query": "can_continue and not lifecycle_closed", "gold_sessions": ["d8565009", "019f3edf", "3762772a"], "note": "the exact line that gates the resume button"}
 {"id": "exact-release-proof-maturity-rollup", "category": "exact", "query": "provider-release-proof-make.test.py maturity_rollup universal_harness", "gold_sessions": ["aa87f4eb", "a8d878fc", "58611950"], "note": "release-proof harness assertion"}
 {"id": "exact-live-proof-env-flag", "category": "exact", "query": "AGENT_RELEASE_LONGHOUSE_LIVE_PROOF default off", "gold_sessions": ["eb0a7f7c", "a8d878fc"], "note": "live old/new binary differential gate"}
-{"id": "exact-legacy-raw-writes-flag", "category": "exact", "query": "LONGHOUSE_DISABLE_LEGACY_RAW_WRITES custom-env", "gold_sessions": ["a818f9bb", "5bc48e4d"], "note": "per-instance legacy write disable for david010"}
+{"id": "exact-legacy-raw-writes-flag", "category": "exact", "query": "LONGHOUSE_DISABLE_LEGACY_RAW_WRITES custom-env", "gold_sessions": ["5bc48e4d"], "note": "per-instance legacy write disable for david010"}
 
 // paraphrase
 {"id": "para-session-chat-needs-cli", "category": "paraphrase", "query": "hosted chat continuation breaks if the CLI binary the backend expects isn't installed on the machine", "gold_sessions": ["6670e7ee", "2ed279bd", "019e14d0"], "note": "omits SESSION_CHAT_BACKEND/ambient"}
-{"id": "para-401-single-retry", "category": "paraphrase", "query": "when a request comes back unauthorized, only attempt one silent token refresh even if several requests fail around the same time", "gold_sessions": ["b8561294", "1544f61f", "019ecca6"], "note": "omits 'single-flight'/'401 interceptor'"}
+{"id": "para-401-single-retry", "category": "paraphrase", "query": "when a request comes back unauthorized, only attempt one silent token refresh even if several requests fail around the same time", "gold_sessions": ["b8561294", "1544f61f", "243698e0"], "note": "omits 'single-flight'/'401 interceptor'"}
 {"id": "para-companion-voice-existing-resume", "category": "paraphrase", "query": "the assistant's chat thread rides on an existing provider session-resume mechanism rather than a bespoke one", "gold_sessions": ["d5bcbf19", "dd2be65e", "89fc0ba7"], "note": "omits 'claude_print'"}
 {"id": "para-resume-button-vanished", "category": "paraphrase", "query": "a resume button on a finished session disappeared the moment the session actually closed, breaking the feature", "gold_sessions": ["d8565009", "019f3edf", "3762772a"], "note": "omits 'Continue'/'lifecycle_closed'"}
-{"id": "para-fork-not-resume", "category": "paraphrase", "query": "using the provider CLI's normal resume flag outside our wrapper creates a brand new session instead of continuing the old one", "gold_sessions": ["d8565009", "019f0c6b", "a7f07089"], "note": "omits '--resume'/'forked'"}
+{"id": "para-fork-not-resume", "category": "paraphrase", "query": "using the provider CLI's normal resume flag outside our wrapper creates a brand new session instead of continuing the old one", "gold_sessions": ["d8565009", "a7f07089"], "note": "omits '--resume'/'forked'"}
 {"id": "para-release-proof-mostly-simulated", "category": "paraphrase", "query": "most of the passing release verification runs against simulated behavior rather than a real running binary", "gold_sessions": ["ecc37b8b", "f502517d"], "note": "omits 'hermetic'"}
-{"id": "para-raw-writes-off-one-customer", "category": "paraphrase", "query": "the old direct-write path into the big database got turned off for one specific hosted customer through a config override", "gold_sessions": ["a818f9bb", "5bc48e4d"], "note": "omits the env var names"}
+{"id": "para-raw-writes-off-one-customer", "category": "paraphrase", "query": "the old direct-write path into the big database got turned off for one specific hosted customer through a config override", "gold_sessions": ["5bc48e4d"], "note": "omits the env var names"}
 {"id": "para-ios-captures-preexisting", "category": "paraphrase", "query": "screenshots for the phone app marketing didn't need building from scratch because disabled test captures already did the work", "gold_sessions": ["82e9f3e8", "618e4715", "a8d878fc"], "note": "omits 'XCUITest'/'dormant'"}
 
 // causal
 {"id": "causal-why-continue-button-vanished", "category": "causal", "query": "why did a resume button disappear as soon as a managed session closed", "gold_sessions": ["d8565009", "019f3edf"], "note": "wrongly gated on lifecycle_closed"}
 {"id": "causal-why-voice-demoted", "category": "causal", "query": "why was a native voice input path downgraded from a planned feature to something needing more proof first", "gold_sessions": ["eb11c7d4", "c3336106", "d5bef45d"], "note": "measurement-gated hypothesis behind v0 stickiness"}
 {"id": "causal-why-live-differential-off", "category": "causal", "query": "why keep the live old-vs-new binary comparison disabled by default in a normal scheduled run", "gold_sessions": ["eb0a7f7c", "a8d878fc"], "note": "production default kept off"}
-{"id": "causal-why-gc-email-ignored", "category": "causal", "query": "why not bother responding to a GitHub email warning about repo size or garbage collection after a history rewrite", "gold_sessions": ["94dcbd45", "2be36d05"], "note": "no real secrets ever committed, not worth chasing"}
-{"id": "causal-why-raw-writes-one-instance-first", "category": "causal", "query": "why turn off the legacy direct database write path for only one specific hosted customer first", "gold_sessions": ["a818f9bb", "5bc48e4d"], "note": "staged rollout via per-instance custom-env"}
+{"id": "causal-why-gc-email-ignored", "category": "causal", "query": "why not bother responding to a GitHub email warning about repo size or garbage collection after a history rewrite", "gold_sessions": ["2be36d05"], "note": "no real secrets ever committed, not worth chasing"}
+{"id": "causal-why-raw-writes-one-instance-first", "category": "causal", "query": "why turn off the legacy direct database write path for only one specific hosted customer first", "gold_sessions": ["5bc48e4d"], "note": "staged rollout via per-instance custom-env"}
 {"id": "causal-why-harden-capture-first", "category": "causal", "query": "why was improving one screenshot tool treated as the single highest priority step in a marketing pipeline", "gold_sessions": ["fd5783da", "a8d878fc"], "note": "unblocks all downstream capture work"}
 
 // supersession
-{"id": "super-raw-writes-now", "category": "supersession", "query": "is the legacy direct write path into the monolith database still active anywhere", "gold_sessions": ["a818f9bb", "5bc48e4d", "605bed2a"], "note": "disabled via custom-env for david010"}
+{"id": "super-raw-writes-now", "category": "supersession", "query": "is the legacy direct write path into the monolith database still active anywhere", "gold_sessions": ["5bc48e4d", "605bed2a"], "note": "disabled via custom-env for david010"}
 {"id": "super-live-differential-now", "category": "supersession", "query": "is the live binary comparison check currently running by default", "gold_sessions": ["eb0a7f7c", "a8d878fc"], "note": "still off by default"}
 {"id": "super-continue-button-condition-now", "category": "supersession", "query": "what condition currently controls whether the resume button shows on a closed session", "gold_sessions": ["019f3edf", "3762772a"], "note": "must not gate on lifecycle_closed"}
 {"id": "super-companion-voice-status", "category": "supersession", "query": "is voice input shipped in the companion feature yet", "gold_sessions": ["eb11c7d4", "d5bef45d", "c3336106"], "note": "no, gated hypothesis, phase 2"}
