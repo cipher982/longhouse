@@ -1001,6 +1001,20 @@ pub fn cmd_durability_audit(
 /// No `retry` counterpart on purpose: re-posting an identical envelope the host
 /// structurally refused cannot change the admission fact, so offering it would
 /// be an action that only looks like one.
+pub fn cmd_shipping_resume(session_id: &str) -> anyhow::Result<()> {
+    let db_path = config::get_agent_db_path()?;
+    let conn = crate::state::db::open_db(Some(&db_path))?;
+    if crate::state::deleted_session::clear(&conn, session_id)? {
+        println!(
+            "Session {session_id} will ship again from its next turn. If the host still has it \
+             deleted, the next upload records that again."
+        );
+    } else {
+        println!("Session {session_id} is not recorded as deleted on this machine.");
+    }
+    Ok(())
+}
+
 pub fn cmd_shipping_discard(source_epoch: &str, confirm: bool) -> anyhow::Result<()> {
     let db_path = config::get_agent_db_path()?;
     let mut conn = crate::state::db::open_db(Some(&db_path))?;

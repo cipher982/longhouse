@@ -214,14 +214,18 @@ pub fn open_db(db_path: Option<&Path>) -> Result<Connection> {
         DROP TABLE IF EXISTS session_run_binding;
         DROP TABLE IF EXISTS session_run_window;
 
-        -- Sessions the Runtime Host answered 410 session_deleted for. The
-        -- host's tombstone is permanent, so the shipper stops preparing their
-        -- bytes instead of offering each new turn to a host that refuses it
-        -- (state::deleted_session).
-        CREATE TABLE IF NOT EXISTS deleted_session (
+        -- Sessions a Runtime Host answered 410 session_deleted for, scoped to
+        -- that host and rechecked hourly, so the shipper passes their bytes
+        -- over instead of offering each new turn to a host that refuses it
+        -- (state::deleted_session). The first form of this table recorded a deletion for good and for
+        -- any host; its rows are dropped and the next 410 records afresh.
+        DROP TABLE IF EXISTS deleted_session;
+        CREATE TABLE IF NOT EXISTS session_tombstone (
             session_id TEXT PRIMARY KEY,
+            host_key TEXT NOT NULL,
             detail TEXT NOT NULL,
-            deleted_at TEXT NOT NULL
+            deleted_at TEXT NOT NULL,
+            checked_at TEXT NOT NULL
         );
 
         -- Source records too large to ship, each sent as a same-length

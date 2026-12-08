@@ -789,7 +789,11 @@ fn prepare_file_envelope(
     );
     let session_uuid =
         Uuid::parse_str(&session_id).context("storage-v2 session id is not a UUID")?;
-    if crate::state::deleted_session::is_deleted(conn, &session_id)? {
+    if crate::state::deleted_session::suppresses(
+        conn,
+        &session_id,
+        &crate::state::deleted_session::host_key(&capabilities.tenant_id, &capabilities.machine_id),
+    )? {
         // The host deleted this session and refuses every envelope for it
         // (`ship::drop_deleted_session`). Its later bytes are passed over here
         // rather than offered to the host one refusal at a time.

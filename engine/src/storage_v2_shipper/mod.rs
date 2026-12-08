@@ -1481,7 +1481,16 @@ mod tests {
             .unwrap()
             .unwrap();
         acknowledge_prepared(&mut conn, &first);
-        crate::state::deleted_session::record(&conn, &first.envelope.session_id, "test").unwrap();
+        crate::state::deleted_session::record(
+            &conn,
+            &first.envelope.session_id,
+            &crate::state::deleted_session::host_key(
+                &capabilities().tenant_id,
+                &capabilities().machine_id,
+            ),
+            "test",
+        )
+        .unwrap();
 
         let mut extended_root = vec![0xbb; 32];
         extended_root.extend_from_slice(&[0xdd; 32]);
@@ -1516,7 +1525,16 @@ mod tests {
             .unwrap()
             .unwrap();
         acknowledge_prepared(&mut conn, &first);
-        crate::state::deleted_session::record(&conn, &first.envelope.session_id, "test").unwrap();
+        crate::state::deleted_session::record(
+            &conn,
+            &first.envelope.session_id,
+            &crate::state::deleted_session::host_key(
+                &capabilities().tenant_id,
+                &capabilities().machine_id,
+            ),
+            "test",
+        )
+        .unwrap();
 
         let opencode = Connection::open(&db_path).unwrap();
         opencode
@@ -6705,6 +6723,137 @@ mod tests {
             "a deleted session's later turns never reach the host"
         );
         server.abort();
+    }
+
+    /// DeepSeek review 2026-12-07: a 410 used to stop a session for good. A
+    /// tenant restored from backup (or an undelete, or a stale 410) takes the
+    /// session again, and the next recheck must find that out and ship.
+    #[tokio::test]
+    async fn a_session_the_host_takes_back_after_a_410_ships_again() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let restored = Arc::new(AtomicBool::new(false));
+        let bodies = Arc::new(Mutex::new(Vec::<(bool, Vec<u8>)>::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (host_restored, seen) = (Arc::clone(&restored), Arc::clone(&bodies));
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let body = read_http_body(&mut socket).await;
+                let accepted = host_restored.load(Ordering::SeqCst);
+                seen.lock().unwrap().push((accepted, body.clone()));
+                let response = if accepted {
+                    let envelope: StorageV2Envelope = serde_json::from_slice(&body).unwrap();
+                    let receipt = serde_json::json!({
+                        "v": 2,
+                        "envelope_id": envelope.expected_envelope_id,
+                        "object_hash": "b".repeat(64),
+                        "commit_seq": "42",
+                        "raw_state": "durable",
+                        "render_state": "ready",
+                        "media_state": "complete",
+                        "missing_media_hashes": [],
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        receipt.len(),
+                        receipt
+                    )
+                } else {
+                    let gone = r#"{"detail":{"code":"session_deleted","message":"session was deleted","details":{}}}"#;
+                    format!(
+                        "HTTP/1.1 410 Gone\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        gone.len(),
+                        gone
+                    )
+                };
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join("018f0c3a-7b2d-7f10-8a11-123456789abe.jsonl");
+        let line = |uuid: &str, text: &str| {
+            format!("{{\"type\":\"user\",\"uuid\":\"{uuid}\",\"timestamp\":\"2026-07-12T12:00:00Z\",\"message\":{{\"content\":\"{text}\"}}}}\n")
+        };
+        let append = |text: &str| {
+            let mut body = fs::read(&path).unwrap();
+            body.extend_from_slice(text.as_bytes());
+            fs::write(&path, &body).unwrap();
+        };
+        fs::write(&path, line("u1", "hello")).unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let config = ShipperConfig {
+            api_url: format!("http://{address}"),
+            timeout_seconds: 5,
+            ..ShipperConfig::default()
+        };
+        let client = ShipperClient::with_compression(&config, CompressionAlgo::Gzip).unwrap();
+        async fn ship(
+            conn: &mut Connection,
+            client: &ShipperClient,
+            path: &Path,
+        ) -> Result<Option<StorageV2ShipOutcome>> {
+            ship_next_envelope(
+                conn,
+                client,
+                &capabilities(),
+                path,
+                "claude",
+                None,
+                "live",
+                Duration::from_secs(5),
+            )
+            .await
+        }
+
+        // Deleted: one 410, then the next turn is passed over locally.
+        ship(&mut conn, &client, &path).await.unwrap();
+        append(&line("u2", "while deleted"));
+        assert!(matches!(ship(&mut conn, &client, &path).await, Ok(None)));
+        assert_eq!(bodies.lock().unwrap().len(), 1);
+        assert_eq!(
+            pending_source_envelope::snapshot(&conn)
+                .unwrap()
+                .suppressed_session_count,
+            1
+        );
+
+        // The tenant is restored. Once the 410 is due a recheck, the next
+        // turn goes to the host, is accepted, and the session ships again.
+        restored.store(true, Ordering::SeqCst);
+        conn.execute(
+            "UPDATE session_tombstone SET checked_at = ?1",
+            [(chrono::Utc::now()
+                - crate::state::deleted_session::RECHECK_AFTER
+                - chrono::Duration::seconds(1))
+            .to_rfc3339()],
+        )
+        .unwrap();
+        append(&line("u3", "after the restore"));
+        assert!(ship(&mut conn, &client, &path).await.unwrap().is_some());
+        append(&line("u4", "and later"));
+        assert!(ship(&mut conn, &client, &path).await.unwrap().is_some());
+        server.abort();
+
+        let observed = bodies.lock().unwrap();
+        assert_eq!(observed.len(), 3, "410, then two accepted envelopes");
+        assert!(!observed[0].0 && observed[1].0 && observed[2].0);
+        let last: StorageV2Envelope = serde_json::from_slice(&observed[2].1).unwrap();
+        assert!(last
+            .records
+            .iter()
+            .any(|record| String::from_utf8(record.bytes().unwrap())
+                .unwrap()
+                .contains("and later")));
+        assert_eq!(
+            pending_source_envelope::snapshot(&conn)
+                .unwrap()
+                .suppressed_session_count,
+            0
+        );
     }
 
     /// Stranger walk 2026-12-06: a server older than the engine answers every

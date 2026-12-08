@@ -94,6 +94,10 @@ pub struct StorageV2OutboxSnapshot {
     pub skipped_record_bytes: u64,
     pub latest_skipped_record_at: Option<String>,
     pub latest_skipped_record_path: Option<String>,
+    /// Sessions a Runtime Host reported deleted, whose later bytes this
+    /// machine passes over until the host takes them again
+    /// (`state::deleted_session`).
+    pub suppressed_session_count: u64,
     pub byte_limit: u64,
     pub error: Option<String>,
 }
@@ -931,6 +935,7 @@ pub fn snapshot(conn: &Connection) -> Result<StorageV2OutboxSnapshot> {
         skipped_record_bytes: skipped.bytes,
         latest_skipped_record_at: skipped.latest_at,
         latest_skipped_record_path: skipped.latest_path,
+        suppressed_session_count: crate::state::deleted_session::count(conn)?,
         byte_limit: MAX_PENDING_OUTBOX_BYTES,
         error: None,
     })

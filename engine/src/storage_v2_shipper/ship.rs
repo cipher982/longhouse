@@ -212,7 +212,7 @@ pub(crate) async fn ship_prepared_envelope(
         )
         .await;
         if let Some(deleted) = session_deleted(&reexamined) {
-            return drop_deleted_session(conn, &pending, &prepared, &deleted);
+            return drop_deleted_session(conn, capabilities, &pending, &prepared, &deleted);
         }
         if reexamined? {
             return Ok(StorageV2ShipOutcome {
@@ -272,12 +272,22 @@ pub(crate) async fn ship_prepared_envelope(
         )
         .await
     {
-        Ok(receipt) => receipt,
+        Ok(receipt) => {
+            // The host took an envelope for this session, so any deletion
+            // recorded for it no longer holds.
+            if crate::state::deleted_session::clear(conn, &prepared.envelope.session_id)? {
+                tracing::info!(
+                    session_id = prepared.envelope.session_id,
+                    "Runtime Host accepted a session it had reported deleted; shipping it again"
+                );
+            }
+            receipt
+        }
         Err(error) => {
             if let Some(deleted) =
                 error.downcast_ref::<crate::shipping::client::StorageV2SessionDeleted>()
             {
-                return drop_deleted_session(conn, &pending, &prepared, deleted);
+                return drop_deleted_session(conn, capabilities, &pending, &prepared, deleted);
             }
             if let Some(conflict) =
                 error.downcast_ref::<crate::shipping::client::StorageV2Conflict>()
@@ -371,19 +381,28 @@ fn session_deleted(
         .cloned()
 }
 
-/// The host deleted this envelope's session and will refuse every envelope
-/// for it from now on. Retrying the stored body cannot succeed, so drop it the
-/// way the host did: record the session as deleted, so the preparer stops
-/// reading its later bytes, and move this source's cursor past the envelope.
-/// The transcript stays on disk; only the upload stops.
+/// The host deleted this envelope's session and refuses envelopes for it.
+/// Retrying the stored body cannot succeed, so drop it the way the host did:
+/// record the session as deleted by this host, so the preparer passes its
+/// later bytes over until the record is due a recheck, and move this source's
+/// cursor past the envelope. The transcript stays on disk; only the upload
+/// stops. If the host takes the session back (a restore, an undelete, a stale
+/// 410), the next recheck's envelope is accepted and clears the record, and a
+/// host behind the cursor is resynced by the conflict path.
 fn drop_deleted_session(
     conn: &mut Connection,
+    capabilities: &StorageV2Capabilities,
     pending: &PendingSourceEnvelope,
     prepared: &PreparedStorageV2Envelope,
     deleted: &crate::shipping::client::StorageV2SessionDeleted,
 ) -> Result<StorageV2ShipOutcome> {
     let session_id = prepared.envelope.session_id.as_str();
-    crate::state::deleted_session::record(conn, session_id, &deleted.message)?;
+    crate::state::deleted_session::record(
+        conn,
+        session_id,
+        &crate::state::deleted_session::host_key(&capabilities.tenant_id, &capabilities.machine_id),
+        &deleted.message,
+    )?;
     pending_source_envelope::acknowledge_and_delete(
         conn,
         prepared.source_epoch,

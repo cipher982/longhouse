@@ -1231,7 +1231,11 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
     let session_id = managed_session_id.clone().unwrap_or_else(|| {
         cursor_store::longhouse_session_id_for_cursor(&snapshot.conversation_uuid)
     });
-    if crate::state::deleted_session::is_deleted(conn, &session_id)? {
+    if crate::state::deleted_session::suppresses(
+        conn,
+        &session_id,
+        &crate::state::deleted_session::host_key(&capabilities.tenant_id, &capabilities.machine_id),
+    )? {
         // The host deleted this session and refuses every envelope for it;
         // pass its records over here instead of one refusal per change. The
         // next call finds the lane drained and settles the source.

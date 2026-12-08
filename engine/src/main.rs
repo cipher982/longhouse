@@ -1015,6 +1015,17 @@ enum DeviceCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Ship a session again that a Runtime Host reported deleted.
+    ///
+    /// A 410 `session_deleted` makes this machine pass the session's later
+    /// turns over for an hour at a time. Use this when the session is back on
+    /// the host (a restore or an undelete) and should ship now.
+    ShippingResume {
+        /// The Longhouse session id the host reported deleted.
+        #[arg(long)]
+        session_id: String,
+    },
+
     ShippingDiscard {
         /// The source epoch to discard, as reported by shipping-inspect.
         #[arg(long)]
@@ -2291,6 +2302,9 @@ fn main() -> anyhow::Result<()> {
                 json,
             } => {
                 device::cmd_durability_audit(receipts.as_deref(), sample_bytes, limit, json)?;
+            }
+            DeviceCommands::ShippingResume { session_id } => {
+                device::cmd_shipping_resume(&session_id)?;
             }
             DeviceCommands::ShippingDiscard {
                 source_epoch,
