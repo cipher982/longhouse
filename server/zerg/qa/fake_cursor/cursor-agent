@@ -1015,9 +1015,6 @@ class Tui(Surface):
     def run(self) -> int:
         # As real Cursor (2026.11.22): a banner, and no hook until a prompt is submitted. A sessionStart here hid that the
         # launcher refused every app send to a fresh session (no hook had written an idle phase).
-        self.say("Cursor Agent (fake)")
-        self.say(READY)
-        self.prompt()
         fd = sys.stdin.fileno()
         saved = None
         if os.isatty(fd):
@@ -1025,7 +1022,12 @@ class Tui(Surface):
             import tty
 
             saved = termios.tcgetattr(fd)
+            # Raw before the banner: tty.setraw flushes unread input, so a line typed as soon as READY shows (a test, or
+            # Terminal Truth driving the fake) was dropped whenever the switch came after it.
             tty.setraw(fd)
+        self.say("Cursor Agent (fake)")
+        self.say(READY)
+        self.prompt()
         try:
             while True:
                 ready, _, _ = select.select([fd], [], [], 0.2)
