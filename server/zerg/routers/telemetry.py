@@ -491,10 +491,22 @@ async def web_vitals_beacon(batch: WebVitalsBatch, request: Request) -> dict:
     return {"accepted": len(batch.vitals)}
 
 
+_MAX_CLIENT_AT_MS = 253_402_300_799_999  # 9999-12-31T23:59:59.999Z
+
+
+def _log_safe(value: str | None) -> str | None:
+    """Escape control characters so client text cannot start a new log line."""
+
+    if value is None or value.isprintable():
+        return value
+    return "".join(ch if ch.isprintable() else ch.encode("unicode_escape").decode("ascii") for ch in value)
+
+
 class ClientDiagnosticEntry(BaseModel):
     """One client-side lifecycle mark: what the app did, when, for which session."""
 
-    at_ms: int = Field(..., description="Client wall-clock time of the mark, in ms epoch")
+    # Bounded to years 1970 through 9999 so the timestamp always formats.
+    at_ms: int = Field(..., ge=0, le=_MAX_CLIENT_AT_MS, description="Client wall-clock time of the mark, in ms epoch")
     stage: str = Field(..., max_length=64)
     detail: str | None = Field(None, max_length=512)
     session_id: str | None = Field(None, max_length=128)
@@ -532,12 +544,12 @@ async def client_diagnostics(batch: ClientDiagnosticsBatch, request: Request) ->
         diag_logger.info(
             "client_diag surface=%s device=%s build=%s session=%s at=%s stage=%s %s",
             batch.surface,
-            batch.device_label,
-            batch.app_build,
-            entry.session_id,
+            _log_safe(batch.device_label),
+            _log_safe(batch.app_build),
+            _log_safe(entry.session_id),
             datetime.fromtimestamp(entry.at_ms / 1000.0, tz=timezone.utc).isoformat(timespec="milliseconds"),
-            entry.stage,
-            entry.detail or "",
+            _log_safe(entry.stage),
+            _log_safe(entry.detail) or "",
         )
     return {"accepted": len(batch.entries)}
 
