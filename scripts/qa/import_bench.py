@@ -56,6 +56,10 @@ TOXIPROXY_IMAGE = "ghcr.io/shopify/toxiproxy:2.12.0"
 DEVICE_ID = "8e447278-31b2-42e2-9518-3713dc9ef6cc"
 LIVE_PROBE_INTERVAL_SECONDS = 5.0
 LIVE_PROBE_TIMEOUT_SECONDS = 60.0
+# How long after the full import drains to keep waiting for the recent
+# sessions to read as open-able before recording recent-readable as missing.
+RECENT_AFTER_COMPLETE_SECONDS = 300.0
+MEMORY_SAMPLE_INTERVAL_SECONDS = 5.0
 
 
 def command(*args: str, timeout: int = 120) -> subprocess.CompletedProcess[str]:
@@ -275,20 +279,58 @@ def engine_backlog(db_path: Path) -> dict[str, int] | None:
         return None
 
 
-def all_readable(base_url: str, token: str, session_ids: set[str]) -> bool:
+def readable(base_url: str, token: str, session_id: str) -> bool:
     """A user can open a session only when its workspace has transcript events."""
-    for session_id in session_ids:
-        status, _session, _headers = http("GET", f"{base_url}/api/agents/sessions/{session_id}", token=token)
-        if status != 200:
-            return False
-        status, workspace, _headers = http("GET", f"{base_url}/api/agents/sessions/{session_id}/workspace", token=token)
-        items = workspace.get("projection", {}).get("items", []) if status == 200 else []
-        if not isinstance(items, list) or not any(
-            isinstance(item, dict) and item.get("kind") == "event" and isinstance(item.get("event"), dict)
-            for item in items
-        ):
-            return False
-    return True
+    status, _session, _headers = http("GET", f"{base_url}/api/agents/sessions/{session_id}", token=token)
+    if status != 200:
+        return False
+    status, workspace, _headers = http("GET", f"{base_url}/api/agents/sessions/{session_id}/workspace", token=token)
+    items = workspace.get("projection", {}).get("items", []) if status == 200 else []
+    return isinstance(items, list) and any(
+        isinstance(item, dict) and item.get("kind") == "event" and isinstance(item.get("event"), dict) for item in items
+    )
+
+
+def mark_readable(base_url: str, token: str, session_ids: set[str], confirmed: set[str]) -> bool:
+    """Add newly readable sessions to `confirmed`; True once every one is.
+
+    A session stays readable once it is, so each poll asks only about the
+    ones not yet confirmed, and the poll gets cheaper as the import advances.
+    """
+    for session_id in session_ids - confirmed:
+        if readable(base_url, token, session_id):
+            confirmed.add(session_id)
+    return session_ids <= confirmed
+
+
+def container_anon_bytes(container: str) -> int | None:
+    """Anonymous (process) memory charged to the container's cgroup.
+
+    Docker's MemUsage counts page cache too, which an import fills with the
+    files it writes, so it reads near the limit whatever the processes use.
+    `anon` is what the OOM killer weighs against the limit.
+    """
+    try:
+        output = docker("exec", container, "cat", "/sys/fs/cgroup/memory.stat", timeout=15).stdout
+    except (subprocess.SubprocessError, OSError):
+        return None
+    for line in output.splitlines():
+        name, _, value = line.partition(" ")
+        if name == "anon" and value.strip().isdigit():
+            return int(value)
+    return None
+
+
+def container_oom_kills(container: str) -> int | None:
+    try:
+        output = docker("exec", container, "cat", "/sys/fs/cgroup/memory.events", timeout=15).stdout
+    except (subprocess.SubprocessError, OSError):
+        return None
+    for line in output.splitlines():
+        name, _, value = line.partition(" ")
+        if name == "oom_kill" and value.strip().isdigit():
+            return int(value)
+    return None
 
 
 def engine_scheduler_sample(status_path: Path) -> dict[str, int] | None:
@@ -537,6 +579,9 @@ def main() -> int:
                         help="extra environment for the Machine Agent (repeatable); recorded in the result")
     parser.add_argument("--env", action="append", default=[], metavar="KEY=VALUE",
                         help="extra Runtime Host environment, repeatable (e.g. LONGHOUSE_STORAGE_RAW_LIVE_WORKERS=8)")
+    parser.add_argument("--docker-arg", action="append", default=[], metavar="ARG",
+                        help="extra `docker run` argument for the local Runtime Host, repeatable; a read-only bind "
+                             "mount of server/zerg over /app/zerg runs a server patch on a released image")
     parser.add_argument("--engine-bin", type=Path, help="Machine Agent binary to run, e.g. the installed release; default builds from source")
     args = parser.parse_args()
 
@@ -569,7 +614,7 @@ def main() -> int:
     result: dict[str, Any] = {"schema": "longhouse.import_bench.v1", "name": args.name, "image": args.image,
                               "image_commit": args.image_commit, "remote_url": args.remote_url,
                               "shaped": args.shaped, "seed_data": str(args.seed_data) if args.seed_data else None,
-                              "memory": args.memory, "cpus": args.cpus, "env": sorted(args.env), "engine_env": sorted(args.engine_env), "status": "fail"}
+                              "memory": args.memory, "cpus": args.cpus, "docker_args": args.docker_arg, "env": sorted(args.env), "engine_env": sorted(args.engine_env), "status": "fail"}
     try:
         home = scratch / "home"
         corpus = newest_corpus(args.corpus_root, home, args.corpus_bytes)
@@ -595,6 +640,7 @@ def main() -> int:
                 run_extra += ["-v", f"{data_dir}:/data"]
             if args.cpus:
                 run_extra += ["--cpus", str(args.cpus)]
+            run_extra += args.docker_arg
             for item in [*seed_identity_env(args.seed_data), *args.env]:
                 run_extra += ["-e", item]
             docker("run", "-d", "--name", runtime, "--network", network, "--memory", args.memory, *run_extra, "-p", f"127.0.0.1:{host_port}:8000",
@@ -681,9 +727,19 @@ def main() -> int:
         status_path = home / ".longhouse" / "agent" / "engine-status.json"
         ack_samples: list[tuple[float, int]] = []
         scheduler_samples: list[dict[str, int]] = []
+        recent_readable: set[str] = set()
+        recent_session_ids: set[str] = set()
+        recent_progress: list[list[float]] = []
+        memory_samples: list[tuple[float, int]] = []
+        next_memory_sample = 0.0
         while time.monotonic() < deadline:
             if engine.poll() is not None:
                 raise RuntimeError(f"Machine Agent exited early ({engine.returncode})")
+            if not args.remote_url and time.monotonic() >= next_memory_sample:
+                anon = container_anon_bytes(runtime)
+                if anon is not None:
+                    memory_samples.append((round(time.monotonic() - import_started, 1), anon))
+                next_memory_sample = time.monotonic() + MEMORY_SAMPLE_INTERVAL_SECONDS
             if args.seed_data:
                 elapsed = round(time.monotonic() - import_started, 3)
                 progress = corpus_import_progress(status_path)
@@ -706,13 +762,29 @@ def main() -> int:
                 first = elapsed
             recent_session_ids = {visible[provider_id] for provider_id in recent_ids if provider_id in visible}
             all_session_ids = {visible[provider_id] for provider_id in all_ids if provider_id in visible}
-            if recent is None and recent_ids and len(recent_session_ids) == len(recent_ids) and all_readable(base_url, token, recent_session_ids):
-                recent = elapsed
+            # Timed after the check, so a slow poll overstates rather than
+            # understates the time to readable.
+            if recent is None and recent_ids and mark_readable(base_url, token, recent_session_ids, recent_readable) \
+                    and len(recent_session_ids) == len(recent_ids):
+                recent = round(time.monotonic() - import_started, 3)
+            if recent_ids and (not recent_progress or recent_progress[-1][1:] != [len(recent_session_ids), len(recent_readable)]):
+                # (elapsed, recent sessions visible, recent sessions readable)
+                recent_progress.append([elapsed, len(recent_session_ids), len(recent_readable)])
             backlog = engine_backlog(engine_db)
             if complete is None and len(all_session_ids) == len(all_ids) and backlog == {"pending_envelopes": 0, "spool_pending": 0, "spool_dead": 0}:
                 complete = elapsed
+            # The full import can drain before the last recent session renders
+            # (a host render lags its envelope); keep timing recent-readable
+            # rather than stop without it.
+            if complete is not None and (recent is not None or not recent_ids or time.monotonic() - import_started > complete + RECENT_AFTER_COMPLETE_SECONDS):
                 break
             time.sleep(1)
+        if recent_progress:
+            step = max(1, len(recent_progress) // 30)
+            result["recent_progress"] = recent_progress[::step] + recent_progress[-1:]
+        if recent is None and recent_ids and not args.seed_data:
+            result["recent_unreadable"] = sorted(recent_session_ids - recent_readable)[:20] if complete is not None else None
+            result["recent_readable_count"] = len(recent_readable)
         if lag_baseline is not None and complete is not None:
             # Projection that falls behind is not a faster import: wait for both
             # projectors to return to the seed's own backlog and time it.
@@ -757,6 +829,9 @@ def main() -> int:
                        "time_to_first_timeline_s": first, "time_to_recent_readable_s": recent, "time_to_fully_imported_s": complete,
                        "http_status_counts": {str(key): value for key, value in counts.items()}, "engine_backlog": engine_backlog(engine_db),
                         "server_rss_bytes": container_rss_bytes(runtime) if not args.remote_url else None,
+                       "server_anon_peak_bytes": max((value for _at, value in memory_samples), default=None),
+                       "server_anon_samples": [list(sample) for sample in memory_samples[:: max(1, len(memory_samples) // 20)]],
+                       "server_oom_kills": container_oom_kills(runtime) if not args.remote_url else None,
                        "catalog_writer": catalog_writer_summary(runtime) if not args.remote_url else None,
                        "elapsed_s": round(time.monotonic() - started, 3), "import_elapsed_s": round(time.monotonic() - import_started, 3)})
     except Exception as exc:

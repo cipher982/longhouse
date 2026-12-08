@@ -133,10 +133,33 @@ const WATCHER_FLUSH_INTERVAL: Duration = Duration::from_millis(15);
 
 const LOCAL_RETRY_DELAY_SECS: u64 = 5;
 const LIVE_LOCAL_RETRY_DELAY: Duration = Duration::from_millis(500);
+/// After a restart the startup scan waits this long, so the sessions a user is
+/// working in reconnect before a walk of every provider root competes with
+/// them. A first run has nothing to reconnect and every transcript to import,
+/// so it scans at once (`startup_reconciliation_delay`): the wait was the
+/// whole difference between a new user's first timeline at about 2 s and at
+/// about 32 s.
 const STARTUP_RECONCILIATION_SCAN_DELAY: Duration = Duration::from_secs(30);
 /// How soon a startup scan that yielded to live work tries again.
 const STARTUP_RECONCILIATION_RETRY: Duration = Duration::from_secs(1);
 const LOCAL_STATUS_INTERVAL_SECS: u64 = 5;
+
+/// Whether this engine has never tracked a source: a new machine's first
+/// import, not a restart. Unreadable state counts as a restart.
+fn first_run(conn: &rusqlite::Connection) -> bool {
+    conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM file_state)", [], |row| {
+        row.get::<_, bool>(0)
+    })
+    .unwrap_or(false)
+}
+
+fn startup_reconciliation_delay(first_run: bool) -> Duration {
+    if first_run {
+        Duration::ZERO
+    } else {
+        STARTUP_RECONCILIATION_SCAN_DELAY
+    }
+}
 /// How long the local status projection may take before it is worth reporting.
 ///
 /// Derived from its own cadence rather than picked: the projection runs every
@@ -1208,9 +1231,10 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
     );
     let managed_full_reconciliation_not_before =
         Instant::now() + Duration::from_secs(MANAGED_OBSERVATION_INTERVAL_SECS);
+    let startup_scan_delay = startup_reconciliation_delay(first_run(&conn));
     tracing::info!(
         "Startup reconciliation deferred by {:?} (max {} concurrent)",
-        STARTUP_RECONCILIATION_SCAN_DELAY,
+        startup_scan_delay,
         max_in_flight
     );
 
@@ -1304,7 +1328,7 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
     let phase_projection_pending = false;
     // Highest accepted phase-ledger revision, to detect out-of-process writes.
     let last_phase_watermark: Option<i64> = None;
-    let startup_reconciliation_timer = tokio::time::sleep(STARTUP_RECONCILIATION_SCAN_DELAY);
+    let startup_reconciliation_timer = tokio::time::sleep(startup_scan_delay);
     tokio::pin!(startup_reconciliation_timer);
     let startup_reconciliation_pending = !startup_archive_mode.is_paused();
 
@@ -5890,6 +5914,27 @@ mod tests {
 
                 assert!(discovery_tasks.is_empty());
             },
+        );
+    }
+
+    #[test]
+    fn test_first_run_scans_history_at_once() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let conn = open_db(Some(tmp.path())).unwrap();
+        assert!(first_run(&conn));
+        assert_eq!(
+            startup_reconciliation_delay(first_run(&conn)),
+            Duration::ZERO
+        );
+        conn.execute(
+            "INSERT INTO file_state (path, provider, last_updated) VALUES ('/tmp/a.jsonl', 'claude', 'now')",
+            [],
+        )
+        .unwrap();
+        assert!(!first_run(&conn));
+        assert_eq!(
+            startup_reconciliation_delay(first_run(&conn)),
+            STARTUP_RECONCILIATION_SCAN_DELAY
         );
     }
 
