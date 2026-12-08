@@ -376,6 +376,41 @@ def project_served_session_state_facts(
 _SEND_CLOCK_SKEW = timedelta(seconds=5)
 
 
+# Signals that end a provider on purpose: the terminal closed (HUP), a person
+# pressed Ctrl-C (INT), the reader went away (PIPE), or something asked it to
+# stop (TERM, which is also how Longhouse stops one).
+_DELIBERATE_SIGNALS = frozenset({1, 2, 13, 15})
+
+
+def _exit_code(value: str | None) -> int | None:
+    if value is None or not value.startswith("exit_"):
+        return None
+    try:
+        return int(value.removeprefix("exit_"))
+    except ValueError:
+        return None
+
+
+def _provider_crashed(end_reason: str | None, exit_status: str | None, terminal_state: str | None) -> bool:
+    """Whether a terminal provider's process died on its own: killed by a signal, or exited with an error.
+
+    Only an end nobody asked for counts. A person closing the provider
+    (`user_closed`), a stop from Longhouse (`remote_terminate`) and a run that
+    reported its own outcome are not crashes, and neither is a provider ended
+    by a deliberate signal.
+    """
+
+    if terminal_state in {"run_completed", "run_failed", "run_cancelled"}:
+        return False
+    if end_reason == "provider_exit":
+        return True
+    if end_reason not in {"provider_signal", "process_gone"} and _exit_code(end_reason) is None:
+        return False
+    # An exit code alone says the provider was killed only when it is a signal's.
+    code = _exit_code(exit_status) if _exit_code(exit_status) is not None else _exit_code(end_reason)
+    return code is not None and code > 128 and code - 128 not in _DELIBERATE_SIGNALS
+
+
 def project_provider_failure(
     provider_facts: object,
     *,
@@ -984,6 +1019,8 @@ def _project_run(
                 end_reason = exit_status or runtime_terminal_state
         else:
             end_reason = exit_status
+        if _project_mode(catalog_facts) != "console" and _provider_crashed(end_reason, exit_status, runtime_terminal_state):
+            end_reason = "provider_crashed"
     return SessionRunFacts(
         id=run_id,
         lifecycle=lifecycle,

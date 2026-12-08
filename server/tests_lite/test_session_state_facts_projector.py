@@ -1487,7 +1487,8 @@ def test_ended_helm_run_preserves_remote_terminate_and_signal_reasons_and_ignore
         now=NOW,
     )
     assert signalled.run is not None
-    assert signalled.run.end_reason == "provider_signal"
+    # SIGKILL (137): nobody asked the provider to stop, so it crashed.
+    assert signalled.run.end_reason == "provider_crashed"
 
     mismatched_runtime = project_shadow_session_state_facts(
         session_id="session-1",
@@ -1511,6 +1512,38 @@ def test_ended_helm_run_preserves_remote_terminate_and_signal_reasons_and_ignore
     )
     assert mismatched_runtime.run is not None
     assert mismatched_runtime.run.end_reason == "exit_1"
+
+
+def test_a_terminal_provider_that_died_on_its_own_is_a_crash_and_a_deliberate_stop_is_not():
+    ended_at = NOW - timedelta(minutes=1)
+
+    def end(exit_status: str, terminal_state: str, terminal_reason: str):
+        served = project_shadow_session_state_facts(
+            session_id="session-1",
+            commit_seq=97,
+            catalog_facts={
+                **CATALOG_FACTS,
+                "latest_run": {
+                    "id": "run-1",
+                    "started_at": (NOW - timedelta(minutes=10)).isoformat(),
+                    "ended_at": ended_at.isoformat(),
+                    "exit_status": exit_status,
+                },
+                "runtime": {"run_id": "run-1", "terminal_state": terminal_state, "terminal_reason": terminal_reason},
+            },
+            heads=[],
+            now=NOW,
+        )
+        assert served.run is not None
+        return served.run.end_reason
+
+    assert end("exit_139", "process_gone", "provider_signal") == "provider_crashed"  # segfault
+    assert end("exit_1", "process_gone", "provider_exit") == "provider_crashed"
+    assert end("exit_143", "process_gone", "provider_signal") == "provider_signal"  # asked to stop
+    assert end("exit_130", "process_gone", "provider_signal") == "provider_signal"  # Ctrl-C
+    assert end("exit_129", "process_gone", "provider_signal") == "provider_signal"  # terminal closed
+    assert end("exit_137", "session_ended", "remote_terminate") == "remote_terminate"  # Longhouse stopped it
+    assert end("exit_0", "session_ended", "user_closed") == "user_closed"
 
 
 def test_completed_console_run_stays_idle_with_runtime_terminal_reason():

@@ -95,6 +95,7 @@ export function isUnexpectedResumeStop(reason: string | null | undefined): boole
     reason === "provider_exit" ||
     reason === "process_gone" ||
     reason === "provider_signal" ||
+    reason === "provider_crashed" ||
     reason === "owner_gone"
   );
 }
@@ -110,6 +111,7 @@ export function formatRunEndReason(reason: string | null | undefined): string | 
     case "provider_signal":
       return "Stopped by signal";
     case "provider_exit":
+    case "provider_crashed":
     case "process_gone":
     case "owner_gone":
       return "Stopped unexpectedly";

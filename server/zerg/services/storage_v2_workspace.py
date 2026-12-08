@@ -769,6 +769,28 @@ def _failed_turn_notice(receipt: Mapping[str, Any]) -> tuple[datetime, datetime,
 _HOOK_FAILURE_MATCH = timedelta(seconds=30)
 
 
+def _crashed_run_notice(session, run) -> tuple[datetime, str, dict[str, Any]] | None:
+    """(when, run id, api_error payload) for a run whose provider process died, else None."""
+
+    from zerg.services.provider_failure import failure_headline
+
+    if getattr(run, "end_reason", None) != "provider_crashed":
+        return None
+    ended_at = getattr(run, "ended_at", None)
+    crashed_at = ended_at if isinstance(ended_at, datetime) else _parse_ts(ended_at)
+    if crashed_at is None:
+        return None
+    from zerg.generated.provider_brands import provider_display_name
+
+    agent = provider_display_name(getattr(session, "provider", None), fallback="The agent")
+    words = f"{agent}'s process ended unexpectedly."
+    return (
+        crashed_at,
+        str(getattr(run, "id", None) or "run"),
+        {"error": words, "failure_class": "crash", "headline": failure_headline("crash")},
+    )
+
+
 def _page_items(
     *,
     owner_id: int,
@@ -931,6 +953,24 @@ def _page_items(
                         event_id=f"receipt:{receipt.get('id')}:failure",
                         at=failed_at,
                         content_text=content,
+                        api_error=payload,
+                    ),
+                )
+            )
+        # A terminal provider whose process died (killed, crashed) wrote nothing
+        # about it; the run's end is the record, shown where the person reads.
+        crash = _crashed_run_notice(session, session_run)
+        if crash is not None and not any(abs(at - crash[0]) <= _HOOK_FAILURE_MATCH for at in shown_errors):
+            crashed_at, run_id, payload = crash
+            projected_with_ts.append(
+                (
+                    crashed_at,
+                    len(events) + len(facts) + len(receipts),
+                    _notice_item(
+                        session_id=session_id,
+                        event_id=f"run:{run_id}:crash",
+                        at=crashed_at,
+                        content_text=f"{payload['headline']}: {payload['error']}",
                         api_error=payload,
                     ),
                 )

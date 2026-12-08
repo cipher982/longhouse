@@ -98,7 +98,12 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "crash",
-        re.compile(r"panic|segmentation fault|sigsegv|sigkill|killed|core dumped|exited unexpectedly|crash", re.IGNORECASE),
+        re.compile(
+            r"panic|segmentation fault|sigsegv|sigkill|killed|core dumped|exited unexpectedly|crash|"
+            # What each Console adapter says when its provider's process dies mid-turn.
+            r"exited unsuccessfully|exited before the turn ended|exited during the turn",
+            re.IGNORECASE,
+        ),
     ),
 )
 

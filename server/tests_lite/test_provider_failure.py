@@ -32,6 +32,12 @@ from zerg.services.provider_failure import failure_sentence
         ("500 Internal Server Error", "server"),
         ("stream disconnected before completion: connection reset", "network"),
         ("thread 'main' panicked at core/src/lib.rs", "crash"),
+        # Console adapters, when their provider's process dies mid-turn (2026-12-08 crash cells).
+        ("OMP process exited unexpectedly (signal: 9 (SIGKILL))", "crash"),
+        ("Claude process exited unexpectedly (signal: 9 (SIGKILL))", "crash"),
+        ("Pi process exited unsuccessfully", "crash"),
+        ("agy exited before the turn ended", "crash"),
+        ("OpenCode server exited during the turn (signal: 9 (SIGKILL))", "crash"),
         # Subscriptions: ChatGPT for Codex and Claude Pro or Max, out of their window or signed out.
         ("You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again in 3 days 2 hours.", "quota"),
         ("usage_limit_exceeded", "quota"),
@@ -117,6 +123,8 @@ def test_a_crash_cell_holds_the_reply_open_and_kills_only_the_provider(tmp_path)
     plan = plan_error_cell(CellSpec(provider="codex", mode="console", scenario="error_crash"))
     failing = next(turn for turn in plan.turns if turn["id"] == plan.turn_id("fail"))
     assert failing["pace"]["initial_delay"] == CRASH_HOLD_S and "error" not in failing
+    # Longhouse runs no Shadow provider, so it cannot tell a killed one from a closed terminal.
+    assert plan_error_cell(CellSpec(provider="codex", mode="shadow", scenario="error_crash")).not_measured
 
     provider = subprocess.Popen(["sleep", "300"], cwd=tmp_path)
     elsewhere = subprocess.Popen(["sleep", "300"], cwd=tmp_path.parent)

@@ -108,6 +108,32 @@ impl std::ops::DerefMut for OmpPrintSink {
     }
 }
 
+/// A resume of a session file OMP never wrote starts a fresh OMP session.
+///
+/// OMP reports its session file before it writes it, so a first turn whose
+/// provider died mid-request (killed, crashed) leaves a session bound to a
+/// file that does not exist. There is no history to resume, and resuming it
+/// failed every later turn at launch; the next turn starts OMP afresh instead.
+fn without_unwritten_resume(mut config: OmpPrintRunConfig) -> OmpPrintRunConfig {
+    let Some(path) = config.resume_session_file.as_deref() else {
+        return config;
+    };
+    let unwritten = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata.file_type().is_file() && metadata.len() == 0,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    };
+    if unwritten {
+        tracing::warn!(
+            session_id = %config.session_id,
+            session_file = %path.display(),
+            "OMP never wrote this session's file; starting a fresh OMP session"
+        );
+        config.resume_session_file = None;
+        config.resume_provider_thread_id = None;
+    }
+    config
+}
+
 pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintRunSummary> {
     validate_uuid(&config.session_id, "session_id")?;
     validate_uuid(&config.thread_id, "thread_id")?;
@@ -139,6 +165,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         return cancel_missing_wake(&config).await;
     }
 
+    let config = without_unwritten_resume(config);
     if let Some(provider_thread_id) = config.resume_provider_thread_id.as_deref() {
         crate::console_lifecycle::discard_retained_wakes("omp", provider_thread_id);
         if let Some(invocation) = crate::console_lifecycle::lookup("omp", provider_thread_id) {
@@ -7168,6 +7195,16 @@ for line in sys.stdin:
         }
         restore_test_longhouse_home(previous);
         second.map(|_| ())
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_file_omp_never_wrote_starts_afresh() {
+        // The first turn's OMP died before it wrote its session file.
+        resume_after(|first| {
+            std::fs::remove_file(&first.session_file).unwrap();
+        })
+        .await
+        .expect("a session file OMP never wrote failed the next turn at launch");
     }
 
     #[tokio::test]

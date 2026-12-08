@@ -1847,3 +1847,48 @@ def test_a_console_turn_the_provider_failed_shows_its_words_on_the_timeline_once
     )
     notices = [item["event"] for item in envelope["projection"]["items"] if (item.get("event") or {}).get("api_error")]
     assert [notice["id"] for notice in notices] == ["fact:api_error:2"]
+
+
+def test_a_terminal_provider_that_crashed_shows_it_on_the_timeline_once():
+    """A Helm provider killed mid-turn writes nothing; its run's end is shown as a crash."""
+
+    session_id = uuid4()
+    t0 = datetime(2026, 12, 8, 7, 45, 0, tzinfo=UTC)
+    run = SimpleNamespace(id="run-1", end_reason="provider_crashed", ended_at=t0 + timedelta(seconds=4))
+
+    def envelope(facts: list[dict[str, object]]) -> dict[str, object]:
+        session = SimpleNamespace(
+            provider="claude",
+            runtime_display=SimpleNamespace(lifecycle="open"),
+            capabilities=SimpleNamespace(live_control_available=True, can_start_turn=True),
+            session_state=SimpleNamespace(run=run),
+            model_dump=lambda mode: {"id": str(session_id)},
+        )
+        return _workspace_envelope(
+            owner_id=7,
+            session_id=session_id,
+            session=session,
+            session_commit_seq="3",
+            branch_mode="head",
+            anchor="tail",
+            cursor=None,
+            storage={"commit_seq": "3", "session": {"updated_at": t0.isoformat()}},
+            page={"events": [_event("u-1", "user", t0)], "total": 1, "generation_id": "g1", "next_cursor": None},
+            receipts=[],
+            facts=facts,
+        )
+
+    notices = [item["event"] for item in envelope([])["projection"]["items"] if (item.get("event") or {}).get("api_error")]
+    assert [notice["id"] for notice in notices] == ["run:run-1:crash"]
+    assert notices[0]["content_text"] == "Provider crashed: Claude's process ended unexpectedly."
+    assert notices[0]["api_error"]["failure_class"] == "crash"
+
+    # A provider that said why it stopped already shows that instead.
+    said = {
+        "kind": "step.api_error",
+        "at": (t0 + timedelta(seconds=3)).isoformat(),
+        "source_position": 2,
+        "payload": {"error": "panic: out of memory", "terminal": True},
+    }
+    ids = [item["event"]["id"] for item in envelope([said])["projection"]["items"] if (item.get("event") or {}).get("api_error")]
+    assert ids == ["fact:api_error:2"]

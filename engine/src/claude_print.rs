@@ -1788,11 +1788,17 @@ async fn monitor_claude_print(
                     } else {
                         "run_failed"
                     };
+                    // A Claude killed mid-turn wrote nothing about it; its last
+                    // stderr line is about something else.
+                    let words = match status.code() {
+                        None => Some(format!("Claude process exited unexpectedly ({status})")),
+                        Some(_) => stderr_tail(&stderr_path),
+                    };
                     sink.for_binding(&binding)
                         .post_terminal_with_lifecycle(
                             terminal,
                             status.code(),
-                            stderr_tail(&stderr_path),
+                            words,
                             Some("closed"),
                             Some(invocation.pending_count()),
                             None,
