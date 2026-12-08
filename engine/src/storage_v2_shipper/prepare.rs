@@ -779,6 +779,26 @@ fn prepare_file_envelope(
             parse_result.last_clock.unwrap_or(starting_clock),
         )?;
     }
+    for event in parse_result.events.iter().filter(|event| {
+        event.raw_type == parser::UNREADABLE_LINE_TYPE
+            && event.source_offset >= raw_batch.range_start
+            && event.source_offset < raw_batch.range_end
+    }) {
+        if skipped_source_record::record_unreadable_line(
+            conn,
+            resolution.source_epoch,
+            provider,
+            &path_text,
+            event.source_offset,
+        )? {
+            tracing::warn!(
+                path = %path.display(),
+                provider,
+                offset = event.source_offset,
+                "Transcript line is not UTF-8; shipping its raw bytes with a notice in its place"
+            );
+        }
+    }
     let session_id = resolve_session_id(
         provider,
         &parse_result,

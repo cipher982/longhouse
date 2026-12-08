@@ -98,6 +98,9 @@ pub struct StorageV2OutboxSnapshot {
     /// machine passes over until the host takes them again
     /// (`state::deleted_session`).
     pub suppressed_session_count: u64,
+    /// Transcript lines that were not UTF-8: shipped raw, shown on the
+    /// timeline as a notice instead of their content.
+    pub unreadable_line_count: u64,
     pub byte_limit: u64,
     pub error: Option<String>,
 }
@@ -936,6 +939,7 @@ pub fn snapshot(conn: &Connection) -> Result<StorageV2OutboxSnapshot> {
         latest_skipped_record_at: skipped.latest_at,
         latest_skipped_record_path: skipped.latest_path,
         suppressed_session_count: crate::state::deleted_session::count(conn)?,
+        unreadable_line_count: crate::state::skipped_source_record::unreadable_line_count(conn)?,
         byte_limit: MAX_PENDING_OUTBOX_BYTES,
         error: None,
     })

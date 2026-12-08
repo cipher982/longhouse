@@ -11887,6 +11887,52 @@ mod review_oversized_record_tests {
     }
 
     #[test]
+    fn a_line_that_is_not_utf8_ships_raw_with_a_notice_and_is_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let caps = super::tests::capabilities();
+        let mut body = claude_line("b1", "before").into_bytes();
+        let bad_start = body.len();
+        let mut bad = claude_line("b2", "bad ").into_bytes();
+        bad.splice(bad.len() - 5..bad.len() - 5, [0xff, 0xfe, 0xc3]);
+        body.extend_from_slice(&bad);
+        body.extend_from_slice(claude_line("b3", "after").as_bytes());
+        fs::write(&path, &body).unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+
+        let (through, prepared, errors) = drain(&mut conn, &caps, &path);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(through, body.len() as u64);
+        let stored: Vec<u8> = prepared
+            .iter()
+            .flat_map(|p| p.envelope.records.iter())
+            .flat_map(|record| record.bytes().unwrap())
+            .collect();
+        assert_eq!(stored, body, "the raw bytes ship unchanged");
+        let rows: Vec<(u64, String)> = prepared
+            .iter()
+            .flat_map(|p| p.envelope.render.iter().flat_map(|r| r.records.iter()))
+            .map(|r| {
+                (
+                    r.source_position,
+                    r.content_text.clone().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows[1].0, bad_start as u64);
+        assert!(rows[1]
+            .1
+            .starts_with("A transcript line that was not valid text"));
+        assert_eq!(
+            pending_source_envelope::snapshot(&conn)
+                .unwrap()
+                .unreadable_line_count,
+            1
+        );
+    }
+
+    #[test]
     fn an_oversized_line_still_being_written_waits_for_its_end() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("transcript.jsonl");

@@ -232,6 +232,17 @@ pub fn open_db(db_path: Option<&Path>) -> Result<Connection> {
         -- stand-in instead (state::skipped_source_record). The shipper reads
         -- an epoch's rows to parse what the host holds; local health counts
         -- them so the skip is never silent.
+        -- Transcript lines that are not UTF-8: shipped raw, shown as a
+        -- notice, counted for local health (state::skipped_source_record).
+        CREATE TABLE IF NOT EXISTS unreadable_source_line (
+            source_epoch TEXT NOT NULL,
+            range_start INTEGER NOT NULL,
+            provider TEXT NOT NULL,
+            source_path TEXT NOT NULL,
+            seen_at TEXT NOT NULL,
+            PRIMARY KEY (source_epoch, range_start)
+        );
+
         CREATE TABLE IF NOT EXISTS skipped_source_record (
             source_epoch TEXT NOT NULL,
             range_start INTEGER NOT NULL,

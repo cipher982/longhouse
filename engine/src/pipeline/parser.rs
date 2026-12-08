@@ -2321,7 +2321,22 @@ fn parse_large_file(
                 });
                 (redacted.raw_line, redacted.original_line_sha256)
             } else {
-                (String::new(), String::new())
+                // Not text: consumed, and said so on the timeline. The raw
+                // record still carries its exact bytes to the archive.
+                if !trim_bytes(line_bytes).is_empty() {
+                    candidate_lines += 1;
+                    if native_flavor == Some(NativeFlavor::Omp) {
+                        push_omp_malformed_event(session_id, line_offset, "", &mut events);
+                    } else {
+                        events.push(unreadable_line_event(
+                            session_id,
+                            line_offset,
+                            line_bytes.len(),
+                        ));
+                    }
+                }
+                last_good_offset = after_line;
+                continue;
             };
 
         // Skip empty/whitespace lines
@@ -2473,10 +2488,14 @@ fn parse_buffered(
             Err(_) => {
                 let line_offset = current_offset;
                 current_offset += bytes_read as u64;
-                if !trim_bytes(&line_bytes).is_empty() {
+                let body = line_bytes.strip_suffix(b"\n").unwrap_or(&line_bytes);
+                let body = body.strip_suffix(b"\r").unwrap_or(body);
+                if !trim_bytes(body).is_empty() {
                     candidate_lines += 1;
                     if native_flavor == Some(NativeFlavor::Omp) {
                         push_omp_malformed_event(session_id, line_offset, "", &mut events);
+                    } else {
+                        events.push(unreadable_line_event(session_id, line_offset, body.len()));
                     }
                 }
                 continue;
@@ -5590,6 +5609,36 @@ fn push_omp_record_event(
         raw_type,
         raw_line: Some(raw_line.to_string()),
     });
+}
+
+/// The `raw_type` of the notice for a transcript line that is not UTF-8.
+pub(crate) const UNREADABLE_LINE_TYPE: &str = "longhouse_unreadable_line";
+
+/// The visible notice for a transcript line that is not UTF-8 text. The line
+/// cannot be parsed, but its raw bytes ship and stay in the archive.
+fn unreadable_line_event(session_id: &str, line_offset: u64, byte_len: usize) -> ParsedEvent {
+    ParsedEvent {
+        item: Default::default(),
+        uuid: Uuid::new_v5(
+            &Uuid::NAMESPACE_URL,
+            format!("longhouse:unreadable-line:{session_id}:{line_offset}").as_bytes(),
+        )
+        .to_string(),
+        parent_uuid: None,
+        session_id: session_id.to_string(),
+        timestamp: carried_clock(),
+        role: Role::System,
+        content_text: Some(format!(
+            "A transcript line that was not valid text ({byte_len} bytes) could not be shown. Its raw bytes are kept in the archive."
+        )),
+        tool_name: None,
+        tool_input_json: None,
+        tool_output_text: None,
+        tool_call_id: None,
+        source_offset: line_offset,
+        raw_type: UNREADABLE_LINE_TYPE.to_string(),
+        raw_line: None,
+    }
 }
 
 /// The visible notice for a source record the Machine Agent could not ship
@@ -14878,8 +14927,17 @@ please research the steering shaft options"#;
         ) {
             assert_eq!(result.last_good_offset, length);
             let texts = texts(&result);
-            assert!(texts.contains(&"before".to_string()), "{texts:?}");
-            assert!(texts.contains(&"after".to_string()), "{texts:?}");
+            assert_eq!(texts.len(), 3, "{texts:?}");
+            assert_eq!(texts[0], "before");
+            assert!(
+                texts[1].starts_with("A transcript line that was not valid text"),
+                "{texts:?}"
+            );
+            assert_eq!(texts[2], "after");
+            let notice = &result.events[1];
+            assert_eq!(notice.role, Role::System);
+            assert_eq!(notice.raw_type, UNREADABLE_LINE_TYPE);
+            assert_eq!(notice.source_offset, 94);
         }
     }
 

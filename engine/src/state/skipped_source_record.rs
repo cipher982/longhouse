@@ -95,3 +95,35 @@ pub fn summary(conn: &Connection) -> Result<SkippedRecordSummary> {
         latest_path: latest.map(|value| value.1),
     })
 }
+
+/// Record a transcript line that is not UTF-8. Its bytes ship; only its
+/// content cannot be shown. Returns true the first time it is recorded.
+pub fn record_unreadable_line(
+    conn: &Connection,
+    source_epoch: Uuid,
+    provider: &str,
+    source_path: &str,
+    range_start: u64,
+) -> Result<bool> {
+    let inserted = conn.execute(
+        "INSERT INTO unreadable_source_line
+             (source_epoch, range_start, provider, source_path, seen_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(source_epoch, range_start) DO NOTHING",
+        params![
+            source_epoch.to_string(),
+            i64::try_from(range_start)?,
+            provider,
+            source_path,
+            Utc::now().to_rfc3339(),
+        ],
+    )?;
+    Ok(inserted == 1)
+}
+
+pub fn unreadable_line_count(conn: &Connection) -> Result<u64> {
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM unreadable_source_line", [], |row| {
+        row.get(0)
+    })?;
+    Ok(u64::try_from(count)?)
+}
