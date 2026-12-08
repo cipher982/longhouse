@@ -921,6 +921,18 @@
       ]
     },
     {
+      "path": "scripts/ops/launch_gates.py",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "scripts/ops/managed_profiler/sla_manifest.py",
       "providers": [
         "antigravity",
@@ -1085,6 +1097,13 @@
         "codex",
         "omp",
         "pi"
+      ]
+    },
+    {
+      "path": "scripts/tests/launch-gates.test.py",
+      "providers": [
+        "antigravity",
+        "codex"
       ]
     },
     {

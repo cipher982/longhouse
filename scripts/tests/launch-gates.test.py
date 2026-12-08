@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""The launch gate table (scripts/ops/launch_gates.py): receipts, freshness, the two-release stranger rule, parity."""
+
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts" / "ops"))
+spec = importlib.util.spec_from_file_location("launch_gates", ROOT / "scripts/ops/launch_gates.py")
+assert spec and spec.loader
+gates = importlib.util.module_from_spec(spec)
+sys.modules["launch_gates"] = gates
+spec.loader.exec_module(gates)
+
+NOW = dt.datetime(2026, 12, 8, 12, 0, tzinfo=dt.UTC)
+TAGS = ["v0.1.95", "v0.1.94", "v0.1.93"]
+SHAS = {"v0.1.95": "c95", "v0.1.94": "c94", "v0.1.93": "c93"}
+# A linear history: c93 < m1 < c94 < m2 < c95 < m3
+ORDER = ["c93", "m1", "c94", "m2", "c95", "m3"]
+
+
+def is_in(ancestor: str, commit: str) -> bool:
+    return ancestor in ORDER and commit in ORDER and ORDER.index(ancestor) <= ORDER.index(commit)
+
+
+class FakeS3:
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+        self.bucket = "b"
+
+    def put(self, key: str, data: bytes) -> None:
+        self.objects[key] = data
+
+    def get(self, key: str) -> bytes | None:
+        return self.objects.get(key)
+
+    def list(self, prefix: str, delimiter: str = "") -> tuple[list[str], list[str]]:
+        prefixes = sorted({prefix + k[len(prefix) :].split("/")[0] + "/" for k in self.objects if k.startswith(prefix)})
+        return [], prefixes
+
+
+class FakeStore:
+    def __init__(self) -> None:
+        self.s3 = FakeS3()
+        self.prefix = "receipts"
+
+
+def context(receipts: gates.LaunchReceipts | None) -> gates.Context:
+    return gates.Context(tags=TAGS, receipts=receipts, now=NOW, sha_of=SHAS.__getitem__, is_in=is_in)
+
+
+def record(store: gates.LaunchReceipts, gate: str, *, passed: bool, at: dt.datetime, **kw) -> None:
+    store.put(gate, gates.make_receipt(gate, passed=passed, summary=kw.pop("summary", "s"), now=at, **kw), now=at)
+
+
+class LaunchGatesTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.store = gates.LaunchReceipts(FakeStore())  # type: ignore[arg-type]
+
+    def test_no_receipt_is_never_run_and_not_built_names_the_gap(self) -> None:
+        ctx = context(self.store)
+        self.assertEqual(gates.gate_paging(ctx).status, gates.NEVER)
+        backups = gates.gate_backups(ctx)
+        self.assertEqual(backups.status, gates.NEVER)
+        self.assertTrue(any("NOT BUILT" in line for line in backups.why))
+
+    def test_newest_receipt_decides_and_must_be_fresh(self) -> None:
+        record(self.store, "synthetic-page", passed=True, at=NOW - dt.timedelta(days=20))
+        ctx = context(self.store)
+        result = gates.gate_paging(ctx)
+        self.assertEqual(result.status, gates.FAIL)
+        self.assertTrue(any("older than 14 days" in line for line in result.why))
+        record(self.store, "synthetic-page", passed=True, at=NOW - dt.timedelta(days=1))
+        self.assertEqual(gates.gate_paging(ctx).status, gates.PASS)
+        record(self.store, "synthetic-page", passed=False, at=NOW - dt.timedelta(hours=1))
+        self.assertEqual(gates.gate_paging(ctx).status, gates.FAIL)
+
+    def test_release_bound_gate_needs_the_current_release(self) -> None:
+        record(self.store, "selfhost-stranger-run", passed=True, at=NOW, release="v0.1.94")
+        ctx = context(self.store)
+        self.assertEqual(gates.gate_selfhost_stranger(ctx).status, gates.FAIL)
+        record(self.store, "selfhost-stranger-run", passed=True, at=NOW + dt.timedelta(seconds=1), release="v0.1.95")
+        self.assertEqual(gates.gate_selfhost_stranger(ctx).status, gates.PASS)
+
+    def test_hosted_stranger_run_needs_two_consecutive_releases(self) -> None:
+        ctx = context(self.store)
+        record(self.store, "hosted-stranger-run", passed=True, at=NOW - dt.timedelta(days=3), subject="m2")
+        self.assertEqual(gates.gate_hosted_stranger(ctx).status, gates.FAIL)  # only v0.1.94 covered
+        record(self.store, "hosted-stranger-run", passed=False, at=NOW - dt.timedelta(days=1), subject="m3")
+        self.assertEqual(gates.gate_hosted_stranger(ctx).status, gates.FAIL)  # the v0.1.95 run failed
+        record(self.store, "hosted-stranger-run", passed=True, at=NOW, subject="m3")
+        result = gates.gate_hosted_stranger(ctx)
+        self.assertEqual(result.status, gates.PASS, result.why)
+
+    def test_release_of_picks_the_newest_contained_tag(self) -> None:
+        self.assertEqual(gates.release_of("m2", TAGS, SHAS.__getitem__, is_in), "v0.1.94")
+        self.assertEqual(gates.release_of("c95", TAGS, SHAS.__getitem__, is_in), "v0.1.95")
+        self.assertIsNone(gates.release_of("unknown", TAGS, SHAS.__getitem__, is_in))
+
+    def test_parity_fails_on_any_unbuilt_claim(self) -> None:
+        report = {
+            "providers": ["codex", "antigravity"],
+            "control": {
+                "codex": {f: {"disposition": "implemented"} for f in gates.CLAIMED_CONTROLS},
+                "antigravity": {
+                    **{f: {"disposition": "implemented"} for f in gates.CLAIMED_CONTROLS},
+                    "reattach": {"disposition": "not_implemented"},
+                },
+            },
+            "signals": {
+                s: {"providers": {"codex": {"disposition": "implemented"}, "antigravity": {"disposition": "implemented"}}}
+                for s in gates.CLAIMED_SIGNALS
+            },
+        }
+        self.assertEqual(gates.parity_gaps(report), ["antigravity reattach: not_implemented"])
+
+    def test_receipts_are_write_once_and_listed_newest_first(self) -> None:
+        record(self.store, "restore-drill", passed=True, at=NOW - dt.timedelta(days=2), summary="older")
+        record(self.store, "restore-drill", passed=False, at=NOW, summary="newer")
+        listed = self.store.list("restore-drill")
+        self.assertEqual([r["summary"] for r in listed], ["newer", "older"])
+        with self.assertRaises(ValueError):
+            self.store.list("../escape")
+
+    def test_prove_output_parses_pass_and_refusal(self) -> None:
+        cells = gates.parse_prove("PASS claude/helm:steer 41.2 /tmp/x\nFAIL cursor/console  unusable: no model\n")
+        self.assertEqual(cells, {"claude/helm:steer": "ok", "cursor/console": "unusable: no model"})
+
+    def test_quiet_dogfood_reads_naive_control_plane_times_as_utc(self) -> None:
+        self.assertAlmostEqual(gates.age_days({"recorded_at": "2026-12-07T12:00:00"}, NOW), 1.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Verify that public launch surfaces all point at one exact Longhouse build."""
+"""Verify that public launch surfaces all point at one exact Longhouse build.
+
+`launch-readiness.py gates|record|run` is the launch gate table (scripts/ops/launch_gates.py); the build alignment
+below is one of its gates."""
 
 from __future__ import annotations
 
@@ -632,6 +635,13 @@ def _pending_signature(checks: list[Check]) -> tuple[tuple[str, str, str], ...]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in ("gates", "record", "run"):
+        # The launch gates (control-plane docs/specs/launch-readiness.md): every gate, read from its receipt.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import launch_gates  # noqa: PLC0415
+
+        return launch_gates.main(argv)
     args = parse_args(argv)
     root = repo_root()
     sha = resolve_sha(root, args.sha)
