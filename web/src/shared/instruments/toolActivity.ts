@@ -38,7 +38,7 @@ export function bucketToolActivityByMinute(
 
 /**
  * Turn start: the server's `turn.started_at`, the newest real user input of
- * the current turn. The header, the composer clock and the readout rail all
+ * the current turn or the background-task notification that woke it. The header, the composer clock and the readout rail all
  * read it, so they never disagree with each other or with the phone.
  * `session_state.run.started_at` is deliberately NOT this: `run` is the
  * provider process, started once and unchanged across every turn inside it.

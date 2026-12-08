@@ -460,9 +460,10 @@ def project_turn_facts(
 ) -> SessionTurnFacts:
     """The served turn axis from the session row's folded turn state.
 
-    ``sessions.turn_state.turn_at_us`` retains the last sealed human turn across
-    idle gaps until a new user message seals, and Console background-task wakes
-    are provider notifications that never advance ``turn_at_us``. Advance
+    ``sessions.turn_state.turn_at_us`` retains the last sealed turn start across
+    idle gaps. A background-task wake advances it only once the model's reply
+    seals (storage_v2.turn_state); until then the folded ``wake_at_us`` stands
+    in while the activity axis says the model is working. Also advance
     ``started_at`` to an active Console turn's ``created_at`` or a newer active
     run's ``started_at`` so the detail clock never displays the previous turn's
     duration during a fresh turn or wake.
@@ -470,6 +471,12 @@ def project_turn_facts(
 
     state = decode_turn_json(turn_state)
     started_at = turn_time(state.get("turn_at_us")) if state is not None else None
+    if state is not None and state.get("ended") and activity_state in {"thinking", "executing"}:
+        # The last sealed turn ended and the model is working again: a wake
+        # whose own records have not sealed yet. Start at the notification.
+        wake_at = turn_time(state.get("wake_at_us"))
+        if wake_at is not None and (started_at is None or wake_at > started_at):
+            started_at = wake_at
     console_turn = _mapping(latest_console_turn)
     if _text(console_turn.get("state")) in {"starting", "active", "draining"}:
         console_started_at = _optional_wire_datetime(console_turn.get("created_at"), "latest_console_turn.created_at")

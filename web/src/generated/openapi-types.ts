@@ -9411,7 +9411,8 @@ export interface components {
          *
          *     Served so clients stop deriving it from whatever transcript page they
          *     loaded. `started_at` is the newest real user input (a prompt typed in the
-         *     terminal or sent from Longhouse, once the transcript holds it).
+         *     terminal or sent from Longhouse, once the transcript holds it), or the
+         *     background-task notification that woke the model after its turn ended.
          *     `active_call_count` counts this turn's tool calls with no result that the
          *     model has not moved past; None means unknown (history sealed before the
          *     server tracked it), never zero. It is transcript evidence: it lags the

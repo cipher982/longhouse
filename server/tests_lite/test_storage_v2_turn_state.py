@@ -136,3 +136,53 @@ def test_an_oversized_state_still_encodes_as_valid_bounded_json():
     assert len(encoded.encode("utf-8")) <= MAX_TURN_JSON_BYTES
     decoded = json.loads(encoded)
     assert decoded["turn_at_us"] == T0 and decoded["open"]
+
+
+def _turn_end(at: int) -> RenderRecord:
+    return _record("assistant", at=at, item={"kind": "turn_end"})
+
+
+def _wake(at: int) -> RenderRecord:
+    return _record("system", at=at, content_text="Background task completed", interaction_kind="provider_notification")
+
+
+def _at(offset: int) -> datetime:
+    return datetime.fromtimestamp((T0 + offset) / 1_000_000, tz=UTC)
+
+
+def test_a_background_task_wake_after_a_turn_end_starts_a_new_turn():
+    """The clock measures the wake, not the prompt from the turn before it."""
+    same_object = _served((_user(0), _say(1), _turn_end(2), _wake(10), _say(11), _call(12, "a")))
+    assert same_object.started_at == _at(10)
+    assert same_object.active_call_count == 1
+
+    across_objects = _served((_user(0), _say(1), _turn_end(2)), (_wake(10),), (_say(11),))
+    assert across_objects.started_at == _at(10)
+
+    wake_and_reply_together = _served((_user(0), _turn_end(2)), (_wake(10), _say(11)))
+    assert wake_and_reply_together.started_at == _at(10)
+
+
+def test_a_notification_inside_a_running_turn_does_not_restart_it():
+    turn = _served((_user(0), _call(1, "a")), (_wake(5), _say(6)))
+    assert turn.started_at == _at(0)
+
+
+def test_a_sealed_wake_counts_only_while_the_model_is_working():
+    state = fold_turn_tails(turn_tail("claude", records) for records in ((_user(0), _turn_end(2)), (_wake(10),)))
+    assert state["ended"] is True and state["wake_at_us"] == T0 + 10
+    assert project_turn_facts(encode_turn_json(state), activity_state="idle").started_at == _at(0)
+    assert project_turn_facts(encode_turn_json(state), activity_state="thinking").started_at == _at(10)
+
+
+def test_a_prompt_after_a_wake_restarts_the_clock_again():
+    turn = _served((_user(0), _turn_end(2), _wake(10), _say(11), _turn_end(12)), (_user(20),))
+    assert turn.started_at == _at(20)
+
+
+def test_tails_sealed_before_wake_tracking_still_validate_and_fold():
+    tail = turn_tail("claude", (_user(0), _call(1, "a")))
+    legacy = {key: tail[key] for key in ("turn_at_us", "cleared", "open", "closed")}
+    assert validate_turn_tail(legacy) is not None
+    state = fold_turn_state({"turn_at_us": T0, "open": [], "ended": True}, legacy)
+    assert state["turn_at_us"] == T0 and state["ended"] is True

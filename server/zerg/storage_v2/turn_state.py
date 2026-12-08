@@ -15,6 +15,13 @@ model has not spoken since it was made (a thought or a message after a call
 means the call is history, the same boundary the web transcript draws). A user
 turn or a provider turn end clears the running set.
 
+A turn can also start with no user input: after a turn end, a provider
+notification (a background task finishing) wakes the model. The turn then
+starts at the newest notification before the model resumed, so the clock
+measures the wake, not the last prompt. While the wake is sealed but the model
+has not spoken yet, ``wake_at_us`` holds it for the projector, which uses it
+only when the live activity axis says the model is working.
+
 ``open`` is ``None`` when a folded object predates tails, so the running set
 is unknown rather than empty; the next user turn makes it known again.
 """
@@ -44,6 +51,8 @@ _INTENT_CHARS = 160
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # A session with nothing served yet: no turn, and positively no running call.
 EMPTY_TURN_STATE: Mapping[str, Any] = {"turn_at_us": None, "open": []}
+_TAIL_KEYS = frozenset({"turn_at_us", "cleared", "open", "closed"})
+_WAKE_KEYS = frozenset({"ended", "lead_wake_at_us", "resumed_at_us", "wake_at_us"})
 
 
 def _is_user_turn(provider: str, record: Any) -> bool:
@@ -81,15 +90,47 @@ def turn_tail(provider: str, records: Iterable[Any]) -> dict[str, Any]:
     cleared = False
     open_calls: dict[str, dict[str, Any]] = {}
     closed: list[str] = []
+    # Wake tracking. ``ended`` is None until the object shows a boundary (a
+    # user turn, a turn end or model activity); ``lead_wake_at_us`` and
+    # ``resumed_at_us`` describe what happened before the first boundary, for
+    # the fold to apply when the turn had already ended before this object.
+    ended: bool | None = None
+    wake_at_us: int | None = None
+    lead_wake_at_us: int | None = None
+    resumed_at_us: int | None = None
     for record in records:
         if record.branch_kind == "abandoned":
             continue
+        at_us = int(record.order_time_us)
+        if record.interaction_kind == INTERACTION_PROVIDER_NOTIFICATION and not _is_turn_end(record):
+            if ended is None:
+                lead_wake_at_us = at_us
+            elif ended:
+                wake_at_us = at_us
+            continue
         if _is_user_turn(provider, record):
-            turn_at_us = int(record.order_time_us)
+            turn_at_us = at_us
+            ended = False
+            wake_at_us = None
             cleared = True
             open_calls.clear()
             closed.clear()
-        elif _is_turn_end(record) or _model_spoke(record):
+            continue
+        if _is_turn_end(record):
+            ended = True
+            wake_at_us = None
+            cleared = True
+            open_calls.clear()
+            closed.clear()
+            continue
+        if record.role == "assistant":
+            if ended is None:
+                resumed_at_us = at_us
+            elif ended:
+                turn_at_us = wake_at_us if wake_at_us is not None else at_us
+            ended = False
+            wake_at_us = None
+        if _model_spoke(record):
             cleared = True
             open_calls.clear()
             closed.clear()
@@ -122,6 +163,10 @@ def turn_tail(provider: str, records: Iterable[Any]) -> dict[str, Any]:
         "cleared": cleared,
         "open": list(open_calls.values())[-MAX_OPEN_CALLS:],
         "closed": closed,
+        "ended": ended,
+        "lead_wake_at_us": lead_wake_at_us,
+        "resumed_at_us": resumed_at_us,
+        "wake_at_us": wake_at_us,
     }
 
 
@@ -130,11 +175,27 @@ def fold_turn_state(state: Mapping[str, Any] | None, tail: Mapping[str, Any] | N
 
     previous_turn = state.get("turn_at_us") if state else None
     previous_open = state.get("open") if state else None
+    previous_ended = bool(state.get("ended")) if state else False
+    previous_wake = state.get("wake_at_us") if state else None
     if not isinstance(tail, Mapping):
         # An object sealed before tails existed: the turn start stands, the
         # running set is unknown until a user turn clears it.
         return {"turn_at_us": previous_turn, "open": None}
-    turn_at_us = tail.get("turn_at_us") if tail.get("turn_at_us") is not None else previous_turn
+    lead_wake = tail.get("lead_wake_at_us")
+    resumed_at = tail.get("resumed_at_us")
+    turn_at_us = previous_turn
+    if previous_ended and resumed_at is not None:
+        # The turn had ended and the model resumed in this object before any
+        # prompt: a wake. It starts at the newest notification before that.
+        turn_at_us = lead_wake if lead_wake is not None else previous_wake if previous_wake is not None else resumed_at
+    if tail.get("turn_at_us") is not None:
+        turn_at_us = tail["turn_at_us"]
+    tail_ended = tail.get("ended")
+    ended = previous_ended if tail_ended is None else bool(tail_ended)
+    if tail_ended is None:
+        wake_at_us = (lead_wake if lead_wake is not None else previous_wake) if ended else None
+    else:
+        wake_at_us = tail.get("wake_at_us") if ended else None
     tail_open = [dict(call) for call in tail.get("open") or ()]
     if tail.get("cleared"):
         open_calls: list[dict[str, Any]] | None = tail_open
@@ -150,7 +211,12 @@ def fold_turn_state(state: Mapping[str, Any] | None, tail: Mapping[str, Any] | N
         ] + tail_open
     if open_calls is not None:
         open_calls = open_calls[-MAX_OPEN_CALLS:]
-    return {"turn_at_us": turn_at_us, "open": open_calls}
+    folded: dict[str, Any] = {"turn_at_us": turn_at_us, "open": open_calls}
+    if ended:
+        folded["ended"] = True
+        if wake_at_us is not None:
+            folded["wake_at_us"] = wake_at_us
+    return folded
 
 
 def fold_turn_tails(tails: Iterable[Mapping[str, Any] | None]) -> dict[str, Any]:
@@ -209,9 +275,14 @@ def validate_turn_tail(value: object) -> str | None:
     failing the commit that carries it.
     """
 
-    if not isinstance(value, Mapping) or set(value) != {"turn_at_us", "cleared", "open", "closed"}:
+    # Tails sealed before wake tracking lack its four keys; they fold as "no
+    # boundary seen", which is what they knew.
+    if not isinstance(value, Mapping) or set(value) not in (_TAIL_KEYS, _TAIL_KEYS | _WAKE_KEYS):
         return None
-    if value["turn_at_us"] is not None and type(value["turn_at_us"]) is not int:
+    for key in ("turn_at_us", "lead_wake_at_us", "resumed_at_us", "wake_at_us"):
+        if value.get(key) is not None and type(value[key]) is not int:
+            return None
+    if value.get("ended") is not None and type(value["ended"]) is not bool:
         return None
     if type(value["cleared"]) is not bool:
         return None
