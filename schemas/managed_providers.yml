@@ -2782,7 +2782,7 @@ providers:
     helm:
       live_reply_text: known_bad
       source: none
-      reason: "Cursor Helm has no live text source: the hooks report a reply only once it is committed (afterAgentResponse)"
+      reason: "Cursor Helm has no reliable live text source (checked 2026-12-08). Hooks: no Cursor hook fires per chunk; afterAgentResponse carries a message only once it is complete (https://cursor.com/docs/hooks). Store: an interactive cursor-agent flushes store.db per turn, not as the reply streams (control-plane/docs/specs/cursor-transcript-format.md). Terminal: the only streaming copy is the TUI's redrawn screen, which would need a terminal emulator and screen-region rules to turn back into reply text, wrapped at the user's terminal width; the transcript spec rejects terminal text as evidence of what was said, and no other provider's live text comes from its screen. --stream-partial-output streams deltas only in --print, which is Console."
   transcript_signals:
     message.phase:
       disposition: implemented
