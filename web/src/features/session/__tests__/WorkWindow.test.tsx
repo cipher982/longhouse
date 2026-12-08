@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { TimelinePane } from "../TimelinePane";
 import type { TimelineLiveness } from "../RunningCallRow";
 import { saidOf } from "../WorkWindow";
+import { LiveLine } from "../chat/LiveLine";
 import { makeSessionStateFacts } from "@/shared/test/sessionState";
 import type { TimelineItem, ToolInteraction } from "@/shared/session/model";
 import type { AgentEvent } from "@/shared/api/agents";
@@ -186,6 +187,63 @@ describe("work window", () => {
     const box = screen.getByTestId("session-work-window");
     expect(within(box).getByText("df -h /mnt/data")).toBe(first);
     expect(within(box).getByText("tail -n 50 run.log").closest(".tl-work-window__call")).toHaveClass("is-new");
+  });
+
+  it("leads solo single-call work rows with what happened instead of '1 action'", () => {
+    const described = bash(5, "pytest tests/test_timeline.py", "4 passed");
+    if (described.kind === "tool" && described.interaction.callEvent) {
+      described.interaction.callEvent.tool_intent = "Run timeline regression tests";
+      described.interaction.callEvent.tool_intent_source = "authored";
+    }
+    render(pane([turn[0], described, message(9, "assistant", "All green.")]));
+    const row = screen.getByTestId("session-work-row");
+    expect(row).toHaveAttribute("data-action-count", "1");
+    expect(row).toHaveClass("is-solo");
+    expect(row).not.toHaveTextContent("1 action");
+    expect(row).toHaveTextContent("Run timeline regression tests");
+  });
+
+  it("shows readable thought counts on collapsed work rows and ignores withheld empty thoughts", () => {
+    const withheld = thought(10, "");
+    if (withheld.kind === "reasoning") withheld.event.reasoning_withheld = true;
+    const { rerender } = render(pane([turn[0], withheld, bash(3, "df -h", "ok"), bash(4, "ls", "ok"), message(9, "assistant", "Done.")]));
+    const row = screen.getByTestId("session-work-row");
+    expect(row).toHaveTextContent("2 actions");
+    expect(row).not.toHaveTextContent("thought");
+
+    rerender(pane([turn[0], thought(2, "Checking disk usage."), thought(11, "Checking logs."), bash(3, "df -h", "ok"), bash(4, "ls", "ok"), message(9, "assistant", "Done.")]));
+    expect(screen.getByTestId("session-work-row")).toHaveTextContent("2 actions");
+    expect(screen.getByTestId("session-work-row")).toHaveTextContent("2 thoughts");
+  });
+});
+
+describe("LiveLine path shortening", () => {
+  it("shortens bare absolute file paths while keeping the full path in the tooltip", () => {
+    render(
+      <LiveLine
+        label="Working"
+        labelAt={null}
+        running={null}
+        activity={{
+          thinking: null,
+          call: {
+            kind: "tool",
+            role: "assistant",
+            event_id: -1,
+            tool_name: "read_file",
+            tool_call_state: "running",
+            text: "/Users/davidrose/git/_wt/longhouse-launch-popover-polish/scripts/ui/ui-gallery.ts",
+            timestamp: "2026-12-08T23:00:00Z",
+          },
+        }}
+      />,
+    );
+    const live = screen.getByTestId("session-live-box");
+    expect(live).toHaveTextContent("Read ui/ui-gallery.ts");
+    expect(live).toHaveAttribute(
+      "title",
+      "Read /Users/davidrose/git/_wt/longhouse-launch-popover-polish/scripts/ui/ui-gallery.ts",
+    );
   });
 });
 

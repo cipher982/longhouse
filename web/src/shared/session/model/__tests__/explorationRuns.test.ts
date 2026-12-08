@@ -151,7 +151,7 @@ describe("exploration run helpers", () => {
         interaction({ key: "4", anchorId: 4, toolName: "Grep" }),
         interaction({ key: "5", anchorId: 5, toolName: "LS" }),
       ]),
-    ).toBe("Searched 2 searches, read 1 file, listed 2 directories");
+    ).toBe("Searched 2 times, read 1 file, listed 2 directories");
   });
 
   it("splits overflow keeping the latest visible window", () => {
@@ -335,7 +335,7 @@ describe("exploration run integration", () => {
     expect(group.interactions.map((i) => i.toolName)).toEqual(["Read", "Grep", "Edit"]);
     // Named, not counted: an input with a path but no diff shape still names
     // the file so the reader sees *what* changed without expanding.
-    expect(formatActivitySummary(group.interactions)).toBe("Searched 1 search, read 1 file, edited a.ts");
+    expect(formatActivitySummary(group.interactions)).toBe("Searched 1 time, read 1 file, edited a.ts");
   });
 
   it("keeps an alternating edit/read refactor in one group", () => {

@@ -78,7 +78,7 @@ const ACTIVITY_SUMMARY_LABEL: Record<ActivityCategory, string> = {
 // The count moves into the label itself ("Read 2 files") instead of a
 // separate pill, so the noun this category counts has to live somewhere too.
 const ACTIVITY_SUMMARY_NOUN: Record<ActivityCategory, [string, string]> = {
-  search: ["search", "searches"],
+  search: ["time", "times"],
   read: ["file", "files"],
   list: ["directory", "directories"],
   view: ["page", "pages"],

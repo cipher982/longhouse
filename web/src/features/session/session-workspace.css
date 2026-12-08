@@ -4814,9 +4814,15 @@ button.timeline-pane__status-chip:hover {
   opacity: 0.7;
 }
 
-/* Colour only: a live reply has no phase yet, and its row must not resize when it gets one. */
+/* Colour and opacity only: a live reply has no phase yet, and its row must not resize when it gets one. */
 .tl-msg--commentary .tl-msg__body {
   color: var(--color-text-secondary);
+}
+.tl-msg--commentary .tl-msg__node {
+  opacity: 0.45;
+}
+.tl-msg--commentary .tl-msg__time--aside {
+  opacity: 0.55;
 }
 .tl-turn-end--stopped .tl-turn-end__icon,
 .tl-turn-end--stopped .tl-turn-end__text {
@@ -5615,6 +5621,14 @@ button.tl-task-stream__line {
   flex-shrink: 0;
   color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
+}
+.tl-work .tl-work__thoughts {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.tl-work.is-solo .tl-work__summary {
+  color: var(--color-text-secondary);
 }
 .tl-work .tl-work__failed {
   flex-shrink: 0;

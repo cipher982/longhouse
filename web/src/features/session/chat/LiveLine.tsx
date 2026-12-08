@@ -46,13 +46,24 @@ export interface LiveActivity {
   call: SessionTranscriptPreview | null;
 }
 
+/** Shorten bare absolute file paths ("/a/b/ui/ui-gallery.ts" -> "ui/ui-gallery.ts") to match saved tool_intent. */
+function shortenLivePath(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("/") || /\s/.test(trimmed)) return text;
+  const parts = trimmed.split("/").filter(Boolean);
+  if (parts.length <= 2) return trimmed;
+  return parts.slice(-2).join("/");
+}
+
 /** The agent's own words; a target built from the arguments gets its verb ("Read src/a.ts"). */
-function callLine(call: SessionTranscriptPreview): string {
-  const said = call.tool_intent || call.text || "";
-  if (!call.tool_name) return said;
+function callLine(call: SessionTranscriptPreview): { shown: string; full: string } {
+  const raw = call.tool_intent || call.text || "";
+  if (!call.tool_name) return { shown: raw, full: raw };
   const tool = getToolDisplayInfo(call.tool_name).displayName;
-  if (!said) return tool;
-  return call.tool_intent_source === "authored" ? said : `${tool} ${said}`;
+  if (!raw) return { shown: tool, full: tool };
+  if (call.tool_intent_source === "authored") return { shown: raw, full: raw };
+  const compact = shortenLivePath(raw);
+  return { shown: `${tool} ${compact}`, full: `${tool} ${raw}` };
 }
 
 const ms = (stamp: string | null | undefined) => (stamp ? Date.parse(stamp) || 0 : 0);
@@ -80,14 +91,16 @@ export function LiveLine({
   const thought = activity?.thinking ?? null;
   const call = activity?.call?.tool_call_state === "running" ? activity.call : null;
   const newest = Math.max(ms(thought?.timestamp), ms(call?.timestamp), ms(running?.at), ms(labelAt));
+  const callText = call && ms(call.timestamp) === newest ? callLine(call) : null;
   const said =
-    call && ms(call.timestamp) === newest
-      ? callLine(call)
+    callText
+      ? callText.shown
       : thought && ms(thought.timestamp) === newest
         ? lastLine(thought.text)
         : running && ms(running.at) === newest
           ? running.text
           : "";
+  const fullTitle = callText ? callText.full : said || label;
   const line = useHeldText(said || label, !said && !labelAt);
   const body = (call ? call.tool_output_text : thought?.text)?.trim() ?? "";
   const [open, setOpen] = useState(false);
@@ -100,7 +113,7 @@ export function LiveLine({
         type="button"
         className="session-chat-composer__head-label session-chat-live"
         data-testid="session-live-box"
-        title={line}
+        title={fullTitle}
         aria-expanded={open}
         aria-controls={id}
         disabled={!body && !open}

@@ -6,6 +6,7 @@
  * final) are conversation, never folded work.
  */
 import {
+  isBareWithheldReasoning,
   isHumanInteraction,
   isToolInteractionFailed,
   isToolInteractionRunning,
@@ -17,8 +18,10 @@ export interface WorkStretch {
   key: string;
   items: TimelineItem[];
   calls: ToolInteraction[];
-  /** Nothing but thoughts so far. */
+  /** All reasoning rows in this stretch (including withheld markers). */
   thoughts: number;
+  /** Reasoning rows with readable text (excludes withheld empty blocks). */
+  visibleThoughts: number;
   /** Consecutive standalone task notices grouped together (>= 3 in one turn). */
   taskNotices: number;
   failed: ToolInteraction[];
@@ -82,6 +85,7 @@ export function foldWork(items: readonly TimelineItem[], options: FoldOptions = 
       items: stretchItems,
       calls,
       thoughts: stretchItems.filter((item) => item.kind === "reasoning").length,
+      visibleThoughts: stretchItems.filter((item) => item.kind === "reasoning" && !isBareWithheldReasoning(item.event)).length,
       taskNotices: stretchItems.filter(isTaskNotice).length,
       failed: calls.filter(isToolInteractionFailed),
       running: calls.filter(isToolInteractionRunning),

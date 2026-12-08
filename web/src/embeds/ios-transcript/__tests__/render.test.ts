@@ -69,7 +69,7 @@ describe("renderTranscript against the golden payload", () => {
     );
 
     const group = root().querySelector("details.passive.row")!;
-    expect(group.querySelector(".tool-title")?.textContent).toBe("Searched 2 searches, read 1 file, ran 1 command");
+    expect(group.querySelector(".tool-title")?.textContent).toBe("Searched 2 times, read 1 file, ran 1 command");
     expect(group.querySelectorAll(".passive-call")).toHaveLength(4);
     expect(group.querySelector(".passive-earlier-btn")).toBeNull();
 
