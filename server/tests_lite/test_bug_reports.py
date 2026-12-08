@@ -138,3 +138,39 @@ def test_bug_report_rejects_unbounded_or_untrusted_images(tmp_path, monkeypatch)
             source_session_id=None,
             uploads=[BugReportUpload(filename="x.svg", mime_type="image/svg+xml", data=b"<svg />")],
         )
+
+
+def test_bug_report_files_are_served_with_media_safety_headers(tmp_path, monkeypatch):
+    """A stored type off the raster allowlist downloads; every file gets the media CSP."""
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from zerg.dependencies.agents_auth import require_single_tenant
+    from zerg.dependencies.agents_auth import verify_agents_caller
+    from zerg.routers import bug_reports as route
+
+    svg = tmp_path / "image-0.svg"
+    svg.write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>")
+    png = tmp_path / "image-1.png"
+    png.write_bytes(b"\x89PNG bytes")
+    stored = {"image-0.svg": (svg, {"mime_type": "image/svg+xml"}), "image-1.png": (png, {"mime_type": "image/png"})}
+    monkeypatch.setattr(route, "read_report_file", lambda _report_id, *, owner_id, filename: stored[filename])
+    app = FastAPI()
+    app.include_router(route.agents_router)
+    app.dependency_overrides[verify_agents_caller] = lambda: SimpleNamespace(owner_id=7)
+    app.dependency_overrides[require_single_tenant] = lambda: None
+    client = TestClient(app)
+    prefix = [r.path for r in route.agents_router.routes if r.path.endswith("/files/{filename}")][0].split("{report_id}")[0]
+
+    served_svg = client.get(f"{prefix}r1/files/image-0.svg")
+    assert served_svg.status_code == 200
+    assert served_svg.headers["content-type"] == "application/octet-stream"
+    assert served_svg.headers["content-disposition"].startswith("attachment")
+    assert served_svg.headers["content-security-policy"]
+
+    served_png = client.get(f"{prefix}r1/files/image-1.png")
+    assert served_png.headers["content-type"] == "image/png"
+    assert served_png.headers["content-security-policy"]
+    assert served_png.headers["x-content-type-options"] == "nosniff"

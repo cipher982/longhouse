@@ -23,6 +23,7 @@ from zerg.dependencies.form_post_origin import reject_cross_origin_form_post
 from zerg.dependencies.request_db import no_request_db
 from zerg.models.device_token import DeviceToken
 from zerg.routers.agents_storage_v2 import admit_storage_write
+from zerg.routers.agents_storage_v2 import media_safety_headers
 from zerg.services.bug_reports import MAX_REPORT_FILE_BYTES
 from zerg.services.bug_reports import MAX_REPORT_FILES
 from zerg.services.bug_reports import BugReportUpload
@@ -145,4 +146,7 @@ def get_bug_report_file(
         path, entry = read_report_file(report_id, owner_id=_owner_id(identity), filename=filename)
     except (FileNotFoundError, ValueError):
         raise HTTPException(status_code=404, detail="report file not found") from None
-    return FileResponse(path, media_type=str(entry.get("mime_type") or "application/octet-stream"), filename=filename)
+    # Same-origin bytes a user uploaded: raster images serve as themselves with
+    # the media CSP; anything else (text, JSON, an older stored type) downloads.
+    media_type, safety = media_safety_headers(entry.get("mime_type"))
+    return FileResponse(path, media_type=media_type, filename=filename, headers=safety)
