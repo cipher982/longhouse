@@ -6306,8 +6306,10 @@ fn extract_events(
 
     // Claude's background-task completion envelope is a provider-authored
     // status row, not a user prompt (carried on either a synthetic `user` line
-    // or a mid-turn `queue-operation`). Cross-record dedup runs at server
-    // timeline projection so parsing remains invariant to envelope boundaries.
+    // or a mid-turn `queue-operation`). A delivered notice is written twice (an
+    // enqueue, then the `user` line); the server pairs the two copies from the
+    // session's facts (`_queued_copies_of_delivered_notices`), so parsing stays
+    // line-local and invariant to envelope and page boundaries.
     if let Some(notif_raw) = claude_task_notification_content(obj) {
         if let Some(summary) = claude_verified_task_notification_summary(&notif_raw) {
             let notifications = parse_claude_task_notifications(&notif_raw);
@@ -10416,6 +10418,92 @@ mod tests {
         assert_eq!(facts[2].payload["subagent_tokens"], 365223);
         assert_eq!(facts[2].payload["tool_uses"], 137);
         assert_eq!(facts[2].payload.get("interim"), None);
+    }
+
+    #[test]
+    fn test_claude_delivered_agent_notice_is_two_rows_with_one_pairing_key() {
+        // Shape from session 723eef98 (Claude Code 2.1, 2026-12-08): a finished
+        // background agent is an `enqueue` queue-operation, then 9 ms later the
+        // `user` line that delivers the same `<task-notification>`. The parser
+        // stays line-local and keeps both; the server hides the queue copy by
+        // pairing the two facts on (task id, status, event), so both facts must
+        // carry that key and the user copy must say everything the queue one does.
+        let dir = tempfile::tempdir().unwrap();
+        let notice = "<task-notification>\n<task-id>a5f0c3e1d2b4a6978</task-id>\n<tool-use-id>toolu_01Dunning</tool-use-id>\n<status>completed</status>\n<summary>Agent \"Set Stripe dunning to cancel\" finished</summary>\n<result>Dunning now cancels after the last retry.</result>\n<usage><subagent_tokens>51234</subagent_tokens><tool_uses>12</tool_uses><duration_ms>94000</duration_ms></usage>\n</task-notification>";
+        let enqueue = json!({
+            "type": "queue-operation",
+            "operation": "enqueue",
+            "timestamp": "2026-12-08T14:37:58.928Z",
+            "sessionId": "723eef98-4b81-4665-b7e7-87427c5adba6",
+            "content": notice,
+        })
+        .to_string();
+        let delivery = json!({
+            "parentUuid": "e24ebe80-0000-4000-8000-000000000000",
+            "type": "user",
+            "uuid": "b6d75265-0000-4000-8000-000000000000",
+            "timestamp": "2026-12-08T14:37:58.937Z",
+            "sessionId": "723eef98-4b81-4665-b7e7-87427c5adba6",
+            "origin": {"kind": "task-notification", "producer": "session-task"},
+            "turnOrigin": "task_notification",
+            "message": {"role": "user", "content": notice},
+        })
+        .to_string();
+        let path = make_jsonl_file(
+            dir.path(),
+            "723eef98-4b81-4665-b7e7-87427c5adba6.jsonl",
+            &[enqueue.as_str(), delivery.as_str()],
+        );
+        let result = parse_session_file(&path, 0).unwrap();
+
+        let delivery_offset = (enqueue.len() + 1) as u64;
+        let rows: Vec<(&str, u64, Option<&str>)> = result
+            .events
+            .iter()
+            .filter(|event| event.raw_type == "claude_task_notification")
+            .map(|event| {
+                (
+                    event.uuid.as_str(),
+                    event.source_offset,
+                    event.content_text.as_deref(),
+                )
+            })
+            .collect();
+        let finished = Some("Agent \"Set Stripe dunning to cancel\" finished");
+        assert_eq!(
+            rows,
+            vec![
+                ("queue-task-0", 0, finished),
+                (
+                    "b6d75265-0000-4000-8000-000000000000",
+                    delivery_offset,
+                    finished
+                ),
+            ]
+        );
+
+        let facts: Vec<&ParsedProviderFact> = result
+            .provider_facts
+            .iter()
+            .filter(|fact| fact.kind == "delegation.task_notification")
+            .collect();
+        assert_eq!(facts.len(), 2);
+        let (queued, delivered) = (&facts[0].payload, &facts[1].payload);
+        assert_eq!(facts[0].source_offset, 0);
+        assert_eq!(facts[1].source_offset, delivery_offset);
+        assert_eq!(queued["source"], "queue_operation");
+        assert_eq!(delivered["source"], "user_message");
+        for key in ["task_id", "status", "event"] {
+            assert_eq!(queued.get(key), delivered.get(key), "pairing key {key}");
+        }
+        assert_eq!(delivered["task_id"], "a5f0c3e1d2b4a6978");
+        assert_eq!(delivered["status"], "completed");
+        // Nothing the queue copy says is lost by showing the user copy.
+        for (key, value) in queued.as_object().unwrap() {
+            if key != "source" {
+                assert_eq!(delivered.get(key), Some(value), "user copy keeps {key}");
+            }
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import json
 import re
-from collections import Counter
+from bisect import bisect_left
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import replace
@@ -792,6 +792,68 @@ def _crashed_run_notice(session, run) -> tuple[datetime, str, dict[str, Any]] | 
     )
 
 
+def _notice_key(entry: Mapping[str, Any]) -> tuple[str, str, str]:
+    # A Monitor's events share a task id and carry no status: the event text
+    # is what tells one copy of an event from a different event.
+    return (str(entry["task_id"]), str(entry.get("status") or ""), str(entry.get("event") or ""))
+
+
+def _event_source_position(event: Mapping[str, Any]) -> int | None:
+    locator = event.get("raw_locator")
+    pos = locator.get("source_position") if isinstance(locator, Mapping) else None
+    return pos if type(pos) is int else None
+
+
+def _queued_copies_of_delivered_notices(facts: list[dict[str, object]]) -> set[int]:
+    """Source positions of Claude queue-operation notices that a user line delivers again.
+
+    Claude writes a background task's notice twice: a ``queue-operation``
+    enqueue and, when the turn picks it up, a ``user`` line with the same
+    ``<task-notification>``. The user copy is the one shown. A notice absorbed
+    mid-turn has no user copy, so its queue copy is the only row and stays.
+
+    The pairing reads the session's facts, not the page, so the queue copy
+    stays hidden when a page boundary falls between the two lines. Each user
+    copy takes the nearest earlier unpaired queue copy with the same key (the
+    enqueue precedes its delivery), else the nearest later one. A Monitor can
+    repeat its text, so one user copy hides exactly one queue copy.
+    """
+
+    unpaired: dict[tuple[str, str, str], list[tuple[int, int]]] = {}
+    queue_entries: dict[int, list[tuple[int, int] | None]] = {}
+    deliveries: list[tuple[int, tuple[str, str, str]]] = []
+    for fact in facts:
+        pos = fact.get("source_position")
+        if fact.get("kind") != "delegation.task_notification" or type(pos) is not int:
+            continue
+        payload = fact.get("payload")
+        source = payload.get("source") if isinstance(payload, Mapping) else None
+        entries = task_notification_entries(payload)
+        if source == "queue_operation":
+            slots = queue_entries.setdefault(pos, [])
+            for entry in entries:
+                if not entry.get("task_id"):
+                    slots.append(None)
+                    continue
+                slot = (pos, len(slots))
+                slots.append(slot)
+                unpaired.setdefault(_notice_key(entry), []).append(slot)
+        elif source in {"user", "user_message"}:
+            deliveries.extend((pos, _notice_key(entry)) for entry in entries if entry.get("task_id"))
+    if not queue_entries or not deliveries:
+        return set()
+    for slots in unpaired.values():
+        slots.sort()
+    paired: set[tuple[int, int]] = set()
+    for pos, key in sorted(deliveries):
+        candidates = unpaired.get(key)
+        if not candidates:
+            continue
+        index = bisect_left(candidates, (pos, -1))
+        paired.add(candidates.pop(index - 1 if index > 0 else index))
+    return {pos for pos, slots in queue_entries.items() if slots and all(slot is not None and slot in paired for slot in slots)}
+
+
 def _page_items(
     *,
     owner_id: int,
@@ -980,32 +1042,14 @@ def _page_items(
         projected_with_ts.sort(key=lambda entry: (entry[0], entry[1]))
     items = [entry[2] for entry in projected_with_ts]
 
-    # A Monitor's events share a task id and carry no status: the event text
-    # is what tells one copy of an event from a different event.
-    def _notice_key(entry: Mapping[str, Any]) -> tuple[str, str, str]:
-        return (str(entry["task_id"]), str(entry.get("status") or ""), str(entry.get("event") or ""))
-
-    # Counted, not a set: a Monitor repeats its text, and each user-row copy
-    # stands for exactly one queued copy.
-    rich_user_keys = Counter(
-        _notice_key(entry)
-        for item in items
-        for entry in task_notification_entries((item.get("event") or {}).get("task_notification"))
-        if entry.get("source") in {"user", "user_message"} and entry.get("task_id")
-    )
-    if rich_user_keys:
-        deduped_items: list[dict[str, object]] = []
-        for item in items:
-            ev = item.get("event")
-            tn = ev.get("task_notification") if isinstance(ev, Mapping) else None
-            if isinstance(tn, Mapping) and tn.get("source") == "queue_operation":
-                entries = task_notification_entries(tn)
-                if entries and all(entry.get("task_id") and rich_user_keys[_notice_key(entry)] > 0 for entry in entries):
-                    for entry in entries:
-                        rich_user_keys[_notice_key(entry)] -= 1
-                    continue
-            deduped_items.append(item)
-        items = deduped_items
+    hidden_positions = _queued_copies_of_delivered_notices(facts)
+    if hidden_positions:
+        hidden_ids = {
+            str(event["event_id"])
+            for event in events
+            if event.get("interaction_kind") == "provider_notification" and _event_source_position(event) in hidden_positions
+        }
+        items = [item for item in items if not (isinstance(item.get("event"), Mapping) and item["event"].get("id") in hidden_ids)]
 
     # Claude writes queue-operation task-notifications for subagent-owned
     # background shells/monitors into the parent JSONL. Filter them at

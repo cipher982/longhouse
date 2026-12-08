@@ -1403,6 +1403,89 @@ def test_a_repeated_monitor_event_delivered_once_as_a_user_row_hides_one_queue_c
     assert len(ids) == 3 and "u-3" in ids
 
 
+def test_a_finished_agent_shows_once_when_a_page_boundary_splits_its_two_copies():
+    """Claude writes a finished agent as a queue enqueue and, 10 ms later, a user line.
+
+    Session 723eef98 (2026-12-08): a tail page ending at the user line
+    served the queue copy on the older page, and the web showed "finished"
+    twice. The pairing reads the session's facts, so either page alone serves
+    at most one copy.
+    """
+    session_id = uuid4()
+    session = SimpleNamespace(
+        provider="claude",
+        origin_kind=None,
+        runtime_display=SimpleNamespace(lifecycle="open"),
+        capabilities=SimpleNamespace(live_control_available=True, can_start_turn=True),
+        model_dump=lambda mode: {"id": str(session_id)},
+    )
+    t0 = datetime(2026, 12, 8, 14, 37, 58, 928_000, tzinfo=UTC)
+    finished = 'Agent "Set Stripe dunning to cancel" finished'
+    rows = [
+        ("e24ebe80", "assistant", None, 7_560_000, t0 - timedelta(seconds=30)),
+        ("queue-task-7568617", "system", "queue_operation", 7_568_617, t0),
+        ("b6d75265", "user", "user_message", 7_572_907, t0 + timedelta(milliseconds=9)),
+        ("a-reply", "assistant", None, 7_580_000, t0 + timedelta(seconds=5)),
+    ]
+    events, facts = [], []
+    for event_id, role, source, position, at in rows:
+        event = {**_event(event_id, role, at), "raw_locator": {"source_position": position, "event_subordinal": 0}}
+        if source is not None:
+            event |= {"interaction_kind": "provider_notification", "content_text": finished}
+            facts.append(
+                {
+                    "kind": "delegation.task_notification",
+                    "at": at,
+                    "source_position": position,
+                    "payload": {"task_id": "a5f0c3e1d2b4a6978", "status": "completed", "summary": finished, "source": source},
+                }
+            )
+        events.append(event)
+    # An agent absorbed mid-turn has only its queue copy: it stays a row.
+    absorbed_at = t0 + timedelta(seconds=2)
+    events.append(
+        {
+            **_event("queue-task-7575000", "system", absorbed_at),
+            "interaction_kind": "provider_notification",
+            "content_text": 'Agent "Other" finished',
+            "raw_locator": {"source_position": 7_575_000, "event_subordinal": 0},
+        }
+    )
+    facts.append(
+        {
+            "kind": "delegation.task_notification",
+            "at": absorbed_at,
+            "source_position": 7_575_000,
+            "payload": {"task_id": "b000000000000001", "status": "completed", "source": "queue_operation"},
+        }
+    )
+    events.sort(key=lambda event: event["raw_locator"]["source_position"])
+
+    def served_ids(page_events: list[dict[str, object]], *, cursor: str | None) -> list[str]:
+        envelope = _workspace_envelope(
+            owner_id=7,
+            session_id=session_id,
+            session=session,
+            session_commit_seq="9",
+            branch_mode="head",
+            anchor="tail",
+            cursor=cursor,
+            storage={"commit_seq": "9", "session": {"updated_at": (t0 + timedelta(seconds=6)).isoformat()}},
+            page={"events": page_events, "total": len(events), "generation_id": "g1", "next_cursor": None},
+            receipts=[],
+            facts=facts,
+        )
+        return [item["event"]["id"] for item in envelope["projection"]["items"] if item.get("event")]
+
+    # The older page ends between the two copies; the newer page starts at the user line.
+    older = served_ids(events[:2], cursor="b6d75265")
+    newer = served_ids(events[2:], cursor=None)
+    assert older == ["e24ebe80"]
+    assert newer == ["b6d75265", "queue-task-7575000", "a-reply"]
+    # One page holding both copies serves the user copy only.
+    assert served_ids(events, cursor=None) == ["e24ebe80", "b6d75265", "queue-task-7575000", "a-reply"]
+
+
 @pytest.mark.asyncio
 async def test_engine_wire_fact_shapes_project_worktree_cron_waiting_and_dedup(monkeypatch):
     """Engine parser.rs fact keys validate through catalogd and project onto HUD and workspace items."""
