@@ -14,6 +14,7 @@ struct APIMachineSearchCoverage: Codable, Hashable, Sendable {
     let providers: [String]?
     let oldestSessionAt: String?
     let newestSessionAt: String?
+    let paused: Bool?
 }
 
 struct APIMachineSearchLaneFailure: Codable, Hashable, Sendable {

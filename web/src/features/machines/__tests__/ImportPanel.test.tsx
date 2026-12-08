@@ -37,7 +37,7 @@ function status(machines: MachineImportStatus[], overrides: Partial<ImportStatus
     generated_at: new Date().toISOString(),
     active: machines.some((item) => item.state !== "current"),
     machines,
-    indexing: { indexed_sessions: 4_000, lagging_sessions: 1_800, complete: false },
+    indexing: { indexed_sessions: 4_000, lagging_sessions: 1_800, complete: false, paused: false },
     ...overrides,
   };
 }
@@ -53,6 +53,15 @@ function renderPanel() {
 
 describe("ImportPanel", () => {
   beforeEach(() => api.getImportStatus.mockReset());
+
+  it("says search indexing is paused when the workspace is nearly out of storage", async () => {
+    api.getImportStatus.mockResolvedValue(
+      status([machine()], { indexing: { indexed_sessions: 4_000, lagging_sessions: 1_800, complete: false, paused: true } }),
+    );
+    renderPanel();
+    expect(await screen.findByText(/Search indexing is paused because this workspace is nearly out of storage/)).toBeInTheDocument();
+    expect(screen.queryByText(/Search is catching up/)).not.toBeInTheDocument();
+  });
 
   it("shows sessions found and shipped, bytes left, the time left and search catching up", async () => {
     api.getImportStatus.mockResolvedValue(status([machine()]));

@@ -11,10 +11,22 @@ from pathlib import Path
 
 from zerg import metrics
 
-# Imported history may fill this share of a tenant's stored-byte ceiling and no
-# more, so a fresh import never leaves a new user without room for the sessions
-# they run next (control-plane `import-budget.md`).
-IMPORT_BUDGET_FRACTION = 0.5
+# Two limits (control-plane `import-budget.md`):
+#
+# - The import budget is how much history a user can bring: transcript bytes as
+#   they were on the machine (the raw archive's uncompressed size) plus stored
+#   media. Only imported history is held to it.
+# - The stored-byte ceiling protects the disk: everything the tenant keeps,
+#   transcripts, renders, media, catalog, search index and their journals. It is
+#   DISK_CEILING_MULTIPLE times the budget. On the W1 corpus (2026-12-08) a full
+#   import took 1.38 bytes of disk per transcript byte once indexed, so a full
+#   budget of history fits with room left for the sessions a user runs next.
+#
+# Near the ceiling derived work (search and semantic indexing, embeddings,
+# render shadow) pauses first (DERIVED_PAUSE_FRACTION), so the indexes give way
+# before source history is ever refused.
+DISK_CEILING_MULTIPLE = 2
+DERIVED_PAUSE_FRACTION = 0.9
 IMPORT_BUDGET_RETRY_SECONDS = 900
 # Small user writes (a message's images, a bug report) may go this far past the
 # stored-byte ceiling, so a tenant at its limit can still talk to its agents.
@@ -190,6 +202,8 @@ class _CommittedBytesSinceSnapshot:
 
 _budget = _HistoricalByteBucket()
 _committed_since_snapshot = _CommittedBytesSinceSnapshot()
+# The same, in transcript source bytes, for the import budget.
+_committed_source_since_snapshot = _CommittedBytesSinceSnapshot()
 _disk_lock = threading.Lock()
 _disk_cache: dict[Path, DiskSnapshot] = {}
 
@@ -199,8 +213,14 @@ def committed_bytes_since_snapshot(refreshed_at_monotonic: float | None) -> int:
     return _committed_since_snapshot.observe_snapshot(refreshed_at_monotonic)
 
 
-def record_committed_storage_bytes(committed_bytes: int, *, snapshot_refreshed_at: float | None = None) -> int:
-    """Record newly committed storage bytes against the current telemetry snapshot."""
+def committed_source_bytes_since_snapshot(refreshed_at_monotonic: float | None) -> int:
+    """Transcript source bytes committed since `refreshed_at_monotonic`."""
+    return _committed_source_since_snapshot.observe_snapshot(refreshed_at_monotonic)
+
+
+def record_committed_storage_bytes(committed_bytes: int, *, source_bytes: int = 0, snapshot_refreshed_at: float | None = None) -> int:
+    """Record newly committed stored bytes (and their transcript source bytes) against the current snapshot."""
+    _committed_source_since_snapshot.record_committed(source_bytes, snapshot_refreshed_at)
     return _committed_since_snapshot.record_committed(committed_bytes, snapshot_refreshed_at)
 
 
@@ -214,13 +234,17 @@ def evaluate_historical_admission(
     import_history: bool = False,
     committed_since_snapshot: int = 0,
     ceiling_headroom_bytes: int = 0,
+    history_source_bytes: int | None = None,
+    committed_source_since_snapshot: int = 0,
 ) -> HistoricalAdmissionDecision:
     """Evaluate shared storage safety and, when requested, historical pacing.
 
     Live ingestion uses the shared disk and stored-usage checks but must not
     consume the historical repair byte bucket. Imported history (`import_history`)
-    is also stopped at the tenant's import budget, which sits below the ceiling
-    live work is held to.
+    is also stopped at the tenant's import budget, which counts transcript
+    source bytes (`history_source_bytes`) rather than everything on disk.
+    `admitted_bytes` is the request's uncompressed transcript bytes, so it
+    projects both figures.
     """
 
     min_free_bytes, min_free_ratio = _disk_watermark_configuration()
@@ -264,16 +288,25 @@ def evaluate_historical_admission(
                 stored_ceiling_bytes=stored_ceiling,
             )
     budget = import_budget_bytes() if import_history and enforce_stored_ceiling else 0
-    if budget > 0 and effective_stored is not None:
-        projected_stored = effective_stored + max(0, admitted_bytes)
-        if effective_stored >= budget or projected_stored > budget:
+    if budget > 0:
+        if history_source_bytes is None:
+            return HistoricalAdmissionDecision(
+                False,
+                "stored_usage_unavailable",
+                30,
+                disk_free_bytes=disk.free_bytes,
+                disk_free_ratio=disk.free_ratio,
+                stored_ceiling_bytes=budget,
+            )
+        imported = history_source_bytes + max(0, committed_source_since_snapshot)
+        if imported >= budget or imported + max(0, admitted_bytes) > budget:
             return HistoricalAdmissionDecision(
                 False,
                 "import_budget_reached",
                 IMPORT_BUDGET_RETRY_SECONDS,
                 disk_free_bytes=disk.free_bytes,
                 disk_free_ratio=disk.free_ratio,
-                stored_bytes=effective_stored,
+                stored_bytes=imported,
                 stored_ceiling_bytes=budget,
             )
     if enforce_byte_budget:
@@ -319,18 +352,31 @@ def tenant_stored_bytes_ceiling() -> int:
 
 
 def import_budget_bytes() -> int:
-    """Stored bytes at which imported history stops; 0 when the tenant has no ceiling.
+    """Transcript source bytes at which imported history stops; 0 when the tenant has no ceiling.
 
-    `LONGHOUSE_IMPORT_BUDGET_BYTES` overrides the share for one tenant (an
-    operator raising it on request); it is never above the ceiling.
+    The ceiling is DISK_CEILING_MULTIPLE times this. `LONGHOUSE_IMPORT_BUDGET_BYTES`
+    overrides it for one tenant (an operator raising it on request); it is never
+    above the ceiling, which still guards the disk.
     """
 
     ceiling = tenant_stored_bytes_ceiling()
     if ceiling <= 0:
         return 0
     explicit = max(0, _env_int("LONGHOUSE_IMPORT_BUDGET_BYTES", 0))
-    # 0 or unset means the default share, never "no limit".
-    return min(ceiling, explicit or int(ceiling * IMPORT_BUDGET_FRACTION))
+    # 0 or unset means the default, never "no limit".
+    return min(ceiling, explicit or ceiling // DISK_CEILING_MULTIPLE)
+
+
+def derived_work_paused(stored_bytes: int | None) -> bool:
+    """Whether derived work (indexes, embeddings, render shadow) waits for disk.
+
+    It pauses at DERIVED_PAUSE_FRACTION of the ceiling, before the ceiling
+    refuses any source history, and resumes when usage falls below it. An
+    unknown usage does not pause it: the ceiling check owns that case.
+    """
+
+    ceiling = tenant_stored_bytes_ceiling()
+    return ceiling > 0 and stored_bytes is not None and stored_bytes >= int(ceiling * DERIVED_PAUSE_FRACTION)
 
 
 def sample_storage_disk(root: Path, *, force: bool = False) -> DiskSnapshot:
@@ -361,6 +407,7 @@ def sample_storage_disk(root: Path, *, force: bool = False) -> DiskSnapshot:
 def reset_historical_admission_for_tests() -> None:
     _budget.reset()
     _committed_since_snapshot.reset()
+    _committed_source_since_snapshot.reset()
     with _disk_lock:
         _disk_cache.clear()
 
@@ -369,6 +416,8 @@ __all__ = [
     "DiskSnapshot",
     "HistoricalAdmissionDecision",
     "committed_bytes_since_snapshot",
+    "committed_source_bytes_since_snapshot",
+    "derived_work_paused",
     "evaluate_historical_admission",
     "import_budget_bytes",
     "record_committed_storage_bytes",

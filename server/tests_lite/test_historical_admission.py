@@ -118,20 +118,22 @@ def test_legacy_archive_can_skip_storage_ceiling_but_keeps_disk_watermark(monkey
     assert decision.admitted is True
 
 
-def test_import_budget_stops_history_below_the_ceiling_live_work_keeps_the_rest(monkeypatch, tmp_path):
+def test_import_budget_counts_transcript_bytes_and_the_ceiling_counts_the_disk(monkeypatch, tmp_path):
     admission.reset_historical_admission_for_tests()
     monkeypatch.setenv("LONGHOUSE_HISTORICAL_MIN_FREE_BYTES", "0")
     monkeypatch.setenv("LONGHOUSE_HISTORICAL_MIN_FREE_RATIO", "0")
     monkeypatch.setenv("LONGHOUSE_TENANT_STORED_BYTES_CEILING", "1000")
     monkeypatch.setattr(admission.shutil, "disk_usage", lambda _path: _disk_usage(free=900))
 
+    # The ceiling is DISK_CEILING_MULTIPLE times the budget.
     assert admission.import_budget_bytes() == 500
 
-    def decide(stored: int, *, history: bool, admitted_bytes: int = 10):
+    def decide(source: int, *, history: bool, stored: int = 0, admitted_bytes: int = 10):
         return admission.evaluate_historical_admission(
             root=tmp_path,
             admitted_bytes=admitted_bytes,
             stored_bytes=stored,
+            history_source_bytes=source,
             enforce_byte_budget=False,
             import_history=history,
         )
@@ -139,14 +141,22 @@ def test_import_budget_stops_history_below_the_ceiling_live_work_keeps_the_rest(
     assert decide(490, history=True).admitted is True
     overshoot = decide(491, history=True)
     assert (overshoot.admitted, overshoot.reason, overshoot.retry_after_seconds) == (False, "import_budget_reached", 900)
-    assert overshoot.stored_ceiling_bytes == 500
+    assert (overshoot.stored_bytes, overshoot.stored_ceiling_bytes) == (491, 500)
     at_budget = decide(500, history=True)
-    assert (at_budget.admitted, at_budget.reason, at_budget.retry_after_seconds) == (False, "import_budget_reached", 900)
-    assert at_budget.stored_ceiling_bytes == 500
-    # The same stored bytes do not stop live work, which has the whole ceiling.
-    assert decide(500, history=False).admitted is True
-    assert decide(999, history=False).admitted is True
-    assert decide(1000, history=False).reason == "stored_byte_ceiling"
+    assert (at_budget.admitted, at_budget.reason) == (False, "import_budget_reached")
+    # Indexes, renders and journals do not spend the budget: 300 transcript
+    # bytes import even with 900 bytes on disk (the W1 stall, 2026-12-08).
+    assert decide(300, history=True, stored=900).admitted is True
+    # The ceiling still guards the disk for history and live work alike.
+    assert decide(300, history=True, stored=1000).reason == "stored_byte_ceiling"
+    # Live work is not held to the budget, only to the ceiling.
+    assert decide(500, history=False, stored=999).admitted is True
+    assert decide(500, history=False, stored=1000).reason == "stored_byte_ceiling"
+    # Unknown transcript bytes hold history rather than guess.
+    unknown = admission.evaluate_historical_admission(
+        root=tmp_path, admitted_bytes=10, stored_bytes=0, history_source_bytes=None, enforce_byte_budget=False, import_history=True
+    )
+    assert (unknown.admitted, unknown.reason) == (False, "stored_usage_unavailable")
 
 
 def test_import_budget_counts_committed_bytes_since_snapshot_and_resets_on_newer_snapshot(monkeypatch, tmp_path):
@@ -158,52 +168,46 @@ def test_import_budget_counts_committed_bytes_since_snapshot_and_resets_on_newer
 
     snap_t1 = 100.0
     assert admission.committed_bytes_since_snapshot(snap_t1) == 0
+    assert admission.committed_source_bytes_since_snapshot(snap_t1) == 0
 
-    # Snapshot still reads 100, but 350 bytes have committed since snap_t1.
-    admission.record_committed_storage_bytes(200, snapshot_refreshed_at=snap_t1)
-    admission.record_committed_storage_bytes(150, snapshot_refreshed_at=snap_t1)
-    delta = admission.committed_bytes_since_snapshot(snap_t1)
+    # The snapshot still reads 100 transcript bytes, but 350 have committed since snap_t1.
+    admission.record_committed_storage_bytes(40, source_bytes=200, snapshot_refreshed_at=snap_t1)
+    admission.record_committed_storage_bytes(30, source_bytes=150, snapshot_refreshed_at=snap_t1)
+    assert admission.committed_bytes_since_snapshot(snap_t1) == 70
+    delta = admission.committed_source_bytes_since_snapshot(snap_t1)
     assert delta == 350
 
-    fits = admission.evaluate_historical_admission(
-        root=tmp_path,
-        admitted_bytes=50,
-        stored_bytes=100,
-        enforce_byte_budget=False,
-        import_history=True,
-        committed_since_snapshot=delta,
-    )
-    assert fits.admitted is True
-    assert fits.stored_bytes == 450
+    def decide(admitted_bytes: int):
+        return admission.evaluate_historical_admission(
+            root=tmp_path,
+            admitted_bytes=admitted_bytes,
+            stored_bytes=100,
+            history_source_bytes=100,
+            committed_source_since_snapshot=delta,
+            enforce_byte_budget=False,
+            import_history=True,
+        )
 
-    would_overshoot = admission.evaluate_historical_admission(
-        root=tmp_path,
-        admitted_bytes=51,
-        stored_bytes=100,
-        enforce_byte_budget=False,
-        import_history=True,
-        committed_since_snapshot=delta,
-    )
-    assert would_overshoot.admitted is False
-    assert would_overshoot.reason == "import_budget_reached"
-    assert would_overshoot.stored_bytes == 450
+    assert decide(50).admitted is True
+    would_overshoot = decide(51)
+    assert (would_overshoot.admitted, would_overshoot.reason, would_overshoot.stored_bytes) == (False, "import_budget_reached", 450)
 
-    # Live work is still admitted below the full stored ceiling.
-    live = admission.evaluate_historical_admission(
-        root=tmp_path,
-        admitted_bytes=100,
-        stored_bytes=100,
-        enforce_byte_budget=False,
-        import_history=False,
-        committed_since_snapshot=delta,
-    )
-    assert live.admitted is True
-
-    # A newer snapshot timestamp resets the local delta to 0.
+    # A newer snapshot timestamp resets both local deltas to 0.
     snap_t2 = 115.0
+    assert admission.committed_source_bytes_since_snapshot(snap_t2) == 0
     assert admission.committed_bytes_since_snapshot(snap_t2) == 0
-    # Late commit tagged with the older snapshot timestamp is ignored.
-    assert admission.record_committed_storage_bytes(999, snapshot_refreshed_at=snap_t1) == 0
+    # A late commit tagged with the older snapshot timestamp is ignored.
+    assert admission.record_committed_storage_bytes(999, source_bytes=999, snapshot_refreshed_at=snap_t1) == 0
+    assert admission.committed_source_bytes_since_snapshot(snap_t2) == 0
+
+
+def test_derived_work_pauses_before_the_ceiling_refuses_history(monkeypatch):
+    monkeypatch.setenv("LONGHOUSE_TENANT_STORED_BYTES_CEILING", "1000")
+    assert admission.derived_work_paused(899) is False
+    assert admission.derived_work_paused(900) is True
+    assert admission.derived_work_paused(None) is False
+    monkeypatch.delenv("LONGHOUSE_TENANT_STORED_BYTES_CEILING")
+    assert admission.derived_work_paused(10**12) is False
 
 
 def test_import_budget_override_and_no_ceiling(monkeypatch):

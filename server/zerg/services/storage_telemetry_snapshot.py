@@ -66,6 +66,21 @@ class StorageTelemetrySnapshot:
             total += int(row["bytes"])
         return total + (self.disk_bytes or 0)
 
+    @property
+    def history_source_bytes(self) -> int | None:
+        """What the import budget counts: transcript bytes as they were on the
+        machine plus stored media. An inline image is in both (its transcript
+        line keeps its length), so images count a little high, never low."""
+        if self.payload is None:
+            return None
+        objects = self.payload.get("objects") or {}
+        raw, media = objects.get("raw"), objects.get("media")
+        source = raw.get("source_bytes") if isinstance(raw, dict) else None
+        media_bytes = media.get("bytes") if isinstance(media, dict) else None
+        if type(source) is not int or type(media_bytes) is not int:
+            return None
+        return source + media_bytes
+
 
 _snapshot = StorageTelemetrySnapshot(None, None, None, "not_started")
 _refresh_lock = asyncio.Lock()
@@ -176,6 +191,8 @@ def _validate_payload(payload: object) -> None:
         row = objects.get(kind)
         if not isinstance(row, dict) or type(row.get("count")) is not int or type(row.get("bytes")) is not int:
             raise ValueError(f"catalog telemetry {kind} summary is invalid")
+    if type(objects["raw"].get("source_bytes")) is not int:
+        raise ValueError("catalog telemetry raw source bytes are missing")
     for row in projectors:
         if not isinstance(row, dict) or not isinstance(row.get("projector"), str):
             raise ValueError("catalog projector telemetry row is invalid")

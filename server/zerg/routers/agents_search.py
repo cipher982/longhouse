@@ -640,11 +640,20 @@ async def read_search_coverage(*, owner_id: int) -> dict[str, object] | None:
     key = (owner_id, id(search))
     cached = _search_coverage_cache.get(key)
     if cached is not None and time.monotonic() - cached[0] < _SEARCH_COVERAGE_TTL_SECONDS:
-        return cached[2]
+        return _with_disk_pause(cached[2])
     coverage = await _read_search_coverage_uncached(owner_id=owner_id, search=search)
     if coverage is not None:
         _search_coverage_cache[key] = (time.monotonic(), search, coverage)
-    return coverage
+    return _with_disk_pause(coverage)
+
+
+def _with_disk_pause(coverage: dict[str, object] | None) -> dict[str, object] | None:
+    """Say whether indexing waits for disk; read fresh, never from the coverage cache."""
+    from zerg.services.history_import_gate import derived_work_paused_for_disk
+
+    if coverage is None:
+        return None
+    return {**coverage, "paused": derived_work_paused_for_disk()}
 
 
 async def _read_search_coverage_uncached(*, owner_id: int, search: Any) -> dict[str, object] | None:

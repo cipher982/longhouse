@@ -230,7 +230,9 @@ async def test_storage_telemetry_summary_is_bounded_and_accounts_objects(daemon_
         summary = await client.call("storage.telemetry.summary.v2", {})
 
         assert summary["objects"] == {
-            "raw": {"count": 1, "bytes": 3},
+            # source_bytes is the transcript as it was on the machine ("hello\n"),
+            # which the import budget counts.
+            "raw": {"count": 1, "bytes": 3, "source_bytes": 6},
             "render": {"count": 1, "bytes": 80},
             "media": {"count": 0, "bytes": 0},
         }
@@ -254,7 +256,7 @@ async def test_storage_telemetry_summary_is_bounded_and_accounts_objects(daemon_
             },
         )
         retired = await client.call("storage.telemetry.summary.v2", {})
-        assert retired["objects"]["raw"] == {"count": 0, "bytes": 0}
+        assert retired["objects"]["raw"] == {"count": 0, "bytes": 0, "source_bytes": 0}
         assert retired["objects"]["render"] == {"count": 0, "bytes": 0}
         # Deletion intentionally leaves one lagging search-v2 cleanup job.
         assert retired["projectors"][0]["projector"] == "search-v2"

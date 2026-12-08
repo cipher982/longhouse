@@ -1579,8 +1579,9 @@ async def test_storage_v2_media_must_be_durable_before_complete_receipt(monkeypa
             assert live_upload.headers["X-Longhouse-Storage-Lane"] == "live"
             monkeypatch.delenv("LONGHOUSE_TENANT_STORED_BYTES_CEILING")
 
-            # Imported history stops at the import budget, half the ceiling by
-            # default; live work and unmarked repair traffic keep the rest.
+            # Imported history stops at the import budget (transcript and media
+            # bytes, half the ceiling by default); live work and unmarked repair
+            # traffic are held only to the ceiling.
             import zerg.services.storage_telemetry_snapshot as telemetry
 
             with monkeypatch.context() as budget_patch:
@@ -1588,7 +1589,7 @@ async def test_storage_v2_media_must_be_durable_before_complete_receipt(monkeypa
                 budget_patch.setattr(
                     telemetry,
                     "get_storage_telemetry_snapshot",
-                    lambda: SimpleNamespace(fresh=True, last_error=None, total_stored_bytes=600),
+                    lambda: SimpleNamespace(fresh=True, last_error=None, total_stored_bytes=600, history_source_bytes=600),
                 )
                 budget_bytes = b"history-stops-at-the-import-budget"
                 budget_hash = hashlib.sha256(budget_bytes).hexdigest()
@@ -1623,6 +1624,7 @@ async def test_storage_v2_media_must_be_durable_before_complete_receipt(monkeypa
                         fresh=True,
                         last_error=None,
                         total_stored_bytes=100,
+                        history_source_bytes=100,
                         refreshed_at_monotonic=500.0,
                     ),
                 )
@@ -1656,6 +1658,7 @@ async def test_storage_v2_media_must_be_durable_before_complete_receipt(monkeypa
                         fresh=True,
                         last_error=None,
                         total_stored_bytes=150,
+                        history_source_bytes=150,
                         refreshed_at_monotonic=515.0,
                     ),
                 )

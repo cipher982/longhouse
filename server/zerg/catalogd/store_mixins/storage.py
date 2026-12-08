@@ -1888,7 +1888,11 @@ class StorageMixin:
             return {
                 "stuck_projectors": stuck,
                 "objects": {
-                    "raw": {"count": int(row["raw_count"]), "bytes": int(row["raw_bytes"])},
+                    "raw": {
+                        "count": int(row["raw_count"]),
+                        "bytes": int(row["raw_bytes"]),
+                        "source_bytes": int(row["raw_source_bytes"]),
+                    },
                     "render": {"count": int(row["render_count"]), "bytes": int(row["render_bytes"])},
                     "media": {"count": int(row["media_count"]), "bytes": int(row["media_bytes"])},
                 },

@@ -60,7 +60,11 @@ export function importStateLine(item: MachineImportStatus): string {
   }
 }
 
+export const INDEX_PAUSED_TEXT =
+  "Search indexing is paused because this workspace is nearly out of storage. Sessions still sync and open; search catches up once there is room.";
+
 function indexingLine(indexing: ImportIndexing | null | undefined): string | null {
+  if (indexing?.paused) return INDEX_PAUSED_TEXT;
   if (!indexing || indexing.complete || indexing.lagging_sessions === 0) return null;
   return `Search is catching up: ${count(indexing.indexed_sessions)} of ${count(indexing.indexed_sessions + indexing.lagging_sessions)} sessions searchable.`;
 }

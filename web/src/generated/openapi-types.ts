@@ -4597,6 +4597,11 @@ export interface components {
             lagging_sessions: number;
             /** Complete */
             complete: boolean;
+            /**
+             * Paused
+             * @default false
+             */
+            paused: boolean;
         };
         /** ImportStatusResponse */
         ImportStatusResponse: {
@@ -5287,6 +5292,11 @@ export interface components {
             oldest_session_at?: string | null;
             /** Newest Session At */
             newest_session_at?: string | null;
+            /**
+             * Paused
+             * @default false
+             */
+            paused: boolean;
         };
         /**
          * MachineSearchLaneFailure

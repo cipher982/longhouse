@@ -1277,6 +1277,9 @@ class MachineSearchCoverage(BaseModel):
     providers: List[str] = Field(default_factory=list)
     oldest_session_at: Optional[str] = None
     newest_session_at: Optional[str] = None
+    # Indexing waits because stored bytes are near the disk ceiling; it resumes
+    # once space is freed. Sessions keep syncing and open normally meanwhile.
+    paused: bool = False
 
     @model_validator(mode="after")
     def validate_coverage_shape(self) -> "MachineSearchCoverage":

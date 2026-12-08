@@ -7,6 +7,11 @@ replay, the render shadow comparison) can be rebuilt at any time from the
 transcripts, so while a machine is actively importing it waits instead of
 competing (next-phase-plan W1/W2.2). A paused, blocked or offline import is not
 moving data and holds nothing back.
+
+Derived work also waits, with no time limit, while the tenant's stored bytes
+are near its disk ceiling (`historical_admission.derived_work_paused`): the
+indexes give way before the ceiling refuses any source history, and the
+import status reports the index as paused.
 """
 
 from __future__ import annotations
@@ -53,6 +58,15 @@ def machine_has_active_import_work(summary: object) -> bool:
     return any(provider.remaining_units > 0 for provider in progress.providers)
 
 
+def derived_work_paused_for_disk() -> bool:
+    """Whether this tenant's stored bytes have reached the derived-work pause level."""
+    from zerg.services.historical_admission import derived_work_paused
+    from zerg.services.storage_telemetry_snapshot import get_storage_telemetry_snapshot
+
+    snapshot = get_storage_telemetry_snapshot()
+    return derived_work_paused(snapshot.total_stored_bytes if snapshot.fresh and snapshot.last_error is None else None)
+
+
 # How long search, semantic replay and the shadow sweep wait for one import.
 # Twice the launch target for a full 2 GB import (W1: under 600 s), so a
 # normal first import never shares the host with them, while a machine stuck
@@ -75,8 +89,18 @@ class HistoryImportGate:
         self._active = False
         self._yield_started_at: datetime | None = None
         self._yield_warned = False
+        self._disk_paused = False
 
     async def active(self, observed_at: datetime) -> bool:
+        disk_paused = derived_work_paused_for_disk()
+        if disk_paused != self._disk_paused:
+            self._disk_paused = disk_paused
+            if disk_paused:
+                logger.warning("%s paused: stored bytes are near the disk ceiling", self.label)
+            else:
+                logger.info("%s resuming: stored bytes are below the disk pause level", self.label)
+        if disk_paused:
+            return True
         importing = await self._importing(observed_at)
         if (
             importing

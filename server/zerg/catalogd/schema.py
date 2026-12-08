@@ -55,7 +55,9 @@ CATALOG_SCHEMA_VERSION = 5
 CATALOG_ENGINE_POOL_SIZE = 16
 CATALOG_ENGINE_POOL_OVERFLOW = 16
 DEFAULT_BUSY_TIMEOUT_MS = 5_000
-STORAGE_TELEMETRY_ACCOUNTING_GENERATION = "storage-telemetry-v1"
+# v2 adds raw_source_bytes, the transcript bytes as they were on the machine,
+# which the import budget counts (control-plane `import-budget.md`).
+STORAGE_TELEMETRY_ACCOUNTING_GENERATION = "storage-telemetry-v2"
 SESSION_RENDER_STATE_GENERATION = "session-render-state-v1"
 SUBAGENT_PARENT_GENERATION = "subagent-parent-retired-v1"
 HUMAN_ROOT_WORKER_FLAG_GENERATION = "human-root-worker-flag-v1"
@@ -144,6 +146,7 @@ storage_telemetry_counters = Table(
     Column("singleton", Integer, primary_key=True),
     Column("raw_count", BigInteger, nullable=False, server_default=text("0")),
     Column("raw_bytes", BigInteger, nullable=False, server_default=text("0")),
+    Column("raw_source_bytes", BigInteger, nullable=False, server_default=text("0")),
     Column("render_count", BigInteger, nullable=False, server_default=text("0")),
     Column("render_bytes", BigInteger, nullable=False, server_default=text("0")),
     Column("media_count", BigInteger, nullable=False, server_default=text("0")),
@@ -1386,7 +1389,7 @@ def _initialize_storage_telemetry_accounting(engine: Engine) -> None:
         connection.exec_driver_sql(
             """
             INSERT INTO storage_telemetry_counters (
-                singleton, raw_count, raw_bytes, render_count, render_bytes,
+                singleton, raw_count, raw_bytes, raw_source_bytes, render_count, render_bytes,
                 media_count, media_bytes, search_projector_rows,
                 search_projector_lagging, search_projector_failed,
                 search_projector_claimed, accounting_generation, updated_at
@@ -1395,6 +1398,7 @@ def _initialize_storage_telemetry_accounting(engine: Engine) -> None:
                 1,
                 (SELECT COUNT(*) FROM raw_objects WHERE retired_at IS NULL),
                 (SELECT COALESCE(SUM(compressed_size), 0) FROM raw_objects WHERE retired_at IS NULL),
+                (SELECT COALESCE(SUM(uncompressed_size), 0) FROM raw_objects WHERE retired_at IS NULL),
                 (SELECT COUNT(*) FROM render_objects WHERE retired_at IS NULL),
                 (SELECT COALESCE(SUM(compressed_size), 0) FROM render_objects WHERE retired_at IS NULL),
                 (SELECT COUNT(*) FROM media_objects WHERE state = 'present'),
@@ -1421,10 +1425,11 @@ def _initialize_storage_telemetry_accounting(engine: Engine) -> None:
                 UPDATE storage_telemetry_counters SET
                     raw_count = raw_count + 1,
                     raw_bytes = raw_bytes + NEW.compressed_size,
+                    raw_source_bytes = raw_source_bytes + NEW.uncompressed_size,
                     updated_at = CURRENT_TIMESTAMP WHERE singleton = 1;
             END""",
             """CREATE TRIGGER IF NOT EXISTS storage_telemetry_raw_update
-            AFTER UPDATE OF retired_at, compressed_size ON raw_objects BEGIN
+            AFTER UPDATE OF retired_at, compressed_size, uncompressed_size ON raw_objects BEGIN
                 UPDATE storage_telemetry_counters SET
                     raw_count = raw_count
                         - CASE WHEN OLD.retired_at IS NULL THEN 1 ELSE 0 END
@@ -1432,6 +1437,9 @@ def _initialize_storage_telemetry_accounting(engine: Engine) -> None:
                     raw_bytes = raw_bytes
                         - CASE WHEN OLD.retired_at IS NULL THEN OLD.compressed_size ELSE 0 END
                         + CASE WHEN NEW.retired_at IS NULL THEN NEW.compressed_size ELSE 0 END,
+                    raw_source_bytes = raw_source_bytes
+                        - CASE WHEN OLD.retired_at IS NULL THEN OLD.uncompressed_size ELSE 0 END
+                        + CASE WHEN NEW.retired_at IS NULL THEN NEW.uncompressed_size ELSE 0 END,
                     updated_at = CURRENT_TIMESTAMP WHERE singleton = 1;
             END""",
             """CREATE TRIGGER IF NOT EXISTS storage_telemetry_raw_delete
@@ -1439,6 +1447,7 @@ def _initialize_storage_telemetry_accounting(engine: Engine) -> None:
                 UPDATE storage_telemetry_counters SET
                     raw_count = raw_count - 1,
                     raw_bytes = raw_bytes - OLD.compressed_size,
+                    raw_source_bytes = raw_source_bytes - OLD.uncompressed_size,
                     updated_at = CURRENT_TIMESTAMP WHERE singleton = 1;
             END""",
             """CREATE TRIGGER IF NOT EXISTS storage_telemetry_render_insert

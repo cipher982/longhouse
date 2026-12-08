@@ -10,18 +10,15 @@ cadence (``LONGHOUSE_TENANT_DISK_SCAN_SECONDS``, default 300 s) in a worker
 thread; ``objects-v2`` is skipped because the catalog already counts it and it
 holds millions of files.
 
+SQLite's ``-wal`` and ``-shm`` journals count: the ceiling guards the disk, and
+a catalog WAL reached 1.9 GB during a first import on the canary (2026-12-08).
+They do not stop an import early any more, because the import budget counts
+transcript source bytes, not this scan.
+
 Two paths are left out on purpose: ``exports/`` (a user's own data export is a
 temporary copy that expires in a day, and counting it would refuse their sync
 for asking for their data) and ``models/`` (a shipped embedding model, not
 tenant data).
-
-SQLite's ``-wal`` and ``-shm`` files are left out too. They are the journal,
-not stored data: on the canary (2026-12-08) the catalog WAL grew to 1.9 GB
-during a first import while the catalog itself was 120 MB, then dropped to a
-few MB when SQLite reset it. A scan that landed on that peak counted it as
-stored history and stopped the import at the import budget with 1.0 GB of
-history stored against a 2.5 GiB budget. Free space on the host disk is still
-guarded for every write by the disk watermark in ``historical_admission``.
 """
 
 from __future__ import annotations
@@ -36,7 +33,6 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_SCAN_SECONDS = 300.0
 _UNCOUNTED_NAMES = ("exports", "models")
-_UNCOUNTED_SUFFIXES = ("-wal", "-shm")
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,12 +52,11 @@ def scan_interval_seconds() -> float:
     return max(5.0, value)
 
 
-def measure_directory_bytes(root: Path, *, skip: frozenset[Path] = frozenset(), skip_suffixes: tuple[str, ...] = ()) -> tuple[int, int]:
+def measure_directory_bytes(root: Path, *, skip: frozenset[Path] = frozenset()) -> tuple[int, int]:
     """Sum the apparent size of every regular file under ``root``.
 
-    Symlinks are not followed, any directory in ``skip`` (resolved paths) is
-    not entered, and files whose names end in one of ``skip_suffixes`` are not
-    counted. A file or directory that disappears mid-walk is ignored.
+    Symlinks are not followed, and any directory in ``skip`` (resolved paths)
+    is not entered. A file or directory that disappears mid-walk is ignored.
     """
 
     total = 0
@@ -80,7 +75,7 @@ def measure_directory_bytes(root: Path, *, skip: frozenset[Path] = frozenset(), 
                         path = Path(entry.path)
                         if path.resolve() not in skip:
                             pending.append(path)
-                    elif entry.is_file(follow_symlinks=False) and not entry.name.endswith(skip_suffixes):
+                    elif entry.is_file(follow_symlinks=False):
                         total += entry.stat(follow_symlinks=False).st_size
                         files += 1
                 except OSError:
@@ -97,7 +92,7 @@ def _uncounted_paths(data_dir: Path) -> frozenset[Path]:
 
 
 def scan_tenant_disk_usage(data_dir: Path | None = None) -> DiskUsage:
-    """Measure the data directory, minus what the catalog counts, the uncounted paths and SQLite journals."""
+    """Measure the data directory, minus what the catalog counts and the uncounted paths."""
 
     if data_dir is None:
         from zerg.config import get_settings
@@ -105,7 +100,7 @@ def scan_tenant_disk_usage(data_dir: Path | None = None) -> DiskUsage:
         data_dir = get_settings().data_dir
     root = Path(data_dir).expanduser().resolve()
     started = time.monotonic()
-    total, files = measure_directory_bytes(root, skip=_uncounted_paths(root), skip_suffixes=_UNCOUNTED_SUFFIXES)
+    total, files = measure_directory_bytes(root, skip=_uncounted_paths(root))
     finished = time.monotonic()
     return DiskUsage(bytes=total, files=files, scanned_at_monotonic=finished, elapsed_seconds=finished - started)
 

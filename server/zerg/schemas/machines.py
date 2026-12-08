@@ -343,6 +343,8 @@ class ImportIndexing(UTCBaseModel):
     indexed_sessions: int
     lagging_sessions: int
     complete: bool
+    # Indexing waits because the workspace is near its disk ceiling.
+    paused: bool = False
 
 
 class ImportStatusResponse(UTCBaseModel):

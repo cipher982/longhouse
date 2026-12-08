@@ -167,7 +167,7 @@ def _last_error(item: MachineTransportHealthSummary, state: str) -> str | None:
 
 
 def _import_budget_reached() -> bool:
-    """Whether this tenant's stored bytes have reached the import budget."""
+    """Whether this tenant's imported transcript bytes have reached the import budget."""
     from zerg.services.historical_admission import import_budget_bytes
     from zerg.services.storage_telemetry_snapshot import get_storage_telemetry_snapshot
 
@@ -175,8 +175,8 @@ def _import_budget_reached() -> bool:
     if budget <= 0:
         return False
     snapshot = get_storage_telemetry_snapshot()
-    stored = snapshot.total_stored_bytes if snapshot.fresh and snapshot.last_error is None else None
-    return stored is not None and stored >= budget
+    imported = snapshot.history_source_bytes if snapshot.fresh and snapshot.last_error is None else None
+    return imported is not None and imported >= budget
 
 
 def build_import_status(*, owner_id: int, indexing: dict[str, Any] | None) -> ImportStatusResponse:
@@ -238,7 +238,7 @@ def _indexing(coverage: dict[str, Any] | None) -> ImportIndexing | None:
     indexed, lagging = coverage.get("indexed_sessions"), coverage.get("lagging_sessions")
     if not isinstance(indexed, int) or not isinstance(lagging, int):
         return None
-    return ImportIndexing(indexed_sessions=indexed, lagging_sessions=lagging, complete=lagging == 0)
+    return ImportIndexing(indexed_sessions=indexed, lagging_sessions=lagging, complete=lagging == 0, paused=coverage.get("paused") is True)
 
 
 __all__ = ["build_import_status", "machine_import_status", "rate_tracker", "read_import_status"]

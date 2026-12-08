@@ -170,7 +170,7 @@ def _storage_pause_message(decision) -> str:
         used = _gib(decision.stored_bytes)
         limit = _gib(decision.stored_ceiling_bytes)
         return (
-            f"Older history has filled the share of storage kept for importing ({used} of {limit}). "
+            f"This workspace has imported {used} of older history, its limit of {limit}. "
             "Sessions you start now keep syncing; the rest of your older history stays on your machine."
         )
     if decision.reason in {"disk_watermark", "disk_sample_unavailable"}:
@@ -245,6 +245,7 @@ async def admit_storage_write(
     """
 
     from zerg.services.historical_admission import committed_bytes_since_snapshot
+    from zerg.services.historical_admission import committed_source_bytes_since_snapshot
     from zerg.services.historical_admission import evaluate_historical_admission
     from zerg.services.historical_admission import small_write_headroom_bytes
     from zerg.services.historical_admission import tenant_stored_bytes_ceiling
@@ -253,12 +254,13 @@ async def admit_storage_write(
     snapshot = get_storage_telemetry_snapshot()
     stored_ceiling_enabled = enforce_stored_ceiling and tenant_stored_bytes_ceiling() > 0
     refreshed_at = getattr(snapshot, "refreshed_at_monotonic", None)
+    usable = not stored_ceiling_enabled or (snapshot.fresh and snapshot.last_error is None)
     decision = evaluate_historical_admission(
         root=storage_v2_root(),
         admitted_bytes=admitted_bytes,
-        stored_bytes=(
-            snapshot.total_stored_bytes if not stored_ceiling_enabled or (snapshot.fresh and snapshot.last_error is None) else None
-        ),
+        stored_bytes=snapshot.total_stored_bytes if usable else None,
+        history_source_bytes=getattr(snapshot, "history_source_bytes", None) if usable else None,
+        committed_source_since_snapshot=committed_source_bytes_since_snapshot(refreshed_at),
         enforce_stored_ceiling=enforce_stored_ceiling,
         enforce_byte_budget=lane == "repair",
         import_history=import_history,
@@ -294,13 +296,14 @@ def _declared_body_bytes(request: Request) -> int:
         return 0
 
 
-def _record_committed_storage_bytes(committed_bytes: int) -> None:
+def _record_committed_storage_bytes(committed_bytes: int, *, source_bytes: int = 0) -> None:
     from zerg.services.historical_admission import record_committed_storage_bytes
     from zerg.services.storage_telemetry_snapshot import get_storage_telemetry_snapshot
 
     snapshot = get_storage_telemetry_snapshot()
     record_committed_storage_bytes(
         committed_bytes,
+        source_bytes=source_bytes,
         snapshot_refreshed_at=getattr(snapshot, "refreshed_at_monotonic", None),
     )
 
@@ -884,7 +887,7 @@ async def put_storage_v2_media(
         # An image that arrives after the rows naming it changes those rows:
         # wake their pages (their transcript revision moved in the commit).
         if result.get("created") is True:
-            _record_committed_storage_bytes(int(sealed.byte_size))
+            _record_committed_storage_bytes(int(sealed.byte_size), source_bytes=int(sealed.byte_size))
         if result.get("changed"):
             for affected_session_id in result.get("affected_session_ids") or ():
                 _publish_storage_ingest_wake(session_id=str(affected_session_id), provider="", events_inserted=0)
@@ -1664,7 +1667,7 @@ async def _commit_admitted_envelope(
         # nothing, so it stays silent.
         if committed.get("created") is True:
             committed_bytes = int(sealed.compressed_size) + (int(sealed_render.compressed_size) if sealed_render is not None else 0)
-            _record_committed_storage_bytes(committed_bytes)
+            _record_committed_storage_bytes(committed_bytes, source_bytes=int(sealed.uncompressed_size))
             parent_session_id = committed.get("delegation_parent_session_id")
             _publish_storage_ingest_wake(
                 session_id=str(spec.session_id),

@@ -90,3 +90,41 @@ async def test_a_capped_gate_stops_waiting_for_an_import_that_never_ends():
         await uncapped.active(now[0])
     assert await capped.active(now[0]) is False
     assert await uncapped.active(now[0]) is True
+
+
+@pytest.mark.asyncio
+async def test_derived_work_waits_near_the_disk_ceiling_without_a_time_limit(monkeypatch):
+    import time
+
+    import zerg.services.storage_telemetry_snapshot as telemetry
+
+    monkeypatch.setenv("LONGHOUSE_TENANT_STORED_BYTES_CEILING", "1000")
+    payload = {
+        "objects": {
+            "raw": {"count": 1, "bytes": 0, "source_bytes": 0},
+            "render": {"count": 0, "bytes": 0},
+            "media": {"count": 0, "bytes": 0},
+        },
+        "projectors": [],
+    }
+
+    def snapshot(disk_bytes: int) -> None:
+        monkeypatch.setattr(
+            telemetry, "_snapshot", telemetry.StorageTelemetrySnapshot(payload, time.monotonic(), time.time(), None, disk_bytes)
+        )
+
+    # Near the ceiling the gate holds derived work without asking the catalog
+    # about imports, and the import cap (max_yield_seconds=0) does not release it.
+    catalog = _Catalog()
+    gate = HistoryImportGate(catalog, label="Search projection", max_yield_seconds=0)
+    now = datetime.now(UTC)
+    snapshot(900)
+    assert await gate.active(now) is True
+    assert await gate.active(now + timedelta(hours=1)) is True
+    assert catalog.calls == []
+    # Below the pause level it falls through to the import check.
+    snapshot(899)
+    gate._checked_at = now + timedelta(hours=1)
+    gate._active = False
+    assert await gate.active(now + timedelta(hours=1)) is False
+    telemetry.reset_storage_telemetry_snapshot_for_tests()

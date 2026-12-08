@@ -13,7 +13,7 @@ class _Catalog:
         assert params == {}
         return {
             "objects": {
-                "raw": {"count": 2, "bytes": 20},
+                "raw": {"count": 2, "bytes": 20, "source_bytes": 70},
                 "render": {"count": 3, "bytes": 30},
                 "media": {"count": 1, "bytes": 50},
             },

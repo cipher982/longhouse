@@ -356,6 +356,8 @@ export interface MachineSearchCoverage {
   expected_sessions: number;
   complete: boolean;
   lagging_sessions: number;
+  /** Indexing waits because the workspace is near its storage limit. */
+  paused?: boolean;
 }
 
 export interface AgentSessionThreadResponse {

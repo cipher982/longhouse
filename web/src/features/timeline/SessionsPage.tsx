@@ -46,7 +46,7 @@ import { InboxTuner } from "./InboxTuner";
 import { FilterChip, FilterPopover } from "./SessionsFilter";
 import { NEW_SESSION_PATH } from "@/features/launch/newSessionPath";
 import ConnectMachine from "@/features/machines/ConnectMachine";
-import ImportPanel from "@/features/machines/ImportPanel";
+import ImportPanel, { INDEX_PAUSED_TEXT } from "@/features/machines/ImportPanel";
 import SyncStoppedNotice from "@/features/machines/SyncStoppedNotice";
 import { Sparkline } from "@/shared/instruments/Sparkline";
 import { bucketTimestamps } from "@/shared/instruments/activityBuckets";
@@ -539,10 +539,16 @@ export default function SessionsPage() {
           </div>
         )}
 
-        {searchIndexRebuilding && (
-          <div className="sessions-llm-hint" role="status">
-            Search index rebuilding: {searchCoverage.indexed_sessions} of {plural(searchCoverage.expected_sessions, "session")} indexed
+        {searchCoverage?.paused ? (
+          <div className="sessions-llm-hint" role="status" data-testid="search-index-paused">
+            {INDEX_PAUSED_TEXT}
           </div>
+        ) : (
+          searchIndexRebuilding && (
+            <div className="sessions-llm-hint" role="status">
+              Search index rebuilding: {searchCoverage.indexed_sessions} of {plural(searchCoverage.expected_sessions, "session")} indexed
+            </div>
+          )
         )}
 
         <ImportPanel variant="inline" />
