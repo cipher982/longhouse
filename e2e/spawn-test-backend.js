@@ -83,7 +83,6 @@ const childEnv = safeChildEnvironment({
   NODE_ENV: "test",
   TESTING: "1",
   AUTH_DISABLED: "1",
-  SINGLE_TENANT: "0",
   DEV_ADMIN: "1",
   ADMIN_EMAILS: "dev@local",
   LLM_TOKEN_STREAM: "true",
