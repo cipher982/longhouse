@@ -81,7 +81,28 @@ _lh_hosted_retry_sleep() {
   if [[ "$delay" -gt 3 ]]; then
     delay=3
   fi
+  if [[ "$attempt" -gt 5 ]]; then
+    delay=5
+  fi
   sleep "$delay"
+}
+
+# Whether a control-plane call that answered `code` on try `attempt` (started at $SECONDS = `started`) may try
+# again. Any retryable code gets `max_attempts` tries. A control plane that is not answering at all (000, a 502-504
+# or a Cloudflare 52x while its container restarts: 15-100 s per activation on the canary, and Release jobs failed on
+# 2026-12-08 after the five tries, about 10 s) is waited out for LH_HOSTED_CP_UNAVAILABLE_SECONDS (default 180).
+_lh_hosted_should_retry() {
+  local code="$1" attempt="$2" max_attempts="$3" started="$4"
+  _lh_hosted_is_retryable_http_code "$code" || return 1
+  [[ "$attempt" -lt "$max_attempts" ]] && return 0
+  case "$code" in
+    000|502|503|504|520|521|522|523|524)
+      (( SECONDS - started < ${LH_HOSTED_CP_UNAVAILABLE_SECONDS:-180} ))
+      ;;
+    *)
+      return 1
+      ;;
+  esac
 }
 
 _lh_hosted_parse_instance_payload() {
@@ -191,6 +212,7 @@ lh_hosted_submit_deployment() {
   local parsed=""
   local attempt=1
   local max_attempts="${LH_HOSTED_DEPLOYMENT_MAX_ATTEMPTS:-5}"
+  local started=$SECONDS
 
   if [[ -z "$payload" ]]; then
     echo "Usage: lh_hosted_submit_deployment <json-payload> [idempotency-key]" >&2
@@ -200,7 +222,7 @@ lh_hosted_submit_deployment() {
   if [[ -z "$submission_key" ]]; then
     submission_key="hosted-deploy-$(printf '%s' "$payload" | shasum -a 256 | awk '{print $1}')"
   fi
-  while [[ "$attempt" -le "$max_attempts" ]]; do
+  while :; do
     response_file="$(mktemp)"
     if ! http_code="$(curl -sS -o "$response_file" -w "%{http_code}" \
       --connect-timeout 10 --max-time "${LH_HOSTED_DEPLOYMENT_MAX_TIME:-75}" \
@@ -223,7 +245,7 @@ lh_hosted_submit_deployment() {
       export LH_DEPLOYMENT_ID LH_DEPLOYMENT_STATUS LH_DEPLOYMENT_IMAGE_DIGEST
       return 0
     fi
-    if [[ "$attempt" -lt "$max_attempts" ]] && _lh_hosted_is_retryable_http_code "$http_code"; then
+    if _lh_hosted_should_retry "$http_code" "$attempt" "$max_attempts" "$started"; then
       echo "Transient deployment submission failure (HTTP ${http_code}); retrying (${attempt}/${max_attempts})..." >&2
       rm -f "$response_file"
       _lh_hosted_retry_sleep "$attempt"
@@ -651,10 +673,11 @@ lh_hosted_resolve_instance() {
   local parse_status=0
   local attempt=1
   local max_attempts=5
+  local started=$SECONDS
 
   lh_hosted_prepare_control_plane_auth || return 1
 
-  while [[ "$attempt" -le "$max_attempts" ]]; do
+  while :; do
     response_file="$(mktemp)"
     if ! http_code="$(curl -sS -o "$response_file" -w "%{http_code}" \
       --connect-timeout 10 --max-time 30 \
@@ -667,7 +690,7 @@ lh_hosted_resolve_instance() {
       break
     fi
 
-    if [[ "$attempt" -lt "$max_attempts" ]] && _lh_hosted_is_retryable_http_code "$http_code"; then
+    if _lh_hosted_should_retry "$http_code" "$attempt" "$max_attempts" "$started"; then
       echo "Transient control-plane instance lookup failure (HTTP ${http_code}); retrying (${attempt}/${max_attempts})..." >&2
       rm -f "$response_file"
       _lh_hosted_retry_sleep "$attempt"

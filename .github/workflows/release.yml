@@ -369,7 +369,7 @@ jobs:
           RUNTIME_DEPLOYMENT_IDEMPOTENCY_KEY: release-${{ github.run_id }}-${{ github.run_attempt }}-canary
         run: |
           set -eo pipefail
-          ./scripts/ci/wait-for-http.sh "$CONTROL_PLANE_URL/health" "Control plane"
+          ./scripts/ci/wait-for-http.sh "$CONTROL_PLANE_URL/health" "Control plane" 60 5  # 5 min: rides out a canary control-plane restart
           ./scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "${{ needs.build.outputs.ref }}" 2>&1 | tee "$RUNNER_TEMP/canary-deploy.log"
       # Self-heal, once. A failed deploy is recorded (deployment id, the control plane's error, the log tail) in this
       # summary and as an ops alert. When the failure is the infrastructure's (a paused or ineligible target, a host agent

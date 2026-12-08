@@ -286,4 +286,13 @@ plain_payload="$(LH_DEPLOYMENT_SCHEMA_AFFECTING= _lh_hosted_deployment_payload "
 schema_payload="$(LH_DEPLOYMENT_SCHEMA_AFFECTING=1 _lh_hosted_deployment_payload "ghcr.io/x/y@sha256:$(printf 'a%.0s' {1..64})" "[7]" 0)"
 [[ "$schema_payload" == *'"schema_affecting":true'* ]] || { echo "Expected LH_DEPLOYMENT_SCHEMA_AFFECTING=1 to mark the release: $schema_payload" >&2; exit 1; }
 
+# A control plane that is restarting (502, nothing answering) is waited out past the five tries; an application
+# error is not, and neither is anything once the unavailability budget is spent.
+_lh_hosted_should_retry 502 2 5 "$SECONDS" || { echo "Expected a 502 within the tries to retry" >&2; exit 1; }
+_lh_hosted_should_retry 502 9 5 "$SECONDS" || { echo "Expected a restarting control plane to be waited out" >&2; exit 1; }
+_lh_hosted_should_retry 000 9 5 "$SECONDS" || { echo "Expected an unreachable control plane to be waited out" >&2; exit 1; }
+! _lh_hosted_should_retry 500 9 5 "$SECONDS" || { echo "Expected a 500 to stop after the five tries" >&2; exit 1; }
+! _lh_hosted_should_retry 404 1 5 "$SECONDS" || { echo "Expected a 404 never to retry" >&2; exit 1; }
+! LH_HOSTED_CP_UNAVAILABLE_SECONDS=10 _lh_hosted_should_retry 502 9 5 "$((SECONDS - 11))" || { echo "Expected the budget to end the wait" >&2; exit 1; }
+
 echo "hosted-instance auth tests passed"
