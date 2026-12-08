@@ -376,3 +376,29 @@ async def test_a_walk_cut_short_at_its_deadline_is_reported_not_silent(monkeypat
         assert "256" in (degraded[0].reason or "")
     else:
         assert degraded == []
+
+
+def test_fusion_keeps_a_lexical_first_place_above_a_session_both_lanes_rank_low():
+    """An exact identifier the lexical lane ranked first stays first after fusion."""
+
+    def match(session_id: str) -> RecallMatch:
+        return RecallMatch(session_id=session_id, chunk_index=0, score=1.0)
+
+    exact = "a" * 8
+    shared = "b" * 8
+    lexical = [match(exact)] + [match(f"l{i:07d}") for i in range(8)] + [match(shared)]
+    dense = [match(f"d{i:07d}") for i in range(9)] + [match(shared)]
+
+    fused = agents_search._rrf_merge_recall_matches(lexical, dense, limit=10)
+
+    assert fused[0].session_id == exact
+    assert fused[0].lane_ranks == {"lexical": 1}
+    assert [m.session_id for m in fused].index(shared) > 0
+
+
+def test_recall_lexical_query_drops_function_words_but_keeps_exact_requests():
+    assert agents_search.recall_lexical_query("how do I connect to the tablet over the network") == "connect tablet network"
+    assert agents_search.recall_lexical_query("can_continue and not lifecycle_closed") == "can_continue lifecycle_closed"
+    assert agents_search.recall_lexical_query("SESSION_CHAT_BACKEND") == "SESSION_CHAT_BACKEND"
+    assert agents_search.recall_lexical_query('"how do I"') == '"how do I"'
+    assert agents_search.recall_lexical_query("what is this") == "what is this"

@@ -1682,6 +1682,59 @@ def _lexical_coverage_summary(coverage: dict[str, object]) -> RecallCoverageSumm
     )
 
 
+# Function words dropped from a natural-language recall question before the
+# lexical lane sees it. That lane requires every term in one event, so "how do
+# I connect to the tablet" asked for events holding "how", "do", "I" and "the"
+# as well, and walking those huge posting lists was the slow part: on a copy of
+# david010's index (2026-12-08) the lexical p50 over the recall eval fell from
+# 0.93 s to 0.28 s with recall@5 23 against 22. The session search box keeps
+# every term; this applies only to recall.
+_RECALL_FUNCTION_WORDS = frozenset(
+    """a about above after again against all am an and any are as at be because been before being below between
+    both but by can could did do does doing down during each few for from further had has have having he her here
+    hers herself him himself his how i if in into is it its itself just me more most my myself no nor not now of off
+    on once only or other ought our ours ourselves out over own same she should so some such than that the their
+    theirs them themselves then there these they this those through to too under until up very was we were what when
+    where which while who whom why will with would you your yours yourself yourselves s t don ve ll re d m instead
+    actually really still ever even get got thing things something way also yet anything every""".split()
+)
+
+
+def recall_lexical_query(query: str) -> str:
+    """The recall question without function words, or the question itself.
+
+    Quoted text and a single identifier are exact requests and pass through, as
+    does a question made only of function words.
+    """
+
+    stripped = query.strip()
+    if len(stripped) >= 2 and stripped[0] == stripped[-1] and stripped[0] in {'"', "'"}:
+        return query
+    if not any(character.isspace() for character in stripped):
+        return query
+    tokens = re.findall(r"\w+", stripped, flags=re.UNICODE)
+    kept: list[str] = []
+    for token in tokens:
+        folded = token.casefold()
+        if len(folded) < 2 or folded in _RECALL_FUNCTION_WORDS or folded in (k.casefold() for k in kept):
+            continue
+        kept.append(token)
+    return " ".join(kept) if kept else query
+
+
+# Fusion constants, measured on the recall eval against a copy of david010's
+# search index (2026-12-08, 76 answerable queries, 50 candidates per lane).
+# The textbook k=60 flattens the head of short lists: an exact identifier the
+# lexical lane ranked first (1/61) lost to any session both lanes placed tenth
+# (2/70), so exact recall@5 fell from 18 when lexical ran alone to 13 fused. A
+# lexical hit holds every query term in one event, which is strong evidence, so
+# it also counts double. k=10 with weight 2 took fused recall@5 from 22 to 29
+# (with the function-word lexical query above) with no class losing; k in 5-10 and weight 1.5-3 all land at 28-29, so this is
+# a plateau, not a tuned point.
+RECALL_RRF_K = 10
+RECALL_RRF_LEXICAL_WEIGHT = 2.0
+
+
 def _rrf_merge_recall_matches(
     lexical: list[RecallMatch],
     semantic: list[RecallMatch],
@@ -1696,13 +1749,13 @@ def _rrf_merge_recall_matches(
     -- picking the lexical copy unconditionally would show weaker evidence
     for a session that the dense lane actually ranked far higher.
     """
-    k = 60
+    k = RECALL_RRF_K
     scores: dict[str, float] = {}
     best_rank: dict[str, tuple[int, RecallMatch]] = {}
 
     for rank, match in enumerate(lexical):
         sid = match.session_id
-        scores[sid] = scores.get(sid, 0.0) + 1.0 / (k + rank + 1)
+        scores[sid] = scores.get(sid, 0.0) + RECALL_RRF_LEXICAL_WEIGHT / (k + rank + 1)
         if sid not in best_rank or rank < best_rank[sid][0]:
             best_rank[sid] = (rank, match)
     for rank, match in enumerate(semantic):
@@ -2047,7 +2100,7 @@ async def recall_sessions(
         with timing.span("lexical"):
             return await _lexical_recall_matches(
                 owner_id=owner_id,
-                query=query,
+                query=recall_lexical_query(query),
                 project=project,
                 provider=provider,
                 since_days=since_days,
