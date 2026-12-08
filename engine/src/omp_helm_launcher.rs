@@ -3563,7 +3563,10 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
     });
     let extension_root = state_root.join("extensions").join(&session_id);
     let extension = write_extension_file(&extension_root)?;
-    let config_overlay = crate::omp_session::write_launch_config_overlay(&extension_root)?;
+    let config_overlay = crate::omp_session::write_launch_config_overlay(
+        &extension_root,
+        crate::omp_session::LAUNCH_CONFIG_OVERLAY,
+    )?;
     let mut command = Command::new(&binary);
     // A fresh launch lets OMP create its native session in this launch's
     // canonical-cwd bucket, with the overlay keeping a fresh launch fresh. A
@@ -6318,8 +6321,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("sessions");
         let extension = temp.path().join("extension.ts");
-        let overlay =
-            crate::omp_session::write_launch_config_overlay(&temp.path().join("overlay")).unwrap();
+        let overlay = crate::omp_session::write_launch_config_overlay(
+            &temp.path().join("overlay"),
+            crate::omp_session::LAUNCH_CONFIG_OVERLAY,
+        )
+        .unwrap();
         assert_eq!(
             fs::read_to_string(&overlay).unwrap(),
             "autoResume: false\ntools:\n  intentTracing: true\n",
@@ -6517,8 +6523,11 @@ print(json.dumps({
         let lease_generation = "fresh-generation";
         let native_id = "native-fresh";
         let extension = temp.path().join("extension.ts");
-        let config_overlay =
-            crate::omp_session::write_launch_config_overlay(&temp.path().join("overlay")).unwrap();
+        let config_overlay = crate::omp_session::write_launch_config_overlay(
+            &temp.path().join("overlay"),
+            crate::omp_session::LAUNCH_CONFIG_OVERLAY,
+        )
+        .unwrap();
         let args = build_omp_helm_args(
             &storage.session_dir,
             storage.explicit_session_dir,

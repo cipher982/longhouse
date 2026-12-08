@@ -298,7 +298,10 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
     let stdout_file = private_output_file(&stdout_path)?;
     let stderr_file = private_output_file(&stderr_path)?;
     let runtime_events_outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
-    let config_overlay = crate::omp_session::write_launch_config_overlay(&run_dir)?;
+    let config_overlay = crate::omp_session::write_launch_config_overlay(
+        &run_dir,
+        crate::omp_session::CONSOLE_LAUNCH_CONFIG_OVERLAY,
+    )?;
     let args = build_omp_args(
         config.model.as_deref(),
         config.profile.as_deref(),
@@ -4924,6 +4927,37 @@ for line in sys.stdin:
             start_job("job-1")
             assistant_message(prompt, start=False)
             threading.Thread(target=finish_in_background, args=("job-1", False, 1.0), daemon=True).start()
+        elif prompt == "scenario=network-retry":
+            # Stock OMP 19.4.8 on a dropped provider connection: each failed
+            # attempt ends with a non-terminal agent_end and a retry, up to the
+            # `retry.maxRetries` of its settings (10 unless the --config
+            # overlay says otherwise), then a terminal agent_end.
+            max_retries = 10
+            if "--config" in args:
+                with open(args[args.index("--config") + 1], encoding="utf-8") as stream:
+                    for setting in stream:
+                        if setting.strip().startswith("maxRetries:"):
+                            max_retries = int(setting.split(":", 1)[1])
+            reset = "ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"
+            user_message(prompt)
+            out({"type":"agent_start"})
+            out({"type":"turn_start"})
+            for attempt in range(max_retries + 1):
+                if attempt:
+                    out({"type":"agent_start"})
+                    out({"type":"turn_start"})
+                failed = {"role":"assistant","content":[],"stopReason":"error","errorMessage":reset}
+                append_native(dict(failed, id=str(uuid.uuid4())))
+                out({"type":"message_start","message":failed})
+                out({"type":"message_end","message":failed})
+                out({"type":"turn_end","message":failed,"toolResults":[]})
+                with open(source + ".attempts", "w", encoding="utf-8") as stream:
+                    stream.write(str(attempt + 1))
+                if attempt < max_retries:
+                    out({"type":"auto_retry_start","attempt":attempt + 1,"maxAttempts":max_retries,"delayMs":1,"errorMessage":reset})
+                    out({"type":"agent_end","isTerminal":False,"yielded":False})
+            out({"type":"auto_retry_end","success":False,"attempt":max_retries,"finalError":reset})
+            out({"type":"agent_end","isTerminal":True,"yielded":True})
         elif active_response is not None:
             first_message = {
                 "id": active_response["id"],
@@ -6932,6 +6966,43 @@ for line in sys.stdin:
             claim.terminal_event.unwrap()["payload"]["terminal_reason"],
             "provider_session_moved"
         );
+        restore_test_longhouse_home(previous);
+    }
+
+    /// A provider connection that keeps dropping ends the Console turn after
+    /// the bounded retry budget, with the provider's own error, and the next
+    /// turn runs. On OMP's default budget the turn held the session for 8+
+    /// minutes and the next Longhouse turn queued behind it
+    /// (Terminal Truth `omp/console:error_network`, 2026-12-08).
+    #[tokio::test]
+    async fn a_dropped_provider_connection_fails_the_turn_after_a_bounded_retry_and_the_next_turn_runs(
+    ) {
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let previous = set_test_longhouse_home(temp.path().join("longhouse"));
+
+        let (first, first_run_id) =
+            start_fake_turn(temp.path(), "scenario=network-retry", None).await;
+        let first = first.unwrap();
+        let claim = wait_for_terminal(&first_run_id).await;
+        assert_eq!(
+            claim.result.as_ref().unwrap()["terminal_state"],
+            "run_failed"
+        );
+        let reason = claim.error.clone().unwrap_or_default();
+        assert!(reason.starts_with("ECONNRESET"), "{reason}");
+        let attempts = std::fs::read_to_string(format!("{}.attempts", first.session_file)).unwrap();
+        assert_eq!(attempts, "4", "one attempt and three retries");
+
+        let (second, second_run_id) =
+            start_fake_turn(temp.path(), "are you back", Some(&first)).await;
+        let second = second.unwrap();
+        let claim = wait_for_terminal(&second_run_id).await;
+        assert_eq!(
+            claim.result.as_ref().unwrap()["terminal_state"],
+            "run_completed"
+        );
+        wait_for_process_group_exit(second.process_group_id.unwrap()).await;
         restore_test_longhouse_home(previous);
     }
 

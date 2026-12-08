@@ -121,6 +121,10 @@ step, steer point): the `ARCHITECTURE.md` glossary.
 - OMP's `agent_end` without `isTerminal`/`willContinue` is terminal;
   `willContinue: true` is continuation. Do not copy Pi's `agent_settled` semantics.
 - OMP Console has no remote approval or auto-approval fallbacks.
+- OMP Console caps OMP's own retry at 3 retries from 2 s (Pi's defaults) in
+  its `--config` overlay (`CONSOLE_LAUNCH_CONFIG_OVERLAY`). OMP's default (10
+  from 500 ms) held a turn on a dead connection for over eight minutes while
+  the next Longhouse turn queued behind it. Helm keeps the user's setting.
 - OMP Console RPC stdin: write nothing until OMP prints its `ready` frame. Stock
   OMP's stdin reader wedges permanently if a byte is pending at startup and a
   large frame follows; the process stays idle and never acknowledges

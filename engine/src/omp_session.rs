@@ -542,7 +542,20 @@ pub fn session_dir_flag_required(configured_session_dir: Option<&Path>) -> bool 
 ///   timeline should narrate tool calls the way the terminal does.
 pub const LAUNCH_CONFIG_OVERLAY: &str = "autoResume: false\ntools:\n  intentTracing: true\n";
 
-pub fn write_launch_config_overlay(dir: &Path) -> Result<PathBuf> {
+/// [`LAUNCH_CONFIG_OVERLAY`] plus a Console turn's retry budget.
+///
+/// - `retry.maxRetries: 3`, `retry.baseDelayMs: 2000` (Pi's defaults). With
+///   OMP's own defaults (10 retries from 500 ms, doubling), a provider
+///   connection that keeps dropping holds one running turn for over eight
+///   minutes of backoff alone (Terminal Truth `omp/console:error_network`,
+///   2026-12-08: OMP was still on retry 9 when the cell gave up). At the
+///   terminal a person presses Esc or types over the retry; a Console turn
+///   has nobody there, and the next Longhouse turn queues behind it. This
+///   budget still rides out a blip of several seconds, then ends the turn
+///   with the provider's error so the next turn runs.
+pub const CONSOLE_LAUNCH_CONFIG_OVERLAY: &str = "autoResume: false\ntools:\n  intentTracing: true\nretry:\n  maxRetries: 3\n  baseDelayMs: 2000\n";
+
+pub fn write_launch_config_overlay(dir: &Path, overlay: &str) -> Result<PathBuf> {
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
@@ -550,7 +563,7 @@ pub fn write_launch_config_overlay(dir: &Path) -> Result<PathBuf> {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
     let path = dir.join(LAUNCH_CONFIG_OVERLAY_FILE_NAME);
-    fs::write(&path, LAUNCH_CONFIG_OVERLAY)?;
+    fs::write(&path, overlay)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
