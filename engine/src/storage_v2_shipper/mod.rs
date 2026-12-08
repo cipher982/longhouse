@@ -22,7 +22,8 @@ use crate::normalize::normalizer_revision;
 use crate::opencode_db;
 use crate::pipeline::parser::{self, ParsedMediaObject, Role};
 use crate::raw_records::{
-    read_next_raw_batch_with_limits, RawRecordBatch, RawSourceFraming, MAX_RAW_BATCH_BYTES,
+    read_next_raw_batch_handling_oversized, read_next_raw_batch_with_limits, OversizedRecords,
+    RawRecordBatch, RawSourceFraming, MAX_RAW_BATCH_BYTES,
 };
 use crate::shipping::client::ShipperClient;
 use crate::state::cursor_store_records;
@@ -33,6 +34,7 @@ use crate::state::file_identity::{
 };
 use crate::state::file_state::FileState;
 use crate::state::pending_source_envelope::{self, PendingSourceEnvelope};
+use crate::state::skipped_source_record;
 use crate::state::source_epoch::{self, SourceChangeHint, SourceLane};
 use crate::storage_v2_contract::{self, EnvelopeIdentity, RangeKind};
 #[cfg(test)]
@@ -53,6 +55,7 @@ mod rebuild_tests;
 mod reconcile;
 mod resume;
 mod ship;
+mod skipped_source;
 
 pub(crate) use self::cursor_acp_source::*;
 pub(crate) use self::cursor_store_source::*;
@@ -62,6 +65,7 @@ pub(crate) use self::prepare::*;
 use self::reconcile::*;
 use self::resume::*;
 pub(crate) use self::ship::*;
+use self::skipped_source::SkippedRecordSource;
 use crate::normalize::cursor::*;
 use crate::normalize::opencode::*;
 use crate::normalize::render::*;
@@ -5308,6 +5312,124 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_500_then_a_timeout_then_success_sends_one_envelope_and_commits_once() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let bodies = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let receipts = Arc::new(Mutex::new(0usize));
+        let (server_bodies, server_receipts) = (bodies.clone(), receipts.clone());
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let body = read_http_body(&mut socket).await;
+                let attempt = {
+                    let mut bodies = server_bodies.lock().unwrap();
+                    bodies.push(body.clone());
+                    bodies.len()
+                };
+                match attempt {
+                    1 => {
+                        let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                        socket.write_all(response.as_bytes()).await.unwrap();
+                    }
+                    // The host committed but its reply never arrives in time.
+                    2 => {
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_secs(3)).await;
+                            drop(socket);
+                        });
+                    }
+                    _ => {
+                        let envelope: StorageV2Envelope = serde_json::from_slice(&body).unwrap();
+                        let response_body = serde_json::json!({
+                            "v": 2,
+                            "envelope_id": envelope.expected_envelope_id,
+                            "object_hash": "b".repeat(64),
+                            "commit_seq": "42",
+                            "raw_state": "durable",
+                            "render_state": "ready",
+                            "media_state": "complete",
+                            "missing_media_hashes": [],
+                        })
+                        .to_string();
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            response_body.len(),
+                            response_body
+                        );
+                        socket.write_all(response.as_bytes()).await.unwrap();
+                        *server_receipts.lock().unwrap() += 1;
+                    }
+                }
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join("018f0c3a-7b2d-7f10-8a11-123456789abd.jsonl");
+        let line = b"{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-07-12T12:00:00Z\",\"message\":{\"content\":\"hello\"}}\n";
+        fs::write(&path, line).unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let config = ShipperConfig {
+            api_url: format!("http://{address}"),
+            timeout_seconds: 1,
+            ..ShipperConfig::default()
+        };
+        let client = ShipperClient::with_compression(&config, CompressionAlgo::Gzip).unwrap();
+        let mut outcomes = Vec::new();
+        for _ in 0..6 {
+            let outcome = ship_next_envelope(
+                &mut conn,
+                &client,
+                &capabilities(),
+                &path,
+                "claude",
+                None,
+                "live",
+                Duration::from_secs(1),
+            )
+            .await;
+            let done = matches!(outcome, Ok(None));
+            outcomes.push(
+                outcome
+                    .map(|value| value.is_some())
+                    .map_err(|e| format!("{e:#}")),
+            );
+            if done {
+                break;
+            }
+        }
+        server.abort();
+
+        // Failed, failed, shipped, then nothing left to send.
+        assert_eq!(outcomes.len(), 4, "{outcomes:?}");
+        assert!(outcomes[0].is_err() && outcomes[1].is_err(), "{outcomes:?}");
+        assert_eq!(outcomes[2], Ok(true));
+        assert_eq!(outcomes[3], Ok(false));
+        let observed = bodies.lock().unwrap();
+        assert!(observed.len() >= 3, "{}", observed.len());
+        assert!(
+            observed.iter().all(|body| body == &observed[0]),
+            "every retry must be the byte-identical envelope so the host commits it once"
+        );
+        assert_eq!(*receipts.lock().unwrap(), 1);
+        let envelope: StorageV2Envelope = serde_json::from_slice(&observed[0]).unwrap();
+        assert_eq!(
+            source_epoch::lane_position(
+                &conn,
+                Uuid::parse_str(&envelope.source_epoch).unwrap(),
+                SourceLane::Durable,
+            )
+            .unwrap(),
+            line.len() as u64
+        );
+        assert_eq!(pending_source_envelope::count(&conn).unwrap(), 0);
+    }
+
+    #[tokio::test]
     async fn lost_receipt_retries_identical_body_after_source_growth() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -7464,6 +7586,7 @@ mod tests {
                     bytes: vec![b'b'; 20],
                 },
             ],
+            skipped: None,
         };
         let tail = prepare::batch_tail(&batch);
         assert_eq!(tail.len(), source_epoch::CONTENT_ANCHOR_BYTES);
@@ -11358,5 +11481,245 @@ mod wire_record_encoding_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod review_oversized_record_tests {
+    use super::prepare::prepare_next_envelope_with_limit;
+    use super::*;
+    use crate::state::db::open_db;
+    use std::fs;
+
+    fn claude_line(s: &str, text: &str) -> String {
+        format!("{{\"type\":\"user\",\"uuid\":\"019c638d-0000-0000-0000-0000000000{s}\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{{\"content\":\"{text}\"}},\"cwd\":\"/tmp/proj\"}}\n")
+    }
+
+    /// Prepare and acknowledge envelopes until the source is current.
+    fn drain(
+        conn: &mut Connection,
+        caps: &StorageV2Capabilities,
+        path: &Path,
+    ) -> (u64, Vec<PreparedStorageV2Envelope>, Vec<String>) {
+        let (mut shipped_through, mut prepared, mut errors) = (0u64, Vec::new(), Vec::new());
+        for _ in 0..16 {
+            match prepare_next_envelope_with_limit(conn, caps, path, "claude", None, 64 * 1024) {
+                Ok(Some(p)) => {
+                    shipped_through = p.range_end;
+                    pending_source_envelope::acknowledge_and_delete(
+                        conn,
+                        p.source_epoch,
+                        &p.envelope.expected_envelope_id,
+                        p.range_start,
+                        p.range_end,
+                    )
+                    .unwrap();
+                    prepared.push(p);
+                }
+                Ok(None) => break,
+                Err(e) => errors.push(format!("{e:#}")),
+            }
+        }
+        (shipped_through, prepared, errors)
+    }
+
+    #[test]
+    fn an_oversized_line_does_not_stall_the_rest_of_the_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let caps = super::tests::capabilities(); // max_raw_record_bytes = 4 MiB
+        let mut body = claude_line("a1", "before");
+        body.push_str(&claude_line("a2", &"x".repeat(5 * 1024 * 1024)));
+        body.push_str(&claude_line("a3", "after the big line"));
+        fs::write(&path, body.as_bytes()).unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let (mut shipped_through, mut errors) = (0u64, Vec::new());
+        for _ in 0..8 {
+            match prepare_next_envelope_with_limit(
+                &mut conn,
+                &caps,
+                &path,
+                "claude",
+                None,
+                64 * 1024,
+            ) {
+                Ok(Some(p)) => {
+                    shipped_through = p.range_end;
+                    pending_source_envelope::acknowledge_and_delete(
+                        &mut conn,
+                        p.source_epoch,
+                        &p.envelope.expected_envelope_id,
+                        p.range_start,
+                        p.range_end,
+                    )
+                    .unwrap();
+                }
+                Ok(None) => break,
+                Err(e) => errors.push(format!("{e:#}")),
+            }
+        }
+        assert_eq!(
+            shipped_through,
+            body.len() as u64,
+            "stalled at {shipped_through}; {:?}",
+            errors.first()
+        );
+    }
+
+    #[test]
+    fn an_oversized_line_ships_as_a_notice_the_host_parses_the_same_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let caps = super::tests::capabilities();
+        let before = claude_line("a1", "before");
+        let big = claude_line("a2", &"x".repeat(9 * 1024 * 1024 + 17));
+        let mut body = before.clone();
+        body.push_str(&big);
+        body.push_str(&claude_line("a3", "after the big line"));
+        fs::write(&path, body.as_bytes()).unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+
+        let (shipped_through, prepared, errors) = drain(&mut conn, &caps, &path);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(shipped_through, body.len() as u64);
+
+        // Envelopes cover the source contiguously, each within the host's
+        // per-envelope limit, and none carries the giant line's bytes.
+        let mut position = 0;
+        for envelope in &prepared {
+            assert_eq!(envelope.range_start, position);
+            let mut record_position = envelope.range_start;
+            let mut total = 0u64;
+            for record in &envelope.envelope.records {
+                let bytes = record.bytes().unwrap();
+                assert_eq!(record.source_position, record_position);
+                assert!(!bytes.windows(64).any(|w| w == [b'x'; 64].as_slice()));
+                record_position += bytes.len() as u64;
+                total += bytes.len() as u64;
+            }
+            assert_eq!(record_position, envelope.range_end);
+            assert!(total <= caps.max_raw_record_bytes);
+            position = envelope.range_end;
+        }
+        assert!(
+            prepared.len() >= 4,
+            "a 9 MiB line needs several 4 MiB stand-in envelopes"
+        );
+
+        // Exactly one visible notice, at the skipped line, and the turns on
+        // either side of it render.
+        let texts: Vec<(u64, String)> = prepared
+            .iter()
+            .flat_map(|p| p.envelope.render.iter().flat_map(|r| r.records.iter()))
+            .map(|r| {
+                (
+                    r.source_position,
+                    r.content_text.clone().unwrap_or_default(),
+                )
+            })
+            .collect();
+        let notices: Vec<_> = texts
+            .iter()
+            .filter(|(_, text)| text.contains("too large to sync"))
+            .collect();
+        assert_eq!(notices.len(), 1, "{texts:?}");
+        assert_eq!(notices[0].0, before.len() as u64);
+        assert!(notices[0].1.contains("(9.0 MiB)"), "{}", notices[0].1);
+        assert!(texts.iter().any(|(_, text)| text == "before"));
+        assert!(texts.iter().any(|(_, text)| text == "after the big line"));
+
+        // The host lays the stored records end to end and re-parses each
+        // envelope from them; it must reach the same render.
+        let envelopes: Vec<_> = prepared.iter().map(|p| p.envelope.clone()).collect();
+        let stored = crate::normalize::rebuild::StoredSource::from_envelopes(&envelopes).unwrap();
+        for envelope in &envelopes {
+            let witness = crate::normalize::rebuild::envelope_witness(envelope, |_| None).unwrap();
+            let rebuilt =
+                crate::normalize::rebuild::rebuild_envelope(&stored, envelope, &witness).unwrap();
+            let shipped = envelope
+                .render
+                .as_ref()
+                .map(|r| r.records.clone())
+                .unwrap_or_default();
+            assert_eq!(
+                serde_json::to_value(&rebuilt.records).unwrap(),
+                serde_json::to_value(&shipped).unwrap(),
+                "host render differs for {}..{}",
+                envelope.range_start,
+                envelope.range_end
+            );
+        }
+
+        // Recorded where local health reads the outbox.
+        let snapshot = pending_source_envelope::snapshot(&conn).unwrap();
+        assert_eq!(snapshot.skipped_record_count, 1);
+        assert_eq!(snapshot.skipped_record_bytes, big.len() as u64);
+        assert_eq!(
+            snapshot.latest_skipped_record_path.as_deref(),
+            Some(stable_source_path(&path).to_string_lossy().as_ref())
+        );
+
+        // An append after the skip ships normally, and the cursor sitting
+        // after a stand-in range is not mistaken for a rewrite.
+        let more = claude_line("a4", "later turn");
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut file, more.as_bytes()).unwrap();
+        let (through, later, errors) = drain(&mut conn, &caps, &path);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(through, (body.len() + more.len()) as u64);
+        assert_eq!(later.len(), 1);
+        assert_eq!(later[0].source_epoch, prepared[0].source_epoch);
+    }
+
+    #[test]
+    fn an_oversized_line_still_being_written_waits_for_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let caps = super::tests::capabilities();
+        let before = claude_line("a1", "before");
+        let mut body = before.clone();
+        body.push_str(&"y".repeat(5 * 1024 * 1024)); // no LF yet
+        fs::write(&path, body.as_bytes()).unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let (through, _, errors) = drain(&mut conn, &caps, &path);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(through, before.len() as u64);
+        assert_eq!(
+            crate::state::skipped_source_record::summary(&conn)
+                .unwrap()
+                .count,
+            0
+        );
+    }
+
+    #[test]
+    fn an_oversized_whole_document_is_recorded_once_instead_of_failing_every_pass() {
+        let _guard = crate::console_adapter::longhouse_home_test_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brain/snapshot.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let doc = format!(
+            r#"{{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-09-07T02:15:54Z","content":"{}"}}"#,
+            "z".repeat(5 * 1024 * 1024)
+        );
+        fs::write(&path, &doc).unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let caps = super::tests::capabilities();
+        let session_id = "c75c18e2-2726-4ad6-94a4-0756fdb340c6";
+        for _ in 0..3 {
+            let prepared = prepare_next_envelope_with_limit(
+                &mut conn,
+                &caps,
+                &path,
+                "antigravity",
+                Some(session_id),
+                64 * 1024,
+            )
+            .unwrap();
+            assert!(prepared.is_none());
+        }
+        let snapshot = pending_source_envelope::snapshot(&conn).unwrap();
+        assert_eq!(snapshot.skipped_record_count, 1);
+        assert_eq!(snapshot.skipped_record_bytes, doc.len() as u64);
     }
 }

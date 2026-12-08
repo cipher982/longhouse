@@ -14,6 +14,7 @@ pub mod session_binding;
 pub mod session_phase;
 pub mod session_title;
 pub mod shipping_identity;
+pub mod skipped_source_record;
 pub mod source_epoch;
 pub mod source_inventory;
 pub mod unmanaged_process_binding;

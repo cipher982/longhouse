@@ -224,6 +224,20 @@ pub fn open_db(db_path: Option<&Path>) -> Result<Connection> {
             deleted_at TEXT NOT NULL
         );
 
+        -- Source records too large to ship, each sent as a same-length
+        -- stand-in instead (state::skipped_source_record). The shipper reads
+        -- an epoch's rows to parse what the host holds; local health counts
+        -- them so the skip is never silent.
+        CREATE TABLE IF NOT EXISTS skipped_source_record (
+            source_epoch TEXT NOT NULL,
+            range_start INTEGER NOT NULL,
+            range_end INTEGER NOT NULL,
+            provider TEXT NOT NULL,
+            source_path TEXT NOT NULL,
+            skipped_at TEXT NOT NULL,
+            PRIMARY KEY (source_epoch, range_start)
+        );
+
         CREATE TABLE IF NOT EXISTS session_title_state (
             session_id TEXT PRIMARY KEY,
             title TEXT NOT NULL,

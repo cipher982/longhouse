@@ -2416,13 +2416,15 @@ fn parse_buffered(
     )
     .then_some(|reference: &str, mime_type: &str| witness.blob(reference, mime_type));
     let mut line = String::new();
+    let mut line_bytes: Vec<u8> = Vec::new();
 
     loop {
         if end_limit.is_some_and(|limit| current_offset >= limit) {
             break;
         }
         line.clear();
-        let bytes_read = match reader.read_line(&mut line) {
+        line_bytes.clear();
+        let bytes_read = match reader.read_until(b'\n', &mut line_bytes) {
             Ok(n) => n,
             Err(e) => {
                 tracing::warn!(offset = current_offset, error = %e, "Failed to read line");
@@ -2433,9 +2435,27 @@ fn parse_buffered(
             break;
         }
 
-        if !line.ends_with('\n') {
+        if line_bytes.last() != Some(&b'\n') {
             // Partial line at EOF — do not advance offset or process it yet.
             break;
+        }
+
+        // A complete line that is not UTF-8 is consumed and parses to
+        // nothing, as in parse_large_file. Stopping here instead held the
+        // cursor before it, so no later line of the transcript ever shipped.
+        match std::str::from_utf8(&line_bytes) {
+            Ok(text) => line.push_str(text),
+            Err(_) => {
+                let line_offset = current_offset;
+                current_offset += bytes_read as u64;
+                if !trim_bytes(&line_bytes).is_empty() {
+                    candidate_lines += 1;
+                    if native_flavor == Some(NativeFlavor::Omp) {
+                        push_omp_malformed_event(session_id, line_offset, "", &mut events);
+                    }
+                }
+                continue;
+            }
         }
 
         if line.ends_with('\n') {
@@ -5547,6 +5567,39 @@ fn push_omp_record_event(
     });
 }
 
+/// The visible notice for a source record the Machine Agent could not ship
+/// because it was over the host's per-record limit.
+fn skipped_record_event(session_id: &str, line_offset: u64, raw_line: &str) -> ParsedEvent {
+    let skipped_bytes = serde_json::from_str::<Value>(raw_line)
+        .ok()
+        .and_then(|value| value.get("skipped_bytes").and_then(Value::as_u64));
+    let size = skipped_bytes
+        .map(|bytes| format!(" ({:.1} MiB)", bytes as f64 / (1024.0 * 1024.0)))
+        .unwrap_or_default();
+    ParsedEvent {
+        item: Default::default(),
+        uuid: Uuid::new_v5(
+            &Uuid::NAMESPACE_URL,
+            format!("longhouse:skipped-record:{session_id}:{line_offset}").as_bytes(),
+        )
+        .to_string(),
+        parent_uuid: None,
+        session_id: session_id.to_string(),
+        timestamp: carried_clock(),
+        role: Role::System,
+        content_text: Some(format!(
+            "A transcript record too large to sync{size} was skipped. The rest of this session synced normally."
+        )),
+        tool_name: None,
+        tool_input_json: None,
+        tool_output_text: None,
+        tool_call_id: None,
+        source_offset: line_offset,
+        raw_type: crate::raw_records::SKIPPED_RECORD_TYPE.to_string(),
+        raw_line: Some(raw_line.trim_end().to_string()),
+    }
+}
+
 fn push_omp_malformed_event(
     session_id: &str,
     line_offset: u64,
@@ -5901,6 +5954,13 @@ fn extract_events(
     native_flavor: Option<NativeFlavor>,
 ) {
     let event_type = obj.r#type.as_deref().unwrap_or("");
+
+    // The Machine Agent's stand-in for a source record too large to ship. It
+    // is not the provider's, so it is read the same way for every provider.
+    if event_type == crate::raw_records::SKIPPED_RECORD_TYPE {
+        events.push(skipped_record_event(session_id, line_offset, raw_line));
+        return;
+    }
 
     // Provider authority is decided by discovery, not by shape. OMP records
     // must never be reclassified as Antigravity, Cursor, Claude, or Codex.
@@ -14690,5 +14750,131 @@ please research the steering shaft options"#;
             .as_deref()
             .unwrap()
             .ends_with("[image unavailable: step_132_media_0.jpg]"));
+    }
+
+    /// Parse `body` as `provider` both ways the parser can read it: buffered,
+    /// and streamed (a span over the large-file threshold, padded with blank
+    /// lines that parse to nothing).
+    fn parse_both_ways(name: &str, provider: &str, body: &[u8]) -> Vec<(ParseResult, u64)> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut padded = body.to_vec();
+        padded.extend(std::iter::repeat(b'\n').take(LARGE_FILE_THRESHOLD as usize + 1));
+        [body.to_vec(), padded]
+            .into_iter()
+            .map(|bytes| {
+                let path = dir.path().join(name);
+                std::fs::write(&path, &bytes).unwrap();
+                (
+                    parse_session_file_with_provider(&path, 0, Some(provider)).unwrap(),
+                    bytes.len() as u64,
+                )
+            })
+            .collect()
+    }
+
+    fn texts(result: &ParseResult) -> Vec<String> {
+        result
+            .events
+            .iter()
+            .filter_map(|event| event.content_text.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_line_that_is_not_utf8_is_passed_over_and_later_lines_still_parse() {
+        let mut body = br#"{"type":"user","uuid":"u1","timestamp":"2026-01-01T00:00:00Z","message":{"content":"before"}}"#.to_vec();
+        body.push(b'\n');
+        body.extend_from_slice(br#"{"type":"user","uuid":"u2","timestamp":"2026-01-01T00:00:01Z","message":{"content":"bad "#);
+        body.extend_from_slice(&[0xff, 0xfe, 0xc3]);
+        body.extend_from_slice(b"\"}}\n");
+        body.extend_from_slice(br#"{"type":"user","uuid":"u3","timestamp":"2026-01-01T00:00:02Z","message":{"content":"after"}}"#);
+        body.push(b'\n');
+        for (result, length) in parse_both_ways(
+            "019c638d-0000-0000-0000-0000000000c1.jsonl",
+            "claude",
+            &body,
+        ) {
+            assert_eq!(result.last_good_offset, length);
+            let texts = texts(&result);
+            assert!(texts.contains(&"before".to_string()), "{texts:?}");
+            assert!(texts.contains(&"after".to_string()), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_pi_line_is_passed_over_and_later_lines_still_parse() {
+        let body = [
+            r#"{"type":"session","version":3,"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","timestamp":"2026-09-07T00:00:00.000Z","cwd":"/tmp/pi"}"#,
+            r#"{"type":"message","id":"user-0001","parentId":null,"timestamp":"2026-09-07T00:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"first prompt"}]}}"#,
+            r#"{"type":"message","id":"user-0002","parentId":"user-0001","timestamp":"2026-09-07T00:00:02.000Z","message":{"role":"#,
+            r#"{"type":"message","id":"assistant-0001","parentId":"user-0001","timestamp":"2026-09-07T00:00:03.000Z","message":{"role":"assistant","content":[{"type":"text","text":"still here"}],"stopReason":"stop"}}"#,
+        ]
+        .join("\n")
+            + "\n";
+        for (result, length) in parse_both_ways(
+            "2026-09-07T00-00-00-000Z_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl",
+            "pi",
+            body.as_bytes(),
+        ) {
+            assert_eq!(result.last_good_offset, length);
+            let texts = texts(&result);
+            assert!(
+                texts.iter().any(|t| t.contains("first prompt")),
+                "{texts:?}"
+            );
+            assert!(texts.iter().any(|t| t.contains("still here")), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_cursor_transcript_line_is_passed_over_and_later_lines_still_parse() {
+        let body = [
+            r#"{"role":"user","timestamp":"2026-07-20T14:00:00Z","message":{"content":[{"type":"text","text":"<user_query>first</user_query>"}]}}"#,
+            r#"{"role":"assistant","timestamp":"2026-07-20T14:00:01Z","message":{"content":[{"type":"te"#,
+            r#"{"role":"assistant","timestamp":"2026-07-20T14:00:02Z","message":{"content":[{"type":"text","text":"second"}]}}"#,
+        ]
+        .join("\n")
+            + "\n";
+        for (result, length) in parse_both_ways(
+            "019c638d-0000-0000-0000-0000000000c2.jsonl",
+            "cursor",
+            body.as_bytes(),
+        ) {
+            assert_eq!(result.last_good_offset, length);
+            assert_eq!(
+                texts(&result),
+                vec!["first".to_string(), "second".to_string()]
+            );
+        }
+    }
+
+    #[test]
+    fn the_skipped_record_stand_in_is_one_notice_for_every_provider() {
+        let skipped = crate::raw_records::SkippedRecord {
+            start: 0,
+            end: 3 * 1024 * 1024,
+        };
+        let body = skipped.bytes(skipped.start, skipped.end);
+        for provider in ["claude", "codex", "cursor", "pi", "omp", "antigravity"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir
+                .path()
+                .join("019c638d-0000-0000-0000-0000000000c3.jsonl");
+            std::fs::write(&path, &body).unwrap();
+            let result = parse_session_file_with_provider(&path, 0, Some(provider));
+            if provider == "omp" {
+                // OMP refuses a file without its session header before any line.
+                assert!(result.is_err());
+                continue;
+            }
+            let result = result.unwrap();
+            assert_eq!(result.last_good_offset, body.len() as u64, "{provider}");
+            assert_eq!(result.events.len(), 1, "{provider}: {:?}", texts(&result));
+            assert_eq!(result.events[0].role, Role::System);
+            assert_eq!(
+                result.events[0].content_text.as_deref(),
+                Some("A transcript record too large to sync (3.0 MiB) was skipped. The rest of this session synced normally.")
+            );
+        }
     }
 }

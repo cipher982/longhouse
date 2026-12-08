@@ -11,6 +11,154 @@ pub(crate) const MAX_RAW_BATCH_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_RAW_RECORD_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) const MAX_RAW_BATCH_RECORDS: usize = 10_000;
 
+/// The `type` of the record that stands in for a source record too large to
+/// ship. The parser renders it as a visible notice on both the Machine Agent
+/// and the Runtime Host; a host that predates it ignores an unknown type.
+pub(crate) const SKIPPED_RECORD_TYPE: &str = "longhouse_skipped_record";
+
+/// Length of each line a skipped record is replaced with. Fixed, so a read
+/// that resumes inside a skipped record finds the same line boundaries the
+/// earlier read shipped.
+pub(crate) const SKIPPED_FILL_LINE_BYTES: u64 = 1024 * 1024;
+
+/// What a read does with an LF-delimited record over the per-record limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OversizedRecords {
+    /// Fail with [`RawRecordError::RecordTooLarge`].
+    Refuse,
+    /// Ship a same-length stand-in instead (see [`SkippedRecord`]).
+    Substitute,
+}
+
+/// One LF-delimited source record, `[start, end)`, too large to ship.
+///
+/// The host requires byte-offset records to cover their range exactly, and
+/// refuses a gap, so the record cannot simply be left out: every later turn
+/// would wait behind it forever. It is shipped as the same number of bytes in
+/// lines of [`SKIPPED_FILL_LINE_BYTES`]: a first line holding a
+/// [`SKIPPED_RECORD_TYPE`] notice that says how many bytes were skipped, then
+/// lines of spaces, each ending in LF. Whitespace lines parse to nothing, and
+/// each stand-in line is a complete record, so one envelope never ends inside
+/// a line. The stand-in depends only on `start` and `end`, so the Machine Agent
+/// and the host parse the same bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SkippedRecord {
+    pub start: u64,
+    pub end: u64,
+}
+
+impl SkippedRecord {
+    pub fn len(&self) -> u64 {
+        self.end - self.start
+    }
+
+    fn notice(&self) -> String {
+        format!(
+            "{{\"type\":\"{SKIPPED_RECORD_TYPE}\",\"reason\":\"record_too_large\",\"skipped_bytes\":{}}}",
+            self.len()
+        )
+    }
+
+    /// The stand-in bytes for source positions `[from, from + out.len())`.
+    pub fn fill(&self, from: u64, out: &mut [u8]) {
+        debug_assert!(from >= self.start && from + out.len() as u64 <= self.end);
+        out.fill(b' ');
+        if out.is_empty() {
+            return;
+        }
+        let to = from + out.len() as u64;
+        let notice = self.notice();
+        let first_line_end = (self.start + SKIPPED_FILL_LINE_BYTES).min(self.end);
+        let notice_end = self.start + notice.len() as u64;
+        if notice_end < first_line_end && from < notice_end {
+            let begin = from.max(self.start);
+            let finish = to.min(notice_end);
+            out[(begin - from) as usize..(finish - from) as usize].copy_from_slice(
+                &notice.as_bytes()[(begin - self.start) as usize..(finish - self.start) as usize],
+            );
+        }
+        let mut line = (from - self.start) / SKIPPED_FILL_LINE_BYTES + 1;
+        loop {
+            let line_end = (self.start + line * SKIPPED_FILL_LINE_BYTES).min(self.end);
+            let newline = line_end - 1;
+            if newline >= to {
+                break;
+            }
+            out[(newline - from) as usize] = b'\n';
+            if line_end == self.end {
+                break;
+            }
+            line += 1;
+        }
+    }
+
+    pub fn bytes(&self, from: u64, to: u64) -> Vec<u8> {
+        let mut out = vec![0u8; (to - from) as usize];
+        self.fill(from, &mut out);
+        out
+    }
+
+    /// Whether `position` is where a stand-in line starts.
+    fn is_line_start(&self, position: u64) -> bool {
+        position >= self.start
+            && position < self.end
+            && (position - self.start) % SKIPPED_FILL_LINE_BYTES == 0
+    }
+
+    /// Stand-in lines from `from` (a line start), up to `budget` bytes and at
+    /// least one line.
+    fn batch_from(&self, from: u64, budget: usize) -> RawRecordBatch {
+        debug_assert!(self.is_line_start(from));
+        let mut records = Vec::new();
+        let mut total = 0u64;
+        let mut position = from;
+        while position < self.end && records.len() < MAX_RAW_BATCH_RECORDS {
+            let line_end = (position + SKIPPED_FILL_LINE_BYTES).min(self.end);
+            let line_len = line_end - position;
+            if !records.is_empty() && total + line_len > budget as u64 {
+                break;
+            }
+            records.push(RawRecord {
+                range_start: position,
+                range_end: line_end,
+                bytes: self.bytes(position, line_end),
+            });
+            total += line_len;
+            position = line_end;
+        }
+        let mut batch = finish_batch(records);
+        batch.skipped = Some(*self);
+        batch
+    }
+}
+
+/// A reader over a skipped record's stand-in bytes, produced as they are read.
+pub(crate) struct SkippedRecordReader {
+    record: SkippedRecord,
+    position: u64,
+    end: u64,
+}
+
+impl SkippedRecordReader {
+    pub fn new(record: SkippedRecord, from: u64, to: u64) -> Self {
+        let from = from.clamp(record.start, record.end);
+        Self {
+            record,
+            position: from,
+            end: to.clamp(from, record.end),
+        }
+    }
+}
+
+impl Read for SkippedRecordReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let count = (self.end - self.position).min(buf.len() as u64) as usize;
+        self.record.fill(self.position, &mut buf[..count]);
+        self.position += count as u64;
+        Ok(count)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RawSourceFraming {
     LfDelimited,
@@ -29,6 +177,9 @@ pub(crate) struct RawRecordBatch {
     pub range_start: u64,
     pub range_end: u64,
     pub records: Vec<RawRecord>,
+    /// Set when this batch is the stand-in for a record too large to ship;
+    /// every record in it is then stand-in bytes, not source bytes.
+    pub skipped: Option<SkippedRecord>,
 }
 
 impl RawRecordBatch {
@@ -97,6 +248,29 @@ pub(crate) fn read_next_raw_batch_with_limits(
     maximum_batch_bytes: usize,
     maximum_record_bytes: usize,
 ) -> Result<Option<RawRecordBatch>, RawRecordError> {
+    read_next_raw_batch_handling_oversized(
+        path,
+        framing,
+        start_offset,
+        maximum_batch_bytes,
+        maximum_record_bytes,
+        OversizedRecords::Refuse,
+    )
+}
+
+/// [`read_next_raw_batch_with_limits`], choosing what an LF-delimited record
+/// over `maximum_record_bytes` does. With [`OversizedRecords::Substitute`] it
+/// comes back as a batch of stand-in lines (`skipped` is set), and a start
+/// inside such a record is a stand-in line boundary a previous read returned.
+/// A whole document over the limit is refused either way.
+pub(crate) fn read_next_raw_batch_handling_oversized(
+    path: &Path,
+    framing: RawSourceFraming,
+    start_offset: u64,
+    maximum_batch_bytes: usize,
+    maximum_record_bytes: usize,
+    oversized: OversizedRecords,
+) -> Result<Option<RawRecordBatch>, RawRecordError> {
     let maximum_batch_bytes = maximum_batch_bytes.clamp(1, MAX_RAW_BATCH_BYTES);
     let maximum_record_bytes =
         maximum_record_bytes.clamp(maximum_batch_bytes, MAX_RAW_RECORD_BYTES);
@@ -125,6 +299,7 @@ pub(crate) fn read_next_raw_batch_with_limits(
             length,
             maximum_batch_bytes,
             maximum_record_bytes,
+            oversized,
         ),
         RawSourceFraming::WholeDocument => {
             read_whole_document(path, file, start_offset, length, maximum_record_bytes)
@@ -139,11 +314,21 @@ fn read_next_lf_batch(
     source_len: u64,
     maximum_batch_bytes: usize,
     maximum_record_bytes: usize,
+    oversized: OversizedRecords,
 ) -> Result<Option<RawRecordBatch>, RawRecordError> {
     if start_offset == source_len {
         return Ok(None);
     }
-    ensure_lf_boundary(path, &mut file, start_offset)?;
+    if let Err(error) = ensure_lf_boundary(path, &mut file, start_offset) {
+        if oversized == OversizedRecords::Substitute
+            && matches!(error, RawRecordError::UnalignedStart { .. })
+        {
+            if let Some(skipped) = enclosing_skipped_record(path, &mut file, start_offset)? {
+                return Ok(Some(skipped.batch_from(start_offset, maximum_record_bytes)));
+            }
+        }
+        return Err(error);
+    }
     file.seek(SeekFrom::Start(start_offset))
         .map_err(|source| read_error(path, source))?;
     let mut reader = BufReader::new(file);
@@ -171,6 +356,20 @@ fn read_next_lf_batch(
         let ended_at_lf = bytes.last() == Some(&b'\n');
         let ended_at_eof = position + read as u64 == source_len;
         if read == remaining && !ended_at_lf && !ended_at_eof {
+            if records.is_empty() && oversized == OversizedRecords::Substitute {
+                // Find where the record ends without holding it. One that has
+                // no LF yet is still being written: wait for the rest.
+                let Some(end) = find_line_end(&mut reader, position + read as u64)
+                    .map_err(|source| read_error(path, source))?
+                else {
+                    return Ok(None);
+                };
+                let skipped = SkippedRecord {
+                    start: position,
+                    end,
+                };
+                return Ok(Some(skipped.batch_from(position, maximum_record_bytes)));
+            }
             if records.is_empty() {
                 return Err(RawRecordError::RecordTooLarge {
                     start: position,
@@ -197,6 +396,64 @@ fn read_next_lf_batch(
         return Ok(None);
     }
     Ok(Some(finish_batch(records)))
+}
+
+/// The position just past the next LF at or after `position`, or `None` if
+/// the source ends first. Reads through the buffer without keeping it.
+fn find_line_end(reader: &mut impl BufRead, mut position: u64) -> std::io::Result<Option<u64>> {
+    loop {
+        let buffer = reader.fill_buf()?;
+        if buffer.is_empty() {
+            return Ok(None);
+        }
+        if let Some(index) = buffer.iter().position(|byte| *byte == b'\n') {
+            return Ok(Some(position + index as u64 + 1));
+        }
+        let consumed = buffer.len();
+        reader.consume(consumed);
+        position += consumed as u64;
+    }
+}
+
+/// The skipped record that `start` lies inside, when `start` is one of its
+/// stand-in line boundaries. Any other unaligned start is not one this reader
+/// handed out, and the caller refuses it.
+fn enclosing_skipped_record(
+    path: &Path,
+    file: &mut File,
+    start: u64,
+) -> Result<Option<SkippedRecord>, RawRecordError> {
+    const CHUNK: u64 = 64 * 1024;
+    let mut line_start = 0;
+    let mut chunk_end = start;
+    let mut chunk = Vec::new();
+    while chunk_end > 0 {
+        let chunk_start = chunk_end.saturating_sub(CHUNK);
+        chunk.resize((chunk_end - chunk_start) as usize, 0);
+        file.seek(SeekFrom::Start(chunk_start))
+            .map_err(|source| read_error(path, source))?;
+        file.read_exact(&mut chunk)
+            .map_err(|source| read_error(path, source))?;
+        if let Some(index) = chunk.iter().rposition(|byte| *byte == b'\n') {
+            line_start = chunk_start + index as u64 + 1;
+            break;
+        }
+        chunk_end = chunk_start;
+    }
+    if (start - line_start) % SKIPPED_FILL_LINE_BYTES != 0 {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(start))
+        .map_err(|source| read_error(path, source))?;
+    let Some(end) = find_line_end(&mut BufReader::new(&mut *file), start)
+        .map_err(|source| read_error(path, source))?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(SkippedRecord {
+        start: line_start,
+        end,
+    }))
 }
 
 fn ensure_lf_boundary(
@@ -250,6 +507,7 @@ fn read_whole_document(
             range_end: length,
             bytes,
         }],
+        skipped: None,
     }))
 }
 
@@ -259,6 +517,7 @@ fn finish_batch(records: Vec<RawRecord>) -> RawRecordBatch {
         range_start: records.first().unwrap().range_start,
         range_end: records.last().unwrap().range_end,
         records,
+        skipped: None,
     }
 }
 
@@ -396,6 +655,82 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(second.records[0].bytes, b"next\n");
+    }
+
+    #[test]
+    fn an_oversized_record_is_substituted_line_by_line_and_resumes_mid_record() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let length = 3 * SKIPPED_FILL_LINE_BYTES + 5;
+        let mut bytes = b"a\n".to_vec();
+        bytes.extend(std::iter::repeat(b'x').take(length as usize - 1));
+        bytes.push(b'\n');
+        bytes.extend_from_slice(b"b\n");
+        fs::write(tmp.path(), &bytes).unwrap();
+        let read = |offset| {
+            read_next_raw_batch_handling_oversized(
+                tmp.path(),
+                RawSourceFraming::LfDelimited,
+                offset,
+                1024,
+                2 * SKIPPED_FILL_LINE_BYTES as usize,
+                OversizedRecords::Substitute,
+            )
+        };
+        let first = read(0).unwrap().unwrap();
+        assert_eq!(
+            first.range_end, 2,
+            "the oversized record starts its own batch"
+        );
+        let expected = SkippedRecord {
+            start: 2,
+            end: 2 + length,
+        };
+
+        let mut offset = first.range_end;
+        let mut stand_in = Vec::new();
+        while offset < expected.end {
+            let batch = read(offset).unwrap().unwrap();
+            assert_eq!(batch.skipped, Some(expected));
+            assert!(batch.byte_len() <= 2 * SKIPPED_FILL_LINE_BYTES);
+            for record in &batch.records {
+                assert_eq!(record.bytes.last(), Some(&b'\n'));
+                assert_eq!(
+                    record.bytes.len() as u64,
+                    record.range_end - record.range_start
+                );
+                stand_in.extend_from_slice(&record.bytes);
+            }
+            offset = batch.range_end;
+        }
+        assert_eq!(offset, expected.end);
+        assert_eq!(stand_in, expected.bytes(expected.start, expected.end));
+        assert!(stand_in.starts_with(
+            format!("{{\"type\":\"{SKIPPED_RECORD_TYPE}\",\"reason\":\"record_too_large\",\"skipped_bytes\":{length}}}").as_bytes()
+        ));
+        assert!(!stand_in.contains(&b'x'));
+        assert_eq!(stand_in.iter().filter(|byte| **byte == b'\n').count(), 4);
+
+        let after = read(offset).unwrap().unwrap();
+        assert_eq!(after.skipped, None);
+        assert_eq!(after.records[0].bytes, b"b\n");
+
+        // A start inside the record that is not a stand-in line boundary is
+        // still refused, and so is any start with substitution off.
+        assert!(matches!(
+            read(expected.start + 7).unwrap_err(),
+            RawRecordError::UnalignedStart { .. }
+        ));
+        assert!(matches!(
+            read_next_raw_batch_with_limits(
+                tmp.path(),
+                RawSourceFraming::LfDelimited,
+                expected.start + SKIPPED_FILL_LINE_BYTES,
+                1024,
+                2 * SKIPPED_FILL_LINE_BYTES as usize,
+            )
+            .unwrap_err(),
+            RawRecordError::UnalignedStart { .. }
+        ));
     }
 
     #[test]

@@ -135,6 +135,7 @@ pub(crate) fn rebuild_envelope(
         range_start: envelope.range_start,
         range_end: envelope.range_end,
         records,
+        skipped: None,
     };
     let mut render_records = render_records_for_batch(&parse_result, &batch)?;
     if let Some(previous) = witness.previous_provider_session_id.as_deref() {

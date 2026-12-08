@@ -633,10 +633,20 @@ fn parse_rows_with_context(
             continue;
         };
         candidate_records += 1;
-        let message_data: Value = serde_json::from_str(&message.data)
-            .with_context(|| format!("parsing OpenCode message {}", message.id))?;
-        let part_data: Value = serde_json::from_str(&part.data)
-            .with_context(|| format!("parsing OpenCode part {}", part.id))?;
+        // A row that is not JSON parses to nothing, like a malformed JSONL
+        // line; its bytes still ship as a raw record. Failing the parse here
+        // held every later part of the session back for good.
+        let (Ok(message_data), Ok(part_data)) = (
+            serde_json::from_str::<Value>(&message.data),
+            serde_json::from_str::<Value>(&part.data),
+        ) else {
+            tracing::debug!(
+                message_id = %message.id,
+                part_id = %part.id,
+                "Skipping an OpenCode part whose message or part data is not JSON"
+            );
+            continue;
+        };
         let (source_part_data, mut part_media) = source_line_part_data(&part_data);
         let source_offset = source_offset_for_part(part, part.index);
         last_source_offset = last_source_offset.max(source_offset);
@@ -2275,8 +2285,9 @@ fn opencode_task_child_evidence(
     }
     let parts = load_parts(conn, parent_provider_session_id)?;
     for part in parts {
-        let part_data: Value = serde_json::from_str(&part.data)
-            .with_context(|| format!("parsing OpenCode parent task part {}", part.id))?;
+        let Ok(part_data) = serde_json::from_str::<Value>(&part.data) else {
+            continue;
+        };
         let Some(evidence) = opencode_task_spawn_evidence(&part_data) else {
             continue;
         };
@@ -4360,6 +4371,36 @@ mod tests {
         assert_eq!(
             checklist_facts[0].payload["items"][1]["status"],
             "in_progress"
+        );
+    }
+
+    #[test]
+    fn a_malformed_opencode_part_is_passed_over_and_the_session_still_parses() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("opencode.db");
+        create_fixture_db(&db_path);
+        let before = parse_opencode_session(&db_path, "ses_test").unwrap();
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data)
+             VALUES ('prt_broken', 'msg_user', 'ses_test', 1779000000012, 1779000000012, '{\"type\":\"text\",\"text\":')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let after = parse_opencode_session(&db_path, "ses_test").unwrap();
+        assert_eq!(
+            after
+                .events
+                .iter()
+                .map(|event| event.content_text.clone())
+                .collect::<Vec<_>>(),
+            before
+                .events
+                .iter()
+                .map(|event| event.content_text.clone())
+                .collect::<Vec<_>>()
         );
     }
 }

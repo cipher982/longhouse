@@ -87,6 +87,13 @@ pub struct StorageV2OutboxSnapshot {
     pub oldest_blocked_at: Option<String>,
     pub latest_block_kind: Option<String>,
     pub latest_block_detail: Option<String>,
+    /// Source records too large to ship that went out as a stand-in notice
+    /// instead (`state::skipped_source_record`). Not a fault that blocks
+    /// shipping, but bytes the host does not hold, so it is never silent.
+    pub skipped_record_count: u64,
+    pub skipped_record_bytes: u64,
+    pub latest_skipped_record_at: Option<String>,
+    pub latest_skipped_record_path: Option<String>,
     pub byte_limit: u64,
     pub error: Option<String>,
 }
@@ -906,6 +913,7 @@ pub fn snapshot(conn: &Connection) -> Result<StorageV2OutboxSnapshot> {
             },
         )
         .optional()?;
+    let skipped = crate::state::skipped_source_record::summary(conn)?;
     Ok(StorageV2OutboxSnapshot {
         pending_count: u64::try_from(pending_count).context("pending outbox count is negative")?,
         pending_bytes: u64::try_from(pending_bytes).context("pending outbox bytes are negative")?,
@@ -919,6 +927,10 @@ pub fn snapshot(conn: &Connection) -> Result<StorageV2OutboxSnapshot> {
         oldest_blocked_at,
         latest_block_kind: latest_block.as_ref().and_then(|value| value.0.clone()),
         latest_block_detail: latest_block.and_then(|value| value.1),
+        skipped_record_count: skipped.count,
+        skipped_record_bytes: skipped.bytes,
+        latest_skipped_record_at: skipped.latest_at,
+        latest_skipped_record_path: skipped.latest_path,
         byte_limit: MAX_PENDING_OUTBOX_BYTES,
         error: None,
     })

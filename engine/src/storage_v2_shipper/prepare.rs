@@ -644,16 +644,65 @@ fn prepare_file_envelope(
     let source_stamp_before = source_stamp(path)?;
     let maximum_record_bytes = usize::try_from(capabilities.max_raw_record_bytes)
         .context("storage-v2 raw record limit exceeds usize")?;
-    let Some(mut raw_batch) = read_next_raw_batch_with_limits(
+    // A whole document is one record and has no stand-in that fits the
+    // host's limit, so it cannot ship at all. Record it once for local health
+    // and report the source current, instead of failing the same read on
+    // every pass; a change opens a new epoch and is looked at again.
+    if framing == RawSourceFraming::WholeDocument && source_len > maximum_record_bytes as u64 {
+        let skipped = crate::raw_records::SkippedRecord {
+            start: 0,
+            end: source_len,
+        };
+        if skipped_source_record::record(
+            conn,
+            resolution.source_epoch,
+            provider,
+            &path_text,
+            skipped,
+        )? {
+            tracing::warn!(
+                path = %path.display(),
+                provider,
+                source_epoch = %resolution.source_epoch,
+                document_bytes = source_len,
+                maximum_record_bytes,
+                "Whole-document source exceeds the host's record limit; not shipping this version"
+            );
+        }
+        return Ok(None);
+    }
+    // A record over the host's limit ships as a same-length stand-in rather
+    // than holding every later turn behind it (raw_records::SkippedRecord).
+    let Some(mut raw_batch) = read_next_raw_batch_handling_oversized(
         path,
         framing,
         position,
         maximum_batch_bytes,
         maximum_record_bytes,
+        OversizedRecords::Substitute,
     )?
     else {
         return Ok(None);
     };
+    if let Some(skipped) = raw_batch.skipped {
+        if skipped_source_record::record(
+            conn,
+            resolution.source_epoch,
+            provider,
+            &path_text,
+            skipped,
+        )? {
+            tracing::warn!(
+                path = %path.display(),
+                provider,
+                source_epoch = %resolution.source_epoch,
+                range_start = skipped.start,
+                skipped_bytes = skipped.len(),
+                maximum_record_bytes,
+                "Source record exceeds the host's record limit; shipping a stand-in notice in its place"
+            );
+        }
+    }
     // Parse exactly the captured range. Reading the whole remaining file made
     // the raw batch and the rendered events two independent reads of a mutable
     // file: unbounded work proportional to the file, and a rewrite between them
@@ -676,8 +725,21 @@ fn prepare_file_envelope(
     .unwrap_or(epoch_opened_at);
     let capturing =
         crate::pipeline::source::CapturingWitness::new(view.identity_path, starting_clock);
+    // Parse what the host will hold: any skipped record reads as its stand-in.
+    let skipped_records = if framing == RawSourceFraming::LfDelimited {
+        skipped_source_record::for_epoch(conn, resolution.source_epoch, raw_batch.range_end)?
+    } else {
+        Vec::new()
+    };
+    let skipped_view;
+    let parse_view: &dyn crate::pipeline::source::SourceBytes = if skipped_records.is_empty() {
+        &file_source
+    } else {
+        skipped_view = SkippedRecordSource::new(&file_source, skipped_records);
+        &skipped_view
+    };
     let mut parse_result = parser::parse_source(
-        &file_source,
+        parse_view,
         &capturing,
         position,
         Some(raw_batch.range_end),
@@ -726,10 +788,16 @@ fn prepare_file_envelope(
         // seen as one. The anchor is consulted only once the lane reaches
         // exactly this position, so a batch that is declined or replaced leaves
         // nothing wrong behind.
+        // A stand-in batch's bytes are not the file's; anchor it from the file.
+        let anchor_tail = if raw_batch.skipped.is_some() {
+            file_tail(path, raw_batch.range_end)?
+        } else {
+            batch_tail(&raw_batch)
+        };
         source_epoch::record_content_anchor(
             conn,
             resolution.source_epoch,
-            &source_epoch::ContentAnchor::new(raw_batch.range_end, &batch_tail(&raw_batch)),
+            &source_epoch::ContentAnchor::new(raw_batch.range_end, &anchor_tail),
         )?;
         source_epoch::record_last_clock(
             conn,
@@ -806,6 +874,7 @@ fn prepare_file_envelope(
     }
     if crate::media_redaction::shrinking_imported_images()
         && framing == RawSourceFraming::LfDelimited
+        && raw_batch.skipped.is_none()
     {
         // Imported history stores its inline images once, as shrunk media
         // objects, not again inside the raw record. The anchor above was taken
@@ -1250,6 +1319,17 @@ pub(super) fn rewritten_under_cursor(
         return Ok(false);
     }
     Ok(!source_epoch::file_content_anchor_holds(path, &anchor)?)
+}
+
+/// The file's bytes just before `position`, up to the anchor size.
+fn file_tail(path: &Path, position: u64) -> Result<Vec<u8>> {
+    use std::io::{Seek, SeekFrom};
+    let start = position.saturating_sub(source_epoch::CONTENT_ANCHOR_BYTES as u64);
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut tail = vec![0u8; (position - start) as usize];
+    file.read_exact(&mut tail)?;
+    Ok(tail)
 }
 
 /// The last bytes of a contiguous raw batch, up to the anchor size, taken
