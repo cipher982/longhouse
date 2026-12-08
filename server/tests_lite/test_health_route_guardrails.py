@@ -166,6 +166,32 @@ def test_health_reports_archive_wal_pressure_as_degraded(monkeypatch):
     assert response["checks"]["sqlite_wal"]["live_wal_bytes"] == 12
 
 
+def test_an_anonymous_caller_learns_which_check_degraded_and_nothing_else(monkeypatch):
+    """A deploy smoke reads /health without credentials. It must be able to say which check moved the status
+    (the canary failed seven releases on 2026-12-07 with a bare "degraded"), but get no check detail."""
+    _stub_build_identity(monkeypatch)
+
+    import zerg.database as database_module
+
+    monkeypatch.setenv("LONGHOUSE_ARCHIVE_INGEST_WAL_SHED_BYTES", "100")
+    monkeypatch.setattr(database_module, "get_wal_bytes", lambda: 100)
+    monkeypatch.setattr(database_module, "get_live_wal_bytes", lambda: 12)
+    monkeypatch.setattr(database_module, "get_wal_checkpoint_metrics", lambda: {})
+    anonymous = SimpleNamespace(client=SimpleNamespace(host="203.0.113.9"), headers={})
+    monkeypatch.setattr(health_router, "_request_is_trusted", lambda _request: False)
+
+    response = health_router.health_check(anonymous)
+
+    assert response["status"] == "degraded"
+    assert response["reasons"] == ["sqlite_wal"]
+    assert "checks" not in response
+    assert set(response) <= {"status", "message", "reasons", "build", "runtime", "frontend_assets"}
+
+    monkeypatch.setattr(database_module, "get_wal_bytes", lambda: 1)
+    healthy = health_router.health_check(anonymous)
+    assert healthy["status"] == "healthy" and "reasons" not in healthy
+
+
 def test_health_served_reports_only_a_verdict_and_reuses_a_recent_answer(monkeypatch):
     import asyncio
     import json

@@ -55,6 +55,9 @@ CONTROL_PLANE_URL="${CONTROL_PLANE_URL:-${CP_URL:-https://control.longhouse.ai}}
 CP_URL="${CP_URL:-$CONTROL_PLANE_URL}"
 WAIT_SECS="${WAIT_SECS:-90}"
 SMOKE_CURL_MAX_TIME="${SMOKE_CURL_MAX_TIME:-5}"
+# How long a degraded-but-ready runtime may take to settle after a restart before the health contract fails.
+SMOKE_HEALTH_SETTLE_SECONDS="${SMOKE_HEALTH_SETTLE_SECONDS:-120}"
+SMOKE_HEALTH_SETTLE_INTERVAL="${SMOKE_HEALTH_SETTLE_INTERVAL:-5}"
 INSTANCE_AUTH_ENABLED="unknown"
 
 # Counters
@@ -247,33 +250,46 @@ test_health_contract() {
     local name="$1"
     local health_url="$2"
     local ready_url="$3"
-    local health_status ready_status ready_code ready_file
+    local health_body health_status reasons ready_status ready_code ready_file
+    local settle_deadline=$((SECONDS + SMOKE_HEALTH_SETTLE_SECONDS))
 
-    health_status=$(curl -s --connect-timeout 5 --max-time "$SMOKE_CURL_MAX_TIME" "$health_url" 2>/dev/null | jq -r '.status // "unknown"' 2>/dev/null || echo "ERROR")
-    ready_file=$(mktemp)
-    if ! ready_code=$(curl -s --connect-timeout 5 --max-time "$SMOKE_CURL_MAX_TIME" -o "$ready_file" -w '%{http_code}' "$ready_url" 2>/dev/null); then
-        ready_code="000"
-    fi
-    ready_status=$(jq -r '.status // "unknown"' "$ready_file" 2>/dev/null || echo "ERROR")
-    rm -f "$ready_file"
-
-    # Readiness has to be graded, not just printed. This fetched readyz and then
-    # returned pass on the health status alone, so a runtime whose catalogd was
-    # answering but unusable went green here while readyz was already 503ing.
-    if [[ "$health_status" == "healthy" || "$health_status" == "ok" ]]; then
-        if [[ "$ready_code" != "200" ]]; then
-            fail "$name (health=$health_status but readyz=$ready_code $ready_status)"
-            return 1
+    while :; do
+        health_body=$(curl -s --connect-timeout 5 --max-time "$SMOKE_CURL_MAX_TIME" "$health_url" 2>/dev/null || true)
+        health_status=$(jq -r '.status // "unknown"' <<<"$health_body" 2>/dev/null || echo "ERROR")
+        # /api/health names the checks that moved it off healthy (names only; detail stays behind auth).
+        reasons=$(jq -r '(.reasons // []) | join(",")' <<<"$health_body" 2>/dev/null || true)
+        ready_file=$(mktemp)
+        if ! ready_code=$(curl -s --connect-timeout 5 --max-time "$SMOKE_CURL_MAX_TIME" -o "$ready_file" -w '%{http_code}' "$ready_url" 2>/dev/null); then
+            ready_code="000"
         fi
-        pass "$name (health=$health_status readyz=$ready_status)"
-        return 0
-    fi
-    if [[ "$health_status" == "degraded" && "$ready_code" == "200" && "$ready_status" == "ready_with_archive_degraded" ]]; then
-        warn "$name (archive degraded; hot lane ready)"
-        return 0
-    fi
-    fail "$name (health=$health_status readyz=$ready_status HTTP $ready_code)"
-    return 1
+        ready_status=$(jq -r '.status // "unknown"' "$ready_file" 2>/dev/null || echo "ERROR")
+        rm -f "$ready_file"
+
+        # Readiness has to be graded, not just printed. This fetched readyz and then
+        # returned pass on the health status alone, so a runtime whose catalogd was
+        # answering but unusable went green here while readyz was already 503ing.
+        if [[ "$health_status" == "healthy" || "$health_status" == "ok" ]]; then
+            if [[ "$ready_code" != "200" ]]; then
+                fail "$name (health=$health_status but readyz=$ready_code $ready_status)"
+                return 1
+            fi
+            pass "$name (health=$health_status readyz=$ready_status)"
+            return 0
+        fi
+        if [[ "$health_status" == "degraded" && "$ready_code" == "200" && "$ready_status" == "ready_with_archive_degraded" ]]; then
+            warn "$name (archive degraded; hot lane ready)"
+            return 0
+        fi
+        # A runtime that just restarted can report degraded for a few seconds while background
+        # work (titles, the catalog reader) catches up. Wait a bounded time for a settled verdict.
+        if [[ "$health_status" == "degraded" && "$ready_code" == "200" && $SECONDS -lt $settle_deadline ]]; then
+            echo "    health=degraded reasons=${reasons:-none}; waiting up to $((settle_deadline - SECONDS))s for it to settle"
+            sleep "$SMOKE_HEALTH_SETTLE_INTERVAL"
+            continue
+        fi
+        fail "$name (health=$health_status reasons=${reasons:-none} readyz=$ready_status HTTP $ready_code)"
+        return 1
+    done
 }
 
 test_json_eventually() {

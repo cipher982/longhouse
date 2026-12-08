@@ -260,6 +260,9 @@ def health_check(request: Request):
     _settings = get_settings()
     trusted = _request_is_trusted(request)
     health_status = {"status": "healthy", "message": "Longhouse API is running"}
+    # The names of the checks that moved status off healthy. Names only, no detail, so they are public:
+    # a deploy smoke reading this anonymously can say which check degraded instead of just "degraded".
+    reasons: list[str] = []
     from zerg.services.runtime_admission import runtime_admission
 
     runtime = runtime_admission()
@@ -281,6 +284,7 @@ def health_check(request: Request):
     except BuildIdentityMissing as exc:
         health_status["status"] = "unhealthy"
         health_status["build"] = {"error": "missing", "detail": str(exc)}
+        reasons.append("build")
 
     checks = {}
 
@@ -301,10 +305,12 @@ def health_check(request: Request):
         if env_issues:
             health_status["status"] = "unhealthy"
             critical_failure = True
+            reasons.append("environment")
     except Exception as e:
         checks["environment"] = {"status": "fail", "error": str(e)}
         health_status["status"] = "unhealthy"
         critical_failure = True
+        reasons.append("environment")
 
     # 1b. LLM capability check (env-var-driven only)
     try:
@@ -366,6 +372,8 @@ def health_check(request: Request):
                     "status": "warn" if degraded else "pass",
                     **title_health,
                 }
+                if degraded:
+                    reasons.append("session_titles")
                 if degraded and health_status["status"] == "healthy":
                     health_status["status"] = "degraded"
                     health_status["message"] = "Session title generation dependency is degraded"
@@ -404,11 +412,13 @@ def health_check(request: Request):
             if not compatible:
                 health_status["status"] = "unhealthy"
                 health_status["message"] = "Catalog service is incompatible"
+                reasons.append("catalogd")
         except Exception as exc:
             checks["catalogd"] = {"status": "fail", "error": type(exc).__name__}
             health_status["status"] = "unhealthy"
             health_status["message"] = "Catalog service is unavailable"
             critical_failure = True
+            reasons.append("catalogd")
 
         # 2b. The read-only catalog reader serves background reads (projectors,
         # titles, render shadow, search hydration) when enabled. In compact /
@@ -418,6 +428,8 @@ def health_check(request: Request):
 
         if catalog_reader_enabled():
             checks["catalog_reader"] = catalog_reader_check(catalog_reader_socket_path())
+            if checks["catalog_reader"]["status"] != "pass":
+                reasons.append("catalog_reader")
             if checks["catalog_reader"]["status"] != "pass" and health_status["status"] == "healthy":
                 health_status["status"] = "degraded"
                 health_status["message"] = "Catalog reader is unavailable; background work is paused"
@@ -579,6 +591,8 @@ def health_check(request: Request):
         if checkpoint_metrics:
             wal_check["checkpoints"] = checkpoint_metrics
         checks["sqlite_wal"] = wal_check
+        if wal_check.get("shed"):
+            reasons.append("sqlite_wal")
         if wal_check.get("shed") and health_status.get("status") == "healthy":
             health_status["status"] = "degraded"
             health_status["message"] = "Archive WAL pressure is shedding archive ingest; live lane may remain available"
@@ -586,6 +600,8 @@ def health_check(request: Request):
         checks["sqlite_wal"] = {"status": "warn", "error": str(e)}
 
     health_status["checks"] = checks
+    if health_status["status"] != "healthy":
+        health_status["reasons"] = reasons
 
     # Public build identity verifies rollouts; the runtime epoch/admission state
     # lets Machine Agents distinguish a planned update from an outage.
@@ -597,6 +613,8 @@ def health_check(request: Request):
             "status": health_status["status"],
             "message": "Longhouse API is running" if health_status["status"] == "healthy" else "degraded",
         }
+        if "reasons" in health_status:
+            minimal["reasons"] = health_status["reasons"]
         if "build" in health_status:
             minimal["build"] = health_status["build"]
         if "runtime" in health_status:
