@@ -1174,11 +1174,18 @@ def test_console_run_terminal_settles_turn_run_and_fifo_in_one_runtime_transacti
 @pytest.mark.parametrize(
     ("provider", "payload", "expected_error_code", "expected_error"),
     [
+        # An untyped failure is classified from the provider's words: a 401 is a rejected credential.
         (
             "codex",
             {"terminal_state": "run_failed", "stderr_tail": "Codex turn ended with status failed: 401 Unauthorized"},
-            None,
+            "provider_auth_invalid",
             "run_failed: Codex turn ended with status failed: 401 Unauthorized",
+        ),
+        (
+            "codex",
+            {"terminal_state": "run_failed", "stderr_tail": "Codex turn ended with status failed: the frobnicator exploded"},
+            None,
+            "run_failed: Codex turn ended with status failed: the frobnicator exploded",
         ),
         (
             "codex",
