@@ -5978,6 +5978,7 @@ export interface components {
             permission_mode?: string | null;
             /** Git Branch */
             git_branch?: string | null;
+            provider_failure?: components["schemas"]["ProviderFailureIn"] | null;
         };
         /**
          * PresenceState
@@ -6075,6 +6076,18 @@ export interface components {
             scenario: string;
             /** Assertion */
             assertion: string;
+        };
+        /**
+         * ProviderFailureIn
+         * @description What the provider said when it failed a turn.
+         */
+        ProviderFailureIn: {
+            /** Error */
+            error: string;
+            /** Details */
+            details?: string | null;
+            /** Error Type */
+            error_type?: string | null;
         };
         /** ProviderHistoryProgress */
         ProviderHistoryProgress: {
