@@ -1164,6 +1164,7 @@ connect_this_machine() {
         error "Stored credentials, but the Machine Agent service did not start, so nothing will sync yet."
         error "On Linux it needs a systemd user session (log in over SSH or a desktop, not su or sudo -u)."
         error "Fix that, then run: longhouse machine repair --repair-service"
+        error "With no systemd at all (a container), keep this running instead: longhouse-engine connect"
         CONNECT_FAILED_URL="$url"
         CONNECT_FAILED_NEXT="Fix the service problem printed above, then run: longhouse machine repair --repair-service"
         return 1

@@ -70,6 +70,7 @@ run_installer repair-failed LONGHOUSE_NATIVE_BIN_DIR="$SOURCE_DIR" LONGHOUSE_URL
     LONGHOUSE_TEST_REPAIR_VERDICT="Longhouse failed to activate the Machine Agent service artifact (failed)"
 [[ "$STATUS" != 0 ]] || fail "installer reported success although the Machine Agent service failed" repair-failed
 grep -q "did not start" "$TEST_ROOT/repair-failed.log" || fail "no explanation for the failed service start" repair-failed
+grep -q "keep this running instead: longhouse-engine connect" "$TEST_ROOT/repair-failed.log" || fail "no way forward for a box with no systemd" repair-failed
 ! grep -q "Connected as" "$TEST_ROOT/repair-failed.log" || fail "installer claimed Connected after a failed start" repair-failed
 grep -q "installed, but not connected" "$TEST_ROOT/repair-failed.log" || fail "the closing block does not say the machine is not connected" repair-failed
 grep -q "Next, finish connecting this machine to http://127.0.0.1:1" "$TEST_ROOT/repair-failed.log" || fail "no next step after a failed connect" repair-failed
