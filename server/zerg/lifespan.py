@@ -78,17 +78,9 @@ def _timed_startup_step(name: str):
 
 async def _start_non_gating_runtime_services(app: FastAPI) -> None:
     """Start derived search and storage lanes without making readiness wait for them."""
-    with _timed_startup_step("searchd_supervisor"):
-        try:
-            from zerg.services.searchd_supervisor import start_searchd_supervisor
-
-            app.state.searchd_ping = await start_searchd_supervisor()
-            if app.state.searchd_ping is None:
-                logger.warning("searchd is degraded; hot Runtime Host readiness is unaffected")
-        except Exception:  # search is derived and never gates the launch loop
-            app.state.searchd_ping = None
-            logger.exception("Failed to start searchd supervisor (non-fatal)")
-
+    # Start storage workers and render shadow before searchd so live envelopes
+    # arriving right after warm-handoff reopen can host-render immediately
+    # instead of waiting 2-3s behind searchd startup.
     with _timed_startup_step("storage_v2_workers"):
         from zerg.services.raw_object_workers import get_raw_object_worker_pool
         from zerg.services.render_object_workers import get_render_object_worker_pool
@@ -112,6 +104,25 @@ async def _start_non_gating_runtime_services(app: FastAPI) -> None:
             logger.info("Storage-v2 live and repair worker lanes are ready")
 
     try:
+        from zerg.services.render_shadow import start_render_shadow
+
+        app.state.render_shadow_started = start_render_shadow()
+    except Exception:
+        app.state.render_shadow_started = False
+        logger.exception("Failed to start render shadow (non-fatal)")
+
+    with _timed_startup_step("searchd_supervisor"):
+        try:
+            from zerg.services.searchd_supervisor import start_searchd_supervisor
+
+            app.state.searchd_ping = await start_searchd_supervisor()
+            if app.state.searchd_ping is None:
+                logger.warning("searchd is degraded; hot Runtime Host readiness is unaffected")
+        except Exception:  # search is derived and never gates the launch loop
+            app.state.searchd_ping = None
+            logger.exception("Failed to start searchd supervisor (non-fatal)")
+
+    try:
         from zerg.services.semantic_v2_projector import start_semantic_v2_projector
 
         app.state.semantic_v2_projector_started = start_semantic_v2_projector()
@@ -130,13 +141,6 @@ async def _start_non_gating_runtime_services(app: FastAPI) -> None:
         app.state.search_v2_projector_started = False
         logger.exception("Failed to start search-v2 projector (non-fatal)")
     _start_local_embedding_projector(app)
-    try:
-        from zerg.services.render_shadow import start_render_shadow
-
-        app.state.render_shadow_started = start_render_shadow()
-    except Exception:
-        app.state.render_shadow_started = False
-        logger.exception("Failed to start render shadow (non-fatal)")
     try:
         from zerg.services.storage_telemetry_snapshot import run_storage_telemetry_refresh_loop
 
@@ -371,6 +375,8 @@ _CATALOG_DEPENDENT_MODULES = (
     "zerg.services.searchd_supervisor",
     "zerg.services.raw_object_workers",
     "zerg.services.render_object_workers",
+    "zerg.services.render_shadow",
+    "zerg.services.host_render",
     "zerg.services.semantic_v2_projector",
     "zerg.services.search_v2_projector",
     "zerg.services.embeddings_v2_projector",

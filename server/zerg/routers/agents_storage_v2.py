@@ -1070,8 +1070,10 @@ async def storage_v2_capabilities(
 def _host_renders() -> bool:
     from zerg.services.render_shadow import host_authority_enabled
     from zerg.services.render_shadow import normalizer_binary
+    from zerg.services.render_shadow import rebuild_context
+    from zerg.services.render_shadow import render_shadow_enabled
 
-    return host_authority_enabled() and normalizer_binary() is not None
+    return host_authority_enabled() and normalizer_binary() is not None and (render_shadow_enabled() or rebuild_context() is not None)
 
 
 class SourceResumeSource(BaseModel):

@@ -469,14 +469,22 @@ async def render_at_ingest(
     render to seal.
     """
     from zerg.services.render_shadow import rebuild_context
+    from zerg.services.render_shadow import render_shadow_enabled
 
     worker = _ingest_normalizer()
-    # Host authority needs the rebuild sweep running: a host generation that
-    # waits for coverage is filled by it.
-    if worker is None or rebuild_context() is None or raw_spec.provider == "cursor":
+    if worker is None or raw_spec.provider == "cursor":
         # Cursor keeps the laptop's render authority for now: its store.db
         # render must replace a lossy agent-transcripts render whenever it
         # arrives, which a host generation's coverage rule would block.
+        return None
+    # Host authority needs the rebuild sweep running: a host generation that
+    # waits for coverage is filled by it. During a deploy reopen or shutdown
+    # window before `start_render_shadow()` initializes `_context`, reject with
+    # HostRenderUnavailable (503) so the Machine Agent retries instead of
+    # committing an unrendered raw-only envelope with a 200 receipt.
+    if rebuild_context() is None:
+        if render_shadow_enabled():
+            raise HostRenderUnavailable("host render sweep is not ready yet")
         return None
     witness = [
         {key: fact[key] for key in ("kind", "at", "source_position", "payload")}

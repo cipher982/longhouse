@@ -1125,3 +1125,123 @@ def test_a_wheel_install_without_the_normalizer_logs_no_error(monkeypatch, caplo
     with caplog.at_level(logging.INFO, logger=render_shadow.logger.name):
         assert render_shadow.start_render_shadow() is False
     assert [r.levelno for r in caplog.records] == [logging.ERROR]
+
+
+@pytest.mark.asyncio
+async def test_ingest_retries_with_503_before_render_shadow_starts_instead_of_dropping_render(monkeypatch, tmp_path):
+    """During deploy reopen before start_render_shadow() runs, reject with 503 so the engine retries instead of committing raw-only."""
+    from zerg.services import render_shadow as shadow_module
+    from zerg.services.host_render import close_ingest_normalizer
+
+    monkeypatch.setenv("LONGHOUSE_HOST_RENDER", "1")
+    monkeypatch.setenv("LONGHOUSE_RENDER_SHADOW", "1")
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-host-startup-") as stack:
+        monkeypatch.setattr(shadow_module, "_context", None)
+        records = _payload(tenant_id=get_settings().archive_primary_tenant_id, machine_id="cinder", epoch=uuid4())["render"]["records"]
+        monkeypatch.setenv("LONGHOUSE_NORMALIZER_BIN", _fake_normalizer(tmp_path, monkeypatch, mode="match", render=records))
+        monkeypatch.setenv(
+            "FAKE_NORMALIZER_GENERATION",
+            json.dumps({"generation_id": str(uuid4()), "parser_revision": "engine-parser-v2", "ordering_revision": "semantic-order-v2"}),
+        )
+        payload = _payload(tenant_id=get_settings().archive_primary_tenant_id, machine_id="cinder", epoch=uuid4(), provider="claude")
+        session_id = str(uuid4())
+        payload["session_id"] = session_id
+        payload["render"] = None
+        payload["facts"] = [
+            {"kind": "capture.witness", "at": "2026-07-12T12:00:00+00:00", "source_position": 0, "payload": {"format": "claude"}}
+        ]
+        try:
+            # Before start_render_shadow() populates _context, ingest must return 503
+            # instead of committing the raw envelope with render_state="pending".
+            early = await stack.client.post("/agents/storage/v2/envelopes", json=payload, headers={"X-Longhouse-Storage-Lane": "live"})
+            assert early.status_code == 503, early.text
+            assert early.json()["detail"]["code"] == "storage_lane_busy"
+
+            inputs = await stack.catalog.call("storage.session.rebuild_inputs.v2", {"session_id": session_id})
+            assert inputs == {"found": False}
+
+            # Once start_render_shadow() sets _context, the engine's retry renders and commits cleanly.
+            monkeypatch.setattr(
+                shadow_module,
+                "_context",
+                {"catalog": stack.catalog, "raw_workers": stack.raw_workers, "render_workers": stack.render_workers},
+            )
+            retried = await stack.client.post("/agents/storage/v2/envelopes", json=payload, headers={"X-Longhouse-Storage-Lane": "live"})
+            assert retried.status_code == 200, retried.text
+            assert retried.json()["render_state"] == "ready"
+        finally:
+            await close_ingest_normalizer()
+
+        page = await stack.client.get(f"/agents/storage/v2/sessions/{session_id}/events")
+        assert page.status_code == 200, page.text
+        assert [event["content_text"] for event in page.json()["events"]] == ["hello", "world"]
+
+
+@pytest.mark.asyncio
+async def test_capabilities_do_not_advertise_host_render_when_render_shadow_is_disabled(monkeypatch, tmp_path):
+    """If render_shadow is disabled and no rebuild context is active, capabilities must not tell engines to strip renders."""
+    from zerg.services import render_shadow as shadow_module
+
+    monkeypatch.setenv("LONGHOUSE_HOST_RENDER", "1")
+    monkeypatch.setenv("LONGHOUSE_RENDER_SHADOW", "0")
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-host-caps-") as stack:
+        monkeypatch.setattr(shadow_module, "_context", None)
+        records = _payload(tenant_id=get_settings().archive_primary_tenant_id, machine_id="cinder", epoch=uuid4())["render"]["records"]
+        monkeypatch.setenv("LONGHOUSE_NORMALIZER_BIN", _fake_normalizer(tmp_path, monkeypatch, mode="match", render=records))
+        capabilities = await stack.client.get("/agents/storage/v2/capabilities", headers={"X-Longhouse-Machine-Id": "cinder"})
+        assert capabilities.status_code == 200, capabilities.text
+        assert capabilities.json()["host_render"] is False
+
+
+@pytest.mark.asyncio
+async def test_non_gating_startup_starts_render_shadow_before_searchd(monkeypatch):
+    """Storage workers and render shadow must initialize before searchd so post-reopen envelopes do not stall behind searchd."""
+    from types import SimpleNamespace
+
+    from zerg import lifespan as lifespan_module
+    from zerg.services import raw_object_workers
+    from zerg.services import render_object_workers
+    from zerg.services import render_shadow as shadow_module
+    from zerg.services import search_v2_projector
+    from zerg.services import searchd_supervisor
+    from zerg.services import semantic_v2_projector
+    from zerg.services import storage_telemetry_snapshot
+
+    order: list[str] = []
+
+    class _DummyPool:
+        def __init__(self, label: str) -> None:
+            self._label = label
+
+        async def start(self) -> None:
+            order.append(self._label)
+
+    async def _fake_searchd():
+        order.append("searchd")
+        return {"ok": True}
+
+    async def _noop_loop():
+        return None
+
+    monkeypatch.setattr(raw_object_workers, "get_raw_object_worker_pool", lambda: _DummyPool("raw_workers"))
+    monkeypatch.setattr(render_object_workers, "get_render_object_worker_pool", lambda: _DummyPool("render_workers"))
+    monkeypatch.setattr(shadow_module, "start_render_shadow", lambda: order.append("render_shadow") or True)
+    monkeypatch.setattr(searchd_supervisor, "start_searchd_supervisor", _fake_searchd)
+    monkeypatch.setattr(semantic_v2_projector, "start_semantic_v2_projector", lambda: order.append("semantic") or True)
+    monkeypatch.setattr(search_v2_projector, "start_search_v2_projector", lambda: order.append("search") or True)
+    monkeypatch.setattr(lifespan_module, "_start_local_embedding_projector", lambda _app: order.append("embeddings"))
+    monkeypatch.setattr(storage_telemetry_snapshot, "run_storage_telemetry_refresh_loop", _noop_loop)
+    monkeypatch.setattr("zerg.services.event_loop_lag.run_event_loop_lag_sampler", _noop_loop)
+    monkeypatch.setattr("zerg.speed.ledger.start_speed_ledger", lambda: None)
+
+    app = SimpleNamespace(state=SimpleNamespace())
+    await lifespan_module._start_non_gating_runtime_services(app)
+    for attr in ("storage_telemetry_task", "event_loop_lag_task"):
+        task = getattr(app.state, attr, None)
+        if task is not None:
+            await task
+
+    assert order.index("raw_workers") < order.index("render_shadow")
+    assert order.index("render_workers") < order.index("render_shadow")
+    assert order.index("render_shadow") < order.index("searchd")
+    assert order.index("searchd") < order.index("search")
