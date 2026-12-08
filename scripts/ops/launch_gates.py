@@ -60,8 +60,12 @@ QUIET_DAYS = 7
 CLAIMED_CONTROLS = ("launch_local", "send_input", "interrupt", "reattach", "runtime_phase")
 CLAIMED_SIGNALS = ("turn.end", "message.phase", "step.thinking")
 # W1 (next-phase-plan-2026-09.md) on a hosted Starter tenant, 2.15 GB Claude corpus, released engine:
-# first timeline 11.3 s, recent readable 45.4 s, full import 460-500 s.
-IMPORT_BUDGET_S = {"time_to_first_timeline_s": 11.3, "time_to_recent_readable_s": 45.4, "time_to_fully_imported_s": 500.0}
+# first timeline 11.3 s, recent readable 45.4 s, full import 460-500 s. The launch targets (next-phase-plan W1): first
+# timeline about 11 s, recent history readable under 60 s, the full 2 GB drained under 10 min, and no 429 at all.
+IMPORT_BUDGET_S = {"time_to_first_timeline_s": 11.3, "time_to_recent_readable_s": 60.0, "time_to_fully_imported_s": 600.0}
+# import_bench.py in --remote-url mode runs its engine as this machine; mint the tenant's device token for it
+# (canary_tenant.py mint --device-id ...) or the engine refuses the token.
+IMPORT_BENCH_MACHINE_ID = "8e447278-31b2-42e2-9518-3713dc9ef6cc"
 # session-view-terminal-parity.md C6b measured a cold header at ~19 ms and warm opens at ~55 ms; the budget leaves
 # room for a slower runner, not for the 865 ms spinner it replaced.
 COLD_OPEN_BUDGET_MS = {"header": 250, "firstRow": 1500}
@@ -536,7 +540,8 @@ def gate_import_speed(ctx: Context) -> Result:
         ctx,
         "import-speed",
         "Import speed on a Starter tenant meets W1",
-        "scripts/ops/launch-readiness.py run import-speed -- --name launch --remote-url URL --token-file F --engine-bin BIN",
+        "scripts/ops/launch-readiness.py run import-speed -- --name launch --remote-url URL --token-file F --engine-bin BIN"
+        f" --corpus-root DIR (control-plane stranger_corpus.py --bench-bytes; token for device {IMPORT_BENCH_MACHINE_ID})",
         max_age_days=30,
     )
 
@@ -881,7 +886,13 @@ def run_import_speed(ctx: Context, extra: list[str]) -> dict[str, Any]:
     over = [
         f"{k}={bench.get(k)} s > {v} s" for k, v in IMPORT_BUDGET_S.items() if not isinstance(bench.get(k), (int, float)) or bench[k] > v
     ]
+    log_counts = bench.get("engine_log_counts") or {}
+    pushed_back = {k: log_counts.get(k) for k in ("429", "typed_backpressure") if log_counts.get(k)}
+    if pushed_back:
+        over.append(f"backpressure seen: {pushed_back}")
     passed = bench.get("status") == "ok" and not over
+    if bench.get("error"):
+        over.insert(0, f"bench error: {bench['error']}")
     summary = ("within W1: " if passed else "misses W1: ") + (", ".join(over) or ", ".join(f"{k}={bench.get(k)}" for k in IMPORT_BUDGET_S))
     return make_receipt("import-speed", passed=passed, summary=summary, release=ctx.current, details=bench)
 
