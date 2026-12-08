@@ -5,7 +5,7 @@ REPO_DIR := $(dir $(abspath $(firstword $(MAKEFILE_LIST))))
 
 # Dispatch before reading dotenv: tests never inherit the operator's login.
 # Only a live invocation-scoped child record can bypass host dispatch.
-ISOLATED_GOALS := $(filter test test-% validate validate-% lint-% import-smoke simlab-run menubar-harness ios-ui-shot ios-previews benchmark-ios-transcript onboarding-funnel launch-gate-local hosted-shipper-mixed-bench render-canary cohort-journey qa-% provider-% ci-%,$(MAKECMDGOALS))
+ISOLATED_GOALS := $(filter test test-% validate validate-% lint-% import-smoke simlab-run menubar-harness ios-ui-shot ios-previews benchmark-ios-transcript onboarding-funnel launch-gate-local hosted-shipper-mixed-bench render-canary cohort-journey qa-% provider-%,$(MAKECMDGOALS))
 ifneq ($(shell python3 scripts/qa/test_boundary.py && printf isolated),isolated)
 ifneq ($(strip $(ISOLATED_GOALS)),)
 ifneq ($(words $(ISOLATED_GOALS)),$(words $(MAKECMDGOALS)))
@@ -942,6 +942,7 @@ validate-qa-scripts: ## @internal Every scripts/qa check is reachable or declare
 validate-ops-scripts: ## @internal Ops script contracts (backup/restore retention)
 	@bash scripts/qa/test-zerg-ops.sh
 	@python3 scripts/tests/release.test.py
+	@python3 scripts/tests/ci-sha-make.test.py
 	@python3 scripts/tests/test-isolation-image-key.test.py
 	@python3 scripts/tests/summarise-console-served-state.test.py
 	@python3 scripts/tests/console-served-state-mock-llm.test.py >/dev/null
