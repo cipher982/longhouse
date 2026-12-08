@@ -82,6 +82,7 @@ from zerg.catalogd.schema import catalogd_ping_is_compatible  # noqa: E402
 from zerg.catalogd.server import CatalogDaemon  # noqa: E402
 from zerg.config import get_settings_unchecked  # noqa: E402
 from zerg.dependencies import auth as auth_deps  # noqa: E402
+from zerg.dependencies.rate_limit import reset_rate_limits  # noqa: E402
 
 # Importing ``api_app`` is what guarantees every router module is loaded before
 # the db dependencies FastAPI captured are collected below.
@@ -779,6 +780,12 @@ def provision_live_catalog(
         # and an event loop when first built. Each catalog owns a different
         # root, so they are rebuilt per catalog and torn down with it.
         _reset_storage_worker_pools()
+        # Request rate limits are process-local server state (one tenant, one
+        # process): a production server starts with empty buckets. Each catalog
+        # stands in for a fresh server, and test users get the same ids in
+        # every database, so without this one test spends the next one's
+        # allowance (two account deletions in a row answered 429).
+        reset_rate_limits()
 
         try:
             # Socket publication is not the production startup contract. Warm
@@ -797,6 +804,7 @@ def provision_live_catalog(
             loop.run(search_daemon.close())
             loop.run(catalog_daemon.close())
             loop.close()
+            reset_rate_limits()
             _remove_tree(root)
 
 

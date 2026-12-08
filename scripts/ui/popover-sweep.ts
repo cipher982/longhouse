@@ -229,16 +229,28 @@ const CLOSE_DETAILS = `((selector) => {
 })`;
 
 // A menu's items unmount when it closes: after reopening it, find the child
-// again by its label and mark it.
+// again by its label and mark it. The same label can be on screen twice (the
+// floating background-work card and the composer's roster list the same
+// rows): prefer the copy that is on top at its centre, the one the reopened
+// menu holds, over an earlier copy it covers.
 const REMARK_CHILD = `((childId, name) => {
   const visible = ${VISIBLE_FN};
   const label = ${LABEL_FN};
+  const onTop = (el) => {
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return !!hit && (el.contains(hit) || hit.contains(el));
+  };
+  const matches = [];
   for (const el of document.querySelectorAll('${TRIGGER_SELECTOR}')) {
     if (el.hasAttribute("data-sweep-trigger") || !visible(el) || label(el) !== name) continue;
-    el.setAttribute("data-sweep-child", childId);
-    return true;
+    matches.push(el);
   }
-  return false;
+  const pick = matches.find(onTop) || matches[0];
+  if (!pick) return false;
+  for (const stale of document.querySelectorAll('[data-sweep-child="' + childId + '"]')) stale.removeAttribute("data-sweep-child");
+  pick.setAttribute("data-sweep-child", childId);
+  return true;
 })`;
 
 // Why a trigger could not be clicked: "self" (it is on top, just not stable,
