@@ -3,8 +3,8 @@
  * Cold-open probe: how long a first click from the Timeline takes to show a
  * session, on the production build, over a throttled link.
  *
- * Serves web/dist with `vite preview`, answers every /api call from the
- * session-prose-idle fixture (never a real Runtime Host), throttles the page
+ * Serves web/dist with `vite preview`, answers /config.js and every /api call
+ * from the session-prose-idle fixture (never a real Runtime Host), throttles the page
  * like a laptop reaching a hosted Runtime Host (RTT and bandwidth below), then
  * opens /timeline in a fresh profile, waits as a person would, moves to the
  * first row and clicks it. It records, from the click: the URL change, the
@@ -56,6 +56,22 @@ const SHELL: Record<string, unknown> = {
   "/api/health": { status: "healthy" },
   "/api/timeline/machines": { machines: buildMachinesFleetFixture().directory.machines.slice(0, 2) },
 };
+
+/**
+ * What a hosted Runtime Host serves at /config.js. `vite preview` inherits the
+ * dev server's proxy, so an unanswered /config.js goes to the dev proxy target:
+ * the real tenant in ~/.longhouse/machine/target-url, or an unresolvable
+ * http://backend:8000 that hangs and, as a deferred script, keeps the app from
+ * ever booting.
+ */
+const CONFIG_JS = [
+  'window.API_BASE_URL="/api";',
+  'window.WS_BASE_URL="";',
+  'window.__APP_MODE__="production";',
+  'window.__GOOGLE_CLIENT_ID__="";',
+  "window.__SINGLE_TENANT__=true;",
+  "window.__EMBEDDINGS_AVAILABLE__=false;",
+].join("\n");
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const unmocked = new Set<string>();
@@ -142,6 +158,10 @@ async function oneRun(): Promise<{ cold: Marks; warm: Marks }> {
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     await context.route(`${BASE}/api/**`, answer);
+    await context.route(
+      (u) => u.origin === BASE && u.pathname === "/config.js",
+      (route) => route.fulfill({ status: 200, contentType: "application/javascript", body: CONFIG_JS }),
+    );
     const page = await context.newPage();
     if (TRACE) {
       await page.addInitScript(() => {

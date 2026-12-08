@@ -1,11 +1,39 @@
-import { useEffect } from "react";
+import { lazy, useEffect, type ComponentType } from "react";
+
+/**
+ * A lazy route component that renders without suspending once its chunk is
+ * loaded. React.lazy otherwise suspends on its first render even for a chunk
+ * already in hand (the import() promise settles a microtask later); under a
+ * Suspense boundary that is mounting, that commits the fallback, and React
+ * then holds the real page back for its 300 ms reveal throttle. Handing lazy a
+ * thenable that answers synchronously resolves it in the same render.
+ */
+function preloadableRoute<P extends object>(load: () => Promise<{ default: ComponentType<P> }>) {
+  let loaded: { default: ComponentType<P> } | null = null;
+  const loadOnce = () =>
+    load().then((module) => {
+      loaded = module;
+      return module;
+    });
+  const Component = lazy(() => {
+    const ready = loaded;
+    if (!ready) return loadOnce();
+    const now: PromiseLike<{ default: ComponentType<P> }> = {
+      then: (resolve) => Promise.resolve(resolve ? resolve(ready) : ready) as never,
+    };
+    return now as Promise<{ default: ComponentType<P> }>;
+  });
+  return { Component, load: loadOnce };
+}
 
 /**
  * Route chunks the app preloads before they are needed. The lazy route and
- * the preload call the same import(), so the browser fetches the chunk once
- * and React finds it already resolved.
+ * the preload share one loader, so the browser fetches the chunk once and
+ * React finds it already resolved.
  */
-export const loadSessionDetailPage = () => import("@/features/session/SessionDetailPage");
+export const sessionDetailRoute = preloadableRoute(() => import("@/features/session/SessionDetailPage"));
+/** The rail layout every session page renders inside; its own chunk. */
+export const sessionRailLayoutRoute = preloadableRoute(() => import("@/features/session/rail/SessionRailLayout"));
 export const loadMachinesPage = () => import("@/features/machines/MachinesPage");
 export const loadDocsRoutes = () => import("@/features/marketing/docs/DocsRoutes");
 
@@ -35,11 +63,15 @@ export function loadRouteChunks(pathname: string): Promise<unknown> {
 
 let sessionDetailRequested = false;
 
-/** Start downloading the session page's code; safe to call any number of times. */
+/**
+ * Start downloading the session page's code: the page and the rail layout it
+ * renders inside, both lazy, so a click waits on neither. Safe to call any
+ * number of times.
+ */
 export function preloadSessionDetailPage(): void {
   if (sessionDetailRequested) return;
   sessionDetailRequested = true;
-  void loadSessionDetailPage().catch(() => {
+  void Promise.all([sessionRailLayoutRoute.load(), sessionDetailRoute.load()]).catch(() => {
     // A failed preload is retried by the route itself.
     sessionDetailRequested = false;
   });

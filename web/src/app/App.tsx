@@ -19,7 +19,7 @@ import {
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
 import config from "@/shared/lib/config";
 import { Spinner } from "@/shared/ui/Spinner";
-import { loadDocsRoutes, loadMachinesPage, loadSessionDetailPage } from "./routeChunks";
+import { loadDocsRoutes, loadMachinesPage, sessionDetailRoute, sessionRailLayoutRoute } from "./routeChunks";
 
 // Pages behind the app shell load on demand. Anonymous visitors to the
 // landing, docs and legal pages never download them, or the markdown, syntax
@@ -31,9 +31,9 @@ const DataSettingsPage = lazy(() => import("@/features/auth/DataSettingsPage"));
 const MachinesPage = lazy(loadMachinesPage);
 const MachineDetailPage = lazy(() => import("@/features/machines/MachineDetailPage"));
 const SessionsPage = lazy(() => import("@/features/timeline/SessionsPage"));
-const SessionDetailPage = lazy(loadSessionDetailPage);
+const SessionDetailPage = sessionDetailRoute.Component;
 const NewSessionPage = lazy(() => import("@/features/launch/NewSessionPage"));
-const SessionRailLayout = lazy(() => import("@/features/session/rail/SessionRailLayout"));
+const SessionRailLayout = sessionRailLayoutRoute.Component;
 const SessionRailEmptyPane = lazy(() => import("@/features/session/rail/SessionRailEmptyPane"));
 const SpeedPage = lazy(() => import("@/features/speed/SpeedPage"));
 // The docs are public and prerendered, but most visitors never open them, so
