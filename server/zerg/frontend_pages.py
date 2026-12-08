@@ -12,6 +12,7 @@ hydration expects); any other Runtime Host keeps serving the SPA shell.
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
@@ -19,6 +20,9 @@ from pathlib import Path
 from zerg.config import AppMode
 
 PRERENDER_DIR_NAME = "_prerender"
+APP_SHELL_TITLE = "Longhouse"
+_TITLE_RE = re.compile(r"<title>.*?</title>", re.DOTALL)
+_MARKETING_META_RE = re.compile(r'[ \t]*<meta\s+(?:name|property)="(?:description|og:[\w:]+|twitter:[\w:]+)"[^>]*>\n?')
 
 
 def frontend_assets(dist_dir: Path | None) -> list[str] | None:
@@ -67,3 +71,19 @@ def prerendered_page(dist_dir: Path, path: str, *, app_mode: AppMode) -> Path | 
     except (ValueError, OSError):
         pass
     return None
+
+
+def app_shell_html(index_path: Path) -> bytes:
+    """The SPA shell a Runtime Host serves: no marketing title or share tags.
+
+    ``index.html`` is built once for both the public site and every Runtime
+    Host, and carries the public site's title, description and OpenGraph
+    tags. A private instance names itself plainly instead.
+    """
+    return _app_shell_cached(index_path.read_bytes())
+
+
+@lru_cache(maxsize=4)
+def _app_shell_cached(index_html: bytes) -> bytes:
+    html = _TITLE_RE.sub(f"<title>{APP_SHELL_TITLE}</title>", index_html.decode("utf-8"), count=1)
+    return _MARKETING_META_RE.sub("", html).encode("utf-8")

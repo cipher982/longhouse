@@ -23,7 +23,8 @@ from zerg.auth.hosted import cookie_secure_for_scheme
 # visibly breaks without it (verified 2026-09-16 on longhouse.ai, where this
 # list had been missing since the policy landed):
 #   - web fonts: web/index.html links Google Fonts and Fontshare stylesheets
-#   - the landing live demo sandbox: web/src/features/marketing/hero-demo/liveDemoConfig.ts
+#   - the landing live demo sandbox: web/src/features/marketing/hero-demo/liveDemoConfig.ts,
+#     allowed only on documents that render the landing page (see live_demo_paths)
 _FONT_STYLE_ORIGINS = ("https://fonts.googleapis.com", "https://api.fontshare.com")
 _FONT_FILE_ORIGINS = ("https://fonts.gstatic.com", "https://cdn.fontshare.com")
 _LIVE_DEMO_HOST = "freetype-phase1.drose-agents.workers.dev"
@@ -38,14 +39,16 @@ def _origin(url: str | None) -> str | None:
     return f"{parts.scheme}://{parts.netloc}"
 
 
-def build_csp(*, analytics_script_src: str | None = None) -> str:
-    """The Content-Security-Policy for every response.
+def build_csp(*, analytics_script_src: str | None = None, live_demo: bool = False) -> str:
+    """The Content-Security-Policy for one response.
 
     The analytics origin comes from the configured Umami script (script tag
     plus its beacon), so a deployment without analytics allows no extra host.
+    The live demo sandbox is allowed only where the landing page renders.
     """
     analytics = _origin(analytics_script_src)
     analytics_hosts = (analytics,) if analytics else ()
+    live_demo_hosts = (f"https://{_LIVE_DEMO_HOST}", f"wss://{_LIVE_DEMO_HOST}") if live_demo else ()
     return "; ".join(
         (
             "default-src 'self'",
@@ -61,8 +64,7 @@ def build_csp(*, analytics_script_src: str | None = None) -> str:
             " ".join(
                 (
                     "connect-src 'self' https://accounts.google.com/gsi/",
-                    f"https://{_LIVE_DEMO_HOST}",
-                    f"wss://{_LIVE_DEMO_HOST}",
+                    *live_demo_hosts,
                     *analytics_hosts,
                 )
             ),
@@ -82,15 +84,33 @@ class SecurityHeadersMiddleware:
     files, the SPA catch-all, and error responses raised before routing.
     """
 
-    def __init__(self, app: ASGIApp, *, hsts: bool = True, analytics_script_src: str | None = None) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        hsts: bool = True,
+        analytics_script_src: str | None = None,
+        live_demo_paths: frozenset[str] | None = frozenset(),
+        noindex: bool = False,
+    ) -> None:
+        """``live_demo_paths`` lists the document paths that render the landing
+        page (None means every path, for the public demo site). ``noindex``
+        keeps a Runtime Host's pages out of search engines."""
         self.app = app
         self.hsts = hsts
-        self.csp = build_csp(analytics_script_src=analytics_script_src).encode("latin-1")
+        self.live_demo_paths = live_demo_paths
+        self.noindex = noindex
+        self.csp = build_csp(analytics_script_src=analytics_script_src, live_demo=live_demo_paths is None).encode("latin-1")
+        self.live_demo_csp = build_csp(analytics_script_src=analytics_script_src, live_demo=True).encode("latin-1")
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+
+        path = scope.get("path") or "/"
+        live_demo = self.live_demo_paths is None or (path.rstrip("/") or "/") in self.live_demo_paths
+        csp = self.live_demo_csp if live_demo else self.csp
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -101,7 +121,9 @@ class SecurityHeadersMiddleware:
                     if name not in present:
                         headers.append((name, value))
 
-                add(b"content-security-policy", self.csp)
+                add(b"content-security-policy", csp)
+                if self.noindex:
+                    add(b"x-robots-tag", b"noindex, nofollow")
                 add(b"x-content-type-options", b"nosniff")
                 add(b"x-frame-options", b"DENY")
                 add(b"referrer-policy", b"strict-origin-when-cross-origin")

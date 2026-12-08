@@ -35,11 +35,14 @@ register_missing_media_types()
 from fastapi import Depends
 from fastapi import FastAPI
 from fastapi import HTTPException
+from fastapi import Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 # Logging configuration
 from zerg.dependencies.browser_auth import get_current_browser_user_id_short_lived
+from zerg.frontend_pages import app_shell_html
 from zerg.frontend_pages import prerendered_page
 from zerg.logging_config import configure_logging
 from zerg.services.avatar_storage import avatar_storage_dir
@@ -282,7 +285,15 @@ app.add_middleware(BodySizeLimitMiddleware)
 
 from zerg.middleware.security_headers import SecurityHeadersMiddleware
 
-app.add_middleware(SecurityHeadersMiddleware, analytics_script_src=_settings.umami_script_src)
+# The landing page (and its live demo sandbox) renders at /landing everywhere,
+# at / on a multi-user instance, and on every path of the public demo site.
+# Only the public site is meant to be indexed.
+app.add_middleware(
+    SecurityHeadersMiddleware,
+    analytics_script_src=_settings.umami_script_src,
+    live_demo_paths=None if _settings.demo_mode else frozenset({"/landing"} if _settings.single_tenant else {"/landing", "/"}),
+    noindex=not _settings.demo_mode,
+)
 
 from zerg.middleware.json_compression import JSONCompressionMiddleware
 
@@ -359,7 +370,6 @@ app.mount("/api", api_app)
 
 @app.get("/config.js", include_in_schema=False)
 async def serve_config_js():
-    from fastapi.responses import Response
 
     base_url = _settings.app_public_url or _settings.public_site_url or ""
     ws_scheme = "wss" if base_url.startswith("https") else "ws"
@@ -403,16 +413,40 @@ async def read_root():
         from fastapi.responses import FileResponse
 
         index_path = prerendered_page(FRONTEND_DIST_DIR, "/", app_mode=_settings.app_mode)
-        if index_path is None:
-            index_path = FRONTEND_DIST_DIR / "index.html"
-        if index_path.is_file():
-            return FileResponse(
-                index_path,
-                media_type="text/html",
-                headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
-            )
+        if index_path is not None:
+            return FileResponse(index_path, media_type="text/html", headers=_NO_STORE)
+        shell = _app_shell_response(FRONTEND_DIST_DIR / "index.html")
+        if shell is not None:
+            return shell
 
     return {"message": "Longhouse API is running"}
+
+
+_NO_STORE = {"Cache-Control": "no-store, no-cache, must-revalidate"}
+
+
+def _app_shell_response(index_path: Path) -> Response | None:
+    """The SPA shell; a Runtime Host strips the public site's marketing tags."""
+    from fastapi.responses import FileResponse
+
+    if not index_path.is_file():
+        return None
+    if _settings.demo_mode:
+        return FileResponse(index_path, media_type="text/html", headers=_NO_STORE)
+    return Response(content=app_shell_html(index_path), media_type="text/html", headers=_NO_STORE)
+
+
+if not _settings.demo_mode:
+    # Only the public site is meant for search engines. Its robots.txt and
+    # sitemap.xml (web/public) list longhouse.ai pages, which a Runtime Host
+    # must not advertise.
+    @app.api_route("/robots.txt", methods=["GET", "HEAD"], include_in_schema=False)
+    async def runtime_host_robots_txt():
+        return PlainTextResponse("User-agent: *\nDisallow: /\n", headers={"Cache-Control": "public, max-age=3600"})
+
+    @app.api_route("/sitemap.xml", methods=["GET", "HEAD"], include_in_schema=False)
+    async def runtime_host_sitemap_xml():
+        return PlainTextResponse("Not found\n", status_code=404)
 
 
 @app.get("/download/macos", include_in_schema=False)
@@ -525,15 +559,9 @@ if FRONTEND_DIST_DIR is not None:
         from fastapi.responses import FileResponse
         from fastapi.responses import RedirectResponse
 
-        def _serve_index() -> FileResponse | RedirectResponse:
-            index_path = _frontend_dist_resolved / "index.html"
-            if index_path.is_file():
-                return FileResponse(
-                    index_path,
-                    media_type="text/html",
-                    headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
-                )
-            return RedirectResponse(url="/")
+        def _serve_index() -> Response:
+            shell = _app_shell_response(_frontend_dist_resolved / "index.html")
+            return shell if shell is not None else RedirectResponse(url="/")
 
         if ".." in path or path.startswith("/"):
             return _serve_index()
