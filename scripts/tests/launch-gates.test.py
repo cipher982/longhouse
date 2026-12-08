@@ -184,6 +184,37 @@ class LaunchGatesTest(unittest.TestCase):
         cells = gates.parse_prove("PASS claude/helm:steer 41.2 /tmp/x\nFAIL cursor/console  unusable: no model\n")
         self.assertEqual(cells, {"claude/helm:steer": "ok", "cursor/console": "unusable: no model"})
 
+    def test_missing_inputs_come_from_infisical_and_unreadable_ones_are_named(self) -> None:
+        env = {"CI_RECEIPTS_S3_BUCKET": "from-env"}
+        asked: list[str] = []
+
+        def reader(name: str) -> str:
+            asked.append(name)
+            if name == "CONTROL_PLANE_ADMIN_TOKEN":
+                raise RuntimeError("403 forbidden")
+            return f"value-of-{name}"
+
+        unread = gates.load_secrets(env, reader)
+        self.assertNotIn("LONGHOUSE_CI_RECEIPTS_S3_BUCKET", asked)  # the CI name already satisfies it
+        self.assertEqual(env["LONGHOUSE_CANARY_CONTROL_PLANE_ADMIN_TOKEN"], "value-of-LONGHOUSE_CANARY_CONTROL_PLANE_ADMIN_TOKEN")
+        self.assertEqual(list(unread), ["CONTROL_PLANE_ADMIN_TOKEN"])
+        self.assertIn("403 forbidden", unread["CONTROL_PLANE_ADMIN_TOKEN"])
+
+    def test_unreadable_receipts_are_could_not_read_never_a_failure(self) -> None:
+        ctx = gates.Context(tags=TAGS, receipts=None, receipts_error="no credentials", now=NOW, sha_of=SHAS.__getitem__, is_in=is_in)
+        results = gates.evaluate(ctx, ["paging", "billing", "hosted-stranger-run"])
+        self.assertEqual({r.status for r in results}, {gates.UNREADABLE})
+        unreadable_drill = {**HOST_FILES}
+        record(self.store, "host-loss-drill", passed=True, at=NOW)
+
+        def host_file(host: str, _path: str) -> str:
+            if host == "clifford":
+                raise RuntimeError("ssh: connect timed out")
+            return unreadable_drill[host]
+
+        ctx = gates.Context(tags=TAGS, receipts=self.store, now=NOW, sha_of=SHAS.__getitem__, is_in=is_in, host_file=host_file)
+        self.assertEqual(gates.gate_backups(ctx).status, gates.UNREADABLE)
+
     def test_quiet_dogfood_reads_naive_control_plane_times_as_utc(self) -> None:
         self.assertAlmostEqual(gates.age_days({"recorded_at": "2026-12-07T12:00:00"}, NOW), 1.0)
 

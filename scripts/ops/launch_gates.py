@@ -16,8 +16,11 @@ They are written by operator runs (a stranger run, a drill), not by a GitHub run
 promotion gates never read them. A gate with no receipt says "never run"; a gate whose check does not exist yet says
 "not built" and names what is missing.
 
-Configuration, from the environment: CI_RECEIPTS_S3_* (or the Infisical names LONGHOUSE_CI_RECEIPTS_S3_*),
-CONTROL_PLANE_ADMIN_TOKEN (production control plane) and LONGHOUSE_CANARY_CONTROL_PLANE_ADMIN_TOKEN (canary).
+Configuration: CI_RECEIPTS_S3_* (or the Infisical names LONGHOUSE_CI_RECEIPTS_S3_*), CONTROL_PLANE_ADMIN_TOKEN
+(production control plane) and LONGHOUSE_CANARY_CONTROL_PLANE_ADMIN_TOKEN (canary). Whatever the environment lacks is
+read from Infisical ops-infra/prod with the host's own machine identity, through the operator's reader
+(LONGHOUSE_INFISICAL_GET, default ~/git/me/scripts/infisical-get.py: `<reader> KEY --project P --env E`). An input that
+still cannot be read makes its gate COULD NOT READ, which is never counted as a failure or a pass.
 """
 
 from __future__ import annotations
@@ -234,7 +237,68 @@ def release_of(commit: str, tags: list[str], sha_of: Callable[[str], str], is_in
 # Gate results
 # --------------------------------------------------------------------------------------------------------------------
 
-PASS, FAIL, NEVER, NOT_BUILT, ERROR = "PASS", "FAIL", "NEVER RUN", "NOT BUILT", "ERROR"
+PASS, FAIL, NEVER, NOT_BUILT, UNREADABLE = "PASS", "FAIL", "NEVER RUN", "NOT BUILT", "COULD NOT READ"
+
+# What the gates read from Infisical ops-infra/prod when the environment does not carry it.
+SECRET_NAMES = (
+    "LONGHOUSE_CI_RECEIPTS_S3_ENDPOINT",
+    "LONGHOUSE_CI_RECEIPTS_S3_BUCKET",
+    "LONGHOUSE_CI_RECEIPTS_S3_PREFIX",
+    "LONGHOUSE_CI_RECEIPTS_S3_ACCESS_KEY_ID",
+    "LONGHOUSE_CI_RECEIPTS_S3_SECRET_ACCESS_KEY",
+    "CONTROL_PLANE_ADMIN_TOKEN",
+    "LONGHOUSE_CANARY_CONTROL_PLANE_ADMIN_TOKEN",
+)
+INFISICAL_PROJECT, INFISICAL_ENV = "ops-infra", "prod"
+
+
+def infisical_reader() -> list[str] | None:
+    configured = os.environ.get("LONGHOUSE_INFISICAL_GET", "").strip()
+    path = Path(configured).expanduser() if configured else Path.home() / "git/me/scripts/infisical-get.py"
+    return [sys.executable, str(path)] if path.is_file() else None
+
+
+def load_secrets(env: dict[str, str] | None = None, reader: Callable[[str], str] | None = None) -> dict[str, str]:
+    """Fill each missing SECRET_NAMES entry from Infisical. Returns {name: why} for every one still missing."""
+    env = os.environ if env is None else env
+
+    def present(name: str) -> bool:
+        alias = name.removeprefix("LONGHOUSE_") if name.startswith("LONGHOUSE_CI_RECEIPTS_S3_") else ""
+        return bool(env.get(name) or (alias and env.get(alias)))
+
+    missing = [name for name in SECRET_NAMES if not present(name)]
+    if not missing:
+        return {}
+    if reader is None:
+        command = infisical_reader()
+        if command is None:
+            return {name: "not in the environment and no Infisical reader on this host (set LONGHOUSE_INFISICAL_GET)" for name in missing}
+
+        def reader(name: str) -> str:
+            proc = subprocess.run(
+                [*command, name, "--project", INFISICAL_PROJECT, "--env", INFISICAL_ENV],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            if proc.returncode != 0 or not proc.stdout.strip():
+                raise RuntimeError((proc.stderr or proc.stdout).strip()[-200:] or f"exit {proc.returncode}")
+            return proc.stdout.strip()
+
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+    unread: dict[str, str] = {}
+
+    def fetch(name: str) -> None:
+        try:
+            env[name] = reader(name)
+        except Exception as exc:  # noqa: BLE001 - reported per name, never fatal
+            unread[name] = f"Infisical {INFISICAL_PROJECT}/{INFISICAL_ENV}: {exc}"
+
+    with ThreadPoolExecutor(max_workers=len(missing)) as pool:
+        list(pool.map(fetch, missing))
+    return unread
 
 
 @dataclass
@@ -423,6 +487,8 @@ def gate_install_upgrade(ctx: Context) -> Result:
         result.receipt = launch_gate.detail.split()[-1]
     import promote_machine_release as pmr
 
+    unread: list[str] = []
+
     try:
         store = ci_receipts.store_from_environment(receipt_env())
         upgrades = pmr.upgrade_receipts(ctx.current, sha, store=store, github=gh_json)
@@ -430,7 +496,7 @@ def gate_install_upgrade(ctx: Context) -> Result:
         stamps = [str(r.get("recorded_at") or "") for r in upgrades.values() if r]
         result.last_run = max(stamps)[:16].replace("T", " ") if stamps else ""
     except Exception as exc:  # noqa: BLE001 - reported as the gate's reason
-        why.append(f"upgrade receipts unreadable: {exc}")
+        unread.append(f"upgrade receipts could not be read: {exc}")
     distros = {}
     for receipt in ctx.list("selfhost-stranger-run"):
         if receipt.get("release") == ctx.current:
@@ -442,8 +508,8 @@ def gate_install_upgrade(ctx: Context) -> Result:
             why.append(f"{distro}: no install of {ctx.current} recorded (the self-host stranger run installs on it)")
         elif cell != "ok":
             why.append(f"{distro}: {cell}")
-    result.status = PASS if not why else FAIL
-    result.why = why or ["Launch Gate green, macOS and Linux upgrades passed, every distribution installed"]
+    result.status = FAIL if why else (UNREADABLE if unread else PASS)
+    result.why = why + unread or ["Launch Gate green, macOS and Linux upgrades passed, every distribution installed"]
     return result
 
 
@@ -518,7 +584,7 @@ def gate_provider_parity(ctx: Context) -> Result:
         text=True,
     )
     if proc.returncode != 0:
-        result.status, result.why = ERROR, [(proc.stderr or proc.stdout).strip()[-300:]]
+        result.status, result.why = UNREADABLE, [(proc.stderr or proc.stdout).strip()[-300:]]
         return result
     report = json.loads(proc.stdout)
     gaps = parity_gaps(report)
@@ -609,12 +675,12 @@ RESTORE_DRILLS = (
 )
 
 
-def restore_drill(ctx: Context, label: str, host: str, path: str, max_age: float) -> tuple[bool, str, str]:
-    """(passed, finished_at, why) for one drill's own last-run receipt."""
+def restore_drill(ctx: Context, label: str, host: str, path: str, max_age: float) -> tuple[bool | None, str, str]:
+    """(passed, finished_at, why) for one drill's own last-run receipt; passed is None when it could not be read."""
     try:
         drill = json.loads(ctx.host_file(host, path))
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as exc:
-        return False, "", f"{label}: unreadable: {exc}"
+        return None, "", f"{label}: could not read: {exc}"
     finished = str(drill.get("finished_at") or "")
     age = age_days({"recorded_at": finished.replace("Z", "+00:00")}, ctx.now)
     ok = drill.get("result") == "success" and drill.get("integrity_check") == "ok" and age <= max_age
@@ -633,11 +699,16 @@ def gate_backups(ctx: Context) -> Result:
         "Host-loss drill",
         "after a drill by control-plane docs/runbooks/cube-is-gone.md: launch-readiness.py record host-loss-drill",
     )
-    ok = all(passed for passed, _, _ in drills) and host_loss.ok
+    if any(passed is False for passed, _, _ in drills) or host_loss.status in (FAIL, NEVER, NOT_BUILT):
+        status = FAIL
+    elif any(passed is None for passed, _, _ in drills):
+        status = UNREADABLE
+    else:
+        status = PASS if host_loss.ok else UNREADABLE
     return Result(
         "backups",
         "Backups: restore drills within their cadence, host-loss drill done",
-        PASS if ok else FAIL,
+        status,
         last_run=max([when for _, when, _ in drills] + [host_loss.last_run]),
         receipt=f"{RESTORE_DRILLS[0][1]}:{RESTORE_DRILLS[0][2]}",
         why=[why for _, _, why in drills] + [f"host loss: {host_loss.status}: {'; '.join(w for w in host_loss.why if w)}"],
@@ -759,13 +830,17 @@ def gate_quiet_dogfood(ctx: Context) -> Result:
         (CANARY_CP, ("LONGHOUSE_CANARY_CONTROL_PLANE_ADMIN_TOKEN", "CANARY_CONTROL_PLANE_ADMIN_TOKEN"), "release_qa"),
     )
     why: list[str] = []
+    unread: list[str] = []
     for base, token_names, check in sources:
         token = next((os.environ[n] for n in token_names if os.environ.get(n)), "")
         if not token:
-            result.status = ERROR
-            why.append(f"{check}: set {token_names[0]} to read {base} alerts")
+            unread.append(f"{check}: could not read {token_names[0]}, so {base} alerts were not read")
             continue
-        alerts = admin_get(base, "/api/instances/ops-alerts?limit=200", token).get("alerts", [])
+        try:
+            alerts = admin_get(base, "/api/instances/ops-alerts?limit=200", token).get("alerts", [])
+        except (OSError, ValueError) as exc:  # urllib errors are OSErrors
+            unread.append(f"{check}: could not read {base} alerts: {exc}")
+            continue
         loud = [
             a
             for a in alerts
@@ -777,8 +852,8 @@ def gate_quiet_dogfood(ctx: Context) -> Result:
             why.append(f"{alert.get('created_at', '')[:16]} {alert.get('check')} {alert.get('status')}: {alert.get('title')}")
     result.last_run = ctx.now.strftime("%Y-%m-%d %H:%M") + " (live)"
     result.receipt = f"{PRODUCTION_CP}/api/instances/ops-alerts"
-    if result.status != ERROR:
-        result.status = PASS if not why else FAIL
+    result.status = FAIL if why else (UNREADABLE if unread else PASS)
+    why += unread
     result.why = why or [f"no release alert since {(ctx.now - dt.timedelta(days=QUIET_DAYS)).date()}"]
     return result
 
@@ -825,7 +900,7 @@ def evaluate(ctx: Context, only: list[str] | None = None) -> list[Result]:
         try:
             results.append(check(ctx))
         except Exception as exc:  # noqa: BLE001 - one unreadable gate must not hide the others
-            results.append(Result(gate_id, gate_id, ERROR, why=[f"{type(exc).__name__}: {exc}"[:400]]))
+            results.append(Result(gate_id, gate_id, UNREADABLE, why=[f"{type(exc).__name__}: {exc}"[:400]]))
     return results
 
 
@@ -833,13 +908,14 @@ def print_table(results: list[Result], current: str) -> None:
     print(f"Launch gates for {current or '<no stable release>'}")
     width = max(len(r.gate) for r in results)
     for r in results:
-        print(f"{r.status:<9}  {r.gate:<{width}}  {r.last_run or '-':<22}  {r.receipt or '-'}")
-        print(f"{'':<9}  {r.title}")
+        print(f"{r.status:<14}  {r.gate:<{width}}  {r.last_run or '-':<22}  {r.receipt or '-'}")
+        print(f"{'':<14}  {r.title}")
         for line in r.why:
             if line:
-                print(f"{'':<11}- {line}")
+                print(f"{'':<16}- {line}")
     passed = sum(r.ok for r in results)
-    print(f"{passed}/{len(results)} gates pass")
+    unread = sum(r.status == UNREADABLE for r in results)
+    print(f"{passed}/{len(results)} gates pass" + (f"; {unread} could not be read (not counted as failures)" if unread else ""))
 
 
 def context() -> Context:
@@ -971,7 +1047,17 @@ def run_recall_eval(ctx: Context, extra: list[str]) -> dict[str, Any]:
     ) as response:
         serving = str((json.loads(response.read().decode()).get("build") or {}).get("commit") or "")
     proc = subprocess.run(
-        [sys.executable, str(ROOT / "eval/recall/run_eval.py"), "--strategy", "auto", "--warmup", "--json", "--expected-sha", serving, *extra],
+        [
+            sys.executable,
+            str(ROOT / "eval/recall/run_eval.py"),
+            "--strategy",
+            "auto",
+            "--warmup",
+            "--json",
+            "--expected-sha",
+            serving,
+            *extra,
+        ],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -983,7 +1069,17 @@ def run_recall_eval(ctx: Context, extra: list[str]) -> dict[str, Any]:
         report = {"gate_failures": [proc.stdout.strip()[-400:] or "no output"]}
     metrics = {
         k: report.get(k)
-        for k in ("false_negative_rate", "recall_at_5", "recall_at_10", "p50_s", "p95_s", "errors", "cold", "by_category_at_10", "gate_failures")
+        for k in (
+            "false_negative_rate",
+            "recall_at_5",
+            "recall_at_10",
+            "p50_s",
+            "p95_s",
+            "errors",
+            "cold",
+            "by_category_at_10",
+            "gate_failures",
+        )
     }
     metrics["query_set_sha256"] = (report.get("metadata") or {}).get("query_set_sha256")
     summary = f"false negatives {metrics['false_negative_rate']}, recall@5 {metrics['recall_at_5']}, p95 {metrics['p95_s']} s" + (
@@ -1031,6 +1127,9 @@ def main(argv: list[str]) -> int:
     run.add_argument("gate", choices=sorted(PRODUCERS))
     run.add_argument("extra", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    unread_secrets = load_secrets()
+    for name, why in sorted(unread_secrets.items()):
+        print(f"could not read {name}: {why}", file=sys.stderr)
 
     if args.command == "record":
         details = json.loads(args.details_file.read_text()) if args.details_file else {}
@@ -1057,12 +1156,20 @@ def main(argv: list[str]) -> int:
     if args.json:
         print(
             json.dumps(
-                {"release": ctx.current, "ok": all(r.ok for r in results), "gates": [asdict(r) | {"ok": r.ok} for r in results]}, indent=2
+                {
+                    "release": ctx.current,
+                    "ok": all(r.ok for r in results),
+                    "could_not_read": sorted(unread_secrets),
+                    "gates": [asdict(r) | {"ok": r.ok} for r in results],
+                },
+                indent=2,
             )
         )
     else:
         print_table(results, ctx.current)
-    return 0 if results and all(r.ok for r in results) else 1
+    if results and all(r.ok for r in results):
+        return 0
+    return 2 if all(r.ok or r.status == UNREADABLE for r in results) else 1
 
 
 if __name__ == "__main__":
