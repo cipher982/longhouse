@@ -1062,6 +1062,19 @@ pub fn cmd_device_local_health(json: bool, state_root: Option<&Path>) -> anyhow:
         &machine_token_path(state_root)?,
     );
     apply_native_machine_setup(&mut health, setup);
+    if let Ok(home) = home_dir() {
+        let machine_state = std::fs::read_to_string(machine_state_path(state_root)?)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .filter(|value| value.is_object());
+        let platform = NativeServicePlatform::current();
+        let service = collect_native_repair_service_status(platform, &home, state_root);
+        apply_native_service_reason(
+            &mut health,
+            native_service_repair_reason(machine_state.as_ref(), &service),
+            platform == NativeServicePlatform::Linux && !systemd_booted(),
+        );
+    }
     if json {
         // JSON is what Longhouse.app consumes, so it must satisfy the Desktop
         // contract. The human-readable path keeps the terse operator view.
@@ -1228,17 +1241,6 @@ fn collect_native_desktop_health(
         .filter(|path| path.is_file())
         .map(|path| path.display().to_string());
 
-    if let Ok(home) = home_dir() {
-        let service = collect_native_repair_service_status(
-            NativeServicePlatform::current(),
-            &home,
-            state_root,
-        );
-        if let Some(reason) = native_service_repair_reason(machine_state.as_ref(), &service) {
-            health.reasons.push(reason.to_string());
-        }
-    }
-
     Ok(native_desktop_health_from_parts(
         health,
         engine_payload,
@@ -1380,6 +1382,46 @@ fn native_service_repair_reason(
     } else {
         None
     }
+}
+
+/// Whether systemd is this machine's init (sd_booted). Without it, a
+/// container or WSL without systemd, there is no user manager to run the
+/// Machine Agent service.
+fn systemd_booted() -> bool {
+    Path::new("/run/systemd/system").is_dir()
+}
+
+/// Record a missing or mismatched Machine Agent service, and when nothing is
+/// running the Machine Agent because its service was never installed, say so
+/// in the headline. Otherwise the missing engine status reads as stale session
+/// discovery, which sends the user after the wrong problem.
+fn apply_native_service_reason(
+    health: &mut NativeLocalHealth,
+    reason: Option<&'static str>,
+    no_service_manager: bool,
+) {
+    let Some(reason) = reason else {
+        return;
+    };
+    health.reasons.push(reason.to_string());
+    let explains_headline = reason == "service_not_installed"
+        && !health.engine_status.fresh
+        && !health
+            .reasons
+            .iter()
+            .any(|reason| reason == "machine_setup_required" || reason == "engine_startup_refused");
+    if !explains_headline {
+        return;
+    }
+    health.headline = if no_service_manager {
+        "The Machine Agent service is not installed, and this machine has no systemd to run it. \
+Enable a systemd user session and run `longhouse machine repair --repair-service`, \
+or keep `longhouse-engine connect` running yourself"
+    } else {
+        "The Machine Agent service is not installed. \
+Run `longhouse machine repair --repair-service`"
+    }
+    .to_string();
 }
 
 pub fn cmd_device_repair_plan(json: bool, state_root: Option<&Path>) -> anyhow::Result<()> {
@@ -5887,6 +5929,81 @@ mod tests {
         assert_eq!(
             native_service_repair_reason(Some(&configured), &service),
             Some("service_artifact_mismatch")
+        );
+    }
+
+    fn connected_machine_without_engine(dir: &Path) -> NativeLocalHealth {
+        write_machine_setup(
+            dir,
+            Some(json!({
+                "runtime_url": "https://example.longhouse.ai",
+                "machine_name": "box",
+            })),
+            Some("token"),
+        );
+        let path = dir.join("agent").join("engine-status.json");
+        let mut health = native_health_from_parts(&path, false, None, None, None);
+        apply_native_machine_setup(&mut health, setup_for(dir));
+        health
+    }
+
+    #[test]
+    fn local_health_names_a_missing_service_instead_of_stale_discovery() {
+        let dir = tempfile::tempdir().unwrap();
+        // A connected container: credentials stored, no service, no engine.
+        let mut health = connected_machine_without_engine(dir.path());
+        assert_eq!(health.headline, "Session discovery is stale");
+        apply_native_service_reason(&mut health, Some("service_not_installed"), true);
+        assert!(
+            health.headline.starts_with(
+                "The Machine Agent service is not installed, and this machine has no systemd"
+            ),
+            "{}",
+            health.headline
+        );
+        assert!(health
+            .headline
+            .contains("`longhouse machine repair --repair-service`"));
+        assert!(health
+            .reasons
+            .contains(&"service_not_installed".to_string()));
+
+        let mut health = connected_machine_without_engine(dir.path());
+        apply_native_service_reason(&mut health, Some("service_not_installed"), false);
+        assert_eq!(
+            health.headline,
+            "The Machine Agent service is not installed. Run `longhouse machine repair --repair-service`"
+        );
+    }
+
+    #[test]
+    fn local_health_keeps_stale_discovery_when_the_service_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut health = connected_machine_without_engine(dir.path());
+        apply_native_service_reason(&mut health, None, false);
+        assert_eq!(health.headline, "Session discovery is stale");
+
+        // A mismatched service is a repair reason, not the headline.
+        let mut health = connected_machine_without_engine(dir.path());
+        apply_native_service_reason(&mut health, Some("service_artifact_mismatch"), false);
+        assert_eq!(health.headline, "Session discovery is stale");
+        assert!(health
+            .reasons
+            .contains(&"service_artifact_mismatch".to_string()));
+
+        // Signing in comes first on a machine that is not set up.
+        let mut health = native_health_from_parts(
+            &dir.path().join("none").join("engine-status.json"),
+            false,
+            None,
+            None,
+            None,
+        );
+        apply_native_machine_setup(&mut health, setup_for(&dir.path().join("none")));
+        apply_native_service_reason(&mut health, Some("service_not_installed"), true);
+        assert_eq!(
+            health.headline,
+            "Sign in to connect this machine to Longhouse"
         );
     }
 

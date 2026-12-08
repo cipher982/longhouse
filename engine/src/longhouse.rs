@@ -95,7 +95,11 @@ use std::time::Duration;
 use uuid::Uuid;
 
 #[derive(Parser)]
-#[command(name = "longhouse", about = "Native Longhouse device CLI")]
+#[command(
+    name = "longhouse",
+    version = env!("LONGHOUSE_BUILD_QUALIFIED"),
+    about = "Native Longhouse device CLI"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
@@ -114,7 +118,7 @@ enum Commands {
     Auth(AuthArgs),
     /// Print the native local-health snapshot used by Longhouse.app.
     LocalHealth(LocalHealthArgs),
-    /// Repair native Machine Agent service state without invoking Python.
+    /// Repair this machine's Machine Agent or choose which history it imports.
     Machine {
         #[command(subcommand)]
         command: MachineCommand,
@@ -122,7 +126,7 @@ enum Commands {
     /// Remove Longhouse from this computer: stop the Machine Agent, revoke its
     /// device token, and remove its hooks and binaries.
     Uninstall(machine_uninstall::UninstallArgs),
-    /// Configure native Longhouse hooks for Claude.
+    /// Launch a native Longhouse Claude Helm session or configure its hooks.
     #[command(args_conflicts_with_subcommands = true)]
     Claude {
         #[command(subcommand)]
@@ -186,10 +190,9 @@ enum Commands {
     #[command(name = "__remote-list", hide = true)]
     RemoteList(remote_session::RemoteListArgs),
     /// Inspect or discard retained evidence for blocked durable uploads.
-    ///
-    /// Local health has printed `longhouse shipping inspect` as the next step
-    /// since before this existed, so the command users were told to run failed
-    /// with "unrecognized subcommand".
+    // Local health printed `longhouse shipping inspect` as the next step before
+    // this existed, so the command users were told to run failed with
+    // "unrecognized subcommand".
     Shipping {
         #[command(subcommand)]
         command: ShippingCommand,
@@ -253,14 +256,17 @@ enum PiCommand {
 
 #[derive(Subcommand)]
 enum OpencodeCommand {
+    /// Attach the stock OpenCode TUI to a running managed session.
     Attach(OpencodeAttachArgs),
+    /// Stop a managed OpenCode session.
     Stop(OpencodeStopArgs),
 }
 
 #[derive(Subcommand)]
 enum ClaudeCommand {
-    /// Replace the Python Claude permission hook with the paired native engine.
+    /// Install the native Longhouse permission and lifecycle hooks in Claude's settings.
     Configure {
+        /// Claude config directory (default: CLAUDE_CONFIG_DIR, then ~/.claude).
         #[arg(long)]
         claude_dir: Option<PathBuf>,
     },
@@ -341,6 +347,7 @@ struct AuthArgs {
 
 #[derive(Subcommand)]
 enum MachineCommand {
+    /// Restart this machine's Machine Agent; --repair-service installs or repairs its service.
     Repair(MachineRepairArgs),
     /// Choose which local session history the Machine Agent may import.
     Scope(machine_scope::MachineScopeArgs),
@@ -348,12 +355,17 @@ enum MachineCommand {
 
 #[derive(Args)]
 struct MachineRepairArgs {
+    /// Print the repair plan without changing anything.
     #[arg(long)]
     dry_run: bool,
+    /// Install or rewrite the Machine Agent service (launchd on macOS, a
+    /// systemd user service on Linux) before restarting it.
     #[arg(long)]
     repair_service: bool,
+    /// Emit the result as JSON.
     #[arg(long)]
     json: bool,
+    /// Longhouse state root override (tests and scratch installs).
     #[arg(long)]
     state_root: Option<PathBuf>,
 }
@@ -1273,16 +1285,19 @@ fn browser_connect_device<T>(
         percent_encode(device),
         challenge,
     );
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
+    let opened = match browser_unavailable_reason(|key| std::env::var_os(key)) {
+        Some(reason) => Err(reason.to_string()),
+        None => spawn_browser_opener(BROWSER_OPENER, &connect_url),
     };
-    Command::new(opener)
-        .arg(&connect_url)
-        .spawn()
-        .with_context(|| format!("open {connect_url}"))?;
-    println!("Finish connecting this device in your browser…");
+    match opened {
+        Ok(()) => println!(
+            "Finish connecting this device in your browser. If no browser opened, go to:\n\n  {connect_url}\n"
+        ),
+        Err(reason) => println!(
+            "{}",
+            manual_browser_instructions(&reason, &connect_url, runtime_url, port)
+        ),
+    }
     serve_callback(
         &listener,
         &state,
@@ -1290,6 +1305,67 @@ fn browser_connect_device<T>(
         CALLBACK_READ_TIMEOUT,
         CALLBACK_WAIT_TIMEOUT,
         |code| finish_browser_connect(runtime_url, code, &verifier, store),
+    )
+}
+
+const BROWSER_OPENER: &str = if cfg!(target_os = "macos") {
+    "open"
+} else {
+    "xdg-open"
+};
+
+/// Why `longhouse auth` should not try to open a browser on this machine.
+///
+/// The approval page hands its code back to a loopback listener here, so a
+/// browser that opens on the far side of SSH, or an opener with no display to
+/// draw on, cannot finish the connection. Same rule as the installer's
+/// `can_approve_in_browser`.
+fn browser_unavailable_reason(env: impl Fn(&str) -> Option<OsString>) -> Option<&'static str> {
+    let set = |key: &str| env(key).is_some_and(|value| !value.is_empty());
+    if set("SSH_CONNECTION") || set("SSH_TTY") {
+        return Some("this is an SSH session");
+    }
+    if !cfg!(target_os = "macos") && !set("DISPLAY") && !set("WAYLAND_DISPLAY") {
+        return Some("this machine has no display");
+    }
+    None
+}
+
+/// Start the platform's URL opener without waiting for it. A missing opener
+/// (a server with no `xdg-open`) is a reason to print the URL, not an error.
+fn spawn_browser_opener(opener: &str, url: &str) -> Result<(), String> {
+    match Command::new(opener)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(format!("{opener} is not installed"))
+        }
+        Err(error) => Err(format!("{opener} could not start ({error})")),
+    }
+}
+
+/// What to print when no browser can open here: the approval URL, how to
+/// reach this machine's callback from another computer, and the browserless
+/// path. The terminal keeps waiting for the approval afterwards.
+fn manual_browser_instructions(
+    reason: &str,
+    connect_url: &str,
+    runtime_url: &str,
+    port: u16,
+) -> String {
+    format!(
+        "Cannot open a browser here: {reason}.\n\
+To approve this machine, open this address in a browser:\n\n  {connect_url}\n\n\
+Approving sends the browser to 127.0.0.1:{port} on this machine. From another computer, forward that port first:\n\n  \
+ssh -L {port}:127.0.0.1:{port} <this machine>\n\n\
+Or skip the browser: create a server command at {runtime_url}/settings/devices and run it here.\n\
+Waiting up to {} minutes for approval. Press Ctrl-C to stop.",
+        CALLBACK_WAIT_TIMEOUT.as_secs() / 60
     )
 }
 
@@ -6273,6 +6349,134 @@ mod tests {
             panic!("expected local-health command");
         };
         assert!(args.json);
+    }
+
+    fn rendered_help(path: &[&str]) -> String {
+        use clap::CommandFactory;
+        let mut command = Cli::command();
+        let mut current = &mut command;
+        for name in path {
+            current = current
+                .find_subcommand_mut(name)
+                .unwrap_or_else(|| panic!("no subcommand {name}"));
+        }
+        current.render_long_help().to_string()
+    }
+
+    #[test]
+    fn version_flag_prints_the_build_identity() {
+        use clap::CommandFactory;
+        for flag in ["--version", "-V"] {
+            let error = Cli::try_parse_from(["longhouse", flag])
+                .err()
+                .unwrap_or_else(|| panic!("{flag} must print the version"));
+            assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
+        }
+        let qualified = build_identity::BuildIdentity::current().qualified();
+        assert_eq!(
+            Cli::command().render_version().to_string().trim(),
+            format!("longhouse {qualified}")
+        );
+    }
+
+    #[test]
+    fn claude_help_describes_the_launch_not_only_hooks() {
+        let help = rendered_help(&["claude"]);
+        assert!(
+            help.starts_with("Launch a native Longhouse Claude Helm session"),
+            "{help}"
+        );
+        assert!(rendered_help(&["claude", "configure"]).contains("hooks"));
+    }
+
+    #[test]
+    fn machine_help_names_what_repair_does() {
+        let help = rendered_help(&["machine"]);
+        assert!(!help.contains("Python"), "{help}");
+        let repair_line = help
+            .lines()
+            .find(|line| line.trim_start().starts_with("repair"))
+            .expect("repair is listed");
+        assert!(
+            repair_line.contains("Restart this machine's Machine Agent"),
+            "{repair_line}"
+        );
+        assert!(rendered_help(&["machine", "repair"]).contains("systemd user service"));
+    }
+
+    #[test]
+    fn shipping_help_is_not_a_maintainer_note() {
+        let help = rendered_help(&["shipping"]);
+        assert!(!help.contains("unrecognized subcommand"), "{help}");
+    }
+
+    #[test]
+    fn every_visible_subcommand_has_a_help_line() {
+        use clap::CommandFactory;
+        fn walk(command: &clap::Command, path: &str, missing: &mut Vec<String>) {
+            for sub in command.get_subcommands().filter(|sub| !sub.is_hide_set()) {
+                let path = format!("{path} {}", sub.get_name());
+                if sub
+                    .get_about()
+                    .is_none_or(|about| about.to_string().trim().is_empty())
+                {
+                    missing.push(path.clone());
+                }
+                walk(sub, &path, missing);
+            }
+        }
+        let mut missing = Vec::new();
+        walk(&Cli::command(), "longhouse", &mut missing);
+        assert!(missing.is_empty(), "subcommands without help: {missing:?}");
+    }
+
+    #[test]
+    fn auth_does_not_open_a_browser_it_cannot_reach() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| OsString::from(value))
+            }
+        };
+        assert_eq!(
+            browser_unavailable_reason(env(&[("SSH_CONNECTION", "10.0.0.2 5 10.0.0.3 22")])),
+            Some("this is an SSH session")
+        );
+        if !cfg!(target_os = "macos") {
+            assert_eq!(
+                browser_unavailable_reason(env(&[])),
+                Some("this machine has no display")
+            );
+            assert_eq!(
+                browser_unavailable_reason(env(&[("DISPLAY", "")])),
+                Some("this machine has no display")
+            );
+            assert_eq!(browser_unavailable_reason(env(&[("DISPLAY", ":0")])), None);
+            assert_eq!(
+                browser_unavailable_reason(env(&[("WAYLAND_DISPLAY", "wayland-0")])),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn auth_reports_a_missing_opener_instead_of_an_os_error() {
+        let reason =
+            spawn_browser_opener("longhouse-test-no-such-opener", "https://example.invalid")
+                .unwrap_err();
+        assert_eq!(reason, "longhouse-test-no-such-opener is not installed");
+        let text = manual_browser_instructions(
+            &reason,
+            "https://example.invalid/settings/devices?connect=1",
+            "https://example.invalid",
+            43210,
+        );
+        assert!(text.contains("\n  https://example.invalid/settings/devices?connect=1\n"));
+        assert!(text.contains("ssh -L 43210:127.0.0.1:43210"));
+        assert!(text.contains("https://example.invalid/settings/devices and run it here"));
+        assert!(!text.contains("os error"));
     }
 
     #[test]
