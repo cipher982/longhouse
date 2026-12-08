@@ -4185,3 +4185,46 @@ def test_bounded_fts_merge_reaches_one_segment_and_keeps_the_ranking(tmp_path):
             store.fts_structure(table="events")
     finally:
         connection.close()
+
+
+def test_membership_joins_drive_from_events_under_dogfood_statistics(tmp_path):
+    """Membership is a primary-key filter on chosen events, never the outer loop.
+
+    With david010's statistics (about 3 membership rows per session) a plain
+    JOIN drove from membership and rescanned a 23,688-object session's events
+    once per object, holding the writer for minutes on every publication.
+    """
+
+    from zerg.searchd import store as store_module
+
+    connection = open_search_database(tmp_path / "search.db")
+    try:
+        connection.execute("ANALYZE")
+        connection.execute("DELETE FROM sqlite_stat1")
+        connection.executemany(
+            "INSERT INTO sqlite_stat1(tbl, idx, stat) VALUES (?, ?, ?)",
+            [
+                ("projection_membership", "projection_membership", "304924 3 1"),
+                ("events", "ix_search_events_session_generation_order", "5983271 67 67 1 1"),
+                ("events", "ix_search_events_worklog", "5983271 1 1 1"),
+                ("events", "sqlite_autoindex_events_1", "5983271 1"),
+                ("searchable_events", "ix_searchable_events_session", "2310130 101 101 2"),
+                ("searchable_events", "ix_searchable_events_window", "2310130 2"),
+                ("searchable_events", "sqlite_autoindex_searchable_events_1", "2310130 1"),
+            ],
+        )
+        connection.execute("ANALYZE sqlite_schema")
+        checked = 0
+        for name in dir(store_module):
+            sql = getattr(store_module, name)
+            if not (name.endswith("_SQL") and isinstance(sql, str) and "projection_membership m" in sql):
+                continue
+            sql = sql.replace("{position_predicate}", "e.order_time_us > ?").replace("{direction}", "ASC")
+            plan = [row[3] for row in connection.execute("EXPLAIN QUERY PLAN " + sql, [None] * sql.count("?"))]
+            member_lookups = [step for step in plan if step.startswith("SEARCH m ")]
+            assert member_lookups, (name, plan)
+            assert all("session_id=? AND object_id=?" in step for step in member_lookups), (name, plan)
+            checked += 1
+        assert checked >= 8
+    finally:
+        connection.close()

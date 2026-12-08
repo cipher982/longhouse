@@ -79,6 +79,15 @@ def _member_at(alias: str, revision: str) -> str:
 
 
 def _published_member_join(alias: str, revision: str) -> str:
+    """Membership filter for events already chosen; callers write it as CROSS JOIN.
+
+    sqlite_stat1 says a session has about 3 membership rows, so given a plain
+    JOIN the planner drives from membership and rescans the session's events
+    once per object. For a 23,688-object session on david010 (2026-12-08) the
+    hot-lane sync query ran over 60 s that way, holding the writer for every
+    publication, and 0.02 s with events first. CROSS JOIN fixes that order.
+    """
+
     return (
         f"projection_membership {alias}\n"
         f"      ON {alias}.session_id = e.session_id\n"
@@ -101,8 +110,20 @@ _PUBLISH_AGGREGATES_SQL = f"""
             THEN 1 ELSE 0
         END) AS is_sidechain
     FROM events e
-    JOIN {_published_member_join("m", "?")}
+    CROSS JOIN {_published_member_join("m", "?")}
     WHERE e.session_id = ? AND e.generation_id = ?
+"""
+
+# Published events in the hot window that the fast lane does not hold yet.
+_SEARCHABLE_MISSING_EVENTS_SQL = f"""
+    SELECT e.id AS source_event_id, e.order_time_us, e.session_id, e.generation_id,
+           e.source_object_id, e.record_ordinal, e.event_id, e.role, e.tool_name,
+           e.interaction_kind, e.title_eligible
+    FROM events e
+    CROSS JOIN {_published_member_join("m", "?")}
+    WHERE e.session_id = ? AND e.generation_id = ?
+      AND e.order_time_us >= ?
+      AND NOT EXISTS (SELECT 1 FROM searchable_events se WHERE se.source_event_id = e.id)
 """
 
 _ARCHIVE_SEARCH_SQL = f"""
@@ -158,7 +179,7 @@ _ARCHIVE_BOUNDED_SEARCH_WITHOUT_SNIPPETS_SQL = f"""
         FROM events_fts
         JOIN events e ON e.id = events_fts.rowid
         JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-        JOIN {_published_member_join("m", "s.indexed_through")}
+        CROSS JOIN {_published_member_join("m", "s.indexed_through")}
         WHERE events_fts MATCH ? AND s.owner_id = ?
           AND (? IS NULL OR COALESCE(s.device_id, e.machine_id) = ?)
           AND (? = 1 OR COALESCE(s.hidden_from_default_timeline, 0) = 0
@@ -386,13 +407,13 @@ _CONTEXT_TARGET_SQL = f"""
                s.event_count, s.indexed_through
         FROM events e
         JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-        JOIN {_published_member_join("m", "s.indexed_through")}
+        CROSS JOIN {_published_member_join("m", "s.indexed_through")}
         WHERE e.id = ? AND e.session_id = ? AND e.generation_id = ? AND s.owner_id = ?
     )
     SELECT e.id AS search_event_id, e.order_time_us, e.event_key, hit.event_count
     FROM hit
     JOIN events e ON e.session_id = hit.session_id AND e.generation_id = hit.generation_id
-    JOIN {_published_member_join("m", "hit.indexed_through")}
+    CROSS JOIN {_published_member_join("m", "hit.indexed_through")}
     WHERE {_CLEAN_RECALL_TURN_PREDICATE}
       AND (e.order_time_us, e.event_key) >= (hit.order_time_us, hit.event_key)
     ORDER BY e.order_time_us ASC, e.event_key ASC
@@ -408,7 +429,7 @@ _CONTEXT_TARGET_BY_POSITION_SQL = f"""
     SELECT e.id AS search_event_id, e.order_time_us, e.event_key, s.event_count
     FROM events e
     JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-    JOIN {_published_member_join("m", "s.indexed_through")}
+    CROSS JOIN {_published_member_join("m", "s.indexed_through")}
     WHERE e.session_id = ? AND e.generation_id = ? AND s.owner_id = ?
       AND e.order_time_us >= ?
       AND {_CLEAN_RECALL_TURN_PREDICATE}
@@ -435,7 +456,7 @@ _CONTEXT_ROWS_SQL = f"""
             e.order_time_us, e.role, e.tool_name
     FROM events e
     JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-    JOIN {_published_member_join("m", "s.indexed_through")}
+    CROSS JOIN {_published_member_join("m", "s.indexed_through")}
     WHERE e.session_id = ? AND e.generation_id = ? AND s.owner_id = ?
       AND {_CLEAN_RECALL_TURN_PREDICATE}
       AND {{position_predicate}}
@@ -1572,7 +1593,7 @@ class SearchStore:
               JOIN events e
                 ON e.session_id = s.session_id
                AND e.generation_id = s.generation_id
-              JOIN {_published_member_join("m", "s.indexed_through")}
+              CROSS JOIN {_published_member_join("m", "s.indexed_through")}
              WHERE s.session_id = ?
              {cursor_sql}
              ORDER BY e.order_time_us, e.machine_id, e.provider,
@@ -2171,16 +2192,7 @@ class SearchStore:
             (*scope, source_commit_seq, session_id, *scope),
         )
         rows = self.connection.execute(
-            f"""
-            SELECT e.id AS source_event_id, e.order_time_us, e.session_id, e.generation_id,
-                   e.source_object_id, e.record_ordinal, e.event_id, e.role, e.tool_name,
-                   e.interaction_kind, e.title_eligible
-            FROM events e
-            JOIN {_published_member_join("m", "?")}
-            WHERE e.session_id = ? AND e.generation_id = ?
-              AND e.order_time_us >= ?
-              AND NOT EXISTS (SELECT 1 FROM searchable_events se WHERE se.source_event_id = e.id)
-            """,
+            _SEARCHABLE_MISSING_EVENTS_SQL,
             (desired_revision, desired_revision, session_id, generation_id, cutoff),
         ).fetchall()
         for row in rows:
@@ -2627,7 +2639,7 @@ class SearchStore:
                        COUNT(*) AS day_event_count
                 FROM events e
                 JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-                JOIN {_published_member_join("m", "s.indexed_through")}
+                CROSS JOIN {_published_member_join("m", "s.indexed_through")}
                 WHERE s.owner_id = ?
                   AND e.order_time_us >= ? AND e.order_time_us < ?
                   AND (? = 1 OR s.environment NOT IN ('test', 'e2e'))
@@ -2684,7 +2696,7 @@ class SearchStore:
                    s.indexed_through, s.generation_id
             FROM events e
             JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-            JOIN {_published_member_join("m", "s.indexed_through")}
+            CROSS JOIN {_published_member_join("m", "s.indexed_through")}
             WHERE s.owner_id = ?
               AND e.order_time_us >= ? AND e.order_time_us < ?
                AND {_CLEAN_RECALL_TURN_PREDICATE}
