@@ -197,18 +197,7 @@ pub async fn fetch_one_into(
         );
     }
 
-    let bytes = response
-        .bytes()
-        .await
-        .with_context(|| format!("reading body for attachment {}", attachment.id))?;
-    if bytes.len() > MAX_BLOB_BYTES {
-        bail!(
-            "attachment_fetch_failed: blob {} is {} bytes, exceeds engine cap of {}",
-            attachment.id,
-            bytes.len(),
-            MAX_BLOB_BYTES
-        );
-    }
+    let bytes = read_capped_body(response, &attachment.id, MAX_BLOB_BYTES).await?;
 
     let actual = format!("{:x}", Sha256::digest(&bytes));
     if !actual.eq_ignore_ascii_case(&attachment.sha256) {
@@ -252,6 +241,37 @@ pub async fn fetch_one_into(
         path,
         bytes: bytes_len,
     })
+}
+
+/// Read a blob body chunk by chunk and stop at `cap`: a declared length over
+/// it is refused before any body is read, and a body that runs past it (no
+/// length, or a lying one) is refused at the chunk that crosses it, so a
+/// hostile or broken host cannot make the engine buffer an unbounded body.
+async fn read_capped_body(
+    mut response: reqwest::Response,
+    attachment_id: &str,
+    cap: usize,
+) -> Result<Vec<u8>> {
+    let too_large = |size: String| {
+        anyhow!("attachment_fetch_failed: blob {attachment_id} is {size} bytes, exceeds engine cap of {cap}")
+    };
+    if let Some(declared) = response.content_length() {
+        if declared > cap as u64 {
+            return Err(too_large(declared.to_string()));
+        }
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .with_context(|| format!("reading body for attachment {attachment_id}"))?
+    {
+        if bytes.len() + chunk.len() > cap {
+            return Err(too_large(format!("more than {cap}")));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 /// Create `dir` owner-only. Under `tmp_root()` (the shared temp directory)
@@ -433,6 +453,70 @@ pub fn build_user_input_items_from_paths(text: &str, paths: &[PathBuf]) -> Vec<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Serve one response: `head` then `MAX_BLOB_BYTES + 1` body bytes, and
+    /// then hold the connection open, so only a reader that stops at the cap
+    /// returns before the fetch timeout.
+    async fn serve_oversized_body(head: &'static str) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request).await;
+            stream.write_all(head.as_bytes()).await.unwrap();
+            let chunk = vec![b'x'; 64 * 1024];
+            let mut sent = 0;
+            while sent <= MAX_BLOB_BYTES {
+                if stream.write_all(&chunk).await.is_err() {
+                    return;
+                }
+                sent += chunk.len();
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        (format!("http://{address}"), server)
+    }
+
+    #[tokio::test]
+    async fn an_oversized_blob_is_refused_without_reading_it_whole() {
+        let id = sample_id();
+        let attachment = AttachmentRef {
+            id: id.clone(),
+            sha256: "0".repeat(64),
+            mime_type: "image/png".to_string(),
+            blob_url: sample_blob_url(&id),
+        };
+        let staging = tempfile::tempdir().unwrap();
+        for head in [
+            // No length: only the running total can stop it.
+            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n\r\n",
+            // A declared length over the cap is refused before the body.
+            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 104857600\r\n\r\n",
+        ] {
+            let (api_url, server) = serve_oversized_body(head).await;
+            let fetched = tokio::time::timeout(
+                Duration::from_secs(5),
+                fetch_one_into(
+                    &reqwest::Client::new(),
+                    &api_url,
+                    "token",
+                    "11111111-1111-4111-8111-111111111111",
+                    &attachment,
+                    staging.path(),
+                ),
+            )
+            .await;
+            server.abort();
+            let error = fetched
+                .expect("an oversized body must be refused at the cap, not read to the end")
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("exceeds engine cap"), "{error}");
+        }
+        assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
+    }
 
     #[cfg(unix)]
     #[test]
