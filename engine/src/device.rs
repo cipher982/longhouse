@@ -1083,10 +1083,19 @@ pub fn cmd_device_local_health(json: bool, state_root: Option<&Path>) -> anyhow:
             .filter(|value| value.is_object());
         let platform = NativeServicePlatform::current();
         let service = collect_native_repair_service_status(platform, &home, state_root);
+        let no_service_manager = platform == NativeServicePlatform::Linux && !systemd_booted();
         apply_native_service_reason(
             &mut health,
             native_service_repair_reason(machine_state.as_ref(), &service),
-            platform == NativeServicePlatform::Linux && !systemd_booted(),
+            no_service_manager,
+        );
+        apply_native_sync_not_running(
+            &mut health,
+            configured_runtime_url(state_root)
+                .as_deref()
+                .is_some_and(runtime_url_is_loopback),
+            agent_db_path(state_root).is_ok_and(|path| path.exists()),
+            no_service_manager,
         );
     }
     if json {
@@ -1098,6 +1107,7 @@ pub fn cmd_device_local_health(json: bool, state_root: Option<&Path>) -> anyhow:
         );
     } else {
         print_native_local_health(&health);
+        print_native_versions(state_root);
     }
     Ok(())
 }
@@ -1437,6 +1447,59 @@ or keep `longhouse-engine connect` running yourself"
     } else {
         "The Machine Agent service is not installed. \
 Run `longhouse machine repair --repair-service`"
+    }
+    .to_string();
+}
+
+fn agent_db_path(state_root: Option<&Path>) -> anyhow::Result<PathBuf> {
+    if let Some(root) = state_root {
+        return Ok(root.join("agent").join("longhouse-shipper.db"));
+    }
+    config::get_agent_db_path()
+}
+
+fn runtime_url_is_loopback(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| {
+            host == "localhost"
+                || host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        })
+}
+
+/// A machine that is its own Runtime Host (a local trial at a loopback
+/// address, which needs no sign-in) and imported its sessions once, with
+/// nothing running the Machine Agent since, is not a first run: its sessions
+/// are there and new ones are not syncing. That happens where `longhouse-server
+/// onboard` finds no service manager (WSL without systemd, a container). Say
+/// so, and how to start sync, instead of asking it to sign in.
+fn apply_native_sync_not_running(
+    health: &mut NativeLocalHealth,
+    loopback_runtime_host: bool,
+    imported_before: bool,
+    no_service_manager: bool,
+) {
+    if health.health_state != "setup_required" || !loopback_runtime_host || !imported_before {
+        return;
+    }
+    for reason in &mut health.reasons {
+        if reason == "machine_setup_required" {
+            *reason = "sync_not_running".to_string();
+        }
+    }
+    health.health_state = "broken".to_string();
+    health.headline = if no_service_manager {
+        "Sync is not running. Sessions were imported once, but nothing keeps the Machine Agent \
+running on this machine (it has no systemd). Keep `longhouse-engine connect` running, \
+or enable a systemd user session and run `longhouse machine repair --repair-service`"
+    } else {
+        "Sync is not running. Sessions were imported once, but the Machine Agent service is not \
+installed. Run `longhouse machine repair --repair-service`"
     }
     .to_string();
 }
@@ -2794,6 +2857,7 @@ fn native_desktop_suggested_action_ids(reasons: &[String]) -> Vec<String> {
             | "service_artifact_mismatch"
             | "service_machine_name_mismatch"
             | "service_not_installed"
+            | "sync_not_running"
             | "service_state_hash_mismatch" => "repair_machine",
             _ => continue,
         };
@@ -5773,6 +5837,155 @@ fn age_seconds_since(modified: SystemTime) -> u64 {
         .unwrap_or(0)
 }
 
+/// The native pair (`longhouse`, `longhouse-engine`) is upgraded by the
+/// installer and its self-update; `longhouse-server` only by `uv tool upgrade`.
+const RUNTIME_HOST_UPGRADE_COMMAND: &str = "uv tool upgrade longhouse";
+const NATIVE_INSTALL_COMMAND: &str = "curl -fsSL https://get.longhouse.ai/install.sh | bash";
+const RUNTIME_HOST_HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The release (major, minor, patch) of a build string: "0.1.95",
+/// "0.1.95 (7ac808c0)" and "0.1.95-dev+7ac808c0" are all 0.1.95. Dev builds
+/// compare by release, never by commit.
+fn release_triplet(version: &str) -> Option<(u64, u64, u64)> {
+    let core = version
+        .trim()
+        .trim_start_matches('v')
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .next()?;
+    let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
+    let triplet = (parts.next()??, parts.next()??, parts.next()??);
+    Some(triplet)
+}
+
+/// One plain line when this machine and its Runtime Host run different
+/// releases, naming the fix for whichever side is older. None when they match
+/// or either version is unknown.
+fn version_skew_line(machine: &str, host: &str, host_is_hosted: bool) -> Option<String> {
+    let machine_release = release_triplet(machine)?;
+    let host_release = release_triplet(host)?;
+    let show = |(major, minor, patch): (u64, u64, u64)| format!("{major}.{minor}.{patch}");
+    let (machine_text, host_text) = (show(machine_release), show(host_release));
+    match machine_release.cmp(&host_release) {
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Less => Some(format!(
+            "This machine runs {machine_text}, older than the Runtime Host's {host_text}. \
+Update this machine: {NATIVE_INSTALL_COMMAND}"
+        )),
+        std::cmp::Ordering::Greater if host_is_hosted => Some(format!(
+            "The Runtime Host runs {host_text}, older than this machine's {machine_text}. \
+Longhouse updates hosted Runtime Hosts itself."
+        )),
+        std::cmp::Ordering::Greater => Some(format!(
+            "The Runtime Host runs {host_text}, older than this machine's {machine_text}. \
+On the Runtime Host, run: {RUNTIME_HOST_UPGRADE_COMMAND}"
+        )),
+    }
+}
+
+/// The Runtime Host's build as `/api/health` reports it ("0.1.95 (7ac808c0)"
+/// for a release, "0.1.95-dev+7ac808c0" otherwise), or None when it reports none.
+fn runtime_host_build_label(health: &Value) -> Option<String> {
+    let build = health.get("build")?;
+    let version = build.get("version")?.as_str()?.trim();
+    if version.is_empty() {
+        return None;
+    }
+    let short = build
+        .get("commit_short")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            build
+                .get("commit")
+                .and_then(Value::as_str)
+                .map(|commit| commit.chars().take(8).collect())
+        })
+        .filter(|short| !short.is_empty());
+    let release = build.get("channel").and_then(Value::as_str) == Some("release");
+    Some(match short {
+        Some(short) if release => format!("{version} ({short})"),
+        Some(short) => format!("{version}-dev+{short}"),
+        None => version.to_string(),
+    })
+}
+
+fn runtime_url_is_hosted(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| host == "longhouse.ai" || host.ends_with(".longhouse.ai"))
+}
+
+/// Ask the Runtime Host for its build. A short timeout: this is one line of a
+/// health report, not a reason to hang it.
+fn fetch_runtime_host_build(runtime_url: &str) -> Result<String, String> {
+    let url = format!("{}/api/health", runtime_url.trim_end_matches('/'));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| err.to_string())?;
+    let body: Value = runtime.block_on(async {
+        let client = reqwest::Client::builder()
+            .timeout(RUNTIME_HOST_HEALTH_TIMEOUT)
+            .build()
+            .map_err(|err| err.to_string())?;
+        // An unhealthy host answers 503 with the same body, build included.
+        let response = client.get(&url).send().await.map_err(|err| {
+            if err.is_timeout() {
+                "timed out".to_string()
+            } else if err.is_connect() {
+                "not answering".to_string()
+            } else {
+                err.to_string()
+            }
+        })?;
+        response
+            .json::<Value>()
+            .await
+            .map_err(|_| "answered without a version".to_string())
+    })?;
+    runtime_host_build_label(&body).ok_or_else(|| "answered without a version".to_string())
+}
+
+/// The Versions block of `longhouse local-health`: this machine's engine, the
+/// Runtime Host's server, and one line when their releases differ.
+fn native_versions_lines(
+    machine: &str,
+    runtime_url: Option<&str>,
+    host: Option<&Result<String, String>>,
+) -> Vec<String> {
+    let mut lines = vec!["Versions".to_string(), format!("  this machine: {machine}")];
+    match (runtime_url, host) {
+        (Some(url), Some(Ok(host_build))) => {
+            lines.push(format!("  Runtime Host: {host_build} at {url}"));
+            if let Some(skew) = version_skew_line(machine, host_build, runtime_url_is_hosted(url)) {
+                lines.push(format!("  {skew}"));
+            }
+        }
+        (Some(url), Some(Err(error))) => {
+            lines.push(format!("  Runtime Host: unknown ({url} {error})"));
+        }
+        _ => lines.push("  Runtime Host: not set up on this machine".to_string()),
+    }
+    lines
+}
+
+fn configured_runtime_url(state_root: Option<&Path>) -> Option<String> {
+    let raw = std::fs::read_to_string(machine_state_path(state_root).ok()?).ok()?;
+    let state = serde_json::from_str::<Value>(&raw).ok()?;
+    let url = state.get("runtime_url")?.as_str()?.trim();
+    runtime_url_looks_configured(url).then(|| url.to_string())
+}
+
+fn print_native_versions(state_root: Option<&Path>) {
+    let machine = crate::build_identity::BuildIdentity::current().qualified();
+    let runtime_url = configured_runtime_url(state_root);
+    let host = runtime_url.as_deref().map(fetch_runtime_host_build);
+    for line in native_versions_lines(&machine, runtime_url.as_deref(), host.as_ref()) {
+        println!("{line}");
+    }
+}
+
 fn print_native_local_health(health: &NativeLocalHealth) {
     println!("{} ({})", health.headline, health.health_state);
     println!("Engine");
@@ -5861,6 +6074,105 @@ mod tests {
     use std::collections::BTreeSet;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn release_triplet_reads_release_dev_and_display_forms() {
+        assert_eq!(release_triplet("0.1.95"), Some((0, 1, 95)));
+        assert_eq!(release_triplet("0.1.95 (7ac808c0)"), Some((0, 1, 95)));
+        assert_eq!(
+            release_triplet("0.1.95-dev+7ac808c0.dirty"),
+            Some((0, 1, 95))
+        );
+        assert_eq!(release_triplet("v0.2.0"), Some((0, 2, 0)));
+        assert_eq!(release_triplet("unknown"), None);
+        assert_eq!(release_triplet("0.1"), None);
+    }
+
+    #[test]
+    fn version_skew_compares_releases_not_commits() {
+        // Same release, different commits and channels: no skew.
+        assert_eq!(
+            version_skew_line("0.1.95-dev+aaaaaaaa", "0.1.95 (bbbbbbbb)", false),
+            None
+        );
+        let machine_older = version_skew_line("0.1.94 (aaaaaaaa)", "0.1.95-dev+bbbbbbbb", false)
+            .expect("an older machine is skew");
+        assert_eq!(
+            machine_older,
+            "This machine runs 0.1.94, older than the Runtime Host's 0.1.95. \
+Update this machine: curl -fsSL https://get.longhouse.ai/install.sh | bash"
+        );
+        let host_older = version_skew_line("0.1.96 (aaaaaaaa)", "0.1.95 (bbbbbbbb)", false)
+            .expect("an older Runtime Host is skew");
+        assert_eq!(
+            host_older,
+            "The Runtime Host runs 0.1.95, older than this machine's 0.1.96. \
+On the Runtime Host, run: uv tool upgrade longhouse"
+        );
+        let hosted = version_skew_line("0.1.96", "0.1.95", true).unwrap();
+        assert!(!hosted.contains("uv tool"), "{hosted}");
+        assert!(!hosted.contains('\u{2014}'), "no em dashes in user copy");
+        assert_eq!(version_skew_line("0.1.96", "garbage", false), None);
+    }
+
+    #[test]
+    fn runtime_host_build_label_reads_api_health_build() {
+        let release = json!({"status": "healthy", "build": {
+            "version": "0.1.95", "commit": "7ac808c098ecd898", "commit_short": "7ac808c0", "channel": "release"
+        }});
+        assert_eq!(
+            runtime_host_build_label(&release).as_deref(),
+            Some("0.1.95 (7ac808c0)")
+        );
+        let dev = json!({"build": {"version": "0.1.95", "commit": "7ac808c098ecd898", "channel": "main"}});
+        assert_eq!(
+            runtime_host_build_label(&dev).as_deref(),
+            Some("0.1.95-dev+7ac808c0")
+        );
+        let missing = json!({"build": {"error": "missing", "detail": "no identity"}});
+        assert_eq!(runtime_host_build_label(&missing), None);
+    }
+
+    #[test]
+    fn local_health_versions_block_names_both_sides_and_the_fix() {
+        let host = Ok("0.1.94 (bbbbbbbb)".to_string());
+        let lines = native_versions_lines(
+            "0.1.95-dev+aaaaaaaa",
+            Some("http://127.0.0.1:8080"),
+            Some(&host),
+        );
+        assert_eq!(
+            lines,
+            vec![
+                "Versions",
+                "  this machine: 0.1.95-dev+aaaaaaaa",
+                "  Runtime Host: 0.1.94 (bbbbbbbb) at http://127.0.0.1:8080",
+                "  The Runtime Host runs 0.1.94, older than this machine's 0.1.95. \
+On the Runtime Host, run: uv tool upgrade longhouse",
+            ]
+        );
+        let same = Ok("0.1.95 (bbbbbbbb)".to_string());
+        assert_eq!(
+            native_versions_lines(
+                "0.1.95-dev+aaaaaaaa",
+                Some("http://127.0.0.1:8080"),
+                Some(&same)
+            )
+            .len(),
+            3
+        );
+        let unreachable = Err("not answering".to_string());
+        assert_eq!(
+            native_versions_lines("0.1.95", Some("http://127.0.0.1:8080"), Some(&unreachable))[2],
+            "  Runtime Host: unknown (http://127.0.0.1:8080 not answering)"
+        );
+        assert_eq!(
+            native_versions_lines("0.1.95", None, None)[2],
+            "  Runtime Host: not set up on this machine"
+        );
+        assert!(runtime_url_is_hosted("https://david010.longhouse.ai"));
+        assert!(!runtime_url_is_hosted("http://127.0.0.1:8080"));
+    }
 
     #[test]
     fn native_build_snapshot_compares_full_native_identity() {
@@ -6026,6 +6338,61 @@ mod tests {
             health.headline,
             "The Machine Agent service is not installed. Run `longhouse machine repair --repair-service`"
         );
+    }
+
+    #[test]
+    fn local_health_says_sync_stopped_after_a_one_shot_local_import() {
+        // `longhouse-server onboard` with no systemd: the local trial URL is stored
+        // (no machine name, no token: a loopback trial needs no sign-in), the
+        // sessions were imported once, and nothing runs the Machine Agent.
+        let dir = tempfile::tempdir().unwrap();
+        write_machine_setup(
+            dir.path(),
+            Some(json!({"runtime_url": "http://127.0.0.1:8080", "machine_name": null})),
+            None,
+        );
+        let path = dir.path().join("agent").join("engine-status.json");
+        let trial = || {
+            let mut health = native_health_from_parts(&path, false, None, None, None);
+            apply_native_machine_setup(&mut health, setup_for(dir.path()));
+            assert_eq!(health.health_state, "setup_required");
+            health
+        };
+
+        let mut health = trial();
+        apply_native_sync_not_running(&mut health, true, true, true);
+        assert_eq!(health.health_state, "broken");
+        assert!(
+            health.headline.starts_with("Sync is not running."),
+            "{}",
+            health.headline
+        );
+        assert!(health.headline.contains("`longhouse-engine connect`"));
+        assert!(health
+            .headline
+            .contains("`longhouse machine repair --repair-service`"));
+        assert!(!health.headline.contains('\u{2014}'));
+        assert_eq!(health.reasons, vec!["sync_not_running".to_string()]);
+        assert_eq!(
+            native_desktop_suggested_action_ids(&health.reasons),
+            vec!["repair_machine".to_string()]
+        );
+
+        // Never imported, or a remote Runtime Host that needs a sign-in: still a first run.
+        let mut health = trial();
+        apply_native_sync_not_running(&mut health, true, false, true);
+        assert_eq!(
+            health.headline,
+            "Sign in to connect this machine to Longhouse"
+        );
+        let mut health = trial();
+        apply_native_sync_not_running(&mut health, false, true, true);
+        assert_eq!(health.health_state, "setup_required");
+
+        assert!(runtime_url_is_loopback("http://127.0.0.1:8080"));
+        assert!(runtime_url_is_loopback("http://localhost:8080"));
+        assert!(runtime_url_is_loopback("http://[::1]:8080"));
+        assert!(!runtime_url_is_loopback("https://david010.longhouse.ai"));
     }
 
     #[test]
