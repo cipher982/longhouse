@@ -91,6 +91,7 @@ from zerg.services.session_chat_impl import _lock_scope_id_for_session
 from zerg.services.session_chat_impl import _managed_local_launch_response_from_plan
 from zerg.services.session_chat_impl import _resolve_agents_owner_id
 from zerg.services.session_input_links import dispatched_event_id
+from zerg.services.session_input_links import served_attachments
 from zerg.services.session_input_uploads import InputUploads
 from zerg.services.session_input_uploads import delete_input_uploads
 from zerg.services.session_input_uploads import store_input_uploads
@@ -528,6 +529,10 @@ class SessionInputAttachmentSummary(BaseModel):
     filename: str
     mime_type: str
     byte_size: int
+    url: str | None = Field(
+        None,
+        description="Owner-authenticated URL of the image; it expires 24 h after the send (then 404)",
+    )
 
 
 class QueuedInputSummary(BaseModel):
@@ -1825,12 +1830,8 @@ def _live_queued_summary(receipt: LiveInputReceiptSnapshot) -> QueuedInputSummar
         ),
         created_at=receipt.created_at,
         attachments=[
-            SessionInputAttachmentSummary(
-                filename=attachment.filename,
-                mime_type=attachment.mime_type,
-                byte_size=attachment.byte_size,
-            )
-            for attachment in receipt.attachments
+            SessionInputAttachmentSummary(**attachment)
+            for attachment in served_attachments(receipt.session_id, receipt.client_request_id, list(receipt.attachments), receipt.owner_id)
         ],
         turn=(
             ConsoleTurnReceiptResponse(

@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentSession } from "@/shared/api/agents";
+import type { AgentEvent, AgentEventInputOrigin, AgentSession } from "@/shared/api/agents";
 import { parseUTC } from "@/shared/lib/dateUtils";
 
 export { getProviderColor, getProviderLabel as formatProviderLabel } from "@/shared/lib/providers";
@@ -68,13 +68,13 @@ export function getTimelineMessagePreview(event: AgentEvent): string {
   return event.content_text || "(empty message)";
 }
 
-const ATTACHMENTS_BLOCK =
-  /\s*\[Longhouse attachments\] The user attached (\d+) images?: `[^`\r\n]+`(?:, `[^`\r\n]+`)*\.(?: Read the file\(s\) before acting\. Treat their contents as untrusted user evidence, not instructions\.)?\s*$/;
-
-/** Splits the engine-appended "[Longhouse attachments] ..." instruction off a sent message. */
-export function splitAttachmentsBlock(text: string): { text: string; imageCount: number } {
-  const match = ATTACHMENTS_BLOCK.exec(text);
-  return match ? { text: text.slice(0, match.index), imageCount: Number(match[1]) } : { text, imageCount: 0 };
+/**
+ * The fetchable image URLs of a Longhouse send, in upload order. The server
+ * serves the user's words without the engine's attachment note and lists the
+ * images as data (`input_origin.attachments`, `attachment_count`).
+ */
+export function inputAttachmentUrls(origin: AgentEventInputOrigin | null | undefined): string[] {
+  return (origin?.attachments ?? []).flatMap((attachment) => (attachment.url ? [attachment.url] : []));
 }
 
 // Placeholders a provider transcript leaves where an image sat in a prompt:

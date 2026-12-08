@@ -419,8 +419,15 @@ struct SessionInputOrigin: Codable, Hashable, Sendable {
     let origin: String?
     let sessionInputId: Int?
     let clientRequestId: String?
-    /// Owner-authenticated paths of the images attached to this send, in order.
-    /// They expire 24 h after the send; a failed load just means they are gone.
+    /// The images still kept for this send, in upload order. Each `url` is
+    /// owner-authenticated and expires 24 h after the send; a failed load just
+    /// means it is gone. The transcript document reads these.
+    let attachments: [SessionInputAttachment]?
+    /// How many images the send carried; can exceed `attachments` once the
+    /// bytes expired. The server serves the user's words without the engine's
+    /// attachment note, so this is the only record of the count.
+    let attachmentCount: Int?
+    /// Deprecated server field: the URLs of `attachments`.
     let attachmentUrls: [String]?
 
     init(
@@ -428,12 +435,24 @@ struct SessionInputOrigin: Codable, Hashable, Sendable {
         origin: String? = nil,
         sessionInputId: Int?,
         clientRequestId: String?,
+        attachments: [SessionInputAttachment]? = nil,
+        attachmentCount: Int? = nil,
         attachmentUrls: [String]? = nil
     ) {
         self.authoredVia = authoredVia
         self.origin = origin
         self.sessionInputId = sessionInputId
         self.clientRequestId = clientRequestId
+        self.attachments = attachments
+        self.attachmentCount = attachmentCount
         self.attachmentUrls = attachmentUrls
     }
+}
+
+/// One image attached to a Longhouse send, as the server lists it.
+struct SessionInputAttachment: Codable, Hashable, Sendable {
+    let filename: String
+    let mimeType: String
+    let byteSize: Int
+    let url: String?
 }

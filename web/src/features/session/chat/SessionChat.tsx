@@ -2935,7 +2935,7 @@ export function SessionChat({
       }
       const key = `receipt:${clientRequestId ?? row.live_input_id ?? row.id ?? "unknown"}`;
       const turnState = row.turn?.state;
-      const previews = sendPreviewUrls(session.id, clientRequestId, row.attachments?.length ?? 0);
+      const previews = sendPreviewUrls(clientRequestId, (row.attachments ?? []).map((attachment) => attachment.url));
       const attachments = (row.attachments ?? []).map((attachment, index) => ({
         filename: attachment.filename,
         mimeType: attachment.mime_type,
@@ -3085,7 +3085,11 @@ export function SessionChat({
       const summaries =
         pending.attachmentSummaries ??
         summarizeInputAttachments(pending.attachments);
-      const previews = sendPreviewUrls(session.id, pending.clientRequestId, summaries.length);
+      const receiptUrls = receipt?.attachments?.map((attachment) => attachment.url) ?? [];
+      const previews = sendPreviewUrls(
+        pending.clientRequestId,
+        summaries.map((_, index) => receiptUrls[index]),
+      );
       const base = {
         key,
         clientRequestId: pending.clientRequestId,

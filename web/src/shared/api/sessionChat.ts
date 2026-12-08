@@ -34,6 +34,8 @@ export interface SessionInputAttachmentSummary {
   filename: string;
   mime_type?: string | null;
   byte_size?: number | null;
+  /** Owner-authenticated URL of the image; 404 once it expires 24 h after the send. */
+  url?: string | null;
 }
 
 export interface QueuedInputSummary {

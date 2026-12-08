@@ -4669,6 +4669,23 @@ export interface components {
             fidelity_canary_overflowed: number;
         };
         /**
+         * InputAttachmentResponse
+         * @description One image attached to a Longhouse send.
+         */
+        InputAttachmentResponse: {
+            /** Filename */
+            filename: string;
+            /** Mime Type */
+            mime_type: string;
+            /** Byte Size */
+            byte_size: number;
+            /**
+             * Url
+             * @description Owner-authenticated URL of the image; it expires 24 h after the send (then 404)
+             */
+            url?: string | null;
+        };
+        /**
          * InputOriginResponse
          * @description Semantic origin for a transcript input linked to a Longhouse receipt.
          */
@@ -4696,8 +4713,19 @@ export interface components {
              */
             client_request_id?: string | null;
             /**
+             * Attachments
+             * @description Images attached to this send whose bytes are still kept, in upload order
+             */
+            attachments?: components["schemas"]["InputAttachmentResponse"][];
+            /**
+             * Attachment Count
+             * @description How many images the send carried; can exceed len(attachments) once the bytes expired
+             * @default 0
+             */
+            attachment_count: number;
+            /**
              * Attachment Urls
-             * @description Owner-authenticated URLs of images attached to this send, in upload order; they expire 24 h after the send
+             * @description Deprecated: the URLs of `attachments`, for iOS builds that predate it
              */
             attachment_urls?: string[];
         };
@@ -7551,6 +7579,11 @@ export interface components {
             mime_type: string;
             /** Byte Size */
             byte_size: number;
+            /**
+             * Url
+             * @description Owner-authenticated URL of the image; it expires 24 h after the send (then 404)
+             */
+            url?: string | null;
         };
         /**
          * SessionInputReceiptResponse

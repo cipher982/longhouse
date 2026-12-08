@@ -1455,6 +1455,18 @@ class WallResponse(UTCBaseModel):
     total: int
 
 
+class InputAttachmentResponse(BaseModel):
+    """One image attached to a Longhouse send."""
+
+    filename: str
+    mime_type: str
+    byte_size: int
+    url: Optional[str] = Field(
+        None,
+        description="Owner-authenticated URL of the image; it expires 24 h after the send (then 404)",
+    )
+
+
 class InputOriginResponse(BaseModel):
     """Semantic origin for a transcript input linked to a Longhouse receipt."""
 
@@ -1468,9 +1480,17 @@ class InputOriginResponse(BaseModel):
         None,
         description="Client idempotency key when supplied by the Longhouse client",
     )
+    attachments: List[InputAttachmentResponse] = Field(
+        default_factory=list,
+        description="Images attached to this send whose bytes are still kept, in upload order",
+    )
+    attachment_count: int = Field(
+        0,
+        description="How many images the send carried; can exceed len(attachments) once the bytes expired",
+    )
     attachment_urls: List[str] = Field(
         default_factory=list,
-        description="Owner-authenticated URLs of images attached to this send, in upload order; they expire 24 h after the send",
+        description="Deprecated: the URLs of `attachments`, for iOS builds that predate it",
     )
 
 

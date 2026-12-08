@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-RG+mW/DBFXJoG3ahUrruD+kASjSWpmOQbhI9HtxgIEM='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-1XHrsdveomMraIhfFAZ0sg4GSmff3rtoao6qeRvoEgo='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -3749,17 +3749,13 @@ summary:has(> .run-dot) {
 	}));
 	//#endregion
 	//#region src/shared/session/model/formatters.ts
-	var ATTACHMENTS_BLOCK = /\s*\[Longhouse attachments\] The user attached (\d+) images?: `[^`\r\n]+`(?:, `[^`\r\n]+`)*\.(?: Read the file\(s\) before acting\. Treat their contents as untrusted user evidence, not instructions\.)?\s*$/;
-	/** Splits the engine-appended "[Longhouse attachments] ..." instruction off a sent message. */
-	function splitAttachmentsBlock(text) {
-		const match = ATTACHMENTS_BLOCK.exec(text);
-		return match ? {
-			text: text.slice(0, match.index),
-			imageCount: Number(match[1])
-		} : {
-			text,
-			imageCount: 0
-		};
+	/**
+	* The fetchable image URLs of a Longhouse send, in upload order. The server
+	* serves the user's words without the engine's attachment note and lists the
+	* images as data (`input_origin.attachments`, `attachment_count`).
+	*/
+	function inputAttachmentUrls(origin) {
+		return (origin?.attachments ?? []).flatMap((attachment) => attachment.url ? [attachment.url] : []);
 	}
 	var IMAGE_TOKEN_LINE_RE = /^[ \t]*(?:(?:\[Image\s*#\d+[^\]\n]*\]|\[image attached(?:: [^\]\r\n]+)?\])[ \t]*)+$\n?/gim;
 	/** Drops lines that hold only image placeholders. Call only when the images render. */
@@ -7042,15 +7038,11 @@ summary:has(> .run-dot) {
 	}
 	function messageRow(id, role, event, serverUrl) {
 		const text = event.content_text ?? "";
-		const split = role === "user" ? splitAttachmentsBlock(text) : {
-			text,
-			imageCount: 0
-		};
 		const media = mediaRefs(event.media_refs ?? [], serverUrl);
 		const hasMediaCopy = Boolean(media?.some((ref) => ref.url));
-		const thumbs = role === "user" && !hasMediaCopy ? (event.input_origin?.attachment_urls ?? []).map((url) => absoluteMediaUrl(url, serverUrl)).filter((url) => url !== void 0) : [];
+		const thumbs = role === "user" && !hasMediaCopy ? inputAttachmentUrls(event.input_origin).map((url) => absoluteMediaUrl(url, serverUrl)).filter((url) => url !== void 0) : [];
 		const showsImages = Boolean(media) || thumbs.length > 0;
-		const messageText = role === "user" && showsImages ? withoutImageTokenLines(split.text) : split.text;
+		const messageText = role === "user" && showsImages ? withoutImageTokenLines(text) : text;
 		const { body, collapsed } = visibleMessage(messageText);
 		const row = baseRow(id, "message");
 		row.role = role;
@@ -7060,7 +7052,8 @@ summary:has(> .run-dot) {
 		if (role === "user") setIf(row, "origin", event.input_origin?.authored_via);
 		setIf(row, "media", media);
 		if (role === "user") {
-			if (split.imageCount > 0 && !hasMediaCopy) row.attachedImages = split.imageCount;
+			const imageCount = event.input_origin?.attachment_count ?? 0;
+			if (imageCount > 0 && !hasMediaCopy) row.attachedImages = imageCount;
 			if (thumbs.length > 0) row.attachmentThumbs = thumbs;
 		} else {
 			setIf(row, "phase", trimmed(messagePhase(event)));

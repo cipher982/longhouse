@@ -39,6 +39,7 @@ from zerg.services.session_input_links import input_origins_by_event
 from zerg.services.session_input_links import input_receipts_from_rows
 from zerg.services.session_input_links import served_input_receipts
 from zerg.services.session_input_links import session_input_receipts
+from zerg.services.session_input_links import split_engine_suffixes
 from zerg.services.session_provider_facts import checklist as project_checklist
 from zerg.services.session_provider_facts import goal as project_goal
 from zerg.services.session_provider_facts import last_turn
@@ -284,6 +285,34 @@ def _format_api_error_text(payload: Mapping[str, Any]) -> str:
     return f"API error: {error_text}"
 
 
+def served_user_text(
+    event: Mapping[str, object],
+    input_origin: dict[str, object] | None,
+) -> tuple[object, dict[str, object] | None]:
+    """A user row's text without what the engine appended, and its image count as data.
+
+    Stored renders keep the provider's text (raw lines are evidence); this read
+    serves the user's own words for every row, old ones included, so no client
+    parses prompt text. Text that carried an attachment block was delivered by
+    Longhouse, so the row has an input origin even when no receipt links it.
+    """
+    content_text = event.get("content_text")
+    if event.get("role") != "user" or not isinstance(content_text, str):
+        return content_text, input_origin
+    text, image_count = split_engine_suffixes(content_text)
+    if image_count == 0:
+        return text, input_origin
+    origin = (
+        dict(input_origin)
+        if input_origin
+        else {"authored_via": "longhouse", "origin": "user", "session_input_id": None, "client_request_id": None}
+    )
+    origin.setdefault("attachments", [])
+    origin.setdefault("attachment_urls", [])
+    origin["attachment_count"] = max(int(origin.get("attachment_count") or 0), image_count)
+    return text, origin
+
+
 def _event_projection(
     event: dict[str, object],
     *,
@@ -301,6 +330,7 @@ def _event_projection(
     background_tasks: BackgroundTasks | None = None,
 ) -> dict[str, object]:
     event_id = str(event["event_id"])
+    content_text, input_origin = served_user_text(event, input_origin)
     tool_call_id = str(event["tool_call_id"]) if event.get("tool_call_id") else None
     item_facts = event.get("item") if isinstance(event.get("item"), Mapping) else {}
     tool_call_state = None
@@ -395,7 +425,7 @@ def _event_projection(
             "id": event_id,
             "cursor": event["cursor"],
             "role": event["role"],
-            "content_text": event.get("content_text"),
+            "content_text": content_text,
             "interaction_kind": event.get("interaction_kind"),
             "item": event.get("item"),
             "raw_content_text": None,
@@ -2243,7 +2273,7 @@ async def read_storage_v2_event_bodies(
         return {
             "id": str(event["event_id"]),
             "cursor": token,
-            "content_text": event.get("content_text"),
+            "content_text": served_user_text(event, None)[0],
             "tool_name": event.get("tool_name"),
             "tool_input_json": event.get("tool_input_json"),
             "tool_output_text": event.get("tool_output_text"),

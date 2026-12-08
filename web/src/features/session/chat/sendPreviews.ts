@@ -31,24 +31,16 @@ export function localSendPreviews(clientRequestId: string | null | undefined): r
   return (clientRequestId && local.get(clientRequestId)) || null;
 }
 
-// The server addresses a send's uploads by one safe path segment
-// (session_input_links._SAFE_REQUEST_ID).
-const SAFE_REQUEST_ID = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
-
-/** Where the server serves image `index` of a send (24 h after the send; then 404). */
-export function serverSendPreviewUrl(sessionId: string, clientRequestId: string | null | undefined, index: number): string | null {
-  if (!clientRequestId || !SAFE_REQUEST_ID.test(clientRequestId)) return null;
-  return `/api/sessions/${encodeURIComponent(sessionId)}/input-attachments/${clientRequestId}/${index}`;
-}
-
-/** The best URL for each of a send's images: local bytes, else the server's copy. */
+/**
+ * The best URL for each of a send's images: local bytes, else the URL the
+ * server's receipt lists for it (signed, 24 h after the send; then 404).
+ */
 export function sendPreviewUrls(
-  sessionId: string,
   clientRequestId: string | null | undefined,
-  count: number,
+  serverUrls: readonly (string | null | undefined)[],
 ): (string | null)[] {
   const mine = localSendPreviews(clientRequestId);
-  return Array.from({ length: count }, (_, index) => mine?.[index] ?? serverSendPreviewUrl(sessionId, clientRequestId, index));
+  return serverUrls.map((url, index) => mine?.[index] ?? url ?? null);
 }
 
 /** Tests only. */

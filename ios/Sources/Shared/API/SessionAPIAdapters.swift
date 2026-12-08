@@ -585,6 +585,10 @@ extension APIInputOriginResponse {
             origin: origin,
             sessionInputId: sessionInputId,
             clientRequestId: clientRequestId,
+            attachments: attachments?.map {
+                SessionInputAttachment(filename: $0.filename, mimeType: $0.mimeType, byteSize: $0.byteSize, url: $0.url)
+            },
+            attachmentCount: attachmentCount,
             attachmentUrls: attachmentUrls
         )
     }

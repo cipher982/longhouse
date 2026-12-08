@@ -5,7 +5,6 @@ import {
   rememberSendPreviews,
   resetSendPreviewsForTest,
   sendPreviewUrls,
-  serverSendPreviewUrl,
 } from "../sendPreviews";
 
 describe("send previews", () => {
@@ -25,21 +24,17 @@ describe("send previews", () => {
 
   const blob = () => new Blob(["x"], { type: "image/png" });
 
-  it("uses this page's bytes first, then the server's copy", () => {
+  it("uses this page's bytes first, then the URL the receipt lists", () => {
     rememberSendPreviews("web-a", [blob()]);
-    expect(sendPreviewUrls("s1", "web-a", 2)).toEqual(["blob:1", "/api/sessions/s1/input-attachments/web-a/1"]);
-    expect(sendPreviewUrls("s1", "web-b", 1)).toEqual(["/api/sessions/s1/input-attachments/web-b/0"]);
+    expect(sendPreviewUrls("web-a", ["/u/0?mt=t", "/u/1?mt=t"])).toEqual(["blob:1", "/u/1?mt=t"]);
+    expect(sendPreviewUrls("web-b", ["/u/0?mt=t"])).toEqual(["/u/0?mt=t"]);
+    expect(sendPreviewUrls("web-c", [null])).toEqual([null]);
   });
 
   it("remembers a send once", () => {
     rememberSendPreviews("web-a", [blob()]);
     rememberSendPreviews("web-a", [blob()]);
     expect(localSendPreviews("web-a")).toEqual(["blob:1"]);
-  });
-
-  it("has no server URL for an id the server cannot address", () => {
-    expect(serverSendPreviewUrl("s1", "bad id/../x", 0)).toBeNull();
-    expect(serverSendPreviewUrl("s1", null, 0)).toBeNull();
   });
 
   it("frees the oldest send's bytes past its cap", () => {

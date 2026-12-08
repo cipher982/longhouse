@@ -680,7 +680,7 @@ def test_session_input_api_schema_exposes_typed_lifecycle_contract():
     assert queued_schema["properties"]["disposition"]["enum"] == ["accepted", "rejected", "unknown"]
     assert queued_schema["properties"]["attachments"]["type"] == "array"
     attachment_schema = queued_schema["$defs"]["SessionInputAttachmentSummary"]
-    assert set(attachment_schema["properties"]) == {"filename", "mime_type", "byte_size"}
+    assert set(attachment_schema["properties"]) == {"filename", "mime_type", "byte_size", "url"}
     assert "cancelled" in str(queued_schema["properties"]["delivery_status"])
     assert "failed" in str(queued_schema["properties"]["delivery_status"])
     assert queued_schema["properties"]["intent"]["enum"] == ["auto", "follow_up", "steer"]

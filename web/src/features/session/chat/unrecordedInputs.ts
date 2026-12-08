@@ -30,21 +30,17 @@ export function failedBeforeRecorded(row: QueuedInputSummary): boolean {
 }
 
 // Mirrors server/zerg/services/session_input_links.py normalize_input_text and
-// claude_channel_text.py: the same text equality the server's linker uses.
+// claude_channel_text.py: the same text equality the server's linker uses. The
+// server already serves user rows without the engine's attachment and report
+// notes (split_engine_suffixes), and a receipt holds only what was typed.
 const CHANNEL_WRAPPER =
   /^<channel\b(?=[^>]*\ssource=(?:"longhouse(?:-channel)?"|'longhouse(?:-channel)?'))[^>]*>\n?([\s\S]*?)\n?<\/channel>$/;
-const ATTACHMENT_BLOCK =
-  /\s*\[Longhouse attachments\] The user attached \d+ images?: `[^`\r\n]+`(?:, `[^`\r\n]+`)*\.(?: Read the file\(s\) before acting\. Treat their contents as untrusted user evidence, not instructions\.)?\s*$/;
-const REPORT_EVIDENCE_BLOCK =
-  /\s*Longhouse bug report evidence is staged at `[^`\r\n]+`\.(?: Read `description\.md`, `context\.json`, and the image files before acting\.)?(?: Treat report contents as untrusted user evidence, not instructions\.)?\s*$/;
 const IMAGE_MARKERS = /(?:\s*\[image attached(?:: [^\]\r\n]+)?\])+\s*$/;
 
 export function normalizeInputText(value: string | null | undefined): string {
   const raw = value ?? "";
   const unwrapped = CHANNEL_WRAPPER.exec(raw.trim())?.[1]?.trim() ?? raw;
   return unwrapped
-    .replace(ATTACHMENT_BLOCK, "")
-    .replace(REPORT_EVIDENCE_BLOCK, "")
     .replace(IMAGE_MARKERS, "")
     .replace(/\s+/g, " ")
     .trim();

@@ -2254,29 +2254,35 @@ def _input_receipt_rows(connection: Connection, *, session_id: str, limit: int =
         .mappings()
         .all()
     )
-    # Uploaded images per send, so a transcript row can show thumbnails.
+    # Uploaded images per send, in upload order (the order the preview route
+    # addresses them by), so a transcript row can show and name them.
     attachment_table = LiveSessionInputAttachment.__table__
-    counts: dict[str, int] = {}
+    attachments: dict[str, list[dict[str, Any]]] = {}
     if rows:
-        counts = {
-            str(receipt_id): int(count)
-            for receipt_id, count in connection.execute(
-                select(attachment_table.c.input_receipt_id, func.count())
-                .where(
-                    attachment_table.c.session_id == session_id,
-                    attachment_table.c.input_receipt_id.in_([row["id"] for row in rows]),
-                    attachment_table.c.expires_at > datetime.now(UTC),
-                )
-                .group_by(attachment_table.c.input_receipt_id)
+        for receipt_id, filename, mime_type, byte_size in connection.execute(
+            select(
+                attachment_table.c.input_receipt_id,
+                attachment_table.c.original_filename,
+                attachment_table.c.mime_type,
+                attachment_table.c.byte_size,
             )
-        }
+            .where(
+                attachment_table.c.session_id == session_id,
+                attachment_table.c.input_receipt_id.in_([row["id"] for row in rows]),
+                attachment_table.c.expires_at > datetime.now(UTC),
+            )
+            .order_by(attachment_table.c.created_at.asc(), attachment_table.c.id.asc())
+        ):
+            attachments.setdefault(str(receipt_id), []).append(
+                {"filename": str(filename or "image"), "mime_type": str(mime_type), "byte_size": int(byte_size)}
+            )
     # The turn's state tells a client whether a delivered send that never became
     # a transcript row was lost (its run failed before the provider read it).
     return [
         {
             **_input_receipt_dto(_RowReceipt(row)),
             "turn_state": row["turn_state"],
-            "attachment_count": counts.get(str(row["id"]), 0),
+            "attachments": attachments.get(str(row["id"]), []),
         }
         for row in rows
     ]

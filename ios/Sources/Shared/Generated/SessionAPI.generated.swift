@@ -643,11 +643,20 @@ struct APIEventMediaRefResponse: Codable, Hashable, Sendable {
     let originalKind: String
 }
 
+struct APIInputAttachmentResponse: Codable, Hashable, Sendable {
+    let filename: String
+    let mimeType: String
+    let byteSize: Int
+    let url: String?
+}
+
 struct APIInputOriginResponse: Codable, Hashable, Sendable {
     let authoredVia: String
     let origin: String?
     let sessionInputId: Int?
     let clientRequestId: String?
+    let attachments: [APIInputAttachmentResponse]?
+    let attachmentCount: Int?
     let attachmentUrls: [String]?
 }
 
@@ -862,6 +871,7 @@ struct APISessionInputAttachmentSummary: Codable, Hashable, Sendable {
     let filename: String
     let mimeType: String
     let byteSize: Int
+    let url: String?
 }
 
 struct APIQueuedInputSummary: Codable, Hashable, Sendable {

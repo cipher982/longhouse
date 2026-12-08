@@ -24,7 +24,7 @@ export {
   getProviderColor,
   getSessionOriginLabel,
   getTimelineMessagePreview,
-  splitAttachmentsBlock,
+  inputAttachmentUrls,
   withoutImageTokenLines,
   normalizeSessionOriginLabel,
   truncatePath, formatCompactTokens, formatTurnDuration } from "./formatters";

@@ -269,7 +269,8 @@ describe("presentTranscript user images", () => {
   const sent = {
     authored_via: "longhouse",
     client_request_id: "r1",
-    attachment_urls: ["/api/sessions/s/input-attachments/r1/0"],
+    attachments: [{ filename: "image.webp", mime_type: "image/webp", byte_size: 1, url: "/api/sessions/s/input-attachments/r1/0" }],
+    attachment_count: 1,
   } as AgentEvent["input_origin"];
   const recorded = [
     {
@@ -298,6 +299,22 @@ describe("presentTranscript user images", () => {
     });
     expect(row.media).toBeUndefined();
     expect(row.attachmentThumbs).toEqual(["https://h/api/sessions/s/input-attachments/r1/0"]);
+  });
+  it("counts a send's images from the served count once their bytes expired", () => {
+    const [row] = presentTranscript({
+      items: [
+        ev({
+          id: 1,
+          role: "user",
+          content_text: "look",
+          input_origin: { authored_via: "longhouse", attachments: [], attachment_count: 2 } as AgentEvent["input_origin"],
+        }),
+      ],
+      serverUrl: "https://h",
+    });
+    expect(row.body).toBe("look");
+    expect(row.attachedImages).toBe(2);
+    expect(row.attachmentThumbs).toBeUndefined();
   });
 });
 

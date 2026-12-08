@@ -565,7 +565,19 @@ export interface AgentEventInputOrigin {
   origin?: "user" | "wake" | null;
   session_input_id?: number | null;
   client_request_id?: string | null;
+  /** Images still kept for this send, in upload order; `url` is owner-authenticated and expires 24 h after the send. */
+  attachments?: AgentEventInputAttachment[] | null;
+  /** How many images the send carried; can exceed `attachments` once the bytes expired. */
+  attachment_count?: number | null;
+  /** Deprecated: the URLs of `attachments`, kept for iOS builds that predate it. */
   attachment_urls?: string[] | null;
+}
+
+export interface AgentEventInputAttachment {
+  filename: string;
+  mime_type: string;
+  byte_size: number;
+  url?: string | null;
 }
 
 export type AgentEventId = string | number;

@@ -37,7 +37,7 @@ import {
   getEditStat,
   getFailurePreview,
   getTimelineMessagePreview,
-  splitAttachmentsBlock,
+  inputAttachmentUrls,
   withoutImageTokenLines,
   getInteractionDisplayInfo,
   getToolDuration,
@@ -691,13 +691,13 @@ const MessageRow = memo(function MessageRow({
   livePendingAgents?: number;
 }) {
   const isUser = event.role === "user";
-  const split = isUser ? splitAttachmentsBlock(getTimelineMessagePreview(event)) : null;
+  const imageCount = (isUser && event.input_origin?.attachment_count) || 0;
   const mediaRefs = renderMedia ? mediaRefsForEvents(event) : [];
   // A provider that records the image in its own transcript (OMP, Codex)
   // gives the row a durable media copy; Longhouse's upload link is then the
   // same image a second time, so it is drawn only when no media copy exists.
   const hasMediaCopy = mediaRefs.some((ref) => ref.media_state === "present");
-  const servedAttachmentUrls = (isUser && !hasMediaCopy && event.input_origin?.attachment_urls) || [];
+  const servedAttachmentUrls = isUser && !hasMediaCopy ? inputAttachmentUrls(event.input_origin) : [];
   // This page's own send: keep drawing the bytes it already showed, so the
   // picture does not blank and reload when the echo replaces the send row.
   const localAttachmentUrls = localSendPreviews(event.input_origin?.client_request_id);
@@ -705,7 +705,8 @@ const MessageRow = memo(function MessageRow({
     servedAttachmentUrls.length > 0 && localAttachmentUrls && localAttachmentUrls.length >= servedAttachmentUrls.length
       ? localAttachmentUrls.slice(0, servedAttachmentUrls.length)
       : servedAttachmentUrls;
-  const basePreview = split && split.imageCount > 0 ? split.text.trim() : getTimelineMessagePreview(event);
+  // A send of images alone has no words of its own to show.
+  const basePreview = imageCount > 0 ? (event.content_text ?? "").trim() : getTimelineMessagePreview(event);
   const showsImages = mediaRefs.length > 0 || attachmentUrls.length > 0;
   const preview = isUser && showsImages ? withoutImageTokenLines(basePreview) : basePreview;
   const outside = isOutsideActiveContext(event);
@@ -781,8 +782,8 @@ const MessageRow = memo(function MessageRow({
         ) : (
           <PlainTextBody content={visible} />
         )}
-        {isUser && !hasMediaCopy && (attachmentUrls.length > 0 || (split?.imageCount ?? 0) > 0) ? (
-          <AttachedImages urls={attachmentUrls} count={Math.max(split?.imageCount ?? 0, attachmentUrls.length)} />
+        {isUser && !hasMediaCopy && (attachmentUrls.length > 0 || imageCount > 0) ? (
+          <AttachedImages urls={attachmentUrls} count={Math.max(imageCount, attachmentUrls.length)} />
         ) : null}
         {send?.attachments && send.attachments.length > 0 ? (
           <SendAttachments attachments={send.attachments} />

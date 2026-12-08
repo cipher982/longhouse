@@ -189,12 +189,12 @@ enum UnrecordedInputs {
     }
 
     // The server linker's text equality (session_input_links.normalize_input_text).
+    // The server serves user rows without the engine's attachment and report
+    // notes (split_engine_suffixes), and a receipt holds only what was typed.
     nonisolated(unsafe) private static let channelWrapper = try! NSRegularExpression(
         pattern: #"^<channel\b(?=[^>]*\ssource=(?:"longhouse(?:-channel)?"|'longhouse(?:-channel)?'))[^>]*>\n?([\s\S]*?)\n?</channel>\z"#
     )
     nonisolated(unsafe) private static let engineSuffixes: [NSRegularExpression] = [
-        #"\s*\[Longhouse attachments\] The user attached \d+ images?: `[^`\r\n]+`(?:, `[^`\r\n]+`)*\.(?: Read the file\(s\) before acting\. Treat their contents as untrusted user evidence, not instructions\.)?\s*\z"#,
-        #"\s*Longhouse bug report evidence is staged at `[^`\r\n]+`\.(?: Read `description\.md`, `context\.json`, and the image files before acting\.)?(?: Treat report contents as untrusted user evidence, not instructions\.)?\s*\z"#,
         #"(?:\s*\[image attached(?:: [^\]\r\n]+)?\])+\s*\z"#,
     ].map { try! NSRegularExpression(pattern: $0) }
     nonisolated(unsafe) private static let whitespace = try! NSRegularExpression(pattern: #"\s+"#)

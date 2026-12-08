@@ -323,7 +323,7 @@ class Harness {
         const form = route.request().postDataBuffer()?.toString("latin1") ?? "";
         const crid = /name="client_request_id"\r\n\r\n([^\r\n]+)/.exec(form)?.[1] ?? "missing";
         this.clientRequestId = crid;
-        const answer = postAnswer(crid, scenario.postStatus, this.image ? [{ filename: "qa.webp", mime_type: "image/webp", byte_size: 1024 }] : []);
+        const answer = postAnswer(crid, scenario.postStatus, this.image ? [{ filename: "qa.webp", mime_type: "image/webp", byte_size: 1024, url: `/api/sessions/${this.sessionId}/input-attachments/${crid}/0` }] : []);
         this.state.receipt = answer.receipt;
         this.postedAt = Date.now();
         this.note(`POST multipart answered (${scenario.postStatus})`);
@@ -412,7 +412,20 @@ class Harness {
               origin: "user",
               client_request_id: this.clientRequestId,
               session_input_id: null,
-              ...(this.image ? { attachment_urls: [`/api/sessions/${this.sessionId}/input-attachments/${this.clientRequestId}/0`] } : {}),
+              // As the server serves a send's images: data, never prompt text.
+              ...(this.image
+                ? {
+                    attachments: [
+                      {
+                        filename: "qa.webp",
+                        mime_type: "image/webp",
+                        byte_size: 1024,
+                        url: `/api/sessions/${this.sessionId}/input-attachments/${this.clientRequestId}/0`,
+                      },
+                    ],
+                    attachment_count: 1,
+                  }
+                : {}),
             },
           }
         : {}),

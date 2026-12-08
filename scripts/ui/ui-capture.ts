@@ -954,6 +954,10 @@ export async function installSceneMocks(
         await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(rows) });
         return;
       }
+      if (pathname.startsWith(`/api/sessions/${fixture.session.id}/input-attachments/`) && scene === "session-remote-image-outbox") {
+        await route.fulfill({ status: 200, contentType: "image/svg+xml", body: AGY_STATUS_SCREENSHOT_SVG });
+        return;
+      }
       if (pathname === `/api/sessions/${fixture.session.id}/inputs` && scene === "session-remote-image-outbox") {
         await route.fulfill({
           status: 200,
@@ -968,7 +972,13 @@ export async function installSceneMocks(
               status: "delivered",
               delivery_status: "delivered",
               attachments: [
-                { filename: "reference.png", mime_type: "image/png", byte_size: 123 },
+                {
+                  filename: "reference.png",
+                  mime_type: "image/png",
+                  byte_size: 123,
+                  // The receipt lists where each image is served (signed in production).
+                  url: `/api/sessions/${fixture.session.id}/input-attachments/remote-image-input/0?mt=fixture`,
+                },
               ],
               turn: {
                 turn_id: "remote-image-turn",

@@ -36,7 +36,7 @@ import { summarizeTaskStream } from "./providerNotice";
 import { collapseUnchanged, lineDiff } from "./diff";
 import { stripLegacyReasoningPrefix } from "./thoughtProse";
 import { getEditStat, formatEditStat } from "./editSummary";
-import { formatTurnDuration, splitAttachmentsBlock, withoutImageTokenLines } from "./formatters";
+import { formatTurnDuration, inputAttachmentUrls, withoutImageTokenLines } from "./formatters";
 import { flattenSubagentTree, subagentLabel, summarizeSubagents } from "./subagents";
 import {
   buildTimelineModel,
@@ -436,7 +436,6 @@ function messageRow(
   serverUrl: string | null | undefined,
 ): PresentedTranscriptItem {
   const text = event.content_text ?? "";
-  const split = role === "user" ? splitAttachmentsBlock(text) : { text, imageCount: 0 };
   const media = mediaRefs(event.media_refs ?? [], serverUrl);
   // A provider that records the image in its own transcript (OMP, Codex)
   // gives the row a durable media copy; Longhouse's upload link is then the
@@ -444,12 +443,12 @@ function messageRow(
   const hasMediaCopy = Boolean(media?.some((ref) => ref.url));
   const thumbs =
     role === "user" && !hasMediaCopy
-      ? (event.input_origin?.attachment_urls ?? [])
+      ? inputAttachmentUrls(event.input_origin)
           .map((url) => absoluteMediaUrl(url, serverUrl))
           .filter((url): url is string => url !== undefined)
       : [];
   const showsImages = Boolean(media) || thumbs.length > 0;
-  const messageText = role === "user" && showsImages ? withoutImageTokenLines(split.text) : split.text;
+  const messageText = role === "user" && showsImages ? withoutImageTokenLines(text) : text;
   const { body, collapsed } = visibleMessage(messageText);
   const row = baseRow(id, "message");
   row.role = role;
@@ -459,7 +458,8 @@ function messageRow(
   if (role === "user") setIf(row, "origin", event.input_origin?.authored_via);
   setIf(row, "media", media);
   if (role === "user") {
-    if (split.imageCount > 0 && !hasMediaCopy) row.attachedImages = split.imageCount;
+    const imageCount = event.input_origin?.attachment_count ?? 0;
+    if (imageCount > 0 && !hasMediaCopy) row.attachedImages = imageCount;
     if (thumbs.length > 0) row.attachmentThumbs = thumbs;
   } else {
     setIf(row, "phase", trimmed(messagePhase(event)));
