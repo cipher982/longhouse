@@ -19,6 +19,12 @@ Shadow has no control path, so a Shadow cell is judged on the timeline only: a t
 renders it. A provider that retries a class (``rate_limit``, ``server``, ``network``) gets the same answer on every
 retry, so the cell sees what a person sees once the provider gives up.
 
+``error_crash``: the provider dies mid-turn. The scripted model holds its reply to the first message open, and the
+cell kills (SIGKILL) every provider process working in the cell's folder while it waits. The person must see that the
+agent stopped unexpectedly, on the timeline and in the headline, never "Done"; a Console session's next message
+starts the provider again and is answered. A Helm or Shadow provider is gone with its terminal, so those cells have no
+recovery stage.
+
 Cursor has no scripted model (its CLI talks only to Cursor's servers; its cells run a fake), so its error cells are
 ``not_measurable``.
 """
@@ -27,8 +33,11 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import secrets
 import shutil
+import signal
+import sys
 import time
 from collections.abc import Callable
 from collections.abc import Sequence
@@ -52,7 +61,8 @@ from zerg.qa.terminal_truth_scenarios import build_pass
 from zerg.qa.terminal_truth_scenarios import stop_pass
 from zerg.qa.terminal_truth_verdicts import CellSpec
 
-SCENARIOS = tuple(f"error_{error}" for error in PROVIDER_ERRORS)
+CRASH = "crash"
+SCENARIOS = (*(f"error_{error}" for error in PROVIDER_ERRORS), f"error_{CRASH}")
 # What each vendor says, after the marker. The words are the vendors' own, so a provider that classifies by text
 # (Codex reads `insufficient_quota`, Claude reads "credit balance") takes the path it takes in the field.
 MESSAGES = {
@@ -63,6 +73,8 @@ MESSAGES = {
     "server": "The server had an error while processing your request. Sorry about that!",
     "network": "connection dropped",
 }
+# Long enough that the provider is still waiting on the reply when the cell kills it.
+CRASH_HOLD_S = 900.0
 MODEL_WAIT_S = 90.0  # the first message to the model answering it with the failure
 # The failure to the timeline and the headline. A class the provider retries is shown once the provider gives up, which
 # for Claude is ten retries with backoff.
@@ -105,25 +117,54 @@ NOT_MEASURABLE = {"cursor": "cursor-agent talks only to Cursor's servers; its ce
 def plan_error_cell(spec: CellSpec) -> ErrorPlan:
     nonce = secrets.token_hex(3)
     error = spec.scenario.removeprefix("error_")
-    if error not in PROVIDER_ERRORS:
+    if error not in (*PROVIDER_ERRORS, CRASH):
         raise ValueError(f"unknown provider error scenario {spec.scenario!r}")
     if spec.provider in NOT_MEASURABLE:
         return ErrorPlan(spec, nonce, error, [], not_measured=NOT_MEASURABLE[spec.provider])
     plan = ErrorPlan(spec, nonce, error, [])
     # agy appends its own context after the person's message (antigravity_scripted_lane.py).
     scope = "any_user" if spec.provider == "antigravity" else "latest"
+    failing_turn: dict[str, Any] = (
+        # Answered so slowly the provider is still waiting when it dies.
+        {"reply": f"TTNEVER{nonce} too late", "pace": {"initial_delay": CRASH_HOLD_S, "rate": 5}}
+        if error == CRASH
+        else {"error": error, "error_message": f"{plan.marker} {MESSAGES[error]}"}
+    )
     plan.turns = [
         # Newest first: the recovery request still carries the failed message in its history.
         {"id": plan.turn_id("after"), "match": f"TTAFTER{nonce}", "match_scope": scope, "reply": f"TTAFTEROK{nonce} yes"},
-        {
-            "id": plan.turn_id("fail"),
-            "match": f"TTERR{nonce}",
-            "match_scope": scope,
-            "error": error,
-            "error_message": f"{plan.marker} {MESSAGES[error]}",
-        },
+        {"id": plan.turn_id("fail"), "match": f"TTERR{nonce}", "match_scope": scope, **failing_turn},
     ]
     return plan
+
+
+def provider_processes(folder: Path, *, exclude: Sequence[str]) -> list[tuple[int, str]]:
+    """The processes working in the cell's folder, other than Longhouse's own (the launcher, the engine)."""
+
+    found: list[tuple[int, str]] = []
+    excluded = {Path(path).name for path in exclude} | {"longhouse", "longhouse-engine"}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        with contextlib.suppress(OSError):
+            if os.readlink(entry / "cwd") != str(folder):
+                continue
+            argv = [part for part in (entry / "cmdline").read_bytes().split(b"\0") if part]
+            if not argv or Path(argv[0].decode(errors="replace")).name in excluded:
+                continue
+            found.append((int(entry.name), " ".join(part.decode(errors="replace") for part in argv)[:300]))
+    return found
+
+
+def kill_provider(folder: Path, *, exclude: Sequence[str]) -> list[tuple[int, str]]:
+    """SIGKILL every provider process in the cell's folder: the provider crashed."""
+
+    killed = []
+    for pid, command in provider_processes(folder, exclude=exclude):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+            killed.append((pid, command))
+    return killed
 
 
 def _wait(predicate: Callable[[], bool], seconds: float) -> bool:
@@ -290,6 +331,12 @@ def run_error_cell_in(pas: Any, plan: ErrorPlan, *, ready_timeout: float, driver
         if not failed:
             raise RuntimeError("the first message never reached the model")
         out["model_requests"] = served([plan.turn_id("fail")])
+        if plan.error == CRASH:
+            killed = kill_provider(workspace_dir, exclude=[str(pas.engine), sys.executable])
+            out["killed"] = killed
+            checks.append(("killed", "the provider is killed mid-turn", bool(killed), f"{len(killed)} process(es): {killed}"))
+            if not killed:
+                raise RuntimeError("no provider process was working in the cell's folder")
 
         def find_session() -> bool:
             nonlocal sid
@@ -306,7 +353,7 @@ def run_error_cell_in(pas: Any, plan: ErrorPlan, *, ready_timeout: float, driver
         def failure_shown() -> bool:
             nonlocal view
             view = workspace(api, str(sid))
-            return bool(failure_rows(plan, view)) and (mode == "shadow" or shows_failure(view))
+            return bool(failure_rows(plan, view)) and (mode == "shadow" and plan.error != CRASH or shows_failure(view))
 
         shown = _wait(failure_shown, wait_s)
         out["after_failure"] = summary(view, plan)
@@ -319,7 +366,11 @@ def run_error_cell_in(pas: Any, plan: ErrorPlan, *, ready_timeout: float, driver
                 f"{len(rows)} failure row(s): {[str(r.get('content_text') or '')[:160] for r in rows]}",
             )
         )
-        if mode != "shadow":
+        # Shadow has no control path, so its headline is only judged when the provider died: a crash is not "Done".
+        judge_state = mode != "shadow" or plan.error == CRASH
+        # A provider that crashed in a terminal took the terminal with it: only Console can send again.
+        judge_recovery = mode == "console" or (mode == "helm" and plan.error != CRASH)
+        if judge_state:
             head = primary(view)
             checks.append(
                 (
@@ -329,6 +380,7 @@ def run_error_cell_in(pas: Any, plan: ErrorPlan, *, ready_timeout: float, driver
                     f"primary={head.get('key')!r} label={head.get('label')!r} tone={head.get('tone')!r}",
                 )
             )
+        if judge_recovery:
             # The provider works again: the next message is answered and the headline moves off the failure.
             if mode == "console":
                 status, body = api.post_raw(

@@ -91,6 +91,8 @@ TT_SCENARIOS = (
     "error_model",
     "error_server",
     "error_network",
+    # The provider dies mid-turn: shown as a crash, never "Done".
+    "error_crash",
 )
 KIND_SCENARIOS = ("thinking", "tool", "subagent")
 TT_PROVIDERS = ("claude", "codex", "opencode", "pi", "omp", "antigravity", "cursor")

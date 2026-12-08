@@ -102,3 +102,30 @@ def test_a_receipt_for_a_turn_the_provider_failed_says_so_in_the_providers_words
     sentence = input_failure_message(f"run_failed: {message}", provider="pi")
     assert "stopped with an error before it replied" in sentence
     assert sentence.endswith("said: the frobnicator exploded")
+
+
+def test_a_crash_cell_holds_the_reply_open_and_kills_only_the_provider(tmp_path):
+    """error_crash: the model never answers in time, and the provider (not Longhouse) is killed mid-turn."""
+
+    import subprocess
+
+    from zerg.qa.terminal_truth_provider_error import CRASH_HOLD_S
+    from zerg.qa.terminal_truth_provider_error import kill_provider
+    from zerg.qa.terminal_truth_provider_error import plan_error_cell
+    from zerg.qa.terminal_truth_verdicts import CellSpec
+
+    plan = plan_error_cell(CellSpec(provider="codex", mode="console", scenario="error_crash"))
+    failing = next(turn for turn in plan.turns if turn["id"] == plan.turn_id("fail"))
+    assert failing["pace"]["initial_delay"] == CRASH_HOLD_S and "error" not in failing
+
+    provider = subprocess.Popen(["sleep", "300"], cwd=tmp_path)
+    elsewhere = subprocess.Popen(["sleep", "300"], cwd=tmp_path.parent)
+    try:
+        killed = kill_provider(tmp_path, exclude=[])
+        assert [pid for pid, _command in killed] == [provider.pid]
+        assert provider.wait(timeout=10) == -9
+        assert elsewhere.poll() is None
+    finally:
+        for process in (provider, elsewhere):
+            process.kill()
+            process.wait()
