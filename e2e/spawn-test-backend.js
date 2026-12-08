@@ -125,6 +125,9 @@ const backend = spawn(
     `--port=${BACKEND_PORT}`,
     "--workers=1",
     "--log-level=warning",
+    // As `longhouse serve` (HTTP_KEEP_ALIVE_SECONDS): uvicorn's 5 s default
+    // reset a connection a test reused right at 5 s ("socket hang up").
+    "--timeout-keep-alive=130",
   ],
   {
     env: childEnv,

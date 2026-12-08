@@ -30,6 +30,10 @@ from zerg.services.plaintext_http import HostClass
 from zerg.services.plaintext_http import classify_host
 from zerg.services.shipper.token import normalize_zerg_url
 
+# Longer than any client or proxy keeps an idle upstream connection (Go's
+# transport and Caddy keep theirs up to two minutes).
+HTTP_KEEP_ALIVE_SECONDS = 130
+
 app = typer.Typer(help="Longhouse server commands")
 
 
@@ -907,6 +911,12 @@ def serve(
         # before SIGKILL. Writes are already drained by then; cut the streams
         # and let clients reconnect to the new process.
         timeout_graceful_shutdown=5,
+        # Uvicorn's default closes an idle keep-alive connection after 5 s. A
+        # client or proxy reusing it at that moment gets a reset instead of an
+        # answer (a producer reporting every 5 s hit it: "socket hang up"), and
+        # proxies keep upstream connections for minutes. Outlast them; the E2E
+        # backend (e2e/spawn-test-backend.js) runs with the same value.
+        timeout_keep_alive=HTTP_KEEP_ALIVE_SECONDS,
     )
 
 
