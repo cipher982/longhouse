@@ -71,26 +71,32 @@ def sock_dir():
         shutil.rmtree(path, ignore_errors=True)
 
 
-def _free_tcp_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
+def _start_uvicorn_in_thread(app, *, uds: str | None = None):
+    """Serve ``app`` from a thread on a socket bound here, before the thread starts.
 
-
-def _start_uvicorn_in_thread(app, *, host: str | None = None, port: int | None = None, uds: str | None = None):
+    A TCP port picked, released and bound again later could be taken by a
+    parallel test worker in between, and a bind error raised inside the server
+    thread only surfaced as a ten second "did not start" (CI, 2026-12-05: the
+    real error was an over-long AF_UNIX path). Binding first fails with the
+    real error at once and holds the port.
+    """
     if uds is not None:
-        config = uvicorn.Config(app, uds=uds, log_level="warning", access_log=False)
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(uds)
     else:
-        config = uvicorn.Config(app, host=host or "127.0.0.1", port=port or 0, log_level="warning", access_log=False)
-    server = uvicorn.Server(config)
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
     server.install_signal_handlers = lambda: None
-    thread = threading.Thread(target=server.run, daemon=True)
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
     thread.start()
     deadline = time.monotonic() + 10.0
-    while not server.started and time.monotonic() < deadline:
+    while not server.started and thread.is_alive() and time.monotonic() < deadline:
         time.sleep(0.02)
+    assert thread.is_alive(), "embedd uvicorn server thread exited during startup"
     assert server.started, "embedd uvicorn server did not start in time"
-    return server, thread
+    port = listener.getsockname()[1] if uds is None else None
+    return server, thread, port
 
 
 def _stop_uvicorn(server: uvicorn.Server, thread: threading.Thread) -> None:
@@ -102,7 +108,7 @@ def test_remote_embedder_unix_socket_round_trip_matches_local_exact(sock_dir: Pa
     sock_path = sock_dir / "embedd.sock"
     local = _make_stub_embedder(dims=4)
     app = create_embedd_app(local, model_name="stub-embed")
-    server, thread = _start_uvicorn_in_thread(app, uds=str(sock_path))
+    server, thread, _port = _start_uvicorn_in_thread(app, uds=str(sock_path))
     remote = RemoteEmbedder(f"unix://{sock_path}", dims=4)
     try:
         remote.load()
@@ -135,10 +141,9 @@ def test_remote_embedder_unix_socket_round_trip_matches_local_exact(sock_dir: Pa
 
 
 def test_remote_embedder_tcp_round_trip_and_503_unavailability():
-    port = _free_tcp_port()
     local = _make_stub_embedder(dims=4)
     app = create_embedd_app(local, model_name="stub-embed")
-    server, thread = _start_uvicorn_in_thread(app, host="127.0.0.1", port=port)
+    server, thread, port = _start_uvicorn_in_thread(app)
     remote = RemoteEmbedder(f"http://127.0.0.1:{port}", dims=4)
     try:
         remote.load()
@@ -259,7 +264,7 @@ async def test_env_url_initializes_remote_embedder_without_provisioning_local_mo
     sock_path = sock_dir / "embedd-env.sock"
     local = _make_stub_embedder(dims=4)
     app = create_embedd_app(local, model_name="stub-embed")
-    server, thread = _start_uvicorn_in_thread(app, uds=str(sock_path))
+    server, thread, _port = _start_uvicorn_in_thread(app, uds=str(sock_path))
 
     monkeypatch.setenv("LONGHOUSE_EMBEDDER_URL", f"unix://{sock_path}")
     monkeypatch.setattr(mod, "_embedder", None)
@@ -290,10 +295,9 @@ async def test_env_url_initializes_remote_embedder_without_provisioning_local_mo
 def test_embedd_rejects_oversized_payload_and_model_mismatch():
     from zerg.embedd.server import MAX_BODY_BYTES
 
-    port = _free_tcp_port()
     local = _make_stub_embedder(dims=4)
     app = create_embedd_app(local, model_name="expected-model-v1")
-    server, thread = _start_uvicorn_in_thread(app, host="127.0.0.1", port=port)
+    server, thread, port = _start_uvicorn_in_thread(app)
     try:
         # Declared Content-Length above MAX_BODY_BYTES is rejected immediately with 413 without reading body
         with socket.create_connection(("127.0.0.1", port), timeout=5.0) as sock:

@@ -88,8 +88,11 @@ def _stream(endpoint: str, protocol: str, text: str, *, tools: bool = False) -> 
     connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=10)
     events: list[tuple[float, dict]] = []
     try:
-        connection.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
+        # Start the clock before the request leaves: the server's schedule starts
+        # when the request arrives, and a client thread descheduled between
+        # sending and reading the clock made on-time deltas look early.
         started = time.monotonic()
+        connection.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
         response = connection.getresponse()
         assert response.status == 200
         while line := response.fp.readline():
