@@ -918,7 +918,8 @@ async def test_console_multipart_rejects_unsupported_provider(monkeypatch, tmp_p
         )
     assert excinfo.value.detail == {
         "error_code": "attachments_unsupported",
-        "message": "This session's provider does not accept image attachments",
+        "message": "The agent cannot take images in this session. Remove the image and send again.",
+        "technical_detail": "This session's provider does not accept image attachments",
         "disposition": "rejected",
         "client_request_id": "console-attach-2",
     }

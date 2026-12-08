@@ -1382,7 +1382,7 @@ final class SessionViewModel: ObservableObject {
                     }()
                     // The server's verdict after waiting for an echo; a later
                     // echo still settles it as delivered.
-                    let noAnswer = terminalStatus == "failed" && Self.isNoAnswerError(receipt.error)
+                    let noAnswer = terminalStatus == "failed" && Self.isNoAnswerError(receipt.errorCode ?? receipt.error)
                     let cancelled = !stoppedAfterDelivery
                         && (terminalStatus == "cancelled" || turnState == "cancelled")
                     let terminalFailure = cancelled || (
@@ -1410,9 +1410,9 @@ final class SessionViewModel: ObservableObject {
                     if cancelled {
                         lastError = "This input was cancelled before completion."
                     } else if noAnswer {
-                        lastError = receipt.error
+                        lastError = receipt.displayError
                     } else if terminalFailure {
-                        lastError = receipt.error ?? "The turn did not complete."
+                        lastError = receipt.displayError ?? "The turn did not complete."
                     } else {
                         lastError = nil
                     }
@@ -1438,7 +1438,7 @@ final class SessionViewModel: ObservableObject {
                         turnId: receipt.turn?.turnId,
                         runId: receipt.turn?.runId,
                         deliveryStatus: receipt.deliveryStatus,
-                        lastError: receipt.error ?? "The server rejected this input."
+                        lastError: receipt.displayError ?? "The server rejected this input."
                     )
                 case .unknown:
                     // Still pending; the next poll asks again.

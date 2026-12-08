@@ -55,6 +55,8 @@ from zerg.services.console_turns import create_branch_with_first_turn
 from zerg.services.console_turns import enqueue_catalog_console_turn
 from zerg.services.console_turns import interrupt_console_turn
 from zerg.services.input_attachments_support import attachments_supported
+from zerg.services.input_failure_copy import input_failure_code
+from zerg.services.input_failure_copy import input_failure_sentence
 from zerg.services.live_archive_outbox import project_session_input_receipt_to_archive
 from zerg.services.live_catalog_launch import resolve_console_effort
 from zerg.services.live_control_catalog import ANTIGRAVITY_DURABLE_SEND_CLAIM_WAIT_SECS
@@ -66,6 +68,7 @@ from zerg.services.live_session_inputs import cancel_live_queued_receipt_catalog
 from zerg.services.live_session_inputs import list_recent_live_input_receipts_catalog
 from zerg.services.live_session_inputs import load_live_input_receipt_by_client_request
 from zerg.services.live_session_inputs import record_live_input_receipt_best_effort
+from zerg.services.live_session_inputs import withdraw_refused_steer_receipt_catalog
 from zerg.services.machine_control_channel import capability_ready
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
 from zerg.services.machines_directory import note_provider_launched
@@ -546,7 +549,15 @@ class QueuedInputSummary(BaseModel):
         None,
         description="Delivery lifecycle; this does not change operation disposition.",
     )
-    last_error: str | None = None
+    last_error: str | None = Field(
+        None,
+        description="The stored failure, `<code>: <detail>`. For logic and debugging; show `last_error_message` to people.",
+    )
+    last_error_code: str | None = Field(None, description="The failure's code (`turn_ended`, `delivery_unknown`, ...).")
+    last_error_message: str | None = Field(
+        None,
+        description="One plain sentence for a person: what happened to this message and what to do. Clients render it verbatim.",
+    )
     created_at: datetime | None = None
     attachments: list[SessionInputAttachmentSummary] = Field(default_factory=list)
     turn: "ConsoleTurnReceiptResponse | None" = None
@@ -1777,6 +1788,7 @@ async def get_session_lock_status(
 
 def _live_queued_summary(receipt: LiveInputReceiptSnapshot) -> QueuedInputSummary:
     last_error = None
+    reason = None
     if receipt.error_json:
         try:
             payload = json.loads(receipt.error_json)
@@ -1784,8 +1796,14 @@ def _live_queued_summary(receipt: LiveInputReceiptSnapshot) -> QueuedInputSummar
                 code = str(payload.get("code") or "").strip()
                 message = str(payload.get("message") or "").strip()
                 last_error = f"{code}: {message}" if code and message else (message or code or None)
+                reason = str(payload.get("reason") or "").strip() or None
         except Exception:
             last_error = receipt.error_json
+    last_error_code = None
+    if last_error is not None:
+        # A stored `reason` (delivery_expired, max_delivery_attempts) is more
+        # exact than the message it rides with; `transient` names no outcome.
+        last_error_code = input_failure_code(reason if reason and reason != "transient" else last_error) or input_failure_code(last_error)
     return QueuedInputSummary(
         id=receipt.archive_session_input_id,
         live_input_id=receipt.id,
@@ -1798,6 +1816,8 @@ def _live_queued_summary(receipt: LiveInputReceiptSnapshot) -> QueuedInputSummar
         disposition="accepted",
         delivery_status=receipt.status,
         last_error=last_error,
+        last_error_code=last_error_code,
+        last_error_message=(input_failure_sentence(last_error_code, provider=receipt.provider) if last_error is not None else None),
         created_at=receipt.created_at,
         attachments=[
             SessionInputAttachmentSummary(
@@ -1875,12 +1895,18 @@ def _input_error_detail(
     live_input_id: str | None = None,
     turn: ConsoleTurnReceiptResponse | None = None,
     code_key: str = "error_code",
+    provider: str | None = None,
 ) -> dict[str, Any]:
+    # `message` is what a person reads (web and iOS show it verbatim); the layer
+    # that failed keeps its own words in `technical_detail` for logs and the CLI.
+    plain = input_failure_sentence(error_code, provider=provider)
     detail: dict[str, Any] = {
         code_key: error_code,
-        "message": message,
+        "message": plain,
         "disposition": disposition,
     }
+    if message and message != plain:
+        detail["technical_detail"] = message
     if delivery_status is not None:
         detail["delivery_status"] = delivery_status
     if client_request_id is not None:
@@ -1935,6 +1961,12 @@ def _augment_receipt_error(
     delivery_status: str | None = None,
 ) -> dict[str, Any]:
     detail = dict(payload) if isinstance(payload, dict) else {"message": str(payload)}
+    code = detail.get("error_code")
+    if isinstance(code, str) and code:
+        plain = input_failure_sentence(code)
+        if detail.get("message") and detail["message"] != plain:
+            detail.setdefault("technical_detail", detail["message"])
+        detail["message"] = plain
     detail.setdefault("disposition", disposition)
     detail.setdefault("client_request_id", client_request_id)
     detail.setdefault("live_input_id", live_input_id)
@@ -2406,6 +2438,7 @@ async def _retry_runtime_draining_catalog_input(
                 receipt_id=existing.id,
                 delivery_request_id=delivery_request_id,
                 error=str(result.error or "steer failed"),
+                error_code=_steer_refusal_code(result),
             )
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -2462,6 +2495,7 @@ async def _retry_runtime_draining_catalog_input(
                 receipt_id=existing.id,
                 delivery_request_id=delivery_request_id,
                 error=error,
+                error_code=str(payload.get("error_code") or "send_failed"),
             )
             raise HTTPException(
                 status_code=dispatch_response.status_code,
@@ -2517,9 +2551,14 @@ async def _finish_catalog_input_receipt(
     receipt_id: str,
     delivery_request_id: str,
     error: str | None = None,
+    error_code: str | None = None,
     status_value: str | None = None,
     durable_event_id: str | None = None,
 ) -> None:
+    # Stored as `<code>: <detail>` so every reader (the served receipt's
+    # `last_error_code`, the sentence a person reads) recovers the code.
+    if error is not None and error_code and input_failure_code(error) is None:
+        error = f"{error_code}: {error}"
     await finish_input_receipt(
         receipt_id=receipt_id,
         delivery_request_id=delivery_request_id,
@@ -2630,6 +2669,7 @@ async def _dispatch_provider_native_send(
             receipt_id=receipt_id,
             delivery_request_id=delivery_request_id,
             error=error,
+            error_code=failure_code,
         )
         await session_lock_manager.release(lock_scope_id, delivery_request_id)
         if attachments:
@@ -2962,27 +3002,46 @@ async def _steer_console_session_input(
                 live_input_id=receipt_id,
             ),
         )
-    await _finish_catalog_input_receipt(receipt_id=receipt_id, delivery_request_id=delivery_request_id, error=message)
-    if attachments:
-        await delete_input_uploads(owner_id=owner_id, session_id=source_session.id, receipt_id=receipt_id)
     # The turn finished between the check and the adapter: the client offers
     # "Follow up instead" for exactly this code.
     ended = code in {"turn_ended", "turn_not_steerable"}
     if ended and starts_turn_instead:
         # `auto` was "now", and now there is no turn to enter: start one. The
-        # steer receipt keeps its own identity, failed with turn_ended (which
-        # clients already hide), so the turn takes a derived one.
+        # sender wrote one message, so it keeps one receipt under its own
+        # client_request_id: the refused steer's receipt (nothing reached the
+        # provider) is withdrawn and the turn takes the id. A receipt left
+        # behind showed the sender "Not delivered" beside the turn its words
+        # started (hosted stranger run, 2026-12-08).
+        if attachments:
+            await delete_input_uploads(owner_id=owner_id, session_id=source_session.id, receipt_id=receipt_id)
+        try:
+            withdrawn = await withdraw_refused_steer_receipt_catalog(
+                session_id=source_session.id, receipt_id=receipt_id, delivery_request_id=delivery_request_id
+            )
+        except Exception:  # noqa: BLE001 - a slow catalog falls back to a derived id, never a lost message
+            logger.warning("could not withdraw refused steer receipt %s", receipt_id, exc_info=True)
+            withdrawn = False
+        if withdrawn:
+            return await _enqueue_console_turn_input(source_session=source_session, owner_id=owner_id, body=body, uploads=uploads)
+        await _finish_catalog_input_receipt(receipt_id=receipt_id, delivery_request_id=delivery_request_id, error="turn_ended")
         turn_body = body.model_copy(update={"client_request_id": f"{client_request_id[:58]}~turn"})
         return await _enqueue_console_turn_input(source_session=source_session, owner_id=owner_id, body=turn_body, uploads=uploads)
+    stored_code = "turn_ended" if ended else code
+    await _finish_catalog_input_receipt(
+        receipt_id=receipt_id, delivery_request_id=delivery_request_id, error=f"{stored_code}: {message}"[:500]
+    )
+    if attachments:
+        await delete_input_uploads(owner_id=owner_id, session_id=source_session.id, receipt_id=receipt_id)
     raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
         detail=_input_error_detail(
-            "turn_ended" if ended else code,
-            "The turn ended before your update arrived; nothing was sent." if ended else message,
+            stored_code,
+            message,
             disposition="accepted",
             delivery_status="failed",
             client_request_id=client_request_id,
             live_input_id=receipt_id,
+            provider=target.provider,
         )
         | {"retry_with_intent": INPUT_INTENT_FOLLOW_UP},
     )
@@ -3555,6 +3614,7 @@ async def _create_catalog_session_input_response(
                         receipt_id=receipt_id,
                         delivery_request_id=delivery_request_id,
                         error=str(result.error or "steer failed"),
+                        error_code=_steer_refusal_code(result),
                     )
                     receipt_settled = True
                     await discard_images()
@@ -3588,7 +3648,7 @@ async def _create_catalog_session_input_response(
                     await session_lock_manager.release(lock_scope_id, delivery_request_id)
                     lock_needs_cleanup = False
                     await _finish_catalog_input_receipt(
-                        receipt_id=receipt_id, delivery_request_id=delivery_request_id, error="dispatch rejected"
+                        receipt_id=receipt_id, delivery_request_id=delivery_request_id, error="send_failed: dispatch rejected"
                     )
                     receipt_settled = True
                     await discard_images()
@@ -3722,6 +3782,7 @@ async def _create_catalog_session_input_response(
                         receipt_id=receipt_id,
                         delivery_request_id=delivery_request_id,
                         error=error,
+                        error_code=str(payload.get("error_code") or "send_failed"),
                     )
                     receipt_settled = True
                     await discard_images()

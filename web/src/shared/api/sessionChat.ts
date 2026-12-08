@@ -47,7 +47,11 @@ export interface QueuedInputSummary {
   status: SessionInputStatus;
   disposition?: InputDisposition;
   delivery_status?: SessionInputStatus | null;
+  /** The stored failure, `<code>: <detail>`: for logic and debugging. */
   last_error?: string | null;
+  last_error_code?: string | null;
+  /** The server's plain sentence for a person: show this, never `last_error`. */
+  last_error_message?: string | null;
   created_at?: string | null;
   attachments?: SessionInputAttachmentSummary[] | null;
   turn?: ConsoleTurnReceipt | null;

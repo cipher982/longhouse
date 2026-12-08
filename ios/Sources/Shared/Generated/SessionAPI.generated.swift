@@ -874,6 +874,8 @@ struct APIQueuedInputSummary: Codable, Hashable, Sendable {
     let disposition: String?
     let deliveryStatus: String?
     let lastError: String?
+    let lastErrorCode: String?
+    let lastErrorMessage: String?
     let createdAt: String?
     let attachments: [APISessionInputAttachmentSummary]?
     let turn: APIConsoleTurnReceiptResponse?

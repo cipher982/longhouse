@@ -618,6 +618,47 @@ struct LonghouseAPITests {
     }
 
     @Test
+    func exactReceiptLookupShowsTheServerSentenceNotTheStoredCode() async throws {
+        let stored = "steer_failed: Codex Console turn 5677f350 did not take the steer: app-server closed"
+        let sentence = "Codex did not take this message. Send it again; if it keeps failing, check the session on its machine."
+        APIRequestMockURLProtocol.handler = { request in
+            let payload = """
+            [{
+              "client_request_id": "plain-request-1",
+              "intent": "steer",
+              "status": "failed",
+              "last_error": "\(stored)",
+              "last_error_code": "steer_failed",
+              "last_error_message": "\(sentence)"
+            }]
+            """
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (response, Data(payload.utf8))
+        }
+        defer { APIRequestMockURLProtocol.handler = nil }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [APIRequestMockURLProtocol.self]
+        let api = LonghouseAPI(
+            baseURL: try #require(URL(string: "https://demo.longhouse.ai")),
+            allowsAuthRefresh: false,
+            urlSession: URLSession(configuration: configuration)
+        )
+        let receipt = try #require(
+            try await api.sessionInputReceipt(id: "session-1", clientRequestId: "plain-request-1")
+        )
+
+        #expect(receipt.error == stored)
+        #expect(receipt.errorCode == "steer_failed")
+        #expect(receipt.displayError == sentence)
+    }
+
+    @Test
     func reportTurnCarriesReportAndIdempotencyIdentitiesAcrossRetry() async throws {
         let capture = APIRequestCapture()
         APIRequestMockURLProtocol.handler = { request in

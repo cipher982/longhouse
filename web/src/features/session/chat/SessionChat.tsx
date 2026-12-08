@@ -644,6 +644,30 @@ function inputErrorCode(error?: string | null): string | null {
   return normalized.split(":", 1)[0].trim();
 }
 
+type ReceiptFailure = {
+  last_error?: string | null;
+  last_error_code?: string | null;
+  last_error_message?: string | null;
+};
+
+// What a person reads about a failed send: the server's own sentence
+// (`last_error_message`). `last_error` is the stored `<code>: <detail>`,
+// kept for logic and as a fallback for a server that predates the sentence.
+function receiptFailureText(row?: ReceiptFailure | null): string | null {
+  return row?.last_error_message || row?.last_error || null;
+}
+
+function receiptFailureCode(row?: ReceiptFailure | null): string | null {
+  return row?.last_error_code ?? inputErrorCode(row?.last_error);
+}
+
+// A steer the provider refused because its turn had ended: the client offers
+// "Follow up instead" (or the server already started a turn with the words),
+// so the refused steer is never shown as a failure of its own.
+function isEndedTurnSteer(row?: (ReceiptFailure & { intent?: string | null }) | null): boolean {
+  return row?.intent === "steer" && receiptFailureCode(row) === "turn_ended";
+}
+
 function hasRuntimeDrainingError(error?: string | null): boolean {
   return inputErrorCode(error) === "runtime_draining";
 }
@@ -1531,7 +1555,7 @@ export function SessionChat({
               receipt.live_input_id ?? pending.serverLiveInputId,
             phase: "unknown",
             deliveryStatus: receipt.status,
-            detail: receipt.last_error,
+            detail: receiptFailureText(receipt),
           };
         }
         if (
@@ -1572,7 +1596,7 @@ export function SessionChat({
               receipt.live_input_id ?? pending.serverLiveInputId,
             deliveryStatus: receipt.status ?? turnState,
             detail:
-              receipt.last_error ||
+              receiptFailureText(receipt) ||
               (receipt.status === "cancelled" || turnState === "cancelled"
                 ? "Input was cancelled before completion."
                 : "Input delivery failed."),
@@ -1633,7 +1657,7 @@ export function SessionChat({
         row.turn?.origin !== "wake" &&
         !(row.client_request_id && pendingInputIds.has(row.client_request_id)) &&
         !(row.client_request_id && dismissedInputIds.has(row.client_request_id)) &&
-        !(row.intent === "steer" && row.last_error === "turn_ended") &&
+        !isEndedTurnSteer(row) &&
         !inTranscript(row),
     ).length >= 5;
   // Offer an explicit "Follow up instead" fallback instead of silently remapping
@@ -1845,7 +1869,7 @@ export function SessionChat({
                     serverLiveInputId:
                       receipt.live_input_id ?? pending.serverLiveInputId,
                     deliveryStatus: receipt.status,
-                    detail: receipt.last_error,
+                    detail: receiptFailureText(receipt),
                   }
                 : pending,
             ),
@@ -1867,7 +1891,7 @@ export function SessionChat({
           turnState === "cancelled";
         if (terminalFailure) {
           const detail =
-            receipt.last_error ||
+            receiptFailureText(receipt) ||
             (receipt.status === "cancelled" || turnState === "cancelled"
               ? "Input was cancelled before completion."
               : "Input delivery failed.");
@@ -1925,7 +1949,7 @@ export function SessionChat({
                   serverInputId: receipt.id ?? pending.serverInputId,
                   serverLiveInputId:
                     receipt.live_input_id ?? pending.serverLiveInputId,
-                  detail: receipt.last_error,
+                  detail: receiptFailureText(receipt),
                 }
               : pending,
           ),
@@ -2017,7 +2041,7 @@ export function SessionChat({
           (result.outcome === "unknown" ? "unknown" : "accepted");
         if (disposition === "rejected") {
           return setRejected(
-            receipt?.last_error || "Input was rejected before delivery.",
+            receiptFailureText(receipt) || "Input was rejected before delivery.",
           );
         }
         if (disposition === "unknown") {
@@ -2890,6 +2914,7 @@ export function SessionChat({
       if (
         (inTranscript(row) && !transcriptBehind && !(bridgeEndsAt != null && now < bridgeEndsAt)) ||
         shownByTranscript.has(row) ||
+        isEndedTurnSteer(row) ||
         (clientRequestId &&
           (pendingIds.has(clientRequestId) || dismissedReceipts.has(clientRequestId)))
       ) {
@@ -3032,7 +3057,7 @@ export function SessionChat({
           text: row.text,
           attachments,
           state: "failed",
-          detail: row.last_error || "Input was cancelled before completion.",
+          detail: receiptFailureText(row) || "Input was cancelled before completion.",
           actions:
             failedReceiptActions.length > 0 ? failedReceiptActions : undefined,
         });

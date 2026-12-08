@@ -479,6 +479,8 @@ struct LonghouseAPI: Sendable {
         let error = (record["error"] as? String)
             ?? (record["last_error"] as? String)
             ?? (record["message"] as? String)
+        let errorCode = record["last_error_code"] as? String
+        let errorMessage = record["last_error_message"] as? String
         let inputId = (record["input_id"] as? Int)
             ?? (record["id"] as? Int)
         let liveInputId = (record["live_input_id"] as? String)
@@ -519,7 +521,9 @@ struct LonghouseAPI: Sendable {
             turn: turn,
             eventId: eventId,
             createdAt: createdAt,
-            error: error
+            error: error,
+            errorCode: errorCode,
+            errorMessage: errorMessage
         )
     }
 

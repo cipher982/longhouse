@@ -55,8 +55,24 @@ struct QueuedInputSummary: Codable, Sendable, Identifiable {
     let text: String
     let intent: SessionInputIntent
     let status: SessionInputStatus
+    /// The stored failure, `<code>: <detail>`: for logic, never shown.
     let lastError: String?
+    let lastErrorCode: String?
+    /// The server's plain sentence for a person; show this.
+    let lastErrorMessage: String?
     let createdAt: String?
+
+    /// A steer refused because its turn had ended is never a failure of its
+    /// own: the server started a turn with the words, or the user chose.
+    var isEndedTurnSteer: Bool {
+        intent == .steer && (lastErrorCode ?? Self.code(of: lastError)) == "turn_ended"
+    }
+
+    static func code(of stored: String?) -> String? {
+        guard let stored else { return nil }
+        return stored.split(separator: ":", maxSplits: 1).first
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+    }
 
     enum CodingKeys: String, CodingKey {
         case archiveInputId = "id"
@@ -66,6 +82,8 @@ struct QueuedInputSummary: Codable, Sendable, Identifiable {
         case intent
         case status
         case lastError
+        case lastErrorCode
+        case lastErrorMessage
         case createdAt
     }
 
@@ -77,6 +95,8 @@ struct QueuedInputSummary: Codable, Sendable, Identifiable {
         intent: SessionInputIntent,
         status: SessionInputStatus,
         lastError: String?,
+        lastErrorCode: String? = nil,
+        lastErrorMessage: String? = nil,
         createdAt: String?
     ) {
         self.archiveInputId = id
@@ -86,6 +106,8 @@ struct QueuedInputSummary: Codable, Sendable, Identifiable {
         self.intent = intent
         self.status = status
         self.lastError = lastError
+        self.lastErrorCode = lastErrorCode
+        self.lastErrorMessage = lastErrorMessage
         self.createdAt = createdAt
     }
 }
@@ -166,7 +188,7 @@ struct SessionInputResponse: Codable, Sendable {
 
     var visibleFailedInputCount: Int {
         queued.filter { row in
-            row.status == .failed && !(row.intent == .steer && row.lastError == "turn_ended")
+            row.status == .failed && !row.isEndedTurnSteer
         }.count
     }
 
@@ -178,7 +200,7 @@ struct SessionInputResponse: Codable, Sendable {
     func visibleFailedInputCount(ownClientRequestIds: Set<String>) -> Int {
         queued.filter { row in
             row.status == .failed
-                && !(row.intent == .steer && row.lastError == "turn_ended")
+                && !row.isEndedTurnSteer
                 && !QueuedInputIndicator.isFromAnotherSender(row.clientRequestId, ownClientRequestIds: ownClientRequestIds)
         }.count
     }
@@ -311,7 +333,14 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
     let turn: ConsoleTurnReceipt?
     let eventId: String?
     let createdAt: String?
+    /// The stored failure, `<code>: <detail>`: for logic, never shown.
     let error: String?
+    let errorCode: String?
+    /// The server's plain sentence for a person; show this.
+    let errorMessage: String?
+
+    /// What the composer shows for this receipt's failure.
+    var displayError: String? { errorMessage ?? error }
 
     init(
         clientRequestId: String,
@@ -324,7 +353,9 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         turn: ConsoleTurnReceipt? = nil,
         eventId: String? = nil,
         createdAt: String? = nil,
-        error: String? = nil
+        error: String? = nil,
+        errorCode: String? = nil,
+        errorMessage: String? = nil
     ) {
         self.clientRequestId = clientRequestId
         self.intent = intent
@@ -337,6 +368,8 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         self.eventId = eventId
         self.createdAt = createdAt
         self.error = error
+        self.errorCode = errorCode
+        self.errorMessage = errorMessage
     }
     private enum CodingKeys: String, CodingKey {
         case clientRequestId
@@ -350,6 +383,8 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         case eventId
         case createdAt
         case error
+        case errorCode
+        case errorMessage
     }
 
     init(from decoder: Decoder) throws {
@@ -372,7 +407,9 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
             turn: try container.decodeIfPresent(ConsoleTurnReceipt.self, forKey: .turn),
             eventId: try container.decodeIfPresent(String.self, forKey: .eventId),
             createdAt: try container.decodeIfPresent(String.self, forKey: .createdAt),
-            error: error
+            error: error,
+            errorCode: try container.decodeIfPresent(String.self, forKey: .errorCode),
+            errorMessage: try container.decodeIfPresent(String.self, forKey: .errorMessage)
         )
     }
 }

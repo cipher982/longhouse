@@ -704,6 +704,8 @@ extension APIQueuedInputSummary {
             intent: SessionInputIntent(rawValue: intent) ?? .auto,
             status: SessionInputStatus(rawValue: status) ?? .queued,
             lastError: lastError,
+            lastErrorCode: lastErrorCode,
+            lastErrorMessage: lastErrorMessage,
             createdAt: createdAt
         )
     }

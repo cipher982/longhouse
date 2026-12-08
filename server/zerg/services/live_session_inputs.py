@@ -911,6 +911,27 @@ async def list_recent_live_input_receipts_catalog(
         return None
 
 
+async def withdraw_refused_steer_receipt_catalog(
+    *,
+    session_id: UUID | str,
+    receipt_id: str,
+    delivery_request_id: str,
+) -> bool:
+    """Drop an `auto` steer's receipt so the turn it becomes can take its client_request_id."""
+
+    from zerg.services.catalogd_supervisor import get_catalogd_client
+
+    catalogd = get_catalogd_client()
+    if catalogd is None:
+        return False
+    result = await catalogd.call(
+        "session.input.steer.withdraw.v2",
+        {"session_id": str(session_id), "receipt_id": str(receipt_id), "delivery_request_id": delivery_request_id},
+        timeout_seconds=1.0,
+    )
+    return result.get("withdrawn") is True
+
+
 async def cancel_live_queued_receipt_catalog(
     *,
     session_id: UUID | str,

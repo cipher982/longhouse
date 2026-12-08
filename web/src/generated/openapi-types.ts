@@ -6216,8 +6216,21 @@ export interface components {
              * @description Delivery lifecycle; this does not change operation disposition.
              */
             delivery_status?: ("queued" | "delivering" | "delivered" | "cancelled" | "failed") | null;
-            /** Last Error */
+            /**
+             * Last Error
+             * @description The stored failure, `<code>: <detail>`. For logic and debugging; show `last_error_message` to people.
+             */
             last_error?: string | null;
+            /**
+             * Last Error Code
+             * @description The failure's code (`turn_ended`, `delivery_unknown`, ...).
+             */
+            last_error_code?: string | null;
+            /**
+             * Last Error Message
+             * @description One plain sentence for a person: what happened to this message and what to do. Clients render it verbatim.
+             */
+            last_error_message?: string | null;
             /** Created At */
             created_at?: string | null;
             /** Attachments */

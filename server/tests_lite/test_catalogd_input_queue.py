@@ -1319,3 +1319,43 @@ async def test_a_restarting_runtime_requeues_the_drained_send(monkeypatch):
     assert observed["requeued"] == "r-4"
     # requeue_live_receipt failed it at the deadline, and the result says so.
     assert result.reason == "dispatch_failed"
+
+
+def test_withdraw_drops_only_a_delivering_steer_of_that_delivery(tmp_path):
+    """An `auto` steer refused because its turn ended gives its client_request_id to the turn it becomes."""
+
+    engine = create_catalog_engine(tmp_path / "withdraw-steer.db")
+    initialize_catalog_schema(engine)
+    session_id, receipt_id = _seed_queue(engine, client_request_id="auto-1")
+    store = CatalogStore(engine)
+    try:
+        with Session(engine) as db:
+            receipt = db.get(LiveSessionInputReceipt, receipt_id)
+            receipt.intent = "steer"
+            receipt.status = "delivering"
+            receipt.delivery_request_id = "delivery-1"
+            db.commit()
+
+        # Another delivery's request, or a settled receipt, is never dropped.
+        assert (
+            store.withdraw_refused_steer_receipt(session_id=str(session_id), receipt_id=receipt_id, delivery_request_id="delivery-2")[
+                "withdrawn"
+            ]
+            is False
+        )
+        assert (
+            store.withdraw_refused_steer_receipt(session_id=str(session_id), receipt_id=receipt_id, delivery_request_id="delivery-1")[
+                "withdrawn"
+            ]
+            is True
+        )
+        with Session(engine) as db:
+            assert db.get(LiveSessionInputReceipt, receipt_id) is None
+        assert (
+            store.withdraw_refused_steer_receipt(session_id=str(session_id), receipt_id=receipt_id, delivery_request_id="delivery-1")[
+                "withdrawn"
+            ]
+            is False
+        )
+    finally:
+        engine.dispose()

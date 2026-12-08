@@ -837,14 +837,19 @@ def test_console_input_idempotency_conflict_is_structured_409(monkeypatch):
 
     assert raised.value.status_code == 409
     assert raised.value.detail["error_code"] == "idempotency_conflict"
-    assert raised.value.detail["message"] == "client_request_id was reused with different text"
+    assert raised.value.detail["technical_detail"] == "client_request_id was reused with different text"
+    assert raised.value.detail["message"].startswith("A different message was already sent")
     assert raised.value.detail["disposition"] == "unknown"
     assert raised.value.detail["client_request_id"] == "console-conflict-1"
 
 
-def _patch_console_auto(monkeypatch, *, steer_failure=None):
+def _patch_console_auto(monkeypatch, *, steer_failure=None, withdraw=True):
     """Wire `auto` on a Console session to a running turn whose adapter answers with ``steer_failure``."""
-    calls: dict = {"enqueued": []}
+    calls: dict = {"enqueued": [], "withdrawn": []}
+
+    async def withdraw_steer(**kwargs):
+        calls["withdrawn"].append(kwargs["receipt_id"])
+        return withdraw
 
     async def no_receipt(**_kwargs):
         return None
@@ -874,6 +879,7 @@ def _patch_console_auto(monkeypatch, *, steer_failure=None):
     monkeypatch.setattr("zerg.routers.session_chat._record_input_receipt", record)
     monkeypatch.setattr("zerg.routers.session_chat._finish_catalog_input_receipt", finish)
     monkeypatch.setattr("zerg.routers.session_chat.enqueue_catalog_console_turn", enqueue)
+    monkeypatch.setattr("zerg.routers.session_chat.withdraw_refused_steer_receipt_catalog", withdraw_steer)
     return calls
 
 
@@ -914,7 +920,81 @@ def test_console_auto_whose_turn_ended_first_starts_a_turn(monkeypatch):
     )
 
     assert response.turn is not None and response.turn.state == "starting"
-    assert calls["enqueued"] == ["console-auto-2~turn"]
+    # One message, one receipt: the refused steer's receipt is withdrawn and the
+    # turn keeps the sender's own id, so no "Not delivered" row stands beside it.
+    assert calls["withdrawn"] == ["receipt-1"]
+    assert calls["enqueued"] == ["console-auto-2"]
+    assert "finished" not in calls
+
+
+def test_console_auto_refused_as_not_steerable_starts_a_turn_under_its_own_id(monkeypatch):
+    """The 2026-12-08 hosted stranger run: Codex answered turn_not_steerable and the phone showed raw engine text."""
+    from zerg.routers.session_chat import SessionInputRequest
+    from zerg.routers.session_chat import _create_catalog_session_input_response
+
+    calls = _patch_console_auto(
+        monkeypatch,
+        steer_failure=("turn_not_steerable", "Codex Console turn 5677f350 did not take the steer: turn_not_steerable"),
+    )
+    response = asyncio.run(
+        _create_catalog_session_input_response(
+            source_session=SimpleNamespace(id=uuid4(), command_family="console_turn"),
+            owner_id=1,
+            body=SessionInputRequest(text="Reply with STEERED", intent="auto", client_request_id="console-auto-3"),
+            db=None,
+        )
+    )
+
+    assert response.turn is not None
+    assert calls["enqueued"] == ["console-auto-3"]
+
+
+def test_console_auto_falls_back_to_a_derived_id_when_the_steer_cannot_be_withdrawn(monkeypatch):
+    from zerg.routers.session_chat import SessionInputRequest
+    from zerg.routers.session_chat import _create_catalog_session_input_response
+
+    calls = _patch_console_auto(monkeypatch, steer_failure=("turn_ended", "gone"), withdraw=False)
+    asyncio.run(
+        _create_catalog_session_input_response(
+            source_session=SimpleNamespace(id=uuid4(), command_family="console_turn"),
+            owner_id=1,
+            body=SessionInputRequest(text="late", intent="auto", client_request_id="console-auto-4"),
+            db=None,
+        )
+    )
+
+    # Clients hide a steer that failed with exactly `turn_ended`.
+    assert calls["finished"]["error"] == "turn_ended"
+    assert calls["enqueued"] == ["console-auto-4~turn"]
+
+
+def test_console_explicit_steer_refusal_is_a_plain_sentence(monkeypatch):
+    from fastapi import HTTPException
+
+    from zerg.routers.session_chat import SessionInputRequest
+    from zerg.routers.session_chat import _create_catalog_session_input_response
+
+    calls = _patch_console_auto(
+        monkeypatch,
+        steer_failure=("turn_not_steerable", "Codex Console turn 5677f350 did not take the steer: turn_not_steerable"),
+    )
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(
+            _create_catalog_session_input_response(
+                source_session=SimpleNamespace(id=uuid4(), command_family="console_turn"),
+                owner_id=1,
+                body=SessionInputRequest(text="now", intent="steer", client_request_id="console-steer-1"),
+                db=None,
+            )
+        )
+
+    detail = raised.value.detail
+    assert detail["error_code"] == "turn_ended"
+    assert "5677f350" not in detail["message"] and "turn_not_steerable" not in detail["message"]
+    assert detail["message"].startswith("The turn finished before your message arrived")
+    assert "5677f350" in detail["technical_detail"]
+    assert calls["finished"]["error"].startswith("turn_ended: ")
+    assert calls["enqueued"] == []
 
 
 def test_console_input_preserves_ambiguous_start_as_queued(monkeypatch):
@@ -1001,7 +1081,8 @@ def test_report_id_is_rejected_for_non_console_input():
     assert raised.value.status_code == 400
     detail = raised.value.detail
     assert detail["error_code"] == "report_id_unsupported"
-    assert detail["message"] == "report_id is only supported for Console sessions"
+    assert detail["technical_detail"] == "report_id is only supported for Console sessions"
+    assert detail["message"].startswith("A bug report can only be attached")
     assert detail["disposition"] == "rejected"
     assert detail["client_request_id"] == "non-console-report-1"
 

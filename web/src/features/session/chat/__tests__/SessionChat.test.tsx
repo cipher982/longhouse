@@ -3455,6 +3455,57 @@ describe("SessionChat", () => {
       expect(window.localStorage.getItem(outboxKey)).toBeNull();
     });
 
+    it("shows the server's plain sentence for a failed receipt, never its stored code", async () => {
+      const onOutboxChange = vi.fn();
+      requestMock.mockImplementation((path: string) => {
+        if (String(path).endsWith("/lock")) {
+          return Promise.resolve({ locked: false, fork_available: false });
+        }
+        if (String(path).endsWith("/inputs")) {
+          return Promise.resolve([
+            {
+              id: 45,
+              client_request_id: "server-failed-plain",
+              text: "Reply with STEERED",
+              intent: "steer",
+              status: "failed",
+              last_error:
+                "steer_failed: Codex Console turn 5677f350 did not take the steer: app-server closed",
+              last_error_code: "steer_failed",
+              last_error_message:
+                "Codex did not take this message. Send it again; if it keeps failing, check the session on its machine.",
+              created_at: null,
+            },
+            // A steer refused because its turn had ended is never a failure of its own.
+            {
+              id: 46,
+              client_request_id: "server-ended-steer",
+              text: "too late",
+              intent: "steer",
+              status: "failed",
+              last_error: "turn_ended: Codex Console turn 5677f350 did not take the steer: turn_not_steerable",
+              last_error_code: "turn_ended",
+              last_error_message: "The turn finished before your message arrived, so it was not added.",
+              created_at: null,
+            },
+          ]);
+        }
+        return Promise.reject(new Error(`Unexpected request: ${path}`));
+      });
+
+      renderSessionChat({ chatMode: "managed_local", timelineItems: [], onOutboxChange });
+      await waitFor(() => {
+        const entries = lastOutbox(onOutboxChange);
+        expect(entries).toHaveLength(1);
+        expect(entries[0]).toMatchObject({
+          text: "Reply with STEERED",
+          state: "failed",
+          detail:
+            "Codex did not take this message. Send it again; if it keeps failing, check the session on its machine.",
+        });
+      });
+    });
+
     it("keeps a dismissed recent failed receipt hidden after remount", async () => {
       const clientRequestId = "server-failed-1";
       const onOutboxChange = vi.fn();

@@ -1100,6 +1100,11 @@ class CatalogDaemon:
         "session.input.cancel.v2": _Route(
             "_cancel_input_receipt", frozenset({"receipt_id", "session_id"}), "session.input.cancel.v2 has invalid parameters"
         ),
+        "session.input.steer.withdraw.v2": _Route(
+            "_withdraw_refused_steer_receipt",
+            frozenset({"delivery_request_id", "receipt_id", "session_id"}),
+            "session.input.steer.withdraw.v2 has invalid parameters",
+        ),
         "session.timeline.list.v2": _Route("_list_session_timeline"),
         "session.titles.search.v2": _Route("_search_session_titles"),
         "session.read.v2": _Route("_read_session"),
@@ -3133,6 +3138,22 @@ class CatalogDaemon:
             self._store.cancel_input_receipt,
             session_id=request.params["session_id"],
             receipt_id=request.params["receipt_id"],
+        )
+        return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _withdraw_refused_steer_receipt(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        if not _is_canonical_uuid(request.params["session_id"]):
+            return self._error(request, "invalid_request", "session_id must be a canonical UUID")
+        if not _is_canonical_uuid(request.params["receipt_id"]):
+            return self._error(request, "invalid_request", "receipt_id must be a canonical UUID")
+        if not _is_string(request.params["delivery_request_id"], maximum=64):
+            return self._error(request, "invalid_request", "delivery_request_id must contain 1 to 64 characters")
+        assert self._store is not None
+        result = await self._run_store(
+            self._store.withdraw_refused_steer_receipt,
+            session_id=request.params["session_id"],
+            receipt_id=request.params["receipt_id"],
+            delivery_request_id=request.params["delivery_request_id"],
         )
         return CatalogRpcResponse(id=request.id, result=result)
 

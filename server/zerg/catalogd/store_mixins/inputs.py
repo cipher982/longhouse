@@ -861,6 +861,44 @@ class InputsMixin:
                 "commit_seq": str(commit_seq),
             }
 
+    def withdraw_refused_steer_receipt(self, *, session_id: str, receipt_id: str, delivery_request_id: str) -> dict[str, Any]:
+        """Drop the receipt of an `auto` steer the provider refused because its turn had ended.
+
+        The router then starts a turn with the same words under the same
+        client_request_id, so the sender's one message has one receipt: the
+        turn's. Only a steer that is still delivering under this delivery
+        request qualifies (nothing reached the provider and no turn owns it).
+        """
+
+        observed_at = datetime.now(UTC)
+        with _write_transaction(self.engine) as connection:
+            orm = Session(bind=connection, join_transaction_mode="create_savepoint", expire_on_commit=False)
+            try:
+                row = (
+                    orm.query(LiveSessionInputReceipt)
+                    .filter(
+                        LiveSessionInputReceipt.session_id == session_id,
+                        LiveSessionInputReceipt.id == receipt_id,
+                        LiveSessionInputReceipt.delivery_request_id == delivery_request_id,
+                        LiveSessionInputReceipt.intent == "steer",
+                        LiveSessionInputReceipt.status == "delivering",
+                    )
+                    .one_or_none()
+                )
+                owned_by_turn = orm.query(LiveConsoleTurn.id).filter(LiveConsoleTurn.receipt_id == receipt_id).first() is not None
+                if row is None or owned_by_turn:
+                    orm.rollback()
+                    return {"withdrawn": False, "commit_seq": str(_current_commit_seq(connection))}
+                orm.delete(row)
+                orm.commit()
+            except BaseException:
+                orm.rollback()
+                raise
+            finally:
+                orm.close()
+            commit_seq = _advance_commit_seq(connection, observed_at)
+            return {"withdrawn": True, "commit_seq": str(commit_seq)}
+
     def create_directed_input(
         self,
         *,

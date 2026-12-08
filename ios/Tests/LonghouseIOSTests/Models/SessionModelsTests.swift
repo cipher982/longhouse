@@ -1208,6 +1208,43 @@ struct SessionModelsTests {
     }
 
     @Test
+    func endedTurnSteerIsHiddenByItsCodeWhateverItsStoredDetail() throws {
+        let json = """
+        {
+          "outcome": "sent",
+          "intent": "steer",
+          "queued": [
+            {
+              "id": 11,
+              "text": "too late",
+              "intent": "steer",
+              "status": "failed",
+              "last_error": "turn_ended: Codex Console turn 5677f350 did not take the steer: turn_not_steerable",
+              "last_error_code": "turn_ended",
+              "last_error_message": "The turn finished before your message arrived, so it was not added. Send it again to start a new turn.",
+              "created_at": "2026-12-08T02:30:00Z"
+            },
+            {
+              "id": 12,
+              "text": "broken",
+              "intent": "steer",
+              "status": "failed",
+              "last_error": "steer_failed: app-server closed",
+              "last_error_code": "steer_failed",
+              "last_error_message": "Codex did not take this message. Send it again.",
+              "created_at": "2026-12-08T02:31:00Z"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let input = try JSONDecoder.snakeCase.decodeSessionFixture(APISessionInputResponse.self, from: json).sessionInputResponse
+
+        #expect(input.visibleFailedInputCount == 1)
+        #expect(input.queued.last?.lastErrorMessage == "Codex did not take this message. Send it again.")
+    }
+
+    @Test
     func timelineBranchBadgeUsesOnlyRealGitBranch() {
         let branchSession = SessionSummary(
             id: "session-branch",

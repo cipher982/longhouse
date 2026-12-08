@@ -1896,6 +1896,29 @@
    "retryable": false
   }
  },
+ "session.input.steer.withdraw.v2": {
+  "declared_nulls": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "session_id must be a canonical UUID",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "empty": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "session.input.steer.withdraw.v2 has invalid parameters",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "extra": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "session.input.steer.withdraw.v2 has invalid parameters",
+   "retry_after_ms": null,
+   "retryable": false
+  }
+ },
  "session.input.sweep_stale.v2": {
   "declared_nulls": {
    "code": "invalid_request",
