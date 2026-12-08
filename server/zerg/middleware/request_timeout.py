@@ -31,6 +31,12 @@ INTERACTIVE_AUTH_TIMEOUT_SECONDS = 30
 INGEST_TIMEOUT_SECONDS = 30
 ARCHIVE_BUNDLE_TIMEOUT_SECONDS = 120
 ARCHIVE_READ_TIMEOUT_SECONDS = 60
+# `POST /sessions/{id}/input` answers once the Machine Agent has taken the
+# message: a Console steer may wait for a turn that is still starting
+# (CONSOLE_STEER_REPLY_TIMEOUT_SECONDS, 45 s) and an OMP turn start for its
+# process (45 s, console_turns.py). A 15 s deadline cut those off with a 503
+# while the delivery went on behind it.
+SESSION_INPUT_TIMEOUT_SECONDS = 50
 
 # Paths that are excluded from the timeout enforcement.
 _SKIP_PATHS = ("/readyz", "/health")
@@ -207,6 +213,8 @@ class RequestTimeoutMiddleware:
         route_class = _product_read_route_class(api_path, method)
         if _uses_archive_read_timeout(api_path, method):
             timeout = ARCHIVE_READ_TIMEOUT_SECONDS
+        if method == "POST" and api_path.startswith("/sessions/") and api_path.endswith("/input") and api_path.count("/") == 3:
+            timeout = SESSION_INPUT_TIMEOUT_SECONDS
         for prefix, override in _TIMEOUT_OVERRIDES.items():
             if prefix == "/agents/sessions/":
                 if api_path.startswith(prefix) and api_path.endswith("/archive-bundle"):

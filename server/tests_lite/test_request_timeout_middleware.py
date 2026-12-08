@@ -257,3 +257,22 @@ def test_session_control_write_keeps_default_timeout_budget():
         response = client.post("/api/agents/sessions/test-session/action")
 
     assert response.status_code == 503
+
+
+def test_session_input_uses_the_delivery_timeout_budget():
+    app = FastAPI()
+    app.add_middleware(RequestTimeoutMiddleware, timeout=0.01)
+
+    @app.post("/api/sessions/{session_id}/input")
+    async def session_input(session_id: str):
+        await asyncio.sleep(0.05)
+        return {"ok": True}
+
+    @app.get("/api/sessions/{session_id}/input")
+    async def session_input_read(session_id: str):
+        await asyncio.sleep(0.05)
+        return {"ok": True}
+
+    with TestClient(app) as client:
+        assert client.post("/api/sessions/test-session/input").status_code == 200
+        assert client.get("/api/sessions/test-session/input").status_code == 503
