@@ -2816,6 +2816,66 @@ def test_chunked_walk_ranks_exactly_like_one_walk(tmp_path, monkeypatch, days):
         connection.close()
 
 
+def test_search_page_holds_one_best_hit_per_session(tmp_path):
+    """A session that repeats a term must not take the page from other sessions that match."""
+
+    connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
+    now_us = int(datetime.now(UTC).timestamp() * 1_000_000)
+    _publish_needle_sessions(store, now_us=now_us, count=3)
+    chatty_session = str(uuid4())
+    chatty_generation = str(uuid4())
+    chatty_object = hashlib.sha256(b"chatty").hexdigest()
+    chatty = [
+        {
+            **_records("x")[1],
+            "event_id": f"chatty-{index}",
+            "record_ordinal": index,
+            "content_text": "needle needle needle needle",
+            "order_time_us": now_us + index,
+        }
+        for index in range(8)
+    ]
+    store.index_object(
+        session_id=chatty_session,
+        generation_id=chatty_generation,
+        object_id=chatty_object,
+        desired_revision=1,
+        provider="codex",
+        machine_id="cinder",
+        project="longhouse",
+        environment="local",
+        cwd="/workspace/longhouse",
+        git_repo=None,
+        opaque_source_id="codex/chatty.jsonl",
+        source_epoch=str(uuid4()),
+        records=chatty,
+    )
+    store.publish_generation(
+        session_id=chatty_session,
+        generation_id=chatty_generation,
+        owner_id="42",
+        desired_revision=1,
+        object_count=1,
+        object_set_hash=object_set_hash([chatty_object]),
+        event_count=len(chatty),
+        project="longhouse",
+        provider="codex",
+        environment="local",
+        cwd="/workspace/longhouse",
+        git_repo=None,
+        started_at=datetime.now(UTC).isoformat(),
+    )
+    try:
+        for window_start_us in (None, now_us - 86_400_000_000):
+            page = store.search(**{**_search_params("needle"), "window_start_us": window_start_us, "limit": 4, "include_snippets": False})
+            sessions = [row["session_id"] for row in page["results"]]
+            assert len(sessions) == len(set(sessions)) == 4, sessions
+            assert sessions[0] == chatty_session
+    finally:
+        connection.close()
+
+
 def test_walk_stops_at_its_share_of_the_deadline_and_says_so(tmp_path, monkeypatch):
     """A slow walk costs candidates, never the lane: it stops between chunks and reports recent_bounded."""
 
@@ -2913,8 +2973,9 @@ def test_searchd_partial_prose_remains_searchable_without_counting_as_a_reply(tm
         )
         publication["object_set_hash"] = object_set_hash([object_id])
         store.publish_generation(**publication)
-        results = store.search(**_search_params("partialproof"))["results"]
-        assert {row["event_id"] for row in results} == {"prompt", "failed", "thinking", "reply"}
+        # A page holds one hit per session, so each event is found by its own term.
+        results = [row for event_id, _, _ in rows for row in store.search(**_search_params(f"partialproof {event_id}"))["results"]]
+        assert [row["event_id"] for row in results] == ["prompt", "failed", "thinking", "reply"]
         assert {(row["assistant_messages"], row["is_sidechain"]) for row in results} == {(1, int(committed_branch == "subagent"))}
 
         # Historical publications can be refreshed without re-ingesting raw

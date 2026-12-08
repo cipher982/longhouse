@@ -154,7 +154,7 @@ _ARCHIVE_SEARCH_WITHOUT_SNIPPETS_SQL = _ARCHIVE_SEARCH_SQL.replace(
 # an exhaustive one.
 _ARCHIVE_BOUNDED_SEARCH_WITHOUT_SNIPPETS_SQL = f"""
     WITH candidates AS (
-        SELECT e.id AS search_event_id, events_fts.rowid AS walk_rowid, bm25(events_fts) AS rank
+        SELECT e.id AS search_event_id, e.session_id, events_fts.rowid AS walk_rowid, bm25(events_fts) AS rank
         FROM events_fts
         JOIN events e ON e.id = events_fts.rowid
         JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
@@ -174,10 +174,15 @@ _ARCHIVE_BOUNDED_SEARCH_WITHOUT_SNIPPETS_SQL = f"""
           AND events_fts.rowid < ?
         ORDER BY events_fts.rowid DESC
         LIMIT ?
+    ), session_best AS (
+        SELECT search_event_id, rank,
+               ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY rank ASC, search_event_id DESC) AS session_rank
+        FROM candidates
     ), top AS (
         SELECT search_event_id, rank, (SELECT COUNT(*) FROM candidates) AS candidate_count,
                (SELECT MIN(walk_rowid) FROM candidates) AS walk_floor
-        FROM candidates
+        FROM session_best
+        WHERE session_rank = 1
         ORDER BY rank ASC, search_event_id DESC
         LIMIT ?
     )
@@ -227,7 +232,8 @@ _SEARCHABLE_SEARCH_SQL = f"""
         --
         -- The archive `events` row is read only when a device filter needs its
         -- machine id: a join here faulted one wide row per candidate.
-        SELECT e.source_event_id AS search_event_id, searchable_fts.rowid AS walk_rowid, bm25(searchable_fts) AS rank
+        SELECT e.source_event_id AS search_event_id, e.session_id, searchable_fts.rowid AS walk_rowid,
+               bm25(searchable_fts) AS rank
         FROM searchable_fts
         JOIN searchable_events e ON e.fast_key = searchable_fts.rowid
         JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
@@ -247,12 +253,17 @@ _SEARCHABLE_SEARCH_SQL = f"""
           AND searchable_fts.rowid < ?
         ORDER BY searchable_fts.rowid DESC
         LIMIT ?
-    ), top AS (
+    ), session_best AS (
         SELECT c.search_event_id, c.rank,
+               ROW_NUMBER() OVER (PARTITION BY c.session_id ORDER BY c.rank ASC, c.search_event_id DESC) AS session_rank
+        FROM candidates c
+    ), top AS (
+        SELECT b.search_event_id, b.rank,
                (SELECT COUNT(*) FROM candidates) AS candidate_count,
                (SELECT MIN(walk_rowid) FROM candidates) AS walk_floor
-        FROM candidates c
-        ORDER BY c.rank ASC, c.search_event_id DESC
+        FROM session_best b
+        WHERE b.session_rank = 1
+        ORDER BY b.rank ASC, b.search_event_id DESC
         LIMIT ?
     )
     SELECT t.search_event_id, e.session_id, e.generation_id, e.source_object_id,
@@ -293,6 +304,12 @@ _CANDIDATE_CEILING = 10_000
 # single walk took 1-50 s and the lane failed at the 5 s route fuse. Chunks
 # start small and double, so the first page is cheap even on a cold, contended
 # disk and a warm walk still finishes in a handful of statements.
+#
+# The page is one row per session, the session's best-ranked event. Every
+# caller keeps one hit per session, and an event page let a few long sessions
+# that repeat a term take most of it: on david010 (2026-12-08) the 50-row
+# lexical page for an exact identifier held 5-15 sessions, and gold sessions
+# that matched ranked below it.
 _WALK_FIRST_CHUNK = 256
 _WALK_CHUNK = 4_096
 # The walk spends at most this share of the request's remaining deadline, so the
@@ -302,6 +319,11 @@ _WALK_CHUNK = 4_096
 # saturated walk carries.
 _WALK_SHARE_OF_DEADLINE = 0.5
 _ROWID_CEILING = (1 << 63) - 1
+
+
+def _walk_order(row: sqlite3.Row) -> tuple[float, int]:
+    return (float(row["rank"]), -int(row["search_event_id"]))
+
 
 # Focused plan tests and diagnostic tooling use this name for the all-history
 # correctness lane. Interactive recent recall uses _SEARCHABLE_SEARCH_SQL.
@@ -2216,7 +2238,7 @@ class SearchStore:
         # The walk is exact only when it ran out of matches. It is
         # `recent_bounded` when it stopped first, at the candidate ceiling or
         # at its share of the deadline.
-        best: dict[int, sqlite3.Row] = {}
+        best: dict[str, sqlite3.Row] = {}
         cursor = _ROWID_CEILING
         examined = 0
         exhausted = False
@@ -2240,15 +2262,17 @@ class SearchStore:
                 break
             examined += int(chunk[0]["candidate_count"])
             for row in chunk:
-                best[int(row["search_event_id"])] = row
+                held = best.get(row["session_id"])
+                if held is None or _walk_order(row) < _walk_order(held):
+                    best[row["session_id"]] = row
             if len(best) > limit:
-                best = dict(sorted(best.items(), key=lambda item: (item[1]["rank"], -item[0]))[:limit])
+                best = dict(sorted(best.items(), key=lambda item: _walk_order(item[1]))[:limit])
             if int(chunk[0]["candidate_count"]) < take:
                 exhausted = True
                 break
             cursor = int(chunk[0]["walk_floor"])
         ranking_scope = "exact" if exhausted else "recent_bounded"
-        rows = sorted(best.values(), key=lambda row: (row["rank"], -int(row["search_event_id"])))
+        rows = sorted(best.values(), key=_walk_order)
         result_rows = [dict(row) for row in rows]
         if include_snippets:
             # The page budget is for returned excerpts, not backing render
