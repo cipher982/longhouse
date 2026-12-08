@@ -150,6 +150,50 @@ def test_truncate_checkpoint_reclaims_the_wal_file(tmp_path) -> None:
         engine.dispose()
 
 
+def test_truncate_on_the_writer_turn_waits_for_readers_only_briefly(tmp_path) -> None:
+    """A continuous import never leaves the log restartable (1.9 GB WAL, 2026-12-08).
+
+    The reclaim then runs on the writer's own turn with a short busy timeout:
+    a reader holding the WAL makes it give the turn back as busy at once
+    instead of stalling writes for the 5 s connection default, and once the
+    reader is gone it truncates the file and leaves the timeout as it was.
+    """
+
+    database = tmp_path / "catalog.db"
+    engine = create_catalog_engine(str(database))
+    store = CatalogStore(engine)
+    try:
+        with engine.connect() as connection:
+            connection.exec_driver_sql("CREATE TABLE blob_rows (id INTEGER PRIMARY KEY, payload TEXT)")
+            connection.commit()
+            for _ in range(200):
+                connection.exec_driver_sql("INSERT INTO blob_rows (payload) VALUES (?)", ("x" * 4096,))
+            connection.commit()
+        wal = database.with_name(database.name + "-wal")
+        grown = wal.stat().st_size
+
+        reader = engine.connect()
+        reader.exec_driver_sql("BEGIN")
+        reader.exec_driver_sql("SELECT count(*) FROM blob_rows").scalar()
+        with engine.connect() as connection:
+            connection.exec_driver_sql("INSERT INTO blob_rows (payload) VALUES ('y')")
+            connection.commit()
+        started = time.monotonic()
+        held = store.checkpoint_truncate(busy_timeout_ms=50)
+        assert held["busy"] == 1
+        assert time.monotonic() - started < 2.0
+        reader.rollback()
+        reader.close()
+
+        truncated = store.checkpoint_truncate(busy_timeout_ms=50)
+        assert truncated["busy"] == 0
+        assert wal.stat().st_size < grown
+        with engine.connect() as connection:
+            assert connection.exec_driver_sql("PRAGMA busy_timeout").scalar() == 5_000
+    finally:
+        engine.dispose()
+
+
 def test_checkpoint_reports_its_own_cost(tmp_path) -> None:
     """The result used to be discarded, making starvation unobservable."""
 

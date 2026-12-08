@@ -81,6 +81,9 @@ CATALOG_CONTROL_READ_MAX_DEPTH = 8
 # names operations that can push a caller past it, rather than narrating normal
 # work.
 CATALOG_WRITER_SLOW_MS_DEFAULT = 250.0
+# How long a WAL reclaim on the writer's turn waits for readers before giving
+# the turn back as "busy"; every write waits this long at worst.
+CATALOG_WAL_RECLAIM_BUSY_TIMEOUT_MS = 250
 CATALOG_WRITER_MAX_DEPTH_DEFAULT = 128
 # Derived work (render shadow records, host render commits, projector
 # bookkeeping) is admitted against this cap, never against the primary one.
@@ -5044,17 +5047,19 @@ class CatalogDaemon:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._projector_read_executor, lambda: operation(*args, **kwargs))
 
-    async def _reclaim_wal_when_idle(self) -> None:
+    async def _reclaim_wal(self) -> None:
         """Give the WAL file's disk space back once it has outgrown its use.
 
-        Only when the writer is idle: TRUNCATE blocks, so doing this under load
-        would recreate the stall this whole change removes. A `busy` result is
-        an ordinary "not now", not a failure.
+        Idle writer: TRUNCATE on the maintenance thread. A busy writer (a first
+        import keeps it busy for minutes): PASSIVE checkpoints copy frames but
+        the log can only restart when a write begins with every frame copied
+        and no reader on the WAL, which a continuous import never allows, so
+        the catalog WAL reached 1.9 GB beside a 120 MB catalog on the canary
+        (2026-12-08). Then TRUNCATE takes the writer's own turn, so it never
+        contends for the write lock, and waits for readers only briefly. A
+        `busy` result is an ordinary "not now", not a failure.
         """
 
-        # Derived work never holds this off: only source and control writes do.
-        if self._writer_stats.primary_depth > 0:
-            return
         wal_path = self.database_path.with_name(self.database_path.name + "-wal")
         try:
             wal_bytes = wal_path.stat().st_size
@@ -5063,7 +5068,14 @@ class CatalogDaemon:
         if wal_bytes < self._wal_reclaim_bytes:
             return
         try:
-            result = await self._run_maintenance(self._store.checkpoint_truncate)
+            if self._writer_stats.depth > 0:
+                result = await self._run_maintenance_write(
+                    self._store.checkpoint_truncate, busy_timeout_ms=CATALOG_WAL_RECLAIM_BUSY_TIMEOUT_MS
+                )
+                if result is None:
+                    return
+            else:
+                result = await self._run_maintenance(self._store.checkpoint_truncate)
         except Exception:
             logger.exception("catalogd WAL reclaim failed")
             return
@@ -5208,6 +5220,7 @@ class CatalogDaemon:
             await asyncio.sleep(interval)
             try:
                 await self._run_maintenance(self._store.checkpoint_passive)
+                await self._reclaim_wal()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -5249,7 +5262,7 @@ class CatalogDaemon:
                         checkpoint.get("checkpointed_frames"),
                         elapsed_ms,
                     )
-                await self._reclaim_wal_when_idle()
+                await self._reclaim_wal()
                 # Attribution, not narration: one line naming who has been
                 # holding the writer and how long callers waited for it. Without
                 # this the tail is only ever a number nobody can act on.

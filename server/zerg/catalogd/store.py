@@ -8743,19 +8743,28 @@ class CatalogStore(
             "checkpointed_frames": int(checkpointed_frames),
         }
 
-    def checkpoint_truncate(self) -> dict[str, int]:
+    def checkpoint_truncate(self, *, busy_timeout_ms: int | None = None) -> dict[str, int]:
         """Reclaim the WAL file itself.
 
         PASSIVE checkpoints reuse WAL space but never shrink the file, so the
         on-disk WAL only ever records its own high-water mark -- 692 MB on the
         dogfood tenant, long after the burst that caused it. TRUNCATE is the only
-        mode that gives the space back. It blocks, so callers must run it when
-        the writer is idle and treat `busy` as "try again later", never as an
+        mode that gives the space back. It blocks, so callers run it when the
+        writer is idle or on the writer's own turn with a short
+        `busy_timeout_ms`, and treat `busy` as "try again later", never as an
         error.
         """
 
         with self.engine.connect() as connection:
-            busy, log_frames, checkpointed_frames = connection.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)").one()
+            if busy_timeout_ms is None:
+                busy, log_frames, checkpointed_frames = connection.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)").one()
+            else:
+                previous = connection.exec_driver_sql("PRAGMA busy_timeout").scalar()
+                connection.exec_driver_sql(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
+                try:
+                    busy, log_frames, checkpointed_frames = connection.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)").one()
+                finally:
+                    connection.exec_driver_sql(f"PRAGMA busy_timeout={int(previous)}")
         return {
             "busy": int(busy),
             "log_frames": int(log_frames),
