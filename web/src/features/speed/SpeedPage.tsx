@@ -346,7 +346,7 @@ export default function SpeedPage() {
   }
 
   return (
-    <PageShell size="wide" className="speed-page">
+    <PageShell size="narrow" className="speed-page">
       <SettingsTabs />
       <header className="speed-header">
         <div>

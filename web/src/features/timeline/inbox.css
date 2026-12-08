@@ -70,9 +70,10 @@
     );
   }
 
+  /* The page's own gap already separates the toolbar; the dividers add only
+   * enough air to read as section breaks, not blank bands. */
   .inbox-live-divider {
-    padding: 22px 0 6px;
-    margin-top: var(--space-2);
+    padding: 4px 0 6px;
   }
 
   .inbox-live-divider-label {
@@ -95,8 +96,14 @@
   }
 
   .inbox-history-divider {
-    padding: 30px 0 2px;
-    margin-top: var(--space-6);
+    padding: 12px 0 2px;
+    margin-top: var(--space-4);
+  }
+
+  /* No Open section above it: History starts where Open would. */
+  .inbox-tier--history:first-child .inbox-history-divider {
+    padding-top: 4px;
+    margin-top: 0;
   }
 
   .inbox-history-divider-label {

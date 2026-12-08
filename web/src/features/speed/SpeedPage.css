@@ -1,9 +1,8 @@
 /* /speed: a dense operator page. Pass/fail colours are the signal tokens (tokens.css). */
 
+/* Same shell as the other Settings tabs, so the tab row does not move when
+   you switch to Speed. */
 .speed-page {
-  max-width: 1120px;
-  margin: 0 auto;
-  padding-top: var(--space-10);
   padding-bottom: var(--space-16);
 }
 
