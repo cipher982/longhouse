@@ -1550,6 +1550,7 @@ def _fit_recall_search_response(
     results: list[RecallSearchResult],
     lanes: list[Literal["lexical", "dense"]],
     degraded: list[RecallLaneFailure],
+    partial: list[RecallLaneFailure] | None = None,
     coverage: RecallCoverageSummary | None = None,
     coverage_unavailable_reason: str | None = None,
 ) -> RecallResponse:
@@ -1560,6 +1561,7 @@ def _fit_recall_search_response(
         total=len(results),
         lanes=lanes,
         degraded=degraded,
+        partial=list(partial or []),
         coverage=coverage,
         coverage_unavailable_reason=coverage_unavailable_reason,
     )
@@ -2109,12 +2111,12 @@ async def recall_sessions(
         )
         lanes = tuple(served)
 
-    # A lexical walk cut short still served its lane; it is reported, not dropped.
-    degraded.extend(
+    # A lexical walk cut short still served its lane: it is partial, not degraded.
+    partial = [
         RecallLaneFailure(lane="lexical", status_code=note.status_code, code=note.code, message=note.message, reason=note.reason)
-        for note in lexical_notes
-        if note.code == SEARCH_CUT_SHORT_CODE
-    )
+        for note in lexical_notes[:1]
+        if note.code == SEARCH_CUT_SHORT_CODE and "lexical" in lanes
+    ]
 
     # Hydrate after fusion, not before. Hydrating the lexical list first meant
     # semantic matches never reached the hydrator at all — they were appended
@@ -2143,6 +2145,7 @@ async def recall_sessions(
             results=results,
             lanes=list(lanes),
             degraded=degraded,
+            partial=partial,
             coverage=_recall_coverage_summary(dense_result.coverage),
         )
     # A lexical index rebuild is asynchronous. Carry its lag even with hits so a
@@ -2159,6 +2162,7 @@ async def recall_sessions(
         results=results,
         lanes=list(lanes),
         degraded=degraded,
+        partial=partial,
         coverage=coverage,
         coverage_unavailable_reason="search_coverage_unavailable" if coverage is None else None,
     )

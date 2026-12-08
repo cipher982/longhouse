@@ -2312,6 +2312,15 @@ class RecallResponse(BaseModel):
             "produced these results, `degraded` says what is missing and why."
         ),
     )
+    partial: List[RecallLaneFailure] = Field(
+        default_factory=list,
+        description=(
+            "Lanes that served results but did not reach every match, such as a "
+            "keyword walk cut short at its deadline (code `search_cut_short`). "
+            "These results are the best of what the lane reached, so an empty or "
+            "short answer is not proof of absence; retrying may find more."
+        ),
+    )
     coverage: Optional[RecallCoverageSummary] = None
     coverage_unavailable_reason: Optional[str] = Field(default=None, max_length=300)
 
@@ -2332,6 +2341,9 @@ class RecallResponse(BaseModel):
             raise ValueError("recall cannot report the same lane failing twice")
         if lane_set & set(degraded_lanes):
             raise ValueError("a lane cannot both serve results and be reported as degraded")
+        partial_lanes = [note.lane for note in self.partial]
+        if len(partial_lanes) != len(set(partial_lanes)) or not set(partial_lanes) <= lane_set:
+            raise ValueError("a partial lane must be a served lane, reported once")
         if "dense" in lane_set and self.coverage is None and self.coverage_unavailable_reason is None:
             raise ValueError("dense recall requires a corpus-coverage summary or unavailable reason")
         if self.coverage is not None and self.coverage_unavailable_reason is not None:

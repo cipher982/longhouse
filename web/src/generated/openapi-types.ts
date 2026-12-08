@@ -6370,6 +6370,11 @@ export interface components {
              * @description Lanes that were requested but could not run. Present so a partial answer is never mistaken for a complete one: `lanes` says what produced these results, `degraded` says what is missing and why.
              */
             degraded?: components["schemas"]["RecallLaneFailure"][];
+            /**
+             * Partial
+             * @description Lanes that served results but did not reach every match, such as a keyword walk cut short at its deadline (code `search_cut_short`). These results are the best of what the lane reached, so an empty or short answer is not proof of absence; retrying may find more.
+             */
+            partial?: components["schemas"]["RecallLaneFailure"][];
             coverage?: components["schemas"]["RecallCoverageSummary"] | null;
             /** Coverage Unavailable Reason */
             coverage_unavailable_reason?: string | null;

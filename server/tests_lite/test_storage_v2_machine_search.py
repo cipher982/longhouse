@@ -327,6 +327,80 @@ def test_recall_machine_search_uses_searchd_without_legacy_db(monkeypatch):
     assert observed["include_snippets"] is False
 
 
+def test_recall_reports_a_cut_short_keyword_walk_as_partial_not_degraded(monkeypatch):
+    """The lane served results, so it is partial; reporting it as degraded broke the response contract (a 500)."""
+
+    async def search_v2(**kwargs):
+        kwargs["degraded"].append(
+            agents_search.MachineSearchLaneFailure(
+                lane="lexical",
+                status_code=503,
+                code=agents_search.SEARCH_CUT_SHORT_CODE,
+                message=agents_search.SEARCH_CUT_SHORT_MESSAGE,
+                reason="stopped after 256 matches, newest first",
+            )
+        )
+        return [
+            {
+                "session_id": "11111111-1111-4111-8111-111111111111",
+                "generation_id": "22222222-2222-4222-8222-222222222222",
+                "search_event_id": 9,
+                "record_ordinal": 4,
+                "content_snippet": "the migration completed",
+                "environment": "production",
+                "rank": -2.0,
+            }
+        ]
+
+    async def projector_coverage(**_kwargs):
+        return _projector_coverage(lag_count=0)
+
+    async def context_v2(**_kwargs):
+        return {
+            "evidence_status": "complete",
+            "evidence_reason": None,
+            "anchor_event_id": 9,
+            "total_events": 12,
+            "context": [
+                {
+                    "search_event_id": 9,
+                    "event_id": "event-9",
+                    "source_object_id": "a" * 64,
+                    "record_ordinal": 4,
+                    "order_time_us": 100,
+                    "role": "user",
+                    "content_text": "please migrate",
+                    "tool_name": None,
+                }
+            ],
+            "timing": {"admit_ms": 0.0, "sql_ms": 0.1, "active_readers": 1, "queued_readers": 0},
+        }
+
+    monkeypatch.setattr(agents_search, "search_storage_v2_rows", search_v2)
+    monkeypatch.setattr(agents_search, "_read_projection_coverage", projector_coverage)
+    monkeypatch.setattr(agents_search, "search_storage_v2_context", context_v2)
+    response = asyncio.run(
+        agents_search.recall_sessions(
+            request=_request("/api/agents/recall"),
+            query="migration",
+            project=None,
+            provider=None,
+            include_test=False,
+            since_days=90,
+            max_results=5,
+            include_automation=False,
+            mode="lexical",
+            _auth=SimpleNamespace(owner_id=7),
+            _single=None,
+        )
+    )
+
+    assert response.lanes == ["lexical"]
+    assert response.degraded == []
+    assert [(note.lane, note.code) for note in response.partial] == [("lexical", "search_cut_short")]
+    assert response.total == 1
+
+
 def test_recall_rejects_unknown_query_parameters_before_search():
     request = Request(
         {
