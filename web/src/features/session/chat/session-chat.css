@@ -1450,3 +1450,70 @@
     flex: 0 1 auto;
   }
 }
+
+/* A failed Console run: the model is the usual cause, so the fix sits where
+   the next message goes. */
+.session-chat-model-recovery {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 8px;
+  padding: 8px 8px 8px 12px;
+  border: 1px solid rgba(245, 163, 59, 0.28);
+  border-radius: 10px;
+  background: var(--color-signal-attention-soft);
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+}
+
+.session-chat-model-recovery__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-signal-attention);
+}
+
+.session-chat-model-recovery__copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.session-chat-model-recovery__copy strong {
+  font-weight: 600;
+  color: var(--color-signal-attention-text);
+}
+
+.session-chat-model-recovery__action {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid rgba(245, 163, 59, 0.45);
+  border-radius: 15px;
+  background: transparent;
+  color: var(--color-signal-attention-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.session-chat-model-recovery__action:hover {
+  background: rgba(245, 163, 59, 0.14);
+}
+
+.session-chat-model-recovery__action:focus-visible {
+  outline: 2px solid rgba(245, 163, 59, 0.6);
+  outline-offset: 2px;
+}
+
+@media (max-width: 767px) {
+  .session-chat-model-recovery {
+    flex-wrap: wrap;
+  }
+
+  .session-chat-model-recovery__action {
+    margin-left: 17px;
+  }
+}

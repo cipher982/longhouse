@@ -91,6 +91,25 @@ function machine(overrides: Partial<MachineDirectoryEntry> = {}): MachineDirecto
   };
 }
 
+const MODEL_PROVIDERS = ["claude", "codex", "opencode", "cursor", "antigravity", "pi", "omp"];
+type ModelsEntry = { device_id: string; provider?: string; default?: unknown; models: unknown[] };
+/** Every provider gets this entry, as the old per-provider mock answered any provider. */
+function modelsResponse(entry: ModelsEntry) {
+  return {
+    device_id: entry.device_id,
+    providers: MODEL_PROVIDERS.map((provider) => ({ provider, default: entry.default ?? null, models: entry.models })),
+  };
+}
+function modelsByProvider(deviceId: string, perProvider: (provider: string) => ModelsEntry) {
+  return {
+    device_id: deviceId,
+    providers: MODEL_PROVIDERS.map((provider) => {
+      const entry = perProvider(provider);
+      return { provider, default: entry.default ?? null, models: entry.models };
+    }),
+  };
+}
+
 describe("NewSessionComposer", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -103,11 +122,11 @@ describe("NewSessionComposer", () => {
       device_id: "cinder",
       workspaces: [],
     });
-    apiMocks.fetchMachineModels.mockResolvedValue({
+    apiMocks.fetchMachineModels.mockResolvedValue(modelsResponse({
       device_id: "cinder",
       provider: "codex",
       models: [],
-    });
+    }));
   });
 
   it("shows an empty state when no machines are enrolled", async () => {
@@ -309,14 +328,14 @@ describe("NewSessionComposer", () => {
     apiMocks.listMachines.mockResolvedValue({
       machines: [machine({ device_id: "cinder", machine_name: "cinder" })],
     });
-    apiMocks.fetchMachineModels.mockResolvedValue({
+    apiMocks.fetchMachineModels.mockResolvedValue(modelsResponse({
       device_id: "cinder",
       provider: "codex",
       models: [
         { source: "history", model: "gpt-5.6-luna", last_used_at: "2026-09-25T12:00:00Z" },
         { source: "history", model: "gpt-5.5", last_used_at: "2026-09-24T12:00:00Z" },
       ],
-    });
+    }));
     apiMocks.createConsoleSession.mockResolvedValue({
       session_id: "model-session-id",
       thread_id: "model-thread-id",
@@ -328,10 +347,10 @@ describe("NewSessionComposer", () => {
 
     const modelPicker = await screen.findByTestId("launch-model-select");
     await user.click(modelPicker.querySelector("summary")!);
-    expect(screen.getByRole("button", { name: /gpt-5\.6-luna/ })).toHaveTextContent("used");
+    expect(screen.getByRole("option", { name: /gpt-5\.6-luna/ })).toBeInTheDocument();
     expect(screen.getByText("Used before")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /gpt-5\.5/ })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /gpt-5\.6-luna/ }));
+    expect(screen.getByRole("option", { name: /gpt-5\.5/ })).toBeInTheDocument();
+    await user.click(screen.getByRole("option", { name: /gpt-5\.6-luna/ }));
 
     await user.type(screen.getByTestId("launch-cwd-input"), "/Users/me/repo");
     await user.click(screen.getByTestId("launch-submit"));
@@ -716,7 +735,7 @@ describe("NewSessionComposer", () => {
         default_provider: "opencode",
       },
     };
-    apiMocks.fetchMachineModels.mockImplementation(async (dev: string, prov: string) => ({
+    apiMocks.fetchMachineModels.mockImplementation(async (dev: string) => modelsByProvider(dev, (prov) => ({
       device_id: dev,
       provider: prov,
       models:
@@ -726,7 +745,7 @@ describe("NewSessionComposer", () => {
               { source: "history", model: "kimi-k3", last_used_at: "2026-11-02T12:00:00Z" },
             ]
           : [],
-    }));
+    })));
     apiMocks.listMachines.mockResolvedValue({
       machines: [
         machine({ device_id: "cinder", machine_name: "cinder", ...providers }),
@@ -929,7 +948,7 @@ describe("NewSessionComposer", () => {
         },
       ],
     });
-    apiMocks.fetchMachineModels.mockResolvedValue({
+    apiMocks.fetchMachineModels.mockResolvedValue(modelsResponse({
       device_id: "cube-ws",
       provider: "claude",
       default: { model: "claude-opus-5-5", label: "opus 5.5" },
@@ -944,7 +963,7 @@ describe("NewSessionComposer", () => {
           last_used_at: new Date().toISOString(),
         },
       ],
-    });
+    }));
     apiMocks.createConsoleSession.mockResolvedValue({
       session_id: "default-session-id",
       thread_id: "default-thread-id",
@@ -963,15 +982,15 @@ describe("NewSessionComposer", () => {
     const modelChip = screen.getByTestId("launch-model-select");
     await waitFor(() => expect(modelChip.querySelector("summary")).toHaveTextContent("opus 5.5"));
     await user.click(modelChip.querySelector("summary")!);
-    expect(screen.getByRole("button", { name: /Default · opus 5\.5/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("option", { name: /^Default opus 5\.5/ })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("On cube-ws")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^sonnet/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /^sonnet/ })).toBeInTheDocument();
     expect(screen.getByText("Used before")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /fable 5\.2/ })).toHaveTextContent("on cinder");
-    expect(screen.getByTestId("launch-model-select-input")).toHaveAttribute("placeholder", "claude-opus-5-5");
+    expect(screen.getByRole("option", { name: /fable 5\.2/ })).toHaveTextContent("on cinder");
+    expect(screen.getByTestId("launch-model-select-input")).toHaveAttribute("placeholder", "Search or enter a model id");
 
     // Default sends no model: the CLI's config decides, as the row says.
-    await user.click(screen.getByRole("button", { name: /Default · opus 5\.5/ }));
+    await user.click(screen.getByRole("option", { name: /^Default opus 5\.5/ }));
     await user.click(screen.getByTestId("launch-submit"));
     await waitFor(() => expect(apiMocks.createConsoleSession).toHaveBeenCalled());
     expect(apiMocks.createConsoleSession.mock.calls[0][0]).not.toHaveProperty("model");
@@ -997,7 +1016,7 @@ describe("NewSessionComposer", () => {
         }),
       ],
     });
-    apiMocks.fetchMachineModels.mockResolvedValue({
+    apiMocks.fetchMachineModels.mockResolvedValue(modelsResponse({
       device_id: "cube-ws",
       provider: "claude",
       models: [
@@ -1009,14 +1028,14 @@ describe("NewSessionComposer", () => {
           device_id: "cinder",
         },
       ],
-    });
+    }));
 
     renderModal({ initialDeviceId: "cube-ws" });
 
     const modelChip = await screen.findByTestId("launch-model-select");
     await user.click(modelChip.querySelector("summary")!);
     expect(await screen.findByText(/on cinder/)).toBeInTheDocument();
-    expect(screen.getByTestId("launch-model-select-input")).toHaveAttribute("placeholder", "claude-opus-5-5");
+    expect(screen.getByTestId("launch-model-select-input")).toHaveAttribute("placeholder", "Search or enter a model id");
   });
 
   it("preserves agent, model, and matching repo when switching machines, and remembers model per agent", async () => {
@@ -1084,14 +1103,14 @@ describe("NewSessionComposer", () => {
               },
             ],
     }));
-    apiMocks.fetchMachineModels.mockImplementation(async (dev: string, prov: string) => ({
+    apiMocks.fetchMachineModels.mockImplementation(async (dev: string) => modelsByProvider(dev, (prov) => ({
       device_id: dev,
       provider: prov,
       models:
         prov === "claude"
           ? [{ source: "history", model: "claude-opus-5-5", label: "opus 5.5", last_used_at: new Date().toISOString(), device_id: "cinder" }]
           : [{ source: "history", model: "gpt-6.1-sol", label: "gpt 6.1 sol", last_used_at: new Date().toISOString(), device_id: "cinder" }],
-    }));
+    })));
 
     renderModal({ initialDeviceId: "cinder" });
 
@@ -1103,7 +1122,7 @@ describe("NewSessionComposer", () => {
     await user.click(screen.getByRole("button", { name: /^Claude$/i }));
     const modelChip = screen.getByTestId("launch-model-select");
     await user.click(modelChip.querySelector("summary")!);
-    await user.click(await screen.findByRole("button", { name: /opus 5\.5/i }));
+    await user.click(await screen.findByRole("option", { name: /opus 5\.5/i }));
 
     // Switch to cube-ws -> Claude + opus 5.5 stay selected, and longhouse matches by git_repo.
     const machineChip = screen.getByTestId("launch-machine-select");
@@ -1133,14 +1152,14 @@ describe("NewSessionComposer", () => {
   });
   it("names the newest model instead of offering a blind Default", async () => {
     apiMocks.listMachines.mockResolvedValue({ machines: [machine()] });
-    apiMocks.fetchMachineModels.mockResolvedValue({
+    apiMocks.fetchMachineModels.mockResolvedValue(modelsResponse({
       device_id: "cinder",
       provider: "codex",
       models: [
         { source: "history", model: "gpt-6.1-sol", label: "gpt 6.1 sol", last_used_at: "2026-12-02T12:00:00Z" },
         { source: "history", model: "gpt-5.5", last_used_at: "2026-10-02T12:00:00Z" },
       ],
-    });
+    }));
     apiMocks.createConsoleSession.mockResolvedValue({ session_id: "s-9", thread_id: "t-9", created: true });
     const user = userEvent.setup();
     renderModal();
@@ -1148,7 +1167,7 @@ describe("NewSessionComposer", () => {
     const modelChip = await screen.findByTestId("launch-model-select");
     await waitFor(() => expect(modelChip.querySelector("summary")).toHaveTextContent("gpt 6.1 sol"));
     await user.click(modelChip.querySelector("summary")!);
-    expect(screen.queryByRole("button", { name: /^Default/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /^Default/ })).not.toBeInTheDocument();
 
     await user.type(screen.getByTestId("launch-cwd-input"), "/Users/me/repo");
     await user.click(screen.getByTestId("launch-submit"));

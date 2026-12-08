@@ -2185,6 +2185,25 @@ export function buildSessionConsoleFixture(): SessionDetailFixture {
   return fixture;
 }
 
+/** A Console run the CLI refused because the model id was mistyped. */
+export function buildSessionConsoleModelFailedFixture(): SessionDetailFixture {
+  const fixture = buildSessionConsoleFixture();
+  const now = "2026-04-15T16:02:40Z";
+  fixture.session.selected_model = "claude-opus-5.5";
+  const state = fixture.session.session_state as JsonObject;
+  fixture.session.session_state = {
+    ...state,
+    run: { id: "console-run-fixture", lifecycle: "ended", started_at: "2026-04-15T16:02:31Z", ended_at: now, end_reason: "run_failed" },
+    presentation: {
+      ...(state.presentation as JsonObject),
+      primary: { key: "ended", label: "Run failed", tone: "blocked", observed_at: now },
+    },
+  };
+  fixture.thread.sessions = [fixture.session];
+  fixture.workspace = { ...fixture.workspace, session: fixture.session, thread: fixture.thread };
+  return fixture;
+}
+
 export function buildSessionHelmConsoleContinueFixture(): SessionDetailFixture {
   const fixture = buildSessionProseIdleFixture();
   const now = "2026-04-15T16:02:40Z";

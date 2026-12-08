@@ -54,20 +54,16 @@ describe("fetchMachineModels", () => {
     });
   });
 
-  it("reads recent models through the cookie-authed browser timeline route", async () => {
-    await fetchMachineModels("cinder", "codex");
+  it("reads every provider's models for a machine in one call", async () => {
+    await fetchMachineModels("cinder");
 
-    expect(baseMocks.request).toHaveBeenCalledWith(
-      "/timeline/machines/cinder/providers/codex/models",
-    );
+    expect(baseMocks.request).toHaveBeenCalledWith("/timeline/machines/cinder/models");
   });
 
-  it("url-encodes the device id and provider", async () => {
-    await fetchMachineModels("dev/box", "open/code");
+  it("url-encodes the device id", async () => {
+    await fetchMachineModels("dev/box");
 
-    expect(baseMocks.request).toHaveBeenCalledWith(
-      "/timeline/machines/dev%2Fbox/providers/open%2Fcode/models",
-    );
+    expect(baseMocks.request).toHaveBeenCalledWith("/timeline/machines/dev%2Fbox/models");
   });
 });
 

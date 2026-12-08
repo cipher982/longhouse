@@ -58,7 +58,7 @@ import {
 import { useComposerAttachments } from "./useComposerAttachments";
 import { Button } from "@/shared/ui";
 import { AttachmentTray } from "./AttachmentTray";
-import { isSessionClosed } from "@/shared/session/sessionRuntime";
+import { isSessionClosed, sessionHasFailedRun } from "@/shared/session/sessionRuntime";
 import { copyToClipboard } from "@/shared/lib/clipboard";
 import { ManagedLaunchHintCard } from "../ManagedLaunchHintCard";
 import {
@@ -84,7 +84,7 @@ import { SessionChecklistStrip } from "../SessionChecklistStrip";
 import { SessionGoalStrip } from "../SessionGoalStrip";
 import { LiveLine, type LiveActivity } from "./LiveLine";
 import { delegatedWorkDetailFromFacts } from "../SessionRuntimeStrip";
-import ModelPicker from "@/features/launch/ModelPicker";
+import ModelPicker, { openModelPicker } from "@/features/launch/ModelPicker";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
 import { useWallClock } from "@/shared/hooks/useWallClock";
 import { BEAT_MS } from "@/shared/hooks/useHeartbeat";
@@ -614,6 +614,18 @@ async function loadInputOutboxes(
   }
   return loaded;
 }
+/** The newest message the user sent, for putting it back after a failed run. */
+function lastUserMessageText(timelineItems: TimelineItem[] | undefined): string | null {
+  if (!timelineItems) return null;
+  for (let index = timelineItems.length - 1; index >= 0; index -= 1) {
+    const item = timelineItems[index];
+    if (item.kind !== "message" || item.event.role !== "user" || item.event.is_head_branch === false) continue;
+    const text = item.event.content_text?.trim();
+    if (text) return text;
+  }
+  return null;
+}
+
 function durableSubmittedInputRowId(
   timelineItems: TimelineItem[],
   pendingInput: PendingManagedLocalInput,
@@ -958,6 +970,7 @@ export function SessionChat({
     },
     [session.id],
   );
+  const modelPickerRef = useRef<HTMLDetailsElement | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isInterrupting, setIsInterrupting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -3432,6 +3445,15 @@ export function SessionChat({
     otherAvailableTargets.length > 0 ||
     (session.session_state.control.actions.send_input.state !== "available" &&
       session.session_state.control.actions.start_turn?.state === "available");
+  // A failed Console run is most often a model the CLI refused. Offer the
+  // picker right where the next message goes, and put the last message back.
+  const offerModelRecovery =
+    session.session_state.mode === "console" && hasComposerToolbar && sessionHasFailedRun(session);
+  const recoverWithAnotherModel = () => {
+    const lastText = lastUserMessageText(timelineItems);
+    if (!draft.trim() && lastText) setDraft(lastText);
+    openModelPicker(modelPickerRef);
+  };
   const targetMachineName =
     session.capabilities?.target_machine_name?.trim() ||
     session.device_id?.trim() ||
@@ -3990,6 +4012,22 @@ export function SessionChat({
                 addDisabled={!attachmentInputEnabled}
               />
             ) : null}
+              {offerModelRecovery ? (
+                <div className="session-chat-model-recovery" data-testid="session-model-recovery">
+                  <span className="session-chat-model-recovery__dot" aria-hidden="true" />
+                  <span className="session-chat-model-recovery__copy">
+                    <strong>The last run failed.</strong> If the model was the problem, pick another and send again.
+                  </span>
+                  <button
+                    type="button"
+                    className="session-chat-model-recovery__action"
+                    onClick={recoverWithAnotherModel}
+                    data-testid="session-model-recovery-action"
+                  >
+                    Try another model
+                  </button>
+                </div>
+              ) : null}
               <div
                 className={`session-chat-composer-row${
                   hasComposerToolbar ? " session-chat-composer-row--stacked" : ""
@@ -4251,6 +4289,7 @@ export function SessionChat({
                     ) : null}
                     {statusInToolbar ? composerStatusLine : null}
                     <ModelPicker
+                      pickerRef={modelPickerRef}
                       deviceId={selectedContinuationTarget?.device_id ?? session.device_id}
                       provider={session.provider}
                       value={selectedModel}

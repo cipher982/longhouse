@@ -262,13 +262,12 @@ describe("SessionChat", () => {
       if (String(path).endsWith("/lock")) {
         return Promise.resolve({ locked: false, fork_available: false });
       }
-      if (String(path).endsWith("/providers/codex/models")) {
+      if (String(path).endsWith("/machines/cinder/models")) {
         return Promise.resolve({
           device_id: "cinder",
-          provider: "codex",
-          models: [
-            { source: "history", model: "gpt-5.6-luna", last_used_at: "2026-09-25T12:00:00Z" },
-          ],
+          providers: [{ provider: "codex", default: null, models: [
+              { source: "history", model: "gpt-5.6-luna", last_used_at: "2026-09-25T12:00:00Z" },
+  ] }],
         });
       }
       if (String(path).endsWith("/input") && init?.method === "POST") {
@@ -307,9 +306,9 @@ describe("SessionChat", () => {
       screen.getByTestId("session-model-select").querySelector("summary")!,
     );
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /gpt-5\.6-luna/ })).toBeInTheDocument(),
+      expect(screen.getByRole("option", { name: /gpt-5\.6-luna/ })).toBeInTheDocument(),
     );
-    await user.click(screen.getByRole("button", { name: /gpt-5\.6-luna/ }));
+    await user.click(screen.getByRole("option", { name: /gpt-5\.6-luna/ }));
     await user.type(
       screen.getByRole("textbox", { name: "Next instruction" }),
       "Continue with this model",
@@ -332,7 +331,7 @@ describe("SessionChat", () => {
   it("shows the effort the Console session was launched with beside the model", async () => {
     requestMock.mockImplementation((path: string) => {
       if (String(path).endsWith("/lock")) return Promise.resolve({ locked: false, fork_available: false });
-      if (String(path).endsWith("/models")) return Promise.resolve({ device_id: "cinder", provider: "claude", models: [] });
+      if (String(path).endsWith("/models")) return Promise.resolve({ device_id: "cinder", providers: [] });
       return Promise.reject(new Error(`Unexpected request: ${path}`));
     });
     renderSessionChat({
@@ -348,17 +347,23 @@ describe("SessionChat", () => {
     expect(await screen.findByTestId("session-effort")).toHaveTextContent("xhigh effort");
   });
 
-  it("lets the model id box extend a listed id instead of clearing mid-word", async () => {
+  it("searches models, corrects a mistyped id, and cautions on an unlisted one", async () => {
     requestMock.mockImplementation((path: string) => {
       if (String(path).endsWith("/lock")) {
         return Promise.resolve({ locked: false, fork_available: false });
       }
-      if (String(path).endsWith("/providers/codex/models")) {
+      if (String(path).endsWith("/machines/cinder/models")) {
         return Promise.resolve({
           device_id: "cinder",
-          provider: "codex",
-          models: [
-            { source: "history", model: "gpt-5.6-luna", label: "gpt 5.6 luna", last_used_at: "2026-09-25T12:00:00Z" },
+          providers: [
+            {
+              provider: "codex",
+              default: null,
+              models: [
+                { source: "machine", model: "gpt-5.6-luna", label: "GPT-5.6-Luna", device_id: "cinder", last_used_at: null },
+                { source: "machine", model: "gpt-6.1-sol", label: "GPT-6.1-Sol", device_id: "cinder", last_used_at: null },
+              ],
+            },
           ],
         });
       }
@@ -371,31 +376,68 @@ describe("SessionChat", () => {
       session: makeSession({
         device_id: "cinder",
         provider: "codex",
-        selected_model: "gpt-5.5",
+        selected_model: "gpt-6.1-sol",
         session_state: makeSessionStateFacts({ access: "live_control", mode: "console" }),
       }),
     });
 
-    await user.click(
-      (await screen.findByTestId("session-model-select")).querySelector("summary")!,
-    );
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: /gpt 5\.6 luna/ })).toBeInTheDocument(),
-    );
+    const chip = await screen.findByTestId("session-model-select");
+    await user.click(chip.querySelector("summary")!);
+    await waitFor(() => expect(screen.getByRole("option", { name: /GPT-5\.6-Luna/ })).toBeInTheDocument());
     const input = screen.getByTestId("session-model-select-input");
-    await user.clear(input);
-    // Passes through "gpt-5.6-luna", a listed id, on the way.
-    await user.type(input, "gpt-5.6-luna-preview");
-    expect(input).toHaveValue("gpt-5.6-luna-preview");
-    expect(screen.getByTestId("session-model-select")).toHaveTextContent("gpt-5.6-luna-preview");
 
-    // A model chosen elsewhere replaces the draft instead of hiding behind it.
-    await user.click(screen.getByRole("button", { name: /gpt 5\.6 luna/ }));
-    await user.click(
-      screen.getByTestId("session-model-select").querySelector("summary")!,
-    );
-    expect(screen.getByTestId("session-model-select-input")).toHaveValue("");
-    expect(screen.getByTestId("session-model-select")).toHaveTextContent("gpt 5.6 luna");
+    // Typing filters and never sets the model by itself.
+    await user.type(input, "sol");
+    expect(screen.queryByRole("option", { name: /GPT-5\.6-Luna/ })).not.toBeInTheDocument();
+    expect(chip).toHaveTextContent("GPT-6.1-Sol");
+
+    // A dotted spelling of a listed id is offered as that id, and Enter takes it.
+    await user.clear(input);
+    await user.type(input, "gpt-5.6.luna");
+    expect(screen.getByText("Did you mean")).toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(chip).toHaveTextContent("GPT-5.6-Luna");
+
+    // An id no row has is still usable, with a caution, and the chip keeps flagging it.
+    await user.click(chip.querySelector("summary")!);
+    await user.type(screen.getByTestId("session-model-select-input"), "gpt-7-preview");
+    expect(screen.getByTestId("session-model-select-custom")).toHaveTextContent("Not on cinder's list");
+    await user.click(screen.getByTestId("session-model-select-custom"));
+    expect(chip).toHaveTextContent("gpt-7-preview");
+    expect(chip.querySelector(".model-chip__caution-dot")).not.toBeNull();
+  });
+
+  it("offers another model after a failed Console run and puts the last message back", async () => {
+    requestMock.mockImplementation((path: string) => {
+      if (String(path).endsWith("/lock")) return Promise.resolve({ locked: false, fork_available: false });
+      if (String(path).endsWith("/machines/cinder/models")) return Promise.resolve({ device_id: "cinder", providers: [] });
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+    const user = userEvent.setup();
+    const failedState = makeSessionStateFacts({ access: "live_control", mode: "console" });
+    failedState.presentation = {
+      ...failedState.presentation,
+      primary: { key: "ended", label: "Run failed", tone: "blocked", observed_at: "2026-12-08T03:20:00Z" },
+    };
+    renderSessionChat({
+      chatMode: "managed_local",
+      timelineItems: [
+        {
+          kind: "message",
+          event: { id: 1, role: "user", content_text: "Fix the picker please", timestamp: "2026-12-08T03:19:00Z" },
+        } as unknown as TimelineItem,
+      ],
+      session: makeSession({
+        device_id: "cinder",
+        provider: "claude",
+        selected_model: "claude-opus-5.5",
+        session_state: failedState,
+      }),
+    });
+
+    await user.click(await screen.findByTestId("session-model-recovery-action"));
+    expect(screen.getByRole("textbox", { name: "Next instruction" })).toHaveValue("Fix the picker please");
+    expect(screen.getByTestId("session-model-select")).toHaveAttribute("open");
   });
 
   it("hydrates a late session model without replacing a user's multipart choice", async () => {
@@ -406,15 +448,14 @@ describe("SessionChat", () => {
       if (requestPath.endsWith("/lock")) {
         return Promise.resolve({ locked: false, fork_available: false });
       }
-      if (requestPath.endsWith("/providers/codex/models")) {
+      if (requestPath.endsWith("/machines/cinder/models")) {
         return Promise.resolve({
           device_id: "cinder",
-          provider: "codex",
-          models: [
-            { source: "history", model: "gpt-5.6-luna", last_used_at: "2026-09-25T12:00:00Z" },
-            { source: "history", model: "gpt-5.5", last_used_at: "2026-09-24T12:00:00Z" },
-            { source: "history", model: "gpt-5.4-mini", last_used_at: "2026-09-23T12:00:00Z" },
-          ],
+          providers: [{ provider: "codex", default: null, models: [
+              { source: "history", model: "gpt-5.6-luna", last_used_at: "2026-09-25T12:00:00Z" },
+              { source: "history", model: "gpt-5.5", last_used_at: "2026-09-24T12:00:00Z" },
+              { source: "history", model: "gpt-5.4-mini", last_used_at: "2026-09-23T12:00:00Z" },
+  ] }],
         });
       }
       if (requestPath.endsWith("/inputs") && !init) {
@@ -465,9 +506,9 @@ describe("SessionChat", () => {
       screen.getByTestId("session-model-select").querySelector("summary")!,
     );
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /gpt-5\.6-luna/ })).toBeInTheDocument(),
+      expect(screen.getByRole("option", { name: /gpt-5\.6-luna/ })).toBeInTheDocument(),
     );
-    await user.click(screen.getByRole("button", { name: /gpt-5\.6-luna/ }));
+    await user.click(screen.getByRole("option", { name: /gpt-5\.6-luna/ }));
 
     view.rerenderSessionChat({ session: consoleSession("gpt-5.5") });
     await waitFor(() =>

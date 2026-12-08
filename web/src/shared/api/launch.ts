@@ -97,20 +97,21 @@ export type MachineModelDefault = {
   label: string;
 };
 
-export type MachineModelsResponse = {
-  device_id: string;
+/** One provider's picker rows on one machine. */
+export type MachineProviderModels = {
   provider: string;
   default: MachineModelDefault | null;
   models: MachineModel[];
 };
 
-export async function fetchMachineModels(
-  deviceId: string,
-  provider: string,
-): Promise<MachineModelsResponse> {
-  return request<MachineModelsResponse>(
-    `/timeline/machines/${encodeURIComponent(deviceId)}/providers/${encodeURIComponent(provider)}/models`,
-  );
+/** Every provider's rows for one machine: one read serves the whole picker. */
+export type MachineModelsResponse = {
+  device_id: string;
+  providers: MachineProviderModels[];
+};
+
+export async function fetchMachineModels(deviceId: string): Promise<MachineModelsResponse> {
+  return request<MachineModelsResponse>(`/timeline/machines/${encodeURIComponent(deviceId)}/models`);
 }
 
 export type LaunchState =

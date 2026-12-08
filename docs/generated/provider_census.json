@@ -3205,10 +3205,13 @@
     {
       "path": "web/src/features/launch/__tests__/NewSessionComposer.test.tsx",
       "providers": [
+        "antigravity",
         "claude",
         "codex",
+        "cursor",
         "omp",
-        "opencode"
+        "opencode",
+        "pi"
       ]
     },
     {

@@ -82,6 +82,7 @@ import {
   buildSessionAntigravityBackgroundFixture,
   buildSessionProseIdleFixture,
   buildSessionConsoleFixture,
+  buildSessionConsoleModelFailedFixture,
   buildSessionConsoleRunningFixture,
   buildSessionHelmConsoleContinueFixture,
   buildSessionResearchTurnFixture,
@@ -175,6 +176,7 @@ const SCENES = [
   "launch-no-machines",
   "launch-model-picker",
   "launch-model-picked",
+  "launch-model-search",
   "new-session",
   "new-session-input-error",
   "session-detail-stress",
@@ -187,6 +189,7 @@ const SCENES = [
   "session-omp-goal",
   "session-console",
   "session-console-running",
+  "session-console-model-failed",
   "session-helm-console-continue",
   "session-input-outbox",
   "session-remote-image-outbox",
@@ -224,7 +227,7 @@ type SceneName = (typeof SCENES)[number];
 /** Curated landing-page showcase data (scripts/ui-fixtures/landingShowcase.ts). */
 const LANDING_TIMELINE_SCENES: readonly SceneName[] = ["landing", "landing-search"];
 // Scenes that render the launch sheet with a machine that has run models.
-const LAUNCH_MODEL_SCENES: readonly SceneName[] = ["launch-model-picker", "launch-model-picked", "new-session", "new-session-input-error"];
+const LAUNCH_MODEL_SCENES: readonly SceneName[] = ["launch-model-picker", "launch-model-picked", "launch-model-search", "new-session", "new-session-input-error"];
 // Scenes whose frames show the WebGL Hearth fires moving (the Timeline inbox;
 // the compact 16x22 session rail intentionally renders static SVG glyphs).
 const HEARTH_MOTION_SCENES: readonly SceneName[] = ["timeline-hearth"];
@@ -288,6 +291,7 @@ const SESSION_DETAIL_SCENES: readonly SceneName[] = [
   "session-omp-goal",
   "session-console",
   "session-console-running",
+  "session-console-model-failed",
   "session-helm-console-continue",
   "session-input-outbox",
   "session-remote-image-outbox",
@@ -472,6 +476,7 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === "launch-no-machines" ||
     scene === "launch-model-picker" ||
     scene === "launch-model-picked" ||
+    scene === "launch-model-search" ||
     scene === "new-session" ||
     scene === "new-session-input-error" ||
     LANDING_TIMELINE_SCENES.includes(scene) ||
@@ -487,6 +492,7 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === "session-omp-goal" ||
     scene === "session-console" ||
     scene === "session-console-running" ||
+    scene === "session-console-model-failed" ||
     scene === "session-helm-console-continue" ||
     scene === "session-input-outbox" ||
     scene === "session-remote-image-outbox" ||
@@ -682,6 +688,8 @@ export async function installSceneMocks(
           ? buildSessionConsoleFixture()
         : scene === "session-console-running"
           ? buildSessionConsoleRunningFixture()
+        : scene === "session-console-model-failed"
+          ? buildSessionConsoleModelFailedFixture()
         : scene === "session-helm-console-continue"
           ? buildSessionHelmConsoleContinueFixture()
         : scene === "session-unrecorded-inputs"
@@ -817,12 +825,13 @@ export async function installSceneMocks(
         return;
       }
 
-      if ((scene === "session-console" || scene === "session-console-running" || scene === "session-helm-console-continue") && pathname.includes("/providers/") && pathname.endsWith("/models")) {
+      if ((scene === "session-console" || scene === "session-console-running" || scene === "session-console-model-failed" || scene === "session-helm-console-continue") && pathname.startsWith("/api/timeline/machines/") && pathname.endsWith("/models")) {
         await route.fulfill({
           status: 200,
           contentType: "application/json",
           body: JSON.stringify({
             device_id: "device-cinder",
+            providers: [{
             provider: "claude",
             default: { model: "claude-opus-5-5", label: "opus 5.5" },
             models: [
@@ -833,6 +842,7 @@ export async function installSceneMocks(
               { model: "claude-sonnet-5-5", label: "sonnet 5.5", source: "history", device_id: "device-cinder", last_used_at: hoursBeforeFixtureNow(72) },
               { model: "claude-fable-5-1", label: "fable 5.1", source: "history", device_id: "device-cinder", last_used_at: hoursBeforeFixtureNow(24 * 8) },
             ],
+            }],
           }),
         });
         return;
@@ -1151,16 +1161,18 @@ export async function installSceneMocks(
 
       if (
         scene === "session-parked-close" &&
-        pathname === "/api/timeline/machines/device-cinder/providers/claude/models"
+        pathname === "/api/timeline/machines/device-cinder/models"
       ) {
         await route.fulfill({
           status: 200,
           contentType: "application/json",
           body: JSON.stringify({
             device_id: "cinder",
-            provider: "claude",
-            default: null,
-            models: [{ model: "claude-sonnet-4-5", label: "sonnet 4.5", source: "history", device_id: "cinder", last_used_at: "2026-04-15T14:12:00Z" }],
+            providers: [{
+              provider: "claude",
+              default: null,
+              models: [{ model: "claude-sonnet-4-5", label: "sonnet 4.5", source: "history", device_id: "cinder", last_used_at: "2026-04-15T14:12:00Z" }],
+            }],
           }),
         });
         return;
@@ -1474,12 +1486,13 @@ export async function installSceneMocks(
       return;
     }
 
-    if (LAUNCH_MODEL_SCENES.includes(scene) && pathname.includes("/providers/") && pathname.endsWith("/models")) {
+    if (LAUNCH_MODEL_SCENES.includes(scene) && pathname.startsWith("/api/timeline/machines/") && pathname.endsWith("/models")) {
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
           device_id: "workbench",
+          providers: [{
           provider: "codex",
           // What Codex on the workbench reports from its own files, then history.
           default: { model: "gpt-5.6-luna", label: "GPT-5.6-Luna" },
@@ -1491,6 +1504,7 @@ export async function installSceneMocks(
             { model: "gpt-5.6-sol", label: "gpt 5.6 sol", source: "history", device_id: "workbench", last_used_at: hoursBeforeFixtureNow(26) },
             { model: "gpt-5.5", label: "gpt 5.5", source: "history", device_id: "cinder", last_used_at: hoursBeforeFixtureNow(24 * 5) },
           ],
+          }],
         }),
       });
       return;
@@ -1905,7 +1919,23 @@ async function captureBundle(
   if (scene === "launch-model-picked") {
     await openLaunchSheet(page, "[data-testid='launch-model-select']");
     await page.click("[data-testid='launch-model-select'] summary");
-    await page.getByRole("button", { name: /gpt-6\.2-sol/ }).click();
+    await page.getByRole("option", { name: /gpt-6\.2-sol/ }).click();
+  }
+
+  // A mistyped id: the listed spelling is offered first, the typed one last
+  // with its caution.
+  if (scene === "launch-model-search") {
+    await openLaunchSheet(page, "[data-testid='launch-model-select']");
+    await page.click("[data-testid='launch-model-select'] summary");
+    await page.fill("[data-testid='launch-model-select-input']", "gpt-6.2.sol");
+    await page.waitForSelector("[data-testid='launch-model-select-custom']", { timeout: 5000 });
+  }
+
+  // A failed Console run: the recovery row, then the picker it opens.
+  if (scene === "session-console-model-failed") {
+    await page.waitForSelector("[data-testid='session-model-recovery-action']", { timeout: 10000 });
+    await page.click("[data-testid='session-model-recovery-action']");
+    await page.waitForSelector("[data-testid='session-model-select-input']", { timeout: 5000 });
   }
 
   if (scene === "new-session-input-error") {
