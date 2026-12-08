@@ -27,6 +27,7 @@ import {
   machineStatusClass,
   useLaunchForm,
   workspaceGitLabel,
+  workspaceRowTitle,
   workspaceTitle,
 } from "./useLaunchForm";
 import "./new-session.css";
@@ -64,6 +65,23 @@ function Caret() {
   );
 }
 
+function SearchIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="7" cy="7" r="4.75" fill="none" stroke="currentColor" strokeWidth="1.5" />
+      <path d="m10.5 10.5 3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg className="launch-chip__check" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+      <path d="M3 7.5 5.8 10 11 4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 export default function NewSessionComposer({
   initialDeviceId,
   onLaunched,
@@ -76,8 +94,10 @@ export default function NewSessionComposer({
   const providerPickerRef = useRef<HTMLDetailsElement | null>(null);
   const modelPickerRef = useRef<HTMLDetailsElement | null>(null);
   const workspacePickerRef = useRef<HTMLDetailsElement | null>(null);
+  const workspaceSearchRef = useRef<HTMLInputElement | null>(null);
   const effortPickerRef = useRef<HTMLDetailsElement | null>(null);
   const advancedPickerRef = useRef<HTMLDetailsElement | null>(null);
+  const displayNameInputRef = useRef<HTMLInputElement | null>(null);
   const chipRefs = useRef([machinePickerRef, providerPickerRef, workspacePickerRef, effortPickerRef, advancedPickerRef]).current;
   useDismissChips(chipRefs);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
@@ -94,6 +114,40 @@ export default function NewSessionComposer({
   useEffect(() => {
     if (ready) promptRef.current?.focus();
   }, [ready]);
+
+  const setWorkspaceSearch = form.setWorkspaceSearch;
+  useEffect(() => {
+    const details = workspacePickerRef.current;
+    if (!details) return;
+    const onToggle = () => {
+      if (!details.open) return;
+      setWorkspaceSearch("");
+      requestAnimationFrame(() => {
+        if (!details.open) return;
+        const active = document.activeElement;
+        if (active && details.contains(active) && active !== details.querySelector("summary")) return;
+        workspaceSearchRef.current?.focus();
+      });
+    };
+    details.addEventListener("toggle", onToggle);
+    return () => details.removeEventListener("toggle", onToggle);
+  }, [setWorkspaceSearch]);
+
+  useEffect(() => {
+    const details = advancedPickerRef.current;
+    if (!details) return;
+    const onToggle = () => {
+      if (!details.open) return;
+      requestAnimationFrame(() => {
+        if (!details.open) return;
+        const active = document.activeElement;
+        if (active && details.contains(active) && active !== details.querySelector("summary")) return;
+        displayNameInputRef.current?.focus();
+      });
+    };
+    details.addEventListener("toggle", onToggle);
+    return () => details.removeEventListener("toggle", onToggle);
+  }, []);
 
   const handleMachineListKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
     const options = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("[role='option']"));
@@ -206,82 +260,121 @@ export default function NewSessionComposer({
                   <Caret />
                 </summary>
                 <div className="launch-chip__panel" data-popover-panel>
-                  <span id="launch-available-machines" className="launch-machine-group-label">Available</span>
-                  <div className="launch-machine-options" role="listbox" aria-labelledby="launch-available-machines" onKeyDown={handleMachineListKeyDown}>
-                    {form.launchable.map((machine) => (
-                      <button
-                        key={machine.device_id}
-                        type="button"
-                        role="option"
-                        aria-selected={machine.device_id === form.deviceId}
-                        className={`launch-machine-row${machine.device_id === form.deviceId ? " is-selected" : ""}`}
-                        onClick={() => {
-                          form.chooseMachine(machine);
-                          close(machinePickerRef);
-                        }}
-                      >
-                        <span className="launch-machine-status is-ready" aria-hidden="true" />
-                        <span className="launch-machine-copy"><strong>{machine.machine_name}</strong><small>{onlineForLabel(machine)}</small></span>
-                        <span>{machine.device_id === form.deviceId ? "✓" : ""}</span>
-                      </button>
-                    ))}
+                  <div className="launch-chip__header">
+                    <span className="launch-chip__title">Machine</span>
+                    <span className="launch-chip__context">{form.launchable.length} ready</span>
                   </div>
-                  {form.unavailable.length > 0 && (
-                    <>
-                      <span id="launch-unavailable-machines" className="launch-machine-group-label">Unavailable</span>
-                      <div className="launch-machine-options" role="group" aria-labelledby="launch-unavailable-machines">
-                        {form.unavailable.map((machine) => (
-                          <UnavailableMachineRow key={machine.device_id} machine={machine} />
-                        ))}
-                      </div>
-                    </>
-                  )}
+                  <div className="launch-chip__list">
+                    <span id="launch-available-machines" className="launch-machine-group-label">Available</span>
+                    <div className="launch-machine-options" role="listbox" aria-labelledby="launch-available-machines" onKeyDown={handleMachineListKeyDown}>
+                      {form.launchable.map((machine) => {
+                        const selected = machine.device_id === form.deviceId;
+                        return (
+                          <button
+                            key={machine.device_id}
+                            type="button"
+                            role="option"
+                            aria-selected={selected}
+                            className={`launch-machine-row${selected ? " is-selected" : ""}`}
+                            title={machine.machine_name}
+                            onClick={() => {
+                              form.chooseMachine(machine);
+                              close(machinePickerRef);
+                            }}
+                          >
+                            <span className="launch-machine-status is-ready" aria-hidden="true" />
+                            <span className="launch-machine-copy">
+                              <strong>{machine.machine_name}</strong>
+                              <small>{onlineForLabel(machine)}</small>
+                            </span>
+                            <span className="launch-chip__option-mark" aria-hidden="true">
+                              {selected ? <CheckIcon /> : null}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {form.unavailable.length > 0 && (
+                      <>
+                        <span id="launch-unavailable-machines" className="launch-machine-group-label">Unavailable</span>
+                        <div className="launch-machine-options" role="group" aria-labelledby="launch-unavailable-machines">
+                          {form.unavailable.map((machine) => (
+                            <UnavailableMachineRow key={machine.device_id} machine={machine} />
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </div>
                 </div>
               </details>
 
-              <details ref={workspacePickerRef} className="launch-chip">
+              <details ref={workspacePickerRef} className="launch-chip" data-testid="launch-workspace-select">
                 <summary aria-label={`Workspace: ${form.cwd || "choose"}`} title={form.cwd || undefined}>
                   <span className="launch-chip__key">in</span>
                   <span className="launch-chip__value">{workspaceTitle(form.cwd)}</span>
                   <Caret />
                 </summary>
                 <div className="launch-chip__panel launch-workspace-panel" data-popover-panel>
+                  <div className="launch-chip__header">
+                    <span className="launch-chip__title">Workspace</span>
+                    {chosenMachine ? <span className="launch-chip__context">on {chosenMachine.machine_name}</span> : null}
+                  </div>
                   {form.workspaces.length > 0 && (
-                    <input
-                      type="search"
-                      value={form.workspaceSearch}
-                      onChange={(event) => form.setWorkspaceSearch(event.target.value)}
-                      placeholder="Filter workspaces…"
-                      data-testid="launch-workspace-search"
-                    />
+                    <label className="launch-chip__search">
+                      <SearchIcon />
+                      <input
+                        ref={workspaceSearchRef}
+                        type="search"
+                        value={form.workspaceSearch}
+                        onChange={(event) => form.setWorkspaceSearch(event.target.value)}
+                        placeholder="Filter workspaces…"
+                        aria-label="Filter workspaces"
+                        autoComplete="off"
+                        spellCheck={false}
+                        data-testid="launch-workspace-search"
+                      />
+                    </label>
                   )}
-                  {form.filteredWorkspaces.map((w) => {
-                    const onOther =
-                      w.device_id && form.deviceId && w.device_id !== form.deviceId
-                        ? deviceLabels[w.device_id] ?? w.device_id
-                        : null;
-                    const detail = [
-                      workspaceGitLabel(w),
-                      onOther ? `on ${onOther}` : null,
-                    ].filter(Boolean).join(" · ");
-                    return (
-                      <button
-                        key={w.path}
-                        type="button"
-                        className="launch-option-row launch-workspace-row"
-                        onClick={() => {
-                          form.chooseWorkspace(w.path);
-                          close(workspacePickerRef);
-                        }}
-                      >
-                        <span>
-                          <strong>{w.label}</strong>
-                          {detail ? <small>{detail}</small> : null}
-                        </span>
-                        <span>{w.path === form.cwd ? "✓" : ""}</span>
-                      </button>
-                    );
-                  })}
+                  {form.workspaces.length > 0 && (
+                    <div className="launch-chip__list">
+                      {form.filteredWorkspaces.length > 0 ? (
+                        form.filteredWorkspaces.map((w) => {
+                          const onOther =
+                            w.device_id && form.deviceId && w.device_id !== form.deviceId
+                              ? deviceLabels[w.device_id] ?? w.device_id
+                              : null;
+                          const detail = [
+                            workspaceGitLabel(w),
+                            onOther ? `on ${onOther}` : null,
+                          ].filter(Boolean).join(" · ");
+                          const selected = w.path === form.cwd;
+                          const displayTitle = workspaceRowTitle(w.label);
+                          return (
+                            <button
+                              key={w.path}
+                              type="button"
+                              className={`launch-option-row launch-workspace-row${selected ? " is-selected" : ""}`}
+                              title={detail ? `${w.path}\n${detail}` : w.path}
+                              onClick={() => {
+                                form.chooseWorkspace(w.path);
+                                close(workspacePickerRef);
+                              }}
+                            >
+                              <span className="launch-option-copy">
+                                <strong>{displayTitle}</strong>
+                                {detail ? <small>{detail}</small> : null}
+                              </span>
+                              <span className="launch-chip__option-mark" aria-hidden="true">
+                                {selected ? <CheckIcon /> : null}
+                              </span>
+                            </button>
+                          );
+                        })
+                      ) : (
+                        <div className="launch-chip__empty">No matching workspaces. Enter a path below.</div>
+                      )}
+                    </div>
+                  )}
                   <label className="launch-manual-path">
                     <span>Other path</span>
                     <input
@@ -303,20 +396,34 @@ export default function NewSessionComposer({
                     <span className="launch-chip__value">{getProviderLabel(form.provider)}</span>
                     <Caret />
                   </summary>
-                  <div className="launch-chip__panel" data-popover-panel>
-                    {providers.map((p) => (
-                      <button
-                        key={p}
-                        type="button"
-                        className="launch-option-row"
-                        onClick={() => {
-                          form.chooseProvider(p);
-                          close(providerPickerRef);
-                        }}
-                      >
-                        <span>{getProviderLabel(p)}</span><span>{p === form.provider ? "✓" : ""}</span>
-                      </button>
-                    ))}
+                  <div className="launch-chip__panel launch-chip__panel--compact" data-popover-panel>
+                    <div className="launch-chip__header">
+                      <span className="launch-chip__title">Agent</span>
+                      {chosenMachine ? <span className="launch-chip__context">on {chosenMachine.machine_name}</span> : null}
+                    </div>
+                    <div className="launch-chip__list">
+                      {providers.map((p) => {
+                        const selected = p === form.provider;
+                        return (
+                          <button
+                            key={p}
+                            type="button"
+                            className={`launch-option-row${selected ? " is-selected" : ""}`}
+                            onClick={() => {
+                              form.chooseProvider(p);
+                              close(providerPickerRef);
+                            }}
+                          >
+                            <span className="launch-option-copy">
+                              <strong>{getProviderLabel(p)}</strong>
+                            </span>
+                            <span className="launch-chip__option-mark" aria-hidden="true">
+                              {selected ? <CheckIcon /> : null}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </details>
               ) : (
@@ -343,21 +450,34 @@ export default function NewSessionComposer({
                     <span className="launch-chip__key">effort</span>
                     <Caret />
                   </summary>
-                  <div className="launch-chip__panel" data-popover-panel>
-                    <span className="launch-machine-group-label">Reasoning effort</span>
-                    {(CONSOLE_EFFORT_LEVELS[form.provider] ?? []).map((level) => (
-                      <button
-                        key={level}
-                        type="button"
-                        className="launch-option-row"
-                        onClick={() => {
-                          form.setEffort(level);
-                          close(effortPickerRef);
-                        }}
-                      >
-                        <span>{level}</span><span>{level === form.effort ? "✓" : ""}</span>
-                      </button>
-                    ))}
+                  <div className="launch-chip__panel launch-chip__panel--compact" data-popover-panel>
+                    <div className="launch-chip__header">
+                      <span className="launch-chip__title">Reasoning effort</span>
+                      <span className="launch-chip__context">{getProviderLabel(form.provider)}</span>
+                    </div>
+                    <div className="launch-chip__list">
+                      {(CONSOLE_EFFORT_LEVELS[form.provider] ?? []).map((level) => {
+                        const selected = level === form.effort;
+                        return (
+                          <button
+                            key={level}
+                            type="button"
+                            className={`launch-option-row${selected ? " is-selected" : ""}`}
+                            onClick={() => {
+                              form.setEffort(level);
+                              close(effortPickerRef);
+                            }}
+                          >
+                            <span className="launch-option-copy">
+                              <strong>{level}</strong>
+                            </span>
+                            <span className="launch-chip__option-mark" aria-hidden="true">
+                              {selected ? <CheckIcon /> : null}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </details>
               ) : null}
@@ -367,17 +487,22 @@ export default function NewSessionComposer({
                   <span className="launch-chip__value">{form.displayName.trim() || "Name"}</span>
                   <Caret />
                 </summary>
-                <div className="launch-chip__panel" data-popover-panel>
-                  <label className="launch-manual-path">
-                    <span>Session name (optional)</span>
+                <div className="launch-chip__panel launch-chip__panel--compact" data-popover-panel>
+                  <div className="launch-chip__header">
+                    <span className="launch-chip__title">Session name</span>
+                    <span className="launch-chip__context">Optional</span>
+                  </div>
+                  <div className="launch-manual-path launch-manual-path--standalone">
                     <input
+                      ref={displayNameInputRef}
                       type="text"
                       value={form.displayName}
                       onChange={(event) => form.setDisplayName(event.target.value)}
                       placeholder="e.g. zerg: refactor launch"
+                      aria-label="Session name (optional)"
                       data-testid="launch-display-name"
                     />
-                  </label>
+                  </div>
                 </div>
               </details>
 

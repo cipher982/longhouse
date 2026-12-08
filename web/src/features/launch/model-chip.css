@@ -99,6 +99,7 @@
 }
 
 .model-chip__header {
+  flex: none;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -122,6 +123,7 @@
 }
 
 .model-chip__search {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -169,11 +171,13 @@
   gap: 1px;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 2px 6px 6px;
   border-top: 1px solid var(--color-border-subtle);
 }
 
 .model-chip__group {
+  flex: none;
   position: sticky;
   top: 0;
   z-index: 1;
@@ -187,6 +191,7 @@
 }
 
 .model-chip__option {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -274,12 +279,14 @@
 }
 
 .model-chip__divider {
+  flex: none;
   height: 1px;
   margin: 6px 8px;
   background: var(--color-border-subtle);
 }
 
 .model-chip__note {
+  flex: none;
   padding: 14px 10px;
   font-size: 12px;
   line-height: 1.45;

@@ -3853,7 +3853,7 @@ button.timeline-pane__status-chip:hover {
 .session-machine-chip[aria-expanded="true"] {
   background: var(--color-surface-elevated);
   color: var(--color-text-primary);
-  border-color: var(--color-border-default);
+  border-color: var(--color-border-primary);
 }
 
 .session-machine-chip__dot {
@@ -3884,18 +3884,20 @@ button.timeline-pane__status-chip:hover {
 }
 
 .session-machine-chip--relocated {
-  border-color: var(--color-intent-primary);
+  border-color: var(--color-brand-primary);
   color: var(--color-text-primary);
   background: var(--color-surface-elevated);
 }
 
 .session-machine-popover__list {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
 .session-machine-option {
+  flex-shrink: 0;
   width: 100%;
   text-align: left;
   border: 1px solid transparent;
@@ -3916,7 +3918,7 @@ button.timeline-pane__status-chip:hover {
 
 .session-machine-option--selected {
   background: var(--color-surface-elevated);
-  border-color: var(--color-border-default);
+  border-color: var(--color-border-primary);
 }
 
 .session-machine-option--disabled {
@@ -3928,14 +3930,20 @@ button.timeline-pane__status-chip:hover {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   font-size: 0.8rem;
 }
 
 .session-machine-option__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 600;
 }
 
 .session-machine-option__meta {
+  flex-shrink: 0;
   margin-left: auto;
   font-size: 0.7rem;
   color: var(--color-text-muted);
@@ -3951,6 +3959,7 @@ button.timeline-pane__status-chip:hover {
 }
 
 .session-machine-folder {
+  flex-shrink: 0;
   border-top: 1px solid var(--color-border-subtle);
   padding: 8px 4px 2px;
   display: flex;
@@ -3969,7 +3978,7 @@ button.timeline-pane__status-chip:hover {
   height: 28px;
   padding: 0 8px;
   border-radius: 6px;
-  border: 1px solid var(--color-border-default);
+  border: 1px solid var(--color-border-primary);
   background: var(--color-surface-card);
   color: var(--color-text-primary);
   font-family: var(--font-family-mono);
@@ -3983,6 +3992,10 @@ button.timeline-pane__status-chip:hover {
 }
 
 .session-machine-folder__chip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   border: 1px solid var(--color-border-subtle);
   background: var(--color-surface-card);
   color: var(--color-text-secondary);
@@ -3995,7 +4008,7 @@ button.timeline-pane__status-chip:hover {
 
 .session-machine-folder__chip--active,
 .session-machine-folder__chip:hover {
-  border-color: var(--color-border-default);
+  border-color: var(--color-border-primary);
   color: var(--color-text-primary);
   background: var(--color-surface-elevated);
 }
@@ -4008,7 +4021,7 @@ button.timeline-pane__status-chip:hover {
   padding: 6px 10px;
   margin-bottom: 6px;
   border-radius: 8px;
-  border: 1px solid var(--color-border-default);
+  border: 1px solid var(--color-border-primary);
   background: var(--color-surface-elevated);
   font-size: 0.76rem;
   color: var(--color-text-secondary);
@@ -4043,7 +4056,7 @@ button.timeline-pane__status-chip:hover {
   min-height: 28px;
   display: inline-flex;
   align-items: center;
-  color: var(--color-intent-primary);
+  color: var(--color-brand-primary);
   font-size: 0.74rem;
   font-weight: 500;
   cursor: pointer;
@@ -4081,9 +4094,10 @@ button.timeline-pane__status-chip:hover {
   width: min(330px, calc(100vw - 24px));
   max-height: min(60vh, 420px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   z-index: 40;
   background: var(--color-surface-overlay);
-  border: 1px solid var(--color-border-default);
+  border: 1px solid var(--color-border-primary);
   border-radius: 10px;
   padding: 10px;
   box-shadow: var(--shadow-lg);
@@ -4093,6 +4107,7 @@ button.timeline-pane__status-chip:hover {
 }
 
 .session-machine-popover__head {
+  flex-shrink: 0;
   font-size: 0.6875rem;
   font-weight: 600;
   letter-spacing: 0.05em;
@@ -4102,6 +4117,7 @@ button.timeline-pane__status-chip:hover {
 }
 
 .session-machine-popover__copy {
+  flex-shrink: 0;
   margin: 0;
   padding: 0 4px 4px;
   font-size: 0.78rem;
@@ -4119,6 +4135,7 @@ button.timeline-pane__status-chip:hover {
 }
 
 .session-machine-popover__actions {
+  flex-shrink: 0;
   border-top: 1px solid var(--color-border-subtle);
   padding-top: 6px;
   display: flex;
@@ -4127,6 +4144,7 @@ button.timeline-pane__status-chip:hover {
 }
 
 .session-machine-popover__action {
+  flex-shrink: 0;
   width: 100%;
   text-align: left;
   border: 0;
@@ -4806,7 +4824,7 @@ button.timeline-pane__status-chip:hover {
 }
 .tl-turn-end--error .tl-turn-end__icon,
 .tl-turn-end--error .tl-turn-end__text {
-  color: var(--color-intent-danger);
+  color: var(--color-intent-error);
 }
 .tl-subagents__status {
   width: 6px;
@@ -4982,7 +5000,7 @@ button.timeline-pane__status-chip:hover {
 .tl-task-notice.is-status-failed .tl-task-notice__dot,
 .tl-task-notice.is-status-killed .tl-task-notice__dot,
 .tl-task-notice.is-status-cancelled .tl-task-notice__dot {
-  background: var(--color-intent-danger);
+  background: var(--color-intent-error);
 }
 .tl-task-notice.is-status-expired .tl-task-notice__dot,
 .tl-task-notice.is-status-waiting .tl-task-notice__dot,
@@ -5042,7 +5060,7 @@ button.timeline-pane__status-chip:hover {
   border-radius: var(--radius-xs);
   border: 1px solid rgba(239, 68, 68, 0.35);
   background: rgba(239, 68, 68, 0.12);
-  color: var(--color-intent-danger);
+  color: var(--color-intent-error);
   font-family: var(--font-family-mono);
   font-size: 10.5px;
 }
@@ -5179,6 +5197,7 @@ button.timeline-pane__status-chip:hover {
   overflow-y: auto;
 }
 .tl-task-stream__event {
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   column-gap: 10px;

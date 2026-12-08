@@ -116,6 +116,7 @@ function ProviderSignInRow({
               }}
             >
               <input
+                type="text"
                 value={code}
                 onChange={(event) => setCode(event.target.value)}
                 placeholder="Paste the code shown after signing in"

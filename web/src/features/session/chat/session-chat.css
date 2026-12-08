@@ -802,6 +802,7 @@
 }
 
 .session-plan__step {
+  flex-shrink: 0;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -823,6 +824,7 @@
 }
 
 .session-plan__group {
+  flex-shrink: 0;
   padding: 6px 0 4px 28px;
   font-family: var(--font-family-mono);
   font-size: 10px;
@@ -1126,7 +1128,7 @@
 }
 
 .session-background-roster__dot--failed {
-  background: var(--color-intent-danger);
+  background: var(--color-intent-error);
 }
 
 .session-background-roster__kind {

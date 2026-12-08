@@ -411,11 +411,14 @@
   color: var(--color-brand-primary);
 }
 
-.session-switcher__query input {
+.session-switcher__query input,
+.session-switcher__query input:focus,
+.session-switcher__query input:focus-visible {
   flex: 1;
   min-width: 0;
   border: 0;
   outline: none;
+  box-shadow: none;
   background: transparent;
   color: var(--color-text-primary);
   font: inherit;

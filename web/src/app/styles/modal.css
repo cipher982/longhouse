@@ -131,9 +131,7 @@
   }
 
   .launch-choice-copy,
-  .launch-machine-copy,
-  .launch-static-choice,
-  .launch-workspace-row > span:first-child {
+  .launch-static-choice {
     display: flex;
     min-width: 0;
     flex-direction: column;
@@ -141,9 +139,7 @@
   }
 
   .launch-choice-copy small,
-  .launch-machine-copy small,
-  .launch-static-choice small,
-  .launch-workspace-row small {
+  .launch-static-choice small {
     color: var(--color-text-muted);
     font-size: var(--font-size-sm);
     font-weight: 400;
@@ -272,11 +268,6 @@
     border-top: 1px solid var(--color-border-subtle);
   }
 
-  .launch-machine-options {
-    display: grid;
-    gap: 0.25rem;
-  }
-
   .launch-choice-panel.is-static {
     margin-top: var(--space-3);
     border: 1px solid var(--color-border-subtle);
@@ -297,79 +288,6 @@
     min-height: 4rem;
     justify-content: center;
     padding: 0.7rem 0.9rem;
-  }
-
-  .launch-option-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
-    width: 100%;
-    min-height: 2.75rem;
-    padding: 0.55rem 0.65rem;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--color-text-primary);
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .launch-option-row:hover,
-  .launch-option-row:focus-visible {
-    border-color: var(--color-border-primary);
-    background: var(--color-surface-elevated);
-  }
-
-  .launch-workspace-panel input { width: 100%; }
-  .launch-manual-path {
-    display: grid;
-    gap: var(--space-2);
-    padding: var(--space-3) var(--space-2) var(--space-2);
-    border-top: 1px solid var(--color-border-subtle);
-    color: var(--color-text-secondary);
-    font-size: var(--font-size-sm);
-  }
-  .launch-machine-group-label {
-    padding: 0.35rem 0.5rem 0.15rem;
-    color: var(--color-text-muted);
-    font-size: 0.72rem;
-    font-weight: 700;
-  }
-
-  .launch-machine-row {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 0.6rem;
-    min-height: 2.65rem;
-    padding: 0.55rem 0.65rem;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    color: var(--color-text-primary);
-    background: transparent;
-    text-align: left;
-  }
-
-  button.launch-machine-row {
-    width: 100%;
-    cursor: pointer;
-  }
-
-  button.launch-machine-row:hover,
-  button.launch-machine-row:focus-visible,
-  .launch-machine-row.is-selected {
-    border-color: var(--color-border-primary);
-    background: var(--color-surface-elevated);
-  }
-
-  .launch-machine-row > span:last-child {
-    color: var(--color-text-muted);
-    font-size: 0.8rem;
-  }
-
-  .launch-machine-row.is-unavailable {
-    color: var(--color-text-secondary);
   }
 
   .launch-machine-status {

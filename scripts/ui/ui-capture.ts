@@ -177,6 +177,7 @@ const SCENES = [
   "launch-model-picker",
   "launch-model-picked",
   "launch-model-search",
+  "launch-workspace-picker",
   "new-session",
   "new-session-input-error",
   "session-detail-stress",
@@ -228,7 +229,14 @@ type SceneName = (typeof SCENES)[number];
 /** Curated landing-page showcase data (scripts/ui-fixtures/landingShowcase.ts). */
 const LANDING_TIMELINE_SCENES: readonly SceneName[] = ["landing", "landing-search"];
 // Scenes that render the launch sheet with a machine that has run models.
-const LAUNCH_MODEL_SCENES: readonly SceneName[] = ["launch-model-picker", "launch-model-picked", "launch-model-search", "new-session", "new-session-input-error"];
+const LAUNCH_MODEL_SCENES: readonly SceneName[] = [
+  "launch-model-picker",
+  "launch-model-picked",
+  "launch-model-search",
+  "launch-workspace-picker",
+  "new-session",
+  "new-session-input-error",
+];
 // Scenes whose frames show the WebGL Hearth fires moving (the Timeline inbox;
 // the compact 16x22 session rail intentionally renders static SVG glyphs).
 const HEARTH_MOTION_SCENES: readonly SceneName[] = ["timeline-hearth"];
@@ -483,6 +491,7 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === "launch-model-picker" ||
     scene === "launch-model-picked" ||
     scene === "launch-model-search" ||
+    scene === "launch-workspace-picker" ||
     scene === "new-session" ||
     scene === "new-session-input-error" ||
     LANDING_TIMELINE_SCENES.includes(scene) ||
@@ -1524,12 +1533,32 @@ export async function installSceneMocks(
     }
 
     if (LAUNCH_MODEL_SCENES.includes(scene) && pathname.startsWith("/api/timeline/machines/") && pathname.endsWith("/workspaces")) {
+      const workspaces =
+        scene === "launch-workspace-picker"
+          ? [
+              { path: "/Users/you", label: "~", git_repo: null, git_branch: null, last_used_at: null, session_count: 2 },
+              { path: "/Users/you/git/g55", label: "~/git/g55", git_repo: "git@github.com:cipher982/g55.git", git_branch: "main", last_used_at: null, session_count: 9 },
+              {
+                path: "/Volumes/devcache/wt/longhouse-session-qualification",
+                label: "/Volumes/devcache/wt/longhouse-session-qualification",
+                git_repo: "git@github.com:cipher982/longhouse-session-qualification.git",
+                git_branch: "feat/session-state-qualification",
+                last_used_at: null,
+                session_count: 4,
+              },
+              { path: "/Users/you/git/zerg", label: "~/git/zerg", git_repo: null, git_branch: null, last_used_at: null, session_count: 6 },
+              { path: "/Users/you/git/zeta", label: "~/git/zeta", git_repo: null, git_branch: null, last_used_at: null, session_count: 14 },
+              { path: "/Users/you/git/me", label: "~/git/me", git_repo: "git@github.com:cipher982/me.git", git_branch: "main", last_used_at: null, session_count: 5 },
+              { path: "/Users/you/git/zerg/longhouse", label: "~/git/zerg/longhouse", git_repo: "git@github.com:cipher982/longhouse.git", git_branch: "main", last_used_at: null, session_count: 22, device_id: "cinder" },
+              { path: "/Users/you/git/sauron", label: "~/git/sauron", git_repo: "git@github.com:cipher982/sauron.git", git_branch: "main", last_used_at: null, session_count: 3 },
+            ]
+          : [{ path: "/Users/you/git/longhouse", label: "longhouse", git_repo: null, last_used_at: null, session_count: 3 }];
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
           device_id: "workbench",
-          workspaces: [{ path: "/Users/you/git/longhouse", label: "longhouse", git_repo: null, last_used_at: null, session_count: 3 }],
+          workspaces,
         }),
       });
       return;
@@ -1981,6 +2010,14 @@ async function captureBundle(
     await page.click("[data-testid='launch-model-select'] summary");
     await page.fill("[data-testid='launch-model-select-input']", "gpt-6.2.sol");
     await page.waitForSelector("[data-testid='launch-model-select-custom']", { timeout: 5000 });
+  }
+
+  // Long workspace list with a deep worktree path and long branch name so
+  // scrolling, search input styling and single-line truncation are visible.
+  if (scene === "launch-workspace-picker") {
+    await openLaunchSheet(page, "[data-testid='launch-workspace-select']");
+    await page.click("[data-testid='launch-workspace-select'] summary");
+    await page.waitForSelector("[data-testid='launch-workspace-search']", { timeout: 5000 });
   }
 
   // A failed Console run: the recovery row, then the picker it opens.

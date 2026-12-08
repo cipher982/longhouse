@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import NewSessionComposer from "../NewSessionComposer";
-import { workspaceGitLabel, workspaceTitle } from "../useLaunchForm";
+import { workspaceGitLabel, workspaceRowTitle, workspaceTitle } from "../useLaunchForm";
 import type { MachineDirectoryEntry } from "@/shared/api/index";
 import { MACHINE_DIRECTORY_QUERY_KEY } from "@/features/machines/useMachines";
 
@@ -1267,6 +1267,14 @@ describe("workspace labels", () => {
     expect(workspaceTitle("")).toBe("Choose a workspace");
     expect(workspaceTitle("/Users/example/git/g55")).toBe("~/git/g55");
     expect(workspaceTitle("/home/example/git/g55/software/driving")).toBe("…/software/driving");
+  });
+
+  it("compacts deep workspace row titles while keeping short paths verbatim", () => {
+    expect(workspaceRowTitle("~")).toBe("~");
+    expect(workspaceRowTitle("~/git/zerg/longhouse")).toBe("~/git/zerg/longhouse");
+    expect(workspaceRowTitle("/Volumes/devcache/wt/longhouse-session-qualification")).toBe(
+      "…/wt/longhouse-session-qualification",
+    );
   });
 
   it("names the repo and branch from the remote URL", () => {

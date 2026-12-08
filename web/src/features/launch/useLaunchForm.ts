@@ -196,7 +196,13 @@ export function useLaunchForm({
   const filteredWorkspaces = useMemo(() => {
     const q = workspaceSearch.trim().toLowerCase();
     if (!q) return workspaces;
-    return workspaces.filter((w) => w.path.toLowerCase().includes(q) || w.label.toLowerCase().includes(q));
+    return workspaces.filter(
+      (w) =>
+        w.path.toLowerCase().includes(q) ||
+        w.label.toLowerCase().includes(q) ||
+        (w.git_branch ?? "").toLowerCase().includes(q) ||
+        (w.git_repo ?? "").toLowerCase().includes(q),
+    );
   }, [workspaces, workspaceSearch]);
 
   // Start on the machine the caller named, else the last one used, else the
@@ -418,6 +424,17 @@ export function workspaceTitle(cwd: string): string {
   if (path.length <= 24) return path;
   const tail = path.split("/").filter(Boolean).slice(-2).join("/");
   return `…/${tail}`;
+}
+
+// Rows in the workspace menu have more width than the chip, so keep ~/… paths
+// verbatim unless they are deep enough that right-truncation would hide the
+// folder name at the end.
+export function workspaceRowTitle(label: string): string {
+  const path = compactPath(label);
+  if (path.length <= 34) return path;
+  const segments = path.split("/").filter(Boolean);
+  if (segments.length <= 2) return path;
+  return `…/${segments.slice(-2).join("/")}`;
 }
 
 /** "g55 · main" from the most recent session's git facts, or null outside git. */
