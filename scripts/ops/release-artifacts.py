@@ -165,14 +165,18 @@ def _error_code(exc: BaseException) -> str:
 
 
 # A 5xx or a dropped connection from the object store is transient (a MinIO 503 failed an archive job on 2026-11-22 after a
-# successful deploy). Calls retry with a doubling backoff, 5 attempts in all (about 15 s of waiting); anything else
-# (not found, conflict, auth) is final at once. A retried conditional put that had actually landed reads back as an
-# already-existing identical object, which put_immutable already accepts.
+# successful deploy, and again on 2026-12-07). Calls retry with a doubling backoff capped at _RETRY_DELAY_MAX_S until
+# _RETRY_SECONDS of waiting is spent; anything else (not found, conflict, auth) is final at once. The budget is the one
+# scripts/ops/ci_receipts.py uses for the same store: it is a single MinIO drive that goes offline while its disk stalls,
+# for up to 114 s in one episode, so the 15 s this used to wait gave up in the middle of most stalls. A retried
+# conditional put that had actually landed reads back as an already-existing identical object, which put_immutable
+# already accepts.
 _TRANSIENT_CODES = frozenset({"500", "502", "503", "504", "InternalError", "ServiceUnavailable", "SlowDown", "RequestTimeout",
                               "RequestTimeoutException", "EndpointConnectionError", "ConnectionClosedError", "ReadTimeoutError",
                               "ConnectTimeoutError"})
-_RETRY_ATTEMPTS = 5
+_RETRY_SECONDS = 300.0
 _RETRY_BASE_DELAY_S = 1.0
+_RETRY_DELAY_MAX_S = 30.0
 _sleep = time.sleep
 
 
@@ -181,13 +185,17 @@ def _is_transient(exc: BaseException) -> bool:
 
 
 def _retrying(call: Callable[[], Any]) -> Any:
-    for attempt in range(_RETRY_ATTEMPTS):
+    waited, attempt = 0.0, 0
+    while True:
         try:
             return call()
         except Exception as exc:  # boto3-compatible clients expose ClientError lazily.
-            if attempt + 1 == _RETRY_ATTEMPTS or not _is_transient(exc):
+            if waited >= _RETRY_SECONDS or not _is_transient(exc):
                 raise
-            _sleep(_RETRY_BASE_DELAY_S * 2**attempt)
+            delay = min(_RETRY_BASE_DELAY_S * 2**attempt, _RETRY_DELAY_MAX_S, _RETRY_SECONDS - waited)
+            _sleep(delay)
+            waited += delay
+            attempt += 1
 
 
 class S3ArchiveStore:

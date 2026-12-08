@@ -89,7 +89,27 @@ def control_plane() -> tuple[str, str]:
     return base, token
 
 
+# The canary control plane restarts when its own lane deploys (a Cloudflare 502 for about a minute). A release job
+# that resolved the canary during one failed outright (2026-12-08, Hosted Live QA: "instance list: HTTP 502"). Reads
+# are retried through such a window; writes are not, since a write that landed must not be repeated blindly.
+CONTROL_PLANE_UNAVAILABLE = frozenset({0, 502, 503, 504})
+READ_RETRY_SECONDS = 180.0
+READ_RETRY_DELAY_MAX = 20.0
+
+
 def api(method: str, path: str, body: dict | None = None, timeout: float = 60.0) -> tuple[int, Any]:
+    waited, delay = 0.0, 2.0
+    while True:
+        status, payload = _api_once(method, path, body, timeout)
+        if method != "GET" or status not in CONTROL_PLANE_UNAVAILABLE or waited >= READ_RETRY_SECONDS:
+            return status, payload
+        print(f"canary_tenant: {method} {path}: HTTP {status}; control plane unavailable, retrying in {delay:.0f}s", file=sys.stderr)
+        time.sleep(delay)
+        waited += delay
+        delay = min(delay * 2, READ_RETRY_DELAY_MAX, max(READ_RETRY_SECONDS - waited, 1.0))
+
+
+def _api_once(method: str, path: str, body: dict | None, timeout: float) -> tuple[int, Any]:
     base, token = control_plane()
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(
@@ -199,15 +219,22 @@ def deprovision(subdomain: str, wait: float = 0.0, sleep: float = 5.0) -> None:
 
 def mint(subdomain: str, device_id: str) -> tuple[str, str]:
     name = refuse_unless_test_tenant(subdomain)
-    last = ""
-    for attempt in range(3):
+    last, waited, attempt = "", 0.0, 0
+    # A repeated mint only leaves a spare token on a test tenant, so a mint, unlike other writes, rides out a
+    # control-plane restart the way reads do (READ_RETRY_SECONDS); any other failure gets three tries.
+    while True:
         status, body = api("POST", "/api/ci/device-tokens", {"subdomain": name, "device_id": device_id}, timeout=90)
         if status == 200 and str(body.get("token", "")).startswith("zdt_"):
             return str(body["id"]), body["token"]
         last = f"HTTP {status} {body.get('detail', body)}"
+        attempt += 1
         if status in (403, 404):  # not enabled here, or not an active test tenant: waiting changes nothing
             break
-        time.sleep(5 * (attempt + 1))
+        if (attempt >= 3 and status not in CONTROL_PLANE_UNAVAILABLE) or waited >= READ_RETRY_SECONDS:
+            break
+        delay = min(5.0 * attempt, READ_RETRY_DELAY_MAX)
+        time.sleep(delay)
+        waited += delay
     raise ToolError(f"mint a device token for {name}: {last}")
 
 

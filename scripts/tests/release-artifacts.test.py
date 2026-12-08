@@ -598,7 +598,7 @@ def test_transient_object_store_errors_are_retried_with_backoff_and_others_are_n
         store = release_artifacts.S3ArchiveStore(client, bucket="b", prefix="p")
         assert store.put_immutable("k", b"data", content_type="x") is True
         assert slept == [1.0, 2.0, 4.0]
-        # five straight 503s still fail, with the original message
+        # a store that stays down fails with the original message once the receipt store's own budget is spent
         slept.clear()
         store = release_artifacts.S3ArchiveStore(_FlakyS3("503", failures=99), bucket="b")
         try:
@@ -607,7 +607,12 @@ def test_transient_object_store_errors_are_retried_with_backoff_and_others_are_n
             assert "archive object head failed: 503" in str(exc)
         else:
             raise AssertionError("expected a failure")
-        assert len(slept) == 4
+        assert sum(slept) == release_artifacts._RETRY_SECONDS and max(slept) == release_artifacts._RETRY_DELAY_MAX_S
+        # the same store, the same budget: the longest recorded MinIO stall (114 s) fits inside it
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ops"))
+        import ci_receipts
+
+        assert release_artifacts._RETRY_SECONDS == ci_receipts.RETRY_SECONDS
         # an authorization error is final at once
         slept.clear()
         flaky = _FlakyS3("AccessDenied", failures=99)

@@ -191,6 +191,26 @@ class MintTests(unittest.TestCase):
                 ct.mint("release-canary-a", "ci-1")
         self.assertEqual(slept, [])
 
+    def test_a_restarting_control_plane_is_waited_out_and_an_application_error_is_not(self) -> None:
+        answers = iter([(0, {}), (502, {"detail": "error code: 502"}), (503, {}), (200, {"id": "tok-1", "token": "zdt_x"})])
+        slept = []
+        with mock.patch.object(ct, "api", lambda *a, **k: next(answers)), mock.patch.object(ct.time, "sleep", slept.append):
+            self.assertEqual(ct.mint("release-canary-a", "ci-1"), ("tok-1", "zdt_x"))
+        self.assertEqual(len(slept), 3)
+
+        slept.clear()
+        with mock.patch.object(ct, "api", lambda *a, **k: (502, {})), mock.patch.object(ct.time, "sleep", slept.append):
+            with self.assertRaises(ct.ToolError):
+                ct.mint("release-canary-a", "ci-1")
+        self.assertGreaterEqual(sum(slept), ct.READ_RETRY_SECONDS)
+
+        slept.clear()
+        with mock.patch.object(ct, "api", lambda *a, **k: (500, {"detail": "bug"})), mock.patch.object(ct.time, "sleep", slept.append):
+            with self.assertRaises(ct.ToolError):
+                ct.mint("release-canary-a", "ci-1")
+        self.assertEqual(len(slept), 2)
+
+
     def test_one_mint_can_be_exported_under_a_second_name(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env_file = Path(tmp) / "env"
@@ -212,6 +232,32 @@ class MintTests(unittest.TestCase):
             written = "".join(call.args[0] for call in out.write.call_args_list)
             self.assertIn("::add-mask::zdt_secret", written)
             self.assertEqual(env_file.read_text(encoding="utf-8").splitlines(), ["SMOKE_RUNTIME_TOKEN=zdt_secret", "SMOKE_RUNTIME_TOKEN_ID=tok-1"])
+
+
+
+class ApiRetryTests(unittest.TestCase):
+    def test_reads_ride_out_a_control_plane_restart_and_writes_do_not_retry(self) -> None:
+        answers = iter([(502, {}), (0, {}), (200, {"instances": []})])
+        calls, slept = [], []
+
+        def once(method, path, body, timeout):
+            calls.append(method)
+            return next(answers)
+
+        with mock.patch.object(ct, "_api_once", once), mock.patch.object(ct.time, "sleep", slept.append), mock.patch("sys.stderr"):
+            self.assertEqual(ct.instances(), [])
+        self.assertEqual((calls, len(slept)), (["GET"] * 3, 2))
+
+        calls.clear()
+        with mock.patch.object(ct, "_api_once", lambda m, p, b, t: (calls.append(m) or (502, {}))), mock.patch.object(ct.time, "sleep", slept.append):
+            self.assertEqual(ct.api("POST", "/api/x", {}), (502, {}))
+        self.assertEqual(calls, ["POST"])
+
+        slept.clear()
+        with mock.patch.object(ct, "_api_once", lambda m, p, b, t: (502, {})), mock.patch.object(ct.time, "sleep", slept.append), mock.patch("sys.stderr"):
+            self.assertEqual(ct.api("GET", "/api/x")[0], 502)
+        self.assertGreaterEqual(sum(slept), ct.READ_RETRY_SECONDS)
+        self.assertLess(sum(slept), ct.READ_RETRY_SECONDS + ct.READ_RETRY_DELAY_MAX)
 
 
 if __name__ == "__main__":
