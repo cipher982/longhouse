@@ -2152,7 +2152,16 @@ pub async fn steer_opencode_console_turn(
     // for a moment after the prompt lands, before its loop starts. A steer then
     // is for this turn, so it waits for the turn to open; only a run that is
     // over, or not this session's OpenCode run, is refused at once.
-    let deadline = Instant::now() + crate::console_adapter::STEER_START_GRACE;
+    let started = Instant::now();
+    let deadline = started + crate::console_adapter::STEER_START_GRACE;
+    let refuse = |why: &str| {
+        eprintln!(
+            "[opencode-run] steer refused on run {run_id} after {} ms: {why}",
+            started.elapsed().as_millis()
+        );
+        not_steerable()
+    };
+    let mut waiting_on = "the run's claim";
     let (_held, run_dir, mut state, native_session, server, messages) = loop {
         if let Ok(claim) = registry.read(run_id) {
             if claim.session_id != session_id
@@ -2161,8 +2170,9 @@ pub async fn steer_opencode_console_turn(
                 || claim.state == "failed"
                 || claim.terminal_event.is_some()
             {
-                return Err(not_steerable());
+                return Err(refuse(&format!("the run is {} here", claim.state)));
             }
+            waiting_on = "the run to spawn";
             let run_dir = claim
                 .stdout_path
                 .as_deref()
@@ -2176,14 +2186,16 @@ pub async fn steer_opencode_console_turn(
                 ClaimLiveness::Unknown
             };
             if liveness == ClaimLiveness::Gone {
-                return Err(not_steerable());
+                return Err(refuse("its OpenCode process is gone"));
             }
             if let (Some(run_dir), ClaimLiveness::Live) = (run_dir, liveness) {
                 let held = steer_gate(run_id).lock_owned().await;
+                waiting_on = "the run's serve state";
                 if let Ok(state) = ServeState::load(&run_dir) {
                     if state.closed {
-                        return Err(not_steerable());
+                        return Err(refuse("the turn is closed to steers"));
                     }
+                    waiting_on = "the prompt to be recorded";
                     let native_session = state
                         .provider_session_id
                         .clone()
@@ -2203,18 +2215,17 @@ pub async fn steer_opencode_console_turn(
                         // Idle with nothing answered yet is the instant before
                         // the loop starts; idle with an answer is a turn that
                         // ended or stalled.
-                        if !matches!(
-                            turn_outcome(&messages, &state.message_ids, busy),
-                            TurnOutcome::Running
-                        ) {
-                            return Err(not_steerable());
+                        let outcome = turn_outcome(&messages, &state.message_ids, busy);
+                        if !matches!(outcome, TurnOutcome::Running) {
+                            return Err(refuse(&format!("the turn is {outcome:?}")));
                         }
+                        waiting_on = "OpenCode to start the turn";
                     }
                 }
             }
         }
         if Instant::now() >= deadline {
-            return Err(not_steerable());
+            return Err(refuse(&format!("still waiting for {waiting_on}")));
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
