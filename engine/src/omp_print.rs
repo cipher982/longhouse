@@ -5807,13 +5807,17 @@ for line in sys.stdin:
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
                 .and_then(|slot| slot.get("preview").cloned())
-                .filter(|preview| preview["kind"] == "thinking");
+                // The fake streams the thinking as two deltas, so the slot can
+                // briefly hold only the first; wait for the whole thought.
+                .filter(|preview| {
+                    preview["kind"] == "thinking" && preview["live_text"] == "weighing the options"
+                });
             if let Some(preview) = preview {
                 break preview;
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "no thinking preview reached the status slot"
+                "the full thinking preview never reached the status slot"
             );
             tokio::time::sleep(Duration::from_millis(25)).await;
         };
