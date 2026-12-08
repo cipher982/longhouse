@@ -802,7 +802,7 @@ describe("SessionChat", () => {
     await waitFor(() => expect(consoleInterruptCalls).toBe(1));
   });
 
-  it("stops a parked Console invocation's background work from its own line, asking once", async () => {
+  it("shows Stop background work for a parked Console invocation", async () => {
     const user = userEvent.setup();
     let closeCalls = 0;
     requestMock.mockImplementation((path: string, init?: RequestInit) => {
@@ -857,14 +857,9 @@ describe("SessionChat", () => {
       }),
     });
 
-    // The composer's Stop is for the turn; there is no turn, so it is gone.
-    expect(screen.queryByTestId("session-chat-interrupt")).toBeNull();
-    const line = await screen.findByTestId("session-background-work-toggle");
-    expect(line).toHaveTextContent("2 monitors running");
-    await user.click(line);
-    await user.click(screen.getByRole("button", { name: "Stop background work" }));
-    expect(closeCalls).toBe(0);
-    await user.click(screen.getByTestId("session-background-stop-confirm"));
+    const stop = await screen.findByRole("button", { name: "Stop background work" });
+    expect(stop).toBeEnabled();
+    await user.click(stop);
     await waitFor(() => expect(closeCalls).toBe(1));
   });
 
@@ -5152,7 +5147,7 @@ describe("SessionChat composer status", () => {
     );
 
     expect(composerHead()).toHaveTextContent("Run the driving unit tests");
-    expect(screen.getByTestId("session-chat-composer-turn-clock")).toHaveTextContent(/2m [45]s/);
+    expect(screen.getByTestId("session-chat-composer-turn-clock")).toHaveTextContent(/2:0[45]/);
 
     // Several calls: the server's label speaks for all of them.
     rerender(
@@ -5195,7 +5190,7 @@ describe("SessionChat composer status", () => {
     expect(screen.getByTestId("session-chat-composer-head")).toHaveTextContent(/Idle since/);
     const input = screen.getByLabelText("Next instruction");
     expect(input).toHaveAttribute("placeholder", "Message to continue");
-    expect(screen.getByTestId("session-status-strip")).toContainElement(screen.getByTestId("evidence-accessory"));
+    expect(screen.getByTestId("session-chat-composer-head")).toContainElement(screen.getByTestId("evidence-accessory"));
     expect(screen.queryByTestId("session-chat-composer-toolbar")).not.toBeInTheDocument();
   });
 
@@ -5212,7 +5207,7 @@ describe("SessionChat composer status", () => {
     });
   }
 
-  it("keeps a console dock's status above the composer, and the evidence icon beside the model", () => {
+  it("puts a console dock's status line in the toolbar row, beside the model", () => {
     renderSessionChat({
       session: consoleAtRest(),
       composerHeaderAccessory: <span data-testid="evidence-accessory" />,
@@ -5221,16 +5216,14 @@ describe("SessionChat composer status", () => {
     const toolbar = screen.getByTestId("session-chat-composer-toolbar");
     const head = screen.getByTestId("session-chat-composer-head");
     expect(head).toHaveTextContent(/Idle since/);
-    // Status is not a control: it never sits in the composer's toolbar.
-    expect(toolbar).not.toContainElement(head);
-    expect(screen.getByTestId("session-status-strip")).toContainElement(head);
+    expect(toolbar).toContainElement(head);
     expect(toolbar).toContainElement(screen.getByTestId("session-model-select"));
     // The evidence icon follows the model, not the status text.
     expect(head).not.toContainElement(screen.getByTestId("evidence-accessory"));
     expect(toolbar).toContainElement(screen.getByTestId("evidence-accessory"));
   });
 
-  it("keeps a console dock's status above the composer at phone width, with the evidence icon in the toolbar", () => {
+  it("keeps a console dock's status line on its own row at phone width", () => {
     const original = window.matchMedia;
     window.matchMedia = ((query: string) => ({
       matches: query.includes("max-width: 767px"),
@@ -5249,7 +5242,7 @@ describe("SessionChat composer status", () => {
       });
       const head = screen.getByTestId("session-chat-composer-head");
       expect(screen.getByTestId("session-chat-composer-toolbar")).not.toContainElement(head);
-      expect(screen.getByTestId("session-chat-composer-toolbar")).toContainElement(screen.getByTestId("evidence-accessory"));
+      expect(head).toContainElement(screen.getByTestId("evidence-accessory"));
     } finally {
       window.matchMedia = original;
     }
@@ -5312,7 +5305,7 @@ describe("SessionChat composer status", () => {
     );
 
     expect(composerHead()).toHaveTextContent("Thinking");
-    expect(composerHead()).not.toHaveTextContent("1m 5s");
+    expect(composerHead()).not.toHaveTextContent("1:05");
 
     const delegatedFacts = makeSessionStateFacts({
       access: "live_control",
@@ -5358,11 +5351,8 @@ describe("SessionChat composer status", () => {
       </QueryClientProvider>,
     );
 
-    await waitFor(() =>
-      expect(screen.getByTestId("session-background-work-toggle")).toHaveTextContent("1 command running"),
-    { timeout: 2_000 });
-    expect(screen.queryByTestId("session-chat-composer-turn-clock")).toBeNull();
-    expect(screen.queryByTestId("session-status-now")).toBeNull();
+    await waitFor(() => expect(composerHead()).toHaveTextContent("Background · 1 command"), { timeout: 2_000 });
+    expect(composerHead()).not.toHaveTextContent("0:30");
   });
 
   it("flashes the composer leaf on real activityFeed frames, quiets on aggregate delegation, and cancels on unmount", async () => {
@@ -5455,7 +5445,7 @@ describe("SessionChat composer status", () => {
     unmount();
   });
 
-  it("shows background work on its own line beside a running main loop, without repeating it in the main status", () => {
+  it("renders interactive background roster in real SessionChat even while executing", () => {
     const now = Date.now();
     const activeFacts = makeSessionStateFacts({
       access: "live_control",
@@ -5503,20 +5493,15 @@ describe("SessionChat composer status", () => {
       { queryClient: lockedClient() },
     );
 
-    const toggle = screen.getByTestId("session-background-work-toggle");
-    expect(toggle).toHaveTextContent("1 agent, 1 monitor running (1 waiting on its own work)");
-    expect(composerHead()).not.toHaveTextContent("monitor");
+    const toggle = screen.getByTestId("session-background-roster-toggle");
+    expect(toggle).toHaveTextContent("1 agent (waiting) · 1 monitor");
+    expect(screen.queryByTestId("session-chat-composer-delegated-detail")).not.toBeInTheDocument();
 
     fireEvent.click(toggle);
-    const list = screen.getByTestId("session-background-work-list");
-    expect(list).toHaveTextContent("Polling bench");
-    expect(within(list).getByRole("link", { name: "Waiting on terminal-truth" })).toHaveAttribute(
-      "href",
-      "/timeline/sess-sub-1",
-    );
+    expect(screen.getByTestId("session-background-roster-list")).toHaveTextContent("194.2k tok");
   });
 
-  it("lists background commands one line each and keeps the placeholder plain", () => {
+  it("omits redundant per-row shell prefixes, expands shell rows on click, and avoids repeating Background in the placeholder", () => {
     const now = Date.now();
     const delegatedFacts = makeSessionStateFacts({
       access: "live_control",
@@ -5565,12 +5550,16 @@ describe("SessionChat composer status", () => {
     const textarea = screen.getByLabelText("Next instruction");
     expect(textarea).toHaveAttribute("placeholder", "Message to continue");
 
-    fireEvent.click(screen.getByTestId("session-background-work-toggle"));
-    const rows = screen.getAllByTestId("session-background-work-item");
-    expect(rows).toHaveLength(2);
-    expect(rows[0]).toHaveAttribute("data-task-kind", "command");
-    expect(rows[0]).toHaveTextContent("Wait for the zero-gain control run to finish on the bench");
-    expect(within(rows[0]).queryByRole("link")).toBeNull();
+    fireEvent.click(screen.getByTestId("session-background-roster-toggle"));
+    const list = screen.getByTestId("session-background-roster-list");
+    expect(list.querySelector(".session-background-roster__kind")).toBeNull();
+
+    const firstRow = screen.getAllByTestId("session-background-roster-item")[0];
+    const rowButton = within(firstRow).getByRole("button");
+    expect(rowButton).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(rowButton);
+    expect(rowButton).toHaveAttribute("aria-expanded", "true");
+    expect(firstRow).toHaveClass("is-detail-open");
   });
 
   it("keeps unconfirmed and failed receipts mounted with Copy when live control disconnects", async () => {

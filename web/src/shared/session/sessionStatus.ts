@@ -95,15 +95,6 @@ export function workingStatusLabel(facts: Pick<SessionStateFacts, "presentation"
 }
 
 /**
- * The main loop's own working label, without the background work the server
- * appends ("Thinking", not "Thinking · 3 subagents"), for a surface that
- * shows background work on a line of its own.
- */
-export function mainLoopStatusLabel(facts: Pick<SessionStateFacts, "presentation">): string {
-  return facts.presentation.primary?.main_label?.trim() || workingStatusLabel(facts);
-}
-
-/**
  * The tool a session is running right now, or null. A finished tool leaves
  * its name on the activity fact, so only `executing` may claim one.
  */

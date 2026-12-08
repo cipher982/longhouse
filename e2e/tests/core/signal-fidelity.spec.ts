@@ -779,7 +779,7 @@ test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
       // turn_duration record's separate waiting row is folded into it.
       const turnEnd = page.getByTestId("session-turn-end");
       await expect(turnEnd).toContainText("18s");
-      await expect(turnEnd).toContainText("2 agents kept running");
+      await expect(turnEnd).toContainText("2 agents in background");
       await expect(turnEnd).toHaveAttribute("data-turn-tone", "pending");
       await expect(page.getByTestId("session-waiting-background-agents")).toHaveCount(0);
       await expect(page.getByTestId("session-api-error-notice")).toContainText("retry 1/4 · in 4s");

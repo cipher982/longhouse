@@ -374,7 +374,6 @@ struct APISessionPresentationLabel: Codable, Hashable, Sendable {
     let label: String
     let tone: String
     let observedAt: String?
-    let mainLabel: String?
 }
 
 struct APISessionPresentationSignal: Codable, Hashable, Sendable {

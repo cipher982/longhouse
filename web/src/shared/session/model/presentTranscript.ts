@@ -289,19 +289,16 @@ export function formatTurnEndPresentation(
 
   const verb = failed ? "Failed after" : stopped ? "Interrupted after" : "Worked for";
   const hook = turnEnd.stop_hook_summary?.trim();
-  // A turn never takes no time: a zero duration means the producer could not
-  // measure it, so the line says nothing rather than "Worked for 0s".
-  const omitZeroDuration = turnEnd.duration_ms <= 0;
-  const durationLabel = omitZeroDuration
+  const omitZeroStopHookDuration =
+    turnEnd.duration_ms <= 0 && turnEnd.source === "stop_hook_summary";
+  const durationLabel = omitZeroStopHookDuration
     ? ""
     : `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`;
 
   if (pendingAgents !== null) {
     const endedLabel = doneAt(turnEnd.ended_at, "Turn ended", clock);
     const agentWord = pendingAgents === 1 ? "agent" : "agents";
-    // Past tense: the footer records the moment the turn ended. What is still
-    // running now is the status strip's to say, not this line's.
-    const parts = [endedLabel, `${pendingAgents} ${agentWord} kept running`];
+    const parts = [endedLabel, `${pendingAgents} ${agentWord} in background`];
     if (hook) parts.push(hook);
     return {
       tone: "pending",
@@ -315,7 +312,7 @@ export function formatTurnEndPresentation(
     ? "error"
     : stopped
       ? "stopped"
-      : (clock.completedVerb ?? (omitZeroDuration ? "Turn finished" : "done"));
+      : (clock.completedVerb ?? (omitZeroStopHookDuration ? "Turn finished" : "done"));
   const base = doneAt(turnEnd.ended_at, timeVerb, clock);
   return {
     tone: failed ? "error" : stopped ? "stopped" : "completed",

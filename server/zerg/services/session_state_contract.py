@@ -379,10 +379,6 @@ class SessionPresentationLabel(_FrozenModel):
     label: str
     tone: str
     observed_at: datetime | None = None
-    #: The main loop's own state without the background work riding beside it
-    #: ("Thinking" where `label` reads "Thinking · 3 subagents"). Set only when
-    #: the two differ, for a surface that shows background work on its own line.
-    main_label: str | None = None
 
 
 SignalState = Literal["attention", "working", "quiet", "unknown", "closed"]
@@ -1157,12 +1153,6 @@ def _with_background(label: str, delegation: SessionDelegationFacts) -> str:
     return f"{label} · {_delegation_counted(delegation)}"
 
 
-def _main_label(label: str, delegation: SessionDelegationFacts) -> str | None:
-    """`label` when `_with_background` would add to it, else None (the label already is the main loop's)."""
-
-    return label if _with_background(label, delegation) != label else None
-
-
 _ACTIVE_AGENT_KINDS = frozenset({"subagent", "teammate"})
 TERMINAL_DELEGATION_STATUSES = frozenset(
     {"completed", "failed", "killed", "stopped", "cancelled", "canceled", "aborted", "timed_out", "expired", "done", "error"}
@@ -1312,7 +1302,6 @@ def _primary(
             label=_with_background("Thinking", delegation),
             tone="thinking",
             observed_at=activity.observed_at,
-            main_label=_main_label("Thinking", delegation),
         )
     if activity.state == "executing":
         # Several calls at once read as a count, so web and iOS say the same
@@ -1326,7 +1315,6 @@ def _primary(
             label=_with_background(label, delegation),
             tone="running",
             observed_at=activity.observed_at,
-            main_label=_main_label(label, delegation),
         )
     if activity.state == "stalled":
         return SessionPresentationLabel(key="stalled", label="Stalled", tone="stalled", observed_at=activity.observed_at)

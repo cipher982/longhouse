@@ -1,11 +1,13 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useInRouterContext } from "react-router";
 import type { SessionStateFacts } from "@/shared/api/agents";
 import { useDismiss } from "@/shared/hooks/useDismiss";
+import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
+import { useWallClock } from "@/shared/hooks/useWallClock";
+import { StatusBulb } from "@/shared/instruments/StatusLamp";
 import { delegationEvidenceIsLive } from "@/shared/session/activityEvidence";
-import { formatTurnDuration } from "@/shared/session/model";
+import { formatCompactTokens, formatTurnDuration } from "@/shared/session/model";
 import { parseUTC } from "@/shared/lib/dateUtils";
-import "./chat/session-status-strip.css";
 
 type DelegationTask = NonNullable<NonNullable<SessionStateFacts["delegation"]>["items"]>[number];
 
@@ -18,6 +20,7 @@ interface RosterTreeNode {
 }
 
 const MAX_LIVE_TASK_ELAPSED_MS = 86_400_000;
+const STALE_WAIT_THRESHOLD_MS = 15 * 60_000;
 
 function classifyTaskCategory(kind: string | null | undefined): TaskCategory {
   const normalized = (kind ?? "").trim().toLowerCase();
@@ -116,16 +119,10 @@ function buildRosterTree(items: readonly DelegationTask[]): RosterTreeNode[] {
   return flattened;
 }
 
-type TaskTone = "running" | "waiting" | "failed" | "done";
-
-function taskStatusTone(task: DelegationTask): TaskTone {
+function taskStatusTone(task: DelegationTask): "running" | "waiting" | "failed" {
   const status = (task.native_progress?.status ?? task.status ?? "").trim().toLowerCase();
   if (status === "failed" || status === "error") return "failed";
-  if (status === "waiting") return "waiting";
-  if (task.ended_at || status === "completed" || status === "done" || status === "finished" || status === "stopped") {
-    return "done";
-  }
-  return "running";
+  return status === "waiting" ? "waiting" : "running";
 }
 
 function formatTaskElapsedMs(
@@ -158,329 +155,517 @@ function formatTaskElapsedMs(
   return null;
 }
 
-
-const isVisible = (item: DelegationTask) => !(item as { internal?: boolean | null }).internal;
-
-function plural(count: number, word: string): string {
-  return `${count} ${word}${count === 1 ? "" : "s"}`;
-}
-
-/**
- * "3 agents, 1 command running". Commands and monitors an agent owns roll up
- * under that agent instead of being counted twice.
- */
-export function summarizeRunningWork(
+export function summarizeBackgroundRoster(
   items: readonly DelegationTask[],
   pendingBackgroundAgentCount: number | null | undefined,
 ): string {
-  const visible = items.filter(isVisible);
+  const visible = items.filter((item) => !(item as { internal?: boolean | null }).internal);
+  const pendingCount = pendingBackgroundAgentCount ?? 0;
   if (visible.length === 0) {
-    const pending = pendingBackgroundAgentCount ?? 0;
-    return pending > 0 ? `${plural(pending, "agent")} running` : "";
+    return `Waiting for ${pendingCount} background ${pendingCount === 1 ? "agent" : "agents"}`;
   }
+
   const agents = visible.filter((item) => classifyTaskCategory(item.kind) === "agent");
   const agentKeys = new Set(agents.map((item) => normalizeTaskAgentKey(item.id)).filter(Boolean));
-  const unowned = (category: TaskCategory) =>
-    visible.filter(
-      (item) =>
-        classifyTaskCategory(item.kind) === category &&
-        !agentKeys.has(normalizeTaskAgentKey(item.parent_agent_id)),
-    ).length;
-  const parts: string[] = [];
-  if (agents.length > 0) parts.push(plural(agents.length, "agent"));
-  const commands = unowned("command");
-  const monitors = unowned("monitor");
-  const tasks = unowned("task");
-  if (commands > 0) parts.push(plural(commands, "command"));
-  if (monitors > 0) parts.push(plural(monitors, "monitor"));
-  if (tasks > 0) parts.push(plural(tasks, "task"));
-  const waiting = agents.filter((item) => taskStatusTone(item) === "waiting").length;
-  const base = `${parts.join(", ")} running`;
-  return waiting > 0 ? `${base} (${waiting} waiting on ${waiting === 1 ? "its" : "their"} own work)` : base;
-}
+  // Commands/monitors nested under a listed agent roll up under that agent instead of double-counting.
+  const commands = visible.filter(
+    (item) =>
+      classifyTaskCategory(item.kind) === "command" &&
+      !agentKeys.has(normalizeTaskAgentKey(item.parent_agent_id)),
+  );
+  const monitors = visible.filter(
+    (item) =>
+      classifyTaskCategory(item.kind) === "monitor" &&
+      !agentKeys.has(normalizeTaskAgentKey(item.parent_agent_id)),
+  );
+  const tasks = visible.filter(
+    (item) =>
+      classifyTaskCategory(item.kind) === "task" &&
+      !agentKeys.has(normalizeTaskAgentKey(item.parent_agent_id)),
+  );
 
-/** A count-only registry, in the same words: "2 agents, 1 command running". */
-function summarizeAggregate(delegation: NonNullable<SessionStateFacts["delegation"]>): string {
-  const kinds = delegation.kinds ?? {};
-  let agents = 0;
-  let commands = 0;
-  let monitors = 0;
-  for (const [kind, value] of Object.entries(kinds)) {
-    const category = classifyTaskCategory(kind);
-    if (category === "agent") agents += value ?? 0;
-    else if (category === "command") commands += value ?? 0;
-    else if (category === "monitor") monitors += value ?? 0;
+  const parts: string[] = [];
+  if (agents.length > 0) {
+    const waitingCount = agents.filter((item) => taskStatusTone(item) === "waiting").length;
+    const runningCount = agents.length - waitingCount;
+    const base = `${agents.length} ${agents.length === 1 ? "agent" : "agents"}`;
+    if (waitingCount > 0 && runningCount > 0) {
+      parts.push(`${base} (${runningCount} running, ${waitingCount} waiting)`);
+    } else if (waitingCount > 0) {
+      parts.push(`${base} (waiting)`);
+    } else {
+      parts.push(base);
+    }
+  } else if (pendingCount > 0) {
+    parts.push(`Waiting for ${pendingCount} ${pendingCount === 1 ? "agent" : "agents"}`);
   }
-  const parts: string[] = [];
-  if (agents > 0) parts.push(plural(agents, "agent"));
-  if (commands > 0) parts.push(plural(commands, "command"));
-  if (monitors > 0) parts.push(plural(monitors, "monitor"));
-  if (parts.length === 0) parts.push(plural(delegation.count ?? 0, "background task"));
-  return `${parts.join(", ")} running`;
+
+  if (commands.length > 0) {
+    parts.push(`${commands.length} ${commands.length === 1 ? "command" : "commands"}`);
+  }
+  if (monitors.length > 0) {
+    parts.push(`${monitors.length} ${monitors.length === 1 ? "monitor" : "monitors"}`);
+  }
+  if (tasks.length > 0) {
+    parts.push(`${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}`);
+  }
+  return parts.join(" · ");
 }
 
-/** Finished work that belongs to the batch still running: it ended after the oldest live item started. */
-function finishedInBatch(
-  delegation: SessionStateFacts["delegation"] | null | undefined,
-  active: readonly DelegationTask[],
-): DelegationTask[] {
-  const recent = (delegation?.recent_items ?? []).filter(isVisible);
-  if (recent.length === 0 || active.length === 0) return [];
-  const starts = active
-    .map((item) => item.started_at ?? item.first_observed_at ?? item.registered_at)
-    .filter((value): value is string => Boolean(value))
-    .map((value) => parseUTC(value).getTime())
-    .filter(Number.isFinite);
-  if (starts.length === 0) return [];
-  const since = Math.min(...starts);
-  return recent.filter((item) => {
-    if (!item.ended_at) return false;
-    const ended = parseUTC(item.ended_at).getTime();
-    return Number.isFinite(ended) && ended >= since;
-  });
-}
-
-function formatClock(value: string | null | undefined): string | null {
-  if (!value) return null;
-  const ms = parseUTC(value).getTime();
-  if (!Number.isFinite(ms)) return null;
-  return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-}
-
-function TaskIcon({ tone }: { tone: TaskTone }) {
-  return <span className={`status-strip-icon status-strip-icon--${tone}`} aria-hidden="true" />;
-}
-
-const TONE_WORD: Record<TaskTone, string> = {
-  running: "running",
-  waiting: "waiting on its own work",
-  failed: "failed",
-  done: "finished",
-};
-
-function BackgroundWorkRows({
+export function BackgroundTaskRosterList({
+  id,
   delegation,
-  active,
-  finished,
   nowMs,
   onNavigate,
 }: {
+  id?: string;
   delegation: SessionStateFacts["delegation"] | null | undefined;
-  active: readonly DelegationTask[];
-  finished: readonly DelegationTask[];
   nowMs: number;
-  onNavigate: () => void;
+  onNavigate?: () => void;
 }) {
   const inRouter = useInRouterContext();
-  const rows = useMemo(() => {
-    // Failures first, then live work as a tree, then what finished in this batch.
-    const all = [...active, ...finished];
-    const tree = buildRosterTree(all);
-    const rank = (tone: TaskTone) => (tone === "failed" ? 0 : tone === "done" ? 2 : 1);
-    const roots: RosterTreeNode[][] = [];
-    for (const node of tree) {
-      if (node.depth === 0 || roots.length === 0) roots.push([node]);
-      else roots[roots.length - 1].push(node);
-    }
-    return roots
-      .map((group, index) => ({ group, index, rank: Math.min(...group.map((node) => rank(taskStatusTone(node.task)))) }))
-      .sort((a, b) => a.rank - b.rank || a.index - b.index)
-      .flatMap(({ group }) => group);
-  }, [active, finished]);
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const activeItems = useMemo(
+    () => (delegation?.items ?? []).filter((item) => !(item as { internal?: boolean | null }).internal),
+    [delegation?.items],
+  );
+  const rows = useMemo(() => buildRosterTree(activeItems), [activeItems]);
+  const agentRows = rows.filter(({ task, depth }) => classifyTaskCategory(task.kind) === "agent" || depth > 0);
+  const otherRows = rows.filter(({ task, depth }) => classifyTaskCategory(task.kind) !== "agent" && depth === 0);
+  const hasBothGroups = agentRows.length > 0 && otherRows.length > 0;
+  const otherGroupHeading = otherRows.some(({ task }) => classifyTaskCategory(task.kind) === "task")
+    ? "Background Tasks"
+    : "Commands & Monitors";
+  const allSameNonAgentCategory =
+    agentRows.length === 0 &&
+    otherRows.length > 0 &&
+    new Set(otherRows.map(({ task }) => classifyTaskCategory(task.kind))).size === 1;
 
-  return (
-    <ul className="status-strip-panel__rows" data-testid="session-background-work-list">
-      {rows.map(({ task, depth }) => {
-        const tone = taskStatusTone(task);
-        const title = task.description?.trim() || task.id;
-        const step =
-          tone === "failed"
-            ? task.native_progress?.step_label?.trim() || "failed"
-            : tone === "done"
-              ? "finished"
-              : task.native_progress?.step_label?.trim() || (tone === "waiting" ? "Waiting on its own work" : "");
-        const elapsedMs = tone === "done" || tone === "failed" ? null : formatTaskElapsedMs(task, nowMs, delegation);
-        const when = elapsedMs != null ? formatTurnDuration(elapsedMs) : formatClock(task.ended_at);
-        const href = task.session_id ? `/timeline/${task.session_id}` : null;
-        const name = href ? (
-          inRouter ? (
-            <Link className="status-strip-panel__name is-link" to={href} onClick={onNavigate}>
-              {title}
-            </Link>
-          ) : (
-            <a className="status-strip-panel__name is-link" href={href} onClick={onNavigate}>
-              {title}
-            </a>
-          )
-        ) : (
-          <span className="status-strip-panel__name" title={title}>
+  const toggleExpanded = (taskId: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(taskId)) next.delete(taskId);
+      else next.add(taskId);
+      return next;
+    });
+  };
+
+  const renderRow = ({ task, depth, ownedCommands }: RosterTreeNode) => {
+    const category = classifyTaskCategory(task.kind);
+    const tone = taskStatusTone(task);
+    const progress = task.native_progress;
+    const title = task.description?.trim() || task.id;
+    const waitingCopy =
+      ownedCommands > 0
+        ? `Waiting on ${ownedCommands} ${ownedCommands === 1 ? "command" : "commands"}`
+        : "Waiting on background work";
+    const stepText =
+      progress?.step_label?.trim() || (tone === "waiting" ? waitingCopy : null);
+    const elapsedMs = formatTaskElapsedMs(task, nowMs, delegation);
+    const isStaleWait = tone === "waiting" && elapsedMs != null && elapsedMs >= STALE_WAIT_THRESHOLD_MS;
+    const tokens = progress?.tokens ?? progress?.context_tokens ?? null;
+    const kindLabel =
+      category === "monitor"
+        ? "monitor"
+        : category === "command"
+          ? "command"
+          : category === "task"
+            ? "task"
+            : task.agent_type?.trim() || "agent";
+    const metaParts: string[] = [];
+    if (progress?.tool_count != null && progress.tool_count > 0) {
+      metaParts.push(`${progress.tool_count} ${progress.tool_count === 1 ? "tool" : "tools"}`);
+    }
+
+    const showKindLabel = !allSameNonAgentCategory;
+    const hasExpandableDetail = !task.session_id;
+    const isDetailOpen = hasExpandableDetail && expandedIds.has(task.id);
+    const hasRichMeta =
+      category === "agent" ||
+      Boolean(task.is_fork) ||
+      Boolean(isStaleWait && elapsedMs != null) ||
+      (tokens != null && tokens > 0) ||
+      metaParts.length > 0;
+
+    const rowContent = (
+      <>
+        <div className="session-background-roster__row-top">
+          <span className={`session-background-roster__dot session-background-roster__dot--${tone}`} aria-hidden="true" />
+          {depth > 0 ? <span className="session-background-roster__branch" aria-hidden="true">└─</span> : null}
+          {!hasRichMeta && showKindLabel ? <span className="session-background-roster__kind">{kindLabel}</span> : null}
+          <span className="session-background-roster__title" title={title}>
             {title}
           </span>
-        );
-        return (
-          <li
-            key={task.id}
-            className={`status-strip-panel__row status-strip-panel__row--${tone}`}
-            data-testid="session-background-work-item"
-            data-task-kind={classifyTaskCategory(task.kind)}
-            data-task-status={tone}
-            data-spawn-depth={depth}
+          <div className="session-background-roster__metrics">
+            {elapsedMs != null ? (
+              <span className="session-background-roster__duration">{formatTurnDuration(elapsedMs)}</span>
+            ) : null}
+            {task.session_id ? (
+              <span className="session-background-roster__ext" aria-hidden="true">↗</span>
+            ) : null}
+          </div>
+        </div>
+        {hasRichMeta && (showKindLabel || task.is_fork || (isStaleWait && elapsedMs != null) || (tokens != null && tokens > 0) || metaParts.length > 0) ? (
+          <div className="session-background-roster__row-meta">
+            {showKindLabel ? <span className="session-background-roster__kind">{kindLabel}</span> : null}
+            {task.is_fork ? <span className="session-background-roster__badge session-background-roster__badge--fork">fork</span> : null}
+            {isStaleWait && elapsedMs != null ? (
+              <span className="session-background-roster__stale-wait" title="Waiting for background work">
+                waiting · {formatTurnDuration(elapsedMs)}
+              </span>
+            ) : null}
+            {tokens != null && tokens > 0 ? (
+              <span className="session-background-roster__tokens">↓ {formatCompactTokens(tokens)} tok</span>
+            ) : null}
+            {metaParts.length > 0 ? (
+              <span className="session-background-roster__meta">{metaParts.join(" · ")}</span>
+            ) : null}
+          </div>
+        ) : null}
+        {stepText ? (
+          <div className="session-background-roster__row-sub">
+            <span className="session-background-roster__step" title={stepText}>
+              {stepText}
+            </span>
+          </div>
+        ) : null}
+        {isDetailOpen ? (() => {
+          const detailParts: string[] = [];
+          if (task.model?.trim()) detailParts.push(task.model.trim());
+          if (progress?.current_tool?.trim()) detailParts.push(`tool: ${progress.current_tool.trim()}`);
+          if (task.id && task.id !== title) detailParts.push(`id: ${task.id}`);
+          return detailParts.length > 0 ? (
+            <div className="session-background-roster__detail-meta">
+              {detailParts.join(" · ")}
+            </div>
+          ) : null;
+        })() : null}
+      </>
+    );
+
+    return (
+      <li
+        key={task.id}
+        className={`session-background-roster__item${task.session_id ? " is-linked" : " is-expandable"}${isDetailOpen ? " is-detail-open" : ""}`}
+        data-testid="session-background-roster-item"
+        data-task-kind={category}
+        data-task-status={tone}
+        data-spawn-depth={depth}
+        style={depth > 0 ? { paddingLeft: `${depth * 14}px` } : undefined}
+      >
+        {task.session_id ? (
+          inRouter ? (
+            <Link
+              className="session-background-roster__row-link"
+              to={`/timeline/${task.session_id}`}
+              aria-label={title}
+              onClick={onNavigate}
+            >
+              {rowContent}
+            </Link>
+          ) : (
+            <a
+              className="session-background-roster__row-link"
+              href={`/timeline/${task.session_id}`}
+              aria-label={title}
+              onClick={onNavigate}
+            >
+              {rowContent}
+            </a>
+          )
+        ) : hasExpandableDetail ? (
+          <button
+            type="button"
+            className="session-background-roster__row-button"
+            aria-expanded={isDetailOpen}
+            onClick={() => toggleExpanded(task.id)}
           >
-            <TaskIcon tone={tone} />
-            <span className="sr-only">{TONE_WORD[tone]}: </span>
-            <span className="status-strip-panel__title" style={depth > 0 ? { paddingLeft: `${depth * 18}px` } : undefined}>
-              {depth > 0 ? <span className="status-strip-panel__branch" aria-hidden="true">└</span> : null}
-              {classifyTaskCategory(task.kind) === "command" ? (
-                <span className="status-strip-panel__kind" aria-label="command">$</span>
-              ) : null}
-              {name}
-            </span>
-            <span className="status-strip-panel__step" title={step || undefined}>
-              {step}
-            </span>
-            <span className="status-strip-panel__when">{when ?? ""}</span>
-          </li>
-        );
-      })}
+            {rowContent}
+          </button>
+        ) : (
+          rowContent
+        )}
+      </li>
+    );
+  };
+
+  return (
+    <ul
+      id={id}
+      className="session-background-roster__list"
+      data-testid="session-background-roster-list"
+    >
+      {hasBothGroups ? <li className="session-background-roster__section-head">Agents</li> : null}
+      {agentRows.map(renderRow)}
+      {hasBothGroups ? <li className="session-background-roster__section-head">{otherGroupHeading}</li> : null}
+      {otherRows.map(renderRow)}
     </ul>
   );
 }
 
-/**
- * The BACKGROUND line of the status strip above the composer. Closed it is one
- * line of counts; Show opens a list over the bottom of the transcript (it never
- * pushes the transcript). Live state only: what finished is recorded in the
- * transcript's own rows, and this line goes away when nothing is running.
- */
-export function BackgroundWorkLine({
+export function BackgroundTaskRoster({
   delegation,
   pendingBackgroundAgentCount,
   nowMs,
-  onStopAll,
-  stopping = false,
+  editedFilesLabel = null,
+  editedFilesTitle = null,
 }: {
+  sessionId?: string | null;
   delegation: SessionStateFacts["delegation"] | null | undefined;
   pendingBackgroundAgentCount?: number | null;
   nowMs: number;
-  /** Present only when the provider's interrupt really stops this work. */
-  onStopAll?: () => void;
-  stopping?: boolean;
+  editedFilesLabel?: string | null;
+  editedFilesTitle?: string | null;
 }) {
-  const [open, setOpen] = useState(false);
-  const [confirmingStop, setConfirmingStop] = useState(false);
+  const [inlineExpanded, setInlineExpanded] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const listId = useId();
+  const isMobileSheet = useMediaQuery("(max-width: 767px)");
+  const supportsDialog =
+    typeof HTMLDialogElement !== "undefined" &&
+    typeof HTMLDialogElement.prototype?.showModal === "function";
+
+  const activeItems = useMemo(
+    () => (delegation?.items ?? []).filter((item) => !(item as { internal?: boolean | null }).internal),
+    [delegation?.items],
+  );
+  const pendingCount = pendingBackgroundAgentCount ?? 0;
+
+  const useSheetMode = isMobileSheet && supportsDialog;
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const panelId = useId();
-  useDismiss(open, rootRef, () => {
-    setOpen(false);
-    setConfirmingStop(false);
-  });
+  useDismiss(inlineExpanded && !useSheetMode, rootRef, () => setInlineExpanded(false));
 
-  const active = useMemo(() => (delegation?.items ?? []).filter(isVisible), [delegation?.items]);
-  const finished = useMemo(() => finishedInBatch(delegation, active), [delegation, active]);
-  const pending = pendingBackgroundAgentCount ?? 0;
-  const aggregateCount = delegation && delegation.state !== "none" ? delegation.count ?? 0 : 0;
-  if (active.length === 0 && pending <= 0 && aggregateCount <= 0) return null;
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (useSheetMode && sheetOpen) {
+      if (!dialog.open && typeof dialog.showModal === "function") {
+        dialog.showModal();
+      }
+    } else if (dialog.open && typeof dialog.close === "function") {
+      dialog.close();
+    }
+  }, [useSheetMode, sheetOpen]);
 
-  const live = delegationEvidenceIsLive(delegation, nowMs);
-  const running =
-    active.length > 0
-      ? summarizeRunningWork(active, pending)
-      : pending > 0
-        ? summarizeRunningWork([], pending)
-        : summarizeAggregate(delegation!);
-  const done = finished.filter((item) => taskStatusTone(item) === "done").length;
-  const failedItems = [...active, ...finished].filter((item) => taskStatusTone(item) === "failed");
-  const lastSeen = formatClock(delegation?.observed_at);
-  // A count-only registry has no list to show, but its work can still be stopped.
-  const canOpen = active.length > 0 || finished.length > 0 || Boolean(onStopAll);
+  if (activeItems.length === 0 && pendingCount <= 0) {
+    return null;
+  }
 
-  const toggle = () => {
-    if (!canOpen) return;
-    setOpen((prev) => !prev);
-    setConfirmingStop(false);
+  const summary = summarizeBackgroundRoster(activeItems, pendingCount);
+  const canExpand = activeItems.length > 0;
+  const expanded = useSheetMode ? sheetOpen : inlineExpanded;
+
+  const handleToggle = () => {
+    if (useSheetMode) {
+      setSheetOpen((prev) => !prev);
+    } else {
+      setInlineExpanded((prev) => !prev);
+    }
   };
 
   return (
-    <div ref={rootRef} className={`status-strip-bg${open ? " is-open" : ""}`} data-testid="session-background-work">
-      {open ? (
-        <div className="status-strip-panel" id={panelId} role="region" aria-label="Background work">
-          <div className="status-strip-panel__head">
-            <span className="status-strip-panel__heading">Background</span>
-            <span className="status-strip-panel__summary">{running}</span>
-            {onStopAll ? (
-              confirmingStop ? (
-                <>
-                  <button
-                    type="button"
-                    className="status-strip-btn status-strip-btn--danger"
-                    data-testid="session-background-stop-confirm"
-                    disabled={stopping}
-                    onClick={() => {
-                      setConfirmingStop(false);
-                      onStopAll();
-                    }}
-                  >
-                    {stopping ? "Stopping" : "Stop all of it"}
-                  </button>
-                  <button type="button" className="status-strip-btn" onClick={() => setConfirmingStop(false)}>
-                    Cancel
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="status-strip-btn"
-                  data-testid="session-background-stop"
-                  disabled={stopping}
-                  onClick={() => setConfirmingStop(true)}
-                >
-                  Stop background work
-                </button>
-              )
+    <div
+      ref={rootRef}
+      className={`session-background-roster${expanded ? " is-expanded" : ""}`}
+      data-testid="session-background-roster"
+    >
+      {canExpand ? (
+        <button
+          type="button"
+          className="session-background-roster__summary"
+          data-testid="session-background-roster-toggle"
+          aria-expanded={expanded}
+          aria-controls={!useSheetMode ? listId : undefined}
+          onClick={handleToggle}
+        >
+          <span className={`session-background-roster__chev${expanded ? " is-open" : ""}`} aria-hidden="true">
+            ›
+          </span>
+          <span className="session-background-roster__label">{summary}</span>
+          {editedFilesLabel ? (
+            <span className="session-background-roster__files" title={editedFilesTitle ?? undefined}>
+              {editedFilesLabel}
+            </span>
+          ) : null}
+        </button>
+      ) : (
+        <div className="session-background-roster__summary session-background-roster__summary--static">
+          <span className="session-background-roster__label">{summary}</span>
+          {editedFilesLabel ? (
+            <span className="session-background-roster__files" title={editedFilesTitle ?? undefined}>
+              {editedFilesLabel}
+            </span>
+          ) : null}
+        </div>
+      )}
+
+      {canExpand && !useSheetMode && inlineExpanded ? (
+        <BackgroundTaskRosterList
+          id={listId}
+          delegation={delegation}
+          nowMs={nowMs}
+        />
+      ) : null}
+
+      {canExpand && useSheetMode ? (
+        <dialog
+          ref={dialogRef}
+          className="session-background-sheet"
+          data-testid="session-background-sheet"
+          aria-label="Background work"
+          onClose={() => setSheetOpen(false)}
+          onCancel={() => setSheetOpen(false)}
+          onClick={(event) => {
+            if (event.target === dialogRef.current) setSheetOpen(false);
+          }}
+        >
+          <div className="session-background-sheet__panel">
+            <div className="session-background-sheet__grabber" aria-hidden="true" />
+            <div className="session-background-sheet__head">
+              <div className="session-background-sheet__title-group">
+                <span className="session-background-sheet__title">Background work</span>
+                <span className="session-background-sheet__summary">{summary}</span>
+              </div>
+              <button
+                type="button"
+                className="session-background-sheet__done"
+                data-testid="session-background-sheet-done"
+                onClick={() => setSheetOpen(false)}
+              >
+                Done
+              </button>
+            </div>
+            <div className="session-background-sheet__body">
+              {sheetOpen ? (
+                <BackgroundTaskRosterList
+                  id={listId}
+                  delegation={delegation}
+                  nowMs={nowMs}
+                  onNavigate={() => setSheetOpen(false)}
+                />
+              ) : null}
+            </div>
+            {editedFilesLabel ? (
+              <div className="session-background-sheet__footer" title={editedFilesTitle ?? undefined}>
+                {editedFilesLabel}
+              </div>
             ) : null}
-            <button type="button" className="status-strip-btn status-strip-panel__hide" onClick={toggle}>
-              Hide
-            </button>
           </div>
-          {active.length > 0 || finished.length > 0 ? (
-            <BackgroundWorkRows
-              delegation={delegation}
-              active={active}
-              finished={finished}
-              nowMs={nowMs}
-              onNavigate={() => setOpen(false)}
-            />
+        </dialog>
+      ) : null}
+    </div>
+  );
+}
+
+function summarizeAggregateDelegation(
+  delegation: NonNullable<SessionStateFacts["delegation"]>,
+): string {
+  const kinds = delegation.kinds ?? {};
+  const agents =
+    (kinds.subagent ?? 0) +
+    (kinds.agent ?? 0) +
+    (kinds.teammate ?? 0) +
+    (kinds.workflow ?? 0);
+  const commands = (kinds.shell ?? 0) + (kinds.bash ?? 0) + (kinds.command ?? 0);
+  const monitors = Object.entries(kinds).reduce(
+    (sum, [key, value]) => (key.toLowerCase().includes("monitor") ? sum + (value ?? 0) : sum),
+    0,
+  );
+  const parts: string[] = [];
+  if (agents > 0) parts.push(`${agents} ${agents === 1 ? "agent" : "agents"}`);
+  if (commands > 0) parts.push(`${commands} ${commands === 1 ? "command" : "commands"}`);
+  if (monitors > 0) parts.push(`${monitors} ${monitors === 1 ? "monitor" : "monitors"}`);
+  if (parts.length > 0) return parts.join(" · ");
+  const count = delegation.count ?? 0;
+  return `${count} background ${count === 1 ? "task" : "tasks"}`;
+}
+
+function isPhoneWidth(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(max-width: 720px)").matches
+    : false;
+}
+
+/**
+ * In-flow background work card rendered below the last transcript row so live
+ * agents, commands, and monitors are immediately visible without covering chat.
+ */
+export function InlineBackgroundWorkCard({
+  delegation,
+  onUserToggle,
+}: {
+  delegation: SessionStateFacts["delegation"] | null | undefined;
+  onUserToggle?: () => void;
+}) {
+  const [expanded, setExpanded] = useState(() => !isPhoneWidth());
+  const listId = useId();
+  const activeItems = useMemo(
+    () => (delegation?.items ?? []).filter((item) => !(item as { internal?: boolean | null }).internal),
+    [delegation?.items],
+  );
+  const aggregateCount = delegation?.count ?? 0;
+  const hasCandidateWork = delegation?.state === "pending" && (activeItems.length > 0 || aggregateCount > 0);
+  const nowMs = useWallClock(hasCandidateWork);
+
+  if (!hasCandidateWork || !delegation || !delegationEvidenceIsLive(delegation, nowMs)) {
+    return null;
+  }
+
+  const hasItems = activeItems.length > 0;
+  const summary = hasItems ? summarizeBackgroundRoster(activeItems, 0) : summarizeAggregateDelegation(delegation);
+  const hasRunningWork = hasItems
+    ? activeItems.some((item) => taskStatusTone(item) === "running")
+    : aggregateCount > 0;
+  const hasFailedWork = hasItems && activeItems.some((item) => taskStatusTone(item) === "failed");
+
+  return (
+    <section
+      className={`tl-bg-work${hasItems && expanded ? " is-expanded" : ""}`}
+      data-testid="session-timeline-background-work"
+      aria-label="Active background work"
+    >
+      {hasItems ? (
+        <button
+          type="button"
+          className="tl-bg-work__head"
+          data-testid="session-timeline-background-work-toggle"
+          aria-expanded={expanded}
+          aria-controls={listId}
+          onClick={() => {
+            onUserToggle?.();
+            setExpanded((prev) => !prev);
+          }}
+        >
+          {hasFailedWork ? (
+            <span className="session-background-roster__dot session-background-roster__dot--failed" aria-hidden="true" />
+          ) : hasRunningWork ? (
+            <StatusBulb state="working" />
           ) : (
-            <p className="status-strip-panel__empty">The provider reports how many, not which.</p>
+            <span className="session-background-roster__dot session-background-roster__dot--waiting" aria-hidden="true" />
           )}
+          <span className="tl-bg-work__title">{summary}</span>
+          <span className="tl-bg-work__subtitle">running in background</span>
+          <span className={`session-background-roster__chev${expanded ? " is-open" : ""}`} aria-hidden="true">
+            ›
+          </span>
+        </button>
+      ) : (
+        <div className="tl-bg-work__head tl-bg-work__head--static">
+          <StatusBulb state="working" />
+          <span className="tl-bg-work__title">{summary}</span>
+          <span className="tl-bg-work__subtitle">running in background</span>
+        </div>
+      )}
+      {hasItems && expanded ? (
+        <div className="tl-bg-work__body">
+          <BackgroundTaskRosterList
+            id={listId}
+            delegation={delegation}
+            nowMs={nowMs}
+          />
         </div>
       ) : null}
-      <button
-        type="button"
-        className={`status-strip-line${live ? "" : " is-stale"}`}
-        data-testid="session-background-work-toggle"
-        aria-expanded={canOpen ? open : undefined}
-        aria-controls={open ? panelId : undefined}
-        disabled={!canOpen}
-        onClick={toggle}
-      >
-        <span className="status-strip-line__label">Background</span>
-        <span className="status-strip-line__text" data-testid="session-background-work-summary">
-          {failedItems.length > 0 ? (
-            <>
-              <span className="status-strip-line__failed">
-                <TaskIcon tone="failed" />
-                {failedItems.length} failed: {failedItems[0].description?.trim() || failedItems[0].id}
-              </span>
-              <span className="status-strip-line__sep"> · </span>
-            </>
-          ) : null}
-          <span className="status-strip-line__main">{running}</span>
-          {done > 0 ? <span className="status-strip-line__muted"> · {done} done</span> : null}
-          {!live && lastSeen ? <span className="status-strip-line__muted"> · no update since {lastSeen}</span> : null}
-        </span>
-        {canOpen ? <span className="status-strip-line__action">{open ? "Hide" : "Show"}</span> : null}
-      </button>
-    </div>
+    </section>
   );
 }

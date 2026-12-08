@@ -1500,6 +1500,8 @@ function SessionDetailWorkspaceRoute({
                     activityFeed={activityFeed ?? null}
                     onOutboxChange={setOutboxEntries}
                     streamConnected={streamConnected}
+                    editedFilesLabel={editedFilesSummary.label || null}
+                    editedFilesTitle={editedFilesSummary.fileNames.join(", ") || null}
                     onOpenResume={resumeAvailable ? () => void handleResume() : undefined}
                     onOpenBranch={branchAvailable ? () => setBranchModalOpen(true) : undefined}
                     continuationTargets={continuationTargets}
