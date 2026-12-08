@@ -154,7 +154,7 @@ _ARCHIVE_SEARCH_WITHOUT_SNIPPETS_SQL = _ARCHIVE_SEARCH_SQL.replace(
 # an exhaustive one.
 _ARCHIVE_BOUNDED_SEARCH_WITHOUT_SNIPPETS_SQL = f"""
     WITH candidates AS (
-        SELECT e.id AS search_event_id, bm25(events_fts) AS rank
+        SELECT e.id AS search_event_id, events_fts.rowid AS walk_rowid, bm25(events_fts) AS rank
         FROM events_fts
         JOIN events e ON e.id = events_fts.rowid
         JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
@@ -171,12 +171,14 @@ _ARCHIVE_BOUNDED_SEARCH_WITHOUT_SNIPPETS_SQL = f"""
           AND (? IS NULL OR e.order_time_us >= ?)
           AND (? IS NULL OR e.order_time_us < ?)
           AND {_SEARCHABLE_INTERACTION_SQL}
+          AND events_fts.rowid < ?
         ORDER BY events_fts.rowid DESC
         LIMIT ?
     ), top AS (
-        SELECT search_event_id, rank, (SELECT COUNT(*) FROM candidates) AS candidate_count
+        SELECT search_event_id, rank, (SELECT COUNT(*) FROM candidates) AS candidate_count,
+               (SELECT MIN(walk_rowid) FROM candidates) AS walk_floor
         FROM candidates
-        ORDER BY rank ASC
+        ORDER BY rank ASC, search_event_id DESC
         LIMIT ?
     )
     SELECT t.search_event_id, e.session_id, e.generation_id, e.source_object_id,
@@ -187,7 +189,7 @@ _ARCHIVE_BOUNDED_SEARCH_WITHOUT_SNIPPETS_SQL = f"""
            s.project, s.provider, s.environment, s.cwd, s.git_repo, s.started_at,
            s.user_messages, s.assistant_messages, s.tool_calls, s.is_sidechain,
            s.origin_kind, s.indexed_through, s.event_count,
-           t.rank AS rank, t.candidate_count AS candidate_count
+           t.rank AS rank, t.candidate_count AS candidate_count, t.walk_floor AS walk_floor
     FROM top t
     JOIN events e ON e.id = t.search_event_id
     JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
@@ -222,14 +224,16 @@ _SEARCHABLE_SEARCH_SQL = f"""
         -- LIMIT let newer matches from other projects crowd out every eligible
         -- hit. ORDER BY rowid DESC on time-ordered fast_key rowids keeps the
         -- early-exit plan and makes the walk newest-first.
-        SELECT e.source_event_id AS search_event_id, bm25(searchable_fts) AS rank
+        --
+        -- The archive `events` row is read only when a device filter needs its
+        -- machine id: a join here faulted one wide row per candidate.
+        SELECT e.source_event_id AS search_event_id, searchable_fts.rowid AS walk_rowid, bm25(searchable_fts) AS rank
         FROM searchable_fts
         JOIN searchable_events e ON e.fast_key = searchable_fts.rowid
-        LEFT JOIN events source ON source.id = e.source_event_id
         JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
         WHERE searchable_fts MATCH ?
           AND e.owner_id = ?
-          AND (? IS NULL OR COALESCE(s.device_id, source.machine_id) = ?)
+          AND (? IS NULL OR COALESCE(s.device_id, (SELECT source.machine_id FROM events source WHERE source.id = e.source_event_id)) = ?)
           AND (? = 1 OR COALESCE(e.hidden_from_default_timeline, 0) = 0
                OR (? = 1 AND COALESCE(e.test_scope_visible, 0) = 1))
           AND COALESCE(e.user_hidden_from_timeline, 0) = 0
@@ -240,11 +244,13 @@ _SEARCHABLE_SEARCH_SQL = f"""
           AND (? IS NULL OR e.order_time_us >= ?)
           AND (? IS NULL OR e.order_time_us < ?)
           AND {_SEARCHABLE_INTERACTION_SQL}
+          AND searchable_fts.rowid < ?
         ORDER BY searchable_fts.rowid DESC
         LIMIT ?
     ), top AS (
         SELECT c.search_event_id, c.rank,
-               (SELECT COUNT(*) FROM candidates) AS candidate_count
+               (SELECT COUNT(*) FROM candidates) AS candidate_count,
+               (SELECT MIN(walk_rowid) FROM candidates) AS walk_floor
         FROM candidates c
         ORDER BY c.rank ASC, c.search_event_id DESC
         LIMIT ?
@@ -257,7 +263,7 @@ _SEARCHABLE_SEARCH_SQL = f"""
            s.project, s.provider, s.environment, s.cwd, s.git_repo, s.started_at,
            s.user_messages, s.assistant_messages, s.tool_calls, s.is_sidechain,
            s.origin_kind, s.indexed_through, s.event_count,
-           t.rank AS rank, t.candidate_count AS candidate_count
+           t.rank AS rank, t.candidate_count AS candidate_count, t.walk_floor AS walk_floor
      FROM top t
      JOIN searchable_events e ON e.source_event_id = t.search_event_id
      LEFT JOIN events source ON source.id = e.source_event_id
@@ -277,6 +283,25 @@ _SEARCHABLE_SEARCH_WITHOUT_SNIPPETS_SQL = _SEARCHABLE_SEARCH_SQL
 # The fast lane has its own contentless FTS postings. It therefore never walks
 # archive postings just to reject them after a session-ordered rebuild.
 _CANDIDATE_CEILING = 10_000
+
+# The walk runs in chunks, newest first, each resuming below the previous
+# chunk's lowest rowid. A chunk returns its own top page with bm25 scores, which
+# are corpus-wide, so the best page of the union is exactly the page one 10K
+# walk would have ranked. Chunking only lets the walk stop on time: on david010
+# (2026-12-08) a cold page cache faulted 50-60 MiB of `events` rows per 10K
+# candidates, and random reads ran at 1-60 MB/s depending on host IO load, so a
+# single walk took 1-50 s and the lane failed at the 5 s route fuse. Chunks
+# start small and double, so the first page is cheap even on a cold, contended
+# disk and a warm walk still finishes in a handful of statements.
+_WALK_FIRST_CHUNK = 256
+_WALK_CHUNK = 4_096
+# The walk spends at most this share of the request's remaining deadline, so the
+# chunk in flight and the page fetch finish before searchd's hard interrupt. A
+# chunk starts only if the previous chunk's pace says it ends inside that share.
+# Stopping early is reported as `recent_bounded`, the same honest label a
+# saturated walk carries.
+_WALK_SHARE_OF_DEADLINE = 0.5
+_ROWID_CEILING = (1 << 63) - 1
 
 # Focused plan tests and diagnostic tooling use this name for the all-history
 # correctness lane. Interactive recent recall uses _SEARCHABLE_SEARCH_SQL.
@@ -2154,7 +2179,9 @@ class SearchStore:
         include_snippets: bool = True,
         include_origin_hidden: bool = False,
         include_test: bool = False,
+        deadline_ns: int | None = None,
     ) -> dict[str, object]:
+        started_ns = time.monotonic_ns()
         fts_query, query_token_count, compiled_token_count = self._compile_fts_query(query)
         if not fts_query:
             return {"results": [], "query_token_count": query_token_count, "compiled_token_count": compiled_token_count}
@@ -2182,20 +2209,46 @@ class SearchStore:
         candidate_ceiling = max(limit, _CANDIDATE_CEILING)
         if use_searchable_corpus:
             sql = _SEARCHABLE_SEARCH_SQL if include_snippets else _SEARCHABLE_SEARCH_WITHOUT_SNIPPETS_SQL
-            params = filter_params + (candidate_ceiling, limit)
         else:
             sql = _ARCHIVE_BOUNDED_SEARCH_SQL if include_snippets else _ARCHIVE_BOUNDED_SEARCH_WITHOUT_SNIPPETS_SQL
-            params = filter_params + (candidate_ceiling, limit)
-        rows = self.connection.execute(sql, params).fetchall()
+        walk_stop_ns = None if deadline_ns is None else started_ns + int(max(0, deadline_ns - started_ns) * _WALK_SHARE_OF_DEADLINE)
 
-        # The bounded walk saturates only when more matches existed than it was
-        # willing to look at. Short of that it saw the whole match set, so the
-        # ranking is exactly what an unbounded scan would have produced. The
-        # inner walk reports its own size, so this costs no extra query.
-        ranking_scope = "exact"
-        if candidate_ceiling is not None and rows:
-            if int(rows[0]["candidate_count"]) >= candidate_ceiling:
-                ranking_scope = "recent_bounded"
+        # The walk is exact only when it ran out of matches. It is
+        # `recent_bounded` when it stopped first, at the candidate ceiling or
+        # at its share of the deadline.
+        best: dict[int, sqlite3.Row] = {}
+        cursor = _ROWID_CEILING
+        examined = 0
+        exhausted = False
+        walk_stop: str | None = None
+        chunk_size = min(_WALK_FIRST_CHUNK, _WALK_CHUNK)
+        ns_per_candidate = 0.0
+        while True:
+            take = min(chunk_size, candidate_ceiling - examined)
+            if take <= 0:
+                walk_stop = "candidate_ceiling"
+                break
+            if examined and walk_stop_ns is not None and time.monotonic_ns() + ns_per_candidate * take >= walk_stop_ns:
+                walk_stop = "deadline"
+                break
+            chunk_started_ns = time.monotonic_ns()
+            chunk = self.connection.execute(sql, filter_params + (cursor, take, limit)).fetchall()
+            ns_per_candidate = (time.monotonic_ns() - chunk_started_ns) / take
+            chunk_size = min(chunk_size * 2, _WALK_CHUNK)
+            if not chunk:
+                exhausted = True
+                break
+            examined += int(chunk[0]["candidate_count"])
+            for row in chunk:
+                best[int(row["search_event_id"])] = row
+            if len(best) > limit:
+                best = dict(sorted(best.items(), key=lambda item: (item[1]["rank"], -item[0]))[:limit])
+            if int(chunk[0]["candidate_count"]) < take:
+                exhausted = True
+                break
+            cursor = int(chunk[0]["walk_floor"])
+        ranking_scope = "exact" if exhausted else "recent_bounded"
+        rows = sorted(best.values(), key=lambda row: (row["rank"], -int(row["search_event_id"])))
         result_rows = [dict(row) for row in rows]
         if include_snippets:
             # The page budget is for returned excerpts, not backing render
@@ -2223,11 +2276,13 @@ class SearchStore:
                 row["content_snippet"] = content_snippet
                 row["tool_output_snippet"] = output_snippet
         return {
-            "results": [{k: v for k, v in row.items() if k != "candidate_count"} for row in result_rows],
+            "results": [{k: v for k, v in row.items() if k not in ("candidate_count", "walk_floor")} for row in result_rows],
             "query_token_count": query_token_count,
             "compiled_token_count": compiled_token_count,
             "search_scope": "published_recent" if use_searchable_corpus else "published_archive",
             "ranking_scope": ranking_scope,
+            "candidates_examined": examined,
+            "walk_stop": walk_stop,
             "hydration_complete": hydration.complete and excerpts_complete if include_snippets else True,
         }
 

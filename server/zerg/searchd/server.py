@@ -396,14 +396,17 @@ class SearchDaemon:
             if request.method == "search.query.v2":
                 params = _search_params(request.params)
                 result = await self._run_interactive_read(
-                    lambda store: store.search(**params),
+                    lambda store: store.search(**params, deadline_ns=int(request.deadline_mono_ns)),
                     deadline_mono_ns=int(request.deadline_mono_ns),
                 )
                 timing = result.get("timing") if isinstance(result.get("timing"), dict) else {}
                 logger.debug(
-                    "searchd query scope=%s ranking=%s query_tokens=%s compiled_tokens=%s results=%s admit_ms=%s sql_ms=%s",
+                    "searchd query scope=%s ranking=%s examined=%s walk_stop=%s query_tokens=%s compiled_tokens=%s results=%s "
+                    "admit_ms=%s sql_ms=%s",
                     result.get("search_scope"),
                     result.get("ranking_scope"),
+                    result.get("candidates_examined"),
+                    result.get("walk_stop"),
                     result.get("query_token_count"),
                     result.get("compiled_token_count"),
                     len(result.get("results") or []),

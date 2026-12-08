@@ -6,6 +6,7 @@ import hashlib
 import sqlite3
 import sys
 import threading
+import time
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -1532,12 +1533,16 @@ def test_searchable_search_uses_time_ordered_fts_rowids_for_early_exit(tmp_path)
                 None,
                 None,
                 None,
+                (1 << 63) - 1,
                 _CANDIDATE_CEILING,
                 10,
             ),
         ).fetchall()
         details = [str(row[3]) for row in plan]
-        assert any("searchable_fts" in detail and "VIRTUAL TABLE INDEX 192:" in detail for detail in details)
+        # 192: rowid-descending order; `<`: the chunk cursor bounds the FTS walk itself.
+        assert any("searchable_fts" in detail and "VIRTUAL TABLE INDEX 192:" in detail and "<" in detail for detail in details), details
+        walk, _, _ = _SEARCHABLE_SEARCH_SQL.partition("), top AS (")
+        assert "LEFT JOIN events" not in walk, "the fast walk must not read a wide archive row per candidate"
         # The FTS match scan is a rowid-descending early-exit walk with the
         # eligibility join inside it; any remaining sorts only rank the bounded
         # candidate set (their count varies across SQLite versions).
@@ -2718,6 +2723,126 @@ def test_search_reports_whether_ranking_saw_every_match(tmp_path, monkeypatch):
             )["ranking_scope"]
             == "recent_bounded"
         )
+    finally:
+        connection.close()
+
+
+def _publish_needle_sessions(store: SearchStore, *, now_us: int, count: int) -> None:
+    """One published session per match, with distinct bm25 scores and times."""
+
+    for index in range(count):
+        session_id = str(uuid4())
+        generation_id = str(uuid4())
+        object_id = hashlib.sha256(f"needle-{index}".encode()).hexdigest()
+        text = " ".join(["needle"] * (1 + index % 4) + ["filler"] * (index % 7))
+        records = [
+            {
+                **_records(text)[1],
+                "record_ordinal": 0,
+                "content_text": text,
+                "order_time_us": now_us - index * 1_000_000,
+            }
+        ]
+        store.index_object(
+            session_id=session_id,
+            generation_id=generation_id,
+            object_id=object_id,
+            desired_revision=1,
+            provider="codex",
+            machine_id="cinder",
+            project="longhouse",
+            environment="local",
+            cwd="/workspace/longhouse",
+            git_repo="cipher982/longhouse",
+            opaque_source_id=f"codex/{index}.jsonl",
+            source_epoch=str(uuid4()),
+            records=records,
+        )
+        store.publish_generation(
+            session_id=session_id,
+            generation_id=generation_id,
+            owner_id="42",
+            desired_revision=1,
+            object_count=1,
+            object_set_hash=object_set_hash([object_id]),
+            event_count=1,
+            project="longhouse",
+            provider="codex",
+            environment="local",
+            cwd="/workspace/longhouse",
+            git_repo="cipher982/longhouse",
+            started_at=datetime.now(UTC).isoformat(),
+        )
+
+
+@pytest.mark.parametrize("days", [1, 365])
+def test_chunked_walk_ranks_exactly_like_one_walk(tmp_path, monkeypatch, days):
+    """bm25 is corpus-wide, so the best page of the chunks' best pages is the one-walk page."""
+
+    from zerg.searchd import store as store_module
+
+    connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
+    now_us = int(datetime.now(UTC).timestamp() * 1_000_000)
+    _publish_needle_sessions(store, now_us=now_us, count=23)
+
+    def search():
+        return store.search(
+            owner_id="42",
+            query="needle",
+            project=None,
+            provider=None,
+            environment=None,
+            window_start_us=now_us - int(timedelta(days=days).total_seconds() * 1_000_000),
+            window_end_us=None,
+            limit=5,
+            include_snippets=False,
+        )
+
+    try:
+        monkeypatch.setattr(store_module, "_WALK_FIRST_CHUNK", 100)
+        one_walk = search()
+        monkeypatch.setattr(store_module, "_WALK_FIRST_CHUNK", 2)
+        monkeypatch.setattr(store_module, "_WALK_CHUNK", 3)
+        chunked = search()
+        assert [(row["search_event_id"], row["rank"]) for row in chunked["results"]] == [
+            (row["search_event_id"], row["rank"]) for row in one_walk["results"]
+        ]
+        assert len(chunked["results"]) == 5
+        assert chunked["ranking_scope"] == one_walk["ranking_scope"] == "exact"
+        assert chunked["candidates_examined"] == one_walk["candidates_examined"] == 23
+        assert "walk_floor" not in chunked["results"][0]
+    finally:
+        connection.close()
+
+
+def test_walk_stops_at_its_share_of_the_deadline_and_says_so(tmp_path, monkeypatch):
+    """A slow walk costs candidates, never the lane: it stops between chunks and reports recent_bounded."""
+
+    from zerg.searchd import store as store_module
+
+    connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
+    now_us = int(datetime.now(UTC).timestamp() * 1_000_000)
+    _publish_needle_sessions(store, now_us=now_us, count=10)
+    monkeypatch.setattr(store_module, "_WALK_FIRST_CHUNK", 4)
+    try:
+        result = store.search(
+            owner_id="42",
+            query="needle",
+            project=None,
+            provider=None,
+            environment=None,
+            window_start_us=None,
+            window_end_us=None,
+            limit=3,
+            include_snippets=False,
+            deadline_ns=time.monotonic_ns(),
+        )
+        assert result["walk_stop"] == "deadline"
+        assert result["ranking_scope"] == "recent_bounded"
+        assert result["candidates_examined"] == 4
+        assert len(result["results"]) == 3
     finally:
         connection.close()
 
