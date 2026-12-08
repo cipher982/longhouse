@@ -25,8 +25,11 @@ test.describe('Infrastructure - Core', () => {
   test('frontend loads successfully', async ({ page }) => {
     await page.goto('/');
 
-    // A Runtime Host opens on the timeline, not the marketing page.
-    await expect(page).toHaveURL(/\/timeline$/, { timeout: 15000 });
+    // The E2E backend runs with SINGLE_TENANT=0 (spawn-test-backend.js), the one
+    // configuration whose "/" is the landing page; a single-tenant Runtime Host,
+    // the local trial included, opens on /timeline (test_runtime_config_js.py).
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.locator('.landing-page')).toBeVisible({ timeout: 15000 });
 
     // Verify page has a title
     const title = await page.title();

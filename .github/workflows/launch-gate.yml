@@ -237,6 +237,24 @@ jobs:
           fi
           scripts/ci/with-bench-lock.sh ./scripts/ci/native-installer-smoke.sh
 
+      - name: Fresh-resolution install of the CLI wheel, then the README's local trial
+        # uv.lock pinned typer 0.27.2 while every fresh `uv tool install longhouse` took
+        # 0.29.3 and onboard crashed at its first prompt; the locked suites never saw it.
+        # Needs the network, so it runs here and not in CI's isolated wheel lane.
+        if: ${{ matrix.os == 'ci-fast' }}
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ -n "$RELEASE_TAG" ]]; then
+            ./scripts/qa/wheel-fresh-install-smoke.sh "longhouse==${RELEASE_TAG#v}"
+          else
+            python3 scripts/build/generate_build_identity.py
+            bun install --frozen-lockfile --silent
+            (cd web && bunx vite build >/dev/null)
+            (cd server && uv build --wheel --out-dir "$RUNNER_TEMP/fresh-wheel" >/dev/null)
+            ./scripts/qa/wheel-fresh-install-smoke.sh "$RUNNER_TEMP"/fresh-wheel/longhouse-*.whl
+          fi
+
   installer-public-canary:
     # Installs what the world actually gets: the latest published release,
     # against the default branch, with no locally built pair.

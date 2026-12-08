@@ -40,7 +40,8 @@ python3 "$ROOT_DIR/scripts/qa/check-wheel.py" "$SERVER_DIR"/dist/longhouse-*.whl
 
 # Fresh resolution means the newest dependencies on PyPI, so this step needs the
 # network. The CI test container has none (UV_OFFLINE=1): there it is skipped and
-# says so, rather than failing on a download it was never allowed to make.
+# says so, rather than failing on a download it was never allowed to make. Launch
+# Gate's install job (ci-fast, with network) runs it for every release candidate.
 if [[ "${UV_OFFLINE:-}" == "1" || "${UV_OFFLINE:-}" == "true" ]]; then
   echo "⏭️  Skipping the fresh-install smoke: uv is offline here; run scripts/qa/wheel-fresh-install-smoke.sh where PyPI is reachable"
 else

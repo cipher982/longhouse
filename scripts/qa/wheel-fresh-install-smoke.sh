@@ -11,11 +11,19 @@
 # vendored click made onboard's first prompt crash; the locked test suite
 # never saw it. This runs the wheel against what users actually resolve.
 #
+# Needs the network (it resolves from PyPI), so it runs on a runner, not in the
+# no-network test isolation: Launch Gate's install job.
+#
 # Usage: scripts/qa/wheel-fresh-install-smoke.sh server/dist/longhouse-*.whl
+#        scripts/qa/wheel-fresh-install-smoke.sh longhouse==0.1.96     (a published release)
 set -euo pipefail
 
-WHEEL="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
-[[ -f "$WHEEL" ]] || { echo "wheel not found: $1" >&2; exit 1; }
+if [[ -f "$1" ]]; then
+    WHEEL="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+else
+    [[ "$1" == longhouse==* ]] || { echo "not a wheel file or longhouse==<version>: $1" >&2; exit 1; }
+    WHEEL="$1"
+fi
 UV="$(command -v uv)" || { echo "uv is required" >&2; exit 1; }
 command -v script >/dev/null || { echo "script (util-linux or BSD) is required for the pty check" >&2; exit 1; }
 
