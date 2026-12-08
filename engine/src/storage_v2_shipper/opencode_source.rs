@@ -395,6 +395,13 @@ pub(super) fn walk_opencode_database(
                 .iter()
                 .zip(&line_ordinals)
                 .map(|(line, ordinal)| (line.source_offset, *ordinal))
+                .collect();
+            // Facts may also ride a message record (a failed request with no
+            // part). Only facts look these up: rows map to the last source
+            // line at or before them, which needs the lines alone, in order.
+            let fact_source_ordinals: Vec<(u64, u64)> = source_ordinals
+                .iter()
+                .copied()
                 .chain(fact_ordinals)
                 .collect();
             let managed_session_id = managed_session_id.or_else(|| {
@@ -573,7 +580,7 @@ pub(super) fn walk_opencode_database(
                     facts: std::iter::once(witness_fact)
                         .chain(opencode_provider_facts_for_range(
                             &parse_result,
-                            &source_ordinals,
+                            &fact_source_ordinals,
                             range_start,
                             range_end,
                         )?)

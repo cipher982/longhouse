@@ -235,6 +235,12 @@ pub(crate) fn rebuild_opencode_envelope(
         .iter()
         .zip(&parse.line_ordinals)
         .map(|(line, ordinal)| (line.source_offset, *ordinal))
+        .collect();
+    // Rows map to the last source line at or before them (the lines alone, in
+    // order); a fact may also ride a message record.
+    let fact_source_ordinals: Vec<(u64, u64)> = source_ordinals
+        .iter()
+        .copied()
         .chain(parse.fact_ordinals.iter().copied())
         .collect();
     let mut render_records = super::render::opencode_render_records_for_range(
@@ -268,7 +274,7 @@ pub(crate) fn rebuild_opencode_envelope(
     )?;
     let facts = opencode_provider_facts_for_range(
         &parse.result,
-        &source_ordinals,
+        &fact_source_ordinals,
         envelope.range_start,
         envelope.range_end,
     )?;

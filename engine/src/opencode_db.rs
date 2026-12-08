@@ -4054,6 +4054,153 @@ mod tests {
         assert_eq!(shipped_errors, vec![ordinal]);
     }
 
+    /// After a failed request, the turns that follow ship and rebuild on a
+    /// host like any other: the failure's fact never blocks a later envelope.
+    #[test]
+    fn rows_after_a_failed_request_ship_and_rebuild_in_later_envelopes() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("opencode.db");
+        create_fixture_db(&db_path);
+        let conn = Connection::open(&db_path).unwrap();
+        let insert_message = |id: &str, created: i64, data: &str| {
+            conn.execute(
+                "INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?1, 'ses_test', ?2, ?2, ?3)",
+                params![id, created, data],
+            )
+            .unwrap();
+        };
+        insert_message(
+            "msg_failed",
+            1_779_000_100_000,
+            r#"{"role":"assistant","time":{"created":1779000100000,"completed":1779000170000},"error":{"name":"APIError","data":{"message":"quota","statusCode":429}}}"#,
+        );
+        let first = opencode_session_stream(&db_path, "ses_test", stream_now_ms()).unwrap();
+        let first_end = first.records.len() as u64;
+        insert_message(
+            "msg_again",
+            1_779_000_200_000,
+            r#"{"role":"user","time":{"created":1779000200000}}"#,
+        );
+        insert_message(
+            "msg_answer",
+            1_779_000_201_000,
+            r#"{"role":"assistant","modelID":"mock-model","time":{"created":1779000201000,"completed":1779000202000},"finish":"stop"}"#,
+        );
+        for (id, message, created, data) in [
+            (
+                "prt_after_again",
+                "msg_again",
+                1_779_000_200_001_i64,
+                r#"{"type":"text","text":"are you back"}"#,
+            ),
+            (
+                "prt_after_text",
+                "msg_answer",
+                1_779_000_201_500_i64,
+                r#"{"type":"text","text":"yes"}"#,
+            ),
+            (
+                "prt_after_finish",
+                "msg_answer",
+                1_779_000_201_900_i64,
+                r#"{"reason":"stop","type":"step-finish","tokens":{"input":32,"output":8,"reasoning":0,"cache":{"write":0,"read":0}}}"#,
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?1, ?2, 'ses_test', ?3, ?3, ?4)",
+                params![id, message, created, data],
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        let stream = opencode_session_stream(&db_path, "ses_test", stream_now_ms()).unwrap();
+        let end = stream.records.len() as u64;
+        for (start, end) in [(0, first_end), (first_end, end)] {
+            let laptop = parse_opencode_stream(&db_path, &stream).unwrap();
+            let laptop_lines: Vec<(u64, u64)> = laptop
+                .result
+                .source_lines
+                .iter()
+                .zip(&laptop.line_ordinals)
+                .map(|(line, ordinal)| (line.source_offset, *ordinal))
+                .collect();
+            let ordinals: Vec<(u64, u64)> = laptop_lines
+                .iter()
+                .copied()
+                .chain(laptop.fact_ordinals.iter().copied())
+                .collect();
+            // The laptop renders every envelope it ships; its parse holds the
+            // failed message's fact in every later envelope too.
+            let laptop_rendered = crate::normalize::render::opencode_render_records_for_range(
+                &laptop.result,
+                &laptop_lines,
+                start,
+                end,
+            )
+            .unwrap();
+            if start == first_end {
+                let laptop_rendered = serde_json::to_string(&laptop_rendered).unwrap();
+                assert!(
+                    laptop_rendered.contains("are you back") && laptop_rendered.contains("\"yes\""),
+                    "the laptop renders the turn after the failure: {laptop_rendered}"
+                );
+            }
+            crate::normalize::opencode::opencode_provider_facts_for_range(
+                &laptop.result,
+                &ordinals,
+                start,
+                end,
+            )
+            .unwrap_or_else(|error| panic!("laptop facts for {start}..{end}: {error:#}"));
+
+            let witness = stream.capture_witness(&laptop.context, start, end);
+            let records: Vec<(u64, Vec<u8>)> = stream
+                .records
+                .iter()
+                .enumerate()
+                .take(end as usize)
+                .map(|(ordinal, bytes)| (ordinal as u64, bytes.clone()))
+                .collect();
+            let host = parse_opencode_records(&records, start, end, witness)
+                .unwrap_or_else(|error| panic!("host parse for {start}..{end}: {error:#}"));
+            let host_lines: Vec<(u64, u64)> = host
+                .result
+                .source_lines
+                .iter()
+                .zip(&host.line_ordinals)
+                .map(|(line, ordinal)| (line.source_offset, *ordinal))
+                .collect();
+            let host_ordinals: Vec<(u64, u64)> = host_lines
+                .iter()
+                .copied()
+                .chain(host.fact_ordinals.iter().copied())
+                .collect();
+            crate::normalize::opencode::opencode_provider_facts_for_range(
+                &host.result,
+                &host_ordinals,
+                start,
+                end,
+            )
+            .unwrap_or_else(|error| panic!("host facts for {start}..{end}: {error:#}"));
+            let rendered = crate::normalize::render::opencode_render_records_for_range(
+                &host.result,
+                &host_lines,
+                start,
+                end,
+            )
+            .unwrap_or_else(|error| panic!("host render for {start}..{end}: {error:#}"));
+            if start == first_end {
+                // The turn after the failure renders in its own envelope.
+                let rendered = serde_json::to_string(&rendered).unwrap();
+                assert!(
+                    rendered.contains("are you back") && rendered.contains("\"yes\""),
+                    "the turn after the failure renders: {rendered}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn parse_opencode_session_marks_task_child_sidechain_from_parent_tool_metadata() {
         let temp = tempfile::tempdir().unwrap();
