@@ -22,6 +22,7 @@ from zerg.dependencies.agents_auth import _validate_device_token_for_request
 from zerg.models.device_token import DeviceToken
 from zerg.services.catalogd_supervisor import get_catalogd_client
 from zerg.services.console_turns import reconcile_starting_console_turns_for_device
+from zerg.services.machine_control_channel import CLOSE_DEVICE_TAKEN
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
 from zerg.services.runtime_admission import runtime_admission
 from zerg.services.session_chat_impl import _resolve_agents_owner_id
@@ -266,7 +267,7 @@ async def machine_control_websocket(websocket: WebSocket) -> None:
         try:
             supports_raw = hello.get("supports") or []
             supports = [str(item) for item in supports_raw] if isinstance(supports_raw, list) else []
-            await registry.register(
+            registered = await registry.register(
                 owner_id=owner_id,
                 device_id=device_id,
                 machine_name=str(hello.get("machine_name") or device_id),
@@ -275,7 +276,16 @@ async def machine_control_websocket(websocket: WebSocket) -> None:
                 provider_readiness=hello.get("provider_readiness"),
                 provider_models=hello.get("provider_models"),
                 websocket=websocket,
+                yield_if_connected=hello.get("yield") is True,
             )
+            if not registered:
+                owner_id = device_id = None
+                await _close_control_ws(
+                    websocket,
+                    code=CLOSE_DEVICE_TAKEN,
+                    reason="another Machine Agent is connected as this machine",
+                )
+                return
             await websocket.send_json(runtime.host_lifecycle())
             await websocket.send_json({"type": "hello_ack", "runtime_epoch": runtime.runtime_epoch, "admission": runtime.admission})
         finally:
@@ -304,18 +314,20 @@ async def machine_control_websocket(websocket: WebSocket) -> None:
                     device_id,
                 )
                 break
-            except WebSocketDisconnect:
+            except (WebSocketDisconnect, RuntimeError):
+                # RuntimeError: the registry closed this socket when a newer
+                # connection for the machine replaced it.
                 break
 
             message_type = message.get("type")
             if message_type == "heartbeat":
-                await registry.mark_seen(owner_id=owner_id, device_id=device_id)
+                await registry.mark_seen(owner_id=owner_id, device_id=device_id, websocket=websocket)
                 try:
                     await websocket.send_json({"type": "heartbeat_ack"})
-                except WebSocketDisconnect:
+                except (WebSocketDisconnect, RuntimeError):
                     break
             elif message_type == "command_result":
-                await registry.mark_seen(owner_id=owner_id, device_id=device_id)
+                await registry.mark_seen(owner_id=owner_id, device_id=device_id, websocket=websocket)
                 matched = await registry.complete_command(message, owner_id=owner_id, device_id=device_id)
                 if not matched:
                     try:
@@ -345,7 +357,7 @@ async def machine_control_websocket(websocket: WebSocket) -> None:
                     provider_models=message.get("provider_models"),
                 )
             elif message_type == "runtime_events":
-                await registry.mark_seen(owner_id=owner_id, device_id=device_id)
+                await registry.mark_seen(owner_id=owner_id, device_id=device_id, websocket=websocket)
                 raw_events = message.get("events")
                 if (
                     isinstance(raw_events, list)

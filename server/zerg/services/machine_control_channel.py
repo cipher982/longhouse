@@ -150,6 +150,23 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Close code for a control channel whose device another connection holds: a
+# newer connection replaced it, or it asked to yield and the device was taken.
+# The engine reads it as "another Machine Agent is this machine" and backs off
+# instead of taking the channel back.
+CLOSE_DEVICE_TAKEN = 4409
+
+
+async def _close_replaced(connection: _MachineControlConnection, reason: str) -> None:
+    """Close a replaced channel so its agent stops waiting for commands on it."""
+    try:
+        async with asyncio.timeout(2):
+            async with connection.send_lock:
+                await connection.websocket.close(code=CLOSE_DEVICE_TAKEN, reason=reason)
+    except Exception:  # noqa: BLE001 - the old socket is often already dead
+        logger.debug("Replaced machine control channel was already closed", exc_info=True)
+
+
 class MachineControlChannelRegistry:
     """In-memory registry for typed Machine Agent control channels."""
 
@@ -201,7 +218,16 @@ class MachineControlChannelRegistry:
         provider_readiness: Mapping[str, Any] | None = None,
         provider_models: Mapping[str, Any] | None = None,
         websocket: WebSocket,
-    ) -> None:
+        yield_if_connected: bool = False,
+    ) -> bool:
+        """Make ``websocket`` this device's control channel; the newest connection wins.
+
+        A channel already registered for the device is replaced, failed and
+        closed with ``CLOSE_DEVICE_TAKEN``, so a stale or duplicate Machine
+        Agent stops receiving commands. ``yield_if_connected`` (an agent that
+        was replaced and is checking whether the device is free) registers only
+        when no channel holds the device; returns whether it registered.
+        """
         key = (owner_id, device_id)
         now = _utc_now()
         info = MachineControlConnectionInfo(
@@ -216,17 +242,41 @@ class MachineControlChannelRegistry:
             provider_models=_normalized_provider_models(provider_models),
         )
         async with self._lock:
-            if key in self._connections:
-                logger.warning("Replacing machine control channel for owner=%s device=%s", owner_id, device_id)
+            replaced = self._connections.get(key)
+            if replaced is not None and replaced.websocket is websocket:
+                replaced = None
+            if replaced is not None and yield_if_connected:
+                logger.info(
+                    "Machine control channel for owner=%s device=%s stays with the agent connected since %s; "
+                    "a yielding agent (build %s) was turned away",
+                    owner_id,
+                    device_id,
+                    replaced.info.connected_at.isoformat(),
+                    engine_build,
+                )
+                return False
+            if replaced is not None:
                 self._fail_pending_for_key(key, "Machine control channel was replaced")
             self._connections[key] = _MachineControlConnection(
                 info=info,
                 websocket=websocket,
                 send_lock=asyncio.Lock(),
             )
+        if replaced is not None:
+            logger.warning(
+                "Machine control channel for owner=%s device=%s replaced by a newer connection (build %s); "
+                "closing the one connected since %s (build %s) so it stops receiving commands",
+                owner_id,
+                device_id,
+                engine_build,
+                replaced.info.connected_at.isoformat(),
+                replaced.info.engine_build,
+            )
+            await _close_replaced(replaced, "replaced by a newer connection for this machine")
         self._notify_changed()
         logger.info("Registered machine control channel for owner=%s device=%s", owner_id, device_id)
         publish_machines_update(owner_id=owner_id, device_id=device_id, reason="connected")
+        return True
 
     async def update_capabilities(
         self,
@@ -296,12 +346,13 @@ class MachineControlChannelRegistry:
         publish_machines_update(owner_id=owner_id, device_id=device_id, reason="disconnected")
         return True
 
-    async def mark_seen(self, *, owner_id: int, device_id: str) -> None:
+    async def mark_seen(self, *, owner_id: int, device_id: str, websocket: WebSocket | None = None) -> None:
         # Deliberately no machines wake: a heartbeat moves last_seen_at only.
+        # A replaced channel's last frames must not vouch for its successor.
         key = (owner_id, device_id)
         async with self._lock:
             connection = self._connections.get(key)
-            if connection is None:
+            if connection is None or (websocket is not None and connection.websocket is not websocket):
                 return
             connection.info = replace(connection.info, last_seen_at=_utc_now())
 

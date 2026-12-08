@@ -1216,6 +1216,130 @@ mod tests {
         (format!("http://{addr}"), connections, task)
     }
 
+    /// A host whose first control socket is taken by another agent for this
+    /// machine (closed with 4409 after hello); later sockets are accepted.
+    /// Records every hello it was sent.
+    async fn spawn_host_whose_machine_is_taken_once() -> (
+        String,
+        Arc<std::sync::Mutex<Vec<Value>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hellos = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let recorded = hellos.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let recorded = recorded.clone();
+                tokio::spawn(async move {
+                    let Ok(mut websocket) = tokio_tungstenite::accept_async(stream).await else {
+                        return;
+                    };
+                    let Some(Ok(Message::Text(hello))) = websocket.next().await else {
+                        return;
+                    };
+                    let first = {
+                        let mut hellos = recorded.lock().unwrap();
+                        hellos.push(serde_json::from_str(&hello).unwrap());
+                        hellos.len() == 1
+                    };
+                    if first {
+                        let _ = websocket
+                            .send(Message::Close(Some(
+                                tokio_tungstenite::tungstenite::protocol::frame::CloseFrame {
+                                    code: CloseCode::from(connection::CLOSE_DEVICE_TAKEN),
+                                    reason: "replaced by a newer connection for this machine"
+                                        .into(),
+                                },
+                            )))
+                            .await;
+                        return;
+                    }
+                    let ack = json!({"type": "hello_ack", "runtime_epoch": "runtime-a", "admission": "open"});
+                    let _ = websocket.send(Message::Text(ack.to_string().into())).await;
+                    while let Some(message) = websocket.next().await {
+                        if matches!(message, Ok(Message::Close(_)) | Err(_)) {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        (format!("http://{addr}"), hellos, task)
+    }
+
+    #[test]
+    fn an_agent_another_one_replaced_backs_off_and_asks_to_yield() {
+        // Two agents for one machine would otherwise take the control channel
+        // from each other on every reconnect, splitting a steer and its
+        // follow-up between them.
+        let _guard = crate::console_adapter::agent_state_guard();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let empty_path = tempfile::tempdir().unwrap();
+        let vars = [
+            ("HOME", Some(temp.path().as_os_str())),
+            ("LONGHOUSE_HOME", Some(temp.path().as_os_str())),
+            ("PATH", Some(empty_path.path().as_os_str())),
+        ];
+        temp_env::with_vars(vars, || {
+            runtime.block_on(async {
+                let (api_url, hellos, host_task) = spawn_host_whose_machine_is_taken_once().await;
+                let config = ShipperConfig {
+                    api_url,
+                    api_token: Some("fake-device-token".to_string()),
+                    machine_name: "fake-machine".to_string(),
+                    db_path: Some(temp.path().join("control.sqlite")),
+                    ..ShipperConfig::default()
+                };
+                let status = new_control_channel_status();
+                let reconnect_task = tokio::spawn(run_reconnect_loop(
+                    config,
+                    status.clone(),
+                    crate::host_link::HostLink::new(),
+                ));
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while status.snapshot().last_error_code.as_deref() != Some("device_taken") {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the 4409 close was not read as a taken machine"
+                    );
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                // The ordinary reconnect backoff is one second; a replaced
+                // agent must not come straight back and take the channel.
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                assert_eq!(
+                    hellos.lock().unwrap().len(),
+                    1,
+                    "the replaced agent reconnected at once"
+                );
+
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while hellos.lock().unwrap().len() < 2 {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the replaced agent never checked again"
+                    );
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let hellos = hellos.lock().unwrap().clone();
+                assert_eq!(hellos[0]["yield"], false);
+                assert_eq!(
+                    hellos[1]["yield"], true,
+                    "the recheck must not take the machine back"
+                );
+                reconnect_task.abort();
+                host_task.abort();
+            });
+        });
+    }
+
     #[test]
     fn fresh_control_channel_survives_serving_evidence_from_its_own_host() {
         // engine-compat 2026-12-07 (Release run 47940169637): the first sight

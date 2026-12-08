@@ -71,6 +71,7 @@ mod import_scope;
 mod input_attachments;
 mod input_identity;
 mod launch_label;
+mod machine_agent_lock;
 mod machine_presence;
 mod managed_antigravity_scan;
 mod managed_bridge_scan;
@@ -1806,6 +1807,19 @@ fn main() -> anyhow::Result<()> {
     // A QA engine reads the factory's fault selection before anything else (no-op in a release build).
     qa_fault::load_config();
     let cli = Cli::parse();
+
+    // One Machine Agent per Longhouse home, taken before anything else: the
+    // cleanup below would otherwise delete a running agent's files. Held until
+    // this process exits.
+    let _machine_agent_lock = if matches!(cli.command, Commands::Connect { .. }) {
+        let (lock, acquired) = machine_agent_lock::acquire(&config::get_agent_dir()?)?;
+        if let machine_agent_lock::Acquired::TookOverFrom(pid) = acquired {
+            eprintln!("Taking over from a Machine Agent that is no longer running (pid {pid}).");
+        }
+        Some(lock)
+    } else {
+        None
+    };
 
     // Drop leftover image-attach blobs from prior processes before touching
     // anything else. Cheap, best-effort, no-op when empty.

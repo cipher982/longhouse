@@ -130,12 +130,52 @@ pub(super) async fn run_reconnect_loop(
     )
     .with_durable_receipts(receipt_store);
     let mut host_link_changed = host_link.subscribe();
+    let mut device_taken = false;
     loop {
         let _ = host_link_changed.borrow_and_update().clone();
         let serving_generation_before = host_link.serving_generation();
         let runtime_epoch_before = host_link.snapshot().runtime_epoch;
         let connected_before = status.snapshot().last_connected_at;
-        let result = run_once(&config, &mut completed_commands, &status, &host_link).await;
+        let result = run_once(
+            &config,
+            &mut completed_commands,
+            &status,
+            &host_link,
+            device_taken,
+        )
+        .await;
+        if let Some(taken) = result
+            .as_ref()
+            .err()
+            .and_then(|error| error.downcast_ref::<DeviceTaken>())
+        {
+            // Newest wins: the other agent keeps the device, and this one asks
+            // now and then whether it is free instead of taking it back.
+            if !device_taken {
+                tracing::error!(
+                    machine = %config.machine_name,
+                    reason = %taken.0,
+                    "Another Machine Agent connected to the Runtime Host as this machine; this \
+                     one stops taking commands and checks every {} s whether the machine is free",
+                    DEVICE_TAKEN_RECHECK.as_secs()
+                );
+            }
+            device_taken = true;
+            status.set_disconnected(
+                None,
+                Some("device_taken"),
+                Some(&taken.to_string()),
+                Some(DEVICE_TAKEN_RECHECK.as_secs()),
+            );
+            tokio::time::sleep(DEVICE_TAKEN_RECHECK).await;
+            continue;
+        }
+        // Only a channel the host accepted means the machine is free again; a
+        // failed connect says nothing about the other agent.
+        if device_taken && status.snapshot().last_connected_at != connected_before {
+            tracing::info!("Machine control channel is this agent's again");
+            device_taken = false;
+        }
         let connected_during_attempt = status.snapshot().last_connected_at != connected_before;
         let runtime_epoch_changed = host_link.snapshot().runtime_epoch != runtime_epoch_before;
         if runtime_epoch_changed {
@@ -226,11 +266,42 @@ pub(super) fn format_error_chain(err: &anyhow::Error) -> String {
         .join(": ")
 }
 
+/// Close code the Runtime Host sends when another connection holds this
+/// device: a newer one replaced this channel, or this channel asked to yield
+/// and the device was taken.
+pub(super) const CLOSE_DEVICE_TAKEN: u16 = 4409;
+
+/// How often an agent that another one replaced asks whether the device is free.
+pub(super) const DEVICE_TAKEN_RECHECK: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(60)
+};
+
+/// Another Machine Agent holds this device's control channel on the Runtime
+/// Host. Retrying at once would take it back, and the two would trade the
+/// channel (and the user's commands) back and forth.
+#[derive(Debug)]
+pub(super) struct DeviceTaken(pub String);
+
+impl std::fmt::Display for DeviceTaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "another Machine Agent holds this device's control channel: {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for DeviceTaken {}
+
 pub(super) async fn run_once(
     config: &ShipperConfig,
     completed_commands: &mut CompletedCommandCache,
     status: &ControlChannelStatus,
     host_link: &crate::host_link::HostLink,
+    yield_to_connected: bool,
 ) -> Result<()> {
     let ws_url = control_ws_url(
         &config.api_url,
@@ -276,6 +347,8 @@ pub(super) async fn run_once(
         "supports": last_capabilities["supports"].clone(),
         "provider_readiness": last_capabilities["provider_readiness"].clone(),
         "provider_models": last_capabilities["provider_models"].clone(),
+        // Set after another agent took this device: connect only if it is free.
+        "yield": yield_to_connected,
     });
     send_control_message(
         &mut stream,
@@ -326,6 +399,12 @@ pub(super) async fn run_once(
                 let text = match message {
                     Message::Text(text) => text,
                     Message::Close(frame) => {
+                        if let Some(taken) = frame
+                            .as_ref()
+                            .filter(|frame| u16::from(frame.code) == CLOSE_DEVICE_TAKEN)
+                        {
+                            return Err(DeviceTaken(taken.reason.to_string()).into());
+                        }
                         if frame.as_ref().is_some_and(|frame| frame.code == CloseCode::Restart)
                             && !host_link.has_valid_claim()
                         {

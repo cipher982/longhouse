@@ -2,15 +2,23 @@ from __future__ import annotations
 
 import asyncio
 
+import uuid
+from types import SimpleNamespace
+
+from zerg.services.machine_control_channel import CLOSE_DEVICE_TAKEN
 from zerg.services.machine_control_channel import MachineControlChannelRegistry
 
 
 class _FakeWebSocket:
     def __init__(self):
         self.sent: list[dict[str, object]] = []
+        self.closed: tuple[int, str] | None = None
 
     async def send_json(self, message):
         self.sent.append(message)
+
+    async def close(self, code=1000, reason=""):
+        self.closed = (code, reason)
 
 
 async def _wait_for_sent(websocket: _FakeWebSocket) -> dict[str, object]:
@@ -461,3 +469,127 @@ def test_command_for_a_machine_that_stays_away_fails_after_the_grace(monkeypatch
         assert response.error == "Machine Agent control channel is offline"
 
     asyncio.run(_run())
+
+
+async def _register_cinder(registry, websocket, *, build="abc123", yield_if_connected=False):
+    return await registry.register(
+        owner_id=7,
+        device_id="cinder",
+        machine_name="cinder",
+        engine_build=build,
+        supports=["codex.send"],
+        websocket=websocket,
+        yield_if_connected=yield_if_connected,
+    )
+
+
+def test_a_second_agent_for_a_machine_replaces_the_first_and_closes_it(caplog):
+    """Newest wins, and the replaced agent is told so it stops waiting for commands."""
+
+    async def _run():
+        registry = MachineControlChannelRegistry()
+        first, second = _FakeWebSocket(), _FakeWebSocket()
+        assert await _register_cinder(registry, first, build="old") is True
+        with caplog.at_level("WARNING", logger="zerg.services.machine_control_channel"):
+            assert await _register_cinder(registry, second, build="new") is True
+
+        assert first.closed is not None and first.closed[0] == CLOSE_DEVICE_TAKEN
+        assert second.closed is None
+        assert any("replaced by a newer connection" in record.getMessage() for record in caplog.records)
+
+        # Commands go to the newest agent only.
+        task = asyncio.create_task(
+            registry.send_command(
+                owner_id=7,
+                device_id="cinder",
+                session_id="session-1",
+                command_type="session.send_text",
+                payload={"text": "follow-up"},
+                timeout_secs=1,
+                command_id="cmd-after-replace",
+            )
+        )
+        frame = await _wait_for_sent(second)
+        assert frame["command_id"] == "cmd-after-replace"
+        assert first.sent == []
+        task.cancel()
+
+        # The replaced agent's last heartbeat does not vouch for the new one,
+        # and its disconnect does not take the new one offline.
+        seen = registry.info(owner_id=7, device_id="cinder").last_seen_at
+        await registry.mark_seen(owner_id=7, device_id="cinder", websocket=first)
+        assert registry.info(owner_id=7, device_id="cinder").last_seen_at == seen
+        assert await registry.unregister(owner_id=7, device_id="cinder", websocket=first) is False
+        assert registry.is_online(owner_id=7, device_id="cinder") is True
+
+    asyncio.run(_run())
+
+
+def test_a_yielding_agent_connects_only_when_the_machine_is_free():
+    async def _run():
+        registry = MachineControlChannelRegistry()
+        holder, yielding = _FakeWebSocket(), _FakeWebSocket()
+        assert await _register_cinder(registry, holder) is True
+        assert await _register_cinder(registry, yielding, yield_if_connected=True) is False
+        assert holder.closed is None
+        assert registry.info(owner_id=7, device_id="cinder") is not None
+
+        await registry.unregister(owner_id=7, device_id="cinder", websocket=holder)
+        assert await _register_cinder(registry, yielding, yield_if_connected=True) is True
+        assert registry.is_online(owner_id=7, device_id="cinder") is True
+
+    asyncio.run(_run())
+
+
+def test_the_control_socket_closes_the_older_of_two_agents_for_one_machine(monkeypatch):
+    """Through the real route: a second hello for the machine closes the first socket with 4409."""
+    import pytest
+    from fastapi.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+
+    from zerg.main import app
+
+    device = f"dup-{uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(
+        "zerg.routers.agents_control._validate_websocket_device_token",
+        lambda websocket: SimpleNamespace(id=1, device_id=device, owner_id=1),
+    )
+    client = TestClient(app, base_url="http://localhost:8080")
+    hello = {"type": "hello", "device_id": device, "machine_name": device, "supports": []}
+
+    def _connect(extra=None):
+        socket = client.websocket_connect("/api/agents/control/ws", headers={"X-Agents-Token": "zdt_test"})
+        ws = socket.__enter__()
+        ws.send_json({**hello, **(extra or {})})
+        return socket, ws
+
+    def _read_until_ack(ws):
+        while ws.receive_json().get("type") != "hello_ack":
+            pass
+
+    first_ctx, first = _connect()
+    _read_until_ack(first)
+    second_ctx, second = _connect()
+    _read_until_ack(second)
+
+    with pytest.raises(WebSocketDisconnect) as closed:
+        while True:
+            first.receive_json()
+    assert closed.value.code == CLOSE_DEVICE_TAKEN
+
+    # The replaced agent asks to come back politely and is turned away.
+    third_ctx, third = _connect({"yield": True})
+    with pytest.raises(WebSocketDisconnect) as refused:
+        while True:
+            third.receive_json()
+    assert refused.value.code == CLOSE_DEVICE_TAKEN
+
+    # The newest agent still answers heartbeats.
+    second.send_json({"type": "heartbeat"})
+    while second.receive_json().get("type") != "heartbeat_ack":
+        pass
+    for ctx in (third_ctx, second_ctx, first_ctx):
+        try:
+            ctx.__exit__(None, None, None)
+        except Exception:  # noqa: BLE001 - already closed by the server
+            pass
