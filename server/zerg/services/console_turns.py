@@ -40,6 +40,15 @@ CONSOLE_CONTROL_REPLY_TIMEOUT_SECONDS = 10
 # `turn_start_outcome_unknown`. 45 s is that bound plus 7 s. Other providers
 # keep the flat wait.
 CONSOLE_TURN_START_REPLY_TIMEOUT_SECONDS_BY_PROVIDER = {"omp": 45}
+# A steer sent in a turn's first seconds can reach the Machine Agent before
+# the provider has taken the turn (OpenCode booting `opencode serve` and
+# recording its prompt on a loaded machine took over 8 s in terminal-truth
+# steer_early). The engine waits for the turn for up to 25 s
+# (STEER_START_GRACE in engine/src/console_adapter.rs), then may spend a few
+# seconds delivering (Codex waits up to 15 s for app-server's answer to
+# turn/steer); the host out-waits both, or a delivered steer would be reported
+# as `delivery_unknown`.
+CONSOLE_STEER_REPLY_TIMEOUT_SECONDS = 45
 # Cross-device native fork stages up to 128 MiB of parent transcript (60 s
 # engine deadline) before launching the provider CLI, so the host reply wait
 # must exceed staging + startup rather than timing out at 10 s and causing
@@ -555,7 +564,7 @@ async def steer_console_turn(
             **({"attachments": attachments} if attachments else {}),
         },
         command_id=console_steer_command_id(target.run_id, client_request_id),
-        timeout_secs=CONSOLE_CONTROL_REPLY_TIMEOUT_SECONDS + 10,
+        timeout_secs=CONSOLE_STEER_REPLY_TIMEOUT_SECONDS,
     )
     if not response.transport_ok:
         return ConsoleSteerResult(failure=("delivery_unknown", str(response.error or "Console steer outcome is unknown")))

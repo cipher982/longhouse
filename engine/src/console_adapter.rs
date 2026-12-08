@@ -127,9 +127,18 @@ fn claim_liveness_by_start<'a>(
 /// waits for it. The host serves a turn as running from the moment its launch
 /// is acknowledged, while the provider is still starting and before its first
 /// model call; a steer sent then is for this turn, so the adapter waits for the
-/// turn to open instead of refusing it. The host waits 20 s for a steer reply,
-/// and an adapter may still spend a few seconds delivering after the wait.
-pub const STEER_START_GRACE: std::time::Duration = std::time::Duration::from_secs(8);
+/// turn to open instead of refusing it. On a loaded machine OpenCode took over
+/// 8 s to boot its server and record the prompt. The host waits 45 s for a
+/// steer reply (CONSOLE_STEER_REPLY_TIMEOUT_SECONDS in
+/// server/zerg/services/console_turns.py), and an adapter may still spend a
+/// few seconds delivering after this wait.
+pub const STEER_START_GRACE: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// How long a steer waits for a run this machine has no claim for at all. The
+/// host sends the turn start before the steer and the engine claims a run
+/// within milliseconds of receiving it, so a run still unknown after this is
+/// not coming.
+pub const STEER_CLAIM_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Run a Console adapter's steer, retrying its `turn_not_steerable` refusal
 /// while this machine has not yet claimed or spawned `run_id` (the turn start
@@ -145,13 +154,11 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = std::result::Result<T, String>>,
 {
-    let deadline = std::time::Instant::now() + STEER_START_GRACE;
+    let started = std::time::Instant::now();
     loop {
         match attempt().await {
             Err(reason)
-                if reason == "turn_not_steerable"
-                    && std::time::Instant::now() < deadline
-                    && run_not_started(run_id) =>
+                if reason == "turn_not_steerable" && run_not_started(run_id, started.elapsed()) =>
             {
                 tokio::time::sleep(std::time::Duration::from_millis(150)).await;
             }
@@ -160,11 +167,15 @@ where
     }
 }
 
-/// Not claimed on this machine yet, or claimed and not yet spawned.
-fn run_not_started(run_id: &str) -> bool {
+/// Whether a steer `waited` into its wait should keep waiting for `run_id`:
+/// not claimed here yet (within `STEER_CLAIM_GRACE`), or claimed and not yet
+/// spawned (within `STEER_START_GRACE`).
+fn run_not_started(run_id: &str, waited: std::time::Duration) -> bool {
     match crate::turn_claims::default_registry().and_then(|registry| registry.peek(run_id)) {
-        Ok(None) => true,
-        Ok(Some(claim)) => claim.state == "claimed" && claim.terminal_event.is_none(),
+        Ok(None) => waited < STEER_CLAIM_GRACE,
+        Ok(Some(claim)) => {
+            claim.state == "claimed" && claim.terminal_event.is_none() && waited < STEER_START_GRACE
+        }
         Err(_) => false,
     }
 }

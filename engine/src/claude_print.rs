@@ -1549,9 +1549,13 @@ pub async fn steer_claude_print_turn(
 ) -> std::result::Result<(), String> {
     let not_steerable = || "turn_not_steerable".to_string();
     let registry = crate::turn_claims::default_registry().map_err(|err| err.to_string())?;
-    let deadline = Instant::now() + crate::console_adapter::STEER_START_GRACE;
+    let started = Instant::now();
+    let deadline = started + crate::console_adapter::STEER_START_GRACE;
     let claim = loop {
         let read = registry.read(run_id).ok();
+        if read.is_none() && started.elapsed() >= crate::console_adapter::STEER_CLAIM_GRACE {
+            return Err(not_steerable());
+        }
         let mut spawned = None;
         if let Some(claim) = read {
             if claim.session_id != session_id
@@ -3591,9 +3595,11 @@ if prompt.startswith("scenario=orphan"):
     emit({"type": "system", "subtype": "task_notification", "task_id": "orphan-1", "status": "stopped", "summary": "Background shell command didn't finish before the previous session ended"})
     emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": ""})
     time.sleep(0.6)
-# What the UserPromptSubmit lifecycle hook does when Claude takes the prompt.
-active = pathlib.Path.home() / ".claude" / "channels" / "longhouse" / "sessions" / f"{session_id}.turn-active.json"
-if session_id:
+# What the UserPromptSubmit lifecycle hook does when Claude takes the prompt:
+# it marks the Longhouse session (not Claude's own session id) active.
+managed = __import__("os").environ.get("LONGHOUSE_MANAGED_SESSION_ID", "")
+active = pathlib.Path.home() / ".claude" / "channels" / "longhouse" / "sessions" / f"{managed}.turn-active.json"
+if managed:
     active.parent.mkdir(parents=True, exist_ok=True)
     active.write_text("{}")
 emit({"type": "user", "message": message, "isReplay": True})

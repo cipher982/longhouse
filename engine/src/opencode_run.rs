@@ -2224,7 +2224,10 @@ pub async fn steer_opencode_console_turn(
                 }
             }
         }
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline
+            || (waiting_on == "the run's claim"
+                && started.elapsed() >= crate::console_adapter::STEER_CLAIM_GRACE)
+        {
             return Err(refuse(&format!("still waiting for {waiting_on}")));
         }
         tokio::time::sleep(Duration::from_millis(200)).await;

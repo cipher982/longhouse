@@ -302,9 +302,10 @@ const CONSOLE_STOP_RETRY: Duration = Duration::from_millis(200);
 const CONSOLE_STOP_ATTEMPTS: u32 = 25;
 
 /// Longest a Stop or steer waits for a starting turn to register. The window is
-/// the worker lease plus the `turn/start` round trip; past it the turn is not
-/// coming up and the caller is told so.
-const CONSOLE_START_GRACE: Duration = Duration::from_secs(8);
+/// the worker lease plus the `turn/start` round trip, which a loaded machine or
+/// a slow provider login stretches; past it the turn is not coming up and the
+/// caller is told so. The same bound as every Console adapter's steer.
+const CONSOLE_START_GRACE: Duration = crate::console_adapter::STEER_START_GRACE;
 
 /// Enter the running Codex Console turn for `run_id` with `text`, through the
 /// same app-server connection that started it (`turn/steer`, the Helm path).
@@ -364,7 +365,8 @@ async fn console_sender(
     run_id: &str,
     grace: Duration,
 ) -> std::result::Result<mpsc::UnboundedSender<ConsoleControl>, String> {
-    let deadline = std::time::Instant::now() + grace;
+    let started = std::time::Instant::now();
+    let deadline = started + grace;
     loop {
         if let Some(sender) = console_steer_registry()
             .lock()
@@ -378,20 +380,27 @@ async fn console_sender(
             .lock()
             .map_err(|_| "console control registry poisoned".to_string())?
             .contains(run_id);
-        if std::time::Instant::now() >= deadline || (!starting && console_run_ended(run_id)) {
+        if std::time::Instant::now() >= deadline
+            || (!starting && console_run_gone(run_id, started.elapsed()))
+        {
             return Err("turn_not_steerable".to_string());
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
-/// Whether this machine recorded `run_id`'s turn as over (its claim is settled).
-fn console_run_ended(run_id: &str) -> bool {
-    crate::turn_claims::default_registry()
-        .and_then(|registry| registry.read(run_id))
-        .is_ok_and(|claim| {
+/// Whether `run_id`'s turn is not coming here: this machine recorded it as
+/// over (its claim is settled), or has not claimed it `waited` into the wait,
+/// past `STEER_CLAIM_GRACE` (the engine claims a run within milliseconds of
+/// its turn start, which the host sends first).
+fn console_run_gone(run_id: &str, waited: Duration) -> bool {
+    match crate::turn_claims::default_registry().and_then(|registry| registry.peek(run_id)) {
+        Ok(Some(claim)) => {
             claim.state == "terminal" || claim.state == "failed" || claim.terminal_event.is_some()
-        })
+        }
+        Ok(None) => waited >= crate::console_adapter::STEER_CLAIM_GRACE,
+        Err(_) => false,
+    }
 }
 
 async fn console_control_within(
@@ -4920,7 +4929,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_this_machine_settled_counts_as_ended_and_a_live_one_does_not() {
+    fn a_run_settled_here_or_never_claimed_is_gone_and_a_live_one_is_not() {
         let temp = tempfile::tempdir().unwrap();
         temp_env::with_var("LONGHOUSE_HOME", Some(temp.path()), || {
             let registry = crate::turn_claims::default_registry().unwrap();
@@ -4940,9 +4949,14 @@ mod tests {
             registry
                 .mark_terminal(&settled, "run_completed", None)
                 .unwrap();
-            assert!(console_run_ended(&settled));
-            assert!(!console_run_ended(&live));
-            assert!(!console_run_ended(&uuid::Uuid::new_v4().to_string()));
+            assert!(console_run_gone(&settled, Duration::ZERO));
+            assert!(!console_run_gone(&live, Duration::from_secs(60)));
+            let unknown = uuid::Uuid::new_v4().to_string();
+            assert!(!console_run_gone(&unknown, Duration::ZERO));
+            assert!(console_run_gone(
+                &unknown,
+                crate::console_adapter::STEER_CLAIM_GRACE
+            ));
         });
     }
 
