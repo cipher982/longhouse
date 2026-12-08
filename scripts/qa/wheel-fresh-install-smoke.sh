@@ -61,7 +61,10 @@ expect_clean() {
 echo "Installing $(basename "$WHEEL") with fresh resolution..."
 # --no-config: no repository uv.toml or lock steers the resolution. A uv-managed
 # Python, as on a box with none, at the version the README's install line names.
-"$UV" tool install --no-config --python-preference only-managed --python 3.12 "$WHEEL" >"$SCRATCH/install.log" 2>&1 || { cat "$SCRATCH/install.log" >&2; fail "uv tool install failed"; }
+# --refresh-package: a release check runs minutes after the upload, and the runner's
+# shared uv cache can still hold a PyPI index page without the new version
+# (v0.1.98: "no version of longhouse==0.1.98" right after PyPI listed it).
+"$UV" tool install --no-config --refresh-package longhouse --python-preference only-managed --python 3.12 "$WHEEL" >"$SCRATCH/install.log" 2>&1 || { cat "$SCRATCH/install.log" >&2; fail "uv tool install failed"; }
 "$UV_TOOL_DIR/longhouse/bin/python" -c 'import sys, typer; print("  Python", sys.version.split()[0], "typer", typer.__version__)'
 
 echo "1. onboard --topology local, no terminal"
