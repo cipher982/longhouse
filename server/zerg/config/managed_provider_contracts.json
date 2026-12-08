@@ -1530,7 +1530,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "208a9b671abc427ae9c2daa370c725eaeaae8e51e00381c70b19c74303e9e8ca"
+              "oracle_digest": "bed369fee0d6322339b25e6ffb3616e8863444b93a6fedb04f0e6f5ba84c1ad9"
             },
             {
               "id": "claude_helm_send_idle",
@@ -1541,7 +1541,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "208a9b671abc427ae9c2daa370c725eaeaae8e51e00381c70b19c74303e9e8ca"
+              "oracle_digest": "bed369fee0d6322339b25e6ffb3616e8863444b93a6fedb04f0e6f5ba84c1ad9"
             },
             {
               "id": "claude_helm_owner_send_is_user_input",
@@ -1552,7 +1552,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "208a9b671abc427ae9c2daa370c725eaeaae8e51e00381c70b19c74303e9e8ca"
+              "oracle_digest": "bed369fee0d6322339b25e6ffb3616e8863444b93a6fedb04f0e6f5ba84c1ad9"
             },
             {
               "id": "claude_helm_steer_active",
@@ -1563,7 +1563,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "208a9b671abc427ae9c2daa370c725eaeaae8e51e00381c70b19c74303e9e8ca"
+              "oracle_digest": "bed369fee0d6322339b25e6ffb3616e8863444b93a6fedb04f0e6f5ba84c1ad9"
             },
             {
               "id": "claude_helm_abort_native",
@@ -1574,7 +1574,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "208a9b671abc427ae9c2daa370c725eaeaae8e51e00381c70b19c74303e9e8ca"
+              "oracle_digest": "bed369fee0d6322339b25e6ffb3616e8863444b93a6fedb04f0e6f5ba84c1ad9"
             },
             {
               "id": "claude_helm_abort_stops_tool",
@@ -1585,7 +1585,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "208a9b671abc427ae9c2daa370c725eaeaae8e51e00381c70b19c74303e9e8ca"
+              "oracle_digest": "bed369fee0d6322339b25e6ffb3616e8863444b93a6fedb04f0e6f5ba84c1ad9"
             },
             {
               "id": "claude_helm_terminate_owned",
@@ -1596,7 +1596,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "208a9b671abc427ae9c2daa370c725eaeaae8e51e00381c70b19c74303e9e8ca"
+              "oracle_digest": "bed369fee0d6322339b25e6ffb3616e8863444b93a6fedb04f0e6f5ba84c1ad9"
             }
           ]
         },
@@ -1886,7 +1886,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "208a9b671abc427ae9c2daa370c725eaeaae8e51e00381c70b19c74303e9e8ca"
+              "oracle_digest": "bed369fee0d6322339b25e6ffb3616e8863444b93a6fedb04f0e6f5ba84c1ad9"
             }
           ],
           "level": "live_token",
@@ -1917,7 +1917,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "208a9b671abc427ae9c2daa370c725eaeaae8e51e00381c70b19c74303e9e8ca"
+              "oracle_digest": "bed369fee0d6322339b25e6ffb3616e8863444b93a6fedb04f0e6f5ba84c1ad9"
             },
             {
               "id": "claude_helm_owner_send_is_user_input",
@@ -1928,7 +1928,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "208a9b671abc427ae9c2daa370c725eaeaae8e51e00381c70b19c74303e9e8ca"
+              "oracle_digest": "bed369fee0d6322339b25e6ffb3616e8863444b93a6fedb04f0e6f5ba84c1ad9"
             }
           ],
           "level": "live_token",
@@ -1946,7 +1946,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "208a9b671abc427ae9c2daa370c725eaeaae8e51e00381c70b19c74303e9e8ca"
+              "oracle_digest": "bed369fee0d6322339b25e6ffb3616e8863444b93a6fedb04f0e6f5ba84c1ad9"
             },
             {
               "id": "claude_helm_abort_stops_tool",
@@ -1957,7 +1957,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "208a9b671abc427ae9c2daa370c725eaeaae8e51e00381c70b19c74303e9e8ca"
+              "oracle_digest": "bed369fee0d6322339b25e6ffb3616e8863444b93a6fedb04f0e6f5ba84c1ad9"
             }
           ],
           "level": "live_token",
@@ -1975,7 +1975,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "208a9b671abc427ae9c2daa370c725eaeaae8e51e00381c70b19c74303e9e8ca"
+              "oracle_digest": "bed369fee0d6322339b25e6ffb3616e8863444b93a6fedb04f0e6f5ba84c1ad9"
             }
           ],
           "level": "live_token",
@@ -2000,7 +2000,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "208a9b671abc427ae9c2daa370c725eaeaae8e51e00381c70b19c74303e9e8ca"
+              "oracle_digest": "bed369fee0d6322339b25e6ffb3616e8863444b93a6fedb04f0e6f5ba84c1ad9"
             }
           ],
           "level": "live_token",

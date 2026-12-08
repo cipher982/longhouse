@@ -715,3 +715,15 @@ def test_a_lease_timeout_after_an_accepted_interrupt_declares_no_wait():
     # After an accepted interrupt the lease went missing from a live session: a product failure,
     # so no wait is declared and the factory classifier does not read it as infrastructure.
     assert lease_waited_on(interrupt_accepted=True) is None
+
+
+def test_a_steer_counts_only_once_its_receipt_links_to_the_transcript_row():
+    from zerg.qa.claude_helm_lifecycle import steer_row_linked
+
+    assert steer_row_linked([{"client_request_id": "x", "durable_event_id": "evt-1"}]) == {
+        "steer_row_linked": True,
+        "steer_row_event_id": "evt-1",
+    }
+    assert steer_row_linked([{"client_request_id": "x", "durable_event_id": None}])["steer_row_linked"] is False
+    assert steer_row_linked([])["steer_row_linked"] is False
+    assert steer_row_linked(None)["steer_row_linked"] is False

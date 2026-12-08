@@ -106,7 +106,7 @@ REGISTRATION = ProducerRegistration(
     scenario_id=_SCENARIO_ID,
     # 14: a control whose run raised before a verdict says so (producer_shell): whether its fault had fired, and that
     # its preconditions were not evaluated.
-    scenario_revision=14,
+    scenario_revision=15,
     assertion_cells=tuple((item, None) for item in ASSERTIONS),
     providers=("claude",),
     # Claude on macOS keeps credentials in the desktop Keychain; a relocated
@@ -204,6 +204,20 @@ def _row_texts(row: dict[str, Any]) -> list[str]:
 
 def _row_bash_commands(row: dict[str, Any]) -> list[str]:
     return _bash_commands([row])
+
+
+def steer_row_linked(receipts: object) -> dict[str, Any]:
+    """Did the steer's send receipt link to the transcript row it became?
+
+    The steer reaching Claude is not enough: a Stop-hook steer whose row the
+    parser missed reached Claude every time, yet no row showed it and the
+    client placed the send above the reply Claude wrote first (2026-12-08).
+    """
+
+    rows = receipts if isinstance(receipts, list) else []
+    receipt = rows[0] if rows and isinstance(rows[0], dict) else {}
+    event_id = receipt.get("durable_event_id")
+    return {"steer_row_linked": bool(event_id), "steer_row_event_id": event_id or None}
 
 
 def steer_landed_in_turn(
@@ -1028,7 +1042,8 @@ def _drive_lifecycle(
             return
     else:
         time.sleep(1.0)
-        _post(api, token, f"sessions/{session_id}/input", {"text": steer_text, "intent": "steer", "client_request_id": uuid.uuid4().hex})
+        steer_request_id = uuid.uuid4().hex
+        _post(api, token, f"sessions/{session_id}/input", {"text": steer_text, "intent": "steer", "client_request_id": steer_request_id})
         wait_turn_end(f"{step}_1", "steered Claude turn completing", args.response_timeout_secs)
         if fault == "claude_steer_after_turn":
             # Let the delayed follow-up land and be answered before judging.
@@ -1050,6 +1065,20 @@ def _drive_lifecycle(
             later_step_command=f"{step}_3",
         )
         steer_verdict["qa_fault_receipt"] = _fault_receipt(home, session_id) if fault == "claude_steer_after_turn" else None
+        if fault != "claude_steer_after_turn":
+            # The served transcript must show the steer as the send it is.
+            receipt_path = f"sessions/{session_id}/inputs?client_request_id={steer_request_id}"
+            linked = steer_row_linked(None)
+            link_deadline = time.monotonic() + 60
+            while time.monotonic() < link_deadline:
+                linked = steer_row_linked(api_json_tolerant(api, token, receipt_path))
+                if linked["steer_row_linked"]:
+                    break
+                time.sleep(2.0)
+            steer_verdict.update(linked)
+            if steer_verdict["passed"] and not linked["steer_row_linked"]:
+                steer_verdict["passed"] = False
+                steer_verdict["failure_code"] = "steer_row_not_linked"
         lifecycle["steer_active"] = steer_verdict
         if fault == "claude_steer_after_turn":
             return
