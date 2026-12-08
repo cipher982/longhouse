@@ -1,9 +1,10 @@
 """The tenant stored-byte ceiling counts what the tenant actually stores on disk.
 
 It used to sum only the catalog's raw, render and media objects, so the catalog
-and search databases (and their WAL), the native-state cache, input
+and search databases, the native-state cache, input
 attachments, bug reports and the older archive grew past any ceiling unseen,
-and several write paths never asked for admission at all.
+and several write paths never asked for admission at all. SQLite's WAL and
+shared-memory files are journal, not stored data, and are not counted.
 """
 
 from __future__ import annotations
@@ -42,15 +43,18 @@ def data_dir(tmp_path, monkeypatch):
     root = tmp_path / "data"
     monkeypatch.setenv("LONGHOUSE_STORAGE_V2_ROOT", str(root / "objects-v2"))
     monkeypatch.setenv("LONGHOUSE_EXPORT_ROOT", str(root / "exports"))
-    # Counted: databases and WAL, caches and uploads, the older archive.
-    _write(root / "longhouse-live.db", 1_000)
-    _write(root / "longhouse-live.db-wal", 500)
+    # Counted: databases, caches and uploads, the older archive.
+    _write(root / "longhouse-live.db", 1_500)
     _write(root / "search.db", 300)
     _write(root / "continuation-state" / "1" / "snapshot.zst", 200)
     _write(root / "bug-reports" / "r1" / "image.png", 100)
     _write(root / "attachments" / "s1" / "a.bin", 50)
     _write(root / "archive" / "tenants" / "t" / "chunk", 25)
-    # Not counted here: catalog-counted objects, a user's own export, the model.
+    # Not counted here: catalog-counted objects, a user's own export, the model,
+    # and SQLite journals (an import grew the catalog WAL to 1.9 GB on the canary).
+    _write(root / "longhouse-live.db-wal", 1_900_000)
+    _write(root / "longhouse-live.db-shm", 32_768)
+    _write(root / "search.db-wal", 4_000)
     _write(root / "objects-v2" / "raw" / "aa" / "object", 10_000)
     _write(root / "exports" / "42" / "e1" / "files" / "export.zip", 9_999)
     _write(root / "models" / "embedding" / "model.onnx", 7_777)
@@ -77,10 +81,10 @@ def _install_snapshot(monkeypatch, *, disk_bytes: int | None) -> None:
     )
 
 
-def test_disk_scan_counts_everything_but_catalog_objects_exports_and_the_model(data_dir):
+def test_disk_scan_counts_everything_but_catalog_objects_exports_the_model_and_journals(data_dir):
     usage = scan_tenant_disk_usage(data_dir)
-    assert usage.bytes == 1_000 + 500 + 300 + 200 + 100 + 50 + 25
-    assert usage.files == 7
+    assert usage.bytes == 1_500 + 300 + 200 + 100 + 50 + 25
+    assert usage.files == 6
 
 
 @pytest.mark.asyncio
