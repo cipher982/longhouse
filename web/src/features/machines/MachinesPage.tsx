@@ -11,7 +11,9 @@ import {
   connectionLine,
   machineAgents,
   relativeTime,
+  servedByHostedRuntime,
   updateNotice,
+  versionSkewNote,
 } from "./machinePresentation";
 import ConnectMachineModal from "./ConnectMachineModal";
 import ImportPanel from "./ImportPanel";
@@ -77,12 +79,13 @@ function Latest({ summary }: { summary: MachineSummary }) {
   );
 }
 
-function MachineRow({ summary }: { summary: MachineSummary }) {
+function MachineRow({ summary, runtimeHostVersion }: { summary: MachineSummary; runtimeHostVersion?: string | null }) {
   const { machine, activity, sync } = summary;
   const status = summary.status;
   const href = `/machines/${encodeURIComponent(machine.device_id)}`;
   const extraLive = activity.live_count - Math.min(LIVE_SHOWN, activity.live_sessions.length);
   const update = updateNotice(sync);
+  const skew = versionSkewNote(machine.machine_name, sync, runtimeHostVersion, { hosted: servedByHostedRuntime() });
   return (
     <li className="machine-row" data-testid={`machine-row-${machine.device_id}`} data-tone={status.tone}>
       <Link to={href} className="machine-row-main">
@@ -133,8 +136,15 @@ function MachineRow({ summary }: { summary: MachineSummary }) {
           )}
         </p>
       )}
+      {skew && (
+        <p className="machine-note machine-note--plain" data-testid={`machine-version-${machine.device_id}`}>
+          <span>
+            {skew.text} Run <code>{skew.command}</code> {skew.where}.
+          </span>
+        </p>
+      )}
       {status.hint && (
-        <p className={`machine-note machine-note--${status.tone}`}>
+        <p className={`machine-note machine-note--${status.tone}`} data-testid={`machine-hint-${machine.device_id}`}>
           {status.hint}
           <Link to={href} className="machine-note-action">
             Fix
@@ -269,7 +279,7 @@ export default function MachinesPage() {
       <>
         <ul className="machine-list" data-testid="machine-list">
           {active.map((summary) => (
-            <MachineRow key={summary.machine.device_id} summary={summary} />
+            <MachineRow key={summary.machine.device_id} summary={summary} runtimeHostVersion={data?.runtime_host_version} />
           ))}
         </ul>
         {quiet.length > 0 && (
@@ -277,7 +287,7 @@ export default function MachinesPage() {
             {showQuiet ? (
               <ul className="machine-list machine-list--quiet">
                 {quiet.map((summary) => (
-                  <MachineRow key={summary.machine.device_id} summary={summary} />
+                  <MachineRow key={summary.machine.device_id} summary={summary} runtimeHostVersion={data?.runtime_host_version} />
                 ))}
               </ul>
             ) : (

@@ -218,6 +218,43 @@ describe("MachinesPage", () => {
     expect(within(row).getByRole("link", { name: "Fix" })).toHaveAttribute("href", "/machines/cube-bench");
   });
 
+  it("notes a machine whose Longhouse release differs from the Runtime Host's", async () => {
+    api.listMachineSummaries.mockResolvedValue({
+      ...response([
+        summary("cinder", { sync: { engine_version: "0.1.94 (aaaaaaaa)", update: null } as unknown as MachineSummary["sync"] }),
+        summary("cube", { sync: { engine_version: "0.1.95-dev+cccccccc", update: null } as unknown as MachineSummary["sync"] }),
+      ]),
+      runtime_host_version: "0.1.95-dev+bbbbbbbb",
+    });
+    renderPage();
+
+    const note = await screen.findByTestId("machine-version-cinder");
+    expect(note).toHaveTextContent(
+      "cinder runs Longhouse 0.1.94, older than this server's 0.1.95. Run curl -fsSL https://get.longhouse.ai/install.sh | bash on cinder.",
+    );
+    // Same release, different commit: no note.
+    expect(screen.queryByTestId("machine-version-cube")).toBeNull();
+  });
+
+  it("says sync is not running on a machine whose sessions arrived without a Machine Agent", async () => {
+    const hint =
+      "New sessions on wsl-box are not syncing. Start sync there: longhouse machine repair --repair-service, or keep longhouse-engine connect running where there is no systemd";
+    api.listMachineSummaries.mockResolvedValue(
+      response([
+        summary("wsl-box", {
+          machine: { ...offline, last_seen_at: null },
+          activity: { sessions_started: 2, latest_session: { session_id: "s1", title: "Demo prompt", last_activity_at: "2026-10-03T15:00:00Z" } },
+          status: { tone: "attention", label: "Sync not running", hint, quiet: false },
+        }),
+      ]),
+    );
+    renderPage();
+
+    const row = await screen.findByTestId("machine-row-wsl-box");
+    expect(row).toHaveTextContent("Sync not running");
+    expect(within(row).getByTestId("machine-hint-wsl-box")).toHaveTextContent(hint);
+  });
+
   it("offers to connect a first machine on an empty host", async () => {
     api.listMachineSummaries.mockResolvedValue(response([]));
     renderPage();

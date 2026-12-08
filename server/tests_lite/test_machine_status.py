@@ -7,6 +7,7 @@ from datetime import datetime
 
 from zerg.schemas.machines import MachineActivity
 from zerg.schemas.machines import MachineHistorySync
+from zerg.schemas.machines import MachineSessionBrief
 from zerg.schemas.machines import MachineSync
 from zerg.services.machine_status import directory_entry_response
 from zerg.services.machine_status import machine_status
@@ -148,3 +149,45 @@ def test_the_directory_alone_never_claims_idle():
     assert no_providers.status.label == "Online"
     assert _offline().status.label == "Offline"
     assert _offline().status.quiet is False
+
+
+def _asleep():
+    machine = _offline()
+    return machine.model_copy(update={"last_seen_at": datetime(2026, 10, 6, tzinfo=UTC)})
+
+
+def _with_history() -> MachineActivity:
+    return MachineActivity(
+        sessions_started=2,
+        daily=[],
+        top_projects=[],
+        live_count=0,
+        live_sessions=[],
+        latest_session=MachineSessionBrief(session_id="s1", title="Demo"),
+    )
+
+
+def test_sessions_imported_without_a_machine_agent_say_sync_is_not_running():
+    # A one-shot import (no systemd, so no service): sessions, but no heartbeat or connection ever.
+    status = machine_status(_offline(), activity=_with_history())
+    assert (status.tone, status.label) == ("attention", "Sync not running")
+    assert status.hint == (
+        "New sessions on cinder are not syncing. Start sync there: longhouse machine repair --repair-service, "
+        "or keep longhouse-engine connect running where there is no systemd"
+    )
+    assert "—" not in status.hint
+
+
+def test_a_machine_that_reported_before_reads_offline_since_it_may_be_asleep():
+    status = machine_status(_asleep(), activity=_with_history(), sync=_sync("offline", stale=True))
+    assert (status.tone, status.label) == ("off", "Offline")
+
+
+def test_the_runtime_hosts_own_machine_is_awake_so_stale_sync_means_not_running():
+    status = machine_status(_asleep(), activity=_with_history(), sync=_sync("offline", stale=True), runs_runtime_host=True)
+    assert (status.tone, status.label) == ("attention", "Sync not running")
+    # Still shipping, or nothing ever imported: nothing to say.
+    assert (
+        machine_status(_asleep(), activity=_with_history(), sync=_sync("healthy", stale=False), runs_runtime_host=True).label == "Sync only"
+    )
+    assert machine_status(_offline(), activity=_activity(), runs_runtime_host=True).label == "Offline"

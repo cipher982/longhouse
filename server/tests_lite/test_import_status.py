@@ -154,6 +154,18 @@ def test_a_machine_that_stopped_reporting_is_waiting_not_stuck_or_broken(pinned)
     assert asleep.report_age_seconds >= 3 * 3600
 
 
+def test_the_runtime_hosts_own_machine_that_stopped_reporting_is_not_asleep(pinned, monkeypatch):
+    from zerg.services import machines_directory
+
+    stopped = _status(_row("cinder", pinned - timedelta(hours=3), history_import(shipped_bytes=GIB, shipped_sessions=3000)), now=pinned)
+    monkeypatch.setattr(machines_directory.socket, "gethostname", lambda: "laptop")
+    assert import_status._name_a_stopped_runtime_host_machine(stopped).last_error is None
+    # This host is cinder: it is serving, so it is awake and nothing runs its Machine Agent.
+    monkeypatch.setattr(machines_directory.socket, "gethostname", lambda: "cinder.local")
+    named = import_status._name_a_stopped_runtime_host_machine(stopped)
+    assert (named.state, named.last_error) == ("waiting_for_machine", "sync_not_running")
+
+
 def test_paused_blocked_and_backpressured_each_have_their_own_word(pinned):
     at = pinned - timedelta(seconds=30)
     assert _status(_row("a", at, history_import(state="paused", shipped_bytes=GIB)), now=pinned).state == "paused"

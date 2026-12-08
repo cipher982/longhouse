@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { MachineDirectoryEntry, MachineSync } from "@/shared/api/index";
-import { UPDATE_COMMAND, formatEta, historyLine, isImporting, machineAgents, updateNotice } from "../machinePresentation";
+import {
+  UPDATE_COMMAND,
+  formatEta,
+  historyLine,
+  isImporting,
+  machineAgents,
+  releaseOf,
+  servedByHostedRuntime,
+  updateNotice,
+  versionSkewNote,
+} from "../machinePresentation";
 
 function machine(overrides: Partial<MachineDirectoryEntry> = {}): MachineDirectoryEntry {
   return {
@@ -137,5 +147,46 @@ describe("formatEta", () => {
     expect(formatEta(3 * 3600 + 600)).toBe("about 3 hours");
     expect(formatEta(5400 * 2)).toBe("about 3 hours");
     expect(formatEta(2 * 86_400)).toBe("about 2 days");
+  });
+});
+
+describe("versionSkewNote", () => {
+  const engine = (engine_version: string | null, update: MachineSync["update"] = null) =>
+    ({ engine_version, update }) as MachineSync;
+
+  it("reads the release from release, dev and display build strings", () => {
+    expect(releaseOf("0.1.95")).toEqual([0, 1, 95]);
+    expect(releaseOf("0.1.95 (7ac808c0)")).toEqual([0, 1, 95]);
+    expect(releaseOf("0.1.95-dev+7ac808c0.dirty")).toEqual([0, 1, 95]);
+    expect(releaseOf("unknown")).toBeNull();
+    expect(releaseOf(null)).toBeNull();
+  });
+
+  it("says nothing when the releases match, even across commits and channels", () => {
+    expect(versionSkewNote("cinder", engine("0.1.95-dev+aaaaaaaa"), "0.1.95 (bbbbbbbb)")).toBeNull();
+    expect(versionSkewNote("cinder", engine(null), "0.1.95")).toBeNull();
+    expect(versionSkewNote("cinder", engine("0.1.95"), null)).toBeNull();
+  });
+
+  it("names the installer on the machine when the machine is older", () => {
+    expect(versionSkewNote("cinder", engine("0.1.94 (aaaaaaaa)"), "0.1.95-dev+bbbbbbbb")).toEqual({
+      text: "cinder runs Longhouse 0.1.94, older than this server's 0.1.95.",
+      command: UPDATE_COMMAND,
+      where: "on cinder",
+    });
+    // The update notice already says it; no second line.
+    expect(versionSkewNote("cinder", engine("0.1.94", { state: "available", latest_version: "0.1.95", policy: "notify" }), "0.1.95")).toBeNull();
+  });
+
+  it("names uv tool upgrade on the server when the Runtime Host is older", () => {
+    expect(versionSkewNote("cinder", engine("0.1.96"), "0.1.95-dev+bbbbbbbb")).toEqual({
+      text: "This Longhouse server runs 0.1.95, older than Longhouse 0.1.96 on cinder.",
+      command: "uv tool upgrade longhouse",
+      where: "on this server",
+    });
+    // Longhouse updates a hosted Runtime Host; there is nothing to run.
+    expect(versionSkewNote("cinder", engine("0.1.96"), "0.1.95", { hosted: true })).toBeNull();
+    expect(servedByHostedRuntime("david010.longhouse.ai")).toBe(true);
+    expect(servedByHostedRuntime("127.0.0.1")).toBe(false);
   });
 });

@@ -2393,8 +2393,27 @@ async def test_enrollment_excludes_revoked_and_workspaces_are_owner_device_scope
     await daemon.start()
     client = CatalogClient(socket_path)
     try:
-        enrollments = await client.call("machine.enrollment.list.v2", {"owner_id": 7})
+        enrollments = await client.call("machine.enrollment.list.v2", {"owner_id": 7, "include_tokenless": False})
         assert [row["device_id"] for row in enrollments["enrollments"]] == ["cinder"]
+        # Auth disabled: one owner and no device tokens, so every reporting machine is listed
+        # (a credential that never heartbeats still is not a machine).
+        tokenless = await client.call("machine.enrollment.list.v2", {"owner_id": 7, "include_tokenless": True})
+        assert [row["device_id"] for row in tokenless["enrollments"]] == ["cinder", "old", "private"]
+        heartbeats = await client.call(
+            "machine.health.list.v2",
+            {"owner_id": 7, "device_id": None, "recent_after": None, "limit": 100, "include_tokenless": True},
+        )
+        assert sorted(row["device_id"] for row in heartbeats["heartbeats"]) == ["cinder", "old", "private"]
+        one = await client.call(
+            "machine.health.list.v2",
+            {"owner_id": 7, "device_id": "old", "recent_after": None, "limit": 100, "include_tokenless": True},
+        )
+        assert [row["device_id"] for row in one["heartbeats"]] == ["old"]
+        owned = await client.call(
+            "machine.health.list.v2",
+            {"owner_id": 7, "device_id": None, "recent_after": None, "limit": 100, "include_tokenless": False},
+        )
+        assert [row["device_id"] for row in owned["heartbeats"]] == ["cinder"]
         workspaces = await client.call(
             "machine.workspace.list.v2",
             {"owner_id": 7, "device_id": "cinder", "limit": 12, "days_back": 45},

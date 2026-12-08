@@ -145,7 +145,7 @@ class EmbeddingsV2Projector:
             if owner.get("found") is True and owner.get("owner_id") is not None:
                 payload = await self.catalog.call(
                     "machine.health.list.v2",
-                    {"owner_id": int(owner["owner_id"]), "device_id": None, "recent_after": None, "limit": 100},
+                    {"owner_id": int(owner["owner_id"]), "device_id": None, "recent_after": None, "limit": 100, "include_tokenless": False},
                 )
         except (CatalogUnavailable, CatalogRemoteError) as exc:
             # Fail open: an unreadable import state must not stall rebuildable work.

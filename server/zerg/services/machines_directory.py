@@ -13,6 +13,7 @@ and what else does this user own."
 
 from __future__ import annotations
 
+import socket
 import threading
 import time
 from collections.abc import Sequence
@@ -308,6 +309,38 @@ def build_machines_directory(
             m.machine_name.lower(),
             m.device_id,
         ),
+    )
+
+
+def _short_name(value: str) -> str:
+    return value.strip().lower().split(".", 1)[0]
+
+
+def is_runtime_host_machine(*names: str) -> bool:
+    """Whether a machine is the one this Runtime Host runs on.
+
+    A Machine Agent reports its `hostname` unless told otherwise, so a machine
+    whose id or name matches this host's short hostname is this host. A hosted
+    Runtime Host's container hostname never matches a person's machine.
+    """
+    own = _short_name(socket.gethostname())
+    return bool(own) and any(_short_name(name) == own for name in names if name)
+
+
+def machine_known_only_from_sessions(device_id: str) -> MachineEntry:
+    """A machine whose sessions arrived without its Machine Agent ever connecting or reporting."""
+    return MachineEntry(
+        device_id=device_id,
+        machine_name=device_id,
+        online=False,
+        control_channel_status=CONTROL_DISCONNECTED,
+        supports=(),
+        control_operations_by_provider={},
+        last_seen_at=None,
+        connected_since=None,
+        engine_build=None,
+        launch=_launch_projection({}, connected=False),
+        provider_readiness={},
     )
 
 

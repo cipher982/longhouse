@@ -325,6 +325,7 @@ async def test_machine_health_read_is_owner_scoped_latest_and_privacy_bounded(da
                 "device_id": None,
                 "recent_after": (now - timedelta(hours=1)).isoformat(),
                 "limit": 100,
+                "include_tokenless": False,
             },
         )
         assert len(result["heartbeats"]) == 1

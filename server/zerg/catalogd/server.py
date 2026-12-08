@@ -1139,11 +1139,13 @@ class CatalogDaemon:
         ),
         "session.subagents.list.v2": _Route("_list_session_subagents"),
         "machine.enrollment.list.v2": _Route(
-            "_list_machine_enrollments", frozenset({"owner_id"}), "machine.enrollment.list.v2 requires owner_id"
+            "_list_machine_enrollments",
+            frozenset({"include_tokenless", "owner_id"}),
+            "machine.enrollment.list.v2 requires owner_id and include_tokenless",
         ),
         "machine.health.list.v2": _Route(
             "_list_machine_heartbeats",
-            frozenset({"device_id", "limit", "owner_id", "recent_after"}),
+            frozenset({"device_id", "include_tokenless", "limit", "owner_id", "recent_after"}),
             "machine.health.list.v2 has invalid parameters",
         ),
         "machine.activity.summary.v2": _Route(
@@ -3490,10 +3492,13 @@ class CatalogDaemon:
 
     async def _list_machine_enrollments(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
         owner_id = request.params["owner_id"]
+        include_tokenless = request.params["include_tokenless"]
         if type(owner_id) is not int or owner_id <= 0:
             return self._error(request, "invalid_request", "owner_id must be a positive integer")
+        if type(include_tokenless) is not bool:
+            return self._error(request, "invalid_request", "include_tokenless must be a boolean")
         assert self._store is not None
-        result = await self._run_read_store(self._store.list_machine_enrollments, owner_id=owner_id)
+        result = await self._run_read_store(self._store.list_machine_enrollments, owner_id=owner_id, include_tokenless=include_tokenless)
         if result.get("limit_exceeded") is True:
             return self._error(request, "resource_exhausted", "machine enrollment list exceeds the catalog bound")
         return CatalogRpcResponse(id=request.id, result=result)
@@ -3503,8 +3508,11 @@ class CatalogDaemon:
         device_id = request.params["device_id"]
         recent_after = request.params["recent_after"]
         limit = request.params["limit"]
+        include_tokenless = request.params["include_tokenless"]
         if type(owner_id) is not int or owner_id <= 0:
             return self._error(request, "invalid_request", "owner_id must be a positive integer")
+        if type(include_tokenless) is not bool:
+            return self._error(request, "invalid_request", "include_tokenless must be a boolean")
         if device_id is not None and (not isinstance(device_id, str) or not 1 <= len(device_id) <= 255 or device_id != device_id.strip()):
             return self._error(request, "invalid_request", "device_id must be null or a bounded trimmed string")
         if recent_after is not None:
@@ -3521,6 +3529,7 @@ class CatalogDaemon:
             device_id=device_id,
             recent_after=recent_after,
             limit=limit,
+            include_tokenless=include_tokenless,
         )
         return CatalogRpcResponse(id=request.id, result=result)
 

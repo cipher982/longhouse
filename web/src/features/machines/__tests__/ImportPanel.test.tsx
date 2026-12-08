@@ -76,6 +76,26 @@ describe("ImportPanel", () => {
     expect(row).not.toHaveTextContent("left");
   });
 
+  it("says sync is not running on the server's own machine instead of calling it asleep", async () => {
+    api.getImportStatus.mockResolvedValue(
+      status([
+        machine({
+          state: "waiting_for_machine",
+          last_error: "sync_not_running",
+          eta_seconds: null,
+          rate_bytes_per_second: null,
+          last_seen_at: new Date(Date.now() - 3 * 60_000).toISOString(),
+        }),
+      ]),
+    );
+    renderPanel();
+    const row = await screen.findByTestId("import-machine-cinder");
+    expect(row).toHaveTextContent(
+      "Sync is not running on cinder. The import picks up where it stopped once the Machine Agent runs again. Last heard from 3 minutes ago.",
+    );
+    expect(row).not.toHaveTextContent("asleep");
+  });
+
   it("estimates quietly until a rate is known", async () => {
     api.getImportStatus.mockResolvedValue(status([machine({ eta_seconds: null, rate_bytes_per_second: null })]));
     renderPanel();

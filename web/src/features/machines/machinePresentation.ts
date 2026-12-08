@@ -214,3 +214,61 @@ export function formatEta(seconds: number): string {
   if (hours < 36) return unit(hours, "hour");
   return unit(Math.round(seconds / 86_400), "day");
 }
+
+/** The one command that upgrades a self-hosted Runtime Host (`longhouse-server`, a uv tool). */
+export const RUNTIME_HOST_UPGRADE_COMMAND = "uv tool upgrade longhouse";
+
+/** The release of a build string: "0.1.95", "0.1.95 (7ac808c0)" and "0.1.95-dev+7ac808c0" are all [0, 1, 95]. */
+export function releaseOf(version: string | null | undefined): [number, number, number] | null {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec((version ?? "").trim());
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+}
+
+export type VersionNote = {
+  text: string;
+  /** What to run, and where ("on cinder", "on this server"). */
+  command: string;
+  where: string;
+};
+
+/**
+ * A small plain note when a machine's Machine Agent and this Runtime Host run
+ * different releases. Dev builds compare by release, never by commit. Null when
+ * they match, when either side is unknown, or when the machine already shows an
+ * update notice that says the same thing. A hosted Runtime Host is updated by
+ * Longhouse, so an older one there has no command to offer.
+ */
+export function versionSkewNote(
+  machineName: string,
+  sync: MachineSync | null | undefined,
+  runtimeHostVersion: string | null | undefined,
+  { hosted = false }: { hosted?: boolean } = {},
+): VersionNote | null {
+  const machine = releaseOf(sync?.engine_version);
+  const host = releaseOf(runtimeHostVersion);
+  if (!machine || !host) return null;
+  const order = machine[0] - host[0] || machine[1] - host[1] || machine[2] - host[2];
+  if (order === 0) return null;
+  const machineText = machine.join(".");
+  const hostText = host.join(".");
+  if (order < 0) {
+    if (updateNotice(sync)) return null;
+    return {
+      text: `${machineName} runs Longhouse ${machineText}, older than this server's ${hostText}.`,
+      command: UPDATE_COMMAND,
+      where: `on ${machineName}`,
+    };
+  }
+  if (hosted) return null;
+  return {
+    text: `This Longhouse server runs ${hostText}, older than Longhouse ${machineText} on ${machineName}.`,
+    command: RUNTIME_HOST_UPGRADE_COMMAND,
+    where: "on this server",
+  };
+}
+
+/** Whether this page is served by a hosted Runtime Host, which Longhouse updates itself. */
+export function servedByHostedRuntime(hostname: string = window.location.hostname): boolean {
+  const host = hostname.toLowerCase();
+  return host === "longhouse.ai" || host.endsWith(".longhouse.ai");
+}

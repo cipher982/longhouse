@@ -14,7 +14,9 @@ import {
   historyLine,
   providerTotals,
   relativeTime,
+  servedByHostedRuntime,
   updateNotice,
+  versionSkewNote,
 } from "./machinePresentation";
 import { useMachineDirectoryForSummary, useMachineSummaries } from "./useMachines";
 import "./MachinesPage.css";
@@ -190,6 +192,7 @@ export default function MachineDetailPage() {
   const activity = summary?.activity;
   const sync = summary?.sync;
   const updateNote = updateNotice(sync);
+  const skewNote = versionSkewNote(machine.machine_name, sync, data?.runtime_host_version, { hosted: servedByHostedRuntime() });
   // Before the summary arrives, the directory entry's own served status.
   const status = summary?.status ?? machine.status;
   const timelineHref = `/timeline?device_id=${encodeURIComponent(machine.device_id)}`;
@@ -238,6 +241,13 @@ export default function MachineDetailPage() {
         </p>
       )}
       {status.hint && <p className={`machine-note machine-note--${status.tone}`}>{status.hint}</p>}
+      {skewNote && (
+        <p className="machine-note machine-note--plain" data-testid="machine-version">
+          <span>
+            {skewNote.text} Run <code>{skewNote.command}</code> {skewNote.where}.
+          </span>
+        </p>
+      )}
       {updateNote && (
         <div className={`machine-note machine-note--${updateNote.tone}`} data-testid="machine-update">
           <span>

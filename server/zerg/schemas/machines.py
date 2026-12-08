@@ -205,6 +205,13 @@ class MachinesSummaryResponse(UTCBaseModel):
     utc_offset_minutes: int
     first_day: str
     last_day: str
+    runtime_host_version: str | None = Field(
+        default=None,
+        description=(
+            "This Runtime Host's own build (as /api/health build reports it, e.g. 0.1.95 (7ac808c0) or 0.1.95-dev+7ac808c0). "
+            "Clients compare it with each machine's sync.engine_version by release, never by commit. Null when unknown."
+        ),
+    )
     machines: list[MachineSummary]
 
 

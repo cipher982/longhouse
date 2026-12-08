@@ -46,7 +46,7 @@ uv tool install --python 3.12 longhouse                 # installs longhouse-ser
 longhouse-server onboard                                # starts it, connects this machine, asks what to import
 ```
 
-Skip the first line if `longhouse` is already installed. Without the native pair, `onboard` still downloads `longhouse-engine` to import your sessions, but the `longhouse` commands below (`machine scope`, `local-health`, managed launches) are missing. Keep `--python 3.12`: on a machine without Python, uv otherwise picks the newest Python, which some dependencies do not ship for yet. `onboard` leaves `longhouse-server recall`, `tail` and `sessions` pointed at the trial, and `http://127.0.0.1:8080` opens on the timeline.
+Skip the first line if `longhouse` is already installed. Without the native pair, `onboard` still downloads `longhouse-engine` to import your sessions, but the `longhouse` commands below (`machine scope`, `local-health`, managed launches) are missing. Keep `--python 3.12`: on a machine without Python, uv otherwise picks the newest Python, which some dependencies do not ship for yet. `onboard` leaves `longhouse-server recall`, `tail` and `sessions` pointed at the trial, and `http://127.0.0.1:8080` opens on the timeline. Without systemd (WSL by default, a container) `onboard` imports once and nothing syncs after that until you keep `longhouse-engine connect` running; the Machines page and `longhouse local-health` say so.
 
 ### What gets imported
 

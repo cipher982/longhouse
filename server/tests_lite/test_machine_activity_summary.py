@@ -22,6 +22,7 @@ from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.server import CatalogDaemon
 from zerg.catalogd.store import CatalogStore
 from zerg.models.live_store import LiveSession
+from zerg.services import machines_directory
 from zerg.services import machines_summary
 
 
@@ -274,3 +275,55 @@ def test_every_open_candidate_is_projected_in_bounded_batches(monkeypatch):
     assert count == 2
     assert [item.session_id for item in sessions] == [str(UUID(int=7)), str(UUID(int=44))]
     assert calls == [20, 20, 5]
+
+
+def test_summary_lists_this_hosts_own_machine_when_only_its_sessions_arrived(monkeypatch):
+    """A one-shot import with no Machine Agent: its sessions exist, no enrollment or heartbeat does."""
+    observed = datetime(2026, 10, 3, 16, 0, tzinfo=UTC)
+    activity_row = {
+        "sessions_started": 2,
+        "daily": [{"date": "2026-10-03", "by_provider": {"claude": 2}}],
+        "top_projects": [],
+        "latest": {"session_id": str(UUID(int=9)), "title": "Demo", "provider": "claude", "last_activity_at": observed.isoformat()},
+        "open_candidates": 0,
+        "open_session_ids": [],
+    }
+    monkeypatch.setattr(machines_summary, "enrolled_machines", lambda owner_id: {"enrollments": []})
+    monkeypatch.setattr(machines_summary, "build_machines_directory", lambda **_: [])
+    monkeypatch.setattr(
+        machines_summary,
+        "machine_activity",
+        lambda **_: {
+            "observed_at": observed.isoformat(),
+            "machines": [{"device_id": "wsl-box", **activity_row}, {"device_id": "someone-else", **activity_row}],
+        },
+    )
+    monkeypatch.setattr(machines_summary, "machine_heartbeats", lambda **_: {"heartbeats": []})
+    monkeypatch.setattr(machines_directory.socket, "gethostname", lambda: "WSL-Box.localdomain")
+    monkeypatch.setattr(machines_summary, "_runtime_host_version", lambda: "0.1.95-dev+7ac808c0")
+
+    summary = machines_summary.build_machines_summary(owner_id=1, days=7, utc_offset_minutes=0)
+
+    assert summary.runtime_host_version == "0.1.95-dev+7ac808c0"
+    assert [item.machine.device_id for item in summary.machines] == ["wsl-box"]
+    own = summary.machines[0]
+    assert (own.machine.online, own.machine.last_seen_at, own.sync) == (False, None, None)
+    assert (own.status.tone, own.status.label) == ("attention", "Sync not running")
+    assert "longhouse machine repair --repair-service" in own.status.hint
+
+
+def test_summary_reports_the_runtime_hosts_own_build(monkeypatch):
+    from zerg.build_info import BuildIdentity
+    from zerg.build_info import BuildIdentityMissing
+
+    identity = BuildIdentity(
+        version="0.1.95", commit="7ac808c0" * 5, commit_short="7ac808c0", dirty=False, built_at="2026-12-07T00:00:00Z", channel="release"
+    )
+    monkeypatch.setattr(machines_summary, "load_build_identity", lambda: identity)
+    assert machines_summary._runtime_host_version() == "0.1.95 (7ac808c0)"
+
+    def missing():
+        raise BuildIdentityMissing("no identity")
+
+    monkeypatch.setattr(machines_summary, "load_build_identity", missing)
+    assert machines_summary._runtime_host_version() is None

@@ -47,6 +47,7 @@ import { FilterChip, FilterPopover } from "./SessionsFilter";
 import { NEW_SESSION_PATH } from "@/features/launch/newSessionPath";
 import ConnectMachine from "@/features/machines/ConnectMachine";
 import ImportPanel from "@/features/machines/ImportPanel";
+import SyncStoppedNotice from "@/features/machines/SyncStoppedNotice";
 import { Sparkline } from "@/shared/instruments/Sparkline";
 import { bucketTimestamps } from "@/shared/instruments/activityBuckets";
 import { buildSessionDetailPath } from "@/shared/session/sessionLabels";
@@ -545,6 +546,7 @@ export default function SessionsPage() {
         )}
 
         <ImportPanel variant="inline" />
+        <SyncStoppedNotice />
 
         {/* Compact Toolbar */}
         <div className="sessions-toolbar">

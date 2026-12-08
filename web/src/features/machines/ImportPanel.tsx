@@ -40,6 +40,10 @@ export function importStateLine(item: MachineImportStatus): string {
     }
     case "waiting_for_machine": {
       const seen = item.last_seen_at ? ` Last heard from ${relativeTime(item.last_seen_at)}.` : "";
+      if (item.last_error === "sync_not_running") {
+        // The machine this server runs on: awake, but nothing runs its Machine Agent.
+        return `Sync is not running on ${item.machine_name}. The import picks up where it stopped once the Machine Agent runs again.${seen}`;
+      }
       return `${item.machine_name} is asleep or offline. The import picks up where it stopped when it is back.${seen}`;
     }
     case "paused":

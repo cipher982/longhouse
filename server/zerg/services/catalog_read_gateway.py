@@ -151,8 +151,16 @@ def resolve_session_alias(provider_session_id: str, *, owner_id: int) -> dict[st
     return _call("session.alias.resolve.v2", {"provider_session_id": provider_session_id, "owner_id": owner_id})
 
 
+def _tokenless_machines_are_owned() -> bool:
+    """With auth disabled (the local trial, `make dev`) there is one owner and no
+    device tokens, so every machine that reports is that owner's."""
+    from zerg.config import get_settings
+
+    return bool(get_settings().auth_disabled)
+
+
 def enrolled_machines(owner_id: int) -> dict[str, Any]:
-    return _call("machine.enrollment.list.v2", {"owner_id": owner_id})
+    return _call("machine.enrollment.list.v2", {"owner_id": owner_id, "include_tokenless": _tokenless_machines_are_owned()})
 
 
 def machine_heartbeats(
@@ -169,6 +177,7 @@ def machine_heartbeats(
             "device_id": device_id,
             "recent_after": recent_after,
             "limit": limit,
+            "include_tokenless": _tokenless_machines_are_owned(),
         },
     )
 

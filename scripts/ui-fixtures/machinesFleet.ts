@@ -217,6 +217,8 @@ export function buildMachinesFleetFixture() {
       utc_offset_minutes: 0,
       first_day: CALENDAR[0],
       last_day: CALENDAR[CALENDAR.length - 1],
+      // The Runtime Host's own build: cube-bench (0.1.50) and cube (0.1.30) run older releases.
+      runtime_host_version: "0.1.64-dev+2b1e4c7a",
       machines,
     },
   };
@@ -244,5 +246,51 @@ export function buildFirstRunMachinesSummary(directory: { machines: Array<Record
       }),
       status: status("idle", "Online, idle"),
     })),
+  };
+}
+
+/**
+ * A local trial where nothing keeps the Machine Agent running (no systemd: WSL,
+ * a container): onboard imported five sessions once, the Machine Agent never
+ * connected or reported, so the directory is empty and the summary lists the
+ * Runtime Host's own machine from its sessions alone.
+ */
+export function buildSyncStoppedMachinesFixture(deviceId: string) {
+  const stopped = machine({
+    device_id: deviceId,
+    machine_name: deviceId,
+    online: false,
+    control_channel_status: "disconnected",
+    last_seen_at: null,
+    launch: offline,
+    status: OFFLINE_STATUS,
+  });
+  return {
+    directory: { machines: [] },
+    summary: {
+      generated_at: at(0.1),
+      days: 14,
+      utc_offset_minutes: 0,
+      first_day: CALENDAR[0],
+      last_day: CALENDAR[CALENDAR.length - 1],
+      runtime_host_version: "0.1.64-dev+2b1e4c7a",
+      machines: [
+        {
+          machine: stopped,
+          activity: {
+            ...empty(live("8a0d8a9e-0000-4000-8000-000000000001", "Add rate limiting to the upload…", "api", 60, "claude")),
+            sessions_started: 5,
+            daily: daily([{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, { claude: 1 }, { codex: 1 }, { claude: 2 }, { codex: 1 }]),
+            top_projects: [{ project: "api", sessions: 3 }],
+          },
+          sync: null,
+          status: status(
+            "attention",
+            "Sync not running",
+            `New sessions on ${deviceId} are not syncing. Start sync there: longhouse machine repair --repair-service, or keep longhouse-engine connect running where there is no systemd`,
+          ),
+        },
+      ],
+    },
   };
 }

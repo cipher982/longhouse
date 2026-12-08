@@ -33,6 +33,7 @@ from zerg.services.agent_heartbeat_health import machine_transport_health_from_c
 from zerg.services.catalog_read_gateway import enrolled_machines
 from zerg.services.catalog_read_gateway import machine_heartbeats
 from zerg.services.machines_directory import build_machines_directory
+from zerg.services.machines_directory import is_runtime_host_machine
 
 # Heartbeats this far back are used for the rate; older ones describe a
 # different network and a different battery state.
@@ -188,11 +189,13 @@ def build_import_status(*, owner_id: int, indexing: dict[str, Any] | None) -> Im
     heartbeats = machine_heartbeats(owner_id=owner_id, device_id=None, recent_after=None, limit=100)
     summaries, _total = machine_transport_health_from_catalog_rows(heartbeats.get("heartbeats", []), limit=100)
     machines = [
-        machine_import_status(
-            item,
-            machine_name=str(names.get(item.device_id) or item.device_id),
-            owner_id=owner_id,
-            budget_reached=budget_reached,
+        _name_a_stopped_runtime_host_machine(
+            machine_import_status(
+                item,
+                machine_name=str(names.get(item.device_id) or item.device_id),
+                owner_id=owner_id,
+                budget_reached=budget_reached,
+            )
         )
         for item in summaries
         if item.device_id in names
@@ -204,6 +207,17 @@ def build_import_status(*, owner_id: int, indexing: dict[str, Any] | None) -> Im
         machines=machines,
         indexing=_indexing(indexing),
     )
+
+
+# The machine this Runtime Host runs on is awake (it is serving this request),
+# so when it stops reporting, nothing is running its Machine Agent.
+SYNC_NOT_RUNNING = "sync_not_running"
+
+
+def _name_a_stopped_runtime_host_machine(status: MachineImportStatus) -> MachineImportStatus:
+    if status.state != "waiting_for_machine" or not is_runtime_host_machine(status.device_id, status.machine_name):
+        return status
+    return status.model_copy(update={"last_error": SYNC_NOT_RUNNING})
 
 
 async def read_import_status(*, owner_id: int) -> ImportStatusResponse:

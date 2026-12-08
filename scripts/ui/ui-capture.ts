@@ -107,7 +107,7 @@ import {
 import { captureWheelMap } from "./wheel-map";
 import { SPEED_FIXTURE } from "../../web/src/features/speed/__tests__/speedFixture";
 import { buildFirstRunMachineFixture, FIRST_RUN_NOW } from "../ui-fixtures/firstRun";
-import { buildFirstRunMachinesSummary, buildMachinesFleetFixture } from "../ui-fixtures/machinesFleet";
+import { buildFirstRunMachinesSummary, buildMachinesFleetFixture, buildSyncStoppedMachinesFixture } from "../ui-fixtures/machinesFleet";
 import { buildImportStatusFixture, type ImportScene } from "../ui-fixtures/importStatus";
 import { buildTimelineCardStressFixture } from "../ui-fixtures/timelineCardStress";
 import { buildTimelineHearthFixture, buildTimelineHearthStreamBatch } from "../ui-fixtures/timelineHearth";
@@ -213,6 +213,7 @@ const SCENES = [
   "provider-support",
   "first-run",
   "first-run-machine",
+  "first-run-sync-stopped",
   "login",
   "devices-revoke",
   "devices-list",
@@ -240,6 +241,11 @@ const FIRST_RUN_SCENE: SceneName = "first-run";
 // The same host a moment later: one Machine Agent online and five imported
 // sessions with no live evidence. Timeline and Machines show it.
 const FIRST_RUN_MACHINE_SCENE: SceneName = "first-run-machine";
+// The same sessions on a box with no systemd (WSL, a container): onboard
+// imported them once and nothing keeps the Machine Agent running, so Timeline
+// and Machines say sync is not running there and how to start it.
+const SYNC_STOPPED_SCENE: SceneName = "first-run-sync-stopped";
+const SYNC_STOPPED_MACHINE = "alex-wsl";
 // The self-host password sign-in, signed out, with password auth configured.
 const LOGIN_SCENE: SceneName = "login";
 // The public read-only demo's shell around the prose-idle session: its banner
@@ -512,6 +518,7 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === DEMO_SHELL_SCENE ||
     scene === FIRST_RUN_SCENE ||
     scene === FIRST_RUN_MACHINE_SCENE ||
+    scene === SYNC_STOPPED_SCENE ||
     scene === LOGIN_SCENE ||
     DEVICES_SCENES.includes(scene) ||
     MACHINES_SCENES.includes(scene) ||
@@ -543,8 +550,8 @@ function validateOptions(opts: Options): void {
   if ((opts.scene === LOGIN_SCENE) !== (opts.page === "login")) {
     throw new Error(`PAGE=login and --scene=${LOGIN_SCENE} capture only each other.`);
   }
-  if (opts.scene === FIRST_RUN_MACHINE_SCENE && !["timeline", "machines", "machine-detail"].includes(opts.page)) {
-    throw new Error(`--scene=${FIRST_RUN_MACHINE_SCENE} captures PAGE=timeline, PAGE=machines or PAGE=machine-detail.`);
+  if ((opts.scene === FIRST_RUN_MACHINE_SCENE || opts.scene === SYNC_STOPPED_SCENE) && !["timeline", "machines", "machine-detail"].includes(opts.page)) {
+    throw new Error(`--scene=${opts.scene} captures PAGE=timeline, PAGE=machines or PAGE=machine-detail.`);
   }
   if (MACHINES_SCENES.includes(opts.scene) && opts.page !== "machines" && opts.page !== "machine-detail") {
     throw new Error(`--scene=${opts.scene} captures PAGE=machines or PAGE=machine-detail.`);
@@ -1219,6 +1226,31 @@ export async function installSceneMocks(
     return;
   }
 
+  if (scene === SYNC_STOPPED_SCENE) {
+    const firstRun = buildFirstRunMachineFixture();
+    const stopped = buildSyncStoppedMachinesFixture(SYNC_STOPPED_MACHINE);
+    const sessions = {
+      ...firstRun.sessions,
+      sessions: firstRun.sessions.sessions.map((card) => ({ ...card, head: { ...card.head, device_id: SYNC_STOPPED_MACHINE } })),
+    };
+    const json = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    await context.route(`${appOrigin}/api/**`, async (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === "/api/timeline/sessions") return route.fulfill(json(sessions));
+      if (pathname === "/api/timeline/filters") return route.fulfill(json({ ...firstRun.filters, machines: [SYNC_STOPPED_MACHINE] }));
+      if (pathname === "/api/timeline/machines") return route.fulfill(json(stopped.directory));
+      if (pathname === "/api/timeline/machines/summary") return route.fulfill(json(stopped.summary));
+      if (pathname === "/api/timeline/machines/import-status") {
+        return route.fulfill(json({ generated_at: new Date(FIRST_RUN_NOW).toISOString(), active: false, machines: [], indexing: null }));
+      }
+      if (pathname === "/api/timeline/sessions/stream" || pathname === "/api/timeline/machines/stream") {
+        return route.fulfill({ status: 204, body: "" });
+      }
+      await sealOrFallback(route, scene, pathname);
+    });
+    return;
+  }
+
   if (scene === FIRST_RUN_MACHINE_SCENE || scene === LOGIN_SCENE) {
     const firstRun = buildFirstRunMachineFixture();
     const json = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
@@ -1762,6 +1794,7 @@ async function installScenePageOverrides(page: Page, scene: SceneName, pageName:
     scene === "launch-no-machines" ||
     scene === FIRST_RUN_SCENE ||
     scene === FIRST_RUN_MACHINE_SCENE ||
+    scene === SYNC_STOPPED_SCENE ||
     LANDING_TIMELINE_SCENES.includes(scene)
   ) {
     await page.addInitScript(() => {
@@ -1802,7 +1835,9 @@ async function captureBundle(
   const pagePath =
     pageName === "machine-detail" && scene === FIRST_RUN_MACHINE_SCENE
       ? "/machines/alex-macbook"
-      : PAGE_DEFINITIONS[pageName].path;
+      : pageName === "machine-detail" && scene === SYNC_STOPPED_SCENE
+        ? `/machines/${SYNC_STOPPED_MACHINE}`
+        : PAGE_DEFINITIONS[pageName].path;
   const url = `${baseUrl}${pagePath}${query}`;
   console.log(`  Navigating to ${url}...`);
 

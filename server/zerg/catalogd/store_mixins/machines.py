@@ -16,6 +16,7 @@ from sqlalchemy import func
 from sqlalchemy import insert
 from sqlalchemy import or_
 from sqlalchemy import select
+from sqlalchemy import union
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
@@ -98,6 +99,23 @@ def _ranked_model_history(used: list[tuple[str, datetime, str]], *, device_id: s
         }
         for key, (model, last_at, used_on) in ranked[:limit]
     ]
+
+
+def _owned_machine_devices(owner_id: int, *, include_tokenless: bool, device_id: str | None = None):
+    """Device ids that belong to the owner: a live device token, or, with
+    ``include_tokenless`` (auth disabled, so one owner and no tokens), any
+    device that has sent a heartbeat."""
+    token = LiveDeviceToken.__table__
+    devices = select(token.c.device_id).where(token.c.owner_id == owner_id, token.c.revoked_at.is_(None))
+    if device_id is not None:
+        devices = devices.where(token.c.device_id == device_id)
+    if not include_tokenless:
+        return devices.distinct()
+    stamp = LiveHeartbeatStamp.__table__
+    reporting = select(stamp.c.device_id)
+    if device_id is not None:
+        reporting = reporting.where(stamp.c.device_id == device_id)
+    return union(devices, reporting)
 
 
 class MachinesMixin:
@@ -645,24 +663,19 @@ class MachinesMixin:
             "commit_seq": str(commit_seq),
         }
 
-    def list_machine_enrollments(self, *, owner_id: int) -> dict[str, Any]:
+    def list_machine_enrollments(self, *, owner_id: int, include_tokenless: bool = False) -> dict[str, Any]:
         """The owner's machines: devices with a live credential that have run a Machine Agent.
 
         A device token is also how services (Sauron, Pepper, the canary) call the
         API, and those never heartbeat, so a credential alone does not make a
         machine. ``last_seen_at`` is the newest retained heartbeat: the token's
         own ``last_used_at`` is not stamped on the agents path and says nothing
-        about when the machine was last up.
+        about when the machine was last up. ``include_tokenless`` (auth disabled:
+        one owner, no device tokens) also counts every device that heartbeats.
         """
         observed_at = datetime.now(UTC)
-        token = LiveDeviceToken.__table__
         stamp = LiveHeartbeatStamp.__table__
-        devices = (
-            select(token.c.device_id)
-            .where(token.c.owner_id == owner_id, token.c.revoked_at.is_(None))
-            .distinct()
-            .subquery("enrolled_devices")
-        )
+        devices = _owned_machine_devices(owner_id, include_tokenless=include_tokenless).subquery("enrolled_devices")
         # One index probe per device on (device_id, received_at).
         last_seen = (
             select(func.max(stamp.c.received_at)).where(stamp.c.device_id == devices.c.device_id).correlate(devices).scalar_subquery()
@@ -702,20 +715,16 @@ class MachinesMixin:
         device_id: str | None,
         recent_after: datetime | None,
         limit: int,
+        include_tokenless: bool = False,
     ) -> dict[str, Any]:
         observed_at = datetime.now(UTC)
-        token = LiveDeviceToken.__table__
         heartbeat = LiveHeartbeatStamp.__table__
         # Resolve latest ids per authorized device rather than grouping the
         # entire heartbeat history.  The device index can narrow each
         # correlated max(id) lookup before the final bounded projection.
-        authorized_devices = select(token.c.device_id).where(
-            token.c.owner_id == owner_id,
-            token.c.revoked_at.is_(None),
+        authorized_devices = _owned_machine_devices(owner_id, include_tokenless=include_tokenless, device_id=device_id).subquery(
+            "authorized_machine_devices"
         )
-        if device_id is not None:
-            authorized_devices = authorized_devices.where(token.c.device_id == device_id)
-        authorized_devices = authorized_devices.distinct().subquery("authorized_machine_devices")
         latest_heartbeat = heartbeat.alias("latest_machine_heartbeat")
         latest_heartbeat_id = (
             select(func.max(latest_heartbeat.c.id))

@@ -17,6 +17,8 @@ from datetime import timezone
 from typing import Any
 from uuid import UUID
 
+from zerg.build_info import BuildIdentityMissing
+from zerg.build_info import load as load_build_identity
 from zerg.schemas.history_import import effective_history_import_state
 from zerg.schemas.machines import MachineActivity
 from zerg.schemas.machines import MachineActivityDay
@@ -36,6 +38,8 @@ from zerg.services.live_catalog_timeline import read_live_catalog_sessions
 from zerg.services.machine_status import directory_entry_response
 from zerg.services.machine_status import machine_status
 from zerg.services.machines_directory import build_machines_directory
+from zerg.services.machines_directory import is_runtime_host_machine
+from zerg.services.machines_directory import machine_known_only_from_sessions
 
 LIVE_SESSIONS_SHOWN = 5
 # Sync evidence older than this is not shown at all: a machine that has not
@@ -64,17 +68,28 @@ def build_machines_summary(*, owner_id: int, days: int, utc_offset_minutes: int)
     first_day = last_day - timedelta(days=days - 1)
     calendar = [first_day + timedelta(days=offset) for offset in range(days)]
 
+    listed = [directory_entry_response(entry.to_response()) for entry in directory]
+    listed_ids = {machine.device_id for machine in listed}
+    # The machine this Runtime Host runs on can have imported sessions without
+    # ever running a Machine Agent (a one-shot import where there is no systemd).
+    # It is listed anyway, so the page can say sync is not running there.
+    unreported = [
+        directory_entry_response(machine_known_only_from_sessions(device_id).to_response())
+        for device_id in sorted(activity_by_device)
+        if device_id not in listed_ids and is_runtime_host_machine(device_id)
+    ]
+
     machines: list[MachineSummary] = []
-    for entry in directory:
-        machine = directory_entry_response(entry.to_response())
+    for machine in [*listed, *unreported]:
         activity = _activity(activity_by_device.get(machine.device_id), calendar=calendar, owner_id=owner_id)
         sync = _sync(sync_by_device.get(machine.device_id))
+        runs_runtime_host = is_runtime_host_machine(machine.device_id, machine.machine_name)
         machines.append(
             MachineSummary(
                 machine=machine,
                 activity=activity,
                 sync=sync,
-                status=machine_status(machine, activity=activity, sync=sync),
+                status=machine_status(machine, activity=activity, sync=sync, runs_runtime_host=runs_runtime_host),
             )
         )
     return MachinesSummaryResponse(
@@ -83,8 +98,16 @@ def build_machines_summary(*, owner_id: int, days: int, utc_offset_minutes: int)
         utc_offset_minutes=utc_offset_minutes,
         first_day=first_day.isoformat(),
         last_day=last_day.isoformat(),
+        runtime_host_version=_runtime_host_version(),
         machines=machines,
     )
+
+
+def _runtime_host_version() -> str | None:
+    try:
+        return load_build_identity().qualified_version
+    except BuildIdentityMissing:
+        return None
 
 
 def _activity(

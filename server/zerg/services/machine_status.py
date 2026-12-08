@@ -23,6 +23,9 @@ from zerg.schemas.machines import MachineStatus
 from zerg.schemas.machines import MachineSync
 
 _REPAIR_REASONS = frozenset({"auth_failed", "runtime_unreachable"})
+# Where systemd runs user services the repair installs one; elsewhere (WSL by
+# default, containers) someone has to keep the Machine Agent running.
+SYNC_START_COMMANDS = "longhouse machine repair --repair-service, or keep longhouse-engine connect running where there is no systemd"
 _REPAIR_HINT = "Run longhouse local-health on this machine to inspect the fault"
 # Faults with a more direct next step than the general health report.
 _REPAIR_HINTS_BY_SYNC_REASON = {
@@ -59,17 +62,41 @@ def _sign_in_need(machine: MachineDirectoryEntry) -> tuple[str, str] | None:
     return f"{len(auth_failed)} agents auth failed", f"Sign in to {' and '.join(names)} on {machine.machine_name}"
 
 
+def _sync_not_running(
+    machine: MachineDirectoryEntry,
+    *,
+    activity: MachineActivity | None,
+    sync_fresh: bool,
+    runs_runtime_host: bool,
+) -> bool:
+    """Sessions came from this machine, but no Machine Agent is shipping from it now.
+
+    Two cases are certain rather than a guess about a laptop that is asleep: a
+    machine whose sessions arrived without a Machine Agent ever reporting (a
+    one-shot import), and the machine this Runtime Host runs on, which is awake
+    because it is serving this request.
+    """
+    if machine.online or sync_fresh or activity is None:
+        return False
+    if activity.latest_session is None and activity.sessions_started == 0:
+        return False
+    never_reported = machine.last_seen_at is None
+    return never_reported or runs_runtime_host
+
+
 def machine_status(
     machine: MachineDirectoryEntry,
     *,
     activity: MachineActivity | None = None,
     sync: MachineSync | None = None,
+    runs_runtime_host: bool = False,
 ) -> MachineStatus:
     """The status line for one machine.
 
     `activity` is None for a directory-only read (the launch picker). Without it
     a connected machine reads "Ready" or "Online", never idle: nothing was
-    measured that could say it is idle.
+    measured that could say it is idle. `runs_runtime_host` marks the machine
+    this Runtime Host itself runs on.
     """
 
     live = activity.live_count if activity is not None else 0
@@ -106,6 +133,12 @@ def machine_status(
         return MachineStatus(tone="live", label=f"{live} live")
     if sync_fresh:
         return MachineStatus(tone="quiet", label="Sync only")
+    if _sync_not_running(machine, activity=activity, sync_fresh=sync_fresh, runs_runtime_host=runs_runtime_host):
+        return MachineStatus(
+            tone="attention",
+            label="Sync not running",
+            hint=f"New sessions on {machine.machine_name} are not syncing. Start sync there: {SYNC_START_COMMANDS}",
+        )
     return MachineStatus(tone="off", label="Offline", quiet=activity is not None and started == 0)
 
 
