@@ -306,6 +306,10 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
     let monitored_invocation = invocation.clone();
     #[cfg(test)]
     let test_monitor_launch_id = launch_id.clone();
+    conversation_lock.ending_when(crate::console_lifecycle::conversation_lock_ending_probe(
+        config.run_id.clone(),
+        launch_id.clone(),
+    ));
     let monitor_task = tokio::spawn(async move {
         let _conversation_lock = conversation_lock;
         monitor_pi_print(&mut child, &monitor_stderr, sink, monitored_invocation).await;

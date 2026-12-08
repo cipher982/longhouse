@@ -619,6 +619,10 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
     let test_monitor_launch_id = launch_id.clone();
     // Released when the monitor marks the invocation stopped, not when its
     // task ends: a turn started right after a Stop must find the session free.
+    conversation_lock.ending_when(crate::console_lifecycle::conversation_lock_ending_probe(
+        config.run_id.clone(),
+        launch_id.clone(),
+    ));
     invocation.hold_conversation_lock(conversation_lock);
     let monitor_task = tokio::spawn(async move {
         monitor_omp_print(

@@ -1098,6 +1098,10 @@ async fn start_reserved_turn(
         expected_provider_thread_id: resume_provider_thread_id.clone(),
     };
     let turn_config = config.clone();
+    conversation_lock.ending_when(crate::console_lifecycle::conversation_lock_ending_probe(
+        config.run_id.clone(),
+        launch_id.clone(),
+    ));
     #[cfg(test)]
     let test_monitor_launch_id = launch_id.clone();
     let monitor_task = tokio::spawn(async move {

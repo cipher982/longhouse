@@ -1624,6 +1624,10 @@ async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRun
     let task_config = config.clone();
     #[cfg(test)]
     let monitor_launch_id = launch_id.clone();
+    conversation_lock.ending_when(crate::console_lifecycle::conversation_lock_ending_probe(
+        config.run_id.clone(),
+        launch_id.clone(),
+    ));
     let monitor_task = tokio::spawn(async move {
         let _conversation_lock = conversation_lock;
         let mut worker = worker;

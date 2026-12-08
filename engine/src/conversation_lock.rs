@@ -12,10 +12,10 @@
 //! at once. The OS kernel releases the lock automatically on normal exit, crash,
 //! or SIGKILL.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -29,6 +29,33 @@ pub struct ConversationLock {
     session_id: String,
     _session_lock: HeldFile,
     native_lock: Option<(String, HeldFile)>,
+    ending: Arc<Ending>,
+}
+
+/// Whether the owner of a lock has begun to end: its turn has published its
+/// end and it is only stopping its provider before it lets go. A start that
+/// finds the lock busy waits only for such an owner. A parked or still
+/// running owner keeps the lock for as long as it lives, so a start that
+/// meets one fails at once rather than after [`OWN_RELEASE_WAIT`].
+#[derive(Default)]
+struct Ending {
+    probe: Mutex<Option<Box<dyn Fn() -> bool + Send + Sync>>>,
+}
+
+impl Ending {
+    fn is_ending(&self) -> bool {
+        self.probe
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .is_some_and(|probe| probe())
+    }
+}
+
+impl std::fmt::Debug for Ending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ending").finish_non_exhaustive()
+    }
 }
 
 /// How long a Console start waits for this process's previous owner of the
@@ -37,6 +64,11 @@ pub struct ConversationLock {
 /// server's command wait.
 pub const OWN_RELEASE_WAIT: Duration = Duration::from_secs(10);
 
+/// How long after its own ending owner let go a start keeps retrying a lock
+/// that is still busy but held by no guard here: a provider this process was
+/// spawning at that moment shares every open descriptor between fork and exec.
+const FORK_SHARED_LOCK_GRACE: Duration = Duration::from_secs(1);
+
 /// The lock was busy.
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
@@ -44,13 +76,26 @@ pub struct ConversationLockBusy {
     message: String,
     /// This process holds it, through a guard that has not been dropped yet.
     pub held_in_process: bool,
+    /// ... and that guard's owner has begun to end (see [`Ending`]).
+    pub holder_ending: bool,
+    /// No guard here holds it, but one in this process let go of it within
+    /// [`FORK_SHARED_LOCK_GRACE`]: a child spawned at that moment may still
+    /// share the descriptor.
+    pub released_by_this_process: bool,
+}
+
+/// When a guard of this process last let go of each lock file, kept for
+/// [`FORK_SHARED_LOCK_GRACE`].
+fn recently_released() -> &'static Mutex<HashMap<PathBuf, std::time::Instant>> {
+    static RELEASED_AT: OnceLock<Mutex<HashMap<PathBuf, std::time::Instant>>> = OnceLock::new();
+    RELEASED_AT.get_or_init(Default::default)
 }
 
 /// Lock files this process holds, so a busy lock can be told apart: one held
 /// by a turn of this Machine Agent that is finishing, or one held by another
 /// process (a Helm launch in a terminal).
-fn held_in_process() -> &'static Mutex<HashSet<PathBuf>> {
-    static HELD: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+fn held_in_process() -> &'static Mutex<HashMap<PathBuf, Arc<Ending>>> {
+    static HELD: OnceLock<Mutex<HashMap<PathBuf, Arc<Ending>>>> = OnceLock::new();
     HELD.get_or_init(Default::default)
 }
 
@@ -68,8 +113,17 @@ struct HeldFile {
 
 impl Drop for HeldFile {
     fn drop(&mut self) {
-        // Close (and so unlock) before saying it is free.
+        // Close (and so unlock) before saying it is free. Record the release
+        // before forgetting the holder, so a start that looks in between sees
+        // one or the other, never neither.
         drop(self.file.take());
+        {
+            let mut recent = recently_released()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            recent.retain(|_, at| at.elapsed() < FORK_SHARED_LOCK_GRACE);
+            recent.insert(self.path.clone(), std::time::Instant::now());
+        }
         held_in_process()
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -92,13 +146,26 @@ impl ConversationLock {
         Self::acquire_in(&root, provider, session_id, provider_session_id)
     }
 
-    /// [`Self::acquire`], waiting up to `wait` when the lock is held by this
-    /// same process. That holder is a turn of this Machine Agent that has
-    /// announced its end (its terminal, or its invocation's stop) and is still
-    /// shutting its provider down: a turn started right after it must wait the
-    /// moment out, not fail with "already has an active Longhouse owner".
-    /// Releasing the lock any earlier would let two provider processes write
-    /// the conversation at once. A lock held by another process fails at once.
+    /// Say how to tell that this lock's owner has begun to end, for a start
+    /// that finds the lock busy (see [`Self::acquire_after_own_release`]).
+    /// Without one, the owner never counts as ending.
+    pub fn ending_when(&self, probe: impl Fn() -> bool + Send + Sync + 'static) {
+        *self
+            .ending
+            .probe
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(Box::new(probe));
+    }
+
+    /// [`Self::acquire`], waiting up to `wait` when the lock is held by an
+    /// owner in this same process that has begun to end ([`Self::ending_when`]):
+    /// a turn of this Machine Agent that announced its end (its terminal, or
+    /// its invocation's stop) and is still shutting its provider down. A turn
+    /// started right after it must wait the moment out, not fail with "already
+    /// has an active Longhouse owner". Releasing the lock any earlier would let
+    /// two provider processes write the conversation at once. An owner that is
+    /// not ending (a parked or running invocation) or another process (a Helm
+    /// launch in a terminal) fails the start at once.
     pub async fn acquire_after_own_release(
         longhouse_home: &Path,
         provider: &str,
@@ -118,12 +185,23 @@ impl ConversationLock {
                     Ok(lock) => return Ok(lock),
                     Err(error) => error,
                 };
-            let own = error
-                .downcast_ref::<ConversationLockBusy>()
-                .is_some_and(|busy| busy.held_in_process);
-            if !own || tokio::time::timeout_at(deadline, notified).await.is_err() {
+            let Some(busy) = error.downcast_ref::<ConversationLockBusy>() else {
+                return Err(error);
+            };
+            if busy.held_in_process && busy.holder_ending {
+                if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                    return Err(error);
+                }
+                continue;
+            }
+            // The owner here let go, yet the file is still locked and no guard
+            // here holds it: a child this process was forking at that moment
+            // shares the descriptor until it execs. That passes in well under
+            // a second; anything longer is another owner.
+            if !busy.released_by_this_process || tokio::time::Instant::now() >= deadline {
                 return Err(error);
             }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -137,8 +215,10 @@ impl ConversationLock {
         let provider_norm = sanitize_key(provider);
         let session_norm = sanitize_key(session_id);
         let session_dir = root.join("session");
+        let ending = Arc::new(Ending::default());
         let session_lock = try_flock(
             &session_dir.join(format!("{provider_norm}-{session_norm}.lock")),
+            &ending,
             || {
                 format!(
                     "{provider} conversation {session_id} already has an active Longhouse owner on this machine"
@@ -152,6 +232,7 @@ impl ConversationLock {
             session_id: session_id.to_string(),
             _session_lock: session_lock,
             native_lock: None,
+            ending,
         };
         if let Some(native_id) = provider_session_id.map(str::trim).filter(|s| !s.is_empty()) {
             guard.bind_native(native_id)?;
@@ -176,6 +257,7 @@ impl ConversationLock {
         let native_dir = self.root.join("native");
         let file = try_flock(
             &native_dir.join(format!("{provider_norm}-{native_norm}.lock")),
+            &self.ending,
             || {
                 format!(
                     "{} conversation {trimmed} (session {}) already has an active Longhouse owner on this machine",
@@ -188,24 +270,34 @@ impl ConversationLock {
     }
 }
 
+/// The lock file name for one id. Two distinct ids must never share a file,
+/// or two conversations would block each other and, worse, one owner could be
+/// taken for another's. An id made only of lowercase ASCII letters, digits,
+/// `-` and `_` (every Longhouse session id, and most provider ids) is used as
+/// is, so the file says what it locks. Anything else (uppercase, which a
+/// case-insensitive disk folds; other characters, which used to become `_`
+/// and so collide; an empty or very long id) is named by its SHA-256 instead,
+/// marked with a `.` that a used-as-is name can never contain.
 fn sanitize_key(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return "empty".to_string();
+    let plain = !trimmed.is_empty()
+        && trimmed.len() <= 128
+        && trimmed.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        });
+    if plain {
+        trimmed.to_string()
+    } else {
+        format!("h.{:x}", Sha256::digest(trimmed.as_bytes()))
     }
-    trimmed
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
 }
 
-fn try_flock(path: &Path, busy_message: impl FnOnce() -> String) -> Result<HeldFile> {
+fn try_flock(
+    path: &Path,
+    ending: &Arc<Ending>,
+    busy_message: impl FnOnce() -> String,
+) -> Result<HeldFile> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).with_context(|| {
             format!("creating conversation lock directory {}", parent.display())
@@ -245,21 +337,32 @@ fn try_flock(path: &Path, busy_message: impl FnOnce() -> String) -> Result<HeldF
                 return Err(err)
                     .with_context(|| format!("locking conversation file {}", path.display()));
             }
-            let own = held_in_process()
+            // Ask the owner outside the registry lock: its probe may read
+            // state of its own.
+            let owner = held_in_process()
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .contains(path);
+                .get(path)
+                .cloned();
             // A guard in this process unlocks the file before it leaves the
             // held set, so a busy lock that is no longer in the set may be one
             // this process let go of between the flock and the lookup. Try once
             // more before calling the holder another process.
-            if !own && !retried {
+            if owner.is_none() && !retried {
                 retried = true;
                 continue;
             }
+            let released_by_this_process = owner.is_none()
+                && recently_released()
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .get(path)
+                    .is_some_and(|at| at.elapsed() < FORK_SHARED_LOCK_GRACE);
             return Err(ConversationLockBusy {
                 message: busy_message(),
-                held_in_process: own,
+                held_in_process: owner.is_some(),
+                holder_ending: owner.is_some_and(|owner| owner.is_ending()),
+                released_by_this_process,
             }
             .into());
         }
@@ -267,7 +370,7 @@ fn try_flock(path: &Path, busy_message: impl FnOnce() -> String) -> Result<HeldF
     held_in_process()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .insert(path.to_path_buf());
+        .insert(path.to_path_buf(), ending.clone());
     Ok(HeldFile {
         path: path.to_path_buf(),
         file: Some(file),
@@ -336,8 +439,10 @@ mod tests {
         let home = dir.path().to_path_buf();
         for round in 0..200 {
             let session = format!("sess-{round}");
+            let native = format!("thread-{round}");
             let finishing =
-                ConversationLock::acquire(&home, "codex", &session, Some("thread")).unwrap();
+                ConversationLock::acquire(&home, "codex", &session, Some(native.as_str())).unwrap();
+            finishing.ending_when(|| true);
             // The previous turn's monitor: it lets go a moment after the
             // caller already heard the turn end.
             let monitor = tokio::spawn(async move {
@@ -348,7 +453,7 @@ mod tests {
                 &home,
                 "codex",
                 &session,
-                Some("thread"),
+                Some(native.as_str()),
                 OWN_RELEASE_WAIT,
             )
             .await;
@@ -393,10 +498,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_own_holder_that_never_lets_go_fails_at_the_deadline() {
+    async fn an_ending_holder_that_never_lets_go_fails_at_the_deadline() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
-        let _held = ConversationLock::acquire(home, "pi", "sess-1", None).unwrap();
+        let held = ConversationLock::acquire(home, "pi", "sess-1", None).unwrap();
+        held.ending_when(|| true);
         let error = ConversationLock::acquire_after_own_release(
             home,
             "pi",
@@ -409,5 +515,160 @@ mod tests {
         assert!(error
             .to_string()
             .contains("already has an active Longhouse owner"));
+    }
+
+    /// A parked (or still running) Console invocation holds its lock for as
+    /// long as it lives. A start that meets it must fail at once, not wait out
+    /// [`OWN_RELEASE_WAIT`] for a release that is not coming. The same owner,
+    /// once it begins to end, is waited for, and the start then succeeds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_parked_owner_fails_a_start_at_once_and_an_ending_one_is_waited_for() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let owner = ConversationLock::acquire(&home, "claude", "sess-1", Some("thread-1")).unwrap();
+        let ending = Arc::new(AtomicBool::new(false));
+        let probe = ending.clone();
+        owner.ending_when(move || probe.load(Ordering::SeqCst));
+
+        for native in [Some("thread-1"), None] {
+            let started = std::time::Instant::now();
+            let error = ConversationLock::acquire_after_own_release(
+                &home,
+                "claude",
+                "sess-1",
+                native,
+                OWN_RELEASE_WAIT,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                started.elapsed() < Duration::from_millis(500),
+                "a parked owner made the start wait {:?}",
+                started.elapsed()
+            );
+            let busy = error.downcast_ref::<ConversationLockBusy>().unwrap();
+            assert!(busy.held_in_process && !busy.holder_ending);
+        }
+        // Another session's start never waits on this owner either.
+        let started = std::time::Instant::now();
+        assert!(ConversationLock::acquire_after_own_release(
+            &home,
+            "claude",
+            "sess-2",
+            Some("thread-1"),
+            OWN_RELEASE_WAIT,
+        )
+        .await
+        .is_err());
+        assert!(started.elapsed() < Duration::from_millis(500));
+
+        // The owner begins to end (its turn published the end) and lets go a
+        // moment later; the start that came in between gets the lock.
+        ending.store(true, Ordering::SeqCst);
+        let monitor = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(owner);
+        });
+        let started = std::time::Instant::now();
+        let next = ConversationLock::acquire_after_own_release(
+            &home,
+            "claude",
+            "sess-1",
+            Some("thread-1"),
+            OWN_RELEASE_WAIT,
+        )
+        .await;
+        assert!(next.is_ok(), "{:?}", next.err());
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        monitor.await.unwrap();
+    }
+
+    #[test]
+    fn distinct_ids_never_share_a_lock_file() {
+        let ids = [
+            "a.b",
+            "a_b",
+            "a/b",
+            "a b",
+            "ABC",
+            "abc",
+            "Abc",
+            "",
+            "empty",
+            "../x",
+            "ses_7a1B2c",
+            "ses_7a1b2c",
+        ];
+        let keys: Vec<String> = ids.iter().map(|id| sanitize_key(id)).collect();
+        for (i, left) in keys.iter().enumerate() {
+            for (j, right) in keys.iter().enumerate().skip(i + 1) {
+                assert_ne!(
+                    left, right,
+                    "{:?} and {:?} share a lock file",
+                    ids[i], ids[j]
+                );
+            }
+            // A case-insensitive disk folds case, so names must not differ by it alone.
+            assert!(
+                !left.bytes().any(|byte| byte.is_ascii_uppercase()),
+                "{left}"
+            );
+            assert!(!left.contains('/'), "{left}");
+            assert!(left.len() <= 128, "{left}");
+        }
+        // Session ids and plain provider ids stay readable.
+        let uuid = "019c638d-0000-0000-0000-0000000000a1";
+        assert_eq!(sanitize_key(uuid), uuid);
+        assert_eq!(sanitize_key("claude"), "claude");
+        assert_eq!(sanitize_key(&"x".repeat(500)).len(), 2 + 64);
+
+        // And two such ids can be locked at once.
+        let dir = tempfile::tempdir().unwrap();
+        let _dotted =
+            ConversationLock::acquire(dir.path(), "opencode", "a.b", Some("N.1")).unwrap();
+        let _underscored =
+            ConversationLock::acquire(dir.path(), "opencode", "a_b", Some("n_1")).unwrap();
+    }
+
+    /// A child forked while the ending owner held the lock shares its
+    /// descriptor until it execs, so the file stays locked a moment after the
+    /// owner drops its guard. The start waiting on that owner still gets the
+    /// lock. Modelled here with a duplicated descriptor closed shortly after.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lock_still_shared_with_a_spawning_child_is_retried_after_the_owner_lets_go() {
+        use std::os::unix::io::AsRawFd;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let owner = ConversationLock::acquire(&home, "codex", "sess-1", None).unwrap();
+        owner.ending_when(|| true);
+        // SAFETY: duplicates a descriptor this test owns; closed below.
+        // Close-on-exec, so a child another test spawns meanwhile does not
+        // keep a copy for good.
+        let shared = unsafe {
+            libc::fcntl(
+                owner._session_lock.file.as_ref().unwrap().as_raw_fd(),
+                libc::F_DUPFD_CLOEXEC,
+                0,
+            )
+        };
+        assert!(shared >= 0);
+        let monitor = tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            drop(owner);
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            // SAFETY: the duplicate made above, closed once.
+            unsafe { libc::close(shared) };
+        });
+        let next = ConversationLock::acquire_after_own_release(
+            &home,
+            "codex",
+            "sess-1",
+            None,
+            OWN_RELEASE_WAIT,
+        )
+        .await;
+        assert!(next.is_ok(), "{:?}", next.err());
+        monitor.await.unwrap();
     }
 }

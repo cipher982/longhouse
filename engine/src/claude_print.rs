@@ -559,6 +559,10 @@ pub async fn start_claude_print_turn(
     };
     #[cfg(test)]
     let test_monitor_launch_id = launch_id.clone();
+    conversation_lock.ending_when(crate::console_lifecycle::conversation_lock_ending_probe(
+        config.run_id.clone(),
+        launch_id.clone(),
+    ));
     let monitor_task = tokio::spawn(async move {
         let _conversation_lock = conversation_lock;
         monitor_claude_print(child, stdout_path, stderr_path, sink, invocation, lock).await;

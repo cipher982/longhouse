@@ -1343,6 +1343,26 @@ pub fn lookup(provider: &str, provider_thread_id: &str) -> Option<Arc<ConsoleInv
         .cloned()
 }
 
+/// Whether the Console turn that took a conversation lock (run `run_id` of
+/// launch `launch_id`) has begun to end, for
+/// [`crate::conversation_lock::ConversationLock::ending_when`]: its claim is
+/// terminal and no live invocation of that launch remains (none was ever
+/// registered, it was unregistered, or it is closed). A parked or responding
+/// invocation is not ending, so a start that meets its lock fails at once.
+pub fn conversation_lock_ending_probe(
+    run_id: String,
+    launch_id: String,
+) -> impl Fn() -> bool + Send + Sync + 'static {
+    move || {
+        let terminal = crate::turn_claims::default_registry()
+            .and_then(|registry| registry.read(&run_id))
+            .is_ok_and(|claim| claim.state == "terminal");
+        terminal
+            && lookup_launch(&launch_id)
+                .is_none_or(|invocation| invocation.state() == InvocationState::Closed)
+    }
+}
+
 pub fn lookup_launch(launch_id: &str) -> Option<Arc<ConsoleInvocation>> {
     invocations()
         .lock()
