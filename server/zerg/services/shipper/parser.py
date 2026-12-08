@@ -98,7 +98,7 @@ class ParsedSession:
 
 def _parse_timestamp(ts: str | None) -> datetime | None:
     """Parse ISO timestamp string to datetime."""
-    if not ts:
+    if not ts or not isinstance(ts, str):
         return None
     try:
         # Handle both with and without timezone
@@ -417,6 +417,27 @@ def _extract_compaction_metadata_event(
     )
 
 
+# The Machine Agent's stand-in for a source record over the host's per-record
+# limit (engine raw_records::SKIPPED_RECORD_TYPE). Same uuid and text as the
+# engine's parser, so both render one notice.
+SKIPPED_RECORD_TYPE = "longhouse_skipped_record"
+
+
+def _skipped_record_event(obj: dict, *, session_id: str, offset: int, raw_line: str, timestamp: datetime | None) -> ParsedEvent:
+    skipped_bytes = obj.get("skipped_bytes")
+    size = f" ({skipped_bytes / (1024 * 1024):.1f} MiB)" if type(skipped_bytes) is int and skipped_bytes >= 0 else ""
+    return ParsedEvent(
+        uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, f"longhouse:skipped-record:{session_id}:{offset}")),
+        session_id=session_id,
+        timestamp=timestamp or datetime.now(timezone.utc),
+        role="system",
+        content_text=f"A transcript record too large to sync{size} was skipped. The rest of this session synced normally.",
+        source_offset=offset,
+        raw_type=SKIPPED_RECORD_TYPE,
+        raw_line=raw_line,
+    )
+
+
 def parse_session_file(path: Path, offset: int = 0) -> Iterator[ParsedEvent]:
     """Parse Claude Code JSONL file starting from byte offset.
 
@@ -430,6 +451,7 @@ def parse_session_file(path: Path, offset: int = 0) -> Iterator[ParsedEvent]:
     The session_id is extracted from the filename (UUID.jsonl).
     """
     session_id = path.stem  # filename without .jsonl
+    carried_ts: datetime | None = None
 
     try:
         with open(path, "rb") as f:
@@ -453,6 +475,11 @@ def parse_session_file(path: Path, offset: int = 0) -> Iterator[ParsedEvent]:
                     continue
 
                 event_type = obj.get("type", "")
+                carried_ts = _parse_timestamp(obj.get("timestamp")) or carried_ts
+
+                if event_type == SKIPPED_RECORD_TYPE:
+                    yield _skipped_record_event(obj, session_id=session_id, offset=line_offset, raw_line=line_text, timestamp=carried_ts)
+                    continue
 
                 metadata_event = _extract_compaction_metadata_event(obj, session_id, line_offset, raw_line=line_text)
                 if metadata_event is not None:
@@ -574,6 +601,7 @@ def _parse_with_offset_tracking(
     session_id = path.stem
     last_good_offset = offset
     events: list[ParsedEvent] = []
+    carried_ts: datetime | None = None
 
     # Metadata collection (only when requested)
     meta: ParsedSession | None = None
@@ -624,6 +652,13 @@ def _parse_with_offset_tracking(
                             _max_ts = ts
 
                 event_type = obj.get("type", "")
+                carried_ts = _parse_timestamp(obj.get("timestamp")) or carried_ts
+
+                if event_type == SKIPPED_RECORD_TYPE:
+                    events.append(
+                        _skipped_record_event(obj, session_id=session_id, offset=line_offset, raw_line=line_text, timestamp=carried_ts)
+                    )
+                    continue
 
                 metadata_event = _extract_compaction_metadata_event(obj, session_id, line_offset, raw_line=line_text)
                 if metadata_event is not None:
