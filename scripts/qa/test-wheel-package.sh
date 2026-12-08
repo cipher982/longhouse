@@ -38,5 +38,12 @@ echo "📦 Building Longhouse wheel..."
 echo "🧪 Validating wheel archive..."
 python3 "$ROOT_DIR/scripts/qa/check-wheel.py" "$SERVER_DIR"/dist/longhouse-*.whl
 
-echo "🧪 Installing the wheel with fresh resolution and walking the local trial..."
-"$ROOT_DIR/scripts/qa/wheel-fresh-install-smoke.sh" "$SERVER_DIR"/dist/longhouse-*.whl
+# Fresh resolution means the newest dependencies on PyPI, so this step needs the
+# network. The CI test container has none (UV_OFFLINE=1): there it is skipped and
+# says so, rather than failing on a download it was never allowed to make.
+if [[ "${UV_OFFLINE:-}" == "1" || "${UV_OFFLINE:-}" == "true" ]]; then
+  echo "⏭️  Skipping the fresh-install smoke: uv is offline here; run scripts/qa/wheel-fresh-install-smoke.sh where PyPI is reachable"
+else
+  echo "🧪 Installing the wheel with fresh resolution and walking the local trial..."
+  "$ROOT_DIR/scripts/qa/wheel-fresh-install-smoke.sh" "$SERVER_DIR"/dist/longhouse-*.whl
+fi
