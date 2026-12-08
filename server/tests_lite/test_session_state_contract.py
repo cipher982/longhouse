@@ -494,6 +494,27 @@ def test_a_loop_blocked_on_its_workers_reads_as_waiting_not_thinking(blocks_pare
     assert facts.presentation.signal is not None and facts.presentation.signal.state == "working"
 
 
+def test_main_label_names_the_loop_alone_when_background_work_rides_along():
+    """A surface that shows background work on its own line reads the loop's state without the count."""
+
+    delegation = SessionDelegationFacts(
+        state="pending",
+        count=3,
+        kinds={"subagent": 3},
+        observed_at=NOW - timedelta(seconds=5),
+        valid_until=NOW + timedelta(minutes=2),
+    )
+    busy = _facts(runtime=_runtime(phase="thinking"), delegation=delegation)
+    assert busy.presentation.primary is not None
+    assert busy.presentation.primary.label == "Thinking · 3 agents"
+    assert busy.presentation.primary.main_label == "Thinking"
+
+    alone = _facts(runtime=_runtime(phase="thinking"))
+    assert alone.presentation.primary is not None
+    assert alone.presentation.primary.label == "Thinking"
+    assert alone.presentation.primary.main_label is None
+
+
 def test_unanswerable_interaction_does_not_claim_a_wait():
     facts = _facts(
         runtime=_runtime(phase="idle"),

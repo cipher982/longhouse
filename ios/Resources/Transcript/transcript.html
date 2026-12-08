@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-5oU5I8IkmodJnrhJ8VkGDvaODgZJdYqeaCDDSatIuBw='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-RG+mW/DBFXJoG3ahUrruD+kASjSWpmOQbhI9HtxgIEM='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -6919,10 +6919,10 @@ summary:has(> .run-dot) {
 		const pendingAgents = !stopped && typeof turnEnd.pending_background_agents === "number" && Number.isFinite(turnEnd.pending_background_agents) && turnEnd.pending_background_agents > 0 ? Math.round(turnEnd.pending_background_agents) : null;
 		const verb = failed ? "Failed after" : stopped ? "Interrupted after" : "Worked for";
 		const hook = turnEnd.stop_hook_summary?.trim();
-		const omitZeroStopHookDuration = turnEnd.duration_ms <= 0 && turnEnd.source === "stop_hook_summary";
-		const durationLabel = omitZeroStopHookDuration ? "" : `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`;
+		const omitZeroDuration = turnEnd.duration_ms <= 0;
+		const durationLabel = omitZeroDuration ? "" : `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`;
 		if (pendingAgents !== null) {
-			const parts = [doneAt(turnEnd.ended_at, "Turn ended", clock), `${pendingAgents} ${pendingAgents === 1 ? "agent" : "agents"} in background`];
+			const parts = [doneAt(turnEnd.ended_at, "Turn ended", clock), `${pendingAgents} ${pendingAgents === 1 ? "agent" : "agents"} kept running`];
 			if (hook) parts.push(hook);
 			return {
 				tone: "pending",
@@ -6931,7 +6931,7 @@ summary:has(> .run-dot) {
 				pendingAgents
 			};
 		}
-		const timeVerb = failed ? "error" : stopped ? "stopped" : clock.completedVerb ?? (omitZeroStopHookDuration ? "Turn finished" : "done");
+		const timeVerb = failed ? "error" : stopped ? "stopped" : clock.completedVerb ?? (omitZeroDuration ? "Turn finished" : "done");
 		const base = doneAt(turnEnd.ended_at, timeVerb, clock);
 		return {
 			tone: failed ? "error" : stopped ? "stopped" : "completed",

@@ -83,10 +83,9 @@ export function SessionGoalStrip({
               <span className="session-plan__current-text">{objective}</span>
             </span>
           )}
-          <span className={`session-plan__chev${expanded ? " is-open" : ""}`} aria-hidden="true">
-            <svg viewBox="0 0 12 12" width="10" height="10">
-              <path d="M3 4.5 6 7.5l3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+          {/* Reveals more: a word, not a chevron, which promises a choice. */}
+          <span className="session-plan__toggle-word" aria-hidden="true">
+            {expanded ? "Hide" : "Show"}
           </span>
         </span>
       </button>

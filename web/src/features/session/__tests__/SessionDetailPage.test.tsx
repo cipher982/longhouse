@@ -18,7 +18,7 @@ import type {
 import { makeSessionStateFacts } from "@/shared/test/sessionState";
 import { TestRouter } from "@/shared/test/test-utils";
 import type { SessionStateFacts } from "@/shared/api/agents";
-import { BackgroundTaskRoster } from "../BackgroundTaskRoster";
+import { BackgroundWorkLine } from "../BackgroundTaskRoster";
 import SessionDetailPage from "../SessionDetailPage";
 import { servedShellText } from "@/shared/test/servedCallText";
 import { ConfirmProvider } from "@/shared/ui/confirm/ConfirmProvider";
@@ -131,7 +131,7 @@ vi.mock("../chat/SessionChat", () => ({
       data-launch-command={managedLaunchSuggestion?.command ?? ""}
     >
       session-chat
-      <BackgroundTaskRoster
+      <BackgroundWorkLine
         delegation={session?.session_state?.delegation}
         pendingBackgroundAgentCount={session?.pending_background_agent_count}
         nowMs={Date.parse("2026-03-22T22:04:20Z")}
@@ -2065,7 +2065,7 @@ describe("SessionDetailPage — header affordances", () => {
     expect(screen.getByTestId("session-header-state")).toBeInTheDocument();
   });
 
-  it("renders Claude HUD readouts, permission mode, away recap banner, live background roster during active work, and session crons", async () => {
+  it("renders Claude HUD readouts, permission mode, away recap banner, live background work during active work, and session crons", async () => {
     const user = userEvent.setup();
     const liveFacts = makeSessionStateFacts({
       access: "live_control",
@@ -2128,7 +2128,9 @@ describe("SessionDetailPage — header affordances", () => {
     expect(screen.getByTestId("session-git-context")).toHaveTextContent("control-plane wt:claude-fidelity");
     expect(screen.getByTestId("session-permission-mode")).toHaveTextContent("bypass permissions");
     expect(screen.getByTestId("session-away-recap")).toHaveTextContent("Landed Step 2 projections.");
-    expect(screen.getByTestId("session-background-roster-toggle")).toHaveTextContent("1 agent (waiting) · 1 monitor");
+    expect(screen.getByTestId("session-background-work-toggle")).toHaveTextContent(
+      "1 agent, 1 monitor running (1 waiting on its own work)",
+    );
     await openInfoDrawer(user);
     expect(screen.getByTestId("session-crons")).toHaveTextContent("*/15 * * * *");
   });
@@ -2153,7 +2155,7 @@ describe("SessionDetailPage — header affordances", () => {
     expect(screen.getByTestId("session-hud-usage-panel")).not.toHaveTextContent("high");
   });
 
-  it("expands background shells inline on desktop and suppresses redundant header, cwd, and model duplicates", () => {
+  it("opens background shells from their line and suppresses redundant header, cwd, and model duplicates", () => {
     const originalMatchMedia = window.matchMedia;
     vi.stubGlobal(
       "matchMedia",
@@ -2224,13 +2226,13 @@ describe("SessionDetailPage — header affordances", () => {
       expect(screen.getByTestId("session-git-context").textContent).not.toContain("g55");
       expect(screen.getByTestId("session-identity").textContent?.match(/fable 5\.2/g)).toHaveLength(1);
 
-      const toggle = screen.getByTestId("session-background-roster-toggle");
-      expect(toggle).toHaveTextContent("2 commands");
+      const toggle = screen.getByTestId("session-background-work-toggle");
+      expect(toggle).toHaveTextContent("2 commands running");
       fireEvent.click(toggle);
 
-      const roster = screen.getByTestId("session-background-roster");
-      const list = screen.getByTestId("session-background-roster-list");
-      expect(roster).toContainElement(list);
+      const line = screen.getByTestId("session-background-work");
+      const list = screen.getByTestId("session-background-work-list");
+      expect(line).toContainElement(list);
       expect(screen.queryByTestId("session-live-inspector")).not.toBeInTheDocument();
     } finally {
       window.matchMedia = originalMatchMedia;
