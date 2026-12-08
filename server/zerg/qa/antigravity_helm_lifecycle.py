@@ -888,7 +888,8 @@ def _reach(run: Run, args: argparse.Namespace) -> None:
             if provider_pid is not None:
                 wait_pid_dead(provider_pid)
                 wait_process_group_dead(provider_pid)
-        report.update({"status": "passed" if all(isinstance(v, dict) and v.get("passed", True) for v in lifecycle.values()) else "failed"})
+        # Only verdicts count: `launch_turn_rows` is a list kept for a reader, not a check.
+        report.update({"status": "passed" if all(v.get("passed", True) for v in lifecycle.values() if isinstance(v, dict)) else "failed"})
     except Exception as exc:  # noqa: BLE001 - the report carries what was observed up to the failure
         report.update(failed_report(exc))
         raise
