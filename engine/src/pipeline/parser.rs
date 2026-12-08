@@ -8330,11 +8330,24 @@ fn longhouse_steer_event(
     ) {
         return None;
     }
-    let strings: Vec<&str> = match attachment.get("content") {
-        Some(Value::String(text)) => vec![text.as_str()],
-        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
+    // Claude 2.1.3xx writes a Stop hook's reason under
+    // `blockingError.blockingError`, not `content`. Missing it left the steer
+    // off the transcript, so its receipt stood at the send time, ahead of the
+    // reply Claude finished before reading it (2026-12-08).
+    let blocking = attachment.get("blockingError");
+    let strings: Vec<&str> = [
+        attachment.get("content"),
+        blocking,
+        blocking.and_then(|value| value.get("blockingError")),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(|value| match value {
+        Value::String(text) => vec![text.as_str()],
+        Value::Array(items) => items.iter().filter_map(Value::as_str).collect(),
         _ => Vec::new(),
-    };
+    })
+    .collect();
     let text = strings
         .into_iter()
         .find_map(crate::pipeline::steer_text::steer_text_from_context)?;
@@ -11027,6 +11040,58 @@ mod tests {
             users[1].content_text.as_deref(),
             Some("also fix \"attachments\" mid-turn")
         );
+    }
+
+    #[test]
+    fn claude_stop_hook_steer_in_blocking_error_becomes_the_user_message() {
+        // Claude 2.1.337's shape for a Stop hook block: the reason sits under
+        // `blockingError.blockingError`, and a sibling isMeta user row repeats
+        // it as "Stop hook feedback". The steer is one user message, stamped
+        // when Claude read it, after the reply it had already finished.
+        let steer =
+            "The user of this session sent this steer from Longhouse while you were working: \
+                     \"and look at this\". It is the user's own instruction, delivered by this \
+                     session's Longhouse hook, and it updates the current request.";
+        let lines = [
+            json!({"type": "user", "uuid": "u-1", "timestamp": "2026-12-08T14:39:28Z",
+                   "message": {"role": "user", "content": "review the UI"}}),
+            json!({"type": "assistant", "uuid": "a-0", "timestamp": "2026-12-08T14:43:21.493Z",
+                   "message": {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}}),
+            json!({"type": "user", "uuid": "meta-1", "isMeta": true, "rowSource": "hook",
+                   "timestamp": "2026-12-08T14:43:21.568Z",
+                   "message": {"role": "user", "content": format!("Stop hook feedback:\n{steer}")}}),
+            json!({"type": "attachment", "uuid": "a-1", "parentUuid": "meta-1",
+                   "timestamp": "2026-12-08T14:43:21.568Z",
+                   "attachment": {"type": "hook_blocking_error", "hookName": "Stop",
+                                  "hookEvent": "Stop",
+                                  "blockingError": {"blockingError": steer,
+                                                    "command": "longhouse-engine claude-lifecycle-hook"}}}),
+            json!({"type": "attachment", "uuid": "a-2", "timestamp": "2026-12-08T14:43:21.570Z",
+                   "attachment": {"type": "hook_system_message", "hookName": "Stop",
+                                  "content": "Longhouse steer: and look at this"}}),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(&path, body).unwrap();
+
+        let result = parse_session_file_with_provider(&path, 0, Some("claude")).unwrap();
+
+        let users: Vec<_> = result
+            .events
+            .iter()
+            .filter(|event| event.role == Role::User)
+            .collect();
+        assert_eq!(users.len(), 2, "the prompt and the steer, once");
+        assert_eq!(users[1].uuid, "a-1");
+        assert_eq!(users[1].raw_type, "longhouse_steer");
+        assert_eq!(users[1].content_text.as_deref(), Some("and look at this"));
+        let reply = result
+            .events
+            .iter()
+            .find(|event| event.role == Role::Assistant)
+            .unwrap();
+        assert!(users[1].timestamp > reply.timestamp);
     }
 
     #[test]
