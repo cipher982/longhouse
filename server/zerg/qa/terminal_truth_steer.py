@@ -24,6 +24,15 @@ harness's. Cursor's binary talks only to Cursor's servers, so its Helm cell runs
 (fake_cursor/cursor-agent), whose TUI steers as Cursor's does: the launcher types the text and Enter (queued), then Enter
 on the empty prompt, and the queue joins the running generation at its next tool boundary. Cursor Console runs
 ``cursor-agent --print``, which reads no input once started, so that cell is not measured.
+
+Two Console scenarios aim at the edges of a turn, where a person on a phone lands without meaning to:
+
+- ``steer_early``: the steer is sent the moment the host serves the first turn as running, while the scripted model is
+  still holding its first answer (a gate), so it reaches the Machine Agent before the provider has produced anything and
+  possibly before the adapter has the turn's control channel. It must enter that turn exactly as ``steer`` does.
+- ``follow_up``: the first turn is a plain reply; the next message is sent (``intent: "auto"``, as the composer sends)
+  the moment the model has answered, so it lands as the turn ends. It must reach the provider as the next turn of the
+  same live session, be answered once, and leave the session free for one more message.
 """
 
 from __future__ import annotations
@@ -64,7 +73,10 @@ from zerg.qa.terminal_truth_scenarios import build_pass
 from zerg.qa.terminal_truth_scenarios import stop_pass
 from zerg.qa.terminal_truth_verdicts import CellSpec
 
-SCENARIOS = ("steer",)
+SCENARIOS = ("steer", "steer_early", "follow_up")
+#: Scenarios that probe a Console turn's edges (module docstring); a Helm turn is typed in its own terminal.
+CONSOLE_EDGE_SCENARIOS = ("steer_early", "follow_up")
+EARLY_GATE_TIMEOUT_S = 25.0  # how long the model holds the first answer of steer_early before answering anyway
 TOOL_SLEEP_S = 10  # how long the first turn's tool runs: the window the steer must land in
 STEER_ACCEPT_S = 8.0  # the host refuses a steer (409) until it serves the turn as running; it trails the engine by ~0.5 s
 STEERED_WAIT_S = TOOL_SLEEP_S + 45.0  # the steer sent to the steered reply in the model receipt
@@ -103,19 +115,36 @@ class SteerPlan:
     def tool_marker(self) -> str:
         return f"TTSLEPT{self.nonce}"
 
+    @property
+    def follow(self) -> str:
+        return f"TTFOLLOW{self.nonce} answer this one too"
+
+    @property
+    def gate(self) -> str:
+        return f"early{self.nonce}"
+
     def turn_id(self, name: str) -> str:
         return f"{self.spec.key}:{name}"
 
 
 def plan_steer_cell(spec: CellSpec) -> SteerPlan:
     nonce = secrets.token_hex(3)
-    if spec.mode == "console" and spec.provider in NO_CONSOLE_STEER:
+    if spec.scenario in CONSOLE_EDGE_SCENARIOS and spec.mode != "console":
+        return SteerPlan(spec, nonce, [], not_measured=f"{spec.scenario} runs Console cells (a Helm turn is typed in its own terminal)")
+    if spec.mode == "console" and spec.provider in NO_CONSOLE_STEER and spec.scenario != "follow_up":
         return SteerPlan(spec, nonce, [], not_measured=NO_CONSOLE_STEER[spec.provider])
     if spec.mode not in ("helm", "console"):
         return SteerPlan(spec, nonce, [], not_measured="the steer scenario runs Helm and Console cells (Shadow has no control path)")
     plan = SteerPlan(spec, nonce, [])
     # agy appends its own context after the person's message and after a tool result (antigravity_scripted_lane.py).
     scope = "any_user" if spec.provider == "antigravity" else "latest"
+    if spec.scenario == "follow_up":
+        plan.turns = [
+            {"id": plan.turn_id("end"), "match": f"TTEND{nonce}", "match_scope": scope, "reply": f"TTENDOK{nonce} bye"},
+            {"id": plan.turn_id("follow"), "match": f"TTFOLLOW{nonce}", "match_scope": scope, "reply": f"TTFOLLOWOK{nonce} answered"},
+            {"id": plan.turn_id("first"), "match": f"TTRUTH{nonce}", "match_scope": scope, "reply": f"TTFIRSTOK{nonce} done"},
+        ]
+        return plan
     # The literal marker is only in the output: printf joins its arguments, the call carries them apart.
     command = f"sleep {TOOL_SLEEP_S}; printf '%s%s\\n' TTSLEP T{nonce}"
     # First match wins and a later request carries every earlier marker, so the newest answer is listed first.
@@ -129,6 +158,10 @@ def plan_steer_cell(spec: CellSpec) -> SteerPlan:
         {"id": plan.turn_id("closed"), "match": plan.tool_marker, "match_scope": "any_input", "reply": f"TTCLOSED{nonce} done"},
         {"id": plan.turn_id("first"), "match": f"TTRUTH{nonce}", "match_scope": scope, "tool_call": {"type": "shell", "command": command}},
     ]
+    if spec.scenario == "steer_early":
+        # The first answer waits until the steer has been delivered (or the gate times out): the steer lands before the
+        # provider has produced a token.
+        plan.turns[-1] = {**plan.turns[-1], "wait_gate": plan.gate, "gate_timeout_s": EARLY_GATE_TIMEOUT_S}
     return plan
 
 
@@ -234,15 +267,27 @@ def served_rows(api: RuntimeApi, sid: str) -> list[dict[str, Any]]:
     return []
 
 
-def judge_served(plan: SteerPlan, rows: Sequence[dict[str, Any]]) -> tuple[bool, str]:
-    """The steer shows once, as a user message, and the one reply to it is served after it."""
+def judge_served(plan: SteerPlan, rows: Sequence[dict[str, Any]], *, sent: str = "TTSTEER", answer: str = "TTSTEEROK") -> tuple[bool, str]:
+    """The message shows once, as a user message, and the one reply to it is served after it."""
 
-    steer_at = [i for i, r in enumerate(rows) if r.get("role") == "user" and f"TTSTEER{plan.nonce}" in str(r.get("content_text") or "")]
+    sent_at = [i for i, r in enumerate(rows) if r.get("role") == "user" and f"{sent}{plan.nonce}" in str(r.get("content_text") or "")]
     reply_at = [
-        i for i, r in enumerate(rows) if r.get("role") == "assistant" and f"TTSTEEROK{plan.nonce}" in str(r.get("content_text") or "")
+        i for i, r in enumerate(rows) if r.get("role") == "assistant" and f"{answer}{plan.nonce}" in str(r.get("content_text") or "")
     ]
-    ok = len(steer_at) == 1 and len(reply_at) == 1 and reply_at[0] > steer_at[0]
-    return ok, f"steer user rows={len(steer_at)} steered reply rows={len(reply_at)} of {len(rows)} events"
+    ok = len(sent_at) == 1 and len(reply_at) == 1 and reply_at[0] > sent_at[0]
+    return ok, f"user rows={len(sent_at)} reply rows={len(reply_at)} of {len(rows)} events"
+
+
+def open_gate(pas: Any, name: str) -> bool:
+    """Let the scripted model answer the request it is holding behind ``name``."""
+
+    import urllib.request
+
+    with contextlib.suppress(OSError):
+        request = urllib.request.Request(f"{pas.model.endpoint}/_scripted_model/gates/{name}/open", data=b"", method="POST")
+        with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - the pass's own loopback model
+            return response.status == 200
+    return False
 
 
 def notice_kept_from_model(plan: SteerPlan, notice: str) -> tuple[bool, str]:
@@ -273,6 +318,59 @@ def _wait(predicate: Callable[[], bool], seconds: float) -> bool:
             return True
         time.sleep(0.5)
     return predicate()
+
+
+class _CellDone(Exception):
+    """A scenario that judged everything it measures before the steer path below it."""
+
+
+def _follow_up(
+    api: RuntimeApi,
+    plan: SteerPlan,
+    sid: str,
+    served: Callable[[Sequence[str]], int],
+    checks: list[tuple[str, str, bool, str]],
+    sends: list[dict[str, Any]],
+    out: dict[str, Any],
+) -> None:
+    """The next message sent the moment the model has answered: the next turn of the same live session."""
+
+    answered = _wait(lambda: served([plan.turn_id("first")]) >= 1, REPLY_WAIT_S)
+    checks.append(("first_turn", "the first message reaches the model and is answered", answered, sends[-1].get("status", "")))
+    if not answered:
+        raise RuntimeError("the model never answered the first message")
+    follow = send(api, sid, plan.follow, intent="auto")
+    sends.append(follow)
+    detail = f"status={follow.get('status')} http={follow['http_status']}"
+    if follow.get("status") != "delivered":
+        detail += f" error={(follow.get('last_error') or follow['response'] or '')[:240]}"
+    checks.append(
+        ("follow_accepted", "the message sent as the turn ends is delivered, not refused", follow.get("status") == "delivered", detail)
+    )
+    received = _wait(lambda: served([plan.turn_id("follow")]) >= 1, REPLY_WAIT_S)
+    checks.append(("follow_received", "the model receives it", received, f"follow={served([plan.turn_id('follow')])}"))
+    rows: list[dict[str, Any]] = []
+
+    def shown() -> bool:
+        nonlocal rows
+        rows = served_rows(api, sid)
+        return judge_served(plan, rows, sent="TTFOLLOW", answer="TTFOLLOWOK")[0]
+
+    ok = _wait(shown, SERVED_WAIT_S)
+    checks.append(
+        (
+            "served",
+            "the served transcript shows it once, then one reply to it",
+            ok,
+            judge_served(plan, rows, sent="TTFOLLOW", answer="TTFOLLOWOK")[1],
+        )
+    )
+    end = send(api, sid, plan.end, intent="auto")
+    sends.append(end)
+    ended = _wait(lambda: served([plan.turn_id("end")]) >= 1, REPLY_WAIT_S)
+    checks.append(("freed", "one more message still reaches the model (the session was freed)", ended, end.get("status", "")))
+    if not ended:
+        out["freed_diagnosis"] = host_view(api, sid)
 
 
 def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, drivers: dict[str, ProviderDriver]) -> dict[str, Any]:
@@ -337,6 +435,23 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
             }
         out["session_id"] = sid
         sends.append(first)
+        if spec.scenario == "follow_up":
+            _follow_up(api, plan, sid, served, checks, sends, out)
+            raise _CellDone
+        if spec.scenario == "steer_early":
+            # The model holds its first answer: the steer goes out the moment the host serves the turn as running.
+            steer = send_steer(api, sid, plan.steer)
+            answered_before = served([plan.turn_id("first")])
+            received_before = pas.model.received_requests([plan.turn_id("first")])
+            out["gate_opened"] = open_gate(pas, plan.gate)
+            checks.append(
+                (
+                    "before_first_token",
+                    "the steer was settled before the model answered the first message",
+                    answered_before == 0,
+                    f"first answers served before the steer settled={answered_before}, first requests held={received_before}",
+                )
+            )
         tool_called = _wait(lambda: served([plan.turn_id("first")]) >= 1, REPLY_WAIT_S)
         checks.append(
             ("first_turn", "the first message reaches the model, which starts the sleeping tool", tool_called, first.get("status", ""))
@@ -344,7 +459,8 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
         if not tool_called:
             raise RuntimeError("the model never received the first message")
 
-        steer = send_steer(api, sid, plan.steer)
+        if spec.scenario != "steer_early":
+            steer = send_steer(api, sid, plan.steer)
         sends.append(steer)
         detail = f"status={steer.get('status')} http={steer['http_status']} tries={steer['tries']}"
         if steer.get("status") != "delivered":
@@ -352,7 +468,7 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
         checks.append(
             (
                 "steer_accepted",
-                "the host accepts the steer while the tool runs and the provider takes it",
+                "the host accepts the steer while the turn runs and the provider takes it",
                 steer.get("status") == "delivered",
                 detail,
             )
@@ -401,6 +517,8 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
         checks.append(("freed", "a message after the steer still reaches the model (the session was freed)", ended, end.get("status", "")))
         if not ended:
             out["freed_diagnosis"] = host_view(api, sid)
+    except _CellDone:
+        pass
     except Exception as exc:  # noqa: BLE001 - becomes the cell's failure reason
         out["error"] = f"{type(exc).__name__}: {exc}"
     finally:

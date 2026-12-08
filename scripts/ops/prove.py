@@ -83,6 +83,9 @@ TT_SCENARIOS = (
     "question_steer",
     "slash_command",
     "steer",
+    # A Console turn's edges: a steer before the provider's first token, a message sent as the turn ends.
+    "steer_early",
+    "follow_up",
     "repeat_message",
     # A provider-side failure shown as one, with the provider's own message (zerg.qa.terminal_truth_provider_error).
     "error_auth",
@@ -99,7 +102,7 @@ TT_PROVIDERS = ("claude", "codex", "opencode", "pi", "omp", "antigravity", "curs
 # Providers whose cells run a fake CLI from the repo (nothing to install) against the scripted model, and the scenarios
 # proven that way. Cursor's CLI reaches only Cursor's servers, so its cells run fake_cursor/cursor-agent, which reproduces
 # Cursor's side (print stream, TUI, hooks, store) with the scripted model in place of Cursor's backend.
-TT_FAKE_PROVIDERS = {"cursor": ("long_reply", "slash_command", "steer")}
+TT_FAKE_PROVIDERS = {"cursor": ("long_reply", "slash_command", "steer", "steer_early", "follow_up")}
 # --real-cursor runs the Cursor slash_command cell against the real cursor-agent signed in under this home on the proof
 # host (installed and logged in once by hand: HOME=<it> cursor-agent login). It bills that Cursor account, so it is never
 # the default.

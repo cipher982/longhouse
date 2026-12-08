@@ -51,6 +51,9 @@ def test_the_plan_runs_every_declared_reply_and_input_cell_and_every_cell_with_a
     # fake cursor-agent; cursor-agent --print reads no input once started), slash_command every Helm cell and Codex
     # Console, question and question_steer Claude Helm alone.
     want |= {f"steer:{cell}" for cell in declared if cell != "cursor/console"}
+    # A Console turn's edges: steer_early every Console cell a steer can reach, follow_up every Console cell.
+    want |= {f"steer_early:{cell}" for cell in declared if cell.endswith("/console") and cell != "cursor/console"}
+    want |= {f"follow_up:{cell}" for cell in declared if cell.endswith("/console")}
     want |= {f"slash_command:{cell}" for cell in declared if cell.endswith("/helm") or cell == "codex/console"}
     want |= {"question:claude/helm", "question_steer:claude/helm"}
     # repeat_message runs only where a send links to its row by identity.
