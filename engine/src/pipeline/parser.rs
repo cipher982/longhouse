@@ -346,6 +346,14 @@ struct RawLine {
     status: Option<Value>,
     /// Antigravity `SYSTEM/ERROR_MESSAGE`: `API error (attempt N): ...`.
     error: Option<Value>,
+    /// Claude: the assistant line Claude Code writes in place of a reply when
+    /// the API refused the request for good (credits, auth, model, ...). Its
+    /// text is Claude's own sentence; `error` names the class (`billing_error`)
+    /// and `apiErrorStatus` the HTTP status.
+    #[serde(rename = "isApiErrorMessage")]
+    is_api_error_message: Option<bool>,
+    #[serde(rename = "apiErrorStatus")]
+    api_error_status: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -436,6 +444,10 @@ struct CodexPayload {
     call_id: Option<String>,
     /// event_msg: provider reason for lifecycle/control artifacts.
     reason: Option<String>,
+    /// task_complete: the failure that ended the turn (`{message,
+    /// codex_error_info}`), present when the model request failed for good.
+    /// Raw: only its presence decides the turn end here.
+    error: Option<Box<RawValue>>,
     /// compacted / event_msg: optional compaction notice string (kept raw so
     /// non-string payload.message fields on other event types never fail).
     message: Option<Box<RawValue>>,
@@ -3124,7 +3136,7 @@ fn emit_checklist_fact(
 }
 
 /// Provider text bounded by characters, never splitting a UTF-8 scalar.
-fn bounded_text(text: &str, max_chars: usize) -> String {
+pub(crate) fn bounded_text(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
@@ -3690,6 +3702,50 @@ fn claude_user_has_interrupt_marker(obj: &RawLine) -> bool {
     false
 }
 
+fn push_claude_terminal_api_error(
+    obj: &RawLine,
+    message: &RawMessage,
+    at: DateTime<Utc>,
+    line_offset: u64,
+    facts: &mut Vec<ParsedProviderFact>,
+) {
+    let text = serde_json::from_str::<Vec<ContentItem>>(message.content.get())
+        .ok()
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.r#type.as_deref() == Some("text"))
+                .filter_map(|item| item.text.as_deref())
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .filter(|text| !text.is_empty());
+    let mut payload = serde_json::Map::new();
+    payload.insert(
+        "error".to_string(),
+        Value::from(bounded_text(
+            text.as_deref().unwrap_or("API request failed"),
+            500,
+        )),
+    );
+    if let Some(kind) = obj.error.as_ref().and_then(Value::as_str) {
+        payload.insert("error_type".to_string(), Value::from(kind));
+    }
+    if let Some(status) = obj.api_error_status {
+        payload.insert("status_code".to_string(), Value::from(status));
+    }
+    payload.insert("terminal".to_string(), Value::from(true));
+    push_claude_fact(
+        facts,
+        "step.api_error",
+        at,
+        line_offset,
+        Value::Object(payload),
+    );
+}
+
 fn extract_claude_assistant_facts(
     obj: &RawLine,
     at: DateTime<Utc>,
@@ -3699,6 +3755,13 @@ fn extract_claude_assistant_facts(
     let Some(message) = obj.message.as_ref() else {
         return;
     };
+
+    // A request Claude gave up on: the line is Claude's error sentence, not a
+    // reply, and its zero usage under model `<synthetic>` is no model step.
+    if obj.is_api_error_message == Some(true) {
+        push_claude_terminal_api_error(obj, message, at, line_offset, facts);
+        return;
+    }
 
     if let Some(usage) = message
         .usage
@@ -6136,6 +6199,29 @@ fn extract_events(
             Some("aborted") => EndReason::Aborted,
             _ => EndReason::Unknown,
         };
+        // A turn Cursor ended on an error names it (`error`, a sentence or
+        // `{message}`): the provider's own words for what failed.
+        if reason == EndReason::Error {
+            if let Some(message) = obj
+                .error
+                .as_ref()
+                .and_then(|error| {
+                    error
+                        .as_str()
+                        .or_else(|| error.get("message").and_then(Value::as_str))
+                })
+                .map(str::trim)
+                .filter(|message| !message.is_empty())
+            {
+                push_bounded_provider_fact(
+                    facts,
+                    "step.api_error",
+                    timestamp,
+                    line_offset,
+                    json!({ "error": bounded_text(message, 500), "terminal": true }),
+                );
+            }
+        }
         events.push(turn_end_event(
             format!("{msg_uuid}-turn-end"),
             None,
@@ -8868,6 +8954,9 @@ fn extract_codex_provider_facts(
             push("context.compaction", serde_json::Value::Object(fact));
         }
         ("event_msg", "task_complete" | "turn_aborted") => {
+            let turn_error = (payload_type == "task_complete")
+                .then(|| codex_task_complete_error(payload))
+                .flatten();
             if let Some(duration_ms) = payload.get("duration_ms").and_then(|v| v.as_u64()) {
                 let mut fact = serde_json::Map::new();
                 fact.insert(
@@ -8876,7 +8965,9 @@ fn extract_codex_provider_facts(
                 );
                 fact.insert(
                     "outcome".to_string(),
-                    serde_json::Value::from(if payload_type == "task_complete" {
+                    serde_json::Value::from(if turn_error.is_some() {
+                        "error"
+                    } else if payload_type == "task_complete" {
                         "completed"
                     } else {
                         "aborted"
@@ -8903,6 +8994,9 @@ fn extract_codex_provider_facts(
             // model call reported, whether the turn finished or was stopped.
             if let Some(usage) = state.usage_payload() {
                 push("step.usage", usage);
+            }
+            if let Some(error) = turn_error {
+                push("step.api_error", error);
             }
         }
         ("event_msg", "error" | "stream_error") => {
@@ -8937,6 +9031,38 @@ fn extract_codex_provider_facts(
     }
 }
 
+/// The `step.api_error` a failed Codex turn's `task_complete` carries:
+/// `{"error": {"message": "Quota exceeded. ...", "codex_error_info":
+/// "usage_limit_exceeded"}}` (Codex 0.174). None for a turn that completed.
+fn codex_task_complete_error(
+    payload: &serde_json::Map<String, serde_json::Value>,
+) -> Option<serde_json::Value> {
+    let error = payload.get("error").filter(|error| !error.is_null())?;
+    let message = error
+        .get("message")
+        .and_then(|v| v.as_str())
+        .or_else(|| error.as_str())
+        .map(str::trim)
+        .filter(|message| !message.is_empty())?;
+    let mut fact = serde_json::Map::new();
+    fact.insert(
+        "error".to_string(),
+        serde_json::Value::from(bounded_text(message, 500)),
+    );
+    fact.insert("kind".to_string(), serde_json::Value::from("task_complete"));
+    if let Some(info) = error.get("codex_error_info") {
+        let code = info
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| info.as_object().and_then(|obj| obj.keys().next().cloned()));
+        if let Some(code) = code.filter(|code| !code.is_empty()) {
+            fact.insert("code".to_string(), serde_json::Value::from(code));
+        }
+    }
+    fact.insert("terminal".to_string(), serde_json::Value::from(true));
+    Some(serde_json::Value::Object(fact))
+}
+
 fn extract_codex_event_msg(
     payload: &CodexPayload,
     session_id: &str,
@@ -8949,6 +9075,13 @@ fn extract_codex_event_msg(
 ) {
     let payload_type = payload.r#type.as_deref().unwrap_or("");
     if payload_type == "task_complete" {
+        // Codex 0.174 closes a turn whose model request failed (out of
+        // credits, rate limited, ...) with a task_complete that carries the
+        // error and no answer. That turn failed; it did not complete.
+        let failed = payload
+            .error
+            .as_deref()
+            .is_some_and(|error| !matches!(error.get().trim(), "null" | "{}" | "\"\""));
         events.push(turn_end_event(
             format!("{msg_uuid}-turn-end"),
             None,
@@ -8956,7 +9089,11 @@ fn extract_codex_event_msg(
             timestamp,
             line_offset,
             Some(raw_line.to_string()),
-            EndReason::Completed,
+            if failed {
+                EndReason::Error
+            } else {
+                EndReason::Completed
+            },
             "codex_turn_end",
         ));
         return;
@@ -12103,6 +12240,56 @@ mod tests {
         assert_eq!(result.events[0].raw_type, CODEX_TURN_INTERRUPTED_RAW_TYPE);
     }
 
+    /// Codex 0.174 closes a turn whose model request failed with a
+    /// `task_complete` carrying the error and no answer (the line it wrote for
+    /// an account out of credits). That turn failed: it is an API error and a
+    /// failed turn end, never a completed one.
+    #[test]
+    fn codex_task_complete_with_an_error_is_a_failed_turn_and_an_api_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = make_jsonl_file(
+            dir.path(),
+            "rollout-2026-12-08T03-08-17-01a2539f-97f5-7f11-b8c9-b58daf0ff123.jsonl",
+            &[
+                r#"{"timestamp":"2026-12-08T03:08:17.842Z","type":"session_meta","payload":{"id":"01a2539f-97f5-7f11-b8c9-b58daf0ff123","cwd":"/tmp","originator":"longhouse_console","cli_version":"0.174.0"}}"#,
+                r#"{"timestamp":"2026-12-08T03:08:17.850Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}"#,
+                r#"{"timestamp":"2026-12-08T03:08:17.934Z","ordinal":9,"type":"event_msg","payload":{"type":"task_complete","root_turn_id":"t1","turn_id":"t1","last_agent_message":null,"error":{"message":"Quota exceeded. Check your plan and billing details.","codex_error_info":"usage_limit_exceeded"},"started_at":1796699297,"completed_at":1796699297,"duration_ms":97}}"#,
+            ],
+        );
+
+        let result = parse_session_file(&path, 0).unwrap();
+
+        let errors: Vec<_> = result
+            .provider_facts
+            .iter()
+            .filter(|fact| fact.kind == "step.api_error")
+            .map(|fact| fact.payload.clone())
+            .collect();
+        assert_eq!(
+            errors,
+            vec![serde_json::json!({
+                "error": "Quota exceeded. Check your plan and billing details.",
+                "kind": "task_complete",
+                "code": "usage_limit_exceeded",
+                "terminal": true,
+            })]
+        );
+        let durations: Vec<_> = result
+            .provider_facts
+            .iter()
+            .filter(|fact| fact.kind == "turn.duration")
+            .map(|fact| fact.payload["outcome"].clone())
+            .collect();
+        assert_eq!(durations, vec![serde_json::json!("error")]);
+        let ends: Vec<_> = result
+            .events
+            .iter()
+            .filter(|event| event.raw_type == "codex_turn_end")
+            .map(|event| event.item.clone())
+            .collect();
+        assert_eq!(ends, vec![ItemFacts::turn_end(EndReason::Error)]);
+    }
+
     /// Codex 0.162 writes a `token_usage_record` for each completed response
     /// beside the `token_count` event. A turn's usage fact is made when the
     /// turn closes, from the last `token_count`; the record has no arm. A
@@ -12285,6 +12472,50 @@ mod tests {
             Some(workspace.to_string_lossy().as_ref())
         );
         assert_eq!(result.metadata.project.as_deref(), Some("g55"));
+    }
+
+    #[test]
+    fn claude_api_error_reply_is_a_terminal_api_error_not_a_model_step() {
+        // The line Claude Code 2.1.332 wrote when its account had no credits.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join("cbe0e7d7-21ab-4b35-b8ca-991b754dcf4d.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"user","uuid":"u1","timestamp":"2026-12-08T03:23:39.000Z","sessionId":"cbe0e7d7-21ab-4b35-b8ca-991b754dcf4d","message":{"role":"user","content":"hi"}}"#,
+                "\n",
+                r#"{"parentUuid":"u1","isSidechain":false,"type":"assistant","uuid":"a1","timestamp":"2026-12-08T03:23:40.346Z","message":{"id":"c3214ad5","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","type":"message","usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0},"content":[{"type":"text","text":"Credit balance is too low"}]},"error":"billing_error","isApiErrorMessage":true,"apiErrorStatus":400,"apiErrorType":"invalid_request_error","sessionId":"cbe0e7d7-21ab-4b35-b8ca-991b754dcf4d","version":"2.1.332"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let result = parse_session_file_with_provider(&path, 0, Some("claude")).unwrap();
+
+        let errors: Vec<_> = result
+            .provider_facts
+            .iter()
+            .filter(|fact| fact.kind == "step.api_error")
+            .map(|fact| fact.payload.clone())
+            .collect();
+        assert_eq!(
+            errors,
+            vec![serde_json::json!({
+                "error": "Credit balance is too low",
+                "error_type": "billing_error",
+                "status_code": 400,
+                "terminal": true,
+            })]
+        );
+        assert!(
+            !result
+                .provider_facts
+                .iter()
+                .any(|fact| fact.kind == "step.usage"),
+            "a refused request is not a model step"
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-HMRsAvQwzANLAWLlrgQxpatl4SYTCuRGajlkR71ccwg='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-A8s8rmFZywhiau2dMTsRyEmRyazn1CewFRMM8/wQbqA='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -2253,8 +2253,9 @@ summary:has(> .run-dot) {
 		if (retryInMs != null && retryInMs > 0) badge = badge ? `${badge} · in ${formatDurationCompact(retryInMs)}` : `retry in ${formatDurationCompact(retryInMs)}`;
 		const rawError = typeof payload.error === "string" && payload.error.trim() || typeof payload.details === "string" && payload.details.trim() || typeof contentText === "string" && contentText.trim() || "Provider API error";
 		const detail = typeof payload.details === "string" && payload.details.trim() && typeof payload.error === "string" && payload.details.trim() !== payload.error.trim() ? payload.details.trim() : null;
+		const headline = typeof payload.headline === "string" ? payload.headline.trim() : "";
 		return {
-			title: ellipsize(cleanText(rawError), TITLE_MAX_CHARS),
+			title: ellipsize(cleanText(headline && !rawError.startsWith(headline) ? `${headline}: ${rawError}` : rawError), TITLE_MAX_CHARS),
 			badge,
 			detail
 		};

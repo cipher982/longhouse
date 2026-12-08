@@ -168,7 +168,9 @@ def turn_ends_by_event(
                 "duration_ms": duration_ms,
                 "ended_at": fact["at"].isoformat(),
                 "message_count": message_count if isinstance(message_count, int) else existing.get("message_count"),
-                "outcome": existing["outcome"] if existing.get("outcome") in {"aborted", "interrupted"} else _turn_outcome(payload),
+                "outcome": existing["outcome"]
+                if existing.get("outcome") in {"aborted", "interrupted", "error"}
+                else _turn_outcome(payload),
                 **({"pending_background_agents": resolved_pending_bg} if resolved_pending_bg is not None else {}),
                 **({"stop_hook_continued": existing["stop_hook_continued"]} if "stop_hook_continued" in existing else {}),
                 **({"stop_hook_summary": existing["stop_hook_summary"]} if "stop_hook_summary" in existing else {}),
@@ -205,9 +207,9 @@ def turn_ends_by_event(
 
 
 def _turn_outcome(payload: Mapping[str, Any]) -> str:
-    """Codex and Claude close completed, aborted, or interrupted turns."""
+    """Codex and Claude close completed, aborted, interrupted, or failed (`error`) turns."""
     raw = str(payload.get("outcome") or "").strip().lower()
-    if raw in {"aborted", "interrupted"}:
+    if raw in {"aborted", "interrupted", "error"}:
         return raw
     return "completed"
 

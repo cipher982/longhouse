@@ -974,8 +974,26 @@ FAILED_RUN_END_REASONS = frozenset(
         "turn_start_ambiguous",
         "turn_start_outcome_unknown",
         "adapter_unavailable",
+        # A provider-side failure, by class (zerg.services.provider_failure).
+        "provider_quota_exceeded",
+        "provider_rate_limited",
+        "provider_model_unavailable",
+        "provider_unavailable",
+        "provider_unreachable",
+        "provider_crashed",
+        "provider_error",
     }
 )
+
+
+def provider_failure_end_reason(detail: object) -> str | None:
+    """The end reason of a run whose provider failed, when its words say how (None when they do not)."""
+
+    from zerg.services.provider_failure import classify_provider_failure
+    from zerg.services.provider_failure import failure_code
+
+    cls = classify_provider_failure(detail)
+    return failure_code(cls) if cls != "other" else None
 
 
 def _exit_status_for_terminal(terminal_state: str, payload: Mapping[str, Any]) -> str:
@@ -987,7 +1005,9 @@ def _exit_status_for_terminal(terminal_state: str, payload: Mapping[str, Any]) -
         # adapter may have killed a finished provider: `exit_143`). The code
         # alone reads as an ordinary end, with no hint that anything broke.
         reason = _optional_payload_str(payload.get("terminal_reason"))
-        return reason if reason in FAILED_RUN_END_REASONS else "run_failed"
+        if reason in FAILED_RUN_END_REASONS and reason not in {"run_failed", "failed"}:
+            return reason
+        return provider_failure_end_reason(payload.get("stderr_tail")) or "run_failed"
     exit_code = _optional_payload_int(payload.get("exit_code"))
     if exit_code is not None:
         return f"exit_{exit_code}"[:64]

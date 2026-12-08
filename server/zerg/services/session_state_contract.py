@@ -30,6 +30,8 @@ from zerg.provider_contract.session_state_vocabulary import _transcript
 from zerg.provider_contract.session_state_vocabulary import project_transcript_facts  # noqa: F401  (re-exported)
 from zerg.services.agents.kernel_capabilities import KernelSessionCapabilities
 from zerg.services.console_control_projection import project_console_control
+from zerg.services.provider_failure import failure_class_of_code
+from zerg.services.provider_failure import failure_headline
 from zerg.services.session_liveness_facts import SessionLivenessFacts
 from zerg.services.session_liveness_facts import build_session_liveness_facts
 from zerg.services.session_runtime import FAILED_RUN_END_REASONS
@@ -52,6 +54,7 @@ PRIMARY_PRESENTATION_KEYS: tuple[str, ...] = (
     "stalled",
     "delegated_work",
     "provider_auth_required",
+    "provider_error",
     "idle",
     "ended",
     "ready",
@@ -282,6 +285,20 @@ class SessionToolCall(_FrozenModel):
     #: call says nothing beyond its tool.
     headline: str | None = None
     started_at: datetime | None = None
+
+
+class ProviderFailureFacts(_FrozenModel):
+    """The newest model step failed on the provider's side, and nothing has succeeded since.
+
+    Read from the transcript (a `step.api_error` fact newer than the newest
+    successful step), so it covers a Helm or Shadow session whose provider
+    stays open after the failure as well as a Console turn. `failure_class` is
+    `zerg.services.provider_failure.classify_provider_failure` of the
+    provider's own words.
+    """
+
+    failure_class: str
+    observed_at: datetime | None = None
 
 
 class SessionTurnFacts(_FrozenModel):
@@ -895,6 +912,7 @@ def assemble_session_state_facts(
     done_at: datetime | None = None,
     last_user_input_at: datetime | None = None,
     turn: SessionTurnFacts | None = None,
+    provider_failure: ProviderFailureFacts | None = None,
 ) -> SessionStateFacts:
     """Assemble orthogonal axes and apply the single presentation policy."""
 
@@ -910,6 +928,7 @@ def assemble_session_state_facts(
         interaction=pending_interaction,
         transcript=transcript,
         turn=turn,
+        provider_failure=provider_failure,
     )
     access = _access(mode=mode, disposition=disposition, run=run, control=control, transcript=transcript)
     transcript_label = (
@@ -1208,6 +1227,17 @@ def input_activity_state(facts: SessionStateFacts) -> str:
     return facts.activity.state
 
 
+def _provider_failure_label(failure_class: str, observed_at: datetime | None) -> SessionPresentationLabel:
+    if failure_class == "auth":
+        return SessionPresentationLabel(
+            key="provider_auth_required",
+            label="Provider authentication required",
+            tone="blocked",
+            observed_at=observed_at,
+        )
+    return SessionPresentationLabel(key="provider_error", label=failure_headline(failure_class), tone="blocked", observed_at=observed_at)
+
+
 def _primary(
     *,
     mode: SessionMode,
@@ -1220,6 +1250,7 @@ def _primary(
     interaction: SessionPendingInteractionFacts | None,
     transcript: SessionTranscriptFacts,
     turn: SessionTurnFacts | None = None,
+    provider_failure: ProviderFailureFacts | None = None,
 ) -> SessionPresentationLabel | None:
     if disposition.state == "closed":
         return SessionPresentationLabel(key="closed", label="Closed", tone="closed", observed_at=disposition.closed_at)
@@ -1257,6 +1288,13 @@ def _primary(
             tone="active",
             observed_at=delegation.observed_at,
         )
+    # A turn whose model requests keep failing is not thinking: the provider is
+    # waiting to retry (Antigravity retries an exhausted quota nine times) or
+    # has given up without closing the turn. The transcript says so; a generic
+    # "turn running" claim does not outrank it. (A failure from before the
+    # newest message is not projected at all.)
+    if activity.state == "thinking" and provider_failure is not None:
+        return _provider_failure_label(provider_failure.failure_class, provider_failure.observed_at)
     if activity.state == "thinking":
         return SessionPresentationLabel(
             key="thinking",
@@ -1296,19 +1334,17 @@ def _primary(
             observed_at=delegation.observed_at,
         )
 
-    # Authentication is primary only when no answerable interaction or fresh
-    # activity/delegation claim describes work the user can still continue.
-    if (
-        run is not None
-        and run.lifecycle == "ended"
-        and run.end_reason in {"provider_auth_required", "provider_auth_missing", "provider_auth_invalid"}
-    ):
-        return SessionPresentationLabel(
-            key="provider_auth_required",
-            label="Provider authentication required",
-            tone="blocked",
-            observed_at=run.ended_at,
-        )
+    # A provider-side failure (authentication, credits, rate limit, model,
+    # outage, network, crash) is primary only when no answerable interaction or
+    # fresh activity/delegation claim describes work the user can still
+    # continue. A run that ended on one says which; a provider that stays open
+    # after one (Helm, Shadow) says so in its transcript.
+    failure_class = failure_class_of_code(run.end_reason) if run is not None and run.lifecycle == "ended" else None
+    failure_at = run.ended_at if failure_class is not None and run is not None else None
+    if failure_class is None and provider_failure is not None:
+        failure_class, failure_at = provider_failure.failure_class, provider_failure.observed_at
+    if failure_class is not None:
+        return _provider_failure_label(failure_class, failure_at)
     # A terminal failure is a durable outcome, not an answerable interaction.
     # Fresh work, authentication, or an answerable interaction above retains
     # primary precedence.

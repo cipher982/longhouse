@@ -32,7 +32,9 @@ extension SessionStateFacts {
 
     var terminalFailureLabel: String? {
         guard dispositionState != "closed", let primary else { return nil }
-        guard primary.key == "launch_failed" || (primary.key == "ended" && primary.tone == "blocked") else {
+        guard primary.key == "launch_failed" || primary.key == "provider_error"
+            || (primary.key == "ended" && primary.tone == "blocked")
+        else {
             return nil
         }
         return primary.label

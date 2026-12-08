@@ -399,8 +399,13 @@ export function summarizeApiError(
       ? payload.details.trim()
       : null;
 
+  // A request the provider gave up on carries what kind of failure it was
+  // ("Usage limit reached"), served beside the provider's own words.
+  const headline = typeof payload.headline === "string" ? payload.headline.trim() : "";
+  const title = headline && !rawError.startsWith(headline) ? `${headline}: ${rawError}` : rawError;
+
   return {
-    title: ellipsize(cleanText(rawError), TITLE_MAX_CHARS),
+    title: ellipsize(cleanText(title), TITLE_MAX_CHARS),
     badge,
     detail,
   };

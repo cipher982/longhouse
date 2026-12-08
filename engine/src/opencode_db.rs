@@ -582,21 +582,24 @@ fn parse_rows(
     conn: &Connection,
     provider_session_id: &str,
     rows: &OpenCodeSessionRows,
-    shipped_parts: Option<&HashMap<String, u64>>,
+    shipped: Option<(&HashMap<String, u64>, &HashMap<String, u64>)>,
 ) -> Result<OpenCodeParse> {
     let context = opencode_context(conn, provider_session_id, &rows.session)?;
-    parse_rows_with_context(provider_session_id, rows, shipped_parts, context)
+    parse_rows_with_context(provider_session_id, rows, shipped, context)
 }
 
-/// Project rows into events. With `shipped_parts`, only those parts are
+/// Project rows into events. With `shipped` (the record ordinals of the
+/// shipped parts, then of the shipped messages), only those parts are
 /// projected and each source line is paired with its part's record ordinal;
 /// without, every part is. A pure function of the rows and the context.
 fn parse_rows_with_context(
     provider_session_id: &str,
     rows: &OpenCodeSessionRows,
-    shipped_parts: Option<&HashMap<String, u64>>,
+    shipped: Option<(&HashMap<String, u64>, &HashMap<String, u64>)>,
     context: OpenCodeContext,
 ) -> Result<OpenCodeParse> {
+    let shipped_parts = shipped.map(|(parts, _)| parts);
+    let shipped_messages = shipped.map(|(_, messages)| messages);
     let OpenCodeSessionRows {
         session,
         messages,
@@ -809,6 +812,32 @@ fn parse_rows_with_context(
         }
     }
 
+    // A model request OpenCode gave up on (out of credits, rate limited, ...)
+    // sets `error` on the assistant message and often writes no part at all,
+    // so the failure rides the message record.
+    let mut fact_ordinals = Vec::new();
+    for message in messages.iter() {
+        let ordinal = match shipped_messages {
+            Some(shipped) => match shipped.get(&message.id) {
+                Some(ordinal) => Some(*ordinal),
+                None => continue,
+            },
+            None => None,
+        };
+        let Some((at, payload)) = opencode_message_api_error(message) else {
+            continue;
+        };
+        let source_offset = opencode_message_fact_offset(message);
+        push_opencode_fact(
+            &mut provider_facts,
+            "step.api_error",
+            at,
+            source_offset,
+            payload,
+        );
+        fact_ordinals.extend(ordinal.map(|ordinal| (source_offset, ordinal)));
+    }
+
     events.sort_by(|left, right| {
         left.source_offset
             .cmp(&right.source_offset)
@@ -906,8 +935,60 @@ fn parse_rows_with_context(
     Ok(OpenCodeParse {
         result,
         line_ordinals,
+        fact_ordinals,
         context,
     })
+}
+
+/// Where a message's own fact sits: odd, so it never meets a part's offset
+/// (`source_offset_for_part` is even) in the same millisecond.
+fn opencode_message_fact_offset(message: &OpenCodeMessageRow) -> u64 {
+    (message.time_created.max(0) as u64)
+        .saturating_mul(SOURCE_OFFSET_SCALE)
+        .saturating_add(1)
+}
+
+/// The `step.api_error` of an assistant message whose request failed:
+/// `error: {name: "APIError", data: {message, statusCode, ...}}` (OpenCode
+/// 1.19). A stop the user asked for (`MessageAbortedError`) is not one.
+fn opencode_message_api_error(message: &OpenCodeMessageRow) -> Option<(DateTime<Utc>, Value)> {
+    let data: Value = serde_json::from_str(&message.data).ok()?;
+    if data.get("role").and_then(Value::as_str) != Some("assistant") {
+        return None;
+    }
+    let error = data.get("error").filter(|error| !error.is_null())?;
+    let name = error.get("name").and_then(Value::as_str);
+    if name == Some("MessageAbortedError") {
+        return None;
+    }
+    let detail = error.get("data");
+    let text = detail
+        .and_then(|detail| detail.get("message"))
+        .and_then(Value::as_str)
+        .or_else(|| error.get("message").and_then(Value::as_str))
+        .or(name)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())?;
+    let mut payload = serde_json::Map::new();
+    payload.insert(
+        "error".to_string(),
+        Value::from(crate::pipeline::parser::bounded_text(text, 500)),
+    );
+    if let Some(name) = name {
+        payload.insert("error_type".to_string(), Value::from(name));
+    }
+    if let Some(status) = detail
+        .and_then(|detail| detail.get("statusCode"))
+        .and_then(Value::as_u64)
+    {
+        payload.insert("status_code".to_string(), Value::from(status));
+    }
+    payload.insert("terminal".to_string(), Value::from(true));
+    let at = data
+        .pointer("/time/completed")
+        .and_then(Value::as_i64)
+        .unwrap_or(message.time_updated);
+    Some((timestamp_from_ms(at), Value::Object(payload)))
 }
 
 /// A row OpenCode has not written for this long is treated as finished even if
@@ -1001,6 +1082,9 @@ pub struct OpenCodeParse {
     pub result: ParseResult,
     /// The record ordinal of each entry of `result.source_lines`.
     pub line_ordinals: Vec<u64>,
+    /// `(source offset, record ordinal)` of provider facts that ride a
+    /// message record rather than a part (a failed request with no part).
+    pub fact_ordinals: Vec<(u64, u64)>,
     /// The database context the parse read, for the capture witness.
     pub context: OpenCodeContext,
 }
@@ -1377,6 +1461,7 @@ pub fn parse_opencode_records(
     let mut messages: Vec<OpenCodeMessageRow> = Vec::new();
     let mut parts: Vec<OpenCodePartRow> = Vec::new();
     let mut shipped_parts: HashMap<String, u64> = HashMap::new();
+    let mut shipped_messages: HashMap<String, u64> = HashMap::new();
     let text = |record: &Value, field: &str| -> Result<String> {
         record
             .get(field)
@@ -1396,12 +1481,18 @@ pub fn parse_opencode_records(
         }
         let record: Value = serde_json::from_slice(bytes).context("OpenCode record is not JSON")?;
         match record.get("kind").and_then(Value::as_str) {
-            Some("message") => messages.push(OpenCodeMessageRow {
-                id: text(&record, "message_id")?,
-                time_created: millis(&record, "message_time_created")?,
-                time_updated: millis(&record, "message_time_updated")?,
-                data: text(&record, "message_data")?,
-            }),
+            Some("message") => {
+                let id = text(&record, "message_id")?;
+                if *ordinal >= range_start {
+                    shipped_messages.insert(id.clone(), *ordinal);
+                }
+                messages.push(OpenCodeMessageRow {
+                    id,
+                    time_created: millis(&record, "message_time_created")?,
+                    time_updated: millis(&record, "message_time_updated")?,
+                    data: text(&record, "message_data")?,
+                });
+            }
             Some("part") if *ordinal >= range_start => {
                 let id = text(&record, "part_id")?;
                 let index = *index_by_ordinal
@@ -1435,7 +1526,7 @@ pub fn parse_opencode_records(
     parse_rows_with_context(
         &witness.provider_session_id,
         &rows,
-        Some(&shipped_parts),
+        Some((&shipped_parts, &shipped_messages)),
         witness.context,
     )
 }
@@ -1446,7 +1537,7 @@ pub fn parse_opencode_stream(db_path: &Path, stream: &OpenCodeStream) -> Result<
         &conn,
         &stream.session_id,
         &stream.rows,
-        Some(&stream.part_ordinals),
+        Some((&stream.part_ordinals, &stream.message_ordinals)),
     )
 }
 
@@ -3790,6 +3881,90 @@ mod tests {
 
         assert_eq!(result.metadata.lineage_kind.as_deref(), Some("fork"));
         assert!(!result.metadata.is_sidechain);
+    }
+
+    /// OpenCode 1.19 answers an exhausted quota by setting `error` on the
+    /// assistant message and writing no part. The failure still reaches the
+    /// host, as a fact on that message's record.
+    #[test]
+    fn a_request_opencode_gave_up_on_is_an_api_error_on_its_message_record() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("opencode.db");
+        create_fixture_db(&db_path);
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, time_updated, data)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                "msg_failed",
+                "ses_test",
+                1_779_000_100_000_i64,
+                1_779_000_170_000_i64,
+                r#"{"role":"assistant","time":{"created":1779000100000,"completed":1779000170000},"error":{"name":"APIError","data":{"message":"You exceeded your current quota, please check your plan and billing details.","statusCode":429,"isRetryable":true}}}"#,
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO message (id, session_id, time_created, time_updated, data)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                "msg_stopped",
+                "ses_test",
+                1_779_000_200_000_i64,
+                1_779_000_210_000_i64,
+                r#"{"role":"assistant","time":{"created":1779000200000,"completed":1779000210000},"error":{"name":"MessageAbortedError","data":{"message":"Aborted"}}}"#,
+            ],
+        )
+        .unwrap();
+        drop(conn);
+
+        let result = parse_opencode_session(&db_path, "ses_test").unwrap();
+        let errors: Vec<_> = result
+            .provider_facts
+            .iter()
+            .filter(|fact| fact.kind == "step.api_error")
+            .collect();
+        assert_eq!(
+            errors.len(),
+            1,
+            "a stop the user asked for is not a failure"
+        );
+        assert_eq!(
+            errors[0].payload,
+            json!({
+                "error": "You exceeded your current quota, please check your plan and billing details.",
+                "error_type": "APIError",
+                "status_code": 429,
+                "terminal": true,
+            })
+        );
+        assert_eq!(errors[0].at, timestamp_from_ms(1_779_000_170_000));
+
+        // Shipped, the fact rides the message's own record.
+        let stream = opencode_session_stream(&db_path, "ses_test", stream_now_ms()).unwrap();
+        let parse = parse_opencode_stream(&db_path, &stream).unwrap();
+        let ordinal = stream.message_ordinals["msg_failed"];
+        let source_ordinals: Vec<(u64, u64)> = parse
+            .result
+            .source_lines
+            .iter()
+            .zip(&parse.line_ordinals)
+            .map(|(line, ordinal)| (line.source_offset, *ordinal))
+            .chain(parse.fact_ordinals.iter().copied())
+            .collect();
+        let shipped = crate::normalize::opencode::opencode_provider_facts_for_range(
+            &parse.result,
+            &source_ordinals,
+            0,
+            stream.records.len() as u64,
+        )
+        .unwrap();
+        let shipped_errors: Vec<_> = shipped
+            .iter()
+            .filter(|fact| fact.kind == "step.api_error")
+            .map(|fact| fact.source_position)
+            .collect();
+        assert_eq!(shipped_errors, vec![ordinal]);
     }
 
     #[test]

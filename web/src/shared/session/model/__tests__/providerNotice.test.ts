@@ -228,4 +228,16 @@ describe("summarizeApiError", () => {
     expect(summary.title).toBe("Overloaded");
     expect(summary.detail).toBe("upstream saturated");
   });
+
+  it("leads a request the provider gave up on with what kind of failure it was", () => {
+    const summary = summarizeApiError({
+      error: "Credit balance is too low",
+      status_code: 400,
+      terminal: true,
+      failure_class: "quota",
+      headline: "Usage limit reached",
+    });
+    expect(summary.title).toBe("Usage limit reached: Credit balance is too low");
+    expect(summary.badge).toBe("HTTP 400");
+  });
 });

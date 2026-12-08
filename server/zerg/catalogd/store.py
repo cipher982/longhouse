@@ -2015,6 +2015,9 @@ _LATEST_PROVIDER_FACT_LIMITS = (
     *((kind, 1) for kind in _SESSION_READ_LATEST_FACT_KINDS),
     ("turn.duration", 1),
     ("turn.end", 1),
+    # The newest failed step, read against the newest step.usage and turn.end:
+    # the session state's provider failure (session_state_facts_projector).
+    ("step.api_error", 1),
     ("delegation.scheduled", 32),
     ("session.checklist", 64),
     # Background task starts and ends, so the session state can list the
@@ -2027,6 +2030,9 @@ _LATEST_PROVIDER_FACT_LIMITS = (
 _COMPACT_DELEGATION_PROVIDER_FACT_LIMITS = (
     ("delegation.waiting", 1),
     ("turn.duration", 1),
+    ("turn.end", 1),
+    ("step.usage", 1),
+    ("step.api_error", 1),
     ("delegation.background", TASK_START_READ_LIMIT),
     ("delegation.task_notification", TASK_NOTICE_READ_LIMIT),
 )

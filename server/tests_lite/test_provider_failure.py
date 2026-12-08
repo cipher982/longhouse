@@ -1,0 +1,104 @@
+"""A provider-side failure is classified from the provider's own words, the same way everywhere."""
+
+from __future__ import annotations
+
+import pytest
+
+from zerg.generated.provider_brands import MANAGED_PROVIDER_IDS
+from zerg.qa.scripted_model_server import PROVIDER_ERRORS
+from zerg.qa.scripted_model_server import provider_error_response
+from zerg.qa.terminal_truth_provider_error import MESSAGES
+from zerg.services.provider_failure import classify_provider_failure
+from zerg.services.provider_failure import failure_class_of_code
+from zerg.services.provider_failure import failure_code
+from zerg.services.provider_failure import failure_headline
+from zerg.services.provider_failure import failure_sentence
+
+
+@pytest.mark.parametrize(
+    ("text", "cls"),
+    [
+        # 2026-12-08 hosted stranger run: Codex with an OpenAI key that had no credits.
+        ("Codex turn ended with status failed: Quota exceeded. Check your plan and billing details.", "quota"),
+        ("stream error: insufficient_quota: You exceeded your current quota", "quota"),
+        ("Your credit balance is too low to access the Anthropic API.", "quota"),
+        ("API Error: 401 Invalid API key", "auth"),
+        ("Not logged in - Please run /login", "auth"),
+        ("API key not valid. Please pass a valid API key.", "auth"),
+        ("Rate limit reached for requests", "rate_limit"),
+        ("429 Too Many Requests", "rate_limit"),
+        ("The model `gpt-9` does not exist or you do not have access to it.", "model"),
+        ("Overloaded", "server"),
+        ("500 Internal Server Error", "server"),
+        ("stream disconnected before completion: connection reset", "network"),
+        ("thread 'main' panicked at core/src/lib.rs", "crash"),
+        # Subscriptions: ChatGPT for Codex and Claude Pro or Max, out of their window or signed out.
+        ("You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again in 3 days 2 hours.", "quota"),
+        ("usage_limit_exceeded", "quota"),
+        ("Claude AI usage limit reached|1796700000", "quota"),
+        ("5-hour limit reached ∙ resets 3pm", "quota"),
+        ("You've hit your limit · resets 7pm (UTC)", "quota"),
+        ("Weekly limit reached", "quota"),
+        ("Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.", "auth"),
+        ("OAuth token has expired. Please obtain a new token or refresh your existing token.", "auth"),
+        ("Rate limit reached for gpt-5 in organization org-x", "rate_limit"),
+        ("something nobody has seen", "other"),
+        ("", "other"),
+    ],
+)
+def test_the_provider_words_name_the_class(text, cls):
+    assert classify_provider_failure(text) == cls
+
+
+@pytest.mark.parametrize("error", [e for e in PROVIDER_ERRORS if e != "network"])
+@pytest.mark.parametrize("flavor", ["openai", "anthropic", "gemini"])
+def test_every_scripted_vendor_failure_is_classified_as_itself(error, flavor):
+    """The failure cells' scripted answers are the shapes the classifier must recognise in the field."""
+
+    status, body, _headers = provider_error_response(flavor, error, MESSAGES[error])
+    expected = {"model": "model", "server": "server"}.get(error, error)
+    assert classify_provider_failure(str(body), status_code=status) == expected
+
+
+def test_codes_round_trip_and_auth_keeps_the_sign_in_codes():
+    for cls in ("quota", "rate_limit", "model", "server", "network", "crash", "other"):
+        assert failure_class_of_code(failure_code(cls)) == cls
+    assert failure_class_of_code("provider_auth_required") == "auth"
+    assert failure_class_of_code("run_failed") is None
+
+
+@pytest.mark.parametrize("cls", ["auth", "quota", "rate_limit", "model", "server", "network", "crash", "other"])
+@pytest.mark.parametrize("provider", [*MANAGED_PROVIDER_IDS, None])
+def test_sentences_say_what_happened_what_to_do_and_carry_the_provider_words(cls, provider):
+    sentence = failure_sentence(cls, provider=provider, detail="run_failed: TTERRMSG1 out of luck")
+    assert sentence.endswith("TTERRMSG1 out of luck")
+    assert "run_failed" not in sentence
+    assert "—" not in sentence
+    assert failure_headline(cls)
+
+
+def test_a_receipt_for_a_turn_the_provider_failed_says_so_in_the_providers_words():
+    from zerg.services.console_turn_failures import console_terminal_failure
+    from zerg.services.input_failure_copy import input_failure_message
+
+    code, message = console_terminal_failure(
+        "run_failed",
+        "run_failed",
+        "Codex turn ended with status failed: You exceeded your current quota, please check your plan and billing details.",
+        "codex",
+    )
+    assert code == "provider_quota_exceeded"
+    sentence = input_failure_message(f"{code}: {message}", provider="codex")
+    assert sentence.startswith("Codex's account is out of credits or has hit its usage limit.")
+    assert sentence.endswith("Codex said: You exceeded your current quota, please check your plan and billing details.")
+
+    # The run's own end reason wins over guessing from the words.
+    code, _ = console_terminal_failure("run_failed", "provider_rate_limited", "something odd", "claude")
+    assert code == "provider_rate_limited"
+
+    # Words it cannot place still read as a failure, with those words.
+    code, message = console_terminal_failure("run_failed", "run_failed", "the frobnicator exploded", "pi")
+    assert code is None
+    sentence = input_failure_message(f"run_failed: {message}", provider="pi")
+    assert "stopped with an error before it replied" in sentence
+    assert sentence.endswith("said: the frobnicator exploded")

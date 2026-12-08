@@ -786,6 +786,51 @@ mod equivalence {
         }
     }
 
+    /// A Cursor turn that ended on an error names it; that is the provider's
+    /// own account of what failed, as a `step.api_error`.
+    #[test]
+    fn cursor_turn_that_ended_on_an_error_is_an_api_error_in_cursors_words() {
+        let path = std::path::PathBuf::from(
+            "/home/u/.cursor/projects/p/agent-transcripts/019c638d-0000-0000-0000-000000000098.jsonl",
+        );
+        let bytes = concat!(
+            r#"{"role":"user","message":{"content":[{"type":"text","text":"<user_query>hi</user_query>"}]}}"#,
+            "\n",
+            r#"{"type":"turn_ended","status":"error","error":"You've hit your usage limit for this billing cycle."}"#,
+            "\n",
+            r#"{"role":"user","message":{"content":[{"type":"text","text":"<user_query>again</user_query>"}]}}"#,
+            "\n",
+            r#"{"type":"turn_ended","status":"error","error":{"message":"Connection failed"}}"#,
+            "\n",
+            r#"{"type":"turn_ended","status":"success"}"#,
+            "\n",
+        )
+        .as_bytes()
+        .to_vec();
+        let anchor = "2026-11-15T13:00:00Z".parse().unwrap();
+        let parsed = parse_source(
+            &MemorySource::new(SourceIdentity::from_path(&path), bytes),
+            &CursorAnchor(anchor),
+            0,
+            None,
+            Some("cursor"),
+        )
+        .unwrap();
+        let errors: Vec<_> = parsed
+            .provider_facts
+            .iter()
+            .filter(|fact| fact.kind == "step.api_error")
+            .map(|fact| fact.payload.clone())
+            .collect();
+        assert_eq!(
+            errors,
+            vec![
+                serde_json::json!({"error": "You've hit your usage limit for this billing cycle.", "terminal": true}),
+                serde_json::json!({"error": "Connection failed", "terminal": true}),
+            ]
+        );
+    }
+
     /// Cursor's agent transcript: reasoning blocks are reasoning (redacted ones
     /// withheld), not assistant text; a Shell call's `description` is its
     /// intent; `turn_ended` ends the turn with its status.

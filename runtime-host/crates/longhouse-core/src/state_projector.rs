@@ -25,12 +25,32 @@ const FAILED_RUN_END_REASONS: &[&str] = &[
     "provider_auth_invalid",
     "provider_auth_missing",
     "provider_auth_required",
+    "provider_crashed",
+    "provider_error",
     "provider_launch_failed",
+    "provider_model_unavailable",
+    "provider_quota_exceeded",
+    "provider_rate_limited",
+    "provider_unavailable",
+    "provider_unreachable",
     "run_failed",
     "turn_start_ambiguous",
     "turn_start_outcome_unknown",
     "turn_start_process_gone",
 ];
+
+fn provider_failure_headline(end_reason: Option<&str>) -> Option<&'static str> {
+    Some(match end_reason? {
+        "provider_quota_exceeded" => "Usage limit reached",
+        "provider_rate_limited" => "Rate limited",
+        "provider_model_unavailable" => "Model unavailable",
+        "provider_unavailable" => "Provider unavailable",
+        "provider_unreachable" => "Provider unreachable",
+        "provider_crashed" => "Provider crashed",
+        "provider_error" => "Provider error",
+        _ => return None,
+    })
+}
 
 const RUN_END_TERMINAL_STATES: &[&str] = &["process_gone", "session_ended"];
 const RUN_TERMINAL_STATES: &[&str] = &["run_cancelled", "run_completed", "run_failed"];
@@ -2352,12 +2372,28 @@ fn assemble_presentation(
         r.lifecycle == "ended"
             && matches!(
                 r.end_reason.as_deref(),
-                Some("provider_auth_required" | "provider_auth_missing" | "provider_auth_invalid")
+                Some(
+                    "provider_auth_required"
+                        | "provider_auth_missing"
+                        | "provider_auth_invalid"
+                        | "provider_auth_helper_failed"
+                )
             )
     }) {
         Some(badge(
             "provider_auth_required",
             "Provider authentication required".to_string(),
+            "blocked",
+            run.and_then(|r| r.ended_at.clone()),
+        ))
+    } else if let Some(label) = run
+        .filter(|r| r.lifecycle == "ended")
+        .and_then(|r| provider_failure_headline(r.end_reason.as_deref()))
+    {
+        // Mirrors `failure_headline` in server/zerg/services/provider_failure.py.
+        Some(badge(
+            "provider_error",
+            label.to_string(),
             "blocked",
             run.and_then(|r| r.ended_at.clone()),
         ))

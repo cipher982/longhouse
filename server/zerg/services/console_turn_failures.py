@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from zerg.generated.provider_brands import provider_display_name
+from zerg.services.provider_failure import classify_provider_failure
+from zerg.services.provider_failure import failure_class_of_code
+from zerg.services.provider_failure import failure_code
 
 AUTH_FAILURE_CODES = frozenset(
     {
@@ -45,6 +48,10 @@ def console_terminal_failure(
         return reason, message
 
     rendered_detail = str(detail or "").strip()
+    # The provider failed on its side (credits, rate limit, model, outage,
+    # network, crash): the receipt says which, with the provider's own words.
+    cls = failure_class_of_code(reason) or classify_provider_failure(rendered_detail)
+    code = failure_code(cls) if cls != "other" else None
     if rendered_detail:
-        return None, f"{state}: {rendered_detail[-1000:]}"
+        return code, f"{state}: {rendered_detail[-1000:]}"
     return None, state

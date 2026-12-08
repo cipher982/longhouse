@@ -37,6 +37,7 @@ from zerg.services.fidelity_canary import canary as fidelity_canary
 from zerg.services.live_catalog_timeline import read_live_catalog_session
 from zerg.services.session_input_links import input_origins_by_event
 from zerg.services.session_input_links import input_receipts_from_rows
+from zerg.services.session_input_links import served_input_receipts
 from zerg.services.session_input_links import session_input_receipts
 from zerg.services.session_provider_facts import checklist as project_checklist
 from zerg.services.session_provider_facts import goal as project_goal
@@ -256,7 +257,24 @@ def _fact_tool_intent(pos_facts: Mapping[str, Mapping[str, Any]], tool_call_id: 
     return intent.strip() if isinstance(intent, str) and intent.strip() else None
 
 
+def _served_api_error(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """An API error as a row serves it: a request the provider gave up on also says what kind of failure it was."""
+
+    served = dict(payload)
+    if payload.get("terminal") is True:
+        from zerg.services.provider_failure import classify_provider_failure
+        from zerg.services.provider_failure import failure_headline
+
+        words = " ".join(str(payload.get(key) or "") for key in ("error", "details", "error_type", "code"))
+        failure_class = classify_provider_failure(words, status_code=payload.get("status_code"))
+        served["failure_class"] = failure_class
+        served["headline"] = failure_headline(failure_class)
+    return served
+
+
 def _format_api_error_text(payload: Mapping[str, Any]) -> str:
+    if isinstance(payload.get("headline"), str):
+        return f"{payload['headline']}: {str(payload.get('error') or '').strip()}"
     attempt = payload.get("retry_attempt")
     max_retries = payload.get("max_retries")
     error_text = str(payload.get("error") or payload.get("details") or "Provider API error").strip()
@@ -364,7 +382,7 @@ def _event_projection(
     if subordinal in {0, None} and pos is not None:
         api_err_fact = pos_facts.get("step.api_error")
         if isinstance(api_err_fact, Mapping):
-            api_error = dict(api_err_fact)
+            api_error = _served_api_error(api_err_fact)
             if attached_api_error_positions is not None:
                 attached_api_error_positions.add(pos)
 
@@ -555,7 +573,7 @@ def _workspace_envelope(
     }
     fingerprint = hashlib.sha256(json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     session_json = session.model_dump(mode="json")
-    session_json["input_receipts"] = receipts
+    session_json["input_receipts"] = served_input_receipts(receipts)
     session_json["last_turn"] = last_turn(facts, turn_ends)
     session_json["recap"] = recap(facts)
     session_json["goal"] = project_goal(facts)
@@ -663,6 +681,87 @@ def _live_pending_agent_count(session: object) -> int:
         if kind_count > 0:
             return kind_count
     return 0
+
+
+def _notice_item(*, session_id: UUID, event_id: str, at: datetime, content_text: str, api_error: dict[str, Any]) -> dict[str, object]:
+    """A provider notice row the transcript does not hold as an event of its own (an API error fact, a failed turn)."""
+
+    iso_ts = at.isoformat()
+    return {
+        "kind": "event",
+        "session_id": str(session_id),
+        "timestamp": iso_ts,
+        "event": {
+            "id": event_id,
+            "cursor": None,
+            "role": "system",
+            "content_text": content_text,
+            "interaction_kind": "provider_notification",
+            "raw_content_text": None,
+            "input_origin": None,
+            "turn_end": None,
+            "tool_name": None,
+            "tool_input_json": None,
+            "tool_output_text": None,
+            "tool_output_truncated": False,
+            "tool_output_original_chars": None,
+            "tool_call_id": None,
+            "tool_presentation": None,
+            "tool_intent": None,
+            "tool_intent_source": None,
+            "message_phase": None,
+            "reasoning_withheld": False,
+            "task_notification": None,
+            "waiting_background_agents": None,
+            "api_error": dict(api_error),
+            "timestamp": iso_ts,
+            "in_active_context": True,
+            "branch_id": None,
+            "is_head_branch": True,
+            "event_origin": "durable",
+            "provisional_state": None,
+            "provisional_cursor": None,
+            "provisional_complete": False,
+            "reconciled_event_id": None,
+            "tool_call_state": None,
+            "media_refs": [],
+        },
+        "action": None,
+        "continued_from_session_id": None,
+        "continuation_kind": None,
+        "origin_label": None,
+        "parent_origin_label": None,
+        "parent_continuation_kind": None,
+        "branched_from_event_id": None,
+    }
+
+
+def _failed_turn_notice(receipt: Mapping[str, Any]) -> tuple[datetime, datetime, dict[str, Any], str] | None:
+    """(sent, failed, api_error payload, text) for a Console turn that ended on a provider failure, else None."""
+
+    from zerg.services.provider_failure import classify_provider_failure
+    from zerg.services.provider_failure import failure_class_of_code
+    from zerg.services.provider_failure import failure_headline
+    from zerg.services.provider_failure import provider_words
+
+    if receipt.get("turn_state") != "failed" and (receipt.get("turn") or {}).get("state") != "failed":
+        return None
+    try:
+        error = json.loads(str(receipt.get("error_json") or "{}"))
+    except ValueError:
+        return None
+    if not isinstance(error, dict):
+        return None
+    words = provider_words(error.get("message"))
+    if not words:
+        return None
+    cls = failure_class_of_code(error.get("code")) or classify_provider_failure(words)
+    sent_at = _parse_ts(receipt.get("created_at"))
+    failed_at = _parse_ts(receipt.get("updated_at")) or sent_at
+    if sent_at is None or failed_at is None:
+        return None
+    payload = {"error": words, "failure_class": cls, "headline": failure_headline(cls)}
+    return sent_at, failed_at, payload, f"{failure_headline(cls)}: {words}"
 
 
 def _page_items(
@@ -780,58 +879,42 @@ def _page_items(
             payload = fact.get("payload")
             if not isinstance(payload, Mapping):
                 continue
-            iso_ts = fact_at.isoformat()
             projected_with_ts.append(
                 (
                     fact_at,
                     len(events) + fact_index,
-                    {
-                        "kind": "event",
-                        "session_id": str(session_id),
-                        "timestamp": iso_ts,
-                        "event": {
-                            "id": f"{api_error_id_prefix}:{pos}",
-                            "cursor": None,
-                            "role": "system",
-                            "content_text": _format_api_error_text(payload),
-                            "interaction_kind": "provider_notification",
-                            "raw_content_text": None,
-                            "input_origin": None,
-                            "turn_end": None,
-                            "tool_name": None,
-                            "tool_input_json": None,
-                            "tool_output_text": None,
-                            "tool_output_truncated": False,
-                            "tool_output_original_chars": None,
-                            "tool_call_id": None,
-                            "tool_presentation": None,
-                            "tool_intent": None,
-                            "tool_intent_source": None,
-                            "message_phase": None,
-                            "reasoning_withheld": False,
-                            "task_notification": None,
-                            "waiting_background_agents": None,
-                            "api_error": dict(payload),
-                            "timestamp": iso_ts,
-                            "in_active_context": True,
-                            "branch_id": None,
-                            "is_head_branch": True,
-                            "event_origin": "durable",
-                            "provisional_state": None,
-                            "provisional_cursor": None,
-                            "provisional_complete": False,
-                            "reconciled_event_id": None,
-                            "tool_call_state": None,
-                            "media_refs": [],
-                        },
-                        "action": None,
-                        "continued_from_session_id": None,
-                        "continuation_kind": None,
-                        "origin_label": None,
-                        "parent_origin_label": None,
-                        "parent_continuation_kind": None,
-                        "branched_from_event_id": None,
-                    },
+                    _notice_item(
+                        session_id=session_id,
+                        event_id=f"{api_error_id_prefix}:{pos}",
+                        at=fact_at,
+                        content_text=_format_api_error_text(_served_api_error(payload)),
+                        api_error=_served_api_error(payload),
+                    ),
+                )
+            )
+    # A Console turn whose provider failed without writing the failure into its
+    # transcript (Codex's app-server reports it only on the wire) still shows
+    # the failure where the person reads the conversation, once.
+    if page_is_tail:
+        shown_errors = [at for fact in facts if fact.get("kind") == "step.api_error" and (at := _parse_ts(fact.get("at"))) is not None]
+        for receipt_index, receipt in enumerate(receipts):
+            notice = _failed_turn_notice(receipt)
+            if notice is None:
+                continue
+            started_at, failed_at, payload, content = notice
+            if any(started_at <= at <= failed_at + timedelta(seconds=5) for at in shown_errors):
+                continue
+            projected_with_ts.append(
+                (
+                    failed_at,
+                    len(events) + len(facts) + receipt_index,
+                    _notice_item(
+                        session_id=session_id,
+                        event_id=f"receipt:{receipt.get('id')}:failure",
+                        at=failed_at,
+                        content_text=content,
+                        api_error=payload,
+                    ),
                 )
             )
     if len(projected_with_ts) > len(events):
@@ -1501,7 +1584,7 @@ def _stitched_workspace_envelope(
     session_json["user_messages"] = user_total
     session_json["assistant_messages"] = assistant_total
     session_json["tool_calls"] = tool_total
-    session_json["input_receipts"] = receipts
+    session_json["input_receipts"] = served_input_receipts(receipts)
     session_json["last_turn"] = last_turn(facts, focus_turn_ends)
     session_json["recap"] = recap(facts)
     session_json["goal"] = project_goal(facts)

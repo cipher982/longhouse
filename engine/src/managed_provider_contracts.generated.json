@@ -898,7 +898,7 @@
         },
         "step.api_error": {
           "disposition": "implemented",
-          "raw_source": "event_msg/error + event_msg/stream_error",
+          "raw_source": "event_msg/error + event_msg/stream_error + event_msg/task_complete.error (0.174 closes a failed turn with it, e.g. usage_limit_exceeded)",
           "fixture": "engine/tests/fixtures/golden/codex/rollout-turn_signals.jsonl",
           "canary": "codex_transcript_signals",
           "trigger": "none_reliable",
@@ -2031,7 +2031,7 @@
         },
         "step.api_error": {
           "disposition": "implemented",
-          "raw_source": "system/api_error",
+          "raw_source": "system/api_error (a retry) + assistant isApiErrorMessage (the request given up on, e.g. \"Credit balance is too low\")",
           "entrypoints": [
             "cli"
           ],
@@ -2855,11 +2855,11 @@
           "owner_action": "parse message.data.tokens, modelID and cost into step.usage"
         },
         "step.api_error": {
-          "disposition": "not_implemented",
-          "raw_source": "sidecar:opencode.db/message.data.error",
+          "disposition": "implemented",
+          "raw_source": "sidecar:opencode.db/message.data.error (APIError with data.message and statusCode; a failed request often writes no part, so the fact rides the message record)",
+          "fixture": "engine/tests/fixtures/golden/opencode/items.json",
           "canary": "opencode_transcript_signals",
-          "trigger": "none_reliable",
-          "owner_action": "surface message.data.error as step.api_error"
+          "trigger": "none_reliable"
         },
         "context.compaction": {
           "disposition": "not_implemented",
@@ -4449,11 +4449,11 @@
           "trigger": "census"
         },
         "step.api_error": {
-          "disposition": "not_implemented",
+          "disposition": "implemented",
           "raw_source": "agent-transcripts turn_ended.error with status error (35 of 384 turns in 400 transcripts, 2026-11-15)",
+          "fixture": "engine/tests/fixtures/golden/cursor/items.jsonl",
           "canary": "cursor_transcript_signals",
-          "trigger": "census",
-          "owner_action": "emit step.api_error from turn_ended.error"
+          "trigger": "census"
         },
         "context.compaction": {
           "disposition": "not_implemented",

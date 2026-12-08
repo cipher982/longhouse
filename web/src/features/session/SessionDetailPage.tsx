@@ -457,7 +457,7 @@ function SessionDetailWorkspaceRoute({
       title: getSessionCardText(session, { titleMaxChars: 80 }).title,
       provider: session.provider ?? null,
       host: session.control?.device_id?.trim() || session.device_id || null,
-      stateText: failed && !needsUser && primary?.key !== "launch_failed" ? "Run failed" : state.text,
+      stateText: failed && !needsUser && primary?.key === "ended" ? "Run failed" : state.text,
       tone: state.tone,
       statusKey: primary?.key ?? null,
       needsUser,

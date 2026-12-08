@@ -4760,11 +4760,11 @@ export interface components {
             event_id?: string | null;
             /**
              * Outcome
-             * @description Whether the provider finished the turn, aborted, or the user interrupted it
+             * @description Whether the provider finished the turn, aborted, the user interrupted it, or it failed (error)
              * @default completed
              * @enum {string}
              */
-            outcome: "completed" | "aborted" | "interrupted";
+            outcome: "completed" | "aborted" | "interrupted" | "error";
             /**
              * Pending Background Agents
              * @description Count of background agents still running when this turn ended, when reported
@@ -10497,11 +10497,11 @@ export interface components {
             message_count?: number | null;
             /**
              * Outcome
-             * @description Whether the provider finished the turn, aborted, or the user interrupted it
+             * @description Whether the provider finished the turn, aborted, the user interrupted it, or it failed (error)
              * @default completed
              * @enum {string}
              */
-            outcome: "completed" | "aborted" | "interrupted";
+            outcome: "completed" | "aborted" | "interrupted" | "error";
             /**
              * Stop Hook Continued
              * @description Whether a stop hook prevented stopping and continued

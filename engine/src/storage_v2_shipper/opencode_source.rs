@@ -383,6 +383,7 @@ pub(super) fn walk_opencode_database(
             let opencode_db::OpenCodeParse {
                 result: parse_result,
                 line_ordinals,
+                fact_ordinals,
                 context,
             } = {
                 let _shrink = crate::media_redaction::ImageShrinkScope::enter(is_history);
@@ -394,6 +395,7 @@ pub(super) fn walk_opencode_database(
                 .iter()
                 .zip(&line_ordinals)
                 .map(|(line, ordinal)| (line.source_offset, *ordinal))
+                .chain(fact_ordinals)
                 .collect();
             let managed_session_id = managed_session_id.or_else(|| {
                 opencode_db::managed_longhouse_session_id_for_opencode(

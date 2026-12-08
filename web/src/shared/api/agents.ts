@@ -528,6 +528,11 @@ export interface ApiErrorPayload {
   retry_in_ms?: number | null;
   will_retry?: boolean | null;
   provider?: string | null;
+  /** Set when the provider gave up on the request (not a retry). */
+  terminal?: boolean | null;
+  /** For a request the provider gave up on: what kind of failure, and its headline ("Usage limit reached"). */
+  failure_class?: string | null;
+  headline?: string | null;
   [key: string]: unknown;
 }
 

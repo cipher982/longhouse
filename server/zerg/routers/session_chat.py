@@ -1789,6 +1789,7 @@ async def get_session_lock_status(
 def _live_queued_summary(receipt: LiveInputReceiptSnapshot) -> QueuedInputSummary:
     last_error = None
     reason = None
+    message = None
     if receipt.error_json:
         try:
             payload = json.loads(receipt.error_json)
@@ -1817,7 +1818,11 @@ def _live_queued_summary(receipt: LiveInputReceiptSnapshot) -> QueuedInputSummar
         delivery_status=receipt.status,
         last_error=last_error,
         last_error_code=last_error_code,
-        last_error_message=(input_failure_sentence(last_error_code, provider=receipt.provider) if last_error is not None else None),
+        last_error_message=(
+            input_failure_sentence(last_error_code, provider=receipt.provider, detail=message or last_error)
+            if last_error is not None
+            else None
+        ),
         created_at=receipt.created_at,
         attachments=[
             SessionInputAttachmentSummary(
@@ -1899,7 +1904,7 @@ def _input_error_detail(
 ) -> dict[str, Any]:
     # `message` is what a person reads (web and iOS show it verbatim); the layer
     # that failed keeps its own words in `technical_detail` for logs and the CLI.
-    plain = input_failure_sentence(error_code, provider=provider)
+    plain = input_failure_sentence(error_code, provider=provider, detail=message)
     detail: dict[str, Any] = {
         code_key: error_code,
         "message": plain,
@@ -1963,7 +1968,7 @@ def _augment_receipt_error(
     detail = dict(payload) if isinstance(payload, dict) else {"message": str(payload)}
     code = detail.get("error_code")
     if isinstance(code, str) and code:
-        plain = input_failure_sentence(code)
+        plain = input_failure_sentence(code, detail=detail.get("message"))
         if detail.get("message") and detail["message"] != plain:
             detail.setdefault("technical_detail", detail["message"])
         detail["message"] = plain

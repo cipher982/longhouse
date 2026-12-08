@@ -58,6 +58,7 @@ presentation:
     - stalled
     - delegated_work
     - provider_auth_required
+    - provider_error
     - idle
     - ended
     - ready

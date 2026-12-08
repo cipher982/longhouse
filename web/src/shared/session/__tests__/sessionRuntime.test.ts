@@ -208,6 +208,22 @@ describe("resolveSessionRuntimeState", () => {
     expect(resolveTimelineSignal(session)).toBe("attention");
   });
 
+  it("treats a turn the provider failed as a failed run, labelled with what went wrong", () => {
+    const session_state = makeSessionStateFacts({ activity: "quiescent" });
+    session_state.run = { lifecycle: "ended", end_reason: "provider_quota_exceeded" };
+    session_state.presentation.primary = {
+      key: "provider_error",
+      label: "Usage limit reached",
+      tone: "blocked",
+      observed_at: null,
+    };
+    session_state.presentation.signal = mirrorServedSignal(session_state.presentation.primary);
+    const session = makeSession({ session_state });
+
+    expect(sessionHasFailedRun(session)).toBe(true);
+    expect(resolveTimelineSignal(session)).toBe("attention");
+  });
+
   it("does not classify a closed failure presentation as a failed session", () => {
     const session_state = makeSessionStateFacts({ closed: true });
     session_state.run = { lifecycle: "ended", end_reason: "run_failed" };

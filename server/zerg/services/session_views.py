@@ -791,8 +791,9 @@ class TurnEndResponse(BaseModel):
     duration_ms: int = Field(..., description="Wall-clock milliseconds the provider reported for the turn")
     ended_at: datetime = Field(..., description="When the provider reported the turn done")
     message_count: Optional[int] = Field(None, description="Provider message count at turn end, when reported")
-    outcome: Literal["completed", "aborted", "interrupted"] = Field(
-        "completed", description="Whether the provider finished the turn, aborted, or the user interrupted it"
+    outcome: Literal["completed", "aborted", "interrupted", "error"] = Field(
+        "completed",
+        description="Whether the provider finished the turn, aborted, the user interrupted it, or it failed (error)",
     )
     stop_hook_continued: Optional[bool] = Field(None, description="Whether a stop hook prevented stopping and continued")
     stop_hook_summary: Optional[str] = Field(None, description="Optional stop hook summary reported at turn end")
@@ -922,8 +923,9 @@ class LastTurnResponse(BaseModel):
     duration_ms: int = Field(..., description="Wall-clock milliseconds of the last finished turn")
     ended_at: datetime = Field(..., description="When the last turn finished")
     event_id: Optional[str] = Field(None, description="The event the turn ended on, when it is known")
-    outcome: Literal["completed", "aborted", "interrupted"] = Field(
-        "completed", description="Whether the provider finished the turn, aborted, or the user interrupted it"
+    outcome: Literal["completed", "aborted", "interrupted", "error"] = Field(
+        "completed",
+        description="Whether the provider finished the turn, aborted, the user interrupted it, or it failed (error)",
     )
     pending_background_agents: Optional[int] = Field(
         None,

@@ -53,13 +53,18 @@ export function needsSessionAttention(
     && (primaryKey === "needs_answer" || primaryKey === "needs_approval");
 }
 
-/** Failed-run presentation authored by the canonical state projector. */
+/**
+ * Failed-run presentation authored by the canonical state projector:
+ * a launch that failed, a run that ended failed, or a turn the provider
+ * itself failed (`provider_error`, labelled with what went wrong).
+ */
 export function sessionHasFailedRun(
   session: Pick<AgentSession, "session_state">,
 ): boolean {
   if (isSessionClosed(session)) return false;
   const primary = session.session_state.presentation.primary;
   return primary?.key === "launch_failed"
+    || primary?.key === "provider_error"
     || (primary?.key === "ended" && primary.tone === "blocked");
 }
 

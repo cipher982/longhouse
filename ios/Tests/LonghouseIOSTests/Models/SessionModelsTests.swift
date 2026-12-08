@@ -389,6 +389,7 @@ struct SessionModelsTests {
         for (key, label) in [
             ("ended", "Run failed"),
             ("launch_failed", "Launch failed"),
+            ("provider_error", "Usage limit reached"),
         ] {
             let failed = makeSessionStateFacts(
                 activity: "unknown",

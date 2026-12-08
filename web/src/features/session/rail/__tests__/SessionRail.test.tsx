@@ -708,6 +708,22 @@ describe("rail rows follow the Timeline's tiers", () => {
     expect(railStatusFlag(byId.get("unread-failed")!)).toBe("Failed");
     expect(railStatusFlag(byId.get("stalled")!)).toBeNull();
   });
+
+  it("names what the provider failed on instead of a bare Run failed", () => {
+    const outOfCredits = card("credits", {}, { activity: "quiescent", mode: "console" });
+    outOfCredits.head.session_state.run = { lifecycle: "ended", end_reason: "provider_quota_exceeded" };
+    outOfCredits.head.session_state.presentation.primary = {
+      key: "provider_error",
+      label: "Usage limit reached",
+      tone: "blocked",
+      observed_at: "2026-10-06T11:00:00Z",
+    };
+
+    const [row] = buildRailRows([outOfCredits], Date.parse("2026-10-06T12:30:00Z"), null);
+
+    expect(railStatusFlag(row)).toBe("Failed");
+    expect(row.stateText).not.toBe("Run failed");
+  });
   it("reads a listed session from its card whether or not it is open", () => {
     // The flame used to follow selection: the open row took the page's words
     // while every other row showed the list's copy.

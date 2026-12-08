@@ -148,9 +148,22 @@ def input_receipts_from_rows(receipts: object) -> list[dict[str, Any]]:
                 "event_id": receipt.get("durable_event_id"),
                 "turn_state": receipt.get("turn_state"),
                 "attachment_count": int(receipt.get("attachment_count") or 0),
+                # Internal to the workspace projection (a failed turn's notice
+                # row); served_input_receipts drops them.
+                "id": receipt.get("id"),
+                "error_json": receipt.get("error_json"),
+                "updated_at": receipt.get("updated_at"),
             }
         )
     return projected
+
+
+_INTERNAL_RECEIPT_KEYS = frozenset({"id", "error_json", "updated_at"})
+
+
+def served_input_receipts(receipts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Receipts as a session read serves them, without the fields only the projection reads."""
+    return [{key: value for key, value in receipt.items() if key not in _INTERNAL_RECEIPT_KEYS} for receipt in receipts]
 
 
 def input_origins_by_event(

@@ -8,6 +8,7 @@ the event the turn finished on and serves `last_turn` on the session.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -1772,3 +1773,77 @@ def test_tool_presentation_formats_checklist_tool_summaries():
     assert extract_derived_tool_intent("TaskCreate", {"subject": "Ship web dock"}) == "Add: Ship web dock"
     assert extract_derived_tool_intent("TaskUpdate", {"taskId": "2", "status": "in_progress"}) == "#2 → in_progress"
     assert extract_derived_tool_intent("todo", {"op": "done", "task": "Read code"}) == "✓ Read code"
+
+
+def _failed_console_envelope(*, facts):
+    from zerg.services.session_input_links import input_receipts_from_rows
+
+    session_id = uuid4()
+    session = SimpleNamespace(
+        provider="codex",
+        runtime_display=SimpleNamespace(lifecycle="open"),
+        capabilities=SimpleNamespace(live_control_available=True, can_start_turn=True),
+        model_dump=lambda mode: {"id": str(session_id)},
+    )
+    t0 = datetime(2026, 12, 8, 2, 0, 0, tzinfo=UTC)
+    events = [_event("u-1", "user", t0)]
+    receipts = input_receipts_from_rows(
+        [
+            {
+                "id": "r-1",
+                "intent": "auto",
+                "status": "delivered",
+                "text": "hi",
+                "created_at": t0.isoformat(),
+                "updated_at": (t0 + timedelta(seconds=4)).isoformat(),
+                "turn_state": "failed",
+                "error_json": json.dumps(
+                    {
+                        "code": "provider_quota_exceeded",
+                        "message": "run_failed: Codex turn ended with status failed: You exceeded your current quota.",
+                    }
+                ),
+            }
+        ]
+    )
+    envelope = _workspace_envelope(
+        owner_id=7,
+        session_id=session_id,
+        session=session,
+        session_commit_seq="3",
+        branch_mode="head",
+        anchor="tail",
+        cursor=None,
+        storage={"commit_seq": "3", "session": {"updated_at": t0.isoformat()}},
+        page={"events": events, "total": 1, "generation_id": "g1", "next_cursor": None},
+        receipts=receipts,
+        facts=facts(t0),
+    )
+    return envelope
+
+
+def test_a_console_turn_the_provider_failed_shows_its_words_on_the_timeline_once():
+    """Codex reports an out-of-credits turn only on the wire; the timeline still says so, in its words."""
+
+    envelope = _failed_console_envelope(facts=lambda t0: [])
+    notices = [item["event"] for item in envelope["projection"]["items"] if (item.get("event") or {}).get("api_error")]
+    assert [notice["id"] for notice in notices] == ["receipt:r-1:failure"]
+    assert notices[0]["role"] == "system"
+    assert notices[0]["content_text"] == "Usage limit reached: You exceeded your current quota."
+    assert notices[0]["api_error"]["failure_class"] == "quota"
+    # The projection's own fields never reach the served receipt.
+    assert set(envelope["session"]["input_receipts"][0]) & {"id", "error_json", "updated_at"} == set()
+
+    # A provider that wrote the error into its transcript already shows it.
+    envelope = _failed_console_envelope(
+        facts=lambda t0: [
+            {
+                "kind": "step.api_error",
+                "at": t0 + timedelta(seconds=3),
+                "source_position": 2,
+                "payload": {"error": "You exceeded your current quota."},
+            }
+        ]
+    )
+    notices = [item["event"] for item in envelope["projection"]["items"] if (item.get("event") or {}).get("api_error")]
+    assert [notice["id"] for notice in notices] == ["fact:api_error:2"]

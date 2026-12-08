@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from dataclasses import replace
-import dataclasses
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
@@ -15,9 +15,9 @@ os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("TESTING", "1")
 
 from zerg.machine_evidence import canonical_evidence_hash
+from zerg.provider_contract.managed_provider_contracts import managed_provider_names
 from zerg.services.agents.kernel_capabilities import KernelSessionCapabilities
 from zerg.services.console_control_projection import project_console_control
-from zerg.provider_contract.managed_provider_contracts import managed_provider_names
 from zerg.services.session_liveness_facts import ActivityObservation
 from zerg.services.session_liveness_facts import ControlObservation
 from zerg.services.session_liveness_facts import HostObservation
@@ -26,13 +26,13 @@ from zerg.services.session_liveness_facts import PhaseObservation
 from zerg.services.session_liveness_facts import ProcessObservation
 from zerg.services.session_liveness_facts import SessionLivenessFacts
 from zerg.services.session_runtime import SessionRuntimeView
+from zerg.services.session_state_contract import SessionDelegationFacts
+from zerg.services.session_state_contract import SessionDelegationTaskResponse
 from zerg.services.session_state_contract import SessionHostFacts
 from zerg.services.session_state_contract import build_archive_session_state_facts
 from zerg.services.session_state_contract import build_session_state_facts
 from zerg.services.session_state_contract import project_transcript_facts
 from zerg.services.session_state_facts_projector import project_served_session_state_facts
-from zerg.services.session_state_contract import SessionDelegationFacts
-from zerg.services.session_state_contract import SessionDelegationTaskResponse
 from zerg.services.session_views import build_compat_runtime_display_response
 
 NOW = datetime(2026, 7, 11, 18, 0, tzinfo=timezone.utc)
@@ -2042,3 +2042,116 @@ def test_work_reported_after_done_keeps_a_console_session_open_between_reports(r
         )
         == expected
     )
+
+
+@pytest.mark.parametrize(
+    ("terminal_reason", "label"),
+    [
+        ("provider_quota_exceeded", "Usage limit reached"),
+        ("provider_rate_limited", "Rate limited"),
+        ("provider_model_unavailable", "Model unavailable"),
+        ("provider_unavailable", "Provider unavailable"),
+        ("provider_unreachable", "Provider unreachable"),
+        ("provider_crashed", "Provider crashed"),
+        ("provider_error", "Provider error"),
+    ],
+)
+def test_a_run_ended_by_a_provider_failure_says_which(terminal_reason, label):
+    """2026-12-08: a Codex Console turn with no credits read as finished. It must read as the failure it was."""
+
+    facts = _facts(
+        runtime=_runtime(phase=None, confidence="stale", terminal_state="run_failed", terminal_reason=terminal_reason),
+        session=_session(ended_at=NOW - timedelta(seconds=2)),
+    )
+
+    assert facts.presentation.primary is not None
+    assert (facts.presentation.primary.key, facts.presentation.primary.label, facts.presentation.primary.tone) == (
+        "provider_error",
+        label,
+        "blocked",
+    )
+
+
+def _fact(kind: str, at: datetime, position: int, **payload):
+    return {"kind": kind, "at": at.isoformat(), "source_position": position, "payload": payload}
+
+
+def test_the_transcript_newest_failed_step_is_the_provider_failure():
+    from zerg.services.session_state_facts_projector import project_provider_failure
+
+    failed = _fact("step.api_error", NOW - timedelta(seconds=5), 9, error="insufficient_quota: You exceeded your current quota")
+    earlier_usage = _fact("step.usage", NOW - timedelta(seconds=60), 3, output_tokens=4)
+    asked = NOW - timedelta(seconds=8)
+    failure = project_provider_failure([earlier_usage, failed], turn_started_at=asked, last_user_input_at=asked)
+    assert failure is not None and failure.failure_class == "quota"
+
+    # A step that succeeded after it clears it.
+    later_usage = _fact("step.usage", NOW - timedelta(seconds=1), 12, output_tokens=4)
+    assert project_provider_failure([failed, later_usage], turn_started_at=None, last_user_input_at=None) is None
+    # So does a newer message, typed in the terminal (providers that report no usage: OpenCode)...
+    assert project_provider_failure([failed], turn_started_at=NOW - timedelta(seconds=2), last_user_input_at=None) is None
+    # ...or sent from Longhouse, whose clock may run a little ahead of the provider's.
+    assert project_provider_failure([failed], turn_started_at=asked, last_user_input_at=NOW + timedelta(seconds=1)) is None
+    assert project_provider_failure([failed], turn_started_at=asked, last_user_input_at=NOW - timedelta(seconds=3)) is not None
+    assert project_provider_failure([earlier_usage], turn_started_at=None, last_user_input_at=None) is None
+
+
+def test_a_helm_provider_left_on_a_failure_reads_as_it_not_idle():
+    from zerg.services.session_state_contract import ProviderFailureFacts
+    from zerg.services.session_state_contract import _primary
+
+    facts = _facts(runtime=_runtime(phase="idle", confidence="live"))
+    primary = _primary(
+        mode=facts.mode,
+        disposition=facts.disposition,
+        launch=facts.launch,
+        run=facts.run,
+        activity=facts.activity,
+        delegation=facts.delegation,
+        control=facts.control,
+        interaction=None,
+        transcript=facts.transcript,
+        provider_failure=ProviderFailureFacts(failure_class="rate_limit", observed_at=NOW),
+    )
+    assert primary is not None and (primary.key, primary.label, primary.tone) == ("provider_error", "Rate limited", "blocked")
+    auth = _primary(
+        mode=facts.mode,
+        disposition=facts.disposition,
+        launch=facts.launch,
+        run=facts.run,
+        activity=facts.activity,
+        delegation=facts.delegation,
+        control=facts.control,
+        interaction=None,
+        transcript=facts.transcript,
+        provider_failure=ProviderFailureFacts(failure_class="auth", observed_at=NOW),
+    )
+    assert auth is not None and auth.key == "provider_auth_required"
+
+
+def test_a_turn_whose_requests_keep_failing_reads_as_the_failure_not_thinking():
+    """Antigravity retries an exhausted quota nine times inside one open turn; that turn is not thinking."""
+
+    from zerg.services.session_state_contract import ProviderFailureFacts
+    from zerg.services.session_state_contract import _primary
+
+    facts = _facts(runtime=_runtime(phase="thinking", confidence="live"))
+    assert facts.activity.state == "thinking"
+
+    def primary_with(failure):
+        return _primary(
+            mode=facts.mode,
+            disposition=facts.disposition,
+            launch=facts.launch,
+            run=facts.run,
+            activity=facts.activity,
+            delegation=facts.delegation,
+            control=facts.control,
+            interaction=None,
+            transcript=facts.transcript,
+            provider_failure=failure,
+        )
+
+    retrying = primary_with(ProviderFailureFacts(failure_class="quota", observed_at=NOW))
+    assert retrying is not None and (retrying.key, retrying.label) == ("provider_error", "Usage limit reached")
+    assert primary_with(None).key == "thinking"

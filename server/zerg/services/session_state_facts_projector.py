@@ -40,6 +40,7 @@ from zerg.services.session_runtime import RUN_END_TERMINAL_STATES
 from zerg.services.session_runtime import RUN_TERMINAL_STATES
 from zerg.services.session_state_contract import STATE_CONTRACT_VERSION
 from zerg.services.session_state_contract import TERMINAL_DELEGATION_STATUSES
+from zerg.services.session_state_contract import ProviderFailureFacts
 from zerg.services.session_state_contract import SessionActionAvailability
 from zerg.services.session_state_contract import SessionActivityFacts
 from zerg.services.session_state_contract import SessionControlActions
@@ -336,6 +337,12 @@ def project_served_session_state_facts(
         )
     delegation = _with_transcript_background_tasks(delegation, catalog_facts=catalog_facts, control=control, now=normalized_now)
     delegation = _with_active_child_sessions(delegation, catalog_facts=catalog_facts, now=normalized_now)
+    turn = project_turn_facts(
+        catalog.get("turn_state"),
+        activity_state=activity.state,
+        latest_run=catalog_facts.get("latest_run"),
+        latest_console_turn=catalog_facts.get("latest_console_turn"),
+    )
     return assemble_session_state_facts(
         mode=served_mode,
         disposition=shadow.disposition,
@@ -353,12 +360,63 @@ def project_served_session_state_facts(
         last_read_at=_optional_wire_datetime(catalog.get("last_read_at"), "catalog.last_read_at"),
         done_at=_optional_wire_datetime(catalog.get("done_at"), "catalog.done_at"),
         last_user_input_at=_optional_wire_datetime(catalog.get("last_user_input_at"), "catalog.last_user_input_at"),
-        turn=project_turn_facts(
-            catalog.get("turn_state"),
-            activity_state=activity.state,
-            latest_run=catalog_facts.get("latest_run"),
-            latest_console_turn=catalog_facts.get("latest_console_turn"),
+        turn=turn,
+        provider_failure=project_provider_failure(
+            catalog_facts.get("provider_facts"),
+            turn_started_at=turn.started_at,
+            last_user_input_at=_optional_wire_datetime(catalog.get("last_user_input_at"), "catalog.last_user_input_at"),
         ),
+    )
+
+
+# A Longhouse send is stamped by the server's clock and a failure by the
+# provider's machine; this much skew never clears a failure the provider
+# reported for that very send.
+_SEND_CLOCK_SKEW = timedelta(seconds=5)
+
+
+def project_provider_failure(
+    provider_facts: object,
+    *,
+    turn_started_at: datetime | None,
+    last_user_input_at: datetime | None,
+) -> ProviderFailureFacts | None:
+    """The provider failure the session is left on, read from its transcript facts.
+
+    The newest `step.api_error` counts until something happens after it: a
+    successful model step (`step.usage`), or a newer message (typed in the
+    terminal, which the transcript dates, or sent from Longhouse) that starts
+    another turn. If that turn fails too, its own error is the newer one. A
+    provider that stays open after a failure (a Helm TUI, a Shadow session)
+    reports no run end, so this is the only record that the last thing it did
+    was fail.
+    """
+
+    from zerg.services.provider_failure import classify_provider_failure
+
+    facts = provider_facts_from_rows(provider_facts)
+
+    def newest(kind: str) -> dict[str, Any] | None:
+        matching = [fact for fact in facts if fact["kind"] == kind]
+        return max(matching, key=lambda fact: (fact["at"], fact.get("source_position") or 0), default=None)
+
+    error = newest("step.api_error")
+    if error is None:
+        return None
+    usage = newest("step.usage")
+    if usage is not None and (usage["at"], usage.get("source_position") or 0) > (error["at"], error.get("source_position") or 0):
+        return None
+    newer_input = [
+        _aware(turn_started_at, "turn_started_at") if turn_started_at is not None else None,
+        _aware(last_user_input_at, "last_user_input_at") - _SEND_CLOCK_SKEW if last_user_input_at is not None else None,
+    ]
+    if any(at is not None and at > error["at"] for at in newer_input):
+        return None
+    payload = error.get("payload") or {}
+    words = " ".join(str(payload.get(key) or "") for key in ("error", "details", "error_type", "code"))
+    return ProviderFailureFacts(
+        failure_class=classify_provider_failure(words, status_code=payload.get("status_code")),
+        observed_at=error["at"],
     )
 
 

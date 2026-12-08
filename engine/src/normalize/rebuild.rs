@@ -235,6 +235,7 @@ pub(crate) fn rebuild_opencode_envelope(
         .iter()
         .zip(&parse.line_ordinals)
         .map(|(line, ordinal)| (line.source_offset, *ordinal))
+        .chain(parse.fact_ordinals.iter().copied())
         .collect();
     let mut render_records = super::render::opencode_render_records_for_range(
         &parse.result,

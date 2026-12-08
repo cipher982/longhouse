@@ -18,6 +18,8 @@ from __future__ import annotations
 import re
 
 from zerg.generated.provider_brands import provider_display_name
+from zerg.services.provider_failure import failure_class_of_code
+from zerg.services.provider_failure import failure_sentence
 
 _CODE = re.compile(r"^([a-z][a-z0-9_]{2,63})(?::\s*(.*))?$", re.DOTALL)
 # An engine steer refusal: "<Provider> Console turn <run> did not take the steer: <reason>".
@@ -76,9 +78,18 @@ def input_failure_code(raw: object) -> str | None:
     return _ALIASES.get(code, code)
 
 
-def input_failure_sentence(code: object, *, provider: object = None) -> str:
-    """One plain sentence for a send or steer that did not work: what happened, then what to do."""
+def input_failure_sentence(code: object, *, provider: object = None, detail: object = None) -> str:
+    """One plain sentence for a send or steer that did not work: what happened, then what to do.
 
+    A turn the provider itself failed (credits, rate limit, model, outage,
+    network, crash) ends with the provider's own words from ``detail``.
+    """
+
+    failure_class = failure_class_of_code(code)
+    if failure_class is not None and failure_class != "auth":
+        return failure_sentence(failure_class, provider=provider, detail=detail)
+    if str(code or "") == "run_failed":
+        return failure_sentence("other", provider=provider, detail=detail)
     key = _ALIASES.get(str(code or ""), str(code or ""))
     agent = provider_display_name(provider, fallback="The agent") if provider else "The agent"
     sentences = {
@@ -133,4 +144,6 @@ def input_failure_message(raw: object, *, provider: object = None) -> str | None
 
     if not str(raw or "").strip():
         return None
-    return input_failure_sentence(input_failure_code(raw), provider=provider)
+    match = _CODE.match(" ".join(str(raw).split()))
+    detail = match.group(2) if match else raw
+    return input_failure_sentence(input_failure_code(raw), provider=provider, detail=detail)

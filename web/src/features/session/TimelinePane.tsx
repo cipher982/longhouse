@@ -178,7 +178,9 @@ function tier3ItemLabel(item: TimelineItem): string | null {
       return "Waiting on agents";
     }
     if (item.event.api_error) {
-      return "Retried API error";
+      const headline = item.event.api_error.headline?.trim();
+      if (headline) return headline;
+      return item.event.api_error.retry_attempt != null ? "Retried API error" : "API error";
     }
   }
   return null;
