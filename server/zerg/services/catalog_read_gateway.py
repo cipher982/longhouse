@@ -54,11 +54,18 @@ _SHADOW_STATE_ATTEMPT_SECONDS = 1.0
 _TITLE_HEALTH_DEADLINE_SECONDS = 4.25
 _TITLE_HEALTH_ATTEMPT_SECONDS = 2.0
 
+# Model history reads up to 20 usage facts from each provider's 100 newest
+# sessions: 0.5-0.75 s warm on david010. Clients keep the answer and refresh
+# it in the background, so a slower read costs nothing visible, while the
+# 1 s workspace attempt turned ordinary contention into a missing history.
+_MODEL_HISTORY_DEADLINE_SECONDS = 4.25
+_MODEL_HISTORY_ATTEMPT_SECONDS = 3.0
+
 _READ_BUDGETS = {
     "session.read.v2": (_SESSION_SNAPSHOT_DEADLINE_SECONDS, _SESSION_SNAPSHOT_ATTEMPT_SECONDS),
     "session.read.batch.v2": (_SESSION_SNAPSHOT_DEADLINE_SECONDS, _SESSION_SNAPSHOT_ATTEMPT_SECONDS),
     "machine.workspace.list.v2": (_WORKSPACE_DEADLINE_SECONDS, _WORKSPACE_ATTEMPT_SECONDS),
-    "machine.models.list.v2": (_WORKSPACE_DEADLINE_SECONDS, _WORKSPACE_ATTEMPT_SECONDS),
+    "machine.models.list.v2": (_MODEL_HISTORY_DEADLINE_SECONDS, _MODEL_HISTORY_ATTEMPT_SECONDS),
     "session.provider_recency.list.v2": (_WORKSPACE_DEADLINE_SECONDS, _WORKSPACE_ATTEMPT_SECONDS),
     "session.timeline.list.v2": (_TIMELINE_DEADLINE_SECONDS, _TIMELINE_ATTEMPT_SECONDS),
     # The same candidate statement as the timeline, aggregated instead of paged.

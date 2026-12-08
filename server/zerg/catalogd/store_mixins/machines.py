@@ -66,7 +66,7 @@ HEARTBEAT_PRUNE_BATCH = 500
 
 # Recent sessions searched for usage facts; a model last used further back
 # than this many sessions is not "recent" for a picker.
-_MODEL_HISTORY_SESSION_CAP = 200
+_MODEL_HISTORY_SESSION_CAP = 100
 # Usage facts read per session, newest first. A Claude session writes one per
 # step, so reading all of them parsed 76k JSON payloads on david010 (3.2 s) and
 # the picker timed out. The newest few still catch a mid-session model switch.
