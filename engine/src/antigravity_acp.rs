@@ -18,8 +18,11 @@
 //! Two upstream quirks shape turn-end detection (observed on agy 1.5.9):
 //!
 //! * a model or quota error arrives as an ordinary `agent_message_chunk`
-//!   (`"\n⚠ agent executor error: ..."`) and a `stopReason: end_turn` result
-//!   with no `usage`; it is a failed turn, never a completion;
+//!   (`"\n⚠ agent executor error: ..."`; on 1.5.6 a request the vendor refused
+//!   outright says only `"\n⚠ Agent execution terminated due to error.\n"`)
+//!   and a `stopReason: end_turn` result with no `usage`; it is a failed turn,
+//!   never a completion. The vendor's own words are then read from agy's
+//!   conversation database (`antigravity_step_errors`);
 //! * a second `session/prompt` sent while the first is running makes the first
 //!   prompt's RPC return `end_turn` at once while the turn continues, so a
 //!   turn ends when every prompt issued has a reply, not when the first does.
@@ -104,8 +107,13 @@ const CLOSE_DEADLINE: Duration = Duration::from_secs(2);
 /// reply; this only covers filesystem lag.
 const TRANSCRIPT_WAIT: Duration = Duration::from_secs(3);
 
-/// Marker agy puts at the start of an error it reports as agent text.
-const EXECUTOR_ERROR_MARKER: &str = "\u{26a0} agent executor error";
+/// Markers agy puts at the start of an error it reports as agent text: the
+/// error itself (1.5.9), or only that the turn ended on one (1.5.6, a request
+/// the vendor refused outright).
+const EXECUTOR_ERROR_MARKERS: [&str; 2] = [
+    "\u{26a0} agent executor error",
+    "\u{26a0} Agent execution terminated due to error",
+];
 
 #[derive(Clone, Debug)]
 pub struct AntigravityAcpRunConfig {
@@ -1275,7 +1283,11 @@ impl AcpStream {
                 if text.is_empty() {
                     return;
                 }
-                if text.trim_start().starts_with(EXECUTOR_ERROR_MARKER) {
+                let trimmed = text.trim_start();
+                if EXECUTOR_ERROR_MARKERS
+                    .iter()
+                    .any(|marker| trimmed.starts_with(marker))
+                {
                     let held = self.executor_error.get_or_insert_with(String::new);
                     held.push_str(text);
                 }
@@ -1787,6 +1799,16 @@ async fn finish_turn(
         .session_id
         .clone()
         .or_else(|| claim_session(&sink.run_id));
+    // Read before the close: agy's conversation database is readable only
+    // while agy holds it open.
+    let verdict = match verdict {
+        Verdict::Failed(message)
+            if stream.executor_error.as_deref().map(str::trim) == Some(message.as_str()) =>
+        {
+            Verdict::Failed(executor_failure_words(&message, session.as_deref()))
+        }
+        other => other,
+    };
     if !process_gone && !matches!(verdict, Verdict::Cancelled) {
         if let Some(session) = session.as_deref() {
             let closed = rpc_call(
@@ -1851,6 +1873,26 @@ async fn finish_turn(
             sink.post_terminal("run_failed", exit_code, detail).await
         }
         Verdict::Pending => unreachable!("finish_turn is called with a decided verdict"),
+    }
+}
+
+/// The words a turn agy ended on an error is reported with: agy's own account
+/// from its conversation database when it kept one, else the text agy sent when
+/// that says more than that an error happened, else
+/// [`UNSPECIFIED_FAILURE`](crate::antigravity_step_errors::UNSPECIFIED_FAILURE).
+/// Never empty, so the turn reads as failed with something to show.
+fn executor_failure_words(sent: &str, conversation: Option<&str>) -> String {
+    use crate::antigravity_step_errors as step_errors;
+    if let Some(failure) = conversation.and_then(|conversation| {
+        step_errors::store_root().and_then(|root| step_errors::turn_failure(&root, conversation))
+    }) {
+        return failure.error;
+    }
+    let said = sent.trim().trim_start_matches('\u{26a0}').trim();
+    if said.is_empty() || said.starts_with("Agent execution terminated due to error") {
+        step_errors::UNSPECIFIED_FAILURE.to_string()
+    } else {
+        sent.trim().to_string()
     }
 }
 
@@ -3276,6 +3318,52 @@ mod tests {
     }
 
     #[test]
+    fn agy_1_5_6s_bare_termination_chunk_is_a_failed_turn_too() {
+        let mut stream = AcpStream::new("run");
+        stream.apply_lines(&[
+            update(
+                "agent_message_chunk",
+                json!({"content": {"type": "text", "text": "\n\u{26a0} Agent execution terminated due to error.\n"}}),
+            ),
+            reply(FIRST_PROMPT_ID, "end_turn", false),
+        ]);
+        assert!(matches!(
+            stream.verdict(&[FIRST_PROMPT_ID], false),
+            Verdict::Failed(_)
+        ));
+    }
+
+    #[test]
+    fn failure_words_come_from_agys_database_then_its_text_then_a_plain_statement() {
+        use crate::antigravity_step_errors::tests::{add_step, error_payload, make_db};
+        let home = tempfile::tempdir().unwrap();
+        temp_env::with_var("HOME", Some(home.path()), || {
+            let bare = "\u{26a0} Agent execution terminated due to error.";
+            assert_eq!(
+                executor_failure_words(bare, Some("c1")),
+                crate::antigravity_step_errors::UNSPECIFIED_FAILURE
+            );
+            let detailed = "\u{26a0} agent executor error: generating and executing: Error 429";
+            assert_eq!(executor_failure_words(detailed, None), detailed);
+            let db = home
+                .path()
+                .join(".gemini/antigravity-cli/conversations/c1.db");
+            let conn = make_db(&db);
+            add_step(&conn, 0, 14, b"");
+            add_step(
+                &conn,
+                1,
+                17,
+                &error_payload("Error 400, Message: Incorrect API key provided.", 400, 1),
+            );
+            assert_eq!(
+                executor_failure_words(bare, Some("c1")),
+                "Error 400, Message: Incorrect API key provided."
+            );
+        });
+    }
+
+    #[test]
     fn a_reply_that_merely_quotes_the_error_marker_with_usage_still_completes() {
         let mut stream = AcpStream::new("run");
         stream.apply_lines(&[
@@ -3623,6 +3711,11 @@ while True:
                 log(follow)
         elif scenario == "error":
             chunk(sid, "\n⚠ agent executor error: generating and executing: Error 429")
+            finish(mid, usage=False)
+            continue
+        elif scenario == "refused":
+            # agy 1.5.6 on a request the vendor refused outright (HTTP 400/404).
+            chunk(sid, "\n⚠ Agent execution terminated due to error.\n")
             finish(mid, usage=False)
             continue
         elif scenario == "exit":
@@ -4216,6 +4309,52 @@ while True:
                 "{terminal}"
             );
             wait_group_exit(summary.process_group_id).await;
+            crate::console_lifecycle::stop_test_monitor(&summary.launch_id).await;
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_request_fails_the_turn_in_the_words_agy_kept_in_its_database() {
+        use crate::antigravity_step_errors::tests::{add_step, error_payload, make_db};
+        with_fake_agy(|root, _db, fake| async move {
+            let terminal_detail = |run_id: &str| {
+                read_outbox_events(&crate::config::get_agent_runtime_events_outbox_dir().unwrap())
+                    .into_iter()
+                    .find(|event| event["run_id"] == run_id && event["kind"] == "terminal_signal")
+                    .expect("a terminal event")["payload"]["stderr_tail"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            };
+            // Nothing recorded: the turn still fails, with a plain statement.
+            let summary = start_fake_turn(&root, &fake, "refused", None, vec![], None)
+                .await
+                .unwrap();
+            let claim = wait_terminal(&summary.run_id).await;
+            assert_eq!(claim.result.unwrap()["terminal_state"], "run_failed");
+            assert_eq!(
+                terminal_detail(&summary.run_id),
+                crate::antigravity_step_errors::UNSPECIFIED_FAILURE
+            );
+            crate::console_lifecycle::stop_test_monitor(&summary.launch_id).await;
+
+            // agy kept the refusal: its words are the failure's.
+            let id = Uuid::new_v4().to_string();
+            let words = "agent executor error: generating and executing: Error 400, Message: Incorrect API key provided.";
+            let db = PathBuf::from(std::env::var_os("HOME").unwrap())
+                .join(".gemini/antigravity-cli/conversations")
+                .join(format!("{id}.db"));
+            let conn = make_db(&db);
+            add_step(&conn, 0, 14, b"");
+            add_step(&conn, 1, 17, &error_payload(words, 400, 1));
+            let summary = start_fake_turn(&root, &fake, "refused", Some(id), vec![], None)
+                .await
+                .unwrap();
+            let claim = wait_terminal(&summary.run_id).await;
+            assert_eq!(claim.result.unwrap()["terminal_state"], "run_failed");
+            assert_eq!(terminal_detail(&summary.run_id), words);
+            drop(conn);
             crate::console_lifecycle::stop_test_monitor(&summary.launch_id).await;
         });
     }

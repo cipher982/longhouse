@@ -221,14 +221,14 @@ fn read_varint(bytes: &[u8], at: &mut usize) -> Result<u64, Surprise> {
     }
 }
 
-enum Wire<'a> {
+pub(crate) enum Wire<'a> {
     Varint(u64),
     Bytes(&'a [u8]),
     Other,
 }
 
 /// Walk the top-level fields of one message, in order.
-fn fields(bytes: &[u8]) -> Result<Vec<(u64, Wire<'_>)>, Surprise> {
+pub(crate) fn fields(bytes: &[u8]) -> Result<Vec<(u64, Wire<'_>)>, Surprise> {
     let mut out = Vec::new();
     let mut at = 0usize;
     while at < bytes.len() {
@@ -545,7 +545,7 @@ impl ToolWatch {
 // --- the database ---------------------------------------------------------
 
 /// Open the conversation database read-only, or say why not yet.
-fn open_read_only(db: &Path) -> Result<Option<Connection>, String> {
+pub(crate) fn open_read_only(db: &Path) -> Result<Option<Connection>, String> {
     let wal = sidecar(db, "-wal");
     let shm = sidecar(db, "-shm");
     // A read-only open of a WAL database whose sidecars are missing would
@@ -566,19 +566,19 @@ fn open_read_only(db: &Path) -> Result<Option<Connection>, String> {
     Ok(Some(conn))
 }
 
-fn sidecar(db: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn sidecar(db: &Path, suffix: &str) -> PathBuf {
     let mut name = db.as_os_str().to_os_string();
     name.push(suffix);
     PathBuf::from(name)
 }
 
 /// Size and modification time of a `-wal` file; `None` while it does not exist.
-type WalMark = (u64, std::time::SystemTime);
+pub(crate) type WalMark = (u64, std::time::SystemTime);
 
 /// One `stat`, no read: SQLite appends every committed change to the WAL (or
 /// rewrites it from the start after a checkpoint), so either the size or the
 /// modification time differs after any write. A reader never changes it.
-fn wal_mark(wal: &Path) -> Option<WalMark> {
+pub(crate) fn wal_mark(wal: &Path) -> Option<WalMark> {
     let meta = std::fs::metadata(wal).ok()?;
     Some((meta.len(), meta.modified().ok()?))
 }
