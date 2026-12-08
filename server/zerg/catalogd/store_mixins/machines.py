@@ -776,12 +776,10 @@ class MachinesMixin:
             # provider -> [(model, last_used_at, device_id)] from both records.
             used: dict[str, list[tuple[str, datetime, str]]] = {}
             if device_id in owner_device_ids:
+                # A covering scan of the provider index; each provider's own
+                # query below applies the owner's devices.
                 providers = sorted(
-                    str(row.provider)
-                    for row in connection.execute(
-                        select(catalog.c.provider).where(catalog.c.device_id.in_(owner_device_ids)).distinct()
-                    ).all()
-                    if row.provider
+                    str(row.provider) for row in connection.execute(select(catalog.c.provider).distinct()).all() if row.provider
                 )
                 model_expr = func.json_extract(facts.c.payload_json, "$.model")
                 for provider in providers:
