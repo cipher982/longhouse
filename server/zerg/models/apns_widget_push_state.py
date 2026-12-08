@@ -8,6 +8,7 @@ from sqlalchemy import String
 from sqlalchemy.sql import func
 
 from zerg.database import Base
+from zerg.models import user as _users_table  # noqa: F401 - registers the users table this module's ForeignKey names
 
 
 class APNSWidgetPushState(Base):

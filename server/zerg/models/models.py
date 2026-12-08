@@ -11,6 +11,7 @@ from sqlalchemy.sql import func
 
 # Local helpers / enums
 from zerg.database import Base
+from zerg.models import user as _users_table  # noqa: F401 - registers the users table this module's ForeignKey names
 
 from .user import User  # noqa: E402, F401
 

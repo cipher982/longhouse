@@ -9,6 +9,7 @@ from sqlalchemy import String
 from sqlalchemy import UniqueConstraint
 from sqlalchemy.sql import func
 
+from zerg.models import user as _users_table  # noqa: F401 - registers the users table this module's ForeignKey names
 from zerg.models.agents import AgentsBase
 
 
