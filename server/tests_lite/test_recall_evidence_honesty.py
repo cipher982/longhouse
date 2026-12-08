@@ -438,3 +438,34 @@ def test_recall_lexical_query_drops_function_words_but_keeps_exact_requests():
     assert agents_search.recall_lexical_query("SESSION_CHAT_BACKEND") == "SESSION_CHAT_BACKEND"
     assert agents_search.recall_lexical_query('"how do I"') == '"how do I"'
     assert agents_search.recall_lexical_query("what is this") == "what is this"
+
+
+@pytest.mark.asyncio
+async def test_search_unavailable_tells_the_caller_when_to_retry(monkeypatch):
+    """While searchd restarts recall has nothing to return. It stays a 503, never
+    an empty page that reads as "no match", and says when to ask again."""
+
+    from fastapi import HTTPException
+
+    from zerg.catalogd.client import CatalogUnavailable
+
+    monkeypatch.setattr(agents_search, "get_searchd_client", lambda: None)
+    with pytest.raises(HTTPException) as missing:
+        await agents_search.search_storage_v2_rows(
+            owner_id=1, query="x", project=None, provider=None, environment=None, days_back=None, limit=5
+        )
+    assert missing.value.status_code == 503
+    assert missing.value.headers == {"Retry-After": "5"}
+
+    class Restarting:
+        async def call(self, *_args, **_kwargs):
+            raise CatalogUnavailable("catalogd unavailable for search.query.v2")
+
+    monkeypatch.setattr(agents_search, "get_searchd_client", lambda: Restarting())
+    with pytest.raises(HTTPException) as restarting:
+        await agents_search.search_storage_v2_rows(
+            owner_id=1, query="x", project=None, provider=None, environment=None, days_back=None, limit=5
+        )
+    assert restarting.value.status_code == 503
+    assert restarting.value.detail["code"] == "search_unavailable"
+    assert restarting.value.headers == {"Retry-After": "5"}

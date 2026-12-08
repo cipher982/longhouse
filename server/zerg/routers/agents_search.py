@@ -231,6 +231,13 @@ class _ProjectorStoreBindingPayload(BaseModel):
         return self
 
 
+# searchd restarts with every deploy and answers again within seconds
+# (david010, 2026-12-08: four 503s over 12 s). Recall has no results to give
+# meanwhile, and an empty page would read as "no match", so it stays a 503
+# that tells the caller when to ask again.
+SEARCH_UNAVAILABLE_HEADERS = {"Retry-After": "5"}
+
+
 class _ProjectorCoveragePayload(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -420,6 +427,7 @@ async def search_storage_v2_rows(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "search_unavailable", "message": "The derived search index is unavailable."},
+            headers=SEARCH_UNAVAILABLE_HEADERS,
         )
     now = datetime.now(timezone.utc)
     window_start_us = None if days_back is None else int((now - timedelta(days=days_back)).timestamp() * 1_000_000)
@@ -475,6 +483,7 @@ async def search_storage_v2_rows(
                 "message": "The derived search index is unavailable.",
                 "reason": reason,
             },
+            headers=SEARCH_UNAVAILABLE_HEADERS,
         ) from exc
     transcript_rows = [row for row in (result.get("results") or []) if isinstance(row, dict)]
     if result.get("walk_stop") == "deadline" and degraded is not None:
@@ -586,6 +595,7 @@ async def search_storage_v2_context(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "search_unavailable", "message": "The derived search index is unavailable."},
+            headers=SEARCH_UNAVAILABLE_HEADERS,
         )
     try:
         result = await search.call(

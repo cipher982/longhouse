@@ -132,9 +132,7 @@ class Report:
         answerable = self._answerable()
         if not answerable:
             return 0.0
-        hits = sum(
-            1 for r in answerable if (rank := r.gold_rank()) is not None and rank <= k
-        )
+        hits = sum(1 for r in answerable if (rank := r.gold_rank()) is not None and rank <= k)
         return hits / len(answerable)
 
     def false_negative_rate(self) -> float:
@@ -149,9 +147,7 @@ class Report:
     def correct_abstention_rate(self) -> float:
         """Absent queries where retrieval returned nothing, rather than something plausible."""
 
-        absent = [
-            r for r in self.results if not r.query.expects_evidence and not r.error
-        ]
+        absent = [r for r in self.results if not r.query.expects_evidence and not r.error]
         if not absent:
             return 0.0
         return sum(1 for r in absent if not r.returned) / len(absent)
@@ -165,11 +161,7 @@ class Report:
             if category == "absent":
                 good = sum(1 for r in results if not r.error and not r.returned)
             else:
-                good = sum(
-                    1
-                    for r in results
-                    if (rank := r.gold_rank()) is not None and rank <= k
-                )
+                good = sum(1 for r in results if (rank := r.gold_rank()) is not None and rank <= k)
             summary[category] = (good, len(results))
         return summary
 
@@ -195,34 +187,22 @@ class Report:
             failures.append(f"{len(self.errors())} query(s) errored")
         spaces = self._embedding_spaces()
         if self.strategy != "lexical" and len(spaces) != 1:
-            failures.append(
-                f"evaluation observed {len(spaces)} embedding spaces instead of one"
-            )
+            failures.append(f"evaluation observed {len(spaces)} embedding spaces instead of one")
         projectors = self.projectors()
         if self.strategy != "lexical" and len(projectors) != 1:
-            failures.append(
-                f"evaluation observed {len(projectors)} projectors instead of one"
-            )
+            failures.append(f"evaluation observed {len(projectors)} projectors instead of one")
         server_commits = self.server_commits()
         if len(server_commits) != 1:
-            failures.append(
-                f"evaluation observed {len(server_commits)} serving commits instead of one"
-            )
+            failures.append(f"evaluation observed {len(server_commits)} serving commits instead of one")
         if self.false_negative_rate() > max_false_negative_rate:
-            failures.append(
-                f"false_negative_rate {self.false_negative_rate():.3f} exceeds {max_false_negative_rate:.3f}"
-            )
+            failures.append(f"false_negative_rate {self.false_negative_rate():.3f} exceeds {max_false_negative_rate:.3f}")
         if self.recall_at(5) < min_recall_at_5:
-            failures.append(
-                f"recall_at_5 {self.recall_at(5):.3f} is below {min_recall_at_5:.3f}"
-            )
+            failures.append(f"recall_at_5 {self.recall_at(5):.3f} is below {min_recall_at_5:.3f}")
         category_results = self.by_category(10)
         for category, minimum in (min_category_hits_at_10 or {}).items():
             hits, total = category_results.get(category, (0, 0))
             if hits < minimum:
-                failures.append(
-                    f"{category}_hits_at_10 {hits}/{total} is below {minimum}"
-                )
+                failures.append(f"{category}_hits_at_10 {hits}/{total} is below {minimum}")
         return failures
 
     def _embedding_spaces(self) -> set[tuple[str | None, int | None, str | None]]:
@@ -236,36 +216,19 @@ class Report:
         values = self._embedding_spaces()
         if not values:
             return None
-        observed = [
-            {"model": model, "dims": dims, "revision": revision}
-            for model, dims, revision in sorted(values, key=str)
-        ]
+        observed = [{"model": model, "dims": dims, "revision": revision} for model, dims, revision in sorted(values, key=str)]
         if len(observed) == 1:
             return {"consistent": True, **observed[0]}
         return {"consistent": False, "observed": observed}
 
     def _coverage_snapshots(self) -> list[dict[str, object]]:
-        return [
-            result.coverage for result in self.results if result.coverage is not None
-        ]
+        return [result.coverage for result in self.results if result.coverage is not None]
 
     def server_commits(self) -> list[str]:
-        return sorted(
-            {
-                result.server_commit
-                for result in self.results
-                if result.server_commit is not None
-            }
-        )
+        return sorted({result.server_commit for result in self.results if result.server_commit is not None})
 
     def projectors(self) -> list[str]:
-        return sorted(
-            {
-                result.projector
-                for result in self.results
-                if result.projector is not None
-            }
-        )
+        return sorted({result.projector for result in self.results if result.projector is not None})
 
     def corpus_coverage_metadata(self) -> dict[str, object] | None:
         snapshots = self._coverage_snapshots()
@@ -278,20 +241,13 @@ class Report:
 
         coverage_valid = all(
             int(snapshot["lagging_sessions"]) <= MAX_EVAL_LAG_SESSIONS
-            and (
-                snapshot["oldest_lag_seconds"] is None
-                or float(snapshot["oldest_lag_seconds"]) <= MAX_EVAL_LAG_AGE_SECONDS
-            )
+            and (snapshot["oldest_lag_seconds"] is None or float(snapshot["oldest_lag_seconds"]) <= MAX_EVAL_LAG_AGE_SECONDS)
             and int(snapshot["unpublished_sessions"]) <= MAX_EVAL_LAG_SESSIONS
             for snapshot in snapshots
         )
-        current = coverage_valid and all(
-            bool(snapshot["complete"]) for snapshot in snapshots
-        )
+        current = coverage_valid and all(bool(snapshot["complete"]) for snapshot in snapshots)
         return {
-            "status": "current"
-            if current
-            else ("bounded_head" if coverage_valid else "incomplete"),
+            "status": "current" if current else ("bounded_head" if coverage_valid else "incomplete"),
             "response_count": len(snapshots),
             "lagging_sessions": numeric_range("lagging_sessions"),
             "unpublished_sessions": numeric_range("unpublished_sessions"),
@@ -321,16 +277,10 @@ def load_queries() -> tuple[list[Query], set[str]]:
     return queries, excluded
 
 
-def _without_excluded_sessions(
-    session_ids: list[str], excluded_prefixes: set[str]
-) -> list[str]:
+def _without_excluded_sessions(session_ids: list[str], excluded_prefixes: set[str]) -> list[str]:
     """Remove benchmark-producing sessions using the prefix labels stored by the eval."""
 
-    return [
-        session_id
-        for session_id in session_ids
-        if not any(session_id.startswith(prefix) for prefix in excluded_prefixes)
-    ]
+    return [session_id for session_id in session_ids if not any(session_id.startswith(prefix) for prefix in excluded_prefixes)]
 
 
 def search_recall(
@@ -345,22 +295,28 @@ def search_recall(
 ) -> dict:
     if not 1 <= limit <= 10:
         raise ValueError("recall evaluation limit must be between 1 and 10")
-    params = urllib.parse.urlencode(
-        {"query": query, "max_results": limit, "since_days": days, "mode": mode}
-    )
+    params = urllib.parse.urlencode({"query": query, "max_results": limit, "since_days": days, "mode": mode})
     request = urllib.request.Request(
         f"{base_url}/api/agents/recall?{params}",
         # An explicit User-Agent is required, not cosmetic: the default
         # "Python-urllib/3.x" is rejected with 403 before reaching the API.
         headers={"X-Agents-Token": token, "User-Agent": "longhouse-recall-eval/1.0"},
     )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            payload = json.load(response)
-            response_headers = getattr(response, "headers", {})
-    except urllib.error.HTTPError as exc:
-        body = exc.read(512).decode("utf-8", errors="replace")
-        raise ValueError(f"recall HTTP {exc.code}: {body}") from exc
+    for attempt in (1, 2):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                payload = json.load(response)
+                response_headers = getattr(response, "headers", {})
+            break
+        except urllib.error.HTTPError as exc:
+            # searchd restarts with each deploy and the server answers 503 with
+            # Retry-After meanwhile; honour it once rather than score a miss.
+            retry_after = (exc.headers or {}).get("Retry-After") if exc.code == 503 else None
+            if attempt == 1 and retry_after is not None and retry_after.isdigit() and int(retry_after) <= 30:
+                time.sleep(int(retry_after))
+                continue
+            body = exc.read(512).decode("utf-8", errors="replace")
+            raise ValueError(f"recall HTTP {exc.code}: {body}") from exc
     if not isinstance(payload, dict):
         raise ValueError("recall returned a non-object response")
     expected_lanes = {
@@ -369,18 +325,12 @@ def search_recall(
         "auto": ["lexical", "dense"],
     }[mode]
     if payload.get("lanes") != expected_lanes:
-        raise ValueError(
-            f"recall lane attribution mismatch: expected {expected_lanes}, got {payload.get('lanes')}"
-        )
+        raise ValueError(f"recall lane attribution mismatch: expected {expected_lanes}, got {payload.get('lanes')}")
     server_commit = response_headers.get("X-Longhouse-Commit")
     if server_commit != expected_sha:
-        raise ValueError(
-            f"serving commit mismatch: expected {expected_sha}, got {server_commit}"
-        )
+        raise ValueError(f"serving commit mismatch: expected {expected_sha}, got {server_commit}")
     matches = payload.get("results")
-    if not isinstance(matches, list) or any(
-        not isinstance(match, dict) for match in matches
-    ):
+    if not isinstance(matches, list) or any(not isinstance(match, dict) for match in matches):
         raise ValueError("recall returned malformed results")
     coverage = payload.get("coverage")
     # Lexical recall reports the lexical index's own lag (since 2026-12); it is
@@ -416,14 +366,8 @@ def search_recall(
                     or coverage["oldest_lag_seconds"] > MAX_EVAL_LAG_AGE_SECONDS
                 )
             )
-            or (
-                coverage["lagging_sessions"] == 0
-                and coverage["oldest_lag_seconds"] is not None
-            )
-            or (
-                coverage["lagging_sessions"] > 0
-                and coverage["oldest_lag_seconds"] is None
-            )
+            or (coverage["lagging_sessions"] == 0 and coverage["oldest_lag_seconds"] is not None)
+            or (coverage["lagging_sessions"] > 0 and coverage["oldest_lag_seconds"] is None)
         ):
             raise ValueError("dense recall corpus coverage is incomplete")
     payload["_diagnostics"] = {
@@ -487,15 +431,9 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=10)
     parser.add_argument("--days", type=int, default=365)
     parser.add_argument("--verbose", action="store_true", help="Show every miss.")
-    parser.add_argument(
-        "--json", action="store_true", help="Emit machine-readable output."
-    )
-    parser.add_argument(
-        "--max-false-negative-rate", type=float, default=DEFAULT_MAX_FALSE_NEGATIVE_RATE
-    )
-    parser.add_argument(
-        "--min-recall-at-5", type=float, default=DEFAULT_MIN_RECALL_AT_5
-    )
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable output.")
+    parser.add_argument("--max-false-negative-rate", type=float, default=DEFAULT_MAX_FALSE_NEGATIVE_RATE)
+    parser.add_argument("--min-recall-at-5", type=float, default=DEFAULT_MIN_RECALL_AT_5)
     parser.add_argument(
         "--warmup",
         action="store_true",
@@ -516,15 +454,11 @@ def main() -> int:
     evaluator_git_sha = _local_git_sha()
     expected_sha = args.expected_sha or evaluator_git_sha
     if not _FULL_GIT_SHA.fullmatch(expected_sha):
-        print(
-            f"Expected server SHA must be a full 40-character lowercase git SHA, got {expected_sha!r}."
-        )
+        print(f"Expected server SHA must be a full 40-character lowercase git SHA, got {expected_sha!r}.")
         return 2
 
     base_url = os.environ.get("LONGHOUSE_EVAL_URL", DEFAULT_URL).rstrip("/")
-    token = os.environ.get("LONGHOUSE_EVAL_TOKEN") or (
-        TOKEN_PATH.read_text().strip() if TOKEN_PATH.exists() else ""
-    )
+    token = os.environ.get("LONGHOUSE_EVAL_TOKEN") or (TOKEN_PATH.read_text().strip() if TOKEN_PATH.exists() else "")
     if not token:
         print(f"No device token. Set LONGHOUSE_EVAL_TOKEN or create {TOKEN_PATH}.")
         return 2
@@ -549,9 +483,7 @@ def main() -> int:
                     days=args.days,
                     expected_sha=expected_sha,
                 )
-                returned = [
-                    str(match.get("session_id") or "") for match in payload["results"]
-                ]
+                returned = [str(match.get("session_id") or "") for match in payload["results"]]
                 # Sessions that produced this work discuss retrieval itself and would
                 # match every query about retrieval.
                 returned = _without_excluded_sessions(returned, excluded)
@@ -563,27 +495,20 @@ def main() -> int:
                         lanes=tuple(payload["lanes"]),
                         embedding_model=payload["_diagnostics"].get("embedding_model"),
                         embedding_dims=(
-                            int(payload["_diagnostics"]["embedding_dims"])
-                            if payload["_diagnostics"].get("embedding_dims")
-                            else None
+                            int(payload["_diagnostics"]["embedding_dims"]) if payload["_diagnostics"].get("embedding_dims") else None
                         ),
-                        embedding_revision=payload["_diagnostics"].get(
-                            "embedding_revision"
-                        ),
+                        embedding_revision=payload["_diagnostics"].get("embedding_revision"),
                         projector=payload["_diagnostics"].get("projector"),
                         coverage=payload.get("coverage"),
                         server_commit=payload["_diagnostics"].get("server_commit"),
                         cut_short=any(
-                            isinstance(note, dict)
-                            and note.get("code") == "search_cut_short"
+                            isinstance(note, dict) and note.get("code") == "search_cut_short"
                             for note in [*(payload.get("partial") or []), *(payload.get("degraded") or [])]
                         ),
                     )
                 )
             except Exception as exc:  # noqa: BLE001 - report, never abort the sweep
-                report.results.append(
-                    Result(query, [], time.monotonic() - started, error=str(exc))
-                )
+                report.results.append(Result(query, [], time.monotonic() - started, error=str(exc)))
         return report
 
     # A cold pass first, unscored, so the scored pass measures ranking rather than
@@ -637,9 +562,7 @@ def main() -> int:
                     "recall_at_5": round(report.recall_at(5), 3),
                     "recall_at_10": round(report.recall_at(10), 3),
                     "false_negative_rate": round(report.false_negative_rate(), 3),
-                    "correct_abstention_rate": round(
-                        report.correct_abstention_rate(), 3
-                    ),
+                    "correct_abstention_rate": round(report.correct_abstention_rate(), 3),
                     "p50_s": round(p50, 3),
                     "p95_s": round(p95, 3),
                     "cold": None
@@ -648,20 +571,13 @@ def main() -> int:
                         "p50_s": round(cold.latencies()[0], 3),
                         "p95_s": round(cold.latencies()[1], 3),
                         "errors": len(cold.errors()),
-                        "cut_short": sum(
-                            1 for result in cold.results if result.cut_short
-                        ),
-                        "error_details": [
-                            {"query_id": result.query.id, "error": result.error}
-                            for result in cold.errors()
-                        ],
+                        "cut_short": sum(1 for result in cold.results if result.cut_short),
+                        "error_details": [{"query_id": result.query.id, "error": result.error} for result in cold.errors()],
                     },
                     "by_category_at_5": report.by_category(5),
                     "by_category_at_10": report.by_category(10),
                     "errors": len(report.errors()),
-                    "cut_short": sum(
-                        1 for result in report.results if result.cut_short
-                    ),
+                    "cut_short": sum(1 for result in report.results if result.cut_short),
                     "error_details": [
                         {
                             "query_id": result.query.id,
@@ -676,9 +592,7 @@ def main() -> int:
                             "id": result.query.id,
                             "category": result.query.category,
                             "gold_rank": result.gold_rank(),
-                            "returned": [
-                                session_id[:8] for session_id in result.returned
-                            ],
+                            "returned": [session_id[:8] for session_id in result.returned],
                             "latency_s": round(result.latency_s, 3),
                             "cut_short": result.cut_short,
                             "error": result.error,
@@ -720,20 +634,12 @@ def main() -> int:
         )
 
     if args.verbose:
-        misses = [
-            r
-            for r in report.results
-            if r.query.expects_evidence and r.gold_rank() is None
-        ]
+        misses = [r for r in report.results if r.query.expects_evidence and r.gold_rank() is None]
         if misses:
             print(f"\n  misses ({len(misses)}):")
             for result in misses:
-                print(
-                    f"    [{result.query.category}] {result.query.id}: {result.query.query}"
-                )
-                print(
-                    f"      wanted {result.query.gold_sessions} got {result.returned[:5] or 'nothing'}"
-                )
+                print(f"    [{result.query.category}] {result.query.id}: {result.query.query}")
+                print(f"      wanted {result.query.gold_sessions} got {result.returned[:5] or 'nothing'}")
     print()
     if gate_failures:
         print("  RELEASE GATE FAILED:")

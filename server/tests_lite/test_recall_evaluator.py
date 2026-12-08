@@ -213,3 +213,31 @@ def test_http_error_preserves_typed_response_detail():
             mode="lexical",
             expected_sha="a" * 40,
         )
+
+
+def test_a_search_restart_503_is_retried_once_after_retry_after():
+    evaluator = _module()
+
+    def unavailable(*_args, **_kwargs):
+        raise urllib.error.HTTPError(
+            "https://example.test/api/agents/recall",
+            503,
+            "Service Unavailable",
+            hdrs={"Retry-After": "0"},
+            fp=io.BytesIO(b'{"detail":{"code":"search_unavailable"}}'),
+        )
+
+    with (
+        patch.object(evaluator.urllib.request, "urlopen", side_effect=unavailable) as urlopen,
+        pytest.raises(ValueError, match="search_unavailable"),
+    ):
+        evaluator.search_recall(
+            "query",
+            base_url="https://example.test",
+            token="test-token",
+            limit=10,
+            days=365,
+            mode="lexical",
+            expected_sha="a" * 40,
+        )
+    assert urlopen.call_count == 2
