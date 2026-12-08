@@ -332,13 +332,18 @@ def refresh_storage_telemetry_gauges() -> None:
                 max(0.0, (now - oldest_stuck).total_seconds()) if oldest_stuck is not None else float("nan")
             )
 
-    if search_projector is None:
+    if not isinstance(projectors, list):
         return
-    projector = "search-v2"
-    metrics.projector_lag_sessions.labels(projector=projector).set(float(search_projector.get("lagging") or 0))
-    metrics.projector_failed_sessions.labels(projector=projector).set(float(search_projector.get("failed") or 0))
-    metrics.projector_claimed_sessions.labels(projector=projector).set(float(search_projector.get("claimed") or 0))
-    oldest = _normalize_db_datetime(search_projector.get("oldest_lag_updated_at"))
-    metrics.projector_oldest_lag_age_seconds.labels(projector=projector).set(
-        max(0.0, (now - oldest).total_seconds()) if oldest is not None else float("nan")
-    )
+    for entry in projectors:
+        if not isinstance(entry, dict):
+            continue
+        projector = entry.get("projector")
+        if not isinstance(projector, str) or not projector:
+            continue
+        metrics.projector_lag_sessions.labels(projector=projector).set(float(entry.get("lagging") or 0))
+        metrics.projector_failed_sessions.labels(projector=projector).set(float(entry.get("failed") or 0))
+        metrics.projector_claimed_sessions.labels(projector=projector).set(float(entry.get("claimed") or 0))
+        oldest = _normalize_db_datetime(entry.get("oldest_lag_updated_at"))
+        metrics.projector_oldest_lag_age_seconds.labels(projector=projector).set(
+            max(0.0, (now - oldest).total_seconds()) if oldest is not None else float("nan")
+        )

@@ -630,7 +630,7 @@ fn reconciliation_sealed(conn: &Connection, inventory: &SourceInventorySnapshot)
 
 fn provider_progress_unit(provider: &str) -> &'static str {
     match provider {
-        "claude" | "codex" | "antigravity" | "cursor_acp" => "bytes",
+        "claude" | "codex" | "antigravity" | "gemini" | "cursor_acp" | "omp" | "pi" => "bytes",
         "cursor" | "opencode" => "records",
         _ => "unknown",
     }
@@ -1188,5 +1188,81 @@ mod tests {
         assert_eq!(snapshot.state, "paused");
         snapshot.apply_runtime_state(true, false, true);
         assert_eq!(snapshot.state, "offline");
+    }
+
+    #[test]
+    fn omp_and_pi_use_byte_units_and_seal_to_current() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let mut conn = db::open_db(Some(tmp.path())).unwrap();
+        let inventory = persist_inventory(
+            &conn,
+            SourceInventoryObservation {
+                observed_at: "2026-12-07T10:00:00Z".to_string(),
+                scan_duration_ms: 1,
+                scan_error_count: 0,
+                source_count: 2,
+                source_bytes: 1_500,
+                wal_bytes: 0,
+                footprint_bytes: 1_500,
+                providers: vec![
+                    ProviderSourceInventory {
+                        provider: "omp".to_string(),
+                        source_count: 1,
+                        source_bytes: 1_000,
+                        wal_bytes: 0,
+                        footprint_bytes: 1_000,
+                        oldest_modified_at_ms: None,
+                        newest_modified_at_ms: None,
+                    },
+                    ProviderSourceInventory {
+                        provider: "pi".to_string(),
+                        source_count: 1,
+                        source_bytes: 500,
+                        wal_bytes: 0,
+                        footprint_bytes: 500,
+                        oldest_modified_at_ms: None,
+                        newest_modified_at_ms: None,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        for (epoch, provider, size) in
+            [("epoch-omp", "omp", 1_000_i64), ("epoch-pi", "pi", 500_i64)]
+        {
+            conn.execute(
+                "INSERT INTO source_epoch_registry (
+                    source_epoch, provider, opaque_source_id, file_incarnation,
+                    predecessor_epoch, start_reason, max_observed_len, source_revision,
+                    bound_session_id, created_at, updated_at, ended_at, end_reason
+                 ) VALUES (?1, ?2, ?3, 'incarnation', NULL, 'initial', ?4, NULL,
+                           NULL, '2026-12-07T10:00:00Z', '2026-12-07T10:00:00Z', NULL, NULL)",
+                params![epoch, provider, format!("opaque-{epoch}"), size],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO source_epoch_lane_state (source_epoch, lane, last_position, updated_at)
+                 VALUES (?1, 'durable', ?2, '2026-12-07T10:00:00Z')",
+                params![epoch, size],
+            )
+            .unwrap();
+        }
+
+        let attempt = begin_reconciliation(&mut conn, &inventory)
+            .unwrap()
+            .unwrap();
+        assert!(try_seal_reconciliation(&mut conn, attempt.attempt_id).unwrap());
+
+        let snapshot = HistoryImportSnapshot::load(&conn, &StorageV2OutboxSnapshot::default());
+        assert_eq!(snapshot.state, "current");
+        let progress = snapshot.progress.unwrap();
+        assert_eq!(progress.acknowledged_source_bytes, 1_500);
+        assert_eq!(progress.remaining_source_bytes, 0);
+        assert_eq!(progress.providers.len(), 2);
+        for provider in &progress.providers {
+            assert_eq!(provider.unit, "bytes");
+            assert_eq!(provider.remaining_units, 0);
+            assert!(provider.inventory_coverage_complete);
+        }
     }
 }

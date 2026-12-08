@@ -1,11 +1,14 @@
 /**
  * ⌘K session switcher (session-view-terminal-parity C8): type to filter the
- * rail's sessions, ↑/↓ to move, ↵ to open. The preview reads the same
- * workspace cache entry the session page uses, so a session the rail has
- * already warmed previews instantly; one it has not is fetched once the
- * highlight rests on it, not for every row an arrow key passes over.
+ * rail's recent sessions immediately and search full Longhouse history
+ * (lexical + semantic hybrid) on the server, ↑/↓ to move, ↵ to open. The
+ * preview reads the same workspace cache entry the session page uses, so a
+ * session the rail has already warmed previews instantly; one it has not is
+ * fetched once the highlight rests on it, not for every row an arrow key
+ * passes over.
  */
 import {
+  Fragment,
   useEffect,
   useMemo,
   useRef,
@@ -15,8 +18,12 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
 import { MARKDOWN_INLINE_COMPONENTS, MARKDOWN_PLUGINS, markdownUrlTransform } from "../MarkdownBody";
-import type { AgentSessionWorkspaceResponse } from "@/shared/api/agents";
-import { agentSessionWorkspaceQueryOptions } from "@/shared/api/useAgentSessions";
+import type {
+  AgentSessionFilters,
+  AgentSessionWorkspaceResponse,
+  TimelineSessionCard,
+} from "@/shared/api/agents";
+import { agentSessionWorkspaceQueryOptions, useAgentSessions } from "@/shared/api/useAgentSessions";
 import { useDebouncedValue } from "@/shared/hooks/useDebouncedValue";
 import { useEscapeKey } from "@/shared/hooks/useEscapeKey";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
@@ -26,6 +33,13 @@ import type { RailActiveSession, RailRow } from "./sessionRailContext";
 import { cleanPromptPreview } from "@/shared/session/promptPreview";
 
 const PREVIEW_CHARS = 600;
+const SWITCHER_SEARCH_DEBOUNCE_MS = 250;
+const SWITCHER_SEARCH_LIMIT = 20;
+
+type SwitcherRow = RailRow & {
+  fromArchiveSearch?: boolean;
+  matchSnippet?: string | null;
+};
 
 const FENCE_LINE = /^\s*(```|~~~)/;
 
@@ -108,9 +122,10 @@ function useSwitcherPreview(sessionId: string) {
   return { data: query.data ?? cached, loading: !cached && query.data == null };
 }
 
-function SwitcherPreview({ row }: { row: RailActiveSession }) {
+function SwitcherPreview({ row }: { row: SwitcherRow }) {
   const { data, loading } = useSwitcherPreview(row.id);
   const { ask, reply, askIsNewer } = previewFromWorkspace(data);
+  const snippet = row.matchSnippet?.trim() || null;
   const askBlock = ask ? (
     <div className="session-switcher__ask">
       <span>{askIsNewer ? "Newest ask, no reply yet" : "Last ask"}</span>
@@ -125,6 +140,12 @@ function SwitcherPreview({ row }: { row: RailActiveSession }) {
       <div className="session-switcher__meta">
         {[row.provider, row.host, row.stateText].filter(Boolean).join(" · ")}
       </div>
+      {snippet ? (
+        <div className="session-switcher__match" data-testid="session-switcher-match">
+          <span className="session-switcher__label">Match</span>
+          <p>{snippet}</p>
+        </div>
+      ) : null}
       {askIsNewer ? askBlock : null}
       {reply ? (
         <>
@@ -146,19 +167,77 @@ function SwitcherPreview({ row }: { row: RailActiveSession }) {
 export function SessionSwitcher({
   rows,
   activeSessionId,
+  cardToRow,
   shortcutLabel,
   onOpen,
   onClose,
 }: {
   rows: readonly RailRow[];
   activeSessionId: string | null;
+  cardToRow: (card: TimelineSessionCard) => RailRow;
   shortcutLabel: string;
   onOpen: (sessionId: string) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState(0);
-  const matches = useMemo(() => filterSwitcherRows(rows, query), [rows, query]);
+  const trimmedQuery = query.trim();
+  const debouncedQuery = useDebouncedValue(trimmedQuery, SWITCHER_SEARCH_DEBOUNCE_MS);
+  const searchFilters = useMemo<AgentSessionFilters>(
+    () => ({
+      query: debouncedQuery || undefined,
+      limit: SWITCHER_SEARCH_LIMIT,
+      sort: "relevance",
+      mode: "hybrid",
+    }),
+    [debouncedQuery],
+  );
+  const remoteSearch = useAgentSessions(searchFilters, {
+    enabled: debouncedQuery.length > 0,
+  });
+  const remoteReady =
+    trimmedQuery.length > 0 &&
+    debouncedQuery === trimmedQuery &&
+    !remoteSearch.isPlaceholderData;
+  const searching =
+    trimmedQuery.length > 0 &&
+    (trimmedQuery !== debouncedQuery || remoteSearch.isFetching);
+
+  const { localMatches, remoteMatches, matches } = useMemo(() => {
+    const localBase = filterSwitcherRows(rows, query);
+    if (!remoteReady || !remoteSearch.data?.sessions?.length) {
+      return {
+        localMatches: localBase as SwitcherRow[],
+        remoteMatches: [] as SwitcherRow[],
+        matches: localBase as SwitcherRow[],
+      };
+    }
+    const snippetById = new Map<string, string>();
+    for (const card of remoteSearch.data.sessions) {
+      if (card.head.match_snippet) snippetById.set(card.head.id, card.head.match_snippet);
+    }
+    const localWithSnippets: SwitcherRow[] = localBase.map((row) => {
+      const matchSnippet = snippetById.get(row.id);
+      return matchSnippet ? { ...row, matchSnippet } : row;
+    });
+    const localIds = new Set(localWithSnippets.map((row) => row.id));
+    const remoteOnly: SwitcherRow[] = [];
+    for (const card of remoteSearch.data.sessions) {
+      if (localIds.has(card.head.id)) continue;
+      localIds.add(card.head.id);
+      remoteOnly.push({
+        ...cardToRow(card),
+        fromArchiveSearch: true,
+        matchSnippet: card.head.match_snippet ?? null,
+      });
+    }
+    return {
+      localMatches: localWithSnippets,
+      remoteMatches: remoteOnly,
+      matches: [...localWithSnippets, ...remoteOnly],
+    };
+  }, [rows, query, remoteReady, remoteSearch.data, cardToRow]);
+
   const selected = matches[Math.min(highlight, Math.max(0, matches.length - 1))] ?? null;
   const inputRef = useRef<HTMLInputElement>(null);
   useEscapeKey(onClose, true);
@@ -207,7 +286,7 @@ export function SessionSwitcher({
             ref={inputRef}
             autoFocus
             value={query}
-            placeholder="Switch to a session…"
+            placeholder="Search all sessions…"
             aria-label="Filter sessions"
             onChange={(event) => {
               setQuery(event.target.value);
@@ -222,31 +301,57 @@ export function SessionSwitcher({
           <span className="session-switcher__keys">↑↓ move · ↵ open · esc close · {shortcutLabel}</span>
         </label>
         <ol className="session-switcher__list" id="session-switcher-list" role="listbox">
-          {matches.length === 0 ? <li className="session-switcher__empty">No session matches.</li> : null}
-          {matches.map((row, index) => (
-            <li key={row.id} role="presentation">
-              <button
-                type="button"
-                id={`session-switcher-${row.id}`}
-                role="option"
-                aria-selected={row.id === selected?.id}
-                className={`session-rail__row session-rail__row--switcher${row.id === selected?.id ? " is-active" : ""}`}
-                data-testid="session-switcher-row"
-                onMouseEnter={() => setHighlight(index)}
-                onClick={() => onOpen(row.id)}
-              >
-                <span className="session-rail__glyph">
-                  {row.provider ? <ProviderGlyph provider={row.provider} size={14} /> : null}
-                </span>
-                <span className="session-rail__title">{row.title}</span>
-                <span className="session-rail__host">{row.id === activeSessionId ? "open" : row.host}</span>
-                <span className="hearth-lamp session-rail__status" data-state={row.lamp}>
-                  <RailDot state={row.lamp} />
-                  <span className="hearth-lamp__label">{row.stateText}</span>
-                </span>
-              </button>
+          {matches.length === 0 ? (
+            <li className="session-switcher__empty" role={searching || remoteSearch.isError ? "status" : undefined}>
+              {searching
+                ? "Searching all sessions…"
+                : remoteSearch.isError
+                  ? "Could not search older sessions."
+                  : "No session matches."}
             </li>
+          ) : null}
+          {matches.map((row, index) => (
+            <Fragment key={row.id}>
+              {localMatches.length > 0 && remoteMatches.length > 0 && index === localMatches.length ? (
+                <li className="session-switcher__section" role="presentation">
+                  All sessions
+                </li>
+              ) : null}
+              <li role="presentation">
+                <button
+                  type="button"
+                  id={`session-switcher-${row.id}`}
+                  role="option"
+                  aria-selected={row.id === selected?.id}
+                  className={`session-rail__row session-rail__row--switcher${row.id === selected?.id ? " is-active" : ""}`}
+                  data-testid="session-switcher-row"
+                  data-source={row.fromArchiveSearch ? "archive" : "rail"}
+                  onMouseEnter={() => setHighlight(index)}
+                  onClick={() => onOpen(row.id)}
+                >
+                  <span className="session-rail__glyph">
+                    {row.provider ? <ProviderGlyph provider={row.provider} size={14} /> : null}
+                  </span>
+                  <span className="session-rail__title">{row.title}</span>
+                  <span className="session-rail__host">{row.id === activeSessionId ? "open" : row.host}</span>
+                  <span className="hearth-lamp session-rail__status" data-state={row.lamp}>
+                    <RailDot state={row.lamp} />
+                    <span className="hearth-lamp__label">{row.stateText}</span>
+                  </span>
+                </button>
+              </li>
+            </Fragment>
           ))}
+          {matches.length > 0 && searching ? (
+            <li className="session-switcher__status" role="status">
+              Searching all sessions…
+            </li>
+          ) : null}
+          {matches.length > 0 && !searching && remoteSearch.isError ? (
+            <li className="session-switcher__status" role="status">
+              Could not search older sessions.
+            </li>
+          ) : null}
         </ol>
         {selected ? <SwitcherPreview row={selected} /> : <div className="session-switcher__preview" />}
       </div>

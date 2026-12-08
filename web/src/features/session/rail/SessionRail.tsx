@@ -177,7 +177,7 @@ export function railStatusFlag({
   return null;
 }
 
-function rowFromCard(
+export function rowFromCard(
   card: TimelineSessionCard,
   group: RailGroup,
   nowMs: number,
@@ -389,6 +389,11 @@ function SessionRail({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [mac, openNewSession, openSession, rows, setSwitcherOpen, switcherOpen]);
 
+  const switcherCardToRow = useCallback(
+    (card: TimelineSessionCard) => rowFromCard(card, "history", nowMs),
+    [nowMs],
+  );
+
   const { markDone } = useMarkSessionDone();
   const strip = layout === "strip";
   const groups: RailGroup[] = ["open", "history"];
@@ -556,6 +561,7 @@ function SessionRail({
             <SessionSwitcher
               rows={switcherRows}
               activeSessionId={activeSessionId}
+              cardToRow={switcherCardToRow}
               shortcutLabel={switcherLabel}
               onClose={() => setSwitcherOpen(false)}
               onOpen={(sessionId) => {

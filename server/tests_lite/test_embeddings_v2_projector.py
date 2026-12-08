@@ -654,9 +654,11 @@ _DRAINED = {
 }
 
 
-def _heartbeat(state, *, received_at, device_id="laptop", is_offline=0):
+def _heartbeat(state, *, received_at, device_id="laptop", is_offline=0, progress=None):
     snapshot = {"state": state, "inventory": _INVENTORY}
-    if state == "current":
+    if progress is not None:
+        snapshot["progress"] = progress
+    elif state == "current":
         snapshot["progress"] = _DRAINED
     return {
         "device_id": device_id,
@@ -747,3 +749,81 @@ async def test_embedding_projection_proceeds_when_import_state_is_unreadable():
     await projector.run_once(now=datetime.now(UTC))
 
     assert "projector.state.claim.v2" in [method for method, _ in catalog.calls]
+
+
+@pytest.mark.asyncio
+async def test_embedding_projection_does_not_yield_when_importing_state_has_zero_remaining_work():
+    """An engine stuck in state='importing' with zero remaining bytes/records/units
+    (for example from an unknown provider progress unit) must not stall embeddings."""
+    now = datetime.now(UTC)
+    drained_with_unknown_provider = {
+        **_DRAINED,
+        "pending_outbox_count": 1,
+        "pending_outbox_bytes": 3223,
+        "providers": [
+            {
+                "provider": "omp",
+                "unit": "unknown",
+                "inventory_source_count": 19,
+                "inventory_source_bytes": 345505,
+                "tracked_source_count": 19,
+                "complete_source_count": 19,
+                "observed_units": 345505,
+                "acknowledged_units": 345505,
+                "remaining_units": 0,
+                "exact_total": False,
+                "inventory_coverage_complete": False,
+            }
+        ],
+    }
+    catalog = _import_catalog(
+        [
+            _heartbeat(
+                "importing",
+                received_at=now - timedelta(seconds=10),
+                progress=drained_with_unknown_provider,
+            )
+        ]
+    )
+    projector = EmbeddingsV2Projector(catalog=catalog, search=_search())
+
+    await projector.run_once(now=now)
+
+    assert "projector.state.claim.v2" in [method for method, _ in catalog.calls]
+
+
+@pytest.mark.asyncio
+async def test_embedding_projection_still_yields_when_importing_has_remaining_work():
+    now = datetime.now(UTC)
+    active_progress = {
+        **_DRAINED,
+        "remaining_source_bytes": 4096,
+        "providers": [
+            {
+                "provider": "claude",
+                "unit": "bytes",
+                "inventory_source_count": 1,
+                "inventory_source_bytes": 4096,
+                "tracked_source_count": 1,
+                "complete_source_count": 0,
+                "observed_units": 4096,
+                "acknowledged_units": 0,
+                "remaining_units": 4096,
+                "exact_total": True,
+                "inventory_coverage_complete": False,
+            }
+        ],
+    }
+    catalog = _import_catalog(
+        [
+            _heartbeat(
+                "importing",
+                received_at=now - timedelta(seconds=10),
+                progress=active_progress,
+            )
+        ]
+    )
+    projector = EmbeddingsV2Projector(catalog=catalog, search=_search())
+
+    assert await projector.run_once(now=now) == 0
+    assert [method for method, _ in catalog.calls] == ["auth.owner.get.v2", "machine.health.list.v2"]

@@ -54,6 +54,8 @@ PROJECTOR_LEASE_SECONDS = max(300, int(os.getenv("LONGHOUSE_EMBEDDING_PROJECTOR_
 # not hold semantic search back.
 IMPORT_YIELD_STATES = frozenset({"importing", "backpressured"})
 IMPORT_YIELD_RECHECK_SECONDS = 15.0
+IMPORT_YIELD_MIN_OUTBOX_BYTES = 1_048_576
+IMPORT_YIELD_WARN_AFTER_SECONDS = 900.0
 STORE_BINDING_RECHECK_SECONDS = 60.0
 # Projects whose sessions are machine-generated load-test fixtures rather than
 # work anyone will ever recall. Matching on project name is weaker than a flag on
@@ -64,6 +66,30 @@ STORE_BINDING_RECHECK_SECONDS = 60.0
 
 class EmbeddingPublicationPending(RuntimeError):
     """The catalog snapshot is newer than the generation published by searchd."""
+
+
+def _machine_has_active_import_work(summary: object) -> bool:
+    """Return True only while a machine's history import still has data to move.
+
+    A machine whose progress counters show zero remaining bytes, records, and
+    provider units (with no large bulk outbox queued) is not moving history
+    even if an older engine left `state == "importing"` due to an unknown
+    provider unit. Yielding to a zero-work state stalls semantic search
+    indefinitely.
+    """
+    history = getattr(summary, "history_import", None)
+    if history is None or history.state not in IMPORT_YIELD_STATES:
+        return False
+    progress = history.progress
+    if progress is None:
+        return True
+    if (
+        progress.remaining_source_bytes > 0
+        or progress.remaining_records > 0
+        or progress.pending_outbox_bytes >= IMPORT_YIELD_MIN_OUTBOX_BYTES
+    ):
+        return True
+    return any(provider.remaining_units > 0 for provider in progress.providers)
 
 
 class EmbeddingsV2Projector:
@@ -81,6 +107,8 @@ class EmbeddingsV2Projector:
         self._bound_checked_at: datetime | None = None
         self._import_checked_at: datetime | None = None
         self._import_active = False
+        self._import_yield_started_at: datetime | None = None
+        self._import_yield_warned = False
 
     async def run_once(self, *, limit: int = 4, now: datetime | None = None) -> int:
         observed_at = now or datetime.now(UTC)
@@ -126,16 +154,32 @@ class EmbeddingsV2Projector:
             importing = [
                 summary.device_id
                 for summary in summaries
-                if summary.history_import.state in IMPORT_YIELD_STATES
+                if _machine_has_active_import_work(summary)
                 and not summary.is_offline
                 and (observed_at - summary.last_heartbeat_at).total_seconds() <= DEFAULT_MACHINE_HEARTBEAT_STALE_AFTER_SECONDS
             ]
         active = bool(importing)
         if active != self._import_active:
             if active:
+                self._import_yield_started_at = observed_at
+                self._import_yield_warned = False
                 logger.info("Embedding projection waiting for history import on %s", ", ".join(sorted(importing)))
             else:
+                self._import_yield_started_at = None
+                self._import_yield_warned = False
                 logger.info("Embedding projection resuming: no history import in progress")
+        elif (
+            active
+            and not self._import_yield_warned
+            and self._import_yield_started_at is not None
+            and (observed_at - self._import_yield_started_at).total_seconds() >= IMPORT_YIELD_WARN_AFTER_SECONDS
+        ):
+            self._import_yield_warned = True
+            logger.warning(
+                "Embedding projection has been waiting for history import on %s for %.0fs",
+                ", ".join(sorted(importing)),
+                (observed_at - self._import_yield_started_at).total_seconds(),
+            )
         self._import_checked_at = observed_at
         self._import_active = active
         return active

@@ -230,6 +230,55 @@ def test_live_store_gauges_noop_when_not_configured(monkeypatch):
     godview.refresh_live_store_gauges()
 
 
+def test_storage_telemetry_emits_lag_gauges_for_all_projectors(monkeypatch):
+    from types import SimpleNamespace
+
+    import zerg.services.godview_metrics as godview
+
+    now = datetime(2026, 12, 8, 0, 0, 0, tzinfo=timezone.utc)
+    fake_snapshot = SimpleNamespace(
+        fresh=True,
+        last_error=None,
+        last_success_timestamp=now.timestamp(),
+        payload={
+            "objects": {
+                "raw": {"count": 10, "bytes": 1000},
+                "render": {"count": 10, "bytes": 1000},
+                "media": {"count": 0, "bytes": 0},
+            },
+            "projectors": [
+                {
+                    "projector": "search-v2",
+                    "lagging": 2,
+                    "failed": 0,
+                    "claimed": 1,
+                    "oldest_lag_updated_at": (now - timedelta(seconds=5)).isoformat(),
+                },
+                {
+                    "projector": "embeddings-test-p3",
+                    "lagging": 4495,
+                    "failed": 0,
+                    "claimed": 0,
+                    "oldest_lag_updated_at": (now - timedelta(days=5)).isoformat(),
+                },
+            ],
+            "stuck_projectors": [],
+        },
+    )
+    monkeypatch.setattr(
+        "zerg.services.storage_telemetry_snapshot.get_storage_telemetry_snapshot",
+        lambda: fake_snapshot,
+    )
+    monkeypatch.setattr(godview, "datetime", _PinnedDateTime)
+    _PinnedDateTime.pinned_now = now
+
+    godview.refresh_storage_telemetry_gauges()
+
+    assert _gauge_value(metrics.projector_lag_sessions, projector="search-v2") == 2.0
+    assert _gauge_value(metrics.projector_lag_sessions, projector="embeddings-test-p3") == 4495.0
+    assert _gauge_value(metrics.projector_oldest_lag_age_seconds, projector="embeddings-test-p3") == pytest.approx(5 * 86400.0)
+
+
 class _PinnedDateTime(datetime):
     pinned_now: datetime
 

@@ -587,7 +587,9 @@
         "claude",
         "codex",
         "cursor",
-        "opencode"
+        "omp",
+        "opencode",
+        "pi"
       ]
     },
     {
@@ -1603,7 +1605,8 @@
       "path": "server/tests_lite/test_embeddings_v2_projector.py",
       "providers": [
         "claude",
-        "codex"
+        "codex",
+        "omp"
       ]
     },
     {

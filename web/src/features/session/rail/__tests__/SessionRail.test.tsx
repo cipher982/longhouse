@@ -408,6 +408,76 @@ describe("session switcher", () => {
     expect(navigateMock).toHaveBeenCalledWith("/timeline/b", { state: { from: "/timeline" } });
     expect(screen.queryByTestId("session-switcher")).not.toBeInTheDocument();
   });
+
+  it("searches full history on the server when a session is outside the rail", async () => {
+    const olderCard = {
+      thread_id: "older-clk",
+      timeline_anchor_at: "2026-12-05T01:02:28Z",
+      head: {
+        ...session("older-clk", "CLK350 Thermostat, Cluster LCD, Convertible Top…"),
+        match_snippet: "ordered the thermostat for the clk350",
+      },
+      continuation_count: 1,
+      started_origin_label: null,
+      head_origin_label: null,
+    };
+    fetchAgentSessionsMock.mockImplementation((filters?: { query?: string }) => {
+      if (filters?.query === "clk350") {
+        return Promise.resolve({ sessions: [olderCard], total: 1 });
+      }
+      return Promise.resolve(list(["a", "b", "c"]));
+    });
+
+    renderRail("a");
+    await screen.findAllByTestId("session-rail-row");
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const input = screen.getByLabelText("Filter sessions");
+    fireEvent.change(input, { target: { value: "clk350" } });
+
+    expect(screen.getByText("Searching all sessions…")).toBeInTheDocument();
+    const rows = await screen.findAllByTestId("session-switcher-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("CLK350 Thermostat, Cluster LCD, Convertible Top…");
+    expect(rows[0]).toHaveAttribute("data-source", "archive");
+    expect(fetchAgentSessionsMock).toHaveBeenCalledWith(
+      { query: "clk350", limit: 20, sort: "relevance", mode: "hybrid" },
+      expect.anything(),
+    );
+    expect(screen.getByTestId("session-switcher-match")).toHaveTextContent("ordered the thermostat for the clk350");
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(navigateMock).toHaveBeenCalledWith("/timeline/older-clk", { state: { from: "/timeline" } });
+  });
+
+  it("deduplicates rail hits against server search results and labels older hits", async () => {
+    const olderCard = {
+      thread_id: "older-b",
+      timeline_anchor_at: "2026-12-02T22:00:00Z",
+      head: session("older-b", "Older session b"),
+      continuation_count: 1,
+      started_origin_label: null,
+      head_origin_label: null,
+    };
+    fetchAgentSessionsMock.mockImplementation((filters?: { query?: string }) => {
+      if (filters?.query === "session b") {
+        return Promise.resolve({
+          sessions: [...list(["b"]).sessions, olderCard],
+          total: 2,
+        });
+      }
+      return Promise.resolve(list(["a", "b", "c"]));
+    });
+
+    renderRail("a");
+    await screen.findAllByTestId("session-rail-row");
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const input = screen.getByLabelText("Filter sessions");
+    fireEvent.change(input, { target: { value: "session b" } });
+
+    await screen.findByText("All sessions");
+    const rows = screen.getAllByTestId("session-switcher-row");
+    expect(rows.map((el) => el.id)).toEqual(["session-switcher-b", "session-switcher-older-b"]);
+  });
 });
 
 describe("session switcher preview fetching", () => {
