@@ -260,3 +260,32 @@ def test_pinned_production_graph_matches_the_golden_vector():
     assert actual.shape == expected.shape == (ACTIVE_EMBEDDING_DIMS,)
     np.testing.assert_allclose(actual, expected, rtol=2e-4, atol=2e-4)
     assert np.isclose(np.linalg.norm(actual), 1.0, atol=1e-5)
+
+
+def test_query_session_never_waits_for_a_document_pass():
+    """With its own session, a query finishes while a document pass is still running."""
+
+    embedder = LocalEmbedder("/nonexistent", dims=DIMS)
+    embedder._tokenizer = _StubTokenizer()
+    embedder._embedding_output = 0
+    document_started = threading.Event()
+    release_document = threading.Event()
+
+    class _BlockingSession(_StubSession):
+        def run(self, outputs, feed):
+            document_started.set()
+            assert release_document.wait(2)
+            return super().run(outputs, feed)
+
+    embedder._session = _BlockingSession(np.ones((4, DIMS)))
+    embedder._query_session = _StubSession(np.ones((4, DIMS)))
+    document_thread = threading.Thread(target=lambda: embedder.embed_documents(["a document"]))
+    document_thread.start()
+    try:
+        assert document_started.wait(1)
+        vectors = embedder.embed_queries(["interactive"])
+        assert vectors.shape == (1, DIMS)
+        assert document_thread.is_alive()
+    finally:
+        release_document.set()
+        document_thread.join(2)

@@ -60,6 +60,15 @@ EMBED_MAX_TOKENS = int(os.getenv("LONGHOUSE_EMBED_MAX_TOKENS", "2048"))
 # document per quantum bounds interactive waiting at one document forward pass;
 # operators can raise it only when throughput matters more than recall latency.
 EMBED_DOCUMENT_MICROBATCH = int(os.getenv("LONGHOUSE_EMBED_DOCUMENT_MICROBATCH", "1"))
+# Queries get their own ONNX session (about 1 GiB more for the FP16 model) with
+# its own small thread pool, so a query never waits for a document pass. Query
+# priority alone still left a query behind the one document in flight: on
+# david010 (2026-12-08), with the projector catching up a 3.6k-session backlog
+# on a CPU-saturated host, that one pass ran past recall's 3.9 s dense budget
+# and the lane failed in bursts. A query is a few dozen tokens; two threads run
+# it in tens of milliseconds. 0 falls back to the shared, priority-ordered
+# session.
+EMBED_QUERY_THREADS = int(os.getenv("LONGHOUSE_EMBED_QUERY_THREADS", "2"))
 EMBED_INITIALIZE_RETRY_INITIAL_SECONDS = 1.0
 EMBED_INITIALIZE_RETRY_MAX_SECONDS = 30.0
 
@@ -95,6 +104,8 @@ class LocalEmbedder:
         self._active = False
         self._waiting_queries = 0
         self._session = None
+        self._query_session = None
+        self._query_lock = threading.Lock()
         self._tokenizer = None
         self._budget_tokenizer = None
         self._embedding_output = 0
@@ -113,6 +124,12 @@ class LocalEmbedder:
         if not tokenizer_path.is_file() or tokenizer_path.is_symlink():
             raise LocalEmbedderUnavailable(f"embedding tokenizer missing at {tokenizer_path}")
         session = ort.InferenceSession(str(model_path), options, providers=["CPUExecutionProvider"])
+        query_session = None
+        if EMBED_QUERY_THREADS > 0:
+            query_options = ort.SessionOptions()
+            query_options.intra_op_num_threads = EMBED_QUERY_THREADS
+            query_options.inter_op_num_threads = 1
+            query_session = ort.InferenceSession(str(model_path), query_options, providers=["CPUExecutionProvider"])
         tokenizer = Tokenizer.from_file(str(tokenizer_path))
         tokenizer.enable_padding()
         # Kept as a backstop only. Production text is budgeted upstream by
@@ -130,9 +147,15 @@ class LocalEmbedder:
             raise LocalEmbedderUnavailable(f"model exposes no {EMBEDDING_OUTPUT_NAME} output, found {names}")
         self._embedding_output = names.index(EMBEDDING_OUTPUT_NAME)
         self._session = session
+        self._query_session = query_session
         self._tokenizer = tokenizer
         self._budget_tokenizer = budget_tokenizer
-        logger.info("Local embedder loaded model=%s threads=%d", model_path, EMBED_INTRA_OP_THREADS)
+        logger.info(
+            "Local embedder loaded model=%s threads=%d query_threads=%d",
+            model_path,
+            EMBED_INTRA_OP_THREADS,
+            EMBED_QUERY_THREADS if query_session is not None else 0,
+        )
 
     @property
     def dims(self) -> int:
@@ -197,12 +220,15 @@ class LocalEmbedder:
             self._condition.notify_all()
 
     def _encode(self, texts: list[str]) -> np.ndarray:
-        if self._session is None or self._tokenizer is None:
+        return self._encode_with(self._session, texts)
+
+    def _encode_with(self, session, texts: list[str]) -> np.ndarray:
+        if session is None or self._tokenizer is None:
             raise LocalEmbedderUnavailable("embedding model is not loaded")
         encoded = self._tokenizer.encode_batch(texts)
         ids = np.array([e.ids for e in encoded], dtype=np.int64)
         mask = np.array([e.attention_mask for e in encoded], dtype=np.int64)
-        out = self._session.run(None, {"input_ids": ids, "attention_mask": mask})[self._embedding_output]
+        out = session.run(None, {"input_ids": ids, "attention_mask": mask})[self._embedding_output]
         vectors = np.asarray(out, dtype="float32")
         if vectors.ndim != 2 or vectors.shape[0] != len(texts):
             raise LocalEmbedderUnavailable(f"model returned invalid embedding shape {vectors.shape}")
@@ -221,6 +247,10 @@ class LocalEmbedder:
         return vectors / norms
 
     def embed_queries(self, texts: list[str]) -> np.ndarray:
+        if self._query_session is not None:
+            # Its own session and lock: never behind a document pass.
+            with self._query_lock:
+                return self._encode_with(self._query_session, [QUERY_PREFIX + t for t in texts])
         self._acquire_query()
         try:
             return self._encode([QUERY_PREFIX + t for t in texts])
@@ -388,7 +418,12 @@ class RemoteEmbedder:
         try:
             response = self._client.post(path, json=payload, timeout=timeout)
         except httpx.HTTPError as exc:
-            self._ready = False
+            # A slow answer means the daemon is busy, not gone. Dropping
+            # readiness on a document read timeout used to fail every query
+            # behind it with "not initialized" until the initializer
+            # reconnected. Only a failed connection means it went away.
+            if not isinstance(exc, httpx.TimeoutException) or isinstance(exc, httpx.ConnectTimeout):
+                self._ready = False
             raise LocalEmbedderUnavailable(f"remote embedder request failed: {exc}", retryable=True) from exc
         if response.status_code == 429 or response.status_code >= 500:
             retryable = True

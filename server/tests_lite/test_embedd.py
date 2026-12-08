@@ -330,3 +330,28 @@ def test_embedd_rejects_oversized_payload_and_model_mismatch():
             matched.close()
     finally:
         _stop_uvicorn(server, thread)
+
+
+def test_remote_embedder_stays_ready_after_a_slow_answer_but_not_a_lost_connection(monkeypatch):
+    import httpx
+
+    from zerg.services.local_embedder import LocalEmbedderUnavailable
+
+    remote = RemoteEmbedder("http://localhost:1", dims=4)
+    remote._ready = True
+
+    def read_timeout(*_args, **_kwargs):
+        raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(remote._client, "post", read_timeout)
+    with pytest.raises(LocalEmbedderUnavailable):
+        remote.embed_documents(["slow"])
+    assert remote.ready
+
+    def refused(*_args, **_kwargs):
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(remote._client, "post", refused)
+    with pytest.raises(LocalEmbedderUnavailable):
+        remote.embed_documents(["gone"])
+    assert not remote.ready

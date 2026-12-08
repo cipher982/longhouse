@@ -112,6 +112,9 @@ def create_embedd_app(
     truncate_sem = asyncio.Semaphore(2)
     # Leave one inference slot for interactive queries when concurrency allows.
     document_sem = asyncio.Semaphore(max(1, concurrency - 1))
+    # Queries run on the embedder's own query session, so they never queue on
+    # the slots document batches hold.
+    query_sem = asyncio.Semaphore(2)
     admitted = 0
 
     class AdmissionMiddleware:
@@ -136,9 +139,9 @@ def create_embedd_app(
             finally:
                 admitted -= 1
 
-    async def _run_bounded(fn, *args, document=False, truncate=False):
+    async def _run_bounded(fn, *args, document=False, truncate=False, query=False):
         async def run():
-            async with truncate_sem if truncate else inference_sem:
+            async with truncate_sem if truncate else (query_sem if query else inference_sem):
                 task = asyncio.create_task(asyncio.to_thread(fn, *args))
                 try:
                     return await asyncio.shield(task)
@@ -180,7 +183,7 @@ def create_embedd_app(
         if not texts:
             return JSONResponse({"dims": embedder.dims, "count": 0, "vectors_f32_b64": ""})
         try:
-            vectors = await _run_bounded(embedder.embed_queries, texts)
+            vectors = await _run_bounded(embedder.embed_queries, texts, query=True)
         except LocalEmbedderUnavailable as exc:
             return JSONResponse({"error": str(exc), "retryable": exc.retryable}, status_code=503)
         encoded = base64.b64encode(vectors.astype("<f4", copy=False).tobytes()).decode("ascii")
