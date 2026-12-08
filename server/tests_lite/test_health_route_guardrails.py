@@ -228,3 +228,46 @@ def test_health_served_reports_only_a_verdict_and_reuses_a_recent_answer(monkeyp
     fail_body = json.loads(failed.body)
     assert failed.status_code == 503 and fail_body["status"] == "fail" and "secret" not in failed.body.decode()
     health_router._served_health_cache = None
+
+
+def test_recall_projection_check_names_stuck_sessions(monkeypatch):
+    from zerg.embedding_space import EMBEDDING_PROJECTOR_ID
+
+    counts = {"search-v2": 0, EMBEDDING_PROJECTOR_ID: 3}
+    calls = []
+
+    def fake_call(socket_path, method, *, params=None, timeout_seconds=None, **_kwargs):
+        calls.append((method, params["projector"], timeout_seconds))
+        return {"stuck_count": counts[params["projector"]]}
+
+    monkeypatch.setattr("zerg.catalogd.client.call_catalogd_sync", fake_call)
+    check = health_router.recall_projection_check("/tmp/catalogd.sock")
+    assert check == {"status": "warn", "stuck_sessions": {"search-v2": 0, EMBEDDING_PROJECTOR_ID: 3}}
+    assert {method for method, _, _ in calls} == {"projector.coverage.read.v2"}
+    assert all(timeout == health_router.CATALOG_HEALTH_TIMEOUT_SECONDS for _, _, timeout in calls)
+
+    counts[EMBEDDING_PROJECTOR_ID] = 0
+    assert health_router.recall_projection_check("/tmp/catalogd.sock")["status"] == "pass"
+
+
+def test_health_degrades_with_a_stuck_recall_projection(monkeypatch):
+    _stub_build_identity(monkeypatch)
+    from zerg.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(health_router, "get_settings", lambda: SimpleNamespace(**{**vars(settings), "testing": False}))
+
+    def fake_call(socket_path, method, *, params=None, **_kwargs):
+        if method == "ping.v2":
+            return {"ready": True}
+        return {"stuck_count": 2 if params["projector"] == "search-v2" else 0}
+
+    monkeypatch.setattr("zerg.catalogd.client.call_catalogd_sync", fake_call)
+    monkeypatch.setattr("zerg.catalogd.schema.catalogd_ping_is_compatible", lambda _ping: True)
+    monkeypatch.setattr("zerg.services.catalogd_supervisor.catalogd_paths", lambda: ("/tmp/live.db", "/tmp/catalogd.sock"))
+    monkeypatch.setattr("zerg.services.catalogd_supervisor.catalog_reader_enabled", lambda: False)
+
+    payload = health_router.health_check(_trusted_request())
+    assert payload["checks"]["recall_projection"]["stuck_sessions"]["search-v2"] == 2
+    assert "recall_projection_stuck" in payload["reasons"]
+    assert payload["status"] in {"degraded", "unhealthy"}

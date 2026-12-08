@@ -31,6 +31,8 @@ from zerg.services.session_processing.embeddings import iter_turn_chunks
 logger = logging.getLogger(__name__)
 PROJECTOR = EMBEDDING_PROJECTOR_ID
 SOURCE_PAGE_SIZE = 1_000
+# Text per embed request; see _embedding_batches.
+EMBEDDING_BATCH_CHARS = max(1, int(os.getenv("LONGHOUSE_EMBEDDING_BATCH_CHARS", "16384")))
 # See search_v2_projector: catalogd is a single writer, and idle claim polling
 # is still write traffic. One worker kept interactive reads available during
 # the full hosted corpus projection; higher concurrency remains an explicit
@@ -345,7 +347,7 @@ class EmbeddingsV2Projector:
         # otherwise "complete" on a partial batch would delete every chunk not
         # rewritten in that exact call, including already-current ones.
         desired_ordinals = [chunk.chunk_index for chunk in chunks]
-        batches = [missing[start : start + max(1, EMBEDDING_BATCH_SIZE)] for start in range(0, len(missing), max(1, EMBEDDING_BATCH_SIZE))]
+        batches = _embedding_batches(missing)
         for index, batch in enumerate(batches):
             is_last_batch = complete and index == len(batches) - 1
             vectors = await asyncio.to_thread(embedder.embed_documents, [chunk.text for chunk in batch])
@@ -397,6 +399,32 @@ class EmbeddingsV2Projector:
                 },
             )
         return complete
+
+
+def _embedding_batches(chunks: list) -> list[list]:
+    """Split episodes into embed requests bounded by count and by text size.
+
+    A request's cost is its text, not its count. On cube's shared daemon (4
+    threads) one episode at the 2048-token budget takes about 2.9 s, so a
+    32-episode batch of long ones took 93 s against the 60 s document timeout,
+    and the largest sessions failed the same batch on every retry. A char
+    budget keeps a batch near 15 s at worst; short episodes still go 32 at a
+    time.
+    """
+
+    batches: list[list] = []
+    batch: list = []
+    chars = 0
+    for chunk in chunks:
+        size = len(chunk.text)
+        if batch and (len(batch) >= max(1, EMBEDDING_BATCH_SIZE) or chars + size > EMBEDDING_BATCH_CHARS):
+            batches.append(batch)
+            batch, chars = [], 0
+        batch.append(chunk)
+        chars += size
+    if batch:
+        batches.append(batch)
+    return batches
 
 
 def _record_order_time(records: list[dict], record_index: object) -> int | None:

@@ -826,3 +826,75 @@ async def test_embedding_projection_still_yields_when_importing_has_remaining_wo
 
     assert await projector.run_once(now=now) == 0
     assert [method for method, _ in catalog.calls] == ["auth.owner.get.v2", "machine.health.list.v2"]
+
+
+def test_embed_batches_are_bounded_by_text_size_as_well_as_count(monkeypatch):
+    """Long episodes go in small requests; short ones still fill a batch."""
+
+    from zerg.services import embeddings_v2_projector as module
+
+    monkeypatch.setattr(module, "EMBEDDING_BATCH_SIZE", 32)
+    monkeypatch.setattr(module, "EMBEDDING_BATCH_CHARS", 16_384)
+    short = [SimpleNamespace(text="x" * 200) for _ in range(40)]
+    assert [len(batch) for batch in module._embedding_batches(short)] == [32, 8]
+    long = [SimpleNamespace(text="y" * 8_000) for _ in range(5)]
+    assert [len(batch) for batch in module._embedding_batches(long)] == [2, 2, 1]
+    # One episode above the budget still goes, alone.
+    huge = [SimpleNamespace(text="z" * 40_000), SimpleNamespace(text="z" * 10)]
+    assert [len(batch) for batch in module._embedding_batches(huge)] == [1, 1]
+    assert module._embedding_batches([]) == []
+
+
+@pytest.mark.asyncio
+async def test_a_session_of_long_episodes_embeds_in_requests_under_the_char_budget(monkeypatch):
+    """The largest sessions failed every retry: one 32-episode request of long
+    episodes outlasted the embedder's document timeout. Each request must stay
+    under the char budget, and the pass must still complete in one go."""
+
+    session_id, generation_id, store_id = (str(uuid4()) for _ in range(3))
+    records = tuple(
+        SimpleNamespace(
+            role="user" if i % 2 == 0 else "assistant",
+            content_text=f"turn {i} " + "word " * 400,
+            tool_name=None,
+            tool_output_text=None,
+            order_time_us=i,
+            source_position=i,
+            event_subordinal=0,
+        )
+        for i in range(12)
+    )
+    catalog = FakeClient(
+        {
+            "projector.store.bind.v2": {},
+            "projector.state.claim.v2": {"claimed": [{"session_id": session_id, "claimed_revision": "7", "failure_count": 0}]},
+            "storage.session.render_objects.ids.v2": _snapshot(generation_id),
+            "projector.state.complete.v2": {},
+            "projector.state.fail.v2": {},
+        }
+    )
+    search = FakeClient(
+        {
+            "search.ping.v2": {"store_id": store_id, "schema_generation": "test"},
+            "search.embedding.source.v2": _source(generation_id, records),
+            "search.embedding.hashes.v2": {"hashes": {}, "published_generation_id": generation_id, "published_revision": "7"},
+            "search.embedding.write.v2": {"written": 1, "skipped": 0},
+        }
+    )
+    monkeypatch.setattr("zerg.models_config.get_embedding_space_config", lambda: SimpleNamespace(model="test-model", dims=2))
+    monkeypatch.setattr("zerg.services.embeddings_v2_projector.EMBEDDING_BATCH_CHARS", 5_000)
+    requests: list[list[str]] = []
+
+    def vectors(texts):
+        requests.append(list(texts))
+        return np.array([[1, 0] for _ in texts], dtype=np.float32)
+
+    _local_embedder(monkeypatch, vectors)
+    projector = EmbeddingsV2Projector(catalog=catalog, search=search, worker_id="test")
+    assert await projector.run_once(now=datetime.now(UTC)) == 1
+
+    assert len(requests) > 1
+    assert all(len(texts) == 1 or sum(map(len, texts)) <= 5_000 for texts in requests)
+    writes = [params for method, params in search.calls if method == "search.embedding.write.v2"]
+    assert [w["complete"] for w in writes] == [False] * (len(writes) - 1) + [True]
+    assert sorted(ep["episode_ordinal"] for w in writes for ep in w["episodes"]) == writes[-1]["desired_episode_ordinals"]

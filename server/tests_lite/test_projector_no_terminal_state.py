@@ -407,3 +407,35 @@ def test_telemetry_flags_a_retired_generation_as_retired(store: CatalogStore) ->
     summary = store.read_storage_telemetry_summary()
     stuck = {entry["projector"]: entry for entry in summary["stuck_projectors"]}
     assert stuck["embeddings-v1"]["retired"] is True
+
+
+def test_coverage_counts_lagging_sessions_that_keep_failing(store: CatalogStore) -> None:
+    """A session that fails every retry must be visible as stuck, not just lagging.
+
+    The three largest sessions on david010 failed their embedding pass 34-39
+    times in a row (2026-12-08) while coverage only reported them as lag.
+    """
+
+    from zerg.catalogd.store_mixins.projectors import PROJECTOR_STUCK_FAILURES
+    from zerg.routers.agents_search import _ProjectorCoveragePayload
+
+    table = ProjectorState.__table__
+    rows = {
+        "stuck": ("search-v2", 10, 0, PROJECTOR_STUCK_FAILURES + 2),
+        "retrying": ("search-v2", 10, 0, PROJECTOR_STUCK_FAILURES - 1),
+        "caught_up": ("search-v2", 10, 10, PROJECTOR_STUCK_FAILURES + 5),
+        "other_projector": (EMBEDDING_PROJECTOR_ID, 10, 0, PROJECTOR_STUCK_FAILURES + 5),
+    }
+    for projector, desired, completed, failures in rows.values():
+        session_id = str(uuid4())
+        _seed_row(store, projector=projector, session_id=session_id, desired=desired, completed=completed, status="failed")
+        with store.engine.begin() as connection:
+            connection.execute(
+                update(table).where(table.c.projector == projector, table.c.session_id == session_id).values(failure_count=failures)
+            )
+
+    search = store.read_projector_coverage(projector="search-v2")
+    assert search["lag_count"] == 2
+    assert search["stuck_count"] == 1
+    assert _ProjectorCoveragePayload.model_validate(search).stuck_count == 1
+    assert store.read_projector_coverage(projector=EMBEDDING_PROJECTOR_ID)["stuck_count"] == 1

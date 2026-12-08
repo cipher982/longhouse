@@ -240,6 +240,7 @@ class _ProjectorCoveragePayload(BaseModel):
     indexed_through: str = Field(pattern=r"^[0-9]+$")
     oldest_lag_at: str | None
     oldest_lag_seconds: float | None = Field(ge=0, allow_inf_nan=False)
+    stuck_count: int = Field(default=0, ge=0)
     commit_seq: str = Field(pattern=r"^[0-9]+$")
     observed_at: str = Field(min_length=1)
 

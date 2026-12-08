@@ -66,6 +66,11 @@ def _stamp_statistics(connection: Connection, table: str, now: datetime | None) 
     )
 
 
+# A lagging session whose pass has failed this many times in a row is not
+# catching up by retrying; /api/health reports it (recall_projection_stuck).
+PROJECTOR_STUCK_FAILURES = 10
+
+
 class ProjectorsMixin:
     def planner_statistics_tables(self) -> list[str]:
         """Catalog tables whose planner statistics catalogd refreshes at start.
@@ -964,6 +969,9 @@ class ProjectorsMixin:
                     func.min(func.coalesce(states.c.desired_at, states.c.created_at)),
                 ).where(*lag_predicate)
             ).one()
+            stuck_count = connection.execute(
+                select(func.count()).where(*lag_predicate, states.c.failure_count >= PROJECTOR_STUCK_FAILURES)
+            ).scalar_one()
             binding = connection.execute(select(bindings).where(bindings.c.projector == projector)).mappings().first()
             commit_seq = _current_commit_seq(connection)
             oldest = _as_aware_utc(oldest_lag_at)
@@ -982,6 +990,7 @@ class ProjectorsMixin:
                 "indexed_through": (str(int(first_lag_revision) - 1) if first_lag_revision is not None else str(commit_seq)),
                 "oldest_lag_at": _encode_datetime(oldest),
                 "oldest_lag_seconds": (max(0.0, (observed_at - oldest).total_seconds()) if oldest is not None else None),
+                "stuck_count": int(stuck_count),
                 "commit_seq": str(commit_seq),
                 "observed_at": observed_at.isoformat(),
             }

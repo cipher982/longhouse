@@ -73,6 +73,29 @@ def _archive_wal_pressure_payload(wal_bytes: int | None) -> dict[str, object]:
     return payload
 
 
+def recall_projection_check(socket_path) -> dict:
+    """Count sessions recall can no longer catch up on by retrying.
+
+    A session whose search or embedding pass fails every retry stays out of
+    recall indefinitely while coverage only says "lagging". Surface the count
+    of lagging sessions with PROJECTOR_STUCK_FAILURES failures in a row.
+    """
+
+    from zerg.catalogd.client import call_catalogd_sync
+    from zerg.embedding_space import EMBEDDING_PROJECTOR_ID
+
+    stuck: dict[str, int] = {}
+    for projector in ("search-v2", EMBEDDING_PROJECTOR_ID):
+        coverage = call_catalogd_sync(
+            socket_path,
+            "projector.coverage.read.v2",
+            params={"projector": projector},
+            timeout_seconds=CATALOG_HEALTH_TIMEOUT_SECONDS,
+        )
+        stuck[projector] = int(coverage.get("stuck_count") or 0)
+    return {"status": "warn" if any(stuck.values()) else "pass", "stuck_sessions": stuck}
+
+
 def catalog_reader_check(socket_path) -> dict:
     """Grade the read-only catalog reader: pass when a compatible reader answers, else warn."""
 
@@ -419,6 +442,18 @@ def health_check(request: Request):
             health_status["message"] = "Catalog service is unavailable"
             critical_failure = True
             reasons.append("catalogd")
+
+        if checks["catalogd"]["status"] == "pass":
+            try:
+                checks["recall_projection"] = recall_projection_check(catalog_socket)
+            except Exception as exc:
+                checks["recall_projection"] = {"status": "warn", "error": type(exc).__name__}
+            else:
+                if checks["recall_projection"]["status"] != "pass":
+                    reasons.append("recall_projection_stuck")
+                    if health_status["status"] == "healthy":
+                        health_status["status"] = "degraded"
+                        health_status["message"] = "Some sessions keep failing to index for recall"
 
         # 2b. The read-only catalog reader serves background reads (projectors,
         # titles, render shadow, search hydration) when enabled. In compact /
