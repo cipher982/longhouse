@@ -72,11 +72,15 @@ class _ReadWorker:
 
 # FTS segment merging (store._FTS_TABLES). On a copy of david010's index, a
 # 64-page slice is well under a second; a merge of the 3.6 GB events index was
-# about 3,400 slices of 100 pages and 150 s of work.
+# about 3,400 slices of 100 pages and 150 s of work. Live, with publications
+# landing between slices, the first 20,000-slice run on david010 finished about
+# 40% of it, so a run resumes a part-done merge and runs are an hour apart.
+# A new merge rewrites the whole index, so it starts only past 16 segments:
+# automerge alone held david010 near 9, and the measured gain was from 21.
 FTS_MERGE_PAGES = 64
 FTS_MERGE_PAUSE_SECONDS = 0.1
-FTS_MERGE_MIN_SEGMENTS = 8
-FTS_MERGE_INTERVAL_SECONDS = 86_400.0
+FTS_MERGE_MIN_SEGMENTS = 16
+FTS_MERGE_INTERVAL_SECONDS = 3_600.0
 FTS_MERGE_RETRY_SECONDS = 300.0
 FTS_MERGE_MAX_SLICES = 20_000
 
@@ -562,16 +566,19 @@ class SearchDaemon:
     async def _merge_fts_postings(self) -> None:
         """Keep each FTS index near one segment, in short writer slices.
 
-        Checked at start and then daily. A merge runs as FTS_MERGE_PAGES-page
-        slices with a pause between them, so publications interleave; a failed
-        slice waits and the merge resumes where FTS5 left it.
+        Checked at start and then hourly. A merge runs as FTS_MERGE_PAGES-page
+        slices with a pause between them, so publications interleave. A run that
+        hits the slice cap, fails or is cut off by a restart leaves the merge
+        part done in the FTS5 structure, and the next run continues it.
         """
 
         while not self._closing and self._store is not None:
             for table in ("events_fts", "searchable_fts"):
                 try:
-                    segments = await self._run(self._store.fts_segment_count, table=table)
-                    if segments <= FTS_MERGE_MIN_SEGMENTS:
+                    structure = await self._run(self._store.fts_structure, table=table)
+                    segments = int(structure["segments"])
+                    resuming = bool(structure["merging"])
+                    if not resuming and segments <= FTS_MERGE_MIN_SEGMENTS:
                         continue
                     started = time.monotonic()
                     slices = 0
@@ -582,17 +589,21 @@ class SearchDaemon:
                     # picks it up.
                     while not done and not self._closing and slices < FTS_MERGE_MAX_SLICES:
                         slice_started = time.monotonic()
-                        result = await self._run(self._store.merge_fts_step, table=table, pages=FTS_MERGE_PAGES, start=slices == 0)
+                        result = await self._run(
+                            self._store.merge_fts_step, table=table, pages=FTS_MERGE_PAGES, start=slices == 0 and not resuming
+                        )
                         worst = max(worst, time.monotonic() - slice_started)
                         slices += 1
                         done = bool(result["done"])
                         await asyncio.sleep(FTS_MERGE_PAUSE_SECONDS)
-                    after = await self._run(self._store.fts_segment_count, table=table)
+                    after = await self._run(self._store.fts_structure, table=table)
                     logger.info(
-                        "searchd merged %s segments=%d->%d slices=%d seconds=%.0f worst_slice=%.2f",
+                        "searchd merged %s segments=%d->%d resumed=%s finished=%s slices=%d seconds=%.0f worst_slice=%.2f",
                         table,
                         segments,
-                        after,
+                        after["segments"],
+                        resuming,
+                        done,
                         slices,
                         time.monotonic() - started,
                         worst,

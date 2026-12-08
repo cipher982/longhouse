@@ -2727,14 +2727,15 @@ def test_search_reports_whether_ranking_saw_every_match(tmp_path, monkeypatch):
         connection.close()
 
 
-def _publish_needle_sessions(store: SearchStore, *, now_us: int, count: int) -> None:
+def _publish_needle_sessions(store: SearchStore, *, now_us: int, count: int, padding_words: int = 0) -> None:
     """One published session per match, with distinct bm25 scores and times."""
 
     for index in range(count):
         session_id = str(uuid4())
         generation_id = str(uuid4())
         object_id = hashlib.sha256(f"needle-{index}".encode()).hexdigest()
-        text = " ".join(["needle"] * (1 + index % 4) + ["filler"] * (index % 7))
+        padding = [f"pad{index}x{word}" for word in range(padding_words)]
+        text = " ".join(["needle"] * (1 + index % 4) + ["filler"] * (index % 7) + padding)
         records = [
             {
                 **_records(text)[1],
@@ -4146,26 +4147,41 @@ def _records_with_kind(records: list[dict], kind: str) -> list[dict]:
 
 
 def test_bounded_fts_merge_reaches_one_segment_and_keeps_the_ranking(tmp_path):
-    """Slices of a segment merge must end in one segment with the same search page."""
+    """Slices of a segment merge must end in one segment with the same search page,
+    and a merge cut off part way must read as in progress so the next run resumes it."""
 
     connection = open_search_database(tmp_path / "search.db")
     store = SearchStore(connection)
     now_us = int(datetime.now(UTC).timestamp() * 1_000_000)
+
+    def segids() -> int:
+        return connection.execute("SELECT COUNT(DISTINCT segid) FROM events_fts_idx").fetchone()[0]
+
     try:
+        # Small pages and distinct padding words make each segment span many
+        # leaf pages, so a one-page slice leaves the merge part done.
         connection.execute("INSERT INTO events_fts(events_fts, rank) VALUES('automerge', 0)")
-        _publish_needle_sessions(store, now_us=now_us, count=12)
-        assert store.fts_segment_count(table="events_fts") > 1
+        connection.execute("INSERT INTO events_fts(events_fts, rank) VALUES('pgsz', 64)")
+        _publish_needle_sessions(store, now_us=now_us, count=12, padding_words=200)
+        structure = store.fts_structure(table="events_fts")
+        assert structure == {"segments": segids(), "merging": False}
+        assert structure["segments"] > 1
         params = {**_search_params("needle"), "limit": 5, "include_snippets": False}
         before = [(row["search_event_id"], row["rank"]) for row in store.search(**params)["results"]]
-        slices = 0
-        while not store.merge_fts_step(table="events_fts", pages=1, start=slices == 0)["done"]:
+        assert not store.merge_fts_step(table="events_fts", pages=1, start=True)["done"]
+        assert store.fts_structure(table="events_fts")["merging"] is True
+        slices = 1
+        while not store.merge_fts_step(table="events_fts", pages=1, start=False)["done"]:
             slices += 1
             assert slices < 1000
-        assert slices >= 1
-        assert store.fts_segment_count(table="events_fts") == 1
+        assert slices >= 2
+        assert store.fts_structure(table="events_fts") == {"segments": 1, "merging": False}
+        assert segids() == 1
         after = [(row["search_event_id"], round(row["rank"], 9)) for row in store.search(**params)["results"]]
         assert after == [(event_id, round(rank, 9)) for event_id, rank in before]
         with pytest.raises(ValueError):
             store.merge_fts_step(table="events; DROP TABLE events", pages=1, start=True)
+        with pytest.raises(ValueError):
+            store.fts_structure(table="events")
     finally:
         connection.close()

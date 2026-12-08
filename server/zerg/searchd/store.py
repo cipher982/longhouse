@@ -286,11 +286,48 @@ _SEARCHABLE_SEARCH_WITHOUT_SNIPPETS_SQL = _SEARCHABLE_SEARCH_SQL
 
 # Contentless FTS5 indexes the walk reads postings from. A term's postings are
 # split across every segment, and a newest-first walk reads part of each one.
-# On a copy of david010's index (2026-12-08) events_fts held 27 segments; merged
+# On a copy of david010's index (2026-12-08) events_fts held 21 segments; merged
 # into one, the recall eval's cold reads per lexical search fell from 25.7 MB
 # to 16.1 MB at p50 (54.0 to 43.4 at p95) and cold search time from 0.89 s to
 # 0.46 s at p50 (3.09 to 1.73 at p95). searchd merges in bounded slices.
 _FTS_TABLES = ("events_fts", "searchable_fts")
+
+
+def _decode_fts_structure(block: bytes) -> tuple[int, bool]:
+    """Read the segment count and in-progress merge flag of an FTS5 structure record.
+
+    Layout per fts5StructureDecode in SQLite's fts5_index.c: a 4-byte cookie,
+    an optional V2 marker, varints for the level count, segment count and
+    write counter, then per level its merge count, segment count and segments
+    (3 varints each, 8 in V2).
+    """
+
+    def varint(at: int) -> tuple[int, int]:
+        value = 0
+        for index in range(9):
+            byte = block[at]
+            at += 1
+            if index == 8:
+                return (value << 8) | byte, at
+            value = (value << 7) | (byte & 0x7F)
+            if byte < 0x80:
+                break
+        return value, at
+
+    v2 = block[4:8] == b"\xff\x00\x00\x01"
+    at = 8 if v2 else 4
+    levels, at = varint(at)
+    segments, at = varint(at)
+    _write_counter, at = varint(at)
+    merging = False
+    for _level in range(levels):
+        level_merge, at = varint(at)
+        level_segments, at = varint(at)
+        merging = merging or level_merge > 0
+        for _field in range(level_segments * (8 if v2 else 3)):
+            _value, at = varint(at)
+    return segments, merging
+
 
 # Most recent matching events considered before ranking. The old 50K window
 # looked cheap on a synthetic 5M-row corpus, but took 4.8s for the retained
@@ -962,16 +999,22 @@ class SearchStore:
         self._last_checkpoint_mono: float | None = None
         self._fts_analyzed_pages = 0
 
-    def fts_segment_count(self, *, table: str) -> int:
+    def fts_structure(self, *, table: str) -> dict[str, object]:
+        """Segment count and whether a merge is part done, from the FTS5 structure record."""
+
         if table not in _FTS_TABLES:
             raise ValueError(f"unknown FTS table {table!r}")
-        return int(self.connection.execute(f"SELECT COUNT(DISTINCT segid) FROM {table}_idx").fetchone()[0])
+        row = self.connection.execute(f"SELECT block FROM {table}_data WHERE id = 10").fetchone()
+        segments, merging = _decode_fts_structure(bytes(row[0])) if row else (0, False)
+        return {"segments": segments, "merging": merging}
 
     def merge_fts_step(self, *, table: str, pages: int, start: bool) -> dict[str, object]:
         """Do one bounded slice of an FTS5 segment merge.
 
         `start` begins a merge of every segment into one (a negative page
-        count); later slices continue it. Each call is one short transaction
+        count); later slices continue it. Starting again while a merge is part
+        done would throw its progress away, so callers check `fts_structure`
+        first. Each call is one short transaction
         that writes about `pages` leaf pages, so it never holds the writer the
         way `optimize` does. FTS5 reports a finished merge by changing fewer
         than two rows.
