@@ -33,6 +33,7 @@ from collections import deque
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING
+from typing import Callable
 from typing import Protocol
 
 import numpy as np
@@ -257,13 +258,15 @@ class LocalEmbedder:
         finally:
             self._release()
 
-    def embed_documents(self, texts: list[str]) -> np.ndarray:
+    def embed_documents(self, texts: list[str], *, should_stop: Callable[[], bool] | None = None) -> np.ndarray:
         """Embed corpus text, returning vectors in the caller's order.
 
         Batches pad to their longest member, so inputs are length-sorted into
         small microbatches and then restored to caller order. The lock is
         released between microbatches so interactive queries can interleave
-        with corpus projection.
+        with corpus projection. `should_stop` is checked before each
+        microbatch; the shared daemon sets it when the caller has gone, so a
+        departed tenant's batch stops within one microbatch.
         """
 
         if not texts:
@@ -272,6 +275,8 @@ class LocalEmbedder:
         restored = np.empty((len(texts), self._dims), dtype="float32")
         microbatch = max(1, EMBED_DOCUMENT_MICROBATCH)
         for start in range(0, len(order), microbatch):
+            if should_stop is not None and should_stop():
+                raise EmbeddingCancelled("the caller stopped waiting for this batch")
             indices = order[start : start + microbatch]
             # Release between microbatches so an interactive query never waits
             # behind the projector's entire maximum batch.
@@ -282,6 +287,10 @@ class LocalEmbedder:
                 self._release()
             restored[indices] = packed
         return restored
+
+
+class EmbeddingCancelled(RuntimeError):
+    """A document batch stopped because its caller is gone."""
 
 
 class Embedder(Protocol):

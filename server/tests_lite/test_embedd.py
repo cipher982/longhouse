@@ -201,7 +201,7 @@ async def test_query_has_reserved_capacity_during_document_projection():
         ready = True
         dims = 4
 
-        def embed_documents(self, texts):
+        def embed_documents(self, texts, **_kwargs):
             started.set()
             assert release.wait(5)
             return np.ones((len(texts), 4), dtype=np.float32)
@@ -355,3 +355,132 @@ def test_remote_embedder_stays_ready_after_a_slow_answer_but_not_a_lost_connecti
     with pytest.raises(LocalEmbedderUnavailable):
         remote.embed_documents(["gone"])
     assert not remote.ready
+
+
+class _Caller:
+    """A raw ASGI caller that can hang up mid-request, as an erased tenant does."""
+
+    def __init__(self, app, path: str, body: bytes):
+        self.hang_up = asyncio.Event()
+        self.status: int | None = None
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": path,
+            "raw_path": path.encode(),
+            "query_string": b"",
+            "root_path": "",
+            "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
+            "client": ("tenant", 1),
+            "server": ("embedd", 80),
+        }
+        sent_body = False
+
+        async def receive():
+            nonlocal sent_body
+            if not sent_body:
+                sent_body = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            await self.hang_up.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                self.status = message["status"]
+
+        self.task = asyncio.create_task(app(scope, receive, send))
+
+
+@pytest.mark.asyncio
+async def test_a_departed_caller_loses_its_queued_and_running_document_work():
+    import json
+
+    running = threading.Event()
+    stopped = threading.Event()
+    calls: list[list[str]] = []
+
+    class MicrobatchEmbedder:
+        ready = True
+        dims = 4
+
+        def embed_documents(self, texts, *, should_stop=None):
+            calls.append(list(texts))
+            running.set()
+            # Stand-in for the microbatch loop: work until told to stop.
+            for _ in range(500):
+                if should_stop is not None and should_stop():
+                    stopped.set()
+                    raise RuntimeError("stopped")
+                time.sleep(0.01)
+            return np.ones((len(texts), 4), dtype=np.float32)
+
+        def embed_queries(self, texts):
+            return np.ones((len(texts), 4), dtype=np.float32)
+
+    app = create_embedd_app(MicrobatchEmbedder(), max_concurrency=2, max_queue=4)
+    body = json.dumps({"texts": ["erased tenant backlog"]}).encode()
+    holder = _Caller(app, "/v1/embed/documents", body)
+    assert await asyncio.to_thread(running.wait, 3)
+    queued = _Caller(app, "/v1/embed/documents", body)
+    await asyncio.sleep(0.05)
+
+    # The queued caller hangs up first: its batch must never reach the model.
+    queued.hang_up.set()
+    await asyncio.wait_for(queued.task, timeout=1)
+    assert queued.status == 499
+    assert len(calls) == 1
+
+    # Then the caller holding the slot: its batch stops at the next check and frees the slot.
+    holder.hang_up.set()
+    await asyncio.wait_for(holder.task, timeout=2)
+    assert holder.status == 499
+    assert stopped.is_set()
+
+    # A connected caller still gets served.
+    running.clear()
+    stopped.clear()
+    import httpx
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        query = await client.post("/v1/embed/queries", json={"texts": ["question"]})
+        assert query.status_code == 200
+
+
+def test_a_real_socket_client_that_times_out_stops_its_batch(sock_dir: Path):
+    """Over uvicorn's own unix socket, a RemoteEmbedder that gives up (a timeout,
+    or its tenant container going away) closes the connection, and the daemon
+    stops that batch at the next microbatch instead of finishing it."""
+
+    stopped = threading.Event()
+    started = threading.Event()
+
+    class SlowEmbedder:
+        ready = True
+        dims = 4
+
+        def embed_documents(self, texts, *, should_stop=None):
+            started.set()
+            for _ in range(1000):
+                if should_stop is not None and should_stop():
+                    stopped.set()
+                    raise RuntimeError("stopped")
+                time.sleep(0.01)
+            return np.ones((len(texts), 4), dtype=np.float32)
+
+        def embed_queries(self, texts):
+            return np.ones((len(texts), 4), dtype=np.float32)
+
+    sock_path = sock_dir / "embedd.sock"
+    server, thread, _port = _start_uvicorn_in_thread(create_embedd_app(SlowEmbedder()), uds=str(sock_path))
+    remote = RemoteEmbedder(f"unix://{sock_path}", dims=4, document_timeout_seconds=0.3)
+    try:
+        with pytest.raises(LocalEmbedderUnavailable, match="timed out"):
+            remote.embed_documents(["a long document"])
+        assert started.is_set()
+        assert stopped.wait(3), "the daemon kept embedding for a caller that had gone"
+    finally:
+        remote.close()
+        _stop_uvicorn(server, thread)

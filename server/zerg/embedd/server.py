@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import logging
 import os
 import stat
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from zerg.services.local_embedder import EMBED_MAX_TOKENS
+from zerg.services.local_embedder import EmbeddingCancelled
 from zerg.services.local_embedder import LocalEmbedder
 from zerg.services.local_embedder import LocalEmbedderUnavailable
 
@@ -31,6 +34,19 @@ DEFAULT_MAX_QUEUE = 16
 
 class _PayloadTooLargeError(ValueError):
     """Raised when a request body exceeds MAX_BODY_BYTES."""
+
+
+class _CallerGone(Exception):
+    """The caller disconnected before its request finished."""
+
+
+async def _wait_for_disconnect(request: Request) -> None:
+    """Return once the client has gone; the body has already been read."""
+
+    while True:
+        message = await request.receive()
+        if message["type"] == "http.disconnect":
+            return
 
 
 async def _read_json_body(request: Request) -> dict[str, Any]:
@@ -146,13 +162,49 @@ def create_embedd_app(
                 try:
                     return await asyncio.shield(task)
                 except asyncio.CancelledError:
-                    await task
+                    # Hold the slot until the thread really stops; a document
+                    # batch stops at its next microbatch once told to.
+                    with contextlib.suppress(Exception):
+                        await task
                     raise
 
         if document:
             async with document_sem:
                 return await run()
         return await run()
+
+    async def _for_connected_caller(request: Request, work, stop: threading.Event | None = None):
+        """Run `work` only while the caller is still connected.
+
+        The daemon is shared by every tenant on the host. A tenant that is
+        erased, restarted or timed out closes its connection, and before this
+        its queued batches still ran: the runtime-host lane saw 23 minutes of
+        work for erased tenants. A disconnect now cancels the request whether
+        it waits for a slot or holds one.
+        """
+
+        task = asyncio.ensure_future(work)
+        gone = asyncio.ensure_future(_wait_for_disconnect(request))
+        try:
+            await asyncio.wait({task, gone}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            if not task.done():
+                if stop is not None:
+                    stop.set()
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, EmbeddingCancelled):
+                    await task
+            gone.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await gone
+        if task.cancelled():
+            logger.info("embedd dropped a %s request: the caller disconnected", request.url.path)
+            raise _CallerGone
+        return task.result()
+
+    def _caller_gone_response() -> JSONResponse:
+        # Nobody reads this; the status is for logs and tests.
+        return JSONResponse({"error": "caller disconnected"}, status_code=499)
 
     async def health(_request: Request) -> JSONResponse:
         if not embedder.ready:
@@ -183,7 +235,9 @@ def create_embedd_app(
         if not texts:
             return JSONResponse({"dims": embedder.dims, "count": 0, "vectors_f32_b64": ""})
         try:
-            vectors = await _run_bounded(embedder.embed_queries, texts, query=True)
+            vectors = await _for_connected_caller(request, _run_bounded(embedder.embed_queries, texts, query=True))
+        except _CallerGone:
+            return _caller_gone_response()
         except LocalEmbedderUnavailable as exc:
             return JSONResponse({"error": str(exc), "retryable": exc.retryable}, status_code=503)
         encoded = base64.b64encode(vectors.astype("<f4", copy=False).tobytes()).decode("ascii")
@@ -208,7 +262,14 @@ def create_embedd_app(
         if not texts:
             return JSONResponse({"dims": embedder.dims, "count": 0, "vectors_f32_b64": ""})
         try:
-            vectors = await _run_bounded(embedder.embed_documents, texts, document=True)
+            stop = threading.Event()
+            vectors = await _for_connected_caller(
+                request,
+                _run_bounded(lambda: embedder.embed_documents(texts, should_stop=stop.is_set), document=True),
+                stop,
+            )
+        except _CallerGone:
+            return _caller_gone_response()
         except LocalEmbedderUnavailable as exc:
             return JSONResponse({"error": str(exc), "retryable": exc.retryable}, status_code=503)
         encoded = base64.b64encode(vectors.astype("<f4", copy=False).tobytes()).decode("ascii")
@@ -235,13 +296,18 @@ def create_embedd_app(
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
             try:
-                items = await _run_bounded(
-                    lambda: [
-                        {"text": out_text, "truncated": was_truncated}
-                        for out_text, was_truncated in (embedder.truncate_document(t) for t in texts)
-                    ],
-                    truncate=True,
+                items = await _for_connected_caller(
+                    request,
+                    _run_bounded(
+                        lambda: [
+                            {"text": out_text, "truncated": was_truncated}
+                            for out_text, was_truncated in (embedder.truncate_document(t) for t in texts)
+                        ],
+                        truncate=True,
+                    ),
                 )
+            except _CallerGone:
+                return _caller_gone_response()
             except LocalEmbedderUnavailable as exc:
                 return JSONResponse({"error": str(exc), "retryable": exc.retryable}, status_code=503)
             return JSONResponse({"items": items})

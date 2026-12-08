@@ -312,3 +312,19 @@ def test_startup_connects_a_shared_embedder_but_leaves_a_local_model_for_first_u
     monkeypatch.setenv("LONGHOUSE_EMBEDDER_URL", "unix:///run/longhouse-embedd/embedd.sock")
     lifespan._start_local_embedding_projector(SimpleNamespace(state=SimpleNamespace()))
     assert requested == [1]
+
+
+def test_document_batch_stops_between_microbatches_once_told(monkeypatch):
+    import zerg.services.local_embedder as local_embedder_module
+    from zerg.services.local_embedder import EmbeddingCancelled
+
+    monkeypatch.setattr(local_embedder_module, "EMBED_DOCUMENT_MICROBATCH", 1)
+    embedder = _embedder([[1.0] + [0.0] * (DIMS - 1)] * 4)
+    encoded = []
+    real_encode = embedder._encode
+    monkeypatch.setattr(embedder, "_encode", lambda texts: encoded.append(len(texts)) or real_encode(texts))
+    checks = iter([False, False, True])
+    with pytest.raises(EmbeddingCancelled):
+        embedder.embed_documents(["a", "bb", "ccc", "dddd"], should_stop=lambda: next(checks))
+    assert encoded == [1, 1]
+    assert embedder.embed_documents(["a", "bb"]).shape == (2, DIMS)
