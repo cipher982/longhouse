@@ -806,6 +806,9 @@ def run_import_speed(ctx: Context, extra: list[str]) -> dict[str, Any]:
 
 def run_cold_open(ctx: Context, extra: list[str]) -> dict[str, Any]:
     out = Path(f"/tmp/agents/cold-open/launch-{dt.datetime.now(dt.UTC):%Y%m%dT%H%M%S}.json")
+    deps = subprocess.run(["make", "ensure-js-deps"], cwd=ROOT, capture_output=True, text=True)  # the probe builds web/
+    if deps.returncode != 0:
+        sys.stderr.write(deps.stdout[-2000:] + deps.stderr[-2000:])
     proc = subprocess.run(
         ["bunx", "tsx", "scripts/qa/cold-open-probe.ts", "--no-webgl", f"--out={out}", *extra], cwd=ROOT, capture_output=True, text=True
     )
@@ -822,6 +825,8 @@ def run_cold_open(ctx: Context, extra: list[str]) -> dict[str, Any]:
     ]
     passed = proc.returncode == 0 and bool(cold) and not over
     summary = ", ".join(over) if over else f"cold median header {cold.get('header')} ms, first row {cold.get('firstRow')} ms"
+    if not cold:
+        summary = f"the probe produced no result (exit {proc.returncode}): {(proc.stderr or proc.stdout).strip()[-300:]}"
     return make_receipt(
         "cold-open",
         passed=passed,
