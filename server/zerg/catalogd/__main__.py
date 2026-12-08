@@ -129,6 +129,9 @@ def main() -> int:
         return 0
 
     args = _serve_parser().parse_args()
+    from zerg.utils.process_name import set_process_name
+
+    set_process_name("lh-catalogd")
     from zerg.logging_config import configure_logging
 
     configure_logging(os.getenv("LOG_LEVEL", "INFO"))

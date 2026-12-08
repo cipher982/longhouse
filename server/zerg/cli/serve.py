@@ -600,6 +600,10 @@ def serve(
     """
     import uvicorn
 
+    from zerg.utils.process_name import set_process_name
+
+    set_process_name("lh-serve")
+
     # Handle --stop flag
     if stop:
         is_running, pid = _is_server_running()

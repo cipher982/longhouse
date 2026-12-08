@@ -42,6 +42,9 @@ def main() -> int:
     parser.add_argument("--database", type=Path, required=True)
     parser.add_argument("--socket", type=Path, required=True)
     args = parser.parse_args()
+    from zerg.utils.process_name import set_process_name
+
+    set_process_name("lh-searchd")
     from zerg.logging_config import configure_logging
 
     configure_logging(os.getenv("LOG_LEVEL", "INFO"))
