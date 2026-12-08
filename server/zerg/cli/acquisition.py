@@ -18,13 +18,17 @@ from zerg.provider_contract.longhouse_paths import resolve_longhouse_home
 DEFAULT_TELEMETRY_ENDPOINT = "https://control.longhouse.ai/api/acquisition/events"
 
 
+_TRUTHY = {"1", "true", "yes", "on"}
+
+
 def telemetry_enabled() -> bool:
     raw = os.getenv("LONGHOUSE_TELEMETRY", "").strip().lower()
     if raw in {"0", "false", "no", "off"}:
         return False
-    if os.getenv("DO_NOT_TRACK", "").strip() == "1":
+    # DO_NOT_TRACK is usually 1, but true, yes and on are common too.
+    if os.getenv("DO_NOT_TRACK", "").strip().lower() in _TRUTHY:
         return False
-    if os.getenv("CI", "").strip().lower() in {"1", "true", "yes"}:
+    if os.getenv("CI", "").strip().lower() in _TRUTHY:
         return False
     return True
 

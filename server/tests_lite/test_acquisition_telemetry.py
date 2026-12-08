@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from zerg.cli import acquisition
 
 
@@ -157,3 +159,19 @@ def test_first_run_notice_says_what_is_sent_until_it_was_sent(monkeypatch, tmp_p
 
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     assert acquisition.first_run_notice("other_event") is None
+
+
+@pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", "Yes", "on", " ON "])
+def test_do_not_track_accepts_common_truthy_values(monkeypatch, value):
+    monkeypatch.delenv("LONGHOUSE_TELEMETRY", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setenv("DO_NOT_TRACK", value)
+    assert acquisition.telemetry_enabled() is False
+
+
+@pytest.mark.parametrize("value", ["", "0", "false", "no", "off"])
+def test_do_not_track_falsy_values_leave_telemetry_on(monkeypatch, value):
+    monkeypatch.delenv("LONGHOUSE_TELEMETRY", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setenv("DO_NOT_TRACK", value)
+    assert acquisition.telemetry_enabled() is True

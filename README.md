@@ -27,15 +27,15 @@ The system map and vocabulary (Shadow, Helm, Console, recall, wall) are in [`ARC
 
 ## Install
 
-Longhouse runs on macOS (Apple silicon), Linux (x64 and arm64, glibc 2.35 or newer), and Windows through WSL.
+Longhouse runs on macOS (Apple silicon), Linux (x64 and arm64, glibc 2.28 or newer), and Windows through WSL. Linux distributions built on musl, such as Alpine, are not supported.
 
 **Shell installer**:
 
 ```bash
-curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_URL=https://you.longhouse.ai bash
+curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_URL='<your Longhouse address>' bash
 ```
 
-It installs the native pair (`longhouse` and `longhouse-engine`), asks what existing history to import, stores the Runtime Host address, opens a browser to approve this machine, and starts the Machine Agent. On macOS it also installs `Longhouse.app` into `/Applications`.
+Replace `<your Longhouse address>` with your Runtime Host's address. It installs the native pair (`longhouse` and `longhouse-engine`), asks what existing history to import, stores the Runtime Host address, opens a browser to approve this machine, and starts the Machine Agent. On macOS it also installs `Longhouse.app` into `/Applications` when the account can write there.
 
 **No Runtime Host yet?** Run one on this machine as a trial. It serves `http://127.0.0.1:8080` with sign-in off and stops when the machine does.
 

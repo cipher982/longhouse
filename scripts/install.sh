@@ -39,18 +39,21 @@ warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
 error() { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 step() { echo -e "\n${BOLD}${CYAN}==> $*${NC}"; }
 
+# DO_NOT_TRACK (https://consoledonottrack.com) is set to 1 by most tools, but
+# true, yes and on are common too.
+is_truthy() {
+    case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+        1|true|yes|on) return 0 ;;
+    esac
+    return 1
+}
+
 telemetry_enabled() {
-    local raw="${LONGHOUSE_TELEMETRY:-}"
-    raw="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')"
-    case "$raw" in
+    case "$(printf '%s' "${LONGHOUSE_TELEMETRY:-}" | tr '[:upper:]' '[:lower:]')" in
         0|false|no|off) return 1 ;;
     esac
-    if [[ "${DO_NOT_TRACK:-}" == "1" ]]; then
-        return 1
-    fi
-    case "$(printf '%s' "${CI:-}" | tr '[:upper:]' '[:lower:]')" in
-        1|true|yes) return 1 ;;
-    esac
+    is_truthy "${DO_NOT_TRACK:-}" && return 1
+    is_truthy "${CI:-}" && return 1
     return 0
 }
 
@@ -245,18 +248,126 @@ native_target() {
     esac
 }
 
+# The Linux release binaries ask the loader for no glibc symbol newer than this
+# (GLIBC_FLOOR in .github/workflows/local-runtime-release.yml;
+# scripts/tests/installer-first-run.test.sh keeps the two equal).
+LONGHOUSE_GLIBC_FLOOR="2.28"
+
+# Print the C library of this Linux machine as "glibc <version>", "musl", or
+# nothing when it cannot tell.
+detect_linux_libc() {
+    local version ldd_out first_line path
+    version="$(getconf GNU_LIBC_VERSION 2>/dev/null || true)"
+    if [[ "$version" =~ ^glibc\ ([0-9]+\.[0-9]+) ]]; then
+        printf 'glibc %s' "${BASH_REMATCH[1]}"
+        return 0
+    fi
+    ldd_out="$(ldd --version 2>&1 || true)"
+    first_line="$(printf '%s\n' "$ldd_out" | head -n 1 | tr '[:upper:]' '[:lower:]')"
+    if [[ "$first_line" == *musl* ]]; then
+        printf 'musl'
+        return 0
+    fi
+    if [[ "$first_line" == *glibc* || "$first_line" == *"gnu libc"* ]] && [[ "$first_line" =~ ([0-9]+\.[0-9]+)[^0-9]*$ ]]; then
+        printf 'glibc %s' "${BASH_REMATCH[1]}"
+        return 0
+    fi
+    for path in /lib/ld-musl-*.so.1; do
+        [[ -e "$path" ]] && { printf 'musl'; return 0; }
+    done
+    return 0
+}
+
+# Refuse a C library the release binaries cannot run on before anything is
+# downloaded: one sentence instead of a loader error later. When the C library
+# cannot be told, the install goes on and verify-pair has the last word.
+check_linux_libc() {
+    [[ "$(uname -s)" == "Linux" ]] || return 0
+    [[ -z "${LONGHOUSE_NATIVE_BIN_DIR:-}" ]] || return 0  # a local pair is its own build
+    CURRENT_INSTALL_STAGE="libc_check"
+    local libc version floor_major floor_minor major minor
+    libc="$(detect_linux_libc)"
+    if [[ "$libc" == "musl" ]]; then
+        error "This system uses musl libc (as Alpine Linux does), but Longhouse needs glibc ${LONGHOUSE_GLIBC_FLOOR} or newer; musl is not supported."
+        record_install_failure 1
+        exit 1
+    fi
+    [[ "$libc" == glibc\ * ]] || return 0
+    version="${libc#glibc }"
+    major="${version%%.*}"; minor="${version#*.}"
+    floor_major="${LONGHOUSE_GLIBC_FLOOR%%.*}"; floor_minor="${LONGHOUSE_GLIBC_FLOOR#*.}"
+    if (( 10#$major > 10#$floor_major || (10#$major == 10#$floor_major && 10#$minor >= 10#$floor_minor) )); then
+        return 0
+    fi
+    error "This system has glibc ${version}, but Longhouse needs glibc ${LONGHOUSE_GLIBC_FLOOR} or newer (Debian 10, Ubuntu 20.04, RHEL 8 or later)."
+    record_install_failure 1
+    exit 1
+}
+
+# The README and docs show a placeholder address. A pasted placeholder stops the
+# install here with the reason, instead of failing to connect at the very end.
+reject_placeholder_url() {
+    local url="${LONGHOUSE_URL:-}" host
+    [[ -n "$url" ]] || return 0
+    host="$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]')"
+    host="${host#*://}"; host="${host%%/*}"; host="${host##*@}"; host="${host%%:*}"
+    case "$host" in
+        you.longhouse.ai|example.com|*.example.com|example.org|*.example.org|example.net|*.example.net) ;;
+        *) [[ "$url" == *"<"* || "$url" == *">"* ]] || return 0 ;;
+    esac
+    CURRENT_INSTALL_STAGE="url_check"
+    error "LONGHOUSE_URL is still the example address ${url}; set it to your own Longhouse address, or leave it out to install without connecting."
+    record_install_failure 1
+    exit 1
+}
+
 resolve_release_version() {
     if [[ -n "${LONGHOUSE_INSTALL_VERSION:-}" ]]; then printf '%s\n' "${LONGHOUSE_INSTALL_VERSION#v}"; return 0; fi
-    local latest_url
-    latest_url="$(curl -fsSIL -o /dev/null -w '%{url_effective}' https://github.com/cipher982/longhouse/releases/latest)"
-    case "$latest_url" in */releases/tag/v*) printf '%s\n' "${latest_url##*/releases/tag/v}" ;; *) error "Could not resolve the latest Longhouse native release"; return 1 ;; esac
+    local latest_url curl_err
+    if ! latest_url="$(curl -fsSIL -o /dev/null -w '%{url_effective}' https://github.com/cipher982/longhouse/releases/latest 2>/dev/null)"; then
+        curl_err="$(curl -fsSIL -o /dev/null https://github.com/cipher982/longhouse/releases/latest 2>&1 || true)"
+        error "Could not reach GitHub to find the latest Longhouse release: ${curl_err:-no answer}"
+        error "  Check this machine's network or proxy (https_proxy), or pin a version with LONGHOUSE_INSTALL_VERSION."
+        return 1
+    fi
+    case "$latest_url" in */releases/tag/v*) printf '%s\n' "${latest_url##*/releases/tag/v}" ;; *) error "Could not find the latest Longhouse release: GitHub sent $latest_url instead of a release tag"; return 1 ;; esac
+}
+
+# Download one asset of release v$version. On failure say which asset and why,
+# because a bare `curl -f` exit tells the user nothing.
+fetch_release_asset() {
+    local base_url="$1" asset="$2" out="$3" version="$4" curl_err curl_status http_code
+    curl_err="$(curl -fsSL "$base_url/$asset" -o "$out" 2>&1)" && return 0
+    curl_status=$?
+    http_code="$(printf '%s' "$curl_err" | sed -n 's/.*returned error: \([0-9][0-9][0-9]\).*/\1/p' | head -n 1)"
+    if [[ "$http_code" == "404" && "$asset" == "local-runtime-checksums.txt" ]]; then
+        error "Longhouse v$version was not found: GitHub has no $asset for that release (HTTP 404)."
+        error "  Check the version, or unset LONGHOUSE_INSTALL_VERSION to install the latest release."
+    elif [[ "$http_code" == "404" ]]; then
+        error "Longhouse v$version does not publish $asset, which this machine needs (HTTP 404)."
+    elif [[ -n "$http_code" ]]; then
+        error "Could not download $asset of Longhouse v$version: GitHub answered HTTP $http_code."
+    else
+        error "Could not download $asset of Longhouse v$version: ${curl_err:-curl exited with status $curl_status}"
+        error "  Check this machine's network or proxy (https_proxy), then run the installer again."
+    fi
+    error "  URL: $base_url/$asset"
+    return 1
 }
 
 verify_release_checksum() {
     local checksums="$1" asset="$2" downloaded="$3" expected actual
     expected="$(awk -v asset="$asset" '$2 == asset || $2 == "*" asset { print $1; exit }' "$checksums")"
+    if [[ -z "$expected" ]]; then
+        error "The signed checksums of this release list no $asset; refusing to install it."
+        return 1
+    fi
     actual="$(sha256_file "$downloaded")"
-    [[ -n "$expected" && "$expected" == "$actual" ]]
+    if [[ "$expected" != "$actual" ]]; then
+        error "Checksum mismatch for $asset: the download has sha256 $actual, but the signed checksums say $expected."
+        error "  The download was corrupted or changed on the way; run the installer again."
+        return 1
+    fi
 }
 
 # The public half of the key that signs every release's local-runtime-checksums.txt (ECDSA P-256 over
@@ -334,18 +445,29 @@ install_native_pair() {
         [[ "$core_version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || { error "Invalid release version: $version"; rm -rf "$tmp_dir"; return 1; }
         sqlite_required=$((10#${BASH_REMATCH[1]} > 0 || 10#${BASH_REMATCH[2]} > 1 || (10#${BASH_REMATCH[2]} == 1 && 10#${BASH_REMATCH[3]} >= 48)))
         info "Downloading Longhouse v$version for $target"
-        curl -fsSL "$base_url/local-runtime-checksums.txt" -o "$checksums" && curl -fsSL "$base_url/local-runtime-checksums.txt.sig" -o "$checksums.sig" && curl -fsSL "$base_url/$facade_asset" -o "$tmp_dir/longhouse" && curl -fsSL "$base_url/$engine_asset" -o "$tmp_dir/longhouse-engine" || { rm -rf "$tmp_dir"; return 1; }
+        fetch_release_asset "$base_url" local-runtime-checksums.txt "$checksums" "$version" \
+            && fetch_release_asset "$base_url" local-runtime-checksums.txt.sig "$checksums.sig" "$version" \
+            || { rm -rf "$tmp_dir"; return 1; }
         verify_release_signature "v$version" "$checksums" "$checksums.sig" || { error "The checksums of Longhouse v$version are not signed by the Longhouse release key; refusing to install"; rm -rf "$tmp_dir"; return 1; }
+        fetch_release_asset "$base_url" "$facade_asset" "$tmp_dir/longhouse" "$version" \
+            && fetch_release_asset "$base_url" "$engine_asset" "$tmp_dir/longhouse-engine" "$version" \
+            && verify_release_checksum "$checksums" "$facade_asset" "$tmp_dir/longhouse" \
+            && verify_release_checksum "$checksums" "$engine_asset" "$tmp_dir/longhouse-engine" \
+            || { rm -rf "$tmp_dir"; return 1; }
         if [[ "$sqlite_required" == "1" ]]; then
-            curl -fsSL "$base_url/$sqlite_asset" -o "$tmp_dir/longhouse-sqlite3" || { rm -rf "$tmp_dir"; return 1; }
-            verify_release_checksum "$checksums" "$sqlite_asset" "$tmp_dir/longhouse-sqlite3" || { error "Checksum mismatch for $sqlite_asset"; rm -rf "$tmp_dir"; return 1; }
+            fetch_release_asset "$base_url" "$sqlite_asset" "$tmp_dir/longhouse-sqlite3" "$version" \
+                && verify_release_checksum "$checksums" "$sqlite_asset" "$tmp_dir/longhouse-sqlite3" \
+                || { rm -rf "$tmp_dir"; return 1; }
         fi
-        verify_release_checksum "$checksums" "$facade_asset" "$tmp_dir/longhouse" || { error "Checksum mismatch for $facade_asset"; rm -rf "$tmp_dir"; return 1; }
-        verify_release_checksum "$checksums" "$engine_asset" "$tmp_dir/longhouse-engine" || { error "Checksum mismatch for $engine_asset"; rm -rf "$tmp_dir"; return 1; }
     fi
     chmod 755 "$tmp_dir/longhouse" "$tmp_dir/longhouse-engine"
     [[ ! -e "$tmp_dir/longhouse-sqlite3" ]] || chmod 755 "$tmp_dir/longhouse-sqlite3"
-    "$tmp_dir/longhouse" verify-pair >/dev/null || { rm -rf "$tmp_dir"; return 1; }
+    local pair_output
+    if ! pair_output="$("$tmp_dir/longhouse" verify-pair 2>&1)"; then
+        error "The downloaded longhouse and longhouse-engine do not run on this machine: ${pair_output:-verify-pair failed without output}"
+        rm -rf "$tmp_dir"
+        return 1
+    fi
     (
         set -e
         release_id="${version:-local}-${tmp_dir##*/}"
@@ -469,7 +591,6 @@ download_and_install_macos_app_release_asset() {
     local cli_version="$1"
     local asset_name=""
     local base_url=""
-    local asset_url=""
     local tmp_dir=""
     local archive_path=""
     local checksums_path=""
@@ -496,7 +617,6 @@ download_and_install_macos_app_release_asset() {
     esac
 
     base_url="https://github.com/cipher982/longhouse/releases/download/v${cli_version}"
-    asset_url="$base_url/$asset_name"
     tmp_dir="$(mktemp -d)"
     archive_path="$tmp_dir/$asset_name"
     checksums_path="$tmp_dir/local-runtime-checksums.txt"
@@ -504,9 +624,8 @@ download_and_install_macos_app_release_asset() {
 
     info "Downloading Longhouse.app v${cli_version} (${asset_name})"
 
-    if ! curl -fsSL "$asset_url" -o "$archive_path"; then
+    if ! fetch_release_asset "$base_url" "$asset_name" "$archive_path" "$cli_version"; then
         rm -rf "$tmp_dir"
-        error "Could not download Longhouse.app release asset from $asset_url"
         return 1
     fi
 
@@ -515,20 +634,18 @@ download_and_install_macos_app_release_asset() {
     # verifies the native pair against. Fail closed: a missing manifest or a
     # missing entry for this asset stops the install before it replaces
     # the destination Longhouse.app.
-    if ! curl -fsSL "$base_url/local-runtime-checksums.txt" -o "$checksums_path"; then
+    if ! fetch_release_asset "$base_url" local-runtime-checksums.txt "$checksums_path" "$cli_version" \
+        || ! fetch_release_asset "$base_url" local-runtime-checksums.txt.sig "$checksums_path.sig" "$cli_version"; then
         rm -rf "$tmp_dir"
-        error "Could not download local-runtime-checksums.txt from $base_url"
         return 1
     fi
-    if ! curl -fsSL "$base_url/local-runtime-checksums.txt.sig" -o "$checksums_path.sig" \
-        || ! verify_release_signature "v${cli_version}" "$checksums_path" "$checksums_path.sig"; then
+    if ! verify_release_signature "v${cli_version}" "$checksums_path" "$checksums_path.sig"; then
         rm -rf "$tmp_dir"
         error "The checksums of Longhouse v${cli_version} are not signed by the Longhouse release key; refusing to install"
         return 1
     fi
     if ! verify_release_checksum "$checksums_path" "$asset_name" "$archive_path"; then
         rm -rf "$tmp_dir"
-        error "Checksum mismatch for $asset_name"
         return 1
     fi
     info "Verified Longhouse.app checksum (sha256)"
@@ -586,9 +703,11 @@ APP_REPLACE
     return 0
 }
 
-# Longhouse.app only runs from /Applications, so an account that cannot write
-# there (a standard, non-admin user) cannot finish the install. Say so before
-# anything is downloaded instead of failing in mktemp/ditto halfway through.
+# Longhouse.app only runs from /Applications. An account that cannot write there
+# (a standard, non-admin user) still gets the longhouse command and the Machine
+# Agent, which need neither; only the app is skipped, decided before anything
+# downloads instead of failing in mktemp/ditto halfway through.
+MACOS_APP_SKIPPED=0
 check_macos_app_destination() {
     [[ "$(uname -s)" == "Darwin" ]] || return 0
     [[ -z "${LONGHOUSE_NATIVE_BIN_DIR:-}" ]] || return 0  # a local pair installs no app
@@ -599,10 +718,9 @@ check_macos_app_destination() {
     elif mkdir -p "$app_install_dir" 2>/dev/null; then
         return 0
     fi
-    error "This account cannot write to $app_install_dir, where Longhouse.app is installed."
-    error "Run this installer from an administrator account, or ask an administrator to install Longhouse."
-    record_install_failure 1
-    exit 1
+    MACOS_APP_SKIPPED=1
+    warn "This account cannot write to $app_install_dir, so Longhouse.app will be skipped."
+    warn "  The longhouse command and the Machine Agent install as usual."
 }
 
 # Install Longhouse.app into the selected Applications directory on macOS
@@ -622,6 +740,11 @@ install_macos_app() {
 
     if [[ -z "$INSTALL_RELEASE_VERSION" ]]; then
         info "Skipping Longhouse.app for an explicit local native binary pair"
+        return 0
+    fi
+
+    if [[ "$MACOS_APP_SKIPPED" == "1" ]]; then
+        warn "Skipping Longhouse.app: this account cannot write to ${LONGHOUSE_MACOS_APP_INSTALL_DIR:-/Applications}"
         return 0
     fi
 
@@ -737,7 +860,7 @@ verify_installation() {
         info "claude: not installed (optional)"
     fi
 
-    if [[ "$(uname -s)" == "Darwin" && -n "$INSTALL_RELEASE_VERSION" ]]; then
+    if [[ "$(uname -s)" == "Darwin" && -n "$INSTALL_RELEASE_VERSION" && "$MACOS_APP_SKIPPED" != "1" ]]; then
         local app_path="${LONGHOUSE_MACOS_APP_INSTALL_DIR:-/Applications}/Longhouse.app"
         if [[ -d "$app_path" ]]; then
             success "Longhouse.app: $app_path"
@@ -868,13 +991,32 @@ print_success() {
     fi
 
     echo ""
-    echo -e "${GREEN}${BOLD}"
-    echo "============================================"
-    echo "  Longhouse installed successfully!"
-    echo "============================================"
+    if [[ -n "$CONNECT_FAILED_URL" ]]; then
+        echo -e "${YELLOW}${BOLD}"
+        echo "============================================"
+        echo "  Longhouse installed, but not connected"
+        echo "============================================"
+    else
+        echo -e "${GREEN}${BOLD}"
+        echo "============================================"
+        echo "  Longhouse installed successfully!"
+        echo "============================================"
+    fi
     echo -e "${NC}"
     echo ""
-    if [[ "$CONNECTED_THIS_MACHINE" == "1" ]]; then
+    if [[ "$MACOS_APP_SKIPPED" == "1" && "$is_macos" == "1" ]]; then
+        local app_dir="${LONGHOUSE_MACOS_APP_INSTALL_DIR:-/Applications}"
+        echo "Longhouse.app was not installed: this account cannot write to ${app_dir}."
+        echo "  To add it later, an administrator can open Longhouse-macos-arm64.dmg from"
+        echo "  https://github.com/cipher982/longhouse/releases/tag/v${INSTALL_RELEASE_VERSION}"
+        echo "  and drag Longhouse.app into Applications, or run this installer from an administrator account."
+        echo ""
+    fi
+    if [[ -n "$CONNECT_FAILED_URL" ]]; then
+        echo "Next, finish connecting this machine to ${CONNECT_FAILED_URL}:"
+        echo "  ${CONNECT_FAILED_NEXT}"
+        echo "  Then check it: longhouse local-health --json"
+    elif [[ "$CONNECTED_THIS_MACHINE" == "1" ]]; then
         echo "Next:"
         [[ "$AGENT_UNCONFIRMED" != "1" ]] || echo "  First run longhouse local-health --json: the Machine Agent has not confirmed it is healthy yet."
         echo "  Open Longhouse, start a session, and pick this machine."
@@ -883,7 +1025,7 @@ print_success() {
         echo "Next, connect this machine to ${CONNECT_PENDING_URL}:"
         echo "  On a desktop: longhouse auth --url ${CONNECT_PENDING_URL} && longhouse machine repair --repair-service"
         echo "  On a server:  run the command from ${CONNECT_PENDING_URL}/settings/devices"
-    elif [[ "$is_macos" == "1" ]]; then
+    elif [[ "$is_macos" == "1" && "$MACOS_APP_SKIPPED" != "1" ]]; then
         echo "Next:"
         echo "  1. Open ${LONGHOUSE_MACOS_APP_INSTALL_DIR:-/Applications}/Longhouse.app"
         echo "  2. Choose 'Sign in to connect this Mac'"
@@ -939,6 +1081,9 @@ print_success() {
 CONNECTED_THIS_MACHINE=0
 AGENT_UNCONFIRMED=0
 CONNECT_PENDING_URL=""
+# Set when connecting failed: the address, and the one command that finishes it.
+CONNECT_FAILED_URL=""
+CONNECT_FAILED_NEXT=""
 
 # Record the Runtime Host address on a machine that has no machine state yet.
 # An existing state file belongs to `longhouse auth`, which rewrites the URL
@@ -980,6 +1125,8 @@ connect_this_machine() {
         [[ -n "${LONGHOUSE_MACHINE_NAME:-}" ]] && device_args=(--device "$LONGHOUSE_MACHINE_NAME")
         if ! "$longhouse_bin" auth --url "$url" ${device_args[@]+"${device_args[@]}"}; then
             error "Could not connect this machine to ${url} with that device token (the reason is printed above)."
+            CONNECT_FAILED_URL="$url"
+            CONNECT_FAILED_NEXT="Create a new server command at ${url}/settings/devices and run it here, or run: longhouse auth --url ${url} && longhouse machine repair --repair-service"
             return 1
         fi
     else
@@ -1017,6 +1164,8 @@ connect_this_machine() {
         error "Stored credentials, but the Machine Agent service did not start, so nothing will sync yet."
         error "On Linux it needs a systemd user session (log in over SSH or a desktop, not su or sudo -u)."
         error "Fix that, then run: longhouse machine repair --repair-service"
+        CONNECT_FAILED_URL="$url"
+        CONNECT_FAILED_NEXT="Fix the service problem printed above, then run: longhouse machine repair --repair-service"
         return 1
     fi
     local repair_pending=0
@@ -1105,18 +1254,20 @@ BANNER
     echo -e "${NC}"
     echo "One-liner installer v1.0"
     echo ""
-    if [[ "${LONGHOUSE_TELEMETRY:-}" =~ ^(0|false|no|off)$ ]] || [[ "${DO_NOT_TRACK:-}" == "1" ]]; then
+    if ! telemetry_enabled; then
         info "Anonymous install telemetry disabled"
     else
         info "Anonymous install telemetry is enabled (set LONGHOUSE_TELEMETRY=0 or DO_NOT_TRACK=1 to disable)"
         info "Telemetry excludes prompts, paths, secrets, and session contents"
     fi
     echo ""
+    reject_placeholder_url
 
     local platform
     platform=$(detect_platform)
     info "Platform: $platform"
     emit_installer_telemetry "install_attempt" "installer_start" "" "" "0"
+    check_linux_libc
     check_macos_app_destination
 
     install_native_pair
@@ -1132,12 +1283,21 @@ BANNER
     choose_import_scope
 
     # Connect and start the Machine Agent when the command carried this
-    # machine's Runtime Host address (and, for a server, a device token).
-    connect_this_machine
+    # machine's Runtime Host address (and, for a server, a device token). The
+    # install itself already worked, so a failed connect still prints the next
+    # steps, and then exits non-zero.
+    local connect_status=0
+    connect_this_machine || connect_status=$?
+    if [[ "$connect_status" != 0 ]]; then
+        record_install_failure "$connect_status"
+    fi
 
-    # Done!
     INSTALL_COMPLETED=1
     print_success
+    if [[ "$connect_status" != 0 ]]; then
+        error "Longhouse is installed, but connecting this machine to ${CONNECT_FAILED_URL:-${LONGHOUSE_URL:-its Runtime Host}} failed; the steps above finish it."
+        exit "$connect_status"
+    fi
 }
 
 # Run main
