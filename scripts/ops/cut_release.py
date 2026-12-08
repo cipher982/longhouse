@@ -274,6 +274,10 @@ def launch_gate(sha: str, ref: str) -> None:
     print(f"Dispatched Launch Gate on {ref} ({sha[:12]})")
 
 
+CI_DISPATCH_LIST_TIMEOUT = 300
+CI_DISPATCH_LIST_POLL = 10
+
+
 def candidate_ci(sha: str, ref: str) -> None:
     """Give the candidate a CI run no main push can cancel.
 
@@ -283,14 +287,30 @@ def candidate_ci(sha: str, ref: str) -> None:
     launch-readiness reads the newest exact-SHA run. A finished green run, or one already running (a running main
     CI always finishes), is enough; anything else gets a dispatched run.
     """
-    runs = json.loads(gh_retry("run", "list", "-R", REPO, "--workflow", "contract-first-ci.yml", "--commit", sha,
-                               "--limit", "10", "--json", "databaseId,status,conclusion"))
+    def ci_runs() -> list[dict[str, Any]]:
+        return json.loads(gh_retry("run", "list", "-R", REPO, "--workflow", "contract-first-ci.yml", "--commit", sha,
+                                   "--limit", "10", "--json", "databaseId,status,conclusion"))
+
+    runs = ci_runs()
     for item in runs:
         if item.get("conclusion") == "success" or item.get("status") == "in_progress":
             print(f"CI already covers {sha[:12]} on its own: run {item['databaseId']} {item['status']}/{item.get('conclusion') or '-'}")
             return
+    newest_before = max((int(item.get("databaseId") or 0) for item in runs), default=0)
     gh_retry("workflow", "run", "contract-first-ci.yml", "-R", REPO, "--ref", ref)
-    print(f"Dispatched CI on {ref} ({sha[:12]}); a newer main push cannot cancel it")
+    # `gh workflow run` returns before the run is listed, and launch-readiness reads the newest exact-SHA run, so
+    # until the dispatched run shows up an older failed run is the newest and fails the wait at once (v0.1.96
+    # attempt 2, 2026-12-08). Return only once the new run is listed.
+    deadline = time.monotonic() + CI_DISPATCH_LIST_TIMEOUT
+    while True:
+        fresh = [item for item in ci_runs() if int(item.get("databaseId") or 0) > newest_before]
+        if fresh:
+            print(f"Dispatched CI on {ref} ({sha[:12]}): run {fresh[0]['databaseId']}; a newer main push cannot cancel it")
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"CI dispatched on {ref} ({sha[:12]}) but no new run was listed after "
+                               f"{CI_DISPATCH_LIST_TIMEOUT}s")
+        time.sleep(CI_DISPATCH_LIST_POLL)
 
 
 # --- publish -------------------------------------------------------------------------------------------------------

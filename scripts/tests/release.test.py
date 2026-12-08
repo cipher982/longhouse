@@ -528,10 +528,13 @@ def test_the_candidate_gets_a_ci_run_no_main_push_can_cancel() -> None:
 
     def scenario(existing: list[dict[str, str]]) -> list[list[str]]:
         calls: list[list[str]] = []
+        listed = list(existing)
 
         def fake(*args: str, **_: object) -> str:
             calls.append(list(args))
-            return json.dumps(existing) if args[:2] == ("run", "list") else ""
+            if args[:2] == ("workflow", "run"):
+                listed.insert(0, {"databaseId": "99", "status": "queued", "conclusion": ""})
+            return json.dumps(listed) if args[:2] == ("run", "list") else ""
 
         cr.gh_retry = fake
         try:
@@ -546,6 +549,24 @@ def test_the_candidate_gets_a_ci_run_no_main_push_can_cancel() -> None:
                      {"databaseId": "2", "status": "queued", "conclusion": ""}]) == dispatch
     assert scenario([{"databaseId": "3", "status": "completed", "conclusion": "success"}]) == []
     assert scenario([{"databaseId": "4", "status": "in_progress", "conclusion": ""}]) == []
+    # The dispatched run is listed a few polls late: candidate_ci waits for it, so launch-readiness never reads the
+    # older failed run as the newest one.
+    polls = iter([[{"databaseId": "5", "status": "completed", "conclusion": "failure"}]] * 3
+                 + [[{"databaseId": "6", "status": "queued", "conclusion": ""},
+                     {"databaseId": "5", "status": "completed", "conclusion": "failure"}]])
+    seen: list[str] = []
+
+    def late(*args: str, **_: object) -> str:
+        seen.append(args[0])
+        return json.dumps(next(polls)) if args[:2] == ("run", "list") else ""
+
+    original_poll = cr.CI_DISPATCH_LIST_POLL
+    cr.gh_retry, cr.CI_DISPATCH_LIST_POLL = late, 0
+    try:
+        cr.candidate_ci("a" * 40, "release-candidate/v0.1.2")
+    finally:
+        cr.gh_retry, cr.CI_DISPATCH_LIST_POLL = original, original_poll
+    assert seen == ["run", "workflow", "run", "run", "run"]
     # The workflow asks for it right after pinning the candidate branch.
     workflow = (ROOT / ".github" / "workflows" / "cut-release.yml").read_text(encoding="utf-8")
     assert workflow.index('cut_release.py ci --sha "$SHA" --ref "$CANDIDATE_REF"') < workflow.index("launch-readiness.py")
