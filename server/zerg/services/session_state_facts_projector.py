@@ -34,6 +34,7 @@ from pydantic import Field
 from zerg.machine_evidence import canonical_evidence_hash
 from zerg.services.background_tasks import BackgroundTasks
 from zerg.services.console_control_projection import ConsoleControlProjection
+from zerg.services.provider_failure import failure_class_of_code
 from zerg.services.session_provider_facts import provider_facts_from_rows
 from zerg.services.session_runtime import FAILED_RUN_END_REASONS
 from zerg.services.session_runtime import RUN_END_TERMINAL_STATES
@@ -961,7 +962,17 @@ def _project_run(
         if (runtime_run_id is None or runtime_run_id == run_id) and runtime_terminal_state in (
             RUN_END_TERMINAL_STATES | RUN_TERMINAL_STATES
         ):
-            if runtime_terminal_state == "run_failed" and runtime_terminal_reason not in FAILED_RUN_END_REASONS:
+            if (
+                runtime_terminal_state == "run_failed"
+                and runtime_terminal_reason in {None, "run_failed", "failed"}
+                and failure_class_of_code(exit_status) is not None
+            ):
+                # A failed run whose adapter named no reason: the end reason is
+                # the provider failure its words were classified as at the
+                # terminal (`_exit_status_for_terminal`), so the headline says
+                # which, not just "Run failed".
+                end_reason = exit_status
+            elif runtime_terminal_state == "run_failed" and runtime_terminal_reason not in FAILED_RUN_END_REASONS:
                 end_reason = "run_failed"
             elif runtime_terminal_state == "run_completed":
                 end_reason = (

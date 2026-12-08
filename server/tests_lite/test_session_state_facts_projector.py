@@ -1552,6 +1552,41 @@ def test_completed_console_run_stays_idle_with_runtime_terminal_reason():
     assert served.presentation.primary.key == "idle"
 
 
+def test_failed_console_run_without_a_reason_heads_with_the_provider_failure_its_words_name():
+    """An Antigravity Console turn agy ended on a rejected key: the adapter reports `run_failed` with agy's words,
+    the terminal classifies them into the run's exit status, and the headline names the failure."""
+
+    ended_at = NOW - timedelta(seconds=30)
+    served = project_served_session_state_facts(
+        session_id="session-console",
+        commit_seq=97,
+        catalog_facts={
+            **CATALOG_FACTS,
+            "catalog": {**CATALOG_FACTS["catalog"], "origin_kind": "console", "launch_surface": "web"},
+            "readiness": {"state": "adopted", "execution_lifetime": "one_shot"},
+            "latest_run": {
+                "id": "run-c2",
+                "started_at": (NOW - timedelta(minutes=2)).isoformat(),
+                "ended_at": ended_at.isoformat(),
+                "exit_status": "provider_auth_invalid",
+            },
+            "runtime": {"run_id": "run-c2", "terminal_state": "run_failed", "terminal_reason": "run_failed"},
+        },
+        heads=[],
+        supported_operations={"start_turn"},
+        pending_interaction=None,
+        transcript=SessionTranscriptFacts(convergence="current", last_append_at=ended_at),
+        host=SessionHostFacts(state="online", observed_at=NOW),
+        now=NOW,
+    )
+
+    assert served.run is not None
+    assert served.run.end_reason == "provider_auth_invalid"
+    assert served.presentation.primary is not None
+    assert served.presentation.primary.key == "provider_auth_required"
+    assert served.presentation.primary.tone == "blocked"
+
+
 def _background_fact(kind: str, at: datetime, position: int, payload: dict) -> dict:
     return {"kind": kind, "at": at.isoformat(), "source_position": position, "payload": payload}
 

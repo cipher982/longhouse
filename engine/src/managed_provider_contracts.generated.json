@@ -3666,7 +3666,7 @@
         },
         "step.api_error": {
           "disposition": "implemented",
-          "raw_source": "SYSTEM/ERROR_MESSAGE.error (\"API error (attempt N): ...\")",
+          "raw_source": "SYSTEM/ERROR_MESSAGE.error (\"API error (attempt N): ...\") for a failure agy retries. A request the vendor refuses outright (HTTP 400, 404) leaves no transcript record on 1.5.6; agy keeps it only as an error step (step_type 17) in conversations/<id>.db, which the Machine Agent reports as presence provider_failure for Helm and Shadow (antigravity_failure_watch) and Console reads to fail its turn (antigravity_acp)",
           "fixture": "engine/tests/fixtures/golden/antigravity/native.jsonl",
           "canary": "antigravity_transcript_signals",
           "trigger": "census"
