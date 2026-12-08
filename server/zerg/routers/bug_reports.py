@@ -22,6 +22,7 @@ from zerg.dependencies.browser_route_auth import get_current_browser_route_calle
 from zerg.dependencies.form_post_origin import reject_cross_origin_form_post
 from zerg.dependencies.request_db import no_request_db
 from zerg.models.device_token import DeviceToken
+from zerg.routers.agents_storage_v2 import admit_storage_write
 from zerg.services.bug_reports import MAX_REPORT_FILE_BYTES
 from zerg.services.bug_reports import MAX_REPORT_FILES
 from zerg.services.bug_reports import BugReportUpload
@@ -109,6 +110,7 @@ async def upload_bug_report(
                 data=data,
             )
         )
+    await admit_storage_write(admitted_bytes=sum(len(upload.data) for upload in uploads), path="bug_reports")
     bundle = create_bug_report(
         owner_id=owner_id,
         description=description,

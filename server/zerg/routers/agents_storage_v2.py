@@ -219,13 +219,32 @@ def _is_history_import(request: Request, lane: str) -> bool:
 
 
 async def _admit_historical_storage(*, admitted_bytes: int, path: str, lane: str, import_history: bool = False) -> None:
+    await admit_storage_write(admitted_bytes=admitted_bytes, path=path, lane=lane, import_history=import_history)
+
+
+async def admit_storage_write(
+    *,
+    admitted_bytes: int,
+    path: str,
+    lane: str = "live",
+    import_history: bool = False,
+    enforce_stored_ceiling: bool = True,
+) -> None:
+    """Refuse a write that would grow the tenant's disk past its limits (503 + Retry-After).
+
+    Every route that can store meaningful bytes calls this before it writes:
+    transcript envelopes and media, native-state snapshots, input attachments,
+    bug reports, and (disk watermark only) data exports. ``lane="repair"``
+    also spends the historical byte budget.
+    """
+
     from zerg.services.historical_admission import committed_bytes_since_snapshot
     from zerg.services.historical_admission import evaluate_historical_admission
     from zerg.services.historical_admission import tenant_stored_bytes_ceiling
     from zerg.services.storage_telemetry_snapshot import get_storage_telemetry_snapshot
 
     snapshot = get_storage_telemetry_snapshot()
-    stored_ceiling_enabled = tenant_stored_bytes_ceiling() > 0
+    stored_ceiling_enabled = enforce_stored_ceiling and tenant_stored_bytes_ceiling() > 0
     refreshed_at = getattr(snapshot, "refreshed_at_monotonic", None)
     decision = evaluate_historical_admission(
         root=storage_v2_root(),
@@ -233,12 +252,21 @@ async def _admit_historical_storage(*, admitted_bytes: int, path: str, lane: str
         stored_bytes=(
             snapshot.total_stored_bytes if not stored_ceiling_enabled or (snapshot.fresh and snapshot.last_error is None) else None
         ),
+        enforce_stored_ceiling=enforce_stored_ceiling,
         enforce_byte_budget=lane == "repair",
         import_history=import_history,
         committed_since_snapshot=committed_bytes_since_snapshot(refreshed_at),
     )
     if not decision.admitted:
         _raise_historical_storage_backpressure(decision, path=path, lane=lane)
+
+
+def _declared_body_bytes(request: Request) -> int:
+    """The request's Content-Length, or 0 when it is absent or not a number."""
+    try:
+        return max(0, int(request.headers.get("content-length") or 0))
+    except ValueError:
+        return 0
 
 
 def _record_committed_storage_bytes(committed_bytes: int) -> None:
@@ -2138,6 +2166,7 @@ async def put_storage_v2_session_native_state(
     provider_thread_id = str(request.headers.get("X-Longhouse-Provider-Thread-Id") or "").strip()
     expected_sha256 = str(request.headers.get("X-Longhouse-State-Sha256") or "").strip().lower()
     origin_device_id = getattr(_auth, "device_id", None)
+    await admit_storage_write(admitted_bytes=_declared_body_bytes(request), path="native_state", lane="live")
     try:
         meta = await store_native_state_stream(
             owner_id=int(owner_value),

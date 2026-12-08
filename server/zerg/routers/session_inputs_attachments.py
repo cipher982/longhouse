@@ -45,6 +45,7 @@ from zerg.metrics import session_input_attachment_blob_fetches_total
 from zerg.metrics import session_input_attachment_bytes
 from zerg.metrics import session_input_attachments_total
 from zerg.models.device_token import DeviceToken
+from zerg.routers.agents_storage_v2 import admit_storage_write
 from zerg.routers.agents_storage_v2 import media_safety_headers
 from zerg.routers.session_chat import SESSION_INPUT_MAX_CHARS
 from zerg.routers.session_chat import SessionInputRequest
@@ -258,6 +259,11 @@ async def _create_session_input_with_attachments(
             _record_outcome("rejected_signature")
             raise HTTPException(status_code=exc.status_code, detail=_rejected_detail(exc.detail)) from exc
         files.append(InputUpload(filename=upload.filename, mime_type=str(upload.content_type), data=data))
+    try:
+        await admit_storage_write(admitted_bytes=sum(len(upload.data) for upload in files), path="input_attachments")
+    except HTTPException:
+        _record_outcome("rejected_storage")
+        raise
     if intent == INPUT_INTENT_STEER and is_slash_command(text):
         intent = INPUT_INTENT_FOLLOW_UP  # as SessionInputRequest does: a command waits for the turn to end
     uploads = InputUploads.build(text=text, intent=intent, files=files)

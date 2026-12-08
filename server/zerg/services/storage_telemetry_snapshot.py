@@ -1,4 +1,10 @@
-"""TTL-cached catalog telemetry for scrapes and historical admission."""
+"""TTL-cached catalog telemetry for scrapes and historical admission.
+
+``total_stored_bytes`` is what the tenant stores on disk: the catalog's object
+totals plus every other file in the data directory (``tenant_disk_usage``),
+which the refresh loop re-measures on a slower cadence. Until the first disk
+scan finishes after a start, only the object totals are known.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +18,9 @@ from datetime import timezone
 from typing import Any
 
 from zerg.services.catalogd_supervisor import get_catalogd_client
+from zerg.services.tenant_disk_usage import DiskUsage
+from zerg.services.tenant_disk_usage import scan_interval_seconds
+from zerg.services.tenant_disk_usage import scan_tenant_disk_usage
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +42,8 @@ class StorageTelemetrySnapshot:
     refreshed_at_monotonic: float | None
     last_success_timestamp: float | None
     last_error: str | None
+    # Bytes on disk outside the catalog's objects (databases, caches, uploads).
+    disk_bytes: int | None = None
 
     @property
     def fresh(self) -> bool:
@@ -53,11 +64,36 @@ class StorageTelemetrySnapshot:
             if not isinstance(row, dict) or type(row.get("bytes")) is not int:
                 return None
             total += int(row["bytes"])
-        return total
+        return total + (self.disk_bytes or 0)
 
 
 _snapshot = StorageTelemetrySnapshot(None, None, None, "not_started")
 _refresh_lock = asyncio.Lock()
+_disk_usage: DiskUsage | None = None
+
+
+def get_tenant_disk_usage() -> DiskUsage | None:
+    return _disk_usage
+
+
+async def refresh_tenant_disk_usage(*, force: bool = False) -> DiskUsage | None:
+    """Re-measure the data directory when the last scan is older than its interval."""
+
+    global _disk_usage, _snapshot
+    current = _disk_usage
+    if not force and current is not None and time.monotonic() - current.scanned_at_monotonic < scan_interval_seconds():
+        return current
+    try:
+        usage = await asyncio.to_thread(scan_tenant_disk_usage)
+    except Exception as exc:  # noqa: BLE001 - keep the previous measurement
+        logger.warning("Tenant disk usage scan failed: %s", exc)
+        return current
+    _disk_usage = usage
+    snapshot = _snapshot
+    _snapshot = StorageTelemetrySnapshot(
+        snapshot.payload, snapshot.refreshed_at_monotonic, snapshot.last_success_timestamp, snapshot.last_error, usage.bytes
+    )
+    return usage
 
 
 def get_storage_telemetry_snapshot() -> StorageTelemetrySnapshot:
@@ -80,6 +116,7 @@ async def refresh_storage_telemetry_snapshot(*, force: bool = False) -> StorageT
                 current.refreshed_at_monotonic,
                 current.last_success_timestamp,
                 "catalog_unavailable",
+                current.disk_bytes,
             )
             return _snapshot
         try:
@@ -92,19 +129,30 @@ async def refresh_storage_telemetry_snapshot(*, force: bool = False) -> StorageT
                 current.refreshed_at_monotonic,
                 current.last_success_timestamp,
                 f"{type(exc).__name__}: {exc}",
+                current.disk_bytes,
             )
             return _snapshot
         now_monotonic = time.monotonic()
-        _snapshot = StorageTelemetrySnapshot(payload, now_monotonic, datetime.now(timezone.utc).timestamp(), None)
+        disk = _disk_usage
+        _snapshot = StorageTelemetrySnapshot(
+            payload, now_monotonic, datetime.now(timezone.utc).timestamp(), None, disk.bytes if disk is not None else None
+        )
         return _snapshot
 
 
 async def run_storage_telemetry_refresh_loop() -> None:
+    # The disk scan runs beside the loop, never inside it: a long walk must not
+    # leave the catalog totals stale, which a ceiling reads as unknown usage.
+    disk_scan: asyncio.Task | None = None
     while True:
         try:
             await refresh_storage_telemetry_snapshot(force=True)
+            if disk_scan is None or disk_scan.done():
+                disk_scan = asyncio.create_task(refresh_tenant_disk_usage())
             await asyncio.sleep(_refresh_seconds())
         except asyncio.CancelledError:
+            if disk_scan is not None:
+                disk_scan.cancel()
             raise
         except Exception:
             logger.exception("Storage telemetry refresh loop failed")
@@ -112,8 +160,9 @@ async def run_storage_telemetry_refresh_loop() -> None:
 
 
 def reset_storage_telemetry_snapshot_for_tests() -> None:
-    global _snapshot
+    global _snapshot, _disk_usage
     _snapshot = StorageTelemetrySnapshot(None, None, None, "not_started")
+    _disk_usage = None
 
 
 def _validate_payload(payload: object) -> None:
@@ -137,7 +186,9 @@ def _validate_payload(payload: object) -> None:
 __all__ = [
     "StorageTelemetrySnapshot",
     "get_storage_telemetry_snapshot",
+    "get_tenant_disk_usage",
     "refresh_storage_telemetry_snapshot",
+    "refresh_tenant_disk_usage",
     "reset_storage_telemetry_snapshot_for_tests",
     "run_storage_telemetry_refresh_loop",
 ]

@@ -36,6 +36,7 @@ from zerg.dependencies.auth import _auth_compat_db
 from zerg.dependencies.auth import get_current_user
 from zerg.dependencies.browser_auth import get_current_browser_caller
 from zerg.dependencies.rate_limit import limit_per_account
+from zerg.routers.agents_storage_v2 import admit_storage_write
 from zerg.routers.device_tokens import revoke_all_owner_tokens
 from zerg.services import data_export
 from zerg.services.account_closure import request_workspace_removal
@@ -283,6 +284,10 @@ async def start_user_export(current_user=Depends(get_current_browser_caller)) ->
     a recent sign-in like minting a device token does.
     """
     refuse_device_credential(current_user, action="export data")
+    # An export copies every transcript to disk. It is never refused for the
+    # stored-byte ceiling (a user at their limit may want their data out), only
+    # when the disk itself is nearly full.
+    await admit_storage_write(admitted_bytes=0, path="data_export", enforce_stored_ceiling=False)
     return _export_response(data_export.start_export(int(current_user.id)))
 
 
