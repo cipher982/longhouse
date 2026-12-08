@@ -2683,10 +2683,12 @@ struct SessionViewModelTests {
     func submittedInputClearsWhenTheServerReceiptLinksAnEchoBehindTheWindow() async throws {
         // A long turn projects more items than the phone's tail window holds,
         // so the durable echo of the send is behind the window by the time the
-        // phone looks. The server linked the receipt to that event at ingest,
-        // and the receipt alone resolves the optimistic bubble.
+        // phone looks. The server linked the receipt to that event at ingest
+        // and served the event's time, older than the window's first row, so
+        // the receipt alone resolves the optimistic bubble.
         let before = try makeWorkspace(eventId: 10, content: "Before send")
         let sentAt = Date()
+        let iso = ISO8601DateFormatter()
         let api = FakeSessionWorkspaceClient(
             workspaces: [before],
             sendResponse: SessionInputResponse(outcome: .sent, inputId: nil, clientRequestId: nil, intent: .auto, queued: []),
@@ -2697,7 +2699,7 @@ struct SessionViewModelTests {
                     firstTimestamp: sentAt.addingTimeInterval(20),
                     total: 80,
                     inputReceiptsJSON: """
-                    [{"client_request_id": "\(clientRequestId ?? "")", "intent": "auto", "status": "delivered", "created_at": null, "event_id": "user-11"}]
+                    [{"client_request_id": "\(clientRequestId ?? "")", "intent": "auto", "status": "delivered", "created_at": "\(iso.string(from: sentAt))", "event_id": "user-11", "event_at": "\(iso.string(from: sentAt.addingTimeInterval(1)))"}]
                     """
                 )
             }
