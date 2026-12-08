@@ -2951,6 +2951,7 @@
       "path": "server/zerg/routers/runtime.py",
       "providers": [
         "claude",
+        "cursor",
         "omp",
         "opencode",
         "pi"

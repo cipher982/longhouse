@@ -687,58 +687,114 @@ def test_console_tool_event_materializes_truthful_live_tool_preview(tmp_path):
     assert preview.provisional_complete is True
 
 
-def test_cursor_print_assistant_event_materializes_live_preview(tmp_path):
+def _cursor_stream_event(session_id, thread_id, *, seq: int, raw: dict, at: datetime, live_text=None, completed=False):
+    payload = {"progress_kind": "cursor_print_stream", "thread_id": str(thread_id), "turn_id": "turn-1", "seq": seq, "event": raw}
+    if live_text is not None:
+        payload["item_id"] = "run-1:assistant:1"
+        payload["live_text"] = live_text
+    if completed:
+        payload["completed"] = True
+    return RuntimeEventIngest(
+        runtime_key=f"cursor:{session_id}",
+        session_id=session_id,
+        thread_id=thread_id,
+        provider="cursor",
+        device_id="cinder",
+        source="cursor_print",
+        kind="progress_signal",
+        occurred_at=at,
+        dedupe_key=f"cursor:run-1:{seq}",
+        payload=payload,
+    )
+
+
+def _cursor_text(text: str, **extra) -> dict:
+    return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}, **extra}
+
+
+def test_cursor_print_partial_output_accumulates_into_one_preview_that_ends_complete(tmp_path):
+    """`--stream-partial-output` deltas, which the engine accumulates into `live_text`, are the live preview; the final
+    `result` (every message joined) is not."""
+
     SessionLocal = _make_sessionmaker(tmp_path, "cursor_print_assistant.db")
     now = datetime(2026, 7, 17, 12, 0, tzinfo=timezone.utc)
 
     with SessionLocal() as db:
         session = _seed_session(db, started_at=now - timedelta(minutes=1), provider="cursor")
         thread_id = uuid4()
-        run_id = uuid4()
-        event = RuntimeEventIngest(
-            runtime_key=f"cursor:{session.id}",
-            session_id=session.id,
-            thread_id=thread_id,
-            run_id=run_id,
-            provider="cursor",
-            device_id="cinder",
-            source="cursor_print",
-            kind="progress_signal",
-            occurred_at=now,
-            dedupe_key="cursor:run-1:2",
-            payload={
-                "progress_kind": "cursor_print_stream",
-                "thread_id": str(thread_id),
-                "turn_id": "turn-1",
-                "seq": 2,
-                "event": {
-                    "type": "assistant",
-                    "message": {"content": [{"type": "text", "text": "native Cursor reply"}]},
-                },
-            },
-        )
-        completed = event.model_copy(
-            update={
-                "dedupe_key": "cursor:run-1:3",
-                "occurred_at": now + timedelta(milliseconds=20),
-                "payload": {
-                    **event.payload,
-                    "seq": 3,
-                    "event": {"type": "result", "subtype": "success", "result": "native Cursor reply"},
-                },
-            }
-        )
-        result = ingest_runtime_events(db, [event, completed])
+        events = [
+            _cursor_stream_event(session.id, thread_id, seq=2, raw=_cursor_text("native ", timestamp_ms=1), at=now, live_text="native "),
+            _cursor_stream_event(
+                session.id,
+                thread_id,
+                seq=3,
+                raw=_cursor_text("Cursor reply", timestamp_ms=2),
+                at=now + timedelta(milliseconds=10),
+                live_text="native Cursor reply",
+            ),
+            _cursor_stream_event(
+                session.id,
+                thread_id,
+                seq=4,
+                raw=_cursor_text("native Cursor reply"),
+                at=now + timedelta(milliseconds=20),
+                live_text="native Cursor reply",
+                completed=True,
+            ),
+            _cursor_stream_event(
+                session.id,
+                thread_id,
+                seq=5,
+                raw={"type": "result", "subtype": "success", "result": "earlier message native Cursor reply"},
+                at=now + timedelta(milliseconds=30),
+            ),
+        ]
+        result = ingest_runtime_events(db, events)
         db.commit()
         row = db.get(SessionLivePreview, session.id)
         preview = load_session_live_preview_map(db, [session.id])[str(session.id)]
 
-    assert result.accepted == 2
+    assert result.accepted == 4
     assert preview.text == "native Cursor reply"
     assert row is not None
     assert row.thread_id == str(thread_id)
     assert preview.provisional_complete is True
     assert row.source == "cursor_print"
+
+
+def test_cursor_print_stream_is_published_live_as_it_grows():
+    """The host's immediate publish used to skip Cursor reply text (no `live_text` and not one of the print sources it
+    read), so a Cursor Console turn streamed no preview at all."""
+
+    from zerg.routers.runtime import _is_bridge_live_transcript_event
+    from zerg.routers.runtime import _live_transcript_preview_payload
+
+    now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+    session_id, thread_id = uuid4(), uuid4()
+    first = _cursor_stream_event(session_id, thread_id, seq=2, raw=_cursor_text("Hello", timestamp_ms=1), at=now, live_text="Hello")
+    assert _is_bridge_live_transcript_event(first)
+    preview = _live_transcript_preview_payload(first, now=now)
+    assert preview is not None
+    assert (preview["text"], preview["kind"], preview["is_complete"]) == ("Hello", "reply", False)
+    later = _live_transcript_preview_payload(
+        _cursor_stream_event(session_id, thread_id, seq=3, raw=_cursor_text(" world", timestamp_ms=2), at=now, live_text="Hello world"),
+        now=now,
+    )
+    assert later is not None and later["text"] == "Hello world" and later["content_cursor"] != preview["content_cursor"]
+    done = _live_transcript_preview_payload(
+        _cursor_stream_event(
+            session_id, thread_id, seq=4, raw=_cursor_text("Hello world"), at=now, live_text="Hello world", completed=True
+        ),
+        now=now,
+    )
+    assert done is not None and done["is_complete"] is True
+    result = _cursor_stream_event(
+        session_id, thread_id, seq=5, raw={"type": "result", "subtype": "success", "result": "Hello world"}, at=now
+    )
+    assert _live_transcript_preview_payload(result, now=now) is None
+    # An engine that predates live_text posts each whole message, which is still its own preview.
+    whole = _cursor_stream_event(session_id, thread_id, seq=6, raw=_cursor_text("Whole message"), at=now)
+    assert _live_transcript_preview_payload(whole, now=now)["text"] == "Whole message"
 
 
 def test_cursor_print_tool_event_materializes_live_tool_preview(tmp_path):

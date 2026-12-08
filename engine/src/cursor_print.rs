@@ -57,6 +57,67 @@ pub struct CursorPrintRunSummary {
 struct CursorPrintSink {
     run: ConsoleRun,
     provider_thread_id: String,
+    /// Reply text accumulated from `--stream-partial-output` deltas, shared by
+    /// every clone of the sink so one message keeps one running text.
+    live: std::sync::Arc<std::sync::Mutex<CursorLiveProjection>>,
+}
+
+/// Running text of the assistant message segment Cursor is streaming.
+///
+/// With `--stream-partial-output`, cursor-agent emits three kinds of
+/// `assistant` events (https://cursor.com/docs/cli/reference/output-format):
+/// a delta (`timestamp_ms`, no `model_call_id`) carries new text; a buffered
+/// flush before a tool call (`timestamp_ms` and `model_call_id`) and a final
+/// flush at the end of the turn (neither) repeat text already streamed. A
+/// delta appends; a flush closes the segment, and supplies its text only when
+/// no delta did (a cursor-agent that streamed none).
+#[derive(Debug, Default)]
+struct CursorLiveProjection {
+    /// Segments started so far on this sink; names the item.
+    segment_index: u64,
+    open: bool,
+    text: String,
+}
+
+struct CursorLiveUpdate {
+    item_index: u64,
+    text: String,
+    completed: bool,
+}
+
+impl CursorLiveProjection {
+    fn apply(&mut self, event: &Value) -> Option<CursorLiveUpdate> {
+        if event.get("type").and_then(Value::as_str) != Some("assistant") {
+            return None;
+        }
+        let text = cursor_message_text(event).unwrap_or_default();
+        let delta = event.get("timestamp_ms").is_some() && event.get("model_call_id").is_none();
+        if !self.open {
+            // A flush that repeats the segment it closed is not a new message.
+            if text.is_empty() || (!delta && text == self.text) {
+                return None;
+            }
+            self.segment_index += 1;
+            self.open = true;
+            self.text.clear();
+        }
+        if delta {
+            self.text.push_str(&text);
+        } else {
+            if self.text.is_empty() {
+                self.text = text;
+            }
+            self.open = false;
+        }
+        if self.text.trim().is_empty() {
+            return None;
+        }
+        Some(CursorLiveUpdate {
+            item_index: self.segment_index,
+            text: self.text.clone(),
+            completed: !delta,
+        })
+    }
 }
 
 static CURSOR_CONSOLE: ConsoleProvider = ConsoleProvider {
@@ -150,6 +211,8 @@ pub async fn start_cursor_print_turn(
         "--print".to_string(),
         "--output-format".to_string(),
         "stream-json".to_string(),
+        // Reply text as it is generated, for the live preview.
+        "--stream-partial-output".to_string(),
         "--workspace".to_string(),
         config.cwd.to_string_lossy().to_string(),
         "--resume".to_string(),
@@ -203,6 +266,7 @@ pub async fn start_cursor_print_turn(
             runtime_events_outbox_dir,
         },
         provider_thread_id: provider_thread_id.clone(),
+        live: Default::default(),
     };
     let result = json!({
         "session_id": config.session_id,
@@ -321,6 +385,7 @@ pub async fn recover_cursor_print_turns(
                 runtime_events_outbox_dir: crate::config::get_agent_runtime_events_outbox_dir()?,
             },
             provider_thread_id: provider_thread_id.clone(),
+            live: Default::default(),
         };
         let liveness = crate::console_adapter::claim_liveness(&claim, inventory.as_ref());
         if liveness == ClaimLiveness::Gone && live_pid_identity_mismatch(&claim, inventory.as_ref())
@@ -734,19 +799,35 @@ impl CursorPrintSink {
         if let Some(phase) = phase {
             self.post_phase(phase, cursor_tool_name(&event)).await;
         }
-        self.post_event(&self.run_event(
-            "progress_signal",
-            &format!("stdout:{seq}"),
-            self.with_transport(json!({
-                "progress_kind": "cursor_print_stream",
-                "seq": seq,
-                "thread_id": self.thread_id,
-                "turn_id": self.turn_id,
-                "client_request_id": self.client_request_id,
-                "provider_thread_id": self.provider_thread_id,
-                "event": event,
-            })),
-        ));
+        let live = self
+            .live
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .apply(&event);
+        let mut payload = self.with_transport(json!({
+            "progress_kind": "cursor_print_stream",
+            "seq": seq,
+            "thread_id": self.thread_id,
+            "turn_id": self.turn_id,
+            "client_request_id": self.client_request_id,
+            "provider_thread_id": self.provider_thread_id,
+            "event": event,
+        }));
+        let Some(live) = live else {
+            self.post_event(&self.run_event("progress_signal", &format!("stdout:{seq}"), payload));
+            return;
+        };
+        payload["item_id"] = json!(format!("{}:assistant:{}", self.run_id, live.item_index));
+        payload["live_text"] = json!(live.text);
+        if live.completed {
+            payload["completed"] = json!(true);
+        }
+        let event_value = self.run_event("progress_signal", &format!("stdout:{seq}"), payload);
+        if !crate::control_channel::live_previews::try_send_preview_events(std::slice::from_ref(
+            &event_value,
+        )) {
+            self.post_event(&event_value);
+        }
     }
 
     async fn post_decode_gap(&self, seq: u64, error: &str) {
@@ -1151,6 +1232,7 @@ mod tests {
                 runtime_events_outbox_dir: home.outbox(),
             },
             provider_thread_id: PROVIDER_THREAD.to_string(),
+            live: Default::default(),
         }
     }
 
@@ -1179,6 +1261,58 @@ mod tests {
         let mut captured = captured;
         captured["status_before_terminal"] = json!(phases.into_inner());
         assert_golden("cursor", &captured);
+    }
+
+    #[test]
+    fn partial_output_deltas_accumulate_and_flushes_close_the_segment() {
+        let mut live = CursorLiveProjection::default();
+        let delta = |text: &str| json!({"type": "assistant", "timestamp_ms": 1, "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}});
+        let flush = |text: &str, before_tool: bool| {
+            let mut event = json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}});
+            if before_tool {
+                event["timestamp_ms"] = json!(2);
+                event["model_call_id"] = json!("call");
+            }
+            event
+        };
+        let update = live.apply(&delta("Hel")).unwrap();
+        assert_eq!(
+            (update.item_index, update.text.as_str(), update.completed),
+            (1, "Hel", false)
+        );
+        let update = live.apply(&delta("lo")).unwrap();
+        assert_eq!(
+            (update.item_index, update.text.as_str(), update.completed),
+            (1, "Hello", false)
+        );
+        // The buffered flush before a tool repeats the text: it closes the segment, it adds nothing.
+        let update = live.apply(&flush("Hello", true)).unwrap();
+        assert_eq!(
+            (update.item_index, update.text.as_str(), update.completed),
+            (1, "Hello", true)
+        );
+        assert!(live.apply(&flush("Hello", false)).is_none());
+        assert!(live
+            .apply(&json!({"type": "tool_call", "subtype": "started"}))
+            .is_none());
+        // After the tool, the next message is a new item that starts empty.
+        let update = live.apply(&delta("Done")).unwrap();
+        assert_eq!(
+            (update.item_index, update.text.as_str(), update.completed),
+            (2, "Done", false)
+        );
+        let update = live.apply(&flush("Done", false)).unwrap();
+        assert_eq!(
+            (update.item_index, update.text.as_str(), update.completed),
+            (2, "Done", true)
+        );
+        // A cursor-agent that streamed no deltas: each whole message is its own completed item.
+        let mut whole = CursorLiveProjection::default();
+        let update = whole.apply(&flush("All at once", false)).unwrap();
+        assert_eq!(
+            (update.item_index, update.text.as_str(), update.completed),
+            (1, "All at once", true)
+        );
     }
 
     #[test]
@@ -1692,6 +1826,7 @@ elif prompt == "restart-mismatch":
                 runtime_events_outbox_dir: temp.path().join("runtime-events-outbox"),
             },
             provider_thread_id: Uuid::new_v4().to_string(),
+            live: Default::default(),
         };
         let lock = File::create(temp.path().join("lock")).unwrap();
         monitor_cursor_print(&mut child, &stdout_path, &stderr_path, sink, lock).await;
@@ -2114,6 +2249,7 @@ elif prompt == "restart-mismatch":
                         runtime_events_outbox_dir: outbox.clone(),
                     },
                     provider_thread_id: Uuid::new_v4().to_string(),
+                    live: Default::default(),
                 };
 
                 sink.post_phase("thinking", None).await;
