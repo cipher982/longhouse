@@ -291,16 +291,23 @@ def readable(base_url: str, token: str, session_id: str) -> bool:
     )
 
 
-def mark_readable(base_url: str, token: str, session_ids: set[str], confirmed: set[str]) -> bool:
-    """Add newly readable sessions to `confirmed`; True once every one is.
+def mark_readable(base_url: str, token: str, session_ids: set[str], confirmed: set[str]) -> float | None:
+    """Add newly readable sessions to `confirmed`; once every one is, the
+    monotonic time the last of them was confirmed, else None.
 
     A session stays readable once it is, so each poll asks only about the
     ones not yet confirmed, and the poll gets cheaper as the import advances.
+    Timing the confirming request, not the end of the poll, keeps a slow poll
+    of hundreds of sessions out of the measurement.
     """
+    last = None
     for session_id in session_ids - confirmed:
         if readable(base_url, token, session_id):
             confirmed.add(session_id)
-    return session_ids <= confirmed
+            last = time.monotonic()
+    if not session_ids <= confirmed:
+        return None
+    return last if last is not None else time.monotonic()
 
 
 def container_anon_bytes(container: str) -> int | None:
@@ -762,11 +769,10 @@ def main() -> int:
                 first = elapsed
             recent_session_ids = {visible[provider_id] for provider_id in recent_ids if provider_id in visible}
             all_session_ids = {visible[provider_id] for provider_id in all_ids if provider_id in visible}
-            # Timed after the check, so a slow poll overstates rather than
-            # understates the time to readable.
-            if recent is None and recent_ids and mark_readable(base_url, token, recent_session_ids, recent_readable) \
-                    and len(recent_session_ids) == len(recent_ids):
-                recent = round(time.monotonic() - import_started, 3)
+            if recent is None and recent_ids:
+                confirmed_at = mark_readable(base_url, token, recent_session_ids, recent_readable)
+                if confirmed_at is not None and len(recent_session_ids) == len(recent_ids):
+                    recent = round(confirmed_at - import_started, 3)
             if recent_ids and (not recent_progress or recent_progress[-1][1:] != [len(recent_session_ids), len(recent_readable)]):
                 # (elapsed, recent sessions visible, recent sessions readable)
                 recent_progress.append([elapsed, len(recent_session_ids), len(recent_readable)])
