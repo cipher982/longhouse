@@ -71,8 +71,15 @@ def _remember(refresh: str = "lhr_current", **kw) -> None:
     )
 
 
+def _sustained_outage(now: float | None = None) -> None:
+    """The CP has been failing since a little over the grace period ago."""
+    now = time.time() if now is None else now
+    assert cp_continuation.continue_session("lhr_probe", now=now - cp_continuation.OUTAGE_GRACE_SECONDS - 1) is None
+
+
 def test_outage_grant_extends_only_the_current_token_of_a_vouched_session():
     _remember()
+    _sustained_outage()
     assert not cp_continuation.grant_allows(session_id="sid-1", token_id="jti-1", cp_user_id=7)
     payload = cp_continuation.continue_session("lhr_current")
     assert payload["runtime_token"] == "cp.jwt" and payload["refresh_token"] == "lhr_current"
@@ -88,6 +95,7 @@ def test_outage_grant_extends_only_the_current_token_of_a_vouched_session():
 def test_grant_lapses_without_refreshes_and_never_outlives_the_window():
     now = time.time()
     _remember(now=now - cp_continuation.CONTINUATION_SECONDS + 60)
+    _sustained_outage(now)
     payload = cp_continuation.continue_session("lhr_current", now=now)
     assert payload["expires_in"] <= 60  # capped by the window, not a full grant
     assert not cp_continuation.grant_allows(session_id="sid-1", token_id="jti-1", cp_user_id=7, now=now + 120)
@@ -96,11 +104,13 @@ def test_grant_lapses_without_refreshes_and_never_outlives_the_window():
 
 def test_grant_never_outlives_the_cp_refresh_expiry():
     _remember(refresh_expires_at="2000-01-01T00:00:00+00:00")
+    _sustained_outage()
     assert cp_continuation.continue_session("lhr_current") is None
 
 
 def test_logout_and_cp_rejection_forget_the_session():
     _remember()
+    _sustained_outage()
     cp_continuation.forget(refresh_token="lhr_current")
     assert cp_continuation.continue_session("lhr_current") is None
 
@@ -117,6 +127,7 @@ def test_logout_and_cp_rejection_forget_the_session():
 )
 def test_refresh_continues_only_through_an_outage(monkeypatch, error, continued):
     _remember()
+    _sustained_outage()
 
     def unreachable(**_kw):
         raise error
@@ -131,7 +142,54 @@ def test_refresh_continues_only_through_an_outage(monkeypatch, error, continued)
             auth_sso._refresh_native_session_payload(settings=settings, refresh_token="lhr_current")
     # A 4xx from the CP means revoked: the session is gone even for a later outage.
     if error.status_code == 401:
+        _remember(refresh="lhr_other", sid="sid-2")
+        _sustained_outage()
         assert cp_continuation.continue_session("lhr_current") is None
+
+
+def test_one_cp_failure_is_not_an_outage():
+    now = time.time()
+    _remember(now=now)
+    grace = cp_continuation.OUTAGE_GRACE_SECONDS
+    # A single 5xx or timeout, and more of them inside the grace period, grant nothing.
+    assert cp_continuation.continue_session("lhr_current", now=now) is None
+    assert cp_continuation.continue_session("lhr_current", now=now + grace - 1) is None
+    assert cp_continuation.continue_session("lhr_current", now=now + grace) is not None
+
+    # A good CP answer ends the outage; the count starts again.
+    _remember(now=now + grace + 10)
+    assert cp_continuation.continue_session("lhr_current", now=now + grace + 20) is None
+
+    # Failures further apart than the gap are separate blips, not one outage.
+    later = now + grace + 20 + cp_continuation.OUTAGE_GAP_SECONDS + 1
+    assert cp_continuation.continue_session("lhr_current", now=later) is None
+    assert cp_continuation.continue_session("lhr_current", now=later + grace) is not None
+
+
+def test_cp_rejection_ends_the_outage_count(monkeypatch):
+    _remember()
+    _remember(refresh="lhr_other", sid="sid-2")
+    _sustained_outage()
+
+    def rejected(**_kw):
+        raise HTTPException(status_code=401, detail="Refresh token revoked")
+
+    monkeypatch.setattr(auth_sso, "_refresh_through_control_plane", rejected)
+    settings = type("S", (), {"control_plane_url": ISSUER})()
+    with pytest.raises(HTTPException):
+        auth_sso._refresh_native_session_payload(settings=settings, refresh_token="lhr_current")
+    # The CP answered, so the other session's next failed refresh is a fresh blip.
+    assert cp_continuation.continue_session("lhr_other") is None
+
+
+def test_state_file_holds_no_usable_credential(tmp_path):
+    _remember(runtime_token="cp.access.jwt.secret")
+    stored = (tmp_path / "continuation.json").read_text()
+    assert "cp.access.jwt.secret" not in stored
+    assert "lhr_current" not in stored
+    _sustained_outage()
+    # Only the client presenting the refresh token gets the access token back.
+    assert cp_continuation.continue_session("lhr_current")["runtime_token"] == "cp.access.jwt.secret"
 
 
 def _strategy(monkeypatch) -> HostedCPAuthStrategy:
@@ -153,6 +211,7 @@ def test_expired_token_is_accepted_only_under_its_live_grant(monkeypatch):
     assert exc.value.status_code == 401
 
     _remember(runtime_token=expired)
+    _sustained_outage()
     assert cp_continuation.continue_session("lhr_current") is not None
     claims = strategy._user_from_token(expired, None)
     assert claims.device_session_id == "sid-1"

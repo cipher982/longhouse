@@ -411,7 +411,7 @@ def _refresh_native_session_payload(*, settings, refresh_token: str, transaction
                 return continued
         elif 400 <= exc.status_code < 500 and exc.status_code != status.HTTP_404_NOT_FOUND:
             # The CP answered: this refresh token is revoked, expired or reused.
-            cp_continuation.forget(refresh_token=refresh_token)
+            cp_continuation.forget(refresh_token=refresh_token, cp_answered=True)
         raise
 
 
