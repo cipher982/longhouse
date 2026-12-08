@@ -29,6 +29,7 @@ from uuid import uuid4
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.store_mixins.render_shadow import REVISION_BOUND_OUTCOMES
+from zerg.services.history_import_gate import DERIVED_MAX_YIELD_SECONDS
 from zerg.services.history_import_gate import IMPORT_YIELD_RECHECK_SECONDS
 from zerg.services.history_import_gate import HistoryImportGate
 from zerg.services.raw_object_workers import RawObjectWorkerPool
@@ -869,7 +870,7 @@ def start_render_shadow() -> bool:
             _context["raw_workers"],
             _context["render_workers"],
             _worker,
-            HistoryImportGate(catalog, label="Render shadow"),
+            HistoryImportGate(catalog, label="Render shadow", max_yield_seconds=DERIVED_MAX_YIELD_SECONDS),
         ),
         name="render-shadow",
     )

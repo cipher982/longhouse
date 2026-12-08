@@ -53,18 +53,41 @@ def machine_has_active_import_work(summary: object) -> bool:
     return any(provider.remaining_units > 0 for provider in progress.providers)
 
 
-class HistoryImportGate:
-    """Reads machine heartbeats at most every IMPORT_YIELD_RECHECK_SECONDS."""
+# How long search, semantic replay and the shadow sweep wait for one import.
+# Twice the launch target for a full 2 GB import (W1: under 600 s), so a
+# normal first import never shares the host with them, while a machine stuck
+# reporting work it cannot ship cannot hold search back for good.
+DERIVED_MAX_YIELD_SECONDS = 1_200.0
 
-    def __init__(self, catalog: CatalogClient, *, label: str) -> None:
+
+class HistoryImportGate:
+    """Reads machine heartbeats at most every IMPORT_YIELD_RECHECK_SECONDS.
+
+    With `max_yield_seconds`, one continuous wait ends after that long and the
+    work runs beside the import until the import ends.
+    """
+
+    def __init__(self, catalog: CatalogClient, *, label: str, max_yield_seconds: float | None = None) -> None:
         self.catalog = catalog
         self.label = label
+        self.max_yield_seconds = max_yield_seconds
         self._checked_at: datetime | None = None
         self._active = False
         self._yield_started_at: datetime | None = None
         self._yield_warned = False
 
     async def active(self, observed_at: datetime) -> bool:
+        importing = await self._importing(observed_at)
+        if (
+            importing
+            and self.max_yield_seconds is not None
+            and self._yield_started_at is not None
+            and (observed_at - self._yield_started_at).total_seconds() >= self.max_yield_seconds
+        ):
+            return False
+        return importing
+
+    async def _importing(self, observed_at: datetime) -> bool:
         checked_at = self._checked_at
         if checked_at is not None and (observed_at - checked_at).total_seconds() < IMPORT_YIELD_RECHECK_SECONDS:
             return self._active

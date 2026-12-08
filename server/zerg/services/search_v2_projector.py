@@ -19,6 +19,7 @@ from zerg.provider_contract.session_visibility_policy import visible_in_test_sco
 from zerg.runtime_boot import RUNTIME_BOOT_ID
 from zerg.searchd.hydration import format_tool_input_text
 from zerg.searchd.store import object_set_hash
+from zerg.services.history_import_gate import DERIVED_MAX_YIELD_SECONDS
 from zerg.services.history_import_gate import HistoryImportGate
 from zerg.services.render_object_workers import RenderObjectWorkerPool
 from zerg.services.render_object_workers import get_render_object_worker_pool
@@ -503,7 +504,7 @@ def start_search_v2_projector() -> bool:
         catalog=catalog,
         search=search,
         render_workers=get_render_object_worker_pool(),
-        import_gate=HistoryImportGate(catalog, label="Search projection"),
+        import_gate=HistoryImportGate(catalog, label="Search projection", max_yield_seconds=DERIVED_MAX_YIELD_SECONDS),
     )
     _task = asyncio.create_task(_run_forever(projector), name="search-v2-projector")
     return True
