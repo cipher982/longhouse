@@ -126,7 +126,7 @@ def test_import_budget_counts_transcript_bytes_and_the_ceiling_counts_the_disk(m
     monkeypatch.setattr(admission.shutil, "disk_usage", lambda _path: _disk_usage(free=900))
 
     # The ceiling is DISK_CEILING_MULTIPLE times the budget.
-    assert admission.import_budget_bytes() == 500
+    assert admission.import_budget_bytes() == 400
 
     def decide(source: int, *, history: bool, stored: int = 0, admitted_bytes: int = 10):
         return admission.evaluate_historical_admission(
@@ -138,11 +138,11 @@ def test_import_budget_counts_transcript_bytes_and_the_ceiling_counts_the_disk(m
             import_history=history,
         )
 
-    assert decide(490, history=True).admitted is True
-    overshoot = decide(491, history=True)
+    assert decide(390, history=True).admitted is True
+    overshoot = decide(391, history=True)
     assert (overshoot.admitted, overshoot.reason, overshoot.retry_after_seconds) == (False, "import_budget_reached", 900)
-    assert (overshoot.stored_bytes, overshoot.stored_ceiling_bytes) == (491, 500)
-    at_budget = decide(500, history=True)
+    assert (overshoot.stored_bytes, overshoot.stored_ceiling_bytes) == (391, 400)
+    at_budget = decide(400, history=True)
     assert (at_budget.admitted, at_budget.reason) == (False, "import_budget_reached")
     # Indexes, renders and journals do not spend the budget: 300 transcript
     # bytes import even with 900 bytes on disk (the W1 stall, 2026-12-08).
@@ -150,8 +150,8 @@ def test_import_budget_counts_transcript_bytes_and_the_ceiling_counts_the_disk(m
     # The ceiling still guards the disk for history and live work alike.
     assert decide(300, history=True, stored=1000).reason == "stored_byte_ceiling"
     # Live work is not held to the budget, only to the ceiling.
-    assert decide(500, history=False, stored=999).admitted is True
-    assert decide(500, history=False, stored=1000).reason == "stored_byte_ceiling"
+    assert decide(400, history=False, stored=999).admitted is True
+    assert decide(400, history=False, stored=1000).reason == "stored_byte_ceiling"
     # Unknown transcript bytes hold history rather than guess.
     unknown = admission.evaluate_historical_admission(
         root=tmp_path, admitted_bytes=10, stored_bytes=0, history_source_bytes=None, enforce_byte_budget=False, import_history=True
@@ -163,7 +163,7 @@ def test_import_budget_counts_committed_bytes_since_snapshot_and_resets_on_newer
     admission.reset_historical_admission_for_tests()
     monkeypatch.setenv("LONGHOUSE_HISTORICAL_MIN_FREE_BYTES", "0")
     monkeypatch.setenv("LONGHOUSE_HISTORICAL_MIN_FREE_RATIO", "0")
-    monkeypatch.setenv("LONGHOUSE_TENANT_STORED_BYTES_CEILING", "1000")
+    monkeypatch.setenv("LONGHOUSE_TENANT_STORED_BYTES_CEILING", "1250")
     monkeypatch.setattr(admission.shutil, "disk_usage", lambda _path: _disk_usage(free=900))
 
     snap_t1 = 100.0

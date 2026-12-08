@@ -1580,7 +1580,7 @@ async def test_storage_v2_media_must_be_durable_before_complete_receipt(monkeypa
             monkeypatch.delenv("LONGHOUSE_TENANT_STORED_BYTES_CEILING")
 
             # Imported history stops at the import budget (transcript and media
-            # bytes, half the ceiling by default); live work and unmarked repair
+            # bytes, the ceiling over DISK_CEILING_MULTIPLE); live work and unmarked repair
             # traffic are held only to the ceiling.
             import zerg.services.storage_telemetry_snapshot as telemetry
 
@@ -1603,7 +1603,7 @@ async def test_storage_v2_media_must_be_durable_before_complete_receipt(monkeypa
                 refusal = refused_history.json()["detail"]
                 assert refusal["code"] == "historical_admission_paused"
                 assert refusal["details"]["reason"] == "import_budget_reached"
-                assert refusal["details"]["stored_ceiling_bytes"] == 500
+                assert refusal["details"]["stored_ceiling_bytes"] == 400
                 assert refused_history.headers["Retry-After"] == "900"
                 for lane, extra in (("live", {"X-Longhouse-Import": "history"}), ("repair", {})):
                     allowed = await client.put(
@@ -1614,7 +1614,7 @@ async def test_storage_v2_media_must_be_durable_before_complete_receipt(monkeypa
                     assert allowed.status_code == 200, (lane, allowed.text)
 
                 # Overshoot guard: while the telemetry snapshot stays frozen at
-                # 100 bytes (budget 500), locally committed bytes + incoming
+                # 100 bytes (budget 400), locally committed bytes + incoming
                 # payload size still stop history before it can blow past the
                 # budget within the 15 s refresh window.
                 budget_patch.setattr(

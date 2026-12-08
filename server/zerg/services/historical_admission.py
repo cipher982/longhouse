@@ -18,14 +18,17 @@ from zerg import metrics
 #   media. Only imported history is held to it.
 # - The stored-byte ceiling protects the disk: everything the tenant keeps,
 #   transcripts, renders, media, catalog, search index and their journals. It is
-#   DISK_CEILING_MULTIPLE times the budget. On the W1 corpus (2026-12-08) a full
-#   import took 1.38 bytes of disk per transcript byte once indexed, so a full
-#   budget of history fits with room left for the sessions a user runs next.
+#   DISK_CEILING_MULTIPLE times the budget. Measured on the W1 corpus
+#   (2026-12-08), once indexed: the whole 2.15 GB took 1.38 bytes of disk per
+#   transcript byte, and its newest 1.0 GB, which is what an import stopped at
+#   its budget keeps, took 1.71 (its search index is denser). At 2.5 a full
+#   budget of history sits at 68% of the ceiling, leaving about half a budget
+#   for new sessions before indexing pauses.
 #
 # Near the ceiling derived work (search and semantic indexing, embeddings,
 # render shadow) pauses first (DERIVED_PAUSE_FRACTION), so the indexes give way
 # before source history is ever refused.
-DISK_CEILING_MULTIPLE = 2
+DISK_CEILING_MULTIPLE = 2.5
 DERIVED_PAUSE_FRACTION = 0.9
 IMPORT_BUDGET_RETRY_SECONDS = 900
 # Small user writes (a message's images, a bug report) may go this far past the
@@ -364,7 +367,7 @@ def import_budget_bytes() -> int:
         return 0
     explicit = max(0, _env_int("LONGHOUSE_IMPORT_BUDGET_BYTES", 0))
     # 0 or unset means the default, never "no limit".
-    return min(ceiling, explicit or ceiling // DISK_CEILING_MULTIPLE)
+    return min(ceiling, explicit or int(ceiling / DISK_CEILING_MULTIPLE))
 
 
 def derived_work_paused(stored_bytes: int | None) -> bool:
