@@ -251,6 +251,7 @@ class Context:
     now: dt.datetime = field(default_factory=lambda: dt.datetime.now(dt.UTC))
     sha_of: Callable[[str], str] = tag_sha
     is_in: Callable[[str, str], bool] = contains
+    host_file: Callable[[str, str], str] = lambda host, path: read_host_file(host, path)
 
     @property
     def current(self) -> str:
@@ -263,6 +264,20 @@ class Context:
 
     def link(self, receipt: dict[str, Any]) -> str:
         return self.receipts.link(receipt) if self.receipts else str(receipt.get("url") or "")
+
+
+def read_host_file(host: str, path: str) -> str:
+    """A root-only status file on one of David's hosts (the backup drills' own receipts), read over ssh."""
+    res = subprocess.run(
+        ["ssh", "-o", "ConnectTimeout=15", "-o", "BatchMode=yes", host, f"sudo -n cat {path}"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"cannot read {host}:{path}: {(res.stderr or res.stdout).strip()[-200:]}")
+    return res.stdout
 
 
 def age_days(receipt: dict[str, Any], now: dt.datetime) -> float:
@@ -544,41 +559,84 @@ def gate_recall(ctx: Context) -> Result:
     return result
 
 
+# The restore drills write their own receipts on the host that runs them; Sauron's restore_proofs job reads the same
+# files with the same bounds (sauron jobs/jobs/backups/restore_proofs.py): the monthly tenant drill on cube (32 days)
+# and the weekly control-plane drill on clifford (14 days).
+RESTORE_DRILLS = (
+    ("tenant restore drill (monthly, cube)", "cube", "/var/cache/kopia/zerg-restore-drill-last-run.json", 32),
+    (
+        "control-plane restore drill (weekly, clifford)",
+        "clifford",
+        "/var/cache/kopia-zerg/control-plane-restore-drill-last-run.json",
+        14,
+    ),
+)
+
+
+def restore_drill(ctx: Context, label: str, host: str, path: str, max_age: float) -> tuple[bool, str, str]:
+    """(passed, finished_at, why) for one drill's own last-run receipt."""
+    try:
+        drill = json.loads(ctx.host_file(host, path))
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as exc:
+        return False, "", f"{label}: unreadable: {exc}"
+    finished = str(drill.get("finished_at") or "")
+    age = age_days({"recorded_at": finished.replace("Z", "+00:00")}, ctx.now)
+    ok = drill.get("result") == "success" and drill.get("integrity_check") == "ok" and age <= max_age
+    marker = "marker matches" if drill.get("actual_marker") == drill.get("expected_marker") else "marker MISMATCH"
+    why = f"{label}: {drill.get('result')} {finished[:16].replace('T', ' ')} ({drill.get('tenant')}, {marker})"
+    if drill.get("result") == "success" and age > max_age:
+        why += f"; older than {max_age:g} days"
+    return ok and marker == "marker matches", finished[:16].replace("T", " "), why
+
+
 def gate_backups(ctx: Context) -> Result:
-    restore = receipt_gate(
-        ctx,
-        "restore-drill",
-        "Restore drill",
-        "control-plane scripts/ops/hosted-recovery-rehearsal.py, then launch-readiness.py record restore-drill",
-        max_age_days=14,
-    )
+    drills = [restore_drill(ctx, *drill) for drill in RESTORE_DRILLS]
     host_loss = receipt_gate(
         ctx,
         "host-loss-drill",
         "Host-loss drill",
-        "launch-readiness.py record host-loss-drill",
-        not_built="host-loss recovery has never been rehearsed end to end (backup-posture.md)",
+        "after a drill by control-plane docs/runbooks/cube-is-gone.md: launch-readiness.py record host-loss-drill",
     )
-    status = (
-        PASS if restore.ok and host_loss.ok else (NEVER if restore.status == NEVER and host_loss.status in (NEVER, NOT_BUILT) else FAIL)
-    )
+    ok = all(passed for passed, _, _ in drills) and host_loss.ok
     return Result(
         "backups",
-        "Backups: restore drill within 14 days, host-loss drill done",
-        status,
-        last_run=max(restore.last_run, host_loss.last_run),
-        receipt=restore.receipt or host_loss.receipt,
-        why=[
-            f"restore: {restore.status}: {'; '.join(w for w in restore.why if w)}",
-            f"host loss: {host_loss.status}: {'; '.join(w for w in host_loss.why if w)}",
-        ],
-        producer=f"{restore.producer}; {host_loss.producer}",
+        "Backups: restore drills within their cadence, host-loss drill done",
+        PASS if ok else FAIL,
+        last_run=max([when for _, when, _ in drills] + [host_loss.last_run]),
+        receipt=f"{RESTORE_DRILLS[0][1]}:{RESTORE_DRILLS[0][2]}",
+        why=[why for _, _, why in drills] + [f"host loss: {host_loss.status}: {'; '.join(w for w in host_loss.why if w)}"],
+        producer=f"zerg-restore-drill.timer (cube), zerg-control-plane-restore-drill.timer (clifford); {host_loss.producer}",
     )
+
+
+def newest_live_stripe_check(ctx: Context) -> Result:
+    """`make stripe-live-check` records every run; only a live-mode one speaks for launch."""
+    gate = "stripe-live-config"
+    result = Result(gate, "Live Stripe config", NEVER, producer="control-plane: make stripe-live-check (live mode)")
+    live = [r for r in ctx.list(gate) if (r.get("details") or {}).get("mode", "live") == "live"]
+    if not live:
+        result.why = ["no live-mode run recorded; run control-plane `make stripe-live-check`"]
+        return result
+    newest = live[0]
+    result.last_run, result.receipt, result.why = short_time(newest), ctx.link(newest), [str(newest.get("summary") or "")]
+    if not newest.get("passed"):
+        result.status = FAIL
+    elif age_days(newest, ctx.now) > 14:
+        result.status, result.why = FAIL, [*result.why, "stale: older than 14 days"]
+    else:
+        result.status = PASS
+    return result
 
 
 def gate_billing(ctx: Context) -> Result:
-    rehearsal = receipt_gate(ctx, "billing-rehearsal", "Billing rehearsal", "launch-readiness.py record billing-rehearsal", max_age_days=14)
-    live = receipt_gate(ctx, "stripe-live-config", "Live Stripe config", "launch-readiness.py record stripe-live-config", max_age_days=14)
+    rehearsal = receipt_gate(
+        ctx,
+        "billing-rehearsal",
+        "Billing rehearsal",
+        "control-plane: uv run python scripts/ops/billing_rehearsal.py (records itself)",
+        max_age_days=14,
+    )
+    live = newest_live_stripe_check(ctx)
     status = PASS if rehearsal.ok and live.ok else (NEVER if rehearsal.status == live.status == NEVER else FAIL)
     return Result(
         "billing",
@@ -594,25 +652,50 @@ def gate_billing(ctx: Context) -> Result:
     )
 
 
+LEAVE_STAGES = ("export", "close-account")
+
+
+def hosted_leave_proof(ctx: Context) -> tuple[bool, str, str, str]:
+    """(passed, last_run, receipt, why) for export and account deletion: a `leave-cleanly` receipt, or the billing
+    rehearsal, whose last two stages export the workspace and close the account."""
+    candidates = []
+    for gate in ("leave-cleanly", "billing-rehearsal"):
+        for receipt in ctx.list(gate):
+            stages = {s[0]: s[2] for s in (receipt.get("details") or {}).get("stages") or [] if len(s) >= 3}
+            proves = gate == "leave-cleanly" or all(name in stages for name in LEAVE_STAGES)
+            if proves:
+                ok = bool(receipt.get("passed")) if gate == "leave-cleanly" else all(stages[n] for n in LEAVE_STAGES)
+                candidates.append((str(receipt.get("recorded_at")), ok, gate, receipt))
+                break
+    if not candidates:
+        return False, "", "", "NEVER RUN: no leave-cleanly receipt and no billing rehearsal that reached export and close"
+    _, ok, gate, receipt = max(candidates, key=lambda c: c[0])
+    fresh = age_days(receipt, ctx.now) <= 30
+    why = f"{'ok' if ok else 'FAIL'} in {gate} {short_time(receipt)}: {receipt.get('summary')}"
+    if ok and not fresh:
+        why += "; stale: older than 30 days"
+    return ok and fresh, short_time(receipt), ctx.link(receipt), why
+
+
 def gate_leaving(ctx: Context) -> Result:
     """Export, delete account and `longhouse uninstall` leave nothing. The self-host stranger run proves the uninstall;
-    export and account deletion need their own receipt."""
-    leave = receipt_gate(ctx, "leave-cleanly", "Leaving cleanly", "launch-readiness.py record leave-cleanly", max_age_days=30)
+    the billing rehearsal (or a leave-cleanly receipt) proves export and account deletion."""
+    leave_ok, last_run, receipt, leave_why = hosted_leave_proof(ctx)
     uninstall = [r for r in ctx.list("selfhost-stranger-run") if r.get("release") == ctx.current]
     uninstall_ok = any((r.get("details") or {}).get("uninstall_clean") for r in uninstall)
     why = [
-        f"export and account deletion: {leave.status}: {'; '.join(w for w in leave.why if w)}",
+        f"export and account deletion: {leave_why}",
         f"uninstall on {ctx.current}: {'clean' if uninstall_ok else 'not proven by a self-host stranger run'}",
     ]
-    status = PASS if leave.ok and uninstall_ok else (NEVER if leave.status == NEVER and not uninstall else FAIL)
+    status = PASS if leave_ok and uninstall_ok else (NEVER if not last_run and not uninstall else FAIL)
     return Result(
         "leave-cleanly",
         "Leaving cleanly: export, delete account, uninstall",
         status,
-        last_run=leave.last_run,
-        receipt=leave.receipt,
+        last_run=last_run,
+        receipt=receipt,
         why=why,
-        producer=leave.producer,
+        producer="billing_rehearsal.py or launch-readiness.py record leave-cleanly; stranger_run.py --self-host",
     )
 
 
@@ -621,7 +704,7 @@ def gate_paging(ctx: Context) -> Result:
         ctx,
         "synthetic-page",
         "Paging: a synthetic tenant-down page received within 14 days",
-        "launch-readiness.py record synthetic-page",
+        "after a paging drill (sauron jobs AGENTS.md, Paging): launch-readiness.py record synthetic-page",
         max_age_days=14,
     )
 

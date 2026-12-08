@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib.util
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -50,8 +51,25 @@ class FakeStore:
         self.prefix = "receipts"
 
 
-def context(receipts: gates.LaunchReceipts | None) -> gates.Context:
-    return gates.Context(tags=TAGS, receipts=receipts, now=NOW, sha_of=SHAS.__getitem__, is_in=is_in)
+def drill(finished: dt.datetime, result: str = "success") -> str:
+    return json.dumps(
+        {
+            "result": result,
+            "integrity_check": "ok",
+            "tenant": "t",
+            "expected_marker": "m",
+            "actual_marker": "m",
+            "finished_at": finished.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+    )
+
+
+HOST_FILES = {"cube": drill(NOW - dt.timedelta(days=3)), "clifford": drill(NOW - dt.timedelta(days=2))}
+
+
+def context(receipts: gates.LaunchReceipts | None, host_files: dict[str, str] | None = None) -> gates.Context:
+    files = HOST_FILES if host_files is None else host_files
+    return gates.Context(tags=TAGS, receipts=receipts, now=NOW, sha_of=SHAS.__getitem__, is_in=is_in, host_file=lambda host, _: files[host])
 
 
 def record(store: gates.LaunchReceipts, gate: str, *, passed: bool, at: dt.datetime, **kw) -> None:
@@ -62,12 +80,36 @@ class LaunchGatesTest(unittest.TestCase):
     def setUp(self) -> None:
         self.store = gates.LaunchReceipts(FakeStore())  # type: ignore[arg-type]
 
-    def test_no_receipt_is_never_run_and_not_built_names_the_gap(self) -> None:
+    def test_no_receipt_is_never_run(self) -> None:
         ctx = context(self.store)
         self.assertEqual(gates.gate_paging(ctx).status, gates.NEVER)
-        backups = gates.gate_backups(ctx)
-        self.assertEqual(backups.status, gates.NEVER)
-        self.assertTrue(any("NOT BUILT" in line for line in backups.why))
+        self.assertEqual(gates.gate_billing(ctx).status, gates.NEVER)
+
+    def test_backups_read_the_drills_own_receipts(self) -> None:
+        record(self.store, "host-loss-drill", passed=True, at=NOW - dt.timedelta(days=40))
+        self.assertEqual(gates.gate_backups(context(self.store)).status, gates.PASS)
+        old_tenant_drill = {**HOST_FILES, "cube": drill(NOW - dt.timedelta(days=33))}
+        result = gates.gate_backups(context(self.store, old_tenant_drill))
+        self.assertEqual(result.status, gates.FAIL)
+        self.assertTrue(any("older than 32 days" in line for line in result.why), result.why)
+        failed_cp_drill = {**HOST_FILES, "clifford": drill(NOW, result="failure")}
+        self.assertEqual(gates.gate_backups(context(self.store, failed_cp_drill)).status, gates.FAIL)
+
+    def test_billing_counts_only_a_live_mode_stripe_check(self) -> None:
+        record(self.store, "billing-rehearsal", passed=True, at=NOW - dt.timedelta(days=1))
+        record(self.store, "stripe-live-config", passed=True, at=NOW, details={"mode": "test"})
+        self.assertEqual(gates.gate_billing(context(self.store)).status, gates.FAIL)
+        record(self.store, "stripe-live-config", passed=True, at=NOW - dt.timedelta(hours=1), details={"mode": "live"})
+        self.assertEqual(gates.gate_billing(context(self.store)).status, gates.PASS)
+
+    def test_billing_rehearsal_proves_export_and_account_deletion(self) -> None:
+        stages = [["signup", 1, True], ["export", 2, True], ["close-account", 3, True]]
+        record(self.store, "billing-rehearsal", passed=True, at=NOW, details={"stages": stages})
+        record(self.store, "selfhost-stranger-run", passed=True, at=NOW, release="v0.1.95", details={"uninstall_clean": True})
+        self.assertEqual(gates.gate_leaving(context(self.store)).status, gates.PASS)
+        stages[2][2] = False
+        record(self.store, "billing-rehearsal", passed=False, at=NOW + dt.timedelta(seconds=1), details={"stages": stages})
+        self.assertEqual(gates.gate_leaving(context(self.store)).status, gates.FAIL)
 
     def test_newest_receipt_decides_and_must_be_fresh(self) -> None:
         record(self.store, "synthetic-page", passed=True, at=NOW - dt.timedelta(days=20))
