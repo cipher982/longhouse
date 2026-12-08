@@ -87,3 +87,15 @@ def test_turn_state_keeps_only_the_newest_start_batch_open_across_objects():
 def test_render_records_accept_the_tool_start_kind():
     _validate_item({"kind": "tool_start"})
     _validate_item({"kind": "tool_start", "intent": "Run the tests"})
+
+
+def test_render_records_accept_a_send_id_and_refuse_a_malformed_one():
+    import pytest
+
+    from zerg.storage_v2.render_objects import RenderObjectValidationError
+
+    _validate_item({"input_id": "web-e12705db-00d4-4fc2-b9fc-c560a48664d8"})
+    _validate_item({"input_id": "wake:f9ffc4b1:2"})
+    for bad in ("", "a b", "x]", "y" * 129):
+        with pytest.raises(RenderObjectValidationError):
+            _validate_item({"input_id": bad})

@@ -1538,6 +1538,7 @@ pub fn steer_claude_print_turn(
     run_id: &str,
     session_id: &str,
     text: &str,
+    send_id: Option<&str>,
 ) -> std::result::Result<(), String> {
     let not_steerable = || "turn_not_steerable".to_string();
     let registry = crate::turn_claims::default_registry().map_err(|err| err.to_string())?;
@@ -1558,7 +1559,7 @@ pub fn steer_claude_print_turn(
     if !alive {
         return Err(not_steerable());
     }
-    crate::claude_channel_control::record_console_steer(session_id, text)
+    crate::claude_channel_control::record_console_steer(session_id, text, send_id)
         .map_err(|err| err.to_string())
 }
 
@@ -4754,7 +4755,7 @@ for _ in sys.stdin:
             crate::console_lifecycle::lookup_launch(&first.launch_id).is_some(),
             "the recovered engine must register the live invocation"
         );
-        steer_claude_print_turn(&first.run_id, &session_id, "steer after recovery").unwrap();
+        steer_claude_print_turn(&first.run_id, &session_id, "steer after recovery", None).unwrap();
         let completed = wait_for_terminal(&first.run_id).await;
         assert_eq!(
             completed.result.as_ref().unwrap()["terminal_state"],

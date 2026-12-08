@@ -331,17 +331,26 @@ def _input_link_candidates(raw_candidates: object) -> list[dict[str, object]]:
         raise ValueError("candidates must be a bounded list")
     candidates: list[dict[str, object]] = []
     for item in raw_candidates:
-        if not isinstance(item, dict) or set(item) != {"event_id", "timestamp", "text"}:
-            raise ValueError("each candidate needs event_id, timestamp, and text")
+        if not isinstance(item, dict) or not {"event_id", "timestamp", "text"} <= set(item) <= {
+            "event_id",
+            "timestamp",
+            "text",
+            "input_id",
+        }:
+            raise ValueError("each candidate needs event_id, timestamp, and text, and may name its input_id")
         if not isinstance(item["event_id"], str) or not item["event_id"]:
             raise ValueError("candidate event_id must be a non-empty string")
         if not isinstance(item["text"], str):
             raise ValueError("candidate text must be a string")
+        input_id = item.get("input_id")
+        if input_id is not None and (not isinstance(input_id, str) or not input_id):
+            raise ValueError("candidate input_id must be a non-empty string")
         candidates.append(
             {
                 "event_id": item["event_id"],
                 "timestamp": _parse_datetime(item["timestamp"], "timestamp"),
                 "text": item["text"],
+                **({"input_id": input_id} if input_id else {}),
             }
         )
     return candidates

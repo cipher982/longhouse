@@ -777,3 +777,49 @@ def test_served_user_row_drops_the_attachment_block_and_keeps_the_count_for_old_
     assert served_user_text({"role": "user", "content_text": text}, linked)[1]["attachment_count"] == 1
     # Assistant text is never touched.
     assert served_user_text({"role": "assistant", "content_text": text}, None) == (text, None)
+
+
+def test_steers_with_the_same_words_link_by_the_send_id_their_rows_carry(tmp_path):
+    """A hook-delivered steer keeps the provider's row id and names its send in `input_id`."""
+    engine = create_catalog_engine(tmp_path / "steer-identity.db")
+    initialize_catalog_schema(engine)
+    session_id = uuid4()
+    sent_at = datetime(2026, 12, 8, 14, 43, tzinfo=UTC)
+    for index in range(2):
+        _seed_delivered_receipt(
+            engine,
+            session_id=session_id,
+            text="look again",
+            client_request_id=f"web-{index}",
+            created_at=sent_at + timedelta(seconds=index),
+        )
+    try:
+        store = CatalogStore(engine)
+        # A week later, past any text/time window: the id alone decides.
+        later = sent_at + timedelta(days=7)
+        result = store.link_input_receipts_to_events(
+            session_id=str(session_id),
+            candidates=[
+                {**_candidate("claude-hook-b", "look again", later), "input_id": "web-1"},
+                {**_candidate("claude-hook-a", "look again", later), "input_id": "web-0"},
+            ],
+            observed_at=later,
+        )
+        receipts = {row["client_request_id"]: row for row in store.list_session_input_receipts(session_id=str(session_id))["receipts"]}
+
+        assert {entry["client_request_id"] for entry in result["linked"]} == {"web-0", "web-1"}
+        assert receipts["web-0"]["durable_event_id"] == "claude-hook-a"
+        assert receipts["web-1"]["durable_event_id"] == "claude-hook-b"
+    finally:
+        engine.dispose()
+
+
+def test_user_input_candidates_carry_the_send_a_row_names():
+    at_us = int(datetime(2026, 12, 8, 14, 43, tzinfo=UTC).timestamp() * 1_000_000)
+    records = [
+        SimpleNamespace(role="user", tool_name=None, content_text="steer", event_id="a-1", order_time_us=at_us, item={"input_id": "web-9"}),
+        SimpleNamespace(role="user", tool_name=None, content_text="plain", event_id="u-1", order_time_us=at_us, item=None),
+    ]
+    candidates = user_input_candidates(records)
+    assert candidates[0]["input_id"] == "web-9"
+    assert "input_id" not in candidates[1]

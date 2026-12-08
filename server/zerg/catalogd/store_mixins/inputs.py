@@ -1254,10 +1254,13 @@ def _link_candidates_by_identity(
     candidates: list[dict[str, Any]],
     observed_at: datetime,
 ) -> list[dict[str, str]]:
-    """Link each event whose id is the one Longhouse gave a send's row to that send.
+    """Link each event that names its send to that send.
 
-    It is proof of delivery, so it settles the receipt delivered and replaces
-    a text/time link that guessed otherwise. Does not advance the commit
+    An event names its send by id (the id Longhouse gave a send's row, where
+    the provider lets it choose) or by `input_id` (the send's
+    client_request_id, which a provider recorded with a steer's text). Either
+    is proof of delivery, so it settles the receipt delivered and replaces a
+    text/time link that guessed otherwise. Does not advance the commit
     sequence: its caller does, once, for every link it makes.
     """
 
@@ -1278,10 +1281,27 @@ def _link_candidates_by_identity(
         )
     ).all()
     by_event = {input_event_id(session_id, str(row.client_request_id)): row for row in receipts}
+    # A named send is found by its id however old it is: no time window.
+    named = sorted({str(candidate["input_id"]) for candidate in candidates if candidate.get("input_id")})
+    by_request = (
+        {
+            str(row.client_request_id): row
+            for row in connection.execute(
+                select(table.c.id, table.c.client_request_id, table.c.durable_event_id).where(
+                    table.c.session_id == session_id,
+                    table.c.client_request_id.in_(named),
+                    table.c.status != "cancelled",
+                )
+            ).all()
+        }
+        if named
+        else {}
+    )
     linked: list[dict[str, str]] = []
     for candidate in candidates:
         event_id = str(candidate["event_id"])
-        row = by_event.get(event_id)
+        input_id = candidate.get("input_id")
+        row = by_request.get(str(input_id)) if input_id else by_event.get(event_id)
         if row is None or row.durable_event_id == event_id:
             continue
         _set_identity_link(connection, receipt_id=str(row.id), session_id=session_id, event_id=event_id, observed_at=observed_at)

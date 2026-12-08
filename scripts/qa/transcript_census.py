@@ -122,9 +122,11 @@ def claude_shape(entry: dict) -> tuple[str, list[str], str | None, str | None]:
         return f"system/{entry.get('subtype', '?')}", keys, version, entrypoint
     if kind == "attachment":
         att = entry.get("attachment") or {}
+        # A hook's reason moved inside `blockingError` (Claude 2.1.3xx) and
+        # steers went missing for weeks: nested keys make such a move a new shape.
         return (
             f"attachment/{att.get('type', '?')}",
-            _sorted_keys(att),
+            _sorted_keys(att) + _nested_keys(att.get("blockingError"), "blockingError"),
             version,
             entrypoint,
         )

@@ -96,8 +96,13 @@ ITEM_FACT_VALUES: dict[str, frozenset[str] | None] = {
     # output": the provider marked it an error, or it returned a handle to
     # work that keeps running in the background.
     "outcome": frozenset({"failed", "background"}),
+    # The Longhouse send a user row is (its client_request_id), where the
+    # provider recorded the id with the text: a steer delivered by a hook.
+    "input_id": None,
 }
 MAX_INTENT_BYTES = 2048
+# Any client_request_id the server accepts (at most 64 bytes; wake ids carry `:`).
+_INPUT_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._:-]{0,127}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,6 +247,9 @@ def _validate_item(item: object) -> None:
         raise RenderObjectValidationError("render item intent is blank or exceeds its bound")
     if ("phase" in item) != ("phase_source" in item):
         raise RenderObjectValidationError("render item phase needs its source")
+    input_id = item.get("input_id")
+    if input_id is not None and not _INPUT_ID.fullmatch(input_id):
+        raise RenderObjectValidationError("render item input_id is not a client request id")
 
 
 def validate_render_object_spec(spec: RenderObjectSpec) -> None:

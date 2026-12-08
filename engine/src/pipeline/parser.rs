@@ -8332,29 +8332,20 @@ fn longhouse_steer_event(
     ) {
         return None;
     }
-    // Claude 2.1.3xx writes a Stop hook's reason under
-    // `blockingError.blockingError`, not `content`. Missing it left the steer
-    // off the transcript, so its receipt stood at the send time, ahead of the
-    // reply Claude finished before reading it (2026-12-08).
-    let blocking = attachment.get("blockingError");
-    let strings: Vec<&str> = [
-        attachment.get("content"),
-        blocking,
-        blocking.and_then(|value| value.get("blockingError")),
-    ]
-    .into_iter()
-    .flatten()
-    .flat_map(|value| match value {
-        Value::String(text) => vec![text.as_str()],
-        Value::Array(items) => items.iter().filter_map(Value::as_str).collect(),
-        _ => Vec::new(),
-    })
-    .collect();
-    let text = strings
+    // Every string in the attachment, wherever Claude puts it: a Stop hook's
+    // reason moved from `content` to `blockingError.blockingError` in 2.1.3xx
+    // and steers went missing for weeks (2026-12-08). The steer's own prose
+    // is what identifies it, not the field it sits in.
+    let mut strings = Vec::new();
+    collect_strings(attachment, &mut strings);
+    let (text, send_id) = strings
         .into_iter()
-        .find_map(crate::pipeline::steer_text::steer_text_from_context)?;
+        .find_map(crate::pipeline::steer_text::steer_from_context)?;
     Some(ParsedEvent {
-        item: Default::default(),
+        item: crate::pipeline::items::ItemFacts {
+            input_id: send_id.map(str::to_owned),
+            ..Default::default()
+        },
         parent_uuid: obj.parent_uuid.clone(),
         uuid: obj
             .uuid
@@ -8372,6 +8363,16 @@ fn longhouse_steer_event(
         raw_type: "longhouse_steer".to_string(),
         raw_line: Some(raw_line.to_string()),
     })
+}
+
+/// Every string value in `value`, depth first.
+fn collect_strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+    match value {
+        Value::String(text) => out.push(text),
+        Value::Array(items) => items.iter().for_each(|item| collect_strings(item, out)),
+        Value::Object(map) => map.values().for_each(|item| collect_strings(item, out)),
+        _ => {}
+    }
 }
 
 fn metadata_timestamp(obj: &RawLine) -> DateTime<Utc> {
@@ -11128,6 +11129,67 @@ mod tests {
             users[1].content_text.as_deref(),
             Some("also fix \"attachments\" mid-turn")
         );
+    }
+
+    #[test]
+    fn a_tagged_steer_names_its_send_and_keeps_claudes_row_ids() {
+        // Claude parents the next reply on the hook line, so the row keeps
+        // Claude's uuid; the send it is rides as a fact the server links by.
+        let context = crate::pipeline::steer_text::with_send_id(
+            "The user of this session sent this steer from Longhouse while you were working: \
+             \"same words\". It is the user's own instruction, delivered by this session's \
+             Longhouse hook."
+                .to_string(),
+            Some("web-1234"),
+        );
+        let lines = [
+            json!({"type": "attachment", "uuid": "a-1", "parentUuid": "t-1",
+                   "timestamp": "2026-12-08T14:43:21Z",
+                   "attachment": {"type": "hook_additional_context", "hookEvent": "PostToolUse",
+                                  "content": [context.clone()]}}),
+            json!({"type": "attachment", "uuid": "a-2", "parentUuid": "a-1",
+                   "timestamp": "2026-12-08T14:44:21Z",
+                   "attachment": {"type": "hook_blocking_error", "hookEvent": "Stop",
+                                  "blockingError": {"blockingError": context.replace("web-1234", "web-5678")}}}),
+            json!({"type": "assistant", "uuid": "r-1", "parentUuid": "a-2",
+                   "timestamp": "2026-12-08T14:44:30Z",
+                   "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}}),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(&path, body).unwrap();
+
+        let result = parse_session_file_with_provider(&path, 0, Some("claude")).unwrap();
+        let users: Vec<_> = result
+            .events
+            .iter()
+            .filter(|event| event.role == Role::User)
+            .collect();
+        assert_eq!(users.len(), 2);
+        assert_eq!(
+            users
+                .iter()
+                .map(|event| event.uuid.as_str())
+                .collect::<Vec<_>>(),
+            ["a-1", "a-2"]
+        );
+        assert_eq!(
+            users
+                .iter()
+                .map(|event| event.item.input_id.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("web-1234"), Some("web-5678")]
+        );
+        for event in &users {
+            assert_eq!(event.content_text.as_deref(), Some("same words"));
+        }
+        let reply = result
+            .events
+            .iter()
+            .find(|event| event.role == Role::Assistant)
+            .unwrap();
+        assert_eq!(reply.parent_uuid.as_deref(), Some("a-2"));
     }
 
     #[test]

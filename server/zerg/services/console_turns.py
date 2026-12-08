@@ -549,6 +549,9 @@ async def steer_console_turn(
             "run_id": target.run_id,
             "turn_id": target.turn_id,
             "text": text,
+            # The provider writes the steer with this id in it, so its
+            # transcript row links to this send by identity, not by its words.
+            "client_request_id": client_request_id,
             **({"attachments": attachments} if attachments else {}),
         },
         command_id=console_steer_command_id(target.run_id, client_request_id),

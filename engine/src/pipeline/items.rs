@@ -93,6 +93,10 @@ pub struct ItemFacts {
     pub end_reason: Option<EndReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<ToolOutcome>,
+    /// The Longhouse send a user row is (its client_request_id), where the
+    /// provider recorded it with the text: a steer a hook delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_id: Option<String>,
 }
 
 impl ItemFacts {

@@ -129,13 +129,17 @@ def user_input_candidates(records: list[Any]) -> list[dict[str, Any]]:
         order_time_us = _field(record, "order_time_us")
         if not isinstance(text, str) or not text.strip() or not isinstance(event_id, str) or type(order_time_us) is not int:
             continue
-        candidates.append(
-            {
-                "event_id": event_id,
-                "timestamp": datetime.fromtimestamp(order_time_us / 1_000_000, tz=UTC).isoformat(),
-                "text": strip_claude_channel_wrapper(text),
-            }
-        )
+        candidate = {
+            "event_id": event_id,
+            "timestamp": datetime.fromtimestamp(order_time_us / 1_000_000, tz=UTC).isoformat(),
+            "text": strip_claude_channel_wrapper(text),
+        }
+        # The send this row is, where the provider recorded its id (a steer).
+        item = _field(record, "item")
+        input_id = item.get("input_id") if isinstance(item, dict) else None
+        if isinstance(input_id, str) and input_id:
+            candidate["input_id"] = input_id
+        candidates.append(candidate)
     return candidates
 
 

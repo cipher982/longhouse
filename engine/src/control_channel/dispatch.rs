@@ -226,8 +226,13 @@ pub(super) async fn execute_command(
                         (CODEX_EXEC_ADAPTER, ConsoleSteerOutcome::Steered)
                     }
                     "claude" => {
-                        crate::claude_print::steer_claude_print_turn(&run_id, &session_id, &text)
-                            .map_err(|reason| CommandError {
+                        crate::claude_print::steer_claude_print_turn(
+                            &run_id,
+                            &session_id,
+                            &text,
+                            payload_optional_string(&payload, "client_request_id").as_deref(),
+                        )
+                        .map_err(|reason| CommandError {
                             code: if reason == "turn_not_steerable" {
                                 reason.clone()
                             } else {
@@ -1039,10 +1044,16 @@ pub(super) async fn execute_command(
             .await?;
             let path_text = crate::input_attachments::prompt_with_attachments(&text, &staged);
             if provider == "claude" {
+                // The steer's send id rides into steer.json, and from there into
+                // the context the hook delivers, so the transcript row links by it.
+                let mut meta = vec![("intent".to_string(), "steer".to_string())];
+                if let Some(id) = payload_optional_string(&payload, "client_request_id") {
+                    meta.push(("client_request_id".to_string(), id));
+                }
                 let summary = claude_channel_send_text(ClaudeChannelSendConfig {
                     session_id: session_id.clone(),
                     text: path_text,
-                    meta: vec![("intent".to_string(), "steer".to_string())],
+                    meta,
                     state_root: None,
                     wait_timeout: None,
                     // A replayed steer that answers an open question is

@@ -860,12 +860,14 @@
       ],
       "keys": [
         "blockingError",
+        "blockingError.blockingError",
+        "blockingError.command",
         "hookEvent",
         "hookName",
         "toolUseID",
         "type"
       ],
-      "evidence": "longhouse_steer_event reads it only for a Longhouse steer; otherwise hook chrome like hook_non_blocking_error"
+      "evidence": "longhouse_steer_event reads a Longhouse steer from any string in it (the Stop hook's reason is blockingError.blockingError); otherwise hook chrome like hook_non_blocking_error"
     },
     "attachment/hook_cancelled": {
       "classification": "chrome:attachment",

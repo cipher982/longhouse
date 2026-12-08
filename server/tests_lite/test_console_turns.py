@@ -953,6 +953,8 @@ async def test_console_steer_enters_the_running_codex_turn(monkeypatch):
         "run_id": turn["run_id"],
         "turn_id": turn["turn_id"],
         "text": "also check the logs",
+        # The provider writes it with the steer, so the row links by identity.
+        "client_request_id": "steer-1",
     }
     assert registry.command["command_id"] == f"{turn['run_id']}:steer:steer-1"
 

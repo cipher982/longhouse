@@ -1419,7 +1419,7 @@
               "id": "claude_helm_steer_active",
               "scenario_id": "claude_helm_lifecycle",
               "oracle_source": "server/zerg/qa/claude_helm_lifecycle.py",
-              "minimum_scenario_revision": 6,
+              "minimum_scenario_revision": 15,
               "acceptable_evidence": [
                 "live_token"
               ],
@@ -1809,7 +1809,7 @@
               "id": "claude_helm_steer_active",
               "scenario_id": "claude_helm_lifecycle",
               "oracle_source": "server/zerg/qa/claude_helm_lifecycle.py",
-              "minimum_scenario_revision": 6,
+              "minimum_scenario_revision": 15,
               "acceptable_evidence": [
                 "live_token"
               ],

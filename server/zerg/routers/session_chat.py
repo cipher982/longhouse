@@ -2417,6 +2417,7 @@ async def _retry_runtime_draining_catalog_input(
                 session=source_session,
                 text=body.text,
                 request_id=delivery_request_id,
+                client_request_id=body.client_request_id,
                 attachments=attachments or None,
             )
         finally:
@@ -3553,6 +3554,7 @@ async def _create_catalog_session_input_response(
                         session=source_session,
                         text=body.text,
                         request_id=delivery_request_id,
+                        client_request_id=client_request_id,
                         attachments=attachments or None,
                     )
                 finally:

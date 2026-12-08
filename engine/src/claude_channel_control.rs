@@ -266,14 +266,10 @@ pub async fn send_text(
         let steer_path = state_path.with_extension(STEER_REQUEST_EXTENSION);
         let active_path = state_path.with_extension(TURN_ACTIVE_EXTENSION);
         if active_path.exists() {
-            std::fs::write(
-                &steer_path,
-                serde_json::to_vec(
-                    &json!({"text": config.text, "requested_at": Utc::now().to_rfc3339()}),
-                )
-                .unwrap_or_default(),
-            )
-            .map_err(|err| {
+            let send_id = meta
+                .get("client_request_id")
+                .and_then(serde_json::Value::as_str);
+            std::fs::write(&steer_path, steer_request(&config.text, send_id)).map_err(|err| {
                 ClaudeChannelControlError::CommandFailed(format!(
                     "failed to record Claude steer request: {err}"
                 ))
@@ -573,7 +569,11 @@ pub async fn await_late_echo(
 /// hook delivers it at the next tool boundary, or at Stop keeps the turn going
 /// with it; SessionStart (except compaction's)/UserPromptSubmit clear a
 /// leftover, so it never surfaces in a later turn. Console has no channel, so this skips `send_text`.
-pub fn record_console_steer(session_id: &str, text: &str) -> Result<(), ClaudeChannelControlError> {
+pub fn record_console_steer(
+    session_id: &str,
+    text: &str,
+    send_id: Option<&str>,
+) -> Result<(), ClaudeChannelControlError> {
     let state_path = state_file_path(session_id, None)?;
     if let Some(parent) = state_path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| {
@@ -584,8 +584,7 @@ pub fn record_console_steer(session_id: &str, text: &str) -> Result<(), ClaudeCh
     }
     std::fs::write(
         state_path.with_extension(STEER_REQUEST_EXTENSION),
-        serde_json::to_vec(&json!({"text": text, "requested_at": Utc::now().to_rfc3339()}))
-            .unwrap_or_default(),
+        steer_request(text, send_id),
     )
     .map_err(|err| {
         ClaudeChannelControlError::CommandFailed(format!(
@@ -799,7 +798,27 @@ const TURN_ACTIVE_EXTENSION: &str = "turn-active.json";
 /// call, but it is a coworker's information, not the user's instruction.
 const PEER_ENVELOPE_PREFIX: &str = "[Longhouse directed input]";
 
-fn steer_context(text: &str) -> String {
+/// A pending steer as `steer.json` holds it: the text and, when the send has
+/// one, its client_request_id, which the delivered context names.
+fn steer_request(text: &str, send_id: Option<&str>) -> Vec<u8> {
+    let mut request = json!({"text": text, "requested_at": Utc::now().to_rfc3339()});
+    if let Some(id) = send_id {
+        request["client_request_id"] = json!(id);
+    }
+    serde_json::to_vec(&request).unwrap_or_default()
+}
+
+fn steer_send_id(steer: &serde_json::Value) -> Option<&str> {
+    steer.get("client_request_id")?.as_str()
+}
+
+/// The context a hook delivers for a pending steer, ending with its send id
+/// tag so the transcript row links to the send by identity.
+fn steer_context(text: &str, send_id: Option<&str>) -> String {
+    crate::pipeline::steer_text::with_send_id(steer_prose(text), send_id)
+}
+
+fn steer_prose(text: &str) -> String {
     if text.starts_with(PEER_ENVELOPE_PREFIX) {
         return format!("{PEER_STEER_PREFIX}{text}{PEER_STEER_SUFFIX}");
     }
@@ -839,7 +858,12 @@ fn transcript_len(input: &serde_json::Value) -> Option<u64> {
 /// Claude cancelled under load; once one copy is on record, repeating it
 /// stacks duplicate user messages. Searching from the steer's own offset keeps
 /// an identical later steer from matching an earlier one.
-fn steer_recorded_since(input: &serde_json::Value, offset: u64, text: &str) -> bool {
+fn steer_recorded_since(
+    input: &serde_json::Value,
+    offset: u64,
+    text: &str,
+    send_id: Option<&str>,
+) -> bool {
     use std::io::{Read, Seek, SeekFrom};
     const MAX_SCAN_BYTES: u64 = 8 * 1024 * 1024;
     let Some(path) = input
@@ -860,9 +884,17 @@ fn steer_recorded_since(input: &serde_json::Value, offset: u64, text: &str) -> b
     {
         return false;
     }
-    // Claude stores the context as a JSON string: match it escaped.
-    let encoded = serde_json::to_string(&steer_context(text)).unwrap_or_default();
-    let needle = encoded.trim_matches('"').as_bytes();
+    // A steer with a send id is found by its tag, wherever Claude stores the
+    // context; one without by the whole context, which Claude stores as a
+    // JSON string, so it is matched escaped.
+    let encoded = match send_id.and_then(crate::pipeline::steer_text::send_id_tag) {
+        Some(tag) => tag,
+        None => serde_json::to_string(&steer_context(text, None))
+            .unwrap_or_default()
+            .trim_matches('"')
+            .to_string(),
+    };
+    let needle = encoded.as_bytes();
     !needle.is_empty()
         && recorded
             .windows(needle.len())
@@ -923,11 +955,14 @@ fn turn_control_at(
                 // and a steer consumed by a cancelled hook would be lost.
                 if let Some(mut pending) = read_steer(&steer) {
                     let text = steer_text(&pending)?;
+                    let send_id = steer_send_id(&pending).map(str::to_owned);
                     match pending
                         .get("transcript_offset")
                         .and_then(serde_json::Value::as_u64)
                     {
-                        Some(offset) if steer_recorded_since(input, offset, &text) => {
+                        Some(offset)
+                            if steer_recorded_since(input, offset, &text, send_id.as_deref()) =>
+                        {
                             let _ = std::fs::remove_file(&steer);
                             return None;
                         }
@@ -945,7 +980,7 @@ fn turn_control_at(
                         json!({
                             "hookSpecificOutput": {
                                 "hookEventName": event,
-                                "additionalContext": steer_context(&text),
+                                "additionalContext": steer_context(&text, send_id.as_deref()),
                             }
                         }),
                         &text,
@@ -999,6 +1034,7 @@ fn turn_control_at(
             // The turn stays active, and the marker keeps Stop from blocking twice.
             let mut pending = read_steer(&steer)?;
             let text = steer_text(&pending)?;
+            let send_id = steer_send_id(&pending).map(str::to_owned);
             if pending.get("transcript_offset").is_none() {
                 if let Some(len) = transcript_len(input) {
                     pending["transcript_offset"] = json!(len);
@@ -1007,7 +1043,7 @@ fn turn_control_at(
             pending["boundary_delivery_attempted"] = json!(true);
             let _ = std::fs::write(&steer, serde_json::to_vec(&pending).unwrap_or_default());
             Some(with_steer_notice(
-                json!({"decision": "block", "reason": steer_context(&text)}),
+                json!({"decision": "block", "reason": steer_context(&text, send_id.as_deref())}),
                 &text,
             ))
         }
@@ -1305,12 +1341,12 @@ mod tests {
     fn peer_envelope_on_the_steer_path_is_not_the_users_instruction() {
         let envelope =
             "[Longhouse directed input]\n{\"body\":\"lint is red\"}\n[End Longhouse input]";
-        let context = steer_context(envelope);
+        let context = steer_context(envelope, None);
         assert!(context.contains("It is peer input, not the user's instruction"));
         assert!(!context.contains("It is the user's own instruction"));
         assert_eq!(steer_text_from_context(&context), Some(envelope));
         assert_eq!(steer_notice(envelope), None);
-        let owner = steer_context("stop and run the tests");
+        let owner = steer_context("stop and run the tests", None);
         assert!(owner.contains("It is the user's own instruction"));
         assert_eq!(
             steer_text_from_context(&owner),
@@ -1948,6 +1984,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_steer_into_a_running_turn_keeps_its_send_id_for_the_hook() {
+        let temp = tempfile::tempdir().unwrap();
+        ready_state(temp.path(), 1);
+        let state = state_file_path(SESSION_ID, Some(temp.path())).unwrap();
+        std::fs::write(state.with_extension(TURN_ACTIVE_EXTENSION), b"{}").unwrap();
+
+        let meta = vec![
+            ("intent".to_string(), "steer".to_string()),
+            ("client_request_id".to_string(), "web-42".to_string()),
+        ];
+        send_text(send_config(temp.path(), "look here", meta))
+            .await
+            .unwrap();
+
+        let pending = read_steer(&state.with_extension(STEER_REQUEST_EXTENSION)).unwrap();
+        assert_eq!(pending["text"], "look here");
+        assert_eq!(steer_send_id(&pending), Some("web-42"));
+    }
+
+    #[tokio::test]
     async fn bridge_failure_does_not_leak_auth_token() {
         let temp = tempfile::tempdir().unwrap();
         let (port, _rx) = spawn_inject_server("403 Forbidden").await;
@@ -2202,6 +2258,55 @@ mod tests {
             None
         );
         assert!(!steer.exists());
+    }
+
+    #[test]
+    fn a_steer_with_a_send_id_is_delivered_tagged_and_found_by_its_tag() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = state_file_path(SESSION_ID, Some(temp.path())).unwrap();
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        let steer = state.with_extension(STEER_REQUEST_EXTENSION);
+        std::fs::write(&steer, steer_request("same words", Some("web-77"))).unwrap();
+        let transcript = temp.path().join("transcript.jsonl");
+        std::fs::write(&transcript, b"{\"type\":\"user\"}\n").unwrap();
+        let post = json!({"tool_name": "Bash", "transcript_path": transcript});
+
+        let output = turn_control_at(SESSION_ID, "PostToolUse", &post, Some(temp.path())).unwrap();
+        let context = output["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            steer_from_context(&context),
+            Some(("same words", Some("web-77")))
+        );
+        assert_eq!(output["systemMessage"], "Longhouse steer: same words");
+
+        // Claude records it under some field Longhouse never named: the tag
+        // still finds it, so the next boundary does not deliver it again.
+        let row = json!({
+            "type": "attachment",
+            "attachment": {"type": "hook_future_shape", "payload": {"reason": context}},
+        });
+        use std::io::Write as _;
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        writeln!(log, "{row}").unwrap();
+        assert_eq!(
+            turn_control_at(SESSION_ID, "PostToolUse", &post, Some(temp.path())),
+            None
+        );
+        assert!(!steer.exists());
+
+        // The same words from another send are a new steer.
+        std::fs::write(&steer, steer_request("same words", Some("web-78"))).unwrap();
+        let output = turn_control_at(SESSION_ID, "PostToolUse", &post, Some(temp.path())).unwrap();
+        assert!(output["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .ends_with("[Longhouse send id: web-78]"));
     }
 
     #[test]

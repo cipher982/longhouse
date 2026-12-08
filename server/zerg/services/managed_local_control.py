@@ -800,6 +800,7 @@ async def steer_text_to_managed_local_session(
     session: AgentSession,
     text: str,
     request_id: str | None = None,
+    client_request_id: str | None = None,
     timeout_secs: int = 15,
     attachments: list[dict] | None = None,
 ) -> ManagedLocalSendResult:
@@ -833,6 +834,9 @@ async def steer_text_to_managed_local_session(
         payload: dict[str, object] = {
             "text": text,
             "intent": "steer",
+            # Carried into the steer the provider records, so its transcript
+            # row links to this send by identity.
+            **({"client_request_id": client_request_id} if client_request_id else {}),
             **_codex_attachments_payload(session=session, attachments=attachments),
         }
     except ValueError as exc:

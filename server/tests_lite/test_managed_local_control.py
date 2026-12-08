@@ -426,6 +426,7 @@ def test_steer_text_to_managed_local_session_uses_claude_channel_command(monkeyp
                 session=control_session,
                 text="redirect",
                 request_id="managed-local-steer-test",
+                client_request_id="web-steer-1",
             )
         )
 
@@ -434,7 +435,8 @@ def test_steer_text_to_managed_local_session_uses_claude_channel_command(monkeyp
         assert len(dispatcher.calls) == 1
         assert dispatcher.calls[0]["request_id"] == "managed-local-steer-test"
         assert dispatcher.calls[0]["command_type"] == "session.steer_text"
-        assert dispatcher.calls[0]["payload"] == {"text": "redirect", "intent": "steer"}
+        # The send id rides to the hook, which writes it with the steer.
+        assert dispatcher.calls[0]["payload"] == {"text": "redirect", "intent": "steer", "client_request_id": "web-steer-1"}
 
 
 def test_steer_text_to_managed_local_session_passes_codex_attachments_to_engine(monkeypatch, tmp_path, live_catalog):  # noqa: F811
