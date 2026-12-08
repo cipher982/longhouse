@@ -58,6 +58,7 @@ SMOKE_CURL_MAX_TIME="${SMOKE_CURL_MAX_TIME:-5}"
 # How long a degraded-but-ready runtime may take to settle after a restart before the health contract fails.
 SMOKE_HEALTH_SETTLE_SECONDS="${SMOKE_HEALTH_SETTLE_SECONDS:-120}"
 SMOKE_HEALTH_SETTLE_INTERVAL="${SMOKE_HEALTH_SETTLE_INTERVAL:-5}"
+SMOKE_CP_UNAVAILABLE_SECONDS="${SMOKE_CP_UNAVAILABLE_SECONDS:-180}"
 INSTANCE_AUTH_ENABLED="unknown"
 
 # Counters
@@ -246,6 +247,30 @@ test_json() {
 
 # Accept typed archive-only degradation, but never infer readiness from the
 # broad health status alone. /readyz returns 503 for live-lane failures.
+# The canary control plane restarts whenever its own lane activates a new image (15-100 s of Cloudflare 502),
+# which is not this runtime's fault: Release 47981294465 failed its canary smoke on one such 502. A control-plane
+# check waits out a 000/502/503/504 for up to SMOKE_CP_UNAVAILABLE_SECONDS; any other answer is graded at once.
+test_http_through_restart() {
+    local name="$1" url="$2" expected="$3" status
+    local deadline=$((SECONDS + SMOKE_CP_UNAVAILABLE_SECONDS))
+    while :; do
+        if ! status=$(curl -s --connect-timeout 5 --max-time "$SMOKE_CURL_MAX_TIME" -o /dev/null -w '%{http_code}' "$url" 2>/dev/null); then
+            status="000"
+        fi
+        if [[ "$status" == "$expected" ]]; then
+            pass "$name ($status)"
+            return 0
+        fi
+        if [[ "$status" =~ ^(000|502|503|504)$ && $SECONDS -lt $deadline ]]; then
+            echo "    $name answered $status (restarting?); retrying for up to $((deadline - SECONDS))s"
+            sleep 5
+            continue
+        fi
+        fail "$name (expected $expected, got $status)"
+        return 1
+    done
+}
+
 test_health_contract() {
     local name="$1"
     local health_url="$2"
@@ -422,7 +447,7 @@ run_cross_service_checks() {
     # only. If the demo comes back, restore its checks from git history.
 
     # Control plane health
-    run_test test_http "CP health endpoint" "$CP_URL/health" "200"
+    run_test test_http_through_restart "CP health endpoint" "$CP_URL/health" "200"
     run_test test_json_eventually "CP health status" "$CP_URL/health" ".status" "ok"
 }
 
