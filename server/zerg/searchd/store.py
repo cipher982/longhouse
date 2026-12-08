@@ -2825,10 +2825,13 @@ def _fts_query(raw: str) -> str:
     stripped = raw.strip()
     explicitly_quoted = len(stripped) >= 2 and stripped[0] == stripped[-1] and stripped[0] in {'"', "'"}
     compact_identifier = not any(character.isspace() for character in stripped)
-    normalized = " ".join(tokens)
+    # Every token is quoted so FTS5 never reads user words as syntax: bare
+    # uppercase AND, OR, NOT and NEAR are operators, and "NOT NULL" would
+    # otherwise be a syntax error. ``\w`` never matches a double quote, so the
+    # quoted strings need no escaping.
     if len(tokens) > 1 and (explicitly_quoted or compact_identifier):
-        return f'"{normalized}"'
-    return normalized
+        return '"' + " ".join(tokens) + '"'
+    return " ".join(f'"{token}"' for token in tokens)
 
 
 def _query_excerpt(value: object, query: str, *, limit: int = 24) -> str | None:

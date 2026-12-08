@@ -273,11 +273,12 @@ def _publish_visibility_fixture(
     source_commit_seq: int = 0,
     owner_id: str = "42",
     device_id: str | None = None,
+    text: str = "scope needle",
 ) -> None:
     generation_id = str(uuid4())
     object_id = str(uuid4())
     source_epoch = str(uuid4())
-    records = [{**record, "order_time_us": order_time_us + index} for index, record in enumerate(_records("scope needle"))]
+    records = [{**record, "order_time_us": order_time_us + index} for index, record in enumerate(_records(text))]
     assert (
         store.index_object(
             session_id=session_id,
@@ -716,8 +717,10 @@ def test_embedding_write_contract_rejects_invalid_desired_episode_set(ordinals):
         ("--no-verify", '"no verify"'),
         ("server/zerg/searchd/store.py", '"server zerg searchd store py"'),
         ('"exact closing text"', '"exact closing text"'),
-        ("repair session recall", "repair session recall"),
-        ("50068012e", "50068012e"),
+        ("repair session recall", '"repair" "session" "recall"'),
+        ("50068012e", '"50068012e"'),
+        ("NOT NULL", '"NOT" "NULL"'),
+        ("NEAR", '"NEAR"'),
         ("---", ""),
     ],
 )
@@ -725,12 +728,117 @@ def test_fts_query_preserves_compact_identifiers_as_phrases(raw, expected):
     assert _fts_query(raw) == expected
 
 
+def _index_text(store: SearchStore, *, session_id: str, text: str) -> None:
+    _publish_visibility_fixture(
+        store,
+        session_id=session_id,
+        environment="production",
+        hidden=False,
+        test_scope_visible=False,
+        order_time_us=int(datetime.now(UTC).timestamp() * 1_000_000),
+        text=text,
+    )
+
+
+@pytest.mark.parametrize("query", ["NOT NULL", "add column NOT NULL", "OR", "ALTER TABLE ADD NOT NULL"])
+def test_uppercase_boolean_words_are_searched_as_words(tmp_path, query):
+    connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
+    session_id = str(uuid4())
+    try:
+        _index_text(store, session_id=session_id, text="ALTER TABLE users ADD column email NOT NULL OR fail")
+        result = store.search(**_search_params(query))
+        assert [row["session_id"] for row in result["results"]] == [session_id]
+    finally:
+        connection.close()
+
+
+def _fuzz_queries(count: int) -> list[str]:
+    import random
+
+    rng = random.Random(20261207)
+    pieces = [
+        "AND",
+        "OR",
+        "NOT",
+        "NEAR",
+        "NEAR(",
+        "near",
+        "*",
+        "^",
+        '"',
+        "'",
+        "(",
+        ")",
+        "{",
+        "}",
+        ":",
+        "+",
+        "-",
+        ",",
+        ".",
+        "/",
+        "\\",
+        "NULL",
+        "column",
+        "a",
+        "é",
+        "日本",
+        "\x00",
+        "\t",
+        "\n",
+        "%",
+        "_",
+        "?",
+        "!",
+        "=",
+        "<",
+        ">",
+        "|",
+        "&",
+        ";",
+        "`",
+        "~",
+        "[",
+        "]",
+        "$",
+        "#",
+        "@",
+        "col:",
+        "-col",
+        "{a b}:",
+        "NEAR(a b, 3)",
+    ]
+    queries = ["", " ", '"', '""', "AND", "OR OR", "NOT NOT", "NEAR(", "*", "^a", "a*", "(", ")", "a:b", "-a"]
+    while len(queries) < count:
+        queries.append((rng.choice(["", " "])).join(rng.choice(pieces) for _ in range(rng.randint(1, 8))))
+    return queries
+
+
+def test_no_search_input_reaches_fts5_as_syntax(tmp_path):
+    """Any input either matches or misses; none is an FTS5 syntax error.
+
+    The route maps every searchd error to a 503 "derived search index is
+    unavailable", so a user query must never raise here.
+    """
+
+    connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
+    try:
+        _index_text(store, session_id=str(uuid4()), text="ALTER TABLE users ADD column email NOT NULL OR fail")
+        for query in _fuzz_queries(400):
+            result = store.search(**_search_params(query))
+            assert isinstance(result["results"], list), query
+    finally:
+        connection.close()
+
+
 def test_search_preserves_every_natural_query_term(tmp_path):
     connection = open_search_database(tmp_path / "search.db")
     try:
         assert connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'events_fts_vocab'").fetchone() is None
         query, token_count, compiled_token_count = SearchStore(connection)._compile_fts_query("please explain managed session recovery")
-        assert query == "please explain managed session recovery"
+        assert query == '"please" "explain" "managed" "session" "recovery"'
         assert (token_count, compiled_token_count) == (5, 5)
     finally:
         connection.close()

@@ -4,6 +4,7 @@ import asyncio
 import base64
 import binascii
 import logging
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -371,6 +372,10 @@ def lexical_match_score(row: dict[str, object]) -> float:
     return (1.0 if row.get("title_match") else 0.0) + strength / (1.0 + strength)
 
 
+# searchd's own bound on ``search.query.v2`` (``searchd/server.py``).
+SEARCH_QUERY_MAX_BYTES = 1_000
+
+
 async def search_storage_v2_rows(
     *,
     owner_id: int,
@@ -396,6 +401,15 @@ async def search_storage_v2_rows(
     ``window_start_us=None`` straight through rather than inventing a cutoff.
     """
 
+    # User text is validated here so it can never come back from searchd as an
+    # invalid_request, which the handler below reports as an index outage.
+    if len(query.encode("utf-8")) > SEARCH_QUERY_MAX_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "search_query_too_long", "message": f"Search text is limited to {SEARCH_QUERY_MAX_BYTES} bytes."},
+        )
+    if not re.search(r"\w", query, flags=re.UNICODE):
+        return []
     search = get_searchd_client()
     if search is None:
         raise HTTPException(
