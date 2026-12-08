@@ -1420,7 +1420,7 @@ def test_a_finished_agent_shows_once_when_a_page_boundary_splits_its_two_copies(
         model_dump=lambda mode: {"id": str(session_id)},
     )
     t0 = datetime(2026, 12, 8, 14, 37, 58, 928_000, tzinfo=UTC)
-    finished = 'Agent "Set Stripe dunning to cancel" finished'
+    finished = 'Agent "Fix the flaky import test" finished'
     rows = [
         ("e24ebe80", "assistant", None, 7_560_000, t0 - timedelta(seconds=30)),
         ("queue-task-7568617", "system", "queue_operation", 7_568_617, t0),

@@ -10429,7 +10429,7 @@ mod tests {
         // pairing the two facts on (task id, status, event), so both facts must
         // carry that key and the user copy must say everything the queue one does.
         let dir = tempfile::tempdir().unwrap();
-        let notice = "<task-notification>\n<task-id>a5f0c3e1d2b4a6978</task-id>\n<tool-use-id>toolu_01Dunning</tool-use-id>\n<status>completed</status>\n<summary>Agent \"Set Stripe dunning to cancel\" finished</summary>\n<result>Dunning now cancels after the last retry.</result>\n<usage><subagent_tokens>51234</subagent_tokens><tool_uses>12</tool_uses><duration_ms>94000</duration_ms></usage>\n</task-notification>";
+        let notice = "<task-notification>\n<task-id>a5f0c3e1d2b4a6978</task-id>\n<tool-use-id>toolu_01Retry</tool-use-id>\n<status>completed</status>\n<summary>Agent \"Fix the flaky import test\" finished</summary>\n<result>The import test is stable.</result>\n<usage><subagent_tokens>51234</subagent_tokens><tool_uses>12</tool_uses><duration_ms>94000</duration_ms></usage>\n</task-notification>";
         let enqueue = json!({
             "type": "queue-operation",
             "operation": "enqueue",
@@ -10469,7 +10469,7 @@ mod tests {
                 )
             })
             .collect();
-        let finished = Some("Agent \"Set Stripe dunning to cancel\" finished");
+        let finished = Some("Agent \"Fix the flaky import test\" finished");
         assert_eq!(
             rows,
             vec![
