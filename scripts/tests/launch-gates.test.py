@@ -122,6 +122,17 @@ class LaunchGatesTest(unittest.TestCase):
         record(self.store, "synthetic-page", passed=False, at=NOW - dt.timedelta(hours=1))
         self.assertEqual(gates.gate_paging(ctx).status, gates.FAIL)
 
+    def test_recall_gate_holds_its_own_launch_thresholds(self) -> None:
+        good = {"errors": 0, "cold": {"errors": 0}, "recall_at_5": 0.329, "false_negative_rate": 0.618, "p95_s": 2.23}
+        record(self.store, "cold-open", passed=True, at=NOW - dt.timedelta(hours=2))
+        at = NOW - dt.timedelta(hours=1)
+        record(self.store, "recall-eval", passed=True, at=at, details=good)
+        self.assertEqual(gates.gate_recall(context(self.store)).status, gates.PASS)
+        for change in ({"recall_at_5": 0.25}, {"p95_s": 3.1}, {"cold": {"errors": 2}}, {"errors": 1}, {"false_negative_rate": None}):
+            at += dt.timedelta(minutes=1)
+            record(self.store, "recall-eval", passed=True, at=at, details={**good, **change})
+            self.assertEqual(gates.gate_recall(context(self.store)).status, gates.FAIL, change)
+
     def test_release_bound_gate_needs_the_current_release(self) -> None:
         record(self.store, "selfhost-stranger-run", passed=True, at=NOW, release="v0.1.94")
         ctx = context(self.store)

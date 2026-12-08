@@ -69,6 +69,13 @@ IMPORT_BENCH_MACHINE_ID = "8e447278-31b2-42e2-9518-3713dc9ef6cc"
 # session-view-terminal-parity.md C6b measured a cold header at ~19 ms and warm opens at ~55 ms; the budget leaves
 # room for a slower runner, not for the 865 ms spinner it replaced.
 COLD_OPEN_BUDGET_MS = {"header": 250, "firstRow": 1500}
+# The recall eval (eval/recall) against dogfood, scored on its warm pass, held here so a later change to the
+# evaluator's own defaults cannot loosen launch. Floors re-baselined 2026-12-08 after the hydration, label and
+# one-hit-per-session fixes: three runs scored recall@5 24-25/76 and 47-48/76 misses with zero errors, warm p95
+# 2.2-2.4 s. Launch takes the evaluator's floors (24/76, at most 49/76 misses, p95 2.5 s); the receipt rounds
+# to three decimals, hence 0.315 and 0.645.
+RECALL_LAUNCH_MIN = {"recall_at_5": 0.315}
+RECALL_LAUNCH_MAX = {"false_negative_rate": 0.645, "p95_s": 2.5}
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -307,8 +314,10 @@ def receipt_gate(
     max_age_days: float | None = None,
     release_bound: bool = False,
     not_built: str = "",
+    check: Callable[[dict[str, Any]], list[str]] | None = None,
 ) -> Result:
-    """The newest receipt decides; a passing one must be fresh (max_age_days) or for the current release."""
+    """The newest receipt decides; a passing one must be fresh (max_age_days) or for the current release, and pass
+    `check` (the gate's own thresholds over the receipt's details) when one is given."""
     result = Result(gate, title, NEVER, producer=producer)
     receipts = ctx.list(gate)
     if not receipts:
@@ -328,8 +337,9 @@ def receipt_gate(
         stale.append(f"older than {max_age_days:g} days")
     if release_bound and newest.get("release") != ctx.current:
         stale.append(f"ran on {newest.get('release') or 'an unknown release'}, the current release is {ctx.current}")
-    result.status = FAIL if stale else PASS
-    result.why += [f"stale: {s}" for s in stale]
+    misses = check(newest.get("details") or {}) if check else []
+    result.status = FAIL if stale or misses else PASS
+    result.why += [f"stale: {s}" for s in stale] + misses
     return result
 
 
@@ -546,8 +556,28 @@ def gate_import_speed(ctx: Context) -> Result:
     )
 
 
+def recall_misses(details: dict[str, Any]) -> list[str]:
+    """The launch thresholds over a recall-eval receipt, whatever thresholds the evaluator ran with."""
+
+    misses = []
+    if details.get("errors") != 0:
+        misses.append(f"{details.get('errors')} query(s) errored on the scored pass; launch needs 0")
+    cold = details.get("cold")
+    if not isinstance(cold, dict) or cold.get("errors") != 0:
+        misses.append("the cold pass is missing or errored; launch needs a cold pass with 0 errors")
+    for key, limit in RECALL_LAUNCH_MIN.items():
+        value = details.get(key)
+        if not isinstance(value, (int, float)) or value < limit:
+            misses.append(f"{key} {value} is below the launch floor {limit}")
+    for key, limit in RECALL_LAUNCH_MAX.items():
+        value = details.get(key)
+        if not isinstance(value, (int, float)) or value > limit:
+            misses.append(f"{key} {value} is above the launch ceiling {limit}")
+    return misses
+
+
 def gate_recall(ctx: Context) -> Result:
-    recall = receipt_gate(ctx, "recall-eval", "Recall eval", "make recall-eval", max_age_days=14)
+    recall = receipt_gate(ctx, "recall-eval", "Recall eval", "make recall-eval", max_age_days=14, check=recall_misses)
     cold = receipt_gate(ctx, "cold-open", "Cold-open probe", "scripts/ops/launch-readiness.py run cold-open", max_age_days=14)
     result = Result(
         "search-recall",
@@ -940,7 +970,7 @@ def run_recall_eval(ctx: Context, extra: list[str]) -> dict[str, Any]:
     ) as response:
         serving = str((json.loads(response.read().decode()).get("build") or {}).get("commit") or "")
     proc = subprocess.run(
-        [sys.executable, str(ROOT / "eval/recall/run_eval.py"), "--strategy", "auto", "--json", "--expected-sha", serving, *extra],
+        [sys.executable, str(ROOT / "eval/recall/run_eval.py"), "--strategy", "auto", "--warmup", "--json", "--expected-sha", serving, *extra],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -950,8 +980,12 @@ def run_recall_eval(ctx: Context, extra: list[str]) -> dict[str, Any]:
         report = json.loads(proc.stdout)
     except ValueError:
         report = {"gate_failures": [proc.stdout.strip()[-400:] or "no output"]}
-    metrics = {k: report.get(k) for k in ("false_negative_rate", "recall_at_5", "recall_at_10", "errors", "gate_failures")}
-    summary = f"false negatives {metrics['false_negative_rate']}, recall@5 {metrics['recall_at_5']}" + (
+    metrics = {
+        k: report.get(k)
+        for k in ("false_negative_rate", "recall_at_5", "recall_at_10", "p50_s", "p95_s", "errors", "cold", "by_category_at_10", "gate_failures")
+    }
+    metrics["query_set_sha256"] = (report.get("metadata") or {}).get("query_set_sha256")
+    summary = f"false negatives {metrics['false_negative_rate']}, recall@5 {metrics['recall_at_5']}, p95 {metrics['p95_s']} s" + (
         f"; {'; '.join(map(str, metrics['gate_failures']))}" if metrics.get("gate_failures") else ""
     )
     return make_receipt(

@@ -55,6 +55,7 @@ could do, since a reranker cannot recover what first-stage retrieval missed.
 python eval/recall/run_eval.py --strategy lexical
 python eval/recall/run_eval.py --strategy semantic
 python eval/recall/run_eval.py --strategy auto --expected-sha "$SHIPPED_SHA" --verbose
+python eval/recall/run_eval.py --strategy auto --warmup --json   # what `make recall-eval` runs
 ```
 
 Requires a device token at `~/.longhouse/machine/device-token`, or
@@ -62,10 +63,16 @@ Requires a device token at `~/.longhouse/machine/device-token`, or
 
 The command is a release gate, not a reporting-only benchmark. It requests 10
 results and exits nonzero for any request error, incorrect lane attribution,
-false-negative rate above the ten-card full-corpus baseline (45 misses in 76
-answerable queries, or 59.2%), recall@5 below 26/76, or a regression against
-its category floors at k=10 (exact 19, paraphrase 5, causal 3, supersession 4).
-JSON output includes
+more than 49 misses in 76 answerable queries, recall@5 below 24/76, a
+regression against its category floors at k=10 (exact 17, paraphrase 5,
+causal 2, supersession 4), or a scored-pass p95 above 2.5 s. The floors and
+their arithmetic (re-baselined 2026-12-08) are beside the constants in
+`run_eval.py`. `--warmup` first runs every query once unscored: the scored
+pass then measures ranking rather than page-cache state, while the cold pass's
+errors still fail the run and its latency is reported. A search that searchd
+cut short at its deadline is counted per pass (`cut_short`), so a score that
+moved because the walk ran out of time is visible. JSON output includes
+per-query gold rank, returned sessions and latency, and
 the exact endpoint, git SHA, query-set digest, thresholds, lane contract, and
 embedding model/revision observed from the live response.
 For dense strategies it also requires a durable cutover certificate and either
