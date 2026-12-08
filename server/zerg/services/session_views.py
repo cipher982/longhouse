@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import PrivateAttr
+from pydantic import model_serializer
 from pydantic import model_validator
 
 from zerg.generated.provider_brands import provider_display_name
@@ -2296,6 +2297,20 @@ class RecallCoverageSummary(BaseModel):
         if self.expected_sessions is not None and self.expected_sessions != self.indexed_sessions + self.lagging_sessions:
             raise ValueError("recall coverage counts must include projector lag")
         return self
+
+    @model_serializer(mode="wrap")
+    def keep_lag_age(self, handler):
+        """Emit `oldest_lag_seconds` as null when nothing lags.
+
+        /recall serializes with exclude_none, which dropped the key exactly
+        when the index was caught up. Callers judge a miss by these four keys,
+        so a fully current index read as malformed coverage.
+        """
+
+        data = handler(self)
+        if isinstance(data, dict):
+            data.setdefault("oldest_lag_seconds", self.oldest_lag_seconds)
+        return data
 
 
 class RecallResponse(BaseModel):

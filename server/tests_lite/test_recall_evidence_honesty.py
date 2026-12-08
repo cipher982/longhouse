@@ -158,6 +158,42 @@ def test_recall_response_exposes_only_compact_coverage_and_consistent_lanes():
         RecallResponse(results=[card.model_copy(update={"matched_by": ["dense"]})], total=1, lanes=["lexical"])
 
 
+def test_caught_up_coverage_keeps_every_contract_key_under_exclude_none():
+    """A fully current index must not read as malformed coverage.
+
+    /recall serializes with exclude_none. That dropped `oldest_lag_seconds`
+    whenever nothing lagged, and the recall eval rejected every response on
+    david010 once its lexical index caught up (2026-12-08).
+    """
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    coverage = RecallCoverageSummary(
+        complete=True,
+        lagging_sessions=0,
+        indexed_sessions=34366,
+        expected_sessions=34366,
+        unpublished_sessions=0,
+        oldest_lag_seconds=None,
+    )
+    response = RecallResponse(results=[_card()], total=1, lanes=["lexical", "dense"], coverage=coverage)
+    # The route's own serialization path: response_model with exclude_none.
+    app = FastAPI()
+    app.get("/recall", response_model=RecallResponse, response_model_exclude_none=True)(lambda: response)
+    contract = {"complete", "lagging_sessions", "unpublished_sessions", "oldest_lag_seconds"}
+    for payload in (
+        TestClient(app).get("/recall").json(),
+        response.model_dump(mode="json", exclude_none=True),
+    ):
+        assert contract <= set(payload["coverage"])
+        assert payload["coverage"]["oldest_lag_seconds"] is None
+    lagging = coverage.model_copy(
+        update={"complete": False, "lagging_sessions": 2, "expected_sessions": 34368, "unpublished_sessions": 2, "oldest_lag_seconds": 4.0}
+    )
+    assert lagging.model_dump(exclude_none=True)["oldest_lag_seconds"] == 4.0
+
+
 @pytest.mark.asyncio
 async def test_search_hydration_fetches_only_the_anchor_and_discards_raw_context(monkeypatch):
     seen: dict = {}
