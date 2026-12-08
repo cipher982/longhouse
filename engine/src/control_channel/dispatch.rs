@@ -246,12 +246,14 @@ pub(super) async fn execute_command(
                         (CLAUDE_PRINT_ADAPTER, ConsoleSteerOutcome::Steered)
                     }
                     "pi" => {
-                        crate::pi_print::steer_pi_print_turn(
-                            &run_id,
-                            &session_id,
-                            &text,
-                            &image_paths,
-                        )
+                        crate::console_adapter::steer_once_started(&run_id, || {
+                            crate::pi_print::steer_pi_print_turn(
+                                &run_id,
+                                &session_id,
+                                &text,
+                                &image_paths,
+                            )
+                        })
                         .await
                         .map_err(|reason| CommandError {
                             code: reason.clone(),
@@ -262,12 +264,14 @@ pub(super) async fn execute_command(
                         (PI_PRINT_ADAPTER, ConsoleSteerOutcome::Steered)
                     }
                     "omp" => {
-                        crate::omp_print::steer_omp_print_turn(
-                            &run_id,
-                            &session_id,
-                            &text,
-                            &image_paths,
-                        )
+                        crate::console_adapter::steer_once_started(&run_id, || {
+                            crate::omp_print::steer_omp_print_turn(
+                                &run_id,
+                                &session_id,
+                                &text,
+                                &image_paths,
+                            )
+                        })
                         .await
                         .map_err(|reason| CommandError {
                             code: reason.clone(),
@@ -278,12 +282,14 @@ pub(super) async fn execute_command(
                         (OMP_PRINT_ADAPTER, ConsoleSteerOutcome::Steered)
                     }
                     "antigravity" => {
-                        crate::antigravity_acp::steer_antigravity_acp_turn(
-                            &run_id,
-                            &session_id,
-                            &text,
-                            &image_paths,
-                        )
+                        crate::console_adapter::steer_once_started(&run_id, || {
+                            crate::antigravity_acp::steer_antigravity_acp_turn(
+                                &run_id,
+                                &session_id,
+                                &text,
+                                &image_paths,
+                            )
+                        })
                         .await
                         .map_err(|reason| CommandError {
                             code: reason.clone(),

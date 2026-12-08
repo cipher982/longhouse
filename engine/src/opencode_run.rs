@@ -2146,60 +2146,74 @@ pub async fn steer_opencode_console_turn(
 ) -> std::result::Result<ConsoleSteerOutcome, String> {
     let not_steerable = || "turn_not_steerable".to_string();
     let registry = crate::turn_claims::default_registry().map_err(|error| error.to_string())?;
-    let live_claim = || {
-        let claim = registry.read(run_id).ok()?;
-        (claim.session_id == session_id
-            && claim.provider == "opencode"
-            && claim.adapter.as_deref() == Some(OPENCODE_RUN_ADAPTER)
-            && claim.state == "spawned"
-            && crate::console_adapter::claim_process_liveness(&claim) == ClaimLiveness::Live)
-            .then_some(claim)
-    };
-    let claim = live_claim().ok_or_else(not_steerable)?;
-    let run_dir = claim
-        .stdout_path
-        .as_deref()
-        .map(PathBuf::from)
-        .and_then(|path| path.parent().map(Path::to_path_buf))
-        .ok_or_else(not_steerable)?;
-
-    // The start race: the host serves the turn as running before its prompt is
-    // recorded here, and OpenCode is idle for a moment after the prompt lands,
-    // before its loop starts. A steer then is for this turn, so it waits for
-    // the turn to open rather than being refused.
+    // The start race: the host serves the turn as running from the moment it
+    // is sent, while this machine may not have claimed it, `opencode serve` may
+    // still be booting, the prompt may not be recorded, and OpenCode is idle
+    // for a moment after the prompt lands, before its loop starts. A steer then
+    // is for this turn, so it waits for the turn to open; only a run that is
+    // over, or not this session's OpenCode run, is refused at once.
     let deadline = Instant::now() + crate::console_adapter::STEER_START_GRACE;
-    let (_held, mut state, native_session, server, messages) = loop {
-        let held = steer_gate(run_id).lock_owned().await;
-        let state = ServeState::load(&run_dir).map_err(|_| not_steerable())?;
-        if state.closed {
-            return Err(not_steerable());
-        }
-        let native_session = state
-            .provider_session_id
-            .clone()
-            .filter(|_| !state.message_ids.is_empty());
-        if let Some(native_session) = native_session {
-            let server = state.server();
-            let (messages, busy) = observe(&server, &native_session).await.map_err(|error| {
-                eprintln!(
-                    "[opencode-run] steer not posted, the session could not be read: {error:#}"
-                );
-                "steer_failed".to_string()
-            })?;
-            if steerable(&messages, &state.message_ids, busy) {
-                break (held, state, native_session, server, messages);
-            }
-            // Idle with nothing answered yet is the instant before the loop
-            // starts; idle with an answer is a turn that ended or stalled.
-            if !matches!(
-                turn_outcome(&messages, &state.message_ids, busy),
-                TurnOutcome::Running
-            ) {
+    let (_held, run_dir, mut state, native_session, server, messages) = loop {
+        if let Ok(claim) = registry.read(run_id) {
+            if claim.session_id != session_id
+                || claim.provider != "opencode"
+                || claim.state == "terminal"
+                || claim.state == "failed"
+                || claim.terminal_event.is_some()
+            {
                 return Err(not_steerable());
             }
+            let run_dir = claim
+                .stdout_path
+                .as_deref()
+                .map(PathBuf::from)
+                .and_then(|path| path.parent().map(Path::to_path_buf));
+            let spawned =
+                claim.state == "spawned" && claim.adapter.as_deref() == Some(OPENCODE_RUN_ADAPTER);
+            let liveness = if spawned {
+                crate::console_adapter::claim_process_liveness(&claim)
+            } else {
+                ClaimLiveness::Unknown
+            };
+            if liveness == ClaimLiveness::Gone {
+                return Err(not_steerable());
+            }
+            if let (Some(run_dir), ClaimLiveness::Live) = (run_dir, liveness) {
+                let held = steer_gate(run_id).lock_owned().await;
+                if let Ok(state) = ServeState::load(&run_dir) {
+                    if state.closed {
+                        return Err(not_steerable());
+                    }
+                    let native_session = state
+                        .provider_session_id
+                        .clone()
+                        .filter(|_| !state.message_ids.is_empty());
+                    if let Some(native_session) = native_session {
+                        let server = state.server();
+                        let (messages, busy) =
+                            observe(&server, &native_session).await.map_err(|error| {
+                                eprintln!(
+                                    "[opencode-run] steer not posted, the session could not be read: {error:#}"
+                                );
+                                "steer_failed".to_string()
+                            })?;
+                        if steerable(&messages, &state.message_ids, busy) {
+                            break (held, run_dir, state, native_session, server, messages);
+                        }
+                        // Idle with nothing answered yet is the instant before
+                        // the loop starts; idle with an answer is a turn that
+                        // ended or stalled.
+                        if !matches!(
+                            turn_outcome(&messages, &state.message_ids, busy),
+                            TurnOutcome::Running
+                        ) {
+                            return Err(not_steerable());
+                        }
+                    }
+                }
+            }
         }
-        drop(held);
-        if Instant::now() >= deadline || live_claim().is_none() {
+        if Instant::now() >= deadline {
             return Err(not_steerable());
         }
         tokio::time::sleep(Duration::from_millis(200)).await;

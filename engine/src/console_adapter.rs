@@ -131,6 +131,44 @@ fn claim_liveness_by_start<'a>(
 /// and an adapter may still spend a few seconds delivering after the wait.
 pub const STEER_START_GRACE: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// Run a Console adapter's steer, retrying its `turn_not_steerable` refusal
+/// while this machine has not yet claimed or spawned `run_id` (the turn start
+/// and the steer are separate commands, and the host acts on the turn as soon
+/// as it is sent). Adapters refuse an unspawned run before any side effect, so
+/// a retry never delivers twice. Once the run is spawned or settled, the
+/// adapter's answer stands.
+pub async fn steer_once_started<T, F, Fut>(
+    run_id: &str,
+    mut attempt: F,
+) -> std::result::Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = std::result::Result<T, String>>,
+{
+    let deadline = std::time::Instant::now() + STEER_START_GRACE;
+    loop {
+        match attempt().await {
+            Err(reason)
+                if reason == "turn_not_steerable"
+                    && std::time::Instant::now() < deadline
+                    && run_not_started(run_id) =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Not claimed on this machine yet, or claimed and not yet spawned.
+fn run_not_started(run_id: &str) -> bool {
+    match crate::turn_claims::default_registry().and_then(|registry| registry.peek(run_id)) {
+        Ok(None) => true,
+        Ok(Some(claim)) => claim.state == "claimed" && claim.terminal_event.is_none(),
+        Err(_) => false,
+    }
+}
+
 /// Classify a single claim against the start times of its own processes.
 ///
 /// Console monitors call this every 100 ms, and a claim records every child
@@ -246,6 +284,49 @@ pub fn agent_state_guard() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A steer for a run this machine has not spawned yet is retried until it
+    /// is taken; once the run is settled (or spawned), the adapter's refusal
+    /// stands at once.
+    #[test]
+    fn a_steer_is_retried_only_while_its_run_has_not_started_here() {
+        let _guard = longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        temp_env::with_var("LONGHOUSE_HOME", Some(temp.path()), || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let refused = || "turn_not_steerable".to_string();
+            let unknown = uuid::Uuid::new_v4().to_string();
+            let mut attempts = 0;
+            let outcome = runtime.block_on(steer_once_started(&unknown, || {
+                attempts += 1;
+                let result = if attempts < 3 { Err(refused()) } else { Ok(()) };
+                async move { result }
+            }));
+            assert_eq!((outcome, attempts), (Ok(()), 3));
+
+            let registry = crate::turn_claims::default_registry().unwrap();
+            let settled = uuid::Uuid::new_v4().to_string();
+            let (session_id, thread_id) = (
+                uuid::Uuid::new_v4().to_string(),
+                uuid::Uuid::new_v4().to_string(),
+            );
+            registry
+                .claim(&settled, &session_id, &thread_id, None, None, "pi")
+                .unwrap();
+            registry
+                .mark_terminal(&settled, "run_completed", None)
+                .unwrap();
+            let mut attempts = 0;
+            let outcome = runtime.block_on(steer_once_started(&settled, || {
+                attempts += 1;
+                async { Err::<(), _>(refused()) }
+            }));
+            assert_eq!((outcome, attempts), (Err(refused()), 1));
+        });
+    }
 
     fn spawned_claim(pid: Option<u32>, start: Option<&str>) -> TurnClaim {
         let temp = tempfile::tempdir().unwrap();

@@ -138,6 +138,13 @@
       ]
     },
     {
+      "path": "engine/src/console_adapter.rs",
+      "providers": [
+        "claude",
+        "pi"
+      ]
+    },
+    {
       "path": "engine/src/console_permission.rs",
       "providers": [
         "antigravity",

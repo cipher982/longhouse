@@ -1538,8 +1538,9 @@ async fn shutdown_recovered_claude_group(claim: &crate::turn_claims::TurnClaim) 
 /// The host serves the turn as running once its input is written, before
 /// Claude has taken it; a steer recorded then would be cleared by the turn's
 /// own UserPromptSubmit. So the steer waits (up to `STEER_START_GRACE`) for
-/// Claude to mark this turn active. Past the grace it is recorded anyway, as
-/// it was before the wait existed; if the turn ends meanwhile it is refused.
+/// this machine to claim and spawn the turn and for Claude to mark it active.
+/// Past the grace a spawned turn's steer is recorded anyway, as it was before
+/// the wait existed; a turn that ends meanwhile, or never spawns, is refused.
 pub async fn steer_claude_print_turn(
     run_id: &str,
     session_id: &str,
@@ -1548,25 +1549,40 @@ pub async fn steer_claude_print_turn(
 ) -> std::result::Result<(), String> {
     let not_steerable = || "turn_not_steerable".to_string();
     let registry = crate::turn_claims::default_registry().map_err(|err| err.to_string())?;
-    let spawned = || {
-        let claim = registry.read(run_id).ok()?;
-        (claim.session_id == session_id
-            && claim.provider == "claude"
-            && claim.adapter.as_deref() == Some(CLAUDE_PRINT_ADAPTER)
-            && claim.state == "spawned")
-            .then_some(claim)
-    };
-    let mut claim = spawned().ok_or_else(not_steerable)?;
-    if let Ok(claimed_at) = chrono::DateTime::parse_from_rfc3339(&claim.claimed_at) {
-        let since = std::time::SystemTime::from(claimed_at);
-        let deadline = Instant::now() + crate::console_adapter::STEER_START_GRACE;
-        while !crate::claude_channel_control::console_turn_active_since(session_id, since)
-            && Instant::now() < deadline
-        {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            claim = spawned().ok_or_else(not_steerable)?;
+    let deadline = Instant::now() + crate::console_adapter::STEER_START_GRACE;
+    let claim = loop {
+        let read = registry.read(run_id).ok();
+        let mut spawned = None;
+        if let Some(claim) = read {
+            if claim.session_id != session_id
+                || claim.provider != "claude"
+                || claim.state == "terminal"
+                || claim.state == "failed"
+                || claim.terminal_event.is_some()
+            {
+                return Err(not_steerable());
+            }
+            if claim.state == "spawned" && claim.adapter.as_deref() == Some(CLAUDE_PRINT_ADAPTER) {
+                let active = chrono::DateTime::parse_from_rfc3339(&claim.claimed_at)
+                    .map(|claimed_at| {
+                        crate::claude_channel_control::console_turn_active_since(
+                            session_id,
+                            std::time::SystemTime::from(claimed_at),
+                        )
+                    })
+                    .unwrap_or(true);
+                if active {
+                    break claim;
+                }
+                spawned = Some(claim);
+            }
         }
-    }
+        if Instant::now() >= deadline {
+            // Past the grace a spawned turn's steer is recorded anyway.
+            break spawned.ok_or_else(not_steerable)?;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
     let (Some(pid), Some(expected_start)) = (claim.pid, claim.process_start_time.as_deref()) else {
         return Err(not_steerable());
     };
