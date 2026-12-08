@@ -64,6 +64,10 @@ logger = logging.getLogger(__name__)
 # the explicit hydration reserve and stays within searchd's hard RPC ceiling;
 # timing telemetry and release gates enforce ordinary latency separately.
 RECALL_ROUTE_TIMEOUT_SECONDS = 5.0
+# searchd's walk stopped at its deadline share (searchd/store.py `walk_stop`):
+# results are the best of the newest matches it reached, not of all of them.
+SEARCH_CUT_SHORT_CODE = "search_cut_short"
+SEARCH_CUT_SHORT_MESSAGE = "The search was cut short before it reached every match. Try again."
 RECALL_SEARCH_SNIPPET_BYTES = 320
 RECALL_CONTEXT_TOTAL_BYTES = 8 * 1024
 RECALL_CONTEXT_MAX_TURN_BYTES = 4_000
@@ -472,6 +476,18 @@ async def search_storage_v2_rows(
             },
         ) from exc
     transcript_rows = [row for row in (result.get("results") or []) if isinstance(row, dict)]
+    if result.get("walk_stop") == "deadline" and degraded is not None:
+        # The walk returns the best of what it reached in time. Said out loud,
+        # because a short or empty page would otherwise read as "no match".
+        degraded.append(
+            MachineSearchLaneFailure(
+                lane="lexical",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                code=SEARCH_CUT_SHORT_CODE,
+                message=SEARCH_CUT_SHORT_MESSAGE,
+                reason=f"stopped after {int(result.get('candidates_examined') or 0)} matches, newest first",
+            )
+        )
     if not title_rows:
         return transcript_rows
     transcript_by_session: dict[str, dict[str, object]] = {}
@@ -2023,6 +2039,8 @@ async def recall_sessions(
     # back "partial / search_evidence_unavailable" whenever a lane ran long.
     discovery_deadline = _discovery_budget(remaining_seconds=remaining_budget())
 
+    lexical_notes: list[MachineSearchLaneFailure] = []
+
     async def lexical() -> list[RecallMatch]:
         with timing.span("lexical"):
             return await _lexical_recall_matches(
@@ -2035,6 +2053,7 @@ async def recall_sessions(
                 include_automation=include_automation,
                 candidate_depth=candidate_depth,
                 timeout_seconds=discovery_deadline,
+                degraded=lexical_notes,
             )
 
     async def dense() -> _DenseRecallResult:
@@ -2089,6 +2108,13 @@ async def recall_sessions(
             limit=max_results,
         )
         lanes = tuple(served)
+
+    # A lexical walk cut short still served its lane; it is reported, not dropped.
+    degraded.extend(
+        RecallLaneFailure(lane="lexical", status_code=note.status_code, code=note.code, message=note.message, reason=note.reason)
+        for note in lexical_notes
+        if note.code == SEARCH_CUT_SHORT_CODE
+    )
 
     # Hydrate after fusion, not before. Hydrating the lexical list first meant
     # semantic matches never reached the hydrator at all — they were appended

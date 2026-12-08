@@ -1007,6 +1007,34 @@ describe("SessionsPage", () => {
     expect(screen.queryByText(/Meaning search is unavailable/)).not.toBeInTheDocument();
   });
 
+  it("says a keyword search was cut short instead of letting an empty page read as no match", async () => {
+    mockUseAgentSessions.mockReturnValue({
+      data: {
+        ...makeSessionsResponse(),
+        sessions: [],
+        total: 0,
+        lanes: ["lexical"],
+        degraded: [
+          {
+            lane: "lexical",
+            status_code: 503,
+            code: "search_cut_short",
+            message: "The search was cut short before it reached every match. Try again.",
+          },
+        ],
+      },
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+
+    renderSessionsPage("/timeline?query=provider");
+
+    expect(await screen.findByText("Search was cut short before it reached every match. Try again.")).toBeInTheDocument();
+    expect(screen.getByText("No matches in what the search reached. It was cut short; try again.")).toBeInTheDocument();
+    expect(screen.queryByText("No sessions found")).not.toBeInTheDocument();
+  });
+
   it("opens the matched event carried by a timeline result", async () => {
     const navigate = vi.fn();
     vi.spyOn(reactRouterDom, "useNavigate").mockReturnValue(navigate);

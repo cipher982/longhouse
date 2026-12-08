@@ -354,3 +354,25 @@ async def test_context_expansion_rejects_malformed_refs_before_search(monkeypatc
             _single=None,
         )
     assert failure.value.status_code == 422
+
+
+@pytest.mark.parametrize("walk_stop", [None, "candidate_ceiling", "deadline"])
+@pytest.mark.asyncio
+async def test_a_walk_cut_short_at_its_deadline_is_reported_not_silent(monkeypatch, walk_stop):
+    """A short or empty page from a walk that ran out of time must not read as "no match"."""
+
+    class Client:
+        async def call(self, method, params, **_kwargs):
+            return {"results": [], "ranking_scope": "recent_bounded", "walk_stop": walk_stop, "candidates_examined": 256}
+
+    monkeypatch.setattr(agents_search, "get_searchd_client", lambda: Client())
+    degraded: list = []
+    rows = await agents_search.search_storage_v2_rows(
+        owner_id=7, query="needle", project=None, provider=None, environment=None, days_back=None, limit=20, degraded=degraded
+    )
+    assert rows == []
+    if walk_stop == "deadline":
+        assert [(note.lane, note.code) for note in degraded] == [("lexical", agents_search.SEARCH_CUT_SHORT_CODE)]
+        assert "256" in (degraded[0].reason or "")
+    else:
+        assert degraded == []

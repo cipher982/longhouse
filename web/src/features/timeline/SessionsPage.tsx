@@ -288,6 +288,9 @@ export default function SessionsPage() {
   // A partial answer is a fact about the result, not a detail: without this the
   // AI toggle keeps claiming meaning search while showing keyword matches.
   const denseLaneDegraded = aiSearch && (data?.degraded ?? []).some((failure) => failure.lane === "dense");
+  // The keyword walk stopped at its time budget: the rows are the best of the
+  // newest matches it reached, so an empty or short list is not "no match".
+  const searchCutShort = (data?.degraded ?? []).some((failure) => failure.code === "search_cut_short");
   const searchCoverage = data?.coverage;
   const searchIndexRebuilding = searchCoverage?.complete === false;
   // Non-grouped browse is capped at MAX_SESSION_LIMIT by the API; once we've
@@ -529,6 +532,12 @@ export default function SessionsPage() {
           </div>
         )}
 
+        {searchCutShort && (
+          <div className="sessions-llm-hint" role="status">
+            Search was cut short before it reached every match. Try again.
+          </div>
+        )}
+
         {searchIndexRebuilding && (
           <div className="sessions-llm-hint" role="status">
             Search index rebuilding: {searchCoverage.indexed_sessions} of {plural(searchCoverage.expected_sessions, "session")} indexed
@@ -738,7 +747,7 @@ export default function SessionsPage() {
         {/* Timeline Inbox */}
         {threadCards.length === 0 ? (
           <EmptyState
-            title={searchIndexRebuilding ? `No matches yet. The search index is rebuilding (${searchCoverage.indexed_sessions} of ${plural(searchCoverage.expected_sessions, "session")}).` : "No sessions found"}
+            title={searchCutShort ? "No matches in what the search reached. It was cut short; try again." : searchIndexRebuilding ? `No matches yet. The search index is rebuilding (${searchCoverage.indexed_sessions} of ${plural(searchCoverage.expected_sessions, "session")}).` : "No sessions found"}
             description={
               hasFilters
                 ? "Try adjusting your filters or search query."

@@ -4,6 +4,24 @@ import Testing
 @Suite(.serialized)
 struct LonghouseAPITests {
     @Test
+    func cutShortEmptySearchIsARetryableFailureNotNoMatch() throws {
+        let data = try #require("""
+        {"sessions": [], "degraded": [{"lane": "lexical", "status_code": 503, "code": "search_cut_short",
+          "message": "The search was cut short before it reached every match. Try again."}]}
+        """.data(using: .utf8))
+        let list = try JSONDecoder.snakeCase.decode(TimelineCardList.self, from: data)
+        #expect(list.degraded.searchWasCutShort)
+        #expect(throws: LonghouseAPIError.self) {
+            try LonghouseAPI.refuseCutShortEmptyPage(sessionCount: list.sessions.count, degraded: list.degraded)
+        }
+        // Results that did arrive are shown; only an empty cut-short page is refused.
+        try LonghouseAPI.refuseCutShortEmptyPage(sessionCount: 3, degraded: list.degraded)
+        let plain = try JSONDecoder.snakeCase.decode(TimelineCardList.self, from: Data(#"{"sessions": []}"#.utf8))
+        #expect(!plain.degraded.searchWasCutShort)
+        try LonghouseAPI.refuseCutShortEmptyPage(sessionCount: 0, degraded: plain.degraded)
+    }
+
+    @Test
     func resumeIntentDecodesTerminalHandoff() throws {
         let data = try #require("""
         {

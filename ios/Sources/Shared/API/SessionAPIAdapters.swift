@@ -787,6 +787,22 @@ struct TimelineCard: Decodable, Sendable {
 
 struct TimelineCardList: Decodable, Sendable {
     let sessions: [TimelineCard]
+    /// Search lanes that could not give a complete answer (`/api/timeline/sessions?query=`).
+    var degraded: [SearchLaneNote]? = nil
+}
+
+/// One entry of a search response's `degraded` list. Only `code` is read.
+struct SearchLaneNote: Decodable, Sendable, Equatable {
+    let lane: String
+    let code: String
+    let message: String
+}
+
+extension Optional where Wrapped == [SearchLaneNote] {
+    /// The keyword walk stopped at its time budget, so an empty page is not "no match".
+    var searchWasCutShort: Bool {
+        (self ?? []).contains { $0.code == "search_cut_short" }
+    }
 }
 
 extension APITimelineSessionCardResponse {

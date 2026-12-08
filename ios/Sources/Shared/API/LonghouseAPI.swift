@@ -123,7 +123,19 @@ struct LonghouseAPI: Sendable {
         }
 
         let decoded = try JSONDecoder.snakeCase.decode(TimelineCardList.self, from: data)
+        try Self.refuseCutShortEmptyPage(sessionCount: decoded.sessions.count, degraded: decoded.degraded)
         return decoded.sessions.map(\.sessionSummary)
+    }
+
+    /// An empty page from a search the server cut short is not "no match"; it is
+    /// a retryable failure, so the timeline never shows "No results" for it.
+    static func refuseCutShortEmptyPage(sessionCount: Int, degraded: [SearchLaneNote]?) throws {
+        guard sessionCount == 0, degraded.searchWasCutShort else { return }
+        throw LonghouseAPIError.structured(
+            status: 200,
+            errorCode: "search_cut_short",
+            message: "the search was cut short before it reached every session. Try again."
+        )
     }
 
     /// Dense paraphrase search. Slower, and the only lane that finds a session
@@ -150,6 +162,7 @@ struct LonghouseAPI: Sendable {
         }
 
         let decoded = try JSONDecoder.snakeCase.decode(APISemanticSearchResponse.self, from: data)
+        try Self.refuseCutShortEmptyPage(sessionCount: decoded.sessions.count, degraded: decoded.degraded)
         return decoded.sessions.map(\.searchSessionSummary)
     }
 
@@ -1574,6 +1587,7 @@ struct LonghouseAPI: Sendable {
 
 private struct APISemanticSearchResponse: Decodable {
     let sessions: [APISessionResponse]
+    var degraded: [SearchLaneNote]? = nil
 }
 
 extension LonghouseAPI {
