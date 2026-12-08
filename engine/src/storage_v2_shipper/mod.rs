@@ -22,8 +22,8 @@ use crate::normalize::normalizer_revision;
 use crate::opencode_db;
 use crate::pipeline::parser::{self, ParsedMediaObject, Role};
 use crate::raw_records::{
-    read_next_raw_batch_handling_oversized, read_next_raw_batch_with_limits, OversizedRecords,
-    RawRecordBatch, RawSourceFraming, MAX_RAW_BATCH_BYTES,
+    read_next_raw_batch_handling_oversized, OversizedRecords, RawRecordBatch, RawSourceFraming,
+    MAX_RAW_BATCH_BYTES,
 };
 use crate::shipping::client::ShipperClient;
 use crate::state::cursor_store_records;
@@ -1469,6 +1469,72 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_deleted_cursor_store_session_is_not_prepared_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.db");
+        let store = make_cursor_store(&path);
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let first = prepare_next_cursor_envelope(&mut conn, &capabilities(), &path)
+            .unwrap()
+            .unwrap();
+        acknowledge_prepared(&mut conn, &first);
+        crate::state::deleted_session::record(&conn, &first.envelope.session_id, "test").unwrap();
+
+        let mut extended_root = vec![0xbb; 32];
+        extended_root.extend_from_slice(&[0xdd; 32]);
+        set_cursor_root(&store, CURSOR_ROOT_B, &extended_root);
+        store
+            .execute(
+                "INSERT INTO blobs (id, data) VALUES (?1, ?2)",
+                params![
+                    CURSOR_MESSAGE_B,
+                    br#"{"role":"assistant","content":[{"type":"text","text":"second turn"}]}"#
+                ],
+            )
+            .unwrap();
+        for _ in 0..3 {
+            let outcome =
+                prepare_next_cursor_envelope_outcome(&mut conn, &capabilities(), &path).unwrap();
+            assert!(
+                !matches!(outcome, CursorPreparationOutcome::Envelope(_)),
+                "a deleted session must not be prepared for the host again"
+            );
+        }
+        assert_eq!(pending_source_envelope::count(&conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_deleted_opencode_session_is_not_prepared_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("opencode.db");
+        create_opencode_db(&db_path);
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let first = prepare_next_opencode_envelope(&mut conn, &capabilities(), &db_path)
+            .unwrap()
+            .unwrap();
+        acknowledge_prepared(&mut conn, &first);
+        crate::state::deleted_session::record(&conn, &first.envelope.session_id, "test").unwrap();
+
+        let opencode = Connection::open(&db_path).unwrap();
+        opencode
+            .execute(
+                "INSERT INTO part VALUES ('part-late', 'message-1', 'session-1', 1779000000250, 1779000000250, '{\"type\":\"text\",\"text\":\"late\"}')",
+                [],
+            )
+            .unwrap();
+        drop(opencode);
+        for _ in 0..3 {
+            assert!(
+                prepare_next_opencode_envelope(&mut conn, &capabilities(), &db_path)
+                    .unwrap()
+                    .is_none(),
+                "a deleted session must not be prepared for the host again"
+            );
+        }
+        assert_eq!(pending_source_envelope::count(&conn).unwrap(), 0);
     }
 
     #[test]

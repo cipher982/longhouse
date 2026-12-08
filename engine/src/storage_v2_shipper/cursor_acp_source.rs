@@ -41,16 +41,37 @@ pub(crate) fn prepare_next_cursor_acp_envelope(
     }
     let maximum_record_bytes = usize::try_from(capabilities.max_raw_record_bytes)
         .context("storage-v2 raw record limit exceeds usize")?;
-    let Some(batch) = read_next_raw_batch_with_limits(
+    // A line over the host's limit ships as a same-length stand-in instead of
+    // holding the rest of the run behind it (raw_records::SkippedRecord).
+    let Some(batch) = read_next_raw_batch_handling_oversized(
         path,
         RawSourceFraming::LfDelimited,
         position,
         MAX_RAW_BATCH_BYTES,
         maximum_record_bytes,
+        OversizedRecords::Substitute,
     )?
     else {
         return Ok(None);
     };
+    if let Some(skipped) = batch.skipped {
+        if skipped_source_record::record(
+            conn,
+            resolution.source_epoch,
+            "cursor",
+            &path_text,
+            skipped,
+        )? {
+            tracing::warn!(
+                path = %path.display(),
+                source_epoch = %resolution.source_epoch,
+                range_start = skipped.start,
+                skipped_bytes = skipped.len(),
+                maximum_record_bytes,
+                "Cursor ACP record exceeds the host's record limit; shipping a stand-in in its place"
+            );
+        }
+    }
     let raw_bytes: Vec<Vec<u8>> = batch
         .records
         .iter()
@@ -126,4 +147,61 @@ pub(crate) fn prepare_next_cursor_acp_envelope(
         media_objects: Vec::new(),
     };
     persist_prepared(conn, &path_text, prepared).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::db::open_db;
+
+    #[test]
+    fn an_oversized_acp_line_ships_as_a_stand_in_and_the_run_keeps_shipping() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("019c638d-0000-0000-0000-0000000000a1");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let path = session_dir.join("run-1.jsonl");
+        let before = b"{\"jsonrpc\":\"2.0\",\"method\":\"session/update\"}\n".to_vec();
+        let mut big = b"{\"jsonrpc\":\"2.0\",\"result\":\"".to_vec();
+        big.extend(std::iter::repeat(b'q').take(5 * 1024 * 1024));
+        big.extend_from_slice(b"\"}\n");
+        let after = b"{\"jsonrpc\":\"2.0\",\"method\":\"after\"}\n".to_vec();
+        let body = [before.clone(), big.clone(), after.clone()].concat();
+        std::fs::write(&path, &body).unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let caps = super::super::tests::capabilities(); // 4 MiB records
+
+        let mut shipped_through = 0;
+        let mut stored = Vec::new();
+        for _ in 0..8 {
+            match prepare_next_cursor_acp_envelope(&mut conn, &caps, &path).unwrap() {
+                Some(prepared) => {
+                    assert_eq!(prepared.range_start, shipped_through);
+                    for record in &prepared.envelope.records {
+                        stored.extend(record.bytes().unwrap());
+                    }
+                    shipped_through = prepared.range_end;
+                    pending_source_envelope::acknowledge_and_delete(
+                        &mut conn,
+                        prepared.source_epoch,
+                        &prepared.envelope.expected_envelope_id,
+                        prepared.range_start,
+                        prepared.range_end,
+                    )
+                    .unwrap();
+                }
+                None => break,
+            }
+        }
+        assert_eq!(shipped_through, body.len() as u64);
+        assert_eq!(stored.len(), body.len());
+        assert!(stored.starts_with(&before));
+        assert!(stored.ends_with(&after));
+        assert!(!stored.contains(&b'q'));
+        assert_eq!(
+            pending_source_envelope::snapshot(&conn)
+                .unwrap()
+                .skipped_record_count,
+            1
+        );
+    }
 }

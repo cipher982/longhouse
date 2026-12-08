@@ -1231,6 +1231,19 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
     let session_id = managed_session_id.clone().unwrap_or_else(|| {
         cursor_store::longhouse_session_id_for_cursor(&snapshot.conversation_uuid)
     });
+    if crate::state::deleted_session::is_deleted(conn, &session_id)? {
+        // The host deleted this session and refuses every envelope for it;
+        // pass its records over here instead of one refusal per change. The
+        // next call finds the lane drained and settles the source.
+        source_epoch::acknowledge_position(
+            conn,
+            resolution.source_epoch,
+            SourceLane::Durable,
+            range_start,
+            logical_len,
+        )?;
+        return Ok(CursorPreparationOutcome::Continue);
+    }
     let (started_at, last_activity_at) = cursor_store::cursor_session_timestamps(
         store_snapshot.created_at_ms,
         store_snapshot.updated_at_ms,

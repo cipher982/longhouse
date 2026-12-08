@@ -433,6 +433,18 @@ pub(super) fn walk_opencode_database(
                 .unwrap_or_else(|| parse_result.metadata.session_id.clone());
             let session_uuid = Uuid::parse_str(&session_id)
                 .context("storage-v2 OpenCode session id is not a UUID")?;
+            if crate::state::deleted_session::is_deleted(conn, &session_id)? {
+                // The host deleted this session and refuses every envelope for
+                // it; pass its rows over here instead of one refusal per change.
+                source_epoch::acknowledge_position(
+                    conn,
+                    resolution.source_epoch,
+                    SourceLane::Durable,
+                    range_start,
+                    logical_len,
+                )?;
+                continue;
+            }
             if let Err(error) =
                 crate::state::session_title::observe_parse_result(conn, &session_id, &parse_result)
             {
