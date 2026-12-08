@@ -2865,7 +2865,8 @@
       "path": "server/zerg/qa/terminal_truth_steer.py",
       "providers": [
         "antigravity",
-        "claude"
+        "claude",
+        "cursor"
       ]
     },
     {

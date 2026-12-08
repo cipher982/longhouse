@@ -87,11 +87,13 @@ TT_SCENARIOS = (
 )
 KIND_SCENARIOS = ("thinking", "tool", "subagent")
 TT_PROVIDERS = ("claude", "codex", "opencode", "pi", "omp", "antigravity", "cursor")
-# Providers whose cells run a fake CLI from the repo (nothing to install), and the scenarios that have such a cell.
-# Cursor's CLI reaches only Cursor's servers, so no scripted model can stand in for it (fake_cursor/cursor-agent).
-TT_FAKE_PROVIDERS = {"cursor": ("slash_command",)}
-# --real-cursor runs that Cursor cell against the real cursor-agent signed in under this home on the proof host (installed
-# and logged in once by hand: HOME=<it> cursor-agent login). It bills that Cursor account, so it is never the default.
+# Providers whose cells run a fake CLI from the repo (nothing to install) against the scripted model, and the scenarios
+# proven that way. Cursor's CLI reaches only Cursor's servers, so its cells run fake_cursor/cursor-agent, which reproduces
+# Cursor's side (print stream, TUI, hooks, store) with the scripted model in place of Cursor's backend.
+TT_FAKE_PROVIDERS = {"cursor": ("long_reply", "slash_command", "steer")}
+# --real-cursor runs the Cursor slash_command cell against the real cursor-agent signed in under this home on the proof
+# host (installed and logged in once by hand: HOME=<it> cursor-agent login). It bills that Cursor account, so it is never
+# the default.
 REAL_CURSOR_HOME = "real-cursor-home"  # under PROOF_BASE
 TT_CELL = re.compile(r"^(?P<provider>[a-z]+)/(?P<mode>helm|console|shadow)(?::(?P<scenario>[a-z_]+))?$")
 # A web cell: the same live turn watched by a real browser on the scratch host's own web bundle (scripts/qa/web-paint-e2e.py),
@@ -149,7 +151,7 @@ def classify(cell: str) -> tuple[str, dict]:
             return "bad", {"reason": f"unknown scenario {scenario!r} (scenarios: {', '.join(TT_SCENARIOS)})"}
         if provider in TT_FAKE_PROVIDERS and scenario not in TT_FAKE_PROVIDERS[provider]:
             allowed = ", ".join(TT_FAKE_PROVIDERS[provider])
-            return "bad", {"reason": f"{provider} has no scripted model; only {allowed} runs it (against a fake CLI)"}
+            return "bad", {"reason": f"{provider} runs a fake CLI on the scripted model, proven for {allowed} only"}
         return "tt", {"provider": provider, "mode": mode, "scenario": scenario, "key": f"{provider}/{mode}"}
     if ASSERTION_CELL.match(cell):
         return "producer", {"assertion": cell}

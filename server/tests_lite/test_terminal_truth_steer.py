@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from zerg.qa import terminal_truth_steer as steer
 from zerg.routers.session_chat import QueuedInputSummary
@@ -88,3 +89,15 @@ def test_diagnosis_keys_exist_on_the_served_shapes() -> None:
     assert set(steer.HOST_VIEW_SESSION_KEYS) <= set(SessionResponse.model_fields)
     assert set(steer.HOST_VIEW_STATE_KEYS) <= set(SessionStateFacts.model_fields)
     assert set(steer.HOST_VIEW_INPUT_KEYS) <= set(QueuedInputSummary.model_fields)
+
+
+def test_cursor_helm_steer_runs_on_the_fake_and_console_says_why_not() -> None:
+    from zerg.qa.terminal_truth_providers import FAKE_PROVIDERS
+    from zerg.qa.terminal_truth_steer import plan_steer_cell
+    from zerg.qa.terminal_truth_verdicts import CellSpec
+
+    helm = plan_steer_cell(CellSpec("cursor", "helm", "steer"))
+    assert not helm.not_measured and [t["id"].split(":")[-1] for t in helm.turns] == ["end", "settled", "steered", "closed", "first"]
+    console = plan_steer_cell(CellSpec("cursor", "console", "steer"))
+    assert console.not_measured and "--print" in console.not_measured and not console.turns
+    assert Path(FAKE_PROVIDERS["cursor"].binary).name == "cursor-agent"

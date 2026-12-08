@@ -874,6 +874,7 @@ validate-affected-check: ## @internal Affected-path glob and dirty-tree contract
 	@python3 scripts/tests/backend-select.test.py
 	@python3 scripts/tests/prepush-gate.test.py
 	@python3 scripts/tests/prove-control.test.py
+	@python3 scripts/tests/prove-cells.test.py
 
 validate-ship-monitor: ## @internal Ship monitor regression tests
 	@python3 scripts/tests/ship-monitor.test.py

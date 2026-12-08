@@ -261,6 +261,8 @@ CODEX_HELM_FLAGS: tuple[str, ...] = () if CODEX_SANDBOX_WORKS else ("--dangerous
 # `longhouse claude`, so its choice is the user's own settings (seeded by `prepare_claude_profile`); Antigravity takes the flag
 # as the user would type it after `--`.
 ANTIGRAVITY_HELM_USER_ARGS: tuple[str, ...] = ("--", "--dangerously-skip-permissions")
+# Cursor the same way: `--force` runs commands without asking, as a user who chose it types after `--`.
+CURSOR_HELM_USER_ARGS: tuple[str, ...] = ("--", "--force")
 
 # Named cursor-agent: the Machine Agent counts a Cursor Helm session as live only when its provider process's command
 # line contains "cursor-agent" (managed_cursor_helm_scan.rs), as a real one does.
@@ -306,13 +308,14 @@ PROVIDERS: dict[str, ProviderDriver] = {
     ),
 }
 
-# Cursor's CLI reaches only Cursor's servers, so no scripted model can stand in for its model. The slash_command scenario
-# runs a fake cursor-agent that records what it was typed (fake_cursor/cursor-agent). Kept out of PROVIDERS: every other
-# scenario reads "not in PROVIDERS" as "no scripted model", which is still true.
+# Cursor's CLI reaches only Cursor's servers, so the scripted model cannot stand in for its model inside the real binary.
+# Its cells run a fake cursor-agent from this repo instead (fake_cursor/cursor-agent): Cursor's backend replaced by the
+# scripted model, and Cursor's own side (TUI, print stream, hooks, store, projection) reproduced from real Cursor files.
+# Kept out of PROVIDERS because nothing is installed for it: the binary is the repo's.
 #
-# With LONGHOUSE_TT_REAL_CURSOR_HOME set (make prove ARGS=--real-cursor) the cell runs the real cursor-agent installed in
-# that home instead, signed in by its .config/cursor/auth.json: it bills that Cursor account, so it is opt-in and never
-# part of the CI gate. It answers the workspace trust prompt as a person does.
+# With LONGHOUSE_TT_REAL_CURSOR_HOME set (make prove ARGS=--real-cursor) the slash_command cell runs the real cursor-agent
+# installed in that home instead, signed in by its .config/cursor/auth.json: it bills that Cursor account, so it is opt-in
+# and never part of the CI gate. It answers the workspace trust prompt as a person does.
 REAL_CURSOR_HOME_ENV = "LONGHOUSE_TT_REAL_CURSOR_HOME"
 
 

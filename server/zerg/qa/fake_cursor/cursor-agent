@@ -1,145 +1,1115 @@
 #!/usr/bin/env python3
-"""A stand-in for `cursor-agent`, for the Terminal Truth slash_command scenario.
+"""A stand-in for `cursor-agent` that runs against the credential-free scripted model.
 
-Cursor's CLI talks only to Cursor's own servers (and Longhouse's Cursor account is a work account), so no scripted model
-can stand in for its model. What Longhouse owns for Cursor Helm is the terminal: an input sent from the app must arrive
-at Cursor's prompt as exactly the keystrokes a person would type, at an idle prompt, and the session must be free again
-afterwards. This fake is a terminal that records what it was typed and acts on it the way Cursor's prompt does:
+Real cursor-agent talks only to Cursor's servers, so no scripted model can stand in for its model the way one does for
+the other providers. This fake replaces Cursor's backend with the scripted model (``LONGHOUSE_SCRIPTED_MODEL_BASE_URL``,
+OpenAI Chat Completions, streamed) and does everything else the way cursor-agent does, so a Terminal Truth cell judges
+Longhouse's handling of what Cursor writes and does, driven by the same scripted scenario as every other provider. The
+fake has no replies of its own: what the model answers, which tools it calls and when it fails is the scenario's.
 
-- `cursor-agent create-chat` prints a new conversation id (the launcher's first call).
-- `cursor-agent --resume <id> ...` draws a prompt and reads keystrokes in raw mode. ESC closes a popup (nothing to do
-  here), Enter submits the line.
-- A submitted `/rename <name>` renames the chat (written to ``~/.cursor/fake-chats/<id>.json`` as ``"name"``), `/exit`
-  and `/quit` end the session. Any other line is a prompt: the lifecycle hooks fire as Cursor's do
-  (beforeSubmitPrompt, afterAgentResponse, stop) and the line is appended to ``$FAKE_CURSOR_MODEL_LOG`` as what the model
-  received.
-- Every submitted line is appended to ``$FAKE_CURSOR_INPUT_LOG``.
+What it reproduces, and where each shape comes from:
 
-Lifecycle hooks are read from the workspace's ``.cursor/hooks.json`` (where the Longhouse launcher writes them) and run
-with the hook payload on stdin, as Cursor runs them. What this cannot show is Cursor's own handling of a command once
-typed; that is the vendor's, and a person typing it gets the same.
+- ``create-chat`` prints a new conversation id and creates the conversation's store (the Helm launcher's first call).
+- The store, ``~/.cursor/chats/<md5 of cwd>/<conversation>/store.db``: ``meta`` (key ``0`` is hex-encoded JSON with
+  ``agentId``, ``latestRootBlobId``, ``name``, ``mode``, ``createdAt``) and ``blobs`` (id = sha256 of the data). Message
+  blobs are JSON (system, the user-context message, ``<timestamp>`` + ``<user_query>`` prompts, assistant ``text`` /
+  ``reasoning`` / ``tool-call`` blocks, ``tool`` results); the root blob is protobuf whose repeated field 1 lists the
+  message ids in order. ``meta.json`` sits beside it. Shapes: real stores on the maintainer's workspace (cursor-agent
+  2026.11-12), control-plane/docs/specs/cursor-transcript-format.md, schemas/transcript_shapes/cursor.json,
+  engine/tests/fixtures/golden/cursor/store_items.json.
+- The lossy projection, ``~/.cursor/projects/<slug>/agent-transcripts/<id>/<id>.jsonl``: user and assistant messages
+  with ``text`` and ``tool_use`` blocks, and ``{"type":"turn_ended","status":...}`` (golden/cursor/items.jsonl).
+- ``prompt_history.json`` beside the store: every prompt typed at the TUI (the provider's own record of authorship).
+- ``--print --output-format stream-json`` (the Console path): ``system``/``init``, ``user``, one ``assistant`` per
+  complete message segment (text deltas only with ``--stream-partial-output``), ``tool_call`` started/completed with a
+  ``shellToolCall``, then ``result``. The store and projection are written whole when the run exits.
+  Shapes: https://cursor.com/docs/cli/reference/output-format and the engine's cursor_print.rs.
+- The TUI (Helm): a prompt that reads raw keystrokes. While a generation runs, text plus Enter queues a follow-up,
+  Enter on the empty prompt injects the queue into that generation at its next tool boundary (a steer), ESC clears the
+  queue, Ctrl-C aborts the generation. Interactive runs write the store and projection per message.
+  As real Cursor does (hook receipts, 2026.12.02), a queued line gets its own generation id and its beforeSubmitPrompt
+  fires when it is queued. Injected, it takes over the running loop: the rest of the turn (tools, afterAgentResponse,
+  stop) reports the new id and the interrupted generation never stops. Not injected, it runs after the current one.
+- Lifecycle hooks from the workspace's ``.cursor/hooks.json`` (where the Longhouse launcher writes them), run with the
+  payload on stdin: beforeSubmitPrompt, afterAgentThought, preToolUse, beforeShellExecution (its ``permission`` answer is
+  obeyed), afterShellExecution, postToolUse, afterAgentResponse, stop, sessionEnd (https://cursor.com/docs/hooks).
+- ``/rename``, ``/exit`` and ``/quit`` at the TUI prompt; any other line is a prompt.
+
+A model request that fails (an HTTP error from the scripted model) ends the generation the way Cursor reports a failed
+turn: ``stop`` with status ``error``, ``turn_ended`` with ``status: error`` and the message, and in print mode a
+``result`` with ``is_error``. ``FAKE_CURSOR_INPUT_LOG`` (optional) records every line submitted at the TUI.
 """
 
 from __future__ import annotations
 
+import contextlib
+import datetime as dt
+import hashlib
 import json
 import os
+import re
+import secrets
+import select
+import signal
+import sqlite3
 import subprocess
 import sys
-import termios
-import tty
+import threading
+import time
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
+from typing import Any
 
+VERSION = "fake-cursor-agent 0.0.0"
 READY = "Fake Cursor ready"
+MODEL_ENV = "LONGHOUSE_SCRIPTED_MODEL_BASE_URL"
+DEFAULT_MODEL = "auto"
+MAX_STEPS = 25  # model requests one generation may make before it stops
+SYSTEM_PROMPT = "You are an AI coding assistant, powered by Auto. You operate in the Cursor CLI."
+SHELL_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "Shell",
+        "description": "Run a shell command in the workspace.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "The command to run"},
+                "description": {"type": "string", "description": "Five to ten words on what the command does"},
+                "working_directory": {"type": "string"},
+                "block_until_ms": {"type": "number"},
+            },
+            "required": ["command"],
+        },
+    },
+}
 
 
-def _append(env_name: str, row: dict) -> None:
+class ModelError(Exception):
+    """The model request failed; ``str()`` is the provider's message for it."""
+
+
+class Aborted(Exception):
+    """The person interrupted the generation (Ctrl-C)."""
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Where Cursor keeps a conversation
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def cursor_home() -> Path:
+    return Path(os.environ.get("CURSOR_HOME") or Path.home() / ".cursor")
+
+
+def workspace_hash(cwd: Path) -> str:
+    return hashlib.md5(str(cwd).encode()).hexdigest()  # noqa: S324 - Cursor's own directory naming, not security
+
+
+def project_slug(cwd: Path) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "-", str(cwd)).lstrip("-")
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def prompt_stamp(at: dt.datetime) -> str:
+    """Cursor's ``<timestamp>`` text: ``Thursday, Nov 19, 2026, 11:39 PM (UTC)``."""
+
+    hour = at.hour % 12 or 12
+    return f"{at:%A}, {at:%b} {at.day}, {at.year}, {hour}:{at.minute:02d} {'AM' if at.hour < 12 else 'PM'} (UTC)"
+
+
+def wrap_prompt(prompt: str) -> str:
+    stamp = prompt_stamp(dt.datetime.now(dt.timezone.utc))
+    return f"<timestamp>{stamp}</timestamp>\n<user_query>\n{prompt}\n</user_query>"
+
+
+def protobuf_root(message_ids: list[str], cwd: Path, updated_ms: int) -> bytes:
+    """The snapshot node, as cursor-agent 2026.11 writes it: repeated field 1 (32-byte message ids, in order), field 9
+    (``file://`` workspace), 10 (a flag), 22 (``cli``), 26 (a clock in ms) and 27 (the time zone)."""
+
+    def varint(value: int) -> bytes:
+        out = bytearray()
+        while True:
+            byte = value & 0x7F
+            value >>= 7
+            out.append(byte | (0x80 if value else 0))
+            if not value:
+                return bytes(out)
+
+    def field(number: int, data: bytes) -> bytes:
+        return varint(number << 3 | 2) + varint(len(data)) + data
+
+    body = bytearray()
+    for blob_id in message_ids:
+        body += field(1, bytes.fromhex(blob_id))
+    body += field(9, f"file://{cwd}".encode())
+    body += varint(10 << 3) + varint(1)
+    body += field(22, b"cli")
+    body += varint(26 << 3) + varint(updated_ms)
+    body += field(27, b"UTC")
+    return bytes(body)
+
+
+def root_message_ids(root: bytes) -> list[str]:
+    ids: list[str] = []
+    index = 0
+
+    def varint() -> int:
+        nonlocal index
+        shift = value = 0
+        while True:
+            byte = root[index]
+            index += 1
+            value |= (byte & 0x7F) << shift
+            shift += 7
+            if not byte & 0x80:
+                return value
+
+    while index < len(root):
+        key = varint()
+        wire = key & 7
+        if wire == 0:
+            varint()
+        elif wire == 2:
+            length = varint()
+            if key >> 3 == 1:
+                ids.append(root[index : index + length].hex())
+            index += length
+        elif wire == 1:
+            index += 8
+        elif wire == 5:
+            index += 4
+        else:
+            break
+    return ids
+
+
+class Conversation:
+    """One Cursor conversation: its store, sidecars and projection, and the messages it holds in order."""
+
+    def __init__(self, conversation_id: str, cwd: Path) -> None:
+        self.id = conversation_id
+        self.cwd = cwd
+        self.dir = cursor_home() / "chats" / workspace_hash(cwd) / conversation_id
+        self.store = self.dir / "store.db"
+        self.projection = (
+            cursor_home() / "projects" / project_slug(cwd) / "agent-transcripts" / conversation_id / f"{conversation_id}.jsonl"
+        )
+        self.messages: list[dict[str, Any]] = []
+        self.projection_rows: list[dict[str, Any]] = []
+        self.created_ms = now_ms()
+        self.name = "New Agent"
+        self._assistant_ids = 0
+        self._lock = threading.Lock()
+
+    # -- the store
+    def _connect(self) -> sqlite3.Connection:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.store, timeout=10)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE IF NOT EXISTS blobs (id TEXT PRIMARY KEY, data BLOB)")
+        conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+        return conn
+
+    def _root_meta(self, root_id: str) -> str:
+        meta = {
+            "agentId": self.id,
+            "latestRootBlobId": root_id,
+            "name": self.name,
+            "mode": "default",
+            "isRunEverything": False,
+            "createdAt": self.created_ms,
+            "blobEncryptionKey": secrets.token_hex(32),
+        }
+        return json.dumps(meta, separators=(",", ":")).encode().hex()
+
+    def create(self) -> None:
+        """What ``create-chat`` leaves: an empty store whose root lists no message, and its sidecar."""
+
+        self.write_store()
+
+    def load(self) -> bool:
+        """Read an existing conversation (``--resume``) into memory; False when there is none."""
+
+        if not self.store.is_file():
+            return False
+        with contextlib.closing(self._connect()) as conn:
+            row = conn.execute("SELECT value FROM meta WHERE key = '0'").fetchone()
+            if row is None:
+                return False
+            meta = json.loads(bytes.fromhex(row[0]))
+            self.created_ms = int(meta.get("createdAt") or self.created_ms)
+            self.name = str(meta.get("name") or self.name)
+            root = conn.execute("SELECT data FROM blobs WHERE id = ?", (meta.get("latestRootBlobId"),)).fetchone()
+            for blob_id in root_message_ids(bytes(root[0])) if root else []:
+                data = conn.execute("SELECT data FROM blobs WHERE id = ?", (blob_id,)).fetchone()
+                if data is not None:
+                    self.messages.append(json.loads(bytes(data[0])))
+        self._assistant_ids = sum(1 for m in self.messages if m.get("role") == "assistant")
+        with contextlib.suppress(OSError, ValueError):
+            self.projection_rows = [json.loads(line) for line in self.projection.read_text().splitlines() if line.strip()]
+        return True
+
+    def write_store(self) -> None:
+        """Write every message as a content-addressed blob and point meta['0'] at a new root listing them in order."""
+
+        with self._lock:
+            ids: list[str] = []
+            blobs: list[tuple[str, bytes]] = []
+            for message in self.messages:
+                data = json.dumps(message, separators=(",", ":")).encode()
+                blob_id = hashlib.sha256(data).hexdigest()
+                ids.append(blob_id)
+                blobs.append((blob_id, data))
+            updated = now_ms()
+            root = protobuf_root(ids, self.cwd, updated)
+            root_id = hashlib.sha256(root).hexdigest()
+            with contextlib.closing(self._connect()) as conn, conn:
+                conn.executemany("INSERT OR IGNORE INTO blobs (id, data) VALUES (?, ?)", [*blobs, (root_id, root)])
+                conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('0', ?)", (self._root_meta(root_id),))
+            sidecar = {
+                "schemaVersion": 1,
+                "createdAtMs": self.created_ms,
+                "hasConversation": any(m.get("role") == "assistant" for m in self.messages),
+                "updatedAtMs": updated,
+                "cwd": str(self.cwd),
+            }
+            if self.name != "New Agent":
+                sidecar["title"] = self.name
+            _write_atomic(self.dir / "meta.json", json.dumps(sidecar, separators=(",", ":")))
+
+    def write_projection(self) -> None:
+        """Cursor rewrites the whole projection file as the conversation grows."""
+
+        with self._lock:
+            self.projection.parent.mkdir(parents=True, exist_ok=True)
+            _write_atomic(self.projection, "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in self.projection_rows))
+
+    def remember_prompt(self, line: str) -> None:
+        path = self.dir / "prompt_history.json"
+        with contextlib.suppress(OSError, ValueError):
+            history = json.loads(path.read_text()) if path.exists() else []
+            history.append(line)
+            self.dir.mkdir(parents=True, exist_ok=True)
+            _write_atomic(path, json.dumps(history))
+
+    def rename(self, name: str) -> None:
+        self.name = name
+        self.write_store()
+
+    # -- messages
+    def add_preamble(self) -> None:
+        """A new conversation opens with Cursor's system prompt and its user-role context message."""
+
+        if self.messages:
+            return
+        self.messages.append(
+            {
+                "role": "system",
+                "content": SYSTEM_PROMPT,
+                "providerOptions": {"cursor": {"systemPromptFingerprint": {"mode": "1", "agentType": "cli"}}},
+            }
+        )
+        self.messages.append(
+            {
+                "role": "user",
+                "content": f"<user_info>\nOS Version: {sys.platform}\nWorkspace Path: {self.cwd}\n</user_info>\n<rules>\n</rules>",
+                "providerOptions": {"cursor": {"requestContextCompleteness": {"rules": True, "env": True}}},
+            }
+        )
+
+    def add_prompt(self, prompt: str) -> None:
+        wrapped = wrap_prompt(prompt)
+        self.messages.append(
+            {
+                "role": "user",
+                "content": [{"type": "text", "text": wrapped}],
+                "providerOptions": {"cursor": {"requestId": str(uuid.uuid4())}},
+            }
+        )
+        self.projection_rows.append({"role": "user", "message": {"content": [{"type": "text", "text": wrapped}]}})
+
+    def add_assistant(self, reasoning: str, text: str, calls: list[dict[str, Any]]) -> None:
+        self._assistant_ids += 1
+        blocks: list[dict[str, Any]] = []
+        if reasoning:
+            blocks.append({"type": "reasoning", "text": reasoning})
+        if text:
+            blocks.append({"type": "text", "text": text})
+        for call in calls:
+            blocks.append({"type": "tool-call", "toolCallId": call["id"], "toolName": "Shell", "args": call["args"]})
+        self.messages.append({"role": "assistant", "content": blocks, "id": str(self._assistant_ids)})
+        projected = [{"type": "text", "text": text}] if text else []
+        projected += [{"type": "tool_use", "name": "Shell", "input": call["args"]} for call in calls]
+        if projected:
+            self.projection_rows.append({"role": "assistant", "message": {"content": projected}})
+
+    def add_tool_result(self, call: dict[str, Any], output: str, exit_code: int, millis: int) -> None:
+        self.messages.append(
+            {
+                "role": "tool",
+                "id": call["id"],
+                "content": [{"type": "tool-result", "toolCallId": call["id"], "toolName": "Shell", "result": output}],
+                "providerOptions": {
+                    "cursor": {
+                        "highLevelToolCallResult": {
+                            "output": {
+                                "success": {
+                                    "command": call["args"].get("command", ""),
+                                    "exitCode": exit_code,
+                                    "stdout": output,
+                                    "stderr": "",
+                                    "executionTime": millis,
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        )
+
+    def end_turn(self, status: str, error: str | None = None) -> None:
+        row: dict[str, Any] = {"type": "turn_ended", "status": status}
+        if error:
+            row["error"] = error
+        self.projection_rows.append(row)
+
+    def chat_messages(self) -> list[dict[str, Any]]:
+        """The conversation as the model request carries it (OpenAI Chat Completions)."""
+
+        out: list[dict[str, Any]] = []
+        for message in self.messages:
+            role, content = message.get("role"), message.get("content")
+            if role in ("system", "user"):
+                text = content if isinstance(content, str) else "".join(b.get("text", "") for b in content or [] if b.get("type") == "text")
+                out.append({"role": role, "content": text})
+            elif role == "assistant":
+                text = "".join(b.get("text", "") for b in content or [] if b.get("type") == "text")
+                calls = [
+                    {"id": b["toolCallId"], "type": "function", "function": {"name": b["toolName"], "arguments": json.dumps(b["args"])}}
+                    for b in content or []
+                    if b.get("type") == "tool-call"
+                ]
+                entry: dict[str, Any] = {"role": "assistant", "content": text or None}
+                if calls:
+                    entry["tool_calls"] = calls
+                out.append(entry)
+            elif role == "tool":
+                for block in content or []:
+                    out.append({"role": "tool", "tool_call_id": block.get("toolCallId"), "content": str(block.get("result") or "")})
+        return out
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(text)
+    os.replace(temporary, path)
+
+
+def _append_log(env_name: str, row: dict[str, Any]) -> None:
     target = os.environ.get(env_name)
     if target:
         with open(target, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(row) + "\n")
 
 
-def _hooks(event: str) -> list[str]:
+# ---------------------------------------------------------------------------------------------------------------------
+# Hooks
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+class Hooks:
+    """The workspace's ``.cursor/hooks.json``, run as Cursor runs them: the payload on stdin, the answer on stdout."""
+
+    def __init__(self, conversation: Conversation, model: str) -> None:
+        self.conversation = conversation
+        self.model = model
+        try:
+            config = json.loads((conversation.cwd / ".cursor" / "hooks.json").read_text())
+        except (OSError, ValueError):
+            config = {}
+        self.entries: dict[str, list[dict[str, Any]]] = {
+            event: [e for e in entries if isinstance(e, dict) and e.get("command")]
+            for event, entries in ((config.get("hooks") or {}) if isinstance(config, dict) else {}).items()
+            if isinstance(entries, list)
+        }
+
+    def fire(self, event: str, generation_id: str | None, **fields: Any) -> dict[str, Any]:
+        """Run every command for ``event`` and merge their JSON answers (a later answer wins a key)."""
+
+        payload = {
+            "conversation_id": self.conversation.id,
+            "generation_id": generation_id,
+            "model": self.model,
+            "hook_event_name": event,
+            "cursor_version": VERSION.split()[-1],
+            "workspace_roots": [str(self.conversation.cwd)],
+            "user_email": None,
+            "transcript_path": str(self.conversation.projection),
+            **fields,
+        }
+        answer: dict[str, Any] = {}
+        for entry in self.entries.get(event, []):
+            try:
+                done = subprocess.run(
+                    str(entry["command"]),
+                    shell=True,
+                    input=json.dumps(payload),
+                    text=True,
+                    capture_output=True,
+                    timeout=float(entry.get("timeout") or 30),
+                    check=False,
+                    cwd=self.conversation.cwd,
+                )
+            except subprocess.TimeoutExpired:
+                if entry.get("failClosed") and event == "beforeShellExecution":
+                    answer["permission"] = "deny"
+                continue
+            with contextlib.suppress(ValueError):
+                reply = json.loads(done.stdout.strip().splitlines()[-1]) if done.stdout.strip() else {}
+                if isinstance(reply, dict):
+                    answer.update(reply)
+        return answer
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The model (Cursor's backend, replaced by the scripted model)
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def stream_model(
+    messages: list[dict[str, Any]], model: str, *, on_text, on_reasoning, abort: threading.Event
+) -> tuple[str, str, list[dict[str, Any]]]:
+    """One streamed request. Returns (reasoning, text, tool calls); text and reasoning deltas go to the callbacks."""
+
+    base = os.environ.get(MODEL_ENV, "").rstrip("/")
+    if not base:
+        raise ModelError(f"no model endpoint: {MODEL_ENV} is not set (this fake runs only against the scripted model)")
+    body = json.dumps(
+        {"model": model, "stream": True, "messages": messages, "tools": [SHELL_TOOL], "stream_options": {"include_usage": True}}
+    ).encode()
+    request = urllib.request.Request(f"{base}/v1/chat/completions", data=body, headers={"Content-Type": "application/json"}, method="POST")
     try:
-        config = json.loads((Path.cwd() / ".cursor" / "hooks.json").read_text())
-    except (OSError, ValueError):
-        return []
-    return [str(e.get("command")) for e in (config.get("hooks") or {}).get(event) or [] if isinstance(e, dict) and e.get("command")]
+        response = urllib.request.urlopen(request, timeout=120)  # noqa: S310 - loopback scripted model
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        with contextlib.suppress(ValueError, AttributeError):
+            detail = json.loads(detail)["error"]["message"]
+        raise ModelError(f"{exc.code}: {detail}") from exc
+    except (urllib.error.URLError, OSError) as exc:
+        raise ModelError(f"connection failed: {exc}") from exc
+    reasoning: list[str] = []
+    text: list[str] = []
+    calls: dict[int, dict[str, Any]] = {}
+    with response:
+        for raw in response:
+            if abort.is_set():
+                raise Aborted()
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            with contextlib.suppress(ValueError):
+                chunk = json.loads(data)
+                for choice in chunk.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    if delta.get("reasoning_content"):
+                        reasoning.append(delta["reasoning_content"])
+                        on_reasoning(delta["reasoning_content"])
+                    if delta.get("content"):
+                        text.append(delta["content"])
+                        on_text(delta["content"])
+                    for part in delta.get("tool_calls") or []:
+                        slot = calls.setdefault(int(part.get("index") or 0), {"id": "", "name": "", "arguments": ""})
+                        slot["id"] = part.get("id") or slot["id"]
+                        function = part.get("function") or {}
+                        slot["name"] = function.get("name") or slot["name"]
+                        slot["arguments"] += function.get("arguments") or ""
+    parsed: list[dict[str, Any]] = []
+    for _, slot in sorted(calls.items()):
+        try:
+            args = json.loads(slot["arguments"] or "{}")
+        except ValueError:
+            args = {"command": slot["arguments"]}
+        parsed.append({"id": slot["id"] or f"toolu_{uuid.uuid4().hex[:24]}", "name": slot["name"], "args": args})
+    return "".join(reasoning), "".join(text), parsed
 
 
-def fire(event: str, conversation: str, **fields: object) -> None:
-    payload = {
-        "hook_event_name": event,
-        "conversation_id": conversation,
-        "workspace_roots": [str(Path.cwd())],
-        "cwd": str(Path.cwd()),
-        **fields,
-    }
-    for command in _hooks(event):
-        subprocess.run(command, shell=True, input=json.dumps(payload), text=True, capture_output=True, timeout=10, check=False)
+# ---------------------------------------------------------------------------------------------------------------------
+# One generation: prompt, model steps, tools, steers, hooks
+# ---------------------------------------------------------------------------------------------------------------------
 
 
-def say(text: str) -> None:
-    sys.stdout.write(text.replace("\n", "\r\n") + "\r\n")
-    sys.stdout.flush()
+class Surface:
+    """Where a generation's progress shows: the TUI's screen or the print-mode event stream."""
 
-
-def submit(line: str, conversation: str) -> bool:
-    """Act on one submitted line; False ends the session."""
-
-    _append("FAKE_CURSOR_INPUT_LOG", {"conversation_id": conversation, "line": line})
-    name, _, args = line.strip().partition(" ")
-    if name in ("/exit", "/quit"):
+    def text(self, delta: str) -> None: ...
+    def reasoning(self, delta: str) -> None: ...
+    def message_done(self, text: str, before_tool: bool) -> None: ...
+    def tool_started(self, call: dict[str, Any]) -> None: ...
+    def tool_done(self, call: dict[str, Any], output: str, exit_code: int, millis: int) -> None: ...
+    def steer(self, lines: list[str]) -> None: ...
+    def note(self, line: str) -> None: ...
+    def approve(self, call: dict[str, Any]) -> bool:
         return False
-    if name == "/rename" and args.strip():
-        chats = Path.home() / ".cursor" / "fake-chats"
-        chats.mkdir(parents=True, exist_ok=True)
-        (chats / f"{conversation}.json").write_text(json.dumps({"conversation_id": conversation, "name": args.strip()}))
-        say(f"Chat renamed to {args.strip()}")
-        return True
-    generation = str(uuid.uuid4())
-    fire("beforeSubmitPrompt", conversation, generation_id=generation, prompt=line)
-    _append("FAKE_CURSOR_MODEL_LOG", {"conversation_id": conversation, "prompt": line})
-    reply = f"Received: {line}"
-    say(reply)
-    fire("afterAgentResponse", conversation, generation_id=generation, text=reply)
-    fire("stop", conversation, generation_id=generation, status="completed")
+
+
+def announce(hooks: Hooks, surface: Surface, generation_id: str, prompt: str) -> bool:
+    """beforeSubmitPrompt for a prompt of this generation. False when a hook blocked it."""
+
+    answer = hooks.fire("beforeSubmitPrompt", generation_id, prompt=prompt, attachments=[])
+    if answer.get("continue") is False:
+        surface.note(str(answer.get("user_message") or "Prompt blocked by a hook"))
+        return False
     return True
 
 
-def tui(conversation: str) -> int:
-    # As real Cursor (2026.11.22): a banner, and no hook until a prompt is submitted. A sessionStart here hid that the
-    # launcher refused every app send to a fresh session (no hook had written an idle phase).
-    say("Cursor Agent (fake)")
-    say(READY)
-    sys.stdout.write("> ")
-    sys.stdout.flush()
-    fd = sys.stdin.fileno()
-    saved = termios.tcgetattr(fd) if os.isatty(fd) else None
-    if saved is not None:
-        tty.setraw(fd)
-    line = ""
-    try:
-        while True:
-            chunk = os.read(fd, 1024)
-            if not chunk:
-                return 0
-            for ch in chunk.decode("utf-8", errors="replace"):
-                if ch == "\x1b":  # closes a popup in Cursor; the typed text stays
+class Generation:
+    """A generation, as Cursor runs one: the prompt, then model steps and tool calls until the model answers in text.
+
+    ``take_steer`` is asked at each tool boundary for queued (generation id, line) pairs to inject (Helm's steer).
+    """
+
+    def __init__(
+        self,
+        conversation: Conversation,
+        hooks: Hooks,
+        surface: Surface,
+        *,
+        model: str,
+        force: bool,
+        interactive: bool,
+        take_steer=lambda: [],
+        generation_id: str | None = None,
+    ) -> None:
+        self.conversation, self.hooks, self.surface = conversation, hooks, surface
+        self.model, self.force, self.interactive = model, force, interactive
+        self.take_steer = take_steer
+        self.id = generation_id or str(uuid.uuid4())
+        self.abort = threading.Event()
+        self.texts: list[str] = []
+        self.status = "completed"
+        self.error: str | None = None
+        self._process: subprocess.Popen[bytes] | None = None
+
+    def interrupt(self) -> None:
+        self.abort.set()
+        process = self._process
+        if process is not None and process.poll() is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                process.terminate()
+
+    def _flush(self) -> None:
+        if self.interactive:  # interactive runs commit to the store per message; --print writes it whole at exit
+            self.conversation.write_store()
+            self.conversation.write_projection()
+
+    def submit(self, prompt: str, announced: bool = False) -> bool:
+        """beforeSubmitPrompt (unless it fired when the line was queued), then the prompt joins the conversation. False
+        when a hook blocked it."""
+
+        if not announced and not announce(self.hooks, self.surface, self.id, prompt):
+            return False
+        self.conversation.add_preamble()
+        self.conversation.add_prompt(prompt)
+        self._flush()
+        return True
+
+    def run(self) -> str:
+        """Model steps until a reply with no tool call; returns the stop status (completed, aborted or error)."""
+
+        try:
+            for _ in range(MAX_STEPS):
+                if self.abort.is_set():
+                    raise Aborted()
+                reasoning, text, calls = stream_model(
+                    self.conversation.chat_messages(),
+                    self.model,
+                    on_text=self.surface.text,
+                    on_reasoning=self.surface.reasoning,
+                    abort=self.abort,
+                )
+                if reasoning:
+                    self.hooks.fire("afterAgentThought", self.id, text=reasoning)
+                if text:
+                    self.texts.append(text)
+                    self.surface.message_done(text, before_tool=bool(calls))
+                self.conversation.add_assistant(reasoning, text, calls)
+                self._flush()
+                if not calls:
+                    break
+                for call in calls:
+                    self._run_tool(call)
+                steer = self.take_steer()
+                if steer:
+                    # Cursor injects the queued lines at this tool boundary (their beforeSubmitPrompt fired when they were
+                    # queued). The loop carries on under the last one's generation id, and the reply it reports is only
+                    # what follows the injection; the interrupted generation gets no response or stop.
+                    self.surface.steer([line for _, line in steer])
+                    for _, line in steer:
+                        self.conversation.add_prompt(line)
+                    self.id, self.texts = steer[-1][0], []
+                    self._flush()
+        except Aborted:
+            self.status = "aborted"
+        except ModelError as exc:
+            self.status, self.error = "error", str(exc)
+            self.surface.note(f"Error: {exc}")
+        final = "".join(self.texts)
+        if final and self.status == "completed":
+            self.hooks.fire("afterAgentResponse", self.id, text=final)
+        self.hooks.fire("stop", self.id, status=self.status, loop_count=0)
+        self.conversation.end_turn({"completed": "success"}.get(self.status, self.status), self.error)
+        self._flush()
+        return self.status
+
+    def _run_tool(self, call: dict[str, Any]) -> None:
+        args = call["args"] if isinstance(call["args"], dict) else {}
+        command = str(args.get("command") or "")
+        self.hooks.fire("preToolUse", self.id, tool_name="Shell", tool_input=args, tool_use_id=call["id"], cwd=str(self.conversation.cwd))
+        answer = self.hooks.fire("beforeShellExecution", self.id, command=command, cwd=str(self.conversation.cwd), sandbox=False)
+        permission = answer.get("permission")
+        allowed = permission == "allow" or (permission != "deny" and (self.force or self.surface.approve(call)))
+        self.surface.tool_started(call)
+        started = time.monotonic()
+        if not allowed:
+            reason = answer.get("agent_message") or answer.get("user_message") or "the command was not approved"
+            output, code = f"Command rejected: {reason}", 1
+        else:
+            output, code = self._exec(command)
+        millis = int((time.monotonic() - started) * 1000)
+        if self.abort.is_set():
+            raise Aborted()
+        if allowed:
+            self.hooks.fire("afterShellExecution", self.id, command=command, output=output, duration=millis, sandbox=False)
+        self.conversation.add_tool_result(call, output, code, millis)
+        self.hooks.fire(
+            "postToolUse",
+            self.id,
+            tool_name="Shell",
+            tool_input=args,
+            tool_output=json.dumps({"exitCode": code, "stdout": output}),
+            tool_use_id=call["id"],
+            cwd=str(self.conversation.cwd),
+            duration=millis,
+        )
+        self.surface.tool_done(call, output, code, millis)
+        self._flush()
+
+    def _exec(self, command: str) -> tuple[str, int]:
+        # In cursor-agent's own process group, so whoever owns that group (Longhouse's Console reaper) owns the command too.
+        self._process = subprocess.Popen(
+            ["bash", "-lc", command], cwd=self.conversation.cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+        )
+        try:
+            out, _ = self._process.communicate()
+            return out.decode("utf-8", errors="replace"), self._process.returncode
+        finally:
+            self._process = None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Print mode (Console)
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+class PrintSurface(Surface):
+    def __init__(self, session_id: str, partial: bool) -> None:
+        self.session_id, self.partial = session_id, partial
+        self.call_ids: dict[str, str] = {}
+
+    def emit(self, event: dict[str, Any]) -> None:
+        sys.stdout.write(json.dumps({**event, "session_id": self.session_id}, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+
+    def _assistant(self, text: str, **extra: Any) -> None:
+        self.emit({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}, **extra})
+
+    def text(self, delta: str) -> None:
+        if self.partial:
+            self._assistant(delta, timestamp_ms=now_ms())
+
+    def message_done(self, text: str, before_tool: bool) -> None:
+        # Without --stream-partial-output each assistant event is one whole message segment. With it, the segment is
+        # repeated as a buffered flush before a tool call (model_call_id) and as a final flush with neither field.
+        if not self.partial:
+            self._assistant(text)
+        elif before_tool:
+            self._assistant(text, timestamp_ms=now_ms(), model_call_id=str(uuid.uuid4()))
+        else:
+            self._assistant(text)
+
+    def _shell(self, call: dict[str, Any], result: dict[str, Any] | None = None) -> dict[str, Any]:
+        args = call["args"] if isinstance(call["args"], dict) else {}
+        shell: dict[str, Any] = {"args": {"command": args.get("command", ""), "workingDirectory": args.get("working_directory", "")}}
+        if result is not None:
+            shell["result"] = result
+        return {"shellToolCall": shell}
+
+    def tool_started(self, call: dict[str, Any]) -> None:
+        self.emit(
+            {"type": "tool_call", "subtype": "started", "call_id": call["id"], "tool_call": self._shell(call), "timestamp_ms": now_ms()}
+        )
+
+    def tool_done(self, call: dict[str, Any], output: str, exit_code: int, millis: int) -> None:
+        result = {
+            "success": {
+                "command": call["args"].get("command", ""),
+                "exitCode": exit_code,
+                "stdout": output,
+                "stderr": "",
+                "executionTime": millis,
+            }
+        }
+        self.emit(
+            {
+                "type": "tool_call",
+                "subtype": "completed",
+                "call_id": call["id"],
+                "tool_call": self._shell(call, result),
+                "timestamp_ms": now_ms(),
+            }
+        )
+
+    def note(self, line: str) -> None:
+        print(line, file=sys.stderr, flush=True)
+
+
+def run_print(options: dict[str, Any], prompt: str) -> int:
+    cwd = Path(options.get("workspace") or os.getcwd()).resolve()
+    conversation = Conversation(options.get("resume") or str(uuid.uuid4()), cwd)
+    if not conversation.load():
+        conversation.created_ms = now_ms()
+    model = options.get("model") or DEFAULT_MODEL
+    hooks = Hooks(conversation, model)
+    surface = PrintSurface(conversation.id, bool(options.get("stream_partial_output")))
+    started = time.monotonic()
+    surface.emit(
+        {"type": "system", "subtype": "init", "apiKeySource": "login", "cwd": str(cwd), "model": "Auto", "permissionMode": "default"}
+    )
+    hooks.fire("sessionStart", None, session_id=conversation.id, is_background_agent=False, composer_mode="agent")
+    generation = Generation(conversation, hooks, surface, model=model, force=bool(options.get("force")), interactive=False)
+    signal.signal(signal.SIGINT, lambda *_: generation.interrupt())
+    signal.signal(signal.SIGTERM, lambda *_: generation.interrupt())
+    if not generation.submit(prompt):
+        return 1
+    surface.emit({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}})
+    status = generation.run()
+    # --print writes the store and the projection whole when the run ends.
+    conversation.write_store()
+    conversation.write_projection()
+    hooks.fire("sessionEnd", None, session_id=conversation.id, reason=status)
+    millis = int((time.monotonic() - started) * 1000)
+    if status == "completed":
+        result = "".join(generation.texts)
+        surface.emit(
+            {
+                "type": "result",
+                "subtype": "success",
+                "duration_ms": millis,
+                "duration_api_ms": millis,
+                "is_error": False,
+                "result": result,
+                "request_id": str(uuid.uuid4()),
+            }
+        )
+        return 0
+    if status == "aborted":
+        return 130
+    surface.emit(
+        {
+            "type": "result",
+            "subtype": "error",
+            "duration_ms": millis,
+            "duration_api_ms": millis,
+            "is_error": True,
+            "result": generation.error or "error",
+        }
+    )
+    return 1
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The TUI (Helm)
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+class Tui(Surface):
+    """Cursor's interactive prompt, in raw mode. Keys are read on this thread; a generation runs on its own."""
+
+    def __init__(self, conversation: Conversation, model: str, force: bool) -> None:
+        self.conversation, self.model, self.force = conversation, model, force
+        self.hooks = Hooks(conversation, model)
+        self.out = threading.Lock()
+        self.draft = ""
+        # (generation id, line) typed while a generation runs: sent after it, unless Enter injects them
+        self.queue: list[tuple[str, str]] = []
+        self.armed: list[tuple[str, str]] = []  # injected at the running generation's next tool boundary
+        self.generation: Generation | None = None
+        self.worker: threading.Thread | None = None
+        self.approval: tuple[threading.Event, list[bool]] | None = None
+        self.state = threading.Lock()
+
+    # -- screen
+    def write(self, text: str) -> None:
+        with self.out:
+            sys.stdout.write(text.replace("\r\n", "\n").replace("\n", "\r\n"))
+            sys.stdout.flush()
+
+    def say(self, line: str) -> None:
+        self.write(line + "\n")
+
+    def prompt(self) -> None:
+        self.write("> " + self.draft)
+
+    def text(self, delta: str) -> None:
+        self.write(delta)
+
+    def reasoning(self, delta: str) -> None:
+        pass  # the TUI folds thinking away while the reply streams
+
+    def message_done(self, text: str, before_tool: bool) -> None:
+        self.write("\n")
+
+    def tool_started(self, call: dict[str, Any]) -> None:
+        self.say(f"$ {call['args'].get('command', '')}")
+
+    def tool_done(self, call: dict[str, Any], output: str, exit_code: int, millis: int) -> None:
+        for line in output.splitlines()[-5:]:
+            self.say(f"  {line}")
+
+    def steer(self, lines: list[str]) -> None:
+        for line in lines:
+            self.say(f"> {line}")
+
+    def note(self, line: str) -> None:
+        self.say(line)
+
+    def approve(self, call: dict[str, Any]) -> bool:
+        event, answer = threading.Event(), [False]
+        with self.state:
+            self.approval = (event, answer)
+        self.say(f"Run this command? {call['args'].get('command', '')} (y/n)")
+        while not event.wait(0.2):
+            if self.generation is not None and self.generation.abort.is_set():
+                break
+        with self.state:
+            self.approval = None
+        return answer[0]
+
+    # -- generations
+    def take_steer(self) -> list[tuple[str, str]]:
+        with self.state:
+            lines, self.armed = self.armed, []
+        return lines
+
+    def start(self, line: str, generation_id: str | None = None) -> None:
+        """Run a generation for ``line``; ``generation_id`` is set when it was queued (its beforeSubmitPrompt fired)."""
+
+        generation = Generation(
+            self.conversation,
+            self.hooks,
+            self,
+            model=self.model,
+            force=self.force,
+            interactive=True,
+            take_steer=self.take_steer,
+            generation_id=generation_id,
+        )
+        self.generation = generation
+
+        def work() -> None:
+            if generation.submit(line, announced=generation_id is not None):
+                generation.run()
+            with self.state:
+                follow = self.armed + self.queue  # never injected (no tool boundary came): sent next, in order
+                self.armed, self.queue = [], []
+                self.generation = None
+            self.prompt()
+            if follow:
+                self.write("\n")
+                self.start(follow[0][1], follow[0][0])
+                with self.state:
+                    self.queue = follow[1:] + self.queue
+
+        self.worker = threading.Thread(target=work, daemon=True)
+        self.worker.start()
+
+    def submit(self, line: str) -> bool:
+        """An Enter at an idle prompt. False ends the session."""
+
+        _append_log("FAKE_CURSOR_INPUT_LOG", {"conversation_id": self.conversation.id, "line": line})
+        self.conversation.remember_prompt(line)
+        name, _, args = line.strip().partition(" ")
+        if name in ("/exit", "/quit"):
+            return False
+        if name == "/rename" and args.strip():
+            self.conversation.rename(args.strip())
+            self.say(f"Chat renamed to {args.strip()}")
+            self.prompt()
+            return True
+        self.start(line)
+        return True
+
+    def busy(self) -> bool:
+        return self.generation is not None
+
+    def key(self, ch: str) -> bool:
+        """One keystroke. False ends the session."""
+
+        with self.state:
+            approval = self.approval
+        if approval is not None and ch in "yYnN\r":
+            approval[1][0] = ch in "yY\r"
+            approval[0].set()
+            return True
+        if ch == "\x03":
+            if self.busy():
+                assert self.generation is not None
+                self.generation.interrupt()
+                self.say("^C")
+                return True
+            return False
+        if ch == "\x1b":
+            if self.busy():
+                with self.state:
+                    self.queue = []  # ESC clears Cursor's follow-up queue; the typed text stays
+            return True  # at an idle prompt ESC closes a popup, and the typed text stays
+        if ch in ("\r", "\n"):
+            line, self.draft = self.draft, ""
+            self.write("\n")
+            if self.busy():
+                if not line.strip():
+                    with self.state:
+                        self.armed, self.queue = self.armed + self.queue, []
+                    self.say("Steering: queued messages join this turn at its next step")
+                    return True
+                self.conversation.remember_prompt(line)
+                _append_log("FAKE_CURSOR_INPUT_LOG", {"conversation_id": self.conversation.id, "line": line, "queued": True})
+                generation_id = str(uuid.uuid4())
+                if announce(self.hooks, self, generation_id, line):
+                    with self.state:
+                        self.queue.append((generation_id, line))
+                    self.say(f"Queued: {line}")
+                return True
+            if line.strip():
+                return self.submit(line)
+            self.prompt()
+            return True
+        if ch == "\x7f":
+            self.draft = self.draft[:-1]
+            self.write("\b \b")
+            return True
+        if ch.isprintable():
+            self.draft += ch
+            self.write(ch)
+        return True
+
+    def run(self) -> int:
+        # As real Cursor (2026.11.22): a banner, and no hook until a prompt is submitted. A sessionStart here hid that the
+        # launcher refused every app send to a fresh session (no hook had written an idle phase).
+        self.say("Cursor Agent (fake)")
+        self.say(READY)
+        self.prompt()
+        fd = sys.stdin.fileno()
+        saved = None
+        if os.isatty(fd):
+            import termios
+            import tty
+
+            saved = termios.tcgetattr(fd)
+            tty.setraw(fd)
+        try:
+            while True:
+                ready, _, _ = select.select([fd], [], [], 0.2)
+                if not ready:
                     continue
-                if ch == "\x03":
-                    return 130
-                if ch in ("\r", "\n"):
-                    if line.strip():
-                        sys.stdout.write("\r\n")
-                        if not submit(line, conversation):
-                            fire("sessionEnd", conversation)
-                            return 0
-                    line = ""
-                    sys.stdout.write("> ")
-                    sys.stdout.flush()
-                elif ch == "\x7f":
-                    line = line[:-1]
-                else:
-                    line += ch
-                    sys.stdout.write(ch)
-                    sys.stdout.flush()
-    finally:
-        if saved is not None:
-            termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+                chunk = os.read(fd, 1024)
+                if not chunk:
+                    return 0
+                for ch in chunk.decode("utf-8", errors="replace"):
+                    if not self.key(ch):
+                        if self.generation is not None:
+                            self.generation.interrupt()
+                        if self.worker is not None:
+                            self.worker.join(timeout=10)
+                        self.hooks.fire("sessionEnd", None, session_id=self.conversation.id, reason="user_exit")
+                        return 0 if ch != "\x03" else 130
+        finally:
+            if saved is not None:
+                import termios
+
+                termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------------------------------------------------
+
+VALUE_FLAGS = {"--resume": "resume", "--workspace": "workspace", "--model": "model", "-m": "model", "--output-format": "output_format"}
+BOOL_FLAGS = {
+    "--print": "print",
+    "-p": "print",
+    "--force": "force",
+    "-f": "force",
+    "--yolo": "force",
+    "--stream-partial-output": "stream_partial_output",
+    "--trust": "trust",
+    "--approve-mcps": "approve_mcps",
+}
+
+
+def parse(argv: list[str]) -> tuple[dict[str, Any], list[str]]:
+    options: dict[str, Any] = {}
+    rest: list[str] = []
+    index = 0
+    while index < len(argv):
+        arg = argv[index]
+        if arg == "--":
+            rest += argv[index + 1 :]
+            break
+        name, eq, value = arg.partition("=")
+        if name in VALUE_FLAGS:
+            if eq:
+                options[VALUE_FLAGS[name]] = value
+            else:
+                options[VALUE_FLAGS[name]] = argv[index + 1] if index + 1 < len(argv) else ""
+                index += 1
+        elif arg in BOOL_FLAGS:
+            options[BOOL_FLAGS[arg]] = True
+        else:
+            rest.append(arg)
+        index += 1
+    return options, rest
 
 
 def main(argv: list[str]) -> int:
     if "--version" in argv or "-v" in argv:
-        print("fake-cursor-agent 0.0.0")
+        print(VERSION)
         return 0
     if argv and argv[0] == "create-chat":
-        print(uuid.uuid4())
+        conversation = Conversation(str(uuid.uuid4()), Path(os.getcwd()).resolve())
+        conversation.create()
+        print(conversation.id, flush=True)
         return 0
-    conversation = argv[argv.index("--resume") + 1] if "--resume" in argv else str(uuid.uuid4())
-    return tui(conversation)
+    options, rest = parse(argv)
+    if options.get("print"):
+        if options.get("output_format", "text") != "stream-json":
+            print("fake cursor-agent: only --output-format stream-json is reproduced", file=sys.stderr)
+            return 2
+        return run_print(options, " ".join(rest))
+    cwd = Path(options.get("workspace") or os.getcwd()).resolve()
+    conversation = Conversation(options.get("resume") or str(uuid.uuid4()), cwd)
+    if not conversation.load():
+        conversation.create()
+    return Tui(conversation, options.get("model") or DEFAULT_MODEL, bool(options.get("force"))).run()
 
 
 if __name__ == "__main__":

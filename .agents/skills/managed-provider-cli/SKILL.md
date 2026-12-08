@@ -163,9 +163,10 @@ the refusal rules for every provider, and each provider's `slash_commands` block
 
 - Proof: `make prove CELLS="claude/helm:slash_command"` (also
   `codex/console:slash_command`).
-- The Cursor cell runs a fake `cursor-agent`
-  (`server/zerg/qa/fake_cursor/cursor-agent`), which proves only the keystrokes
-  Longhouse types. `make prove CELLS="cursor/helm:slash_command" ARGS=--real-cursor`
+- Cursor cells (`cursor/console`, `cursor/helm:steer`, `cursor/helm:slash_command`)
+  run a fake `cursor-agent` (`server/zerg/qa/fake_cursor/cursor-agent`) on the
+  scripted model. It copies real Cursor's print stream, TUI queue and steer, hooks
+  and store, so it proves Longhouse's side, not Cursor's. `make prove CELLS="cursor/helm:slash_command" ARGS=--real-cursor`
   runs the real CLI signed in under `~/.cache/longhouse-prove/real-cursor-home` on
   cube-proof (`HOME=<it> cursor-agent login` once). It bills that Cursor account,
   so it is never in CI.

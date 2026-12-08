@@ -38,6 +38,7 @@ from zerg.qa.terminal_truth_lanes import lane_stats
 from zerg.qa.terminal_truth_lanes import pacing_error
 from zerg.qa.terminal_truth_providers import ANTIGRAVITY_HELM_USER_ARGS
 from zerg.qa.terminal_truth_providers import CODEX_HELM_FLAGS
+from zerg.qa.terminal_truth_providers import CURSOR_HELM_USER_ARGS
 from zerg.qa.terminal_truth_providers import FAKE_PROVIDERS
 from zerg.qa.terminal_truth_providers import PROVIDERS
 from zerg.qa.terminal_truth_providers import AttachedRuntimeHost
@@ -402,6 +403,8 @@ def run_cell_in(
                 helm_argv += CODEX_HELM_FLAGS
             if provider == "antigravity":
                 helm_argv += ANTIGRAVITY_HELM_USER_ARGS
+            if provider == "cursor":
+                helm_argv += CURSOR_HELM_USER_ARGS
             t0 = time.monotonic()
             session = ProviderPtySession.start(
                 argv=driver.argv(Path(binary), workspace) if mode == "shadow" else helm_argv,
@@ -671,7 +674,7 @@ def run_suite(
     """
 
     expectations = expectations if expectations is not None else load_expectations()
-    drivers = drivers or PROVIDERS
+    drivers = {**FAKE_PROVIDERS, **(drivers or PROVIDERS)}
     cli = longhouse_cli or (Path(shutil.which("longhouse")) if shutil.which("longhouse") else None)
 
     def expectation_of(spec: CellSpec) -> Expectation:

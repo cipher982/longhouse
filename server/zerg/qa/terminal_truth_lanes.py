@@ -181,7 +181,7 @@ TRANSCRIPT_ROOTS: dict[str, tuple[str, ...]] = {
     "opencode": (".local/share/opencode",),
     "pi": (".pi/agent/sessions",),
     "omp": (".omp/agent/sessions", ".local/share/omp"),
-    "cursor": (".cursor/projects", ".config/cursor/chats"),
+    "cursor": (".cursor/projects", ".cursor/chats", ".config/cursor/chats"),
 }
 
 

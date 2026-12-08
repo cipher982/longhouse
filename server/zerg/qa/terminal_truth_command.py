@@ -25,10 +25,9 @@ the harness sent.
 A Console cell creates a Console session instead and sends each case as a Console turn (``POST .../turns``); a refusal
 is that request failing with Longhouse's reason.
 
-Cursor has no scripted model (its CLI talks only to Cursor's servers), so its cell runs a fake cursor-agent
-(fake_cursor/cursor-agent) that records the keystrokes Longhouse typed and acts on them as Cursor's prompt does; "the model
-received" is its prompt log. That proves Longhouse's half (the exact command typed at an idle prompt, the session freed
-after), not Cursor's own handling of the command.
+Cursor's CLI talks only to Cursor's servers, so its cell runs a fake cursor-agent (fake_cursor/cursor-agent) against the
+scripted model, acting on what it is typed as Cursor's prompt does. That proves Longhouse's half (the exact command typed
+at an idle prompt, the session freed after), not Cursor's own handling of the command (``--real-cursor`` does that).
 
 ``repeat_message`` (the cells in ``IDENTITY_LINK_CELLS``): the same words are sent twice
 through the app's input route, the second after the first turn ended. Each send's receipt must link to a transcript
@@ -67,6 +66,7 @@ from zerg.qa.terminal_truth_lanes import TRANSCRIPT_ROOTS
 from zerg.qa.terminal_truth_lanes import RuntimeApi
 from zerg.qa.terminal_truth_providers import ANTIGRAVITY_HELM_USER_ARGS
 from zerg.qa.terminal_truth_providers import CODEX_HELM_FLAGS
+from zerg.qa.terminal_truth_providers import CURSOR_HELM_USER_ARGS
 from zerg.qa.terminal_truth_providers import FAKE_PROVIDERS
 from zerg.qa.terminal_truth_providers import PROVIDERS
 from zerg.qa.terminal_truth_providers import ProviderDriver
@@ -83,13 +83,6 @@ from zerg.qa.terminal_truth_verdicts import CellSpec
 
 SCENARIOS = ("slash_command", "repeat_message")
 CONTRACTS = Path(__file__).resolve().parents[1] / "config" / "managed_provider_contracts.json"
-# Providers with no scripted model. Other input scenarios (steer) read this; slash_command runs Cursor against a fake.
-NOT_MEASURABLE = {
-    "cursor": "Cursor's CLI talks only to Cursor's own servers, so no scripted model can stand in for it",
-}
-# Cursor's CLI talks only to Cursor's servers, so no scripted model can stand in for its model. Its cell runs a fake
-# cursor-agent (fake_cursor/cursor-agent) that records the keystrokes it was typed; "the model received" is its prompt log.
-FAKE_MODEL_PROVIDERS = frozenset({"cursor"})
 CONTROL_WAIT_S = 90.0  # launch to the Runtime Host offering send_input
 REPLY_WAIT_S = 60.0  # a message to its scripted reply in the model receipt
 CASE_WAIT_S = 45.0  # a command to a delivered or failed receipt
@@ -185,8 +178,6 @@ def plan_command_cell(spec: CellSpec) -> CommandPlan:
     nonce = secrets.token_hex(3)
     if spec.scenario == "repeat_message":
         return plan_repeat_cell(spec, nonce)
-    if spec.provider in NOT_MEASURABLE and spec.provider not in FAKE_MODEL_PROVIDERS:
-        return CommandPlan(spec, nonce, not_measured=NOT_MEASURABLE[spec.provider])
     if spec.mode == "console" and spec.provider not in CONSOLE_PROVIDERS:
         return CommandPlan(
             spec, nonce, not_measured=f"the slash_command scenario runs Console cells for {', '.join(sorted(CONSOLE_PROVIDERS))} only"
@@ -501,6 +492,8 @@ def _helm_argv(pas: Any, provider: str, workspace: Path, binary: str) -> list[st
         argv += list(CODEX_HELM_FLAGS)
     if provider == "antigravity":
         argv += list(ANTIGRAVITY_HELM_USER_ARGS)
+    if provider == "cursor":
+        argv += list(CURSOR_HELM_USER_ARGS)
     return argv
 
 
@@ -724,31 +717,21 @@ def run_command_cell_in(
     started = time.monotonic()
     sends: list[dict[str, Any]] = []
     real_cursor = provider == "cursor" and real_cursor_home() is not None
-    fake_model = provider in FAKE_MODEL_PROVIDERS and not real_cursor
-    model_log = pas.root / f"{provider}-model.jsonl"
     if real_cursor:
         out["provider_note"] = "real cursor-agent against Cursor's servers: proves Cursor's own command handling"
-    elif fake_model:
-        out["provider_note"] = "fake cursor-agent: proves the keystrokes Longhouse types, not Cursor's own command handling"
-        pas.provider_environments[provider]["FAKE_CURSOR_MODEL_LOG"] = str(model_log)
+    elif provider == "cursor":
+        out["provider_note"] = "fake cursor-agent on the scripted model: proves what Longhouse types, not Cursor's own command handling"
         pas.provider_environments[provider]["FAKE_CURSOR_INPUT_LOG"] = str(pas.root / f"{provider}-input.jsonl")
-
-    def fake_prompts() -> list[str]:
-        if not model_log.exists():
-            return []
-        return [str(json.loads(row).get("prompt") or "") for row in model_log.read_text().splitlines() if row.strip()]
 
     def model_got(turn: str, marker: str) -> bool:
         if real_cursor:
             return cursor_turn_answered(pas.home, marker)
-        if fake_model:
-            return any(marker in prompt for prompt in fake_prompts())
         return pas.model.served_requests([f"{spec.key}:{turn}"]) >= 1
 
     def user_texts() -> list[str]:
         if real_cursor:
             return [text for _, role, text in cursor_store_messages(pas.home) if role == "user"]
-        return fake_prompts() if fake_model else _request_user_texts(dump_dir)
+        return _request_user_texts(dump_dir)
 
     console = spec.mode == "console"
 

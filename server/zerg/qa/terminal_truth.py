@@ -59,6 +59,7 @@ from zerg.qa.terminal_truth_providers import (  # noqa: F401 - re-exported: this
 from zerg.qa.terminal_truth_providers import (  # noqa: F401 - re-exported: this module is the entry point and the public surface
     _AMBIENT_PREFIXES,
 )
+from zerg.qa.terminal_truth_providers import FAKE_PROVIDERS
 from zerg.qa.terminal_truth_providers import PROVIDERS  # noqa: F401 - re-exported: this module is the entry point and the public surface
 from zerg.qa.terminal_truth_providers import (  # noqa: F401 - re-exported: this module is the entry point and the public surface
     ProviderDriver,
@@ -329,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
         declared = [CellSpec(provider, mode, args.scenario) for provider, mode in named]
     host_environment = dict(item.split("=", 1) for item in args.host_env) or None
     engine_environment = dict(item.split("=", 1) for item in args.engine_env) or None
-    drivers = dict(PROVIDERS)
+    drivers = {**FAKE_PROVIDERS, **PROVIDERS}
     for item in args.ready_text:
         provider, _, text = item.partition("=")
         drivers[provider] = dataclasses.replace(drivers[provider], ready_text=text)

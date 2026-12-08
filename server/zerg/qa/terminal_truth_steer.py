@@ -20,7 +20,10 @@ wedged).
 
 Nothing here needs a real model: the provider binary, the Machine Agent, the Runtime Host and the delivery path are
 all real, and only the model endpoint is scripted. Whether a real model obeys a steer is the model's business, not the
-harness's. Cursor has no scripted model (its CLI talks only to Cursor's servers), so its cells are ``not_measurable``.
+harness's. Cursor's binary talks only to Cursor's servers, so its Helm cell runs the fake cursor-agent
+(fake_cursor/cursor-agent), whose TUI steers as Cursor's does: the launcher types the text and Enter (queued), then Enter
+on the empty prompt, and the queue joins the running generation at its next tool boundary. Cursor Console runs
+``cursor-agent --print``, which reads no input once started, so that cell is not measured.
 """
 
 from __future__ import annotations
@@ -42,12 +45,13 @@ from typing import Any
 from zerg.qa.pty_session import ProviderPtySession
 from zerg.qa.terminal_truth_command import CASE_WAIT_S
 from zerg.qa.terminal_truth_command import CONTROL_WAIT_S
-from zerg.qa.terminal_truth_command import NOT_MEASURABLE
 from zerg.qa.terminal_truth_command import REPLY_WAIT_S
+from zerg.qa.terminal_truth_command import _bound_cursor_session
 from zerg.qa.terminal_truth_command import _helm_argv
 from zerg.qa.terminal_truth_command import _launched_session
 from zerg.qa.terminal_truth_command import _send_action
 from zerg.qa.terminal_truth_lanes import RuntimeApi
+from zerg.qa.terminal_truth_providers import FAKE_PROVIDERS
 from zerg.qa.terminal_truth_providers import PROVIDERS
 from zerg.qa.terminal_truth_providers import ProviderDriver
 from zerg.qa.terminal_truth_providers import _version
@@ -70,6 +74,10 @@ SERVED_WAIT_S = 30.0  # the steered reply to the served transcript showing it
 # Claude's lifecycle hook passes the steer to the model as hidden hook context and to the person as a `systemMessage`;
 # the model must never see that second copy.
 STEER_NOTICE = {"claude": "Longhouse steer:"}
+# Console cells a steer cannot reach, by provider: the reason is the provider's, not Longhouse's.
+NO_CONSOLE_STEER = {
+    "cursor": "cursor-agent --print takes its one prompt on the command line and reads no input after it starts",
+}
 
 
 @dataclass
@@ -101,8 +109,8 @@ class SteerPlan:
 
 def plan_steer_cell(spec: CellSpec) -> SteerPlan:
     nonce = secrets.token_hex(3)
-    if spec.provider in NOT_MEASURABLE:
-        return SteerPlan(spec, nonce, [], not_measured=NOT_MEASURABLE[spec.provider])
+    if spec.mode == "console" and spec.provider in NO_CONSOLE_STEER:
+        return SteerPlan(spec, nonce, [], not_measured=NO_CONSOLE_STEER[spec.provider])
     if spec.mode not in ("helm", "console"):
         return SteerPlan(spec, nonce, [], not_measured="the steer scenario runs Helm and Console cells (Shadow has no control path)")
     plan = SteerPlan(spec, nonce, [])
@@ -305,7 +313,7 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
             action: dict[str, Any] | None = None
             waited = time.monotonic()
             while time.monotonic() < waited + CONTROL_WAIT_S and session.alive():
-                sid = sid or _launched_session(api)
+                sid = sid or (_bound_cursor_session(pas, workspace) if provider == "cursor" else _launched_session(api))
                 if sid is not None:
                     action = _send_action(api, sid)
                     if (action or {}).get("state") == "available":
@@ -425,7 +433,7 @@ def run_steer_suite(
 ) -> list[dict[str, Any]]:
     """Run each steer cell in a pass of its own (one host, engine, HOME and scripted model per cell)."""
 
-    drivers = drivers or PROVIDERS
+    drivers = {**FAKE_PROVIDERS, **(drivers or PROVIDERS)}
     cli = longhouse_cli or (Path(shutil.which("longhouse")) if shutil.which("longhouse") else None)
     results: list[dict[str, Any]] = []
     for spec in specs:

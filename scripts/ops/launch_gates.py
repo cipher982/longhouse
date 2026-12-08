@@ -835,8 +835,7 @@ def parse_prove(output: str) -> dict[str, str]:
 
 def run_prove_cells(ctx: Context, extra: list[str]) -> dict[str, Any]:
     """Every provider's Helm steer and Console turn on the release commit. prove.py refuses a whole run when one cell
-    cannot run (Cursor has no scripted model), so the cells run one provider at a time and a refusal fails only that
-    provider's cells."""
+    cannot run, so the cells run one provider at a time and a refusal fails only that provider's cells."""
     sha = ctx.sha_of(ctx.current)
     cells: dict[str, str] = {}
     clean = True
