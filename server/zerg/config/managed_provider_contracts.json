@@ -3347,7 +3347,7 @@
               "max_age_seconds_by_evidence_class": {
                 "scripted_model": 1800
               },
-              "oracle_digest": "cdcecea4df22345ed7fb935407344da5e63941fb0a3273a277c155c744cb8d7a"
+              "oracle_digest": "45b33e50602e87423c19a0e5942036e6900e9a3fbfa48348bf89fca09112bf1d"
             }
           ]
         },
@@ -3487,7 +3487,7 @@
               "max_age_seconds_by_evidence_class": {
                 "scripted_model": 1800
               },
-              "oracle_digest": "cdcecea4df22345ed7fb935407344da5e63941fb0a3273a277c155c744cb8d7a"
+              "oracle_digest": "45b33e50602e87423c19a0e5942036e6900e9a3fbfa48348bf89fca09112bf1d"
             },
             {
               "id": "antigravity_helm_send_idle",
@@ -3504,7 +3504,7 @@
               "max_age_seconds_by_evidence_class": {
                 "scripted_model": 1800
               },
-              "oracle_digest": "cdcecea4df22345ed7fb935407344da5e63941fb0a3273a277c155c744cb8d7a"
+              "oracle_digest": "45b33e50602e87423c19a0e5942036e6900e9a3fbfa48348bf89fca09112bf1d"
             },
             {
               "id": "antigravity_helm_send_active",
@@ -3521,7 +3521,7 @@
               "max_age_seconds_by_evidence_class": {
                 "scripted_model": 1800
               },
-              "oracle_digest": "cdcecea4df22345ed7fb935407344da5e63941fb0a3273a277c155c744cb8d7a"
+              "oracle_digest": "45b33e50602e87423c19a0e5942036e6900e9a3fbfa48348bf89fca09112bf1d"
             },
             {
               "id": "antigravity_helm_steer_active",
@@ -3538,7 +3538,7 @@
               "max_age_seconds_by_evidence_class": {
                 "scripted_model": 1800
               },
-              "oracle_digest": "cdcecea4df22345ed7fb935407344da5e63941fb0a3273a277c155c744cb8d7a"
+              "oracle_digest": "45b33e50602e87423c19a0e5942036e6900e9a3fbfa48348bf89fca09112bf1d"
             },
             {
               "id": "antigravity_helm_interrupt",
@@ -3555,7 +3555,7 @@
               "max_age_seconds_by_evidence_class": {
                 "scripted_model": 1800
               },
-              "oracle_digest": "cdcecea4df22345ed7fb935407344da5e63941fb0a3273a277c155c744cb8d7a"
+              "oracle_digest": "45b33e50602e87423c19a0e5942036e6900e9a3fbfa48348bf89fca09112bf1d"
             },
             {
               "id": "antigravity_helm_terminate_owned",
@@ -3572,7 +3572,7 @@
               "max_age_seconds_by_evidence_class": {
                 "scripted_model": 1800
               },
-              "oracle_digest": "cdcecea4df22345ed7fb935407344da5e63941fb0a3273a277c155c744cb8d7a"
+              "oracle_digest": "45b33e50602e87423c19a0e5942036e6900e9a3fbfa48348bf89fca09112bf1d"
             }
           ]
         },
@@ -3644,7 +3644,7 @@
               "max_age_seconds_by_evidence_class": {
                 "scripted_model": 1800
               },
-              "oracle_digest": "cdcecea4df22345ed7fb935407344da5e63941fb0a3273a277c155c744cb8d7a"
+              "oracle_digest": "45b33e50602e87423c19a0e5942036e6900e9a3fbfa48348bf89fca09112bf1d"
             }
           ],
           "level": "live_no_token",
@@ -3677,7 +3677,7 @@
               "max_age_seconds_by_evidence_class": {
                 "scripted_model": 1800
               },
-              "oracle_digest": "cdcecea4df22345ed7fb935407344da5e63941fb0a3273a277c155c744cb8d7a"
+              "oracle_digest": "45b33e50602e87423c19a0e5942036e6900e9a3fbfa48348bf89fca09112bf1d"
             }
           ],
           "observed_provider_version": "1.5.9",
@@ -3710,7 +3710,7 @@
               "max_age_seconds_by_evidence_class": {
                 "scripted_model": 1800
               },
-              "oracle_digest": "cdcecea4df22345ed7fb935407344da5e63941fb0a3273a277c155c744cb8d7a"
+              "oracle_digest": "45b33e50602e87423c19a0e5942036e6900e9a3fbfa48348bf89fca09112bf1d"
             }
           ],
           "observed_provider_version": "1.5.9",
@@ -3736,7 +3736,7 @@
               "max_age_seconds_by_evidence_class": {
                 "scripted_model": 1800
               },
-              "oracle_digest": "cdcecea4df22345ed7fb935407344da5e63941fb0a3273a277c155c744cb8d7a"
+              "oracle_digest": "45b33e50602e87423c19a0e5942036e6900e9a3fbfa48348bf89fca09112bf1d"
             }
           ],
           "observed_provider_version": "1.5.9",
@@ -3771,7 +3771,7 @@
               "max_age_seconds_by_evidence_class": {
                 "scripted_model": 1800
               },
-              "oracle_digest": "cdcecea4df22345ed7fb935407344da5e63941fb0a3273a277c155c744cb8d7a"
+              "oracle_digest": "45b33e50602e87423c19a0e5942036e6900e9a3fbfa48348bf89fca09112bf1d"
             }
           ],
           "observed_provider_version": "1.5.9",

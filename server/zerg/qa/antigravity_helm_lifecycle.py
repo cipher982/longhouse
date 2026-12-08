@@ -794,6 +794,12 @@ def _reach(run: Run, args: argparse.Namespace) -> None:
         interrupt_verdict["dispatched"] = dispatched
         interrupt_verdict["passed"] = bool(interrupt_verdict["passed"] and dispatched)
         lifecycle["interrupt"] = interrupt_verdict
+        # When each message was claimed and by which event, beside when each model request arrived (its file name
+        # starts with the arrival time in ms), so a failed send, steer or interrupt cell can be placed in agy's loop.
+        report["claims"] = [
+            {key: row.get(key) for key in ("intent", "hook_event", "claimed_by", "claimed_at", "step_index")}
+            for row in claim_receipts(inbox_dir)
+        ]
         settled()
 
         # Terminate through the Runtime Host, then prove the recorded provider group is gone and the run ended.

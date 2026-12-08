@@ -51,7 +51,12 @@ EXPECTED_TURNS = frozenset(
 HELM_PREFIX = "LH_ANTIGRAVITY_HELM"
 # The command prints it through shell arithmetic, so the literal output never appears in the model's own tool call.
 HELM_INTERRUPT_TOOL_OUTPUT = "AGY_HELM_INTERRUPT_DONE_8"
-HELM_STEER_SLEEP_SECONDS = 15
+# agy runs `run_command` in the foreground for at most `WaitMsBeforeAsync`, which its tool schema caps at 10000 ms (1.5.6:
+# "500 to 10000"); past it the command becomes a background task, the model call carries "Tool is running as a
+# background task" instead of the output, and the output arrives later as a system message. The send, steer and
+# interrupt cells judge what the model call after the tool carries, so their tools finish inside that window.
+HELM_TOOL_WAIT_MS = 10_000
+HELM_STEER_SLEEP_SECONDS = 8
 HELM_INTERRUPT_SLEEP_SECONDS = 8
 HELM_EXPECTED_TURNS = frozenset({"launch", "idle", "send-first", "sent", "steer-first", "steered", "interrupt", "recover", "resumed"})
 
@@ -130,7 +135,7 @@ def helm_script(tag: str) -> dict[str, Any]:
     """The fixture for the Helm lifecycle, newest turn first (see the module docstring for why)."""
 
     def shell(command: str) -> dict[str, Any]:
-        return {"type": "shell", "name": "run_command", "command": command}
+        return {"type": "shell", "name": "run_command", "command": command, "arguments": {"WaitMsBeforeAsync": HELM_TOOL_WAIT_MS}}
 
     echo = "{{input_marker}}"
     turns: list[dict[str, Any]] = [
