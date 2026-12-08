@@ -201,12 +201,15 @@ pub async fn start_antigravity_acp_turn(
     if let Some(id) = resume_id.as_deref() {
         validate_uuid(id, "conversation_id")?;
     }
-    let mut conversation_lock = crate::conversation_lock::ConversationLock::acquire(
-        &crate::config::get_longhouse_home()?,
-        "antigravity",
-        &config.session_id,
-        resume_id.as_deref(),
-    )?;
+    let mut conversation_lock =
+        crate::conversation_lock::ConversationLock::acquire_after_own_release(
+            &crate::config::get_longhouse_home()?,
+            "antigravity",
+            &config.session_id,
+            resume_id.as_deref(),
+            crate::conversation_lock::OWN_RELEASE_WAIT,
+        )
+        .await?;
 
     let run_dir = crate::config::get_agent_dir()?
         .join("antigravity-console")
@@ -3836,6 +3839,88 @@ while True:
             assert!(!fifo_of(Path::new(&summary.stdout_path)).exists());
             crate::console_lifecycle::stop_test_monitor(&summary.launch_id).await;
         });
+    }
+
+    /// A turn started the moment the previous one on the same conversation
+    /// reports its terminal must not find the conversation still locked by the
+    /// previous monitor. Repeated, because the window is short.
+    #[cfg(unix)]
+    #[test]
+    fn a_turn_started_right_after_the_last_one_ends_is_never_refused_for_the_lock() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::Builder::new()
+            .prefix("agy-acp-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let home = temp.path().join("home");
+        let longhouse_home = temp.path().join("longhouse");
+        std::fs::create_dir_all(&home).unwrap();
+        let root = temp.path().join("work");
+        std::fs::create_dir_all(&root).unwrap();
+        let fake = write_fake_agy(temp.path());
+        let _ = crate::state::db::open_db(Some(&temp.path().join("state.db"))).unwrap();
+        let refused = temp_env::with_vars(
+            [
+                ("HOME", Some(home.as_os_str())),
+                ("LONGHOUSE_HOME", Some(longhouse_home.as_os_str())),
+            ],
+            || {
+                runtime.block_on(async {
+                    let registry = crate::turn_claims::default_registry().unwrap();
+                    let conversation = Uuid::new_v4().to_string();
+                    let session_id = Uuid::new_v4().to_string();
+                    let thread_id = Uuid::new_v4().to_string();
+                    let mut refused = Vec::new();
+                    let mut previous: Option<String> = None;
+                    for round in 0..12 {
+                        if let Some(run_id) = previous.as_ref() {
+                            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+                            while registry.read(run_id).unwrap().state != "terminal" {
+                                assert!(tokio::time::Instant::now() < deadline);
+                                tokio::task::yield_now().await;
+                            }
+                        }
+                        let run_id = Uuid::new_v4().to_string();
+                        registry
+                            .claim(&run_id, &session_id, &thread_id, None, None, "antigravity")
+                            .unwrap();
+                        match start_antigravity_acp_turn(AntigravityAcpRunConfig {
+                            session_id: session_id.clone(),
+                            thread_id: thread_id.clone(),
+                            turn_id: None,
+                            run_id,
+                            client_request_id: None,
+                            cwd: root.clone(),
+                            antigravity_bin: fake.to_string_lossy().into_owned(),
+                            prompt: "ok".to_string(),
+                            image_paths: Vec::new(),
+                            model: None,
+                            conversation_id: Some(conversation.clone()),
+                            machine_name: "antigravity-acp-test".to_string(),
+                            local_db_path: Some(root.join("state.db")),
+                        })
+                        .await
+                        {
+                            Ok(summary) => previous = Some(summary.run_id),
+                            Err(error) => {
+                                refused.push(format!("round {round}: {error:#}"));
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(run_id) = previous {
+                        wait_terminal(&run_id).await;
+                    }
+                    refused
+                })
+            },
+        );
+        assert!(refused.is_empty(), "{refused:?}");
     }
 
     #[cfg(unix)]

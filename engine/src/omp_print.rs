@@ -184,12 +184,14 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         .resume_provider_thread_id
         .clone()
         .filter(|value| !value.trim().is_empty());
-    let conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+    let conversation_lock = crate::conversation_lock::ConversationLock::acquire_after_own_release(
         &crate::config::get_longhouse_home()?,
         "omp",
         &config.session_id,
         expected_provider_thread_id.as_deref(),
-    )?;
+        crate::conversation_lock::OWN_RELEASE_WAIT,
+    )
+    .await?;
     let (mut session_dir, mut session_file) = if let Some(path) = config.resume_session_file.clone()
     {
         let expected = expected_provider_thread_id

@@ -206,7 +206,8 @@
       "providers": [
         "antigravity",
         "claude",
-        "codex"
+        "codex",
+        "pi"
       ]
     },
     {

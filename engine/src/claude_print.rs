@@ -417,12 +417,14 @@ pub async fn start_claude_print_turn(
         }
     };
     let launch_id = Uuid::new_v4().to_string();
-    let conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+    let conversation_lock = crate::conversation_lock::ConversationLock::acquire_after_own_release(
         &crate::config::get_longhouse_home()?,
         "claude",
         &config.session_id,
         Some(&provider_thread_id),
-    )?;
+        crate::conversation_lock::OWN_RELEASE_WAIT,
+    )
+    .await?;
     let lock = acquire_conversation_lock(&claude_managed_root()?, &provider_thread_id)?;
     let run_dir = crate::config::get_agent_dir()?
         .join("claude-console")
@@ -3937,6 +3939,71 @@ for _ in sys.stdin:
             run_claude_scenario_inner(scenario).await;
             ScenarioOutcome::Passed
         })
+    }
+
+    /// A turn started the moment a user Stop closes the parked invocation
+    /// must not find the conversation still locked by that invocation's
+    /// monitor, which reaps its process a poll later. Repeated, because the
+    /// window is short.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_started_right_after_a_stop_is_never_refused_for_the_lock() {
+        let home = FakeHome::new();
+        let fake = FakeClaude::new(0);
+        let session_id = Uuid::new_v4().to_string();
+        let thread_id = Uuid::new_v4().to_string();
+        let mut refused = Vec::new();
+        let mut resume = None;
+        let mut last = None;
+        for round in 0..4 {
+            let run_id = Uuid::new_v4().to_string();
+            crate::turn_claims::default_registry()
+                .unwrap()
+                .claim(&run_id, &session_id, &thread_id, None, None, "claude")
+                .unwrap();
+            let started = start_claude_print_turn(ClaudePrintRunConfig {
+                session_id: session_id.clone(),
+                thread_id: thread_id.clone(),
+                turn_id: None,
+                run_id,
+                client_request_id: None,
+                cwd: home.cwd().to_path_buf(),
+                claude_bin: fake.bin.to_string_lossy().to_string(),
+                prompt: "scenario=stop".to_string(),
+                image_paths: Vec::new(),
+                resume_provider_thread_id: resume.clone(),
+                fork_source_file: None,
+                model: None,
+                effort: None,
+                origin: "user".to_string(),
+                wake_id: None,
+                invocation_id: None,
+                machine_name: "fake-box".to_string(),
+                local_db_path: None,
+            })
+            .await;
+            let summary = match started {
+                Ok(summary) => summary,
+                Err(error) => {
+                    refused.push(format!("round {round}: {error:#}"));
+                    break;
+                }
+            };
+            let claim = wait_for_terminal(&summary.run_id).await;
+            assert_eq!(claim.invocation_state.as_deref(), Some("parked"));
+            let invocation = crate::console_lifecycle::lookup_launch(&summary.launch_id).unwrap();
+            close_parked_claude_invocation(&claim, invocation, "fake-box")
+                .await
+                .unwrap()
+                .expect("parked Claude invocation should close");
+            // The next turn starts as soon as the Stop returns.
+            resume = Some(summary.provider_thread_id.clone());
+            last = Some(summary);
+        }
+        if let Some(summary) = last {
+            wait_for_launch_closed(&summary).await;
+        }
+        assert_fake_groups_gone(&fake).await;
+        assert!(refused.is_empty(), "{refused:?}");
     }
 
     async fn run_claude_scenario_inner(scenario: LifecycleScenario) {

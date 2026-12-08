@@ -954,12 +954,14 @@ pub async fn start_opencode_run_turn(config: OpenCodeRunConfig) -> Result<OpenCo
     }
 
     let launch_id = Uuid::new_v4().to_string();
-    let conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+    let conversation_lock = crate::conversation_lock::ConversationLock::acquire_after_own_release(
         &crate::config::get_longhouse_home()?,
         "opencode",
         &config.session_id,
         resume_provider_thread_id.as_deref(),
-    )?;
+        crate::conversation_lock::OWN_RELEASE_WAIT,
+    )
+    .await?;
     let state_root = opencode_console_root()?;
     let lock_key = resume_provider_thread_id
         .as_deref()
@@ -3605,6 +3607,14 @@ mod tests {
 
         /// Claim a run and start its turn.
         async fn start(&self, resume: Option<&str>) -> (String, String, OpenCodeRunSummary) {
+            let (run_id, turn_id, summary) = self.try_start(resume).await;
+            (run_id, turn_id, summary.unwrap())
+        }
+
+        async fn try_start(
+            &self,
+            resume: Option<&str>,
+        ) -> (String, String, Result<OpenCodeRunSummary>) {
             let run_id = Uuid::new_v4().to_string();
             let turn_id = Uuid::new_v4().to_string();
             let request_id = format!("fake-{run_id}");
@@ -3637,8 +3647,7 @@ mod tests {
                 machine_name: "fake-opencode".to_string(),
                 local_db_path: None,
             })
-            .await
-            .unwrap();
+            .await;
             (run_id, turn_id, summary)
         }
 
@@ -4187,6 +4196,41 @@ mod tests {
             terminal_state(&fake.terminal(&run_id).await),
             "run_cancelled"
         );
+    }
+
+    /// A turn started the moment the previous one reports its terminal must
+    /// not find the conversation still locked by the previous monitor.
+    /// Repeated, because the window is short.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_started_right_after_the_last_one_ends_is_never_refused_for_the_lock() {
+        let fake = FakeOpenCode::new("ok");
+        let registry = crate::turn_claims::default_registry().unwrap();
+        let mut refused = Vec::new();
+        let mut previous: Option<String> = None;
+        for round in 0..12 {
+            if let Some(run_id) = previous.as_ref() {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+                while registry.read(run_id).unwrap().state != "terminal" {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "round {round} never ended"
+                    );
+                    tokio::task::yield_now().await;
+                }
+            }
+            let (run_id, _turn, started) = fake.try_start(None).await;
+            match started {
+                Ok(_) => previous = Some(run_id),
+                Err(error) => {
+                    refused.push(format!("round {round}: {error:#}"));
+                    break;
+                }
+            }
+        }
+        if let Some(run_id) = previous {
+            fake.terminal(&run_id).await;
+        }
+        assert!(refused.is_empty(), "{refused:?}");
     }
 
     #[tokio::test]

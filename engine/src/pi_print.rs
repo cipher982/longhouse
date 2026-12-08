@@ -124,12 +124,14 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
         config.resume_session_file.as_deref(),
     )?;
     let provider_thread_id = target.provider_thread_id.clone();
-    let conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+    let conversation_lock = crate::conversation_lock::ConversationLock::acquire_after_own_release(
         &crate::config::get_longhouse_home()?,
         "pi",
         &config.session_id,
         Some(&provider_thread_id),
-    )?;
+        crate::conversation_lock::OWN_RELEASE_WAIT,
+    )
+    .await?;
     let exact_session_file = target.session_file.clone();
     let session_dir = target.session_dir.clone();
     std::fs::create_dir_all(&session_dir)?;
@@ -2127,6 +2129,74 @@ if args[:2] == ["--mode", "rpc"]:
             Some(home) => unsafe { std::env::set_var("LONGHOUSE_HOME", home) },
             None => unsafe { std::env::remove_var("LONGHOUSE_HOME") },
         }
+    }
+
+    /// A turn started the moment the previous one reports its terminal must
+    /// not find the conversation still locked by the previous monitor, which
+    /// is still stopping its provider. Repeated, because the window is short.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_started_right_after_the_last_one_ends_is_never_refused_for_the_lock() {
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let previous_home = std::env::var_os("LONGHOUSE_HOME");
+        let longhouse_home = temp.path().join("longhouse");
+        unsafe {
+            std::env::set_var("LONGHOUSE_HOME", &longhouse_home);
+        }
+        std::fs::create_dir_all(longhouse_home.join("agent")).unwrap();
+        let fake_pi = temp.path().join("pi");
+        write_fake_pi(&fake_pi, 0);
+        let session_id = Uuid::new_v4().to_string();
+        let thread_id = Uuid::new_v4().to_string();
+        let registry = crate::turn_claims::default_registry().unwrap();
+        let mut refused = Vec::new();
+        let mut previous: Option<(String, PiPrintRunSummary)> = None;
+        for round in 0..12 {
+            if let Some((run_id, _)) = previous.as_ref() {
+                // Start the next turn as soon as the last one is terminal.
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+                while registry.read(run_id).unwrap().state != "terminal" {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "round {round} never ended"
+                    );
+                    tokio::task::yield_now().await;
+                }
+            }
+            let run_id = Uuid::new_v4().to_string();
+            registry
+                .claim(&run_id, &session_id, &thread_id, None, None, "pi")
+                .unwrap();
+            match start_pi_print_turn(run_config(
+                fake_pi.to_str().unwrap(),
+                &session_id,
+                &thread_id,
+                &run_id,
+                temp.path(),
+                "back to back",
+            ))
+            .await
+            {
+                Ok(summary) => previous = Some((run_id, summary)),
+                Err(error) => {
+                    refused.push(format!("round {round}: {error:#}"));
+                    break;
+                }
+            }
+        }
+        if let Some((run_id, summary)) = previous {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            while registry.read(&run_id).unwrap().state != "terminal" {
+                assert!(tokio::time::Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            wait_for_pi_invocation_close(&summary).await;
+        }
+        match previous_home {
+            Some(home) => unsafe { std::env::set_var("LONGHOUSE_HOME", home) },
+            None => unsafe { std::env::remove_var("LONGHOUSE_HOME") },
+        }
+        assert!(refused.is_empty(), "{refused:?}");
     }
 
     #[tokio::test]

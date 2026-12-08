@@ -113,12 +113,14 @@ pub async fn start_cursor_print_turn(
         config.prompt.clone()
     };
     let launch_id = Uuid::new_v4().to_string();
-    let conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+    let conversation_lock = crate::conversation_lock::ConversationLock::acquire_after_own_release(
         &crate::config::get_longhouse_home()?,
         "cursor",
         &config.session_id,
         Some(&provider_thread_id),
-    )?;
+        crate::conversation_lock::OWN_RELEASE_WAIT,
+    )
+    .await?;
     let state_root = cursor_managed_root()?;
     let runtime_events_outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
     let lock = acquire_conversation_lock(&state_root, &provider_thread_id)?;
@@ -1420,6 +1422,80 @@ elif prompt == "restart-mismatch":
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    /// A turn started the moment the previous one reports its terminal must
+    /// not find the conversation still locked by the previous monitor.
+    /// Repeated, because the window is short.
+    #[cfg(unix)]
+    #[test]
+    fn a_turn_started_right_after_the_last_one_ends_is_never_refused_for_the_lock() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap();
+        let _home_guard = crate::console_adapter::longhouse_home_test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let longhouse_home = temp.path().join("longhouse");
+        std::fs::create_dir_all(&home).unwrap();
+        let fake_cursor = write_fake_cursor(temp.path());
+        let refused = temp_env::with_vars(
+            [
+                ("HOME", Some(home.as_os_str())),
+                ("LONGHOUSE_HOME", Some(longhouse_home.as_os_str())),
+            ],
+            || {
+                runtime.block_on(async {
+                    let registry = crate::turn_claims::default_registry().unwrap();
+                    let session_id = Uuid::new_v4().to_string();
+                    let thread_id = Uuid::new_v4().to_string();
+                    let mut refused = Vec::new();
+                    let mut previous: Option<String> = None;
+                    for round in 0..12 {
+                        if let Some(run_id) = previous.as_ref() {
+                            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+                            while registry.read(run_id).unwrap().state != "terminal" {
+                                assert!(tokio::time::Instant::now() < deadline);
+                                tokio::task::yield_now().await;
+                            }
+                        }
+                        let run_id = Uuid::new_v4().to_string();
+                        registry
+                            .claim(&run_id, &session_id, &thread_id, None, None, "cursor")
+                            .unwrap();
+                        let started = start_cursor_print_turn(CursorPrintRunConfig {
+                            session_id: session_id.clone(),
+                            thread_id: thread_id.clone(),
+                            turn_id: None,
+                            run_id: run_id.clone(),
+                            client_request_id: None,
+                            cwd: temp.path().to_path_buf(),
+                            cursor_bin: fake_cursor.to_string_lossy().into_owned(),
+                            prompt: "back to back".to_string(),
+                            resume_provider_thread_id: None,
+                            model: None,
+                            machine_name: "cursor-lock-test".to_string(),
+                            local_db_path: None,
+                        })
+                        .await;
+                        match started {
+                            Ok(_) => previous = Some(run_id),
+                            Err(error) => {
+                                refused.push(format!("round {round}: {error:#}"));
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(run_id) = previous {
+                        wait_for_restart_terminal(&run_id).await;
+                    }
+                    refused
+                })
+            },
+        );
+        assert!(refused.is_empty(), "{refused:?}");
     }
 
     #[cfg(unix)]

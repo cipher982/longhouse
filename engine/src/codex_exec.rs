@@ -1565,12 +1565,14 @@ pub async fn start_codex_exec_once(config: CodexExecRunConfig) -> Result<CodexEx
 }
 
 async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRunSummary> {
-    let conversation_lock = crate::conversation_lock::ConversationLock::acquire(
+    let conversation_lock = crate::conversation_lock::ConversationLock::acquire_after_own_release(
         &crate::config::get_longhouse_home()?,
         "codex",
         &config.session_id,
         config.resume_thread_id.as_deref(),
-    )?;
+        crate::conversation_lock::OWN_RELEASE_WAIT,
+    )
+    .await?;
     let starting = ConsoleStartingGuard::new(&config.run_id);
     let warm_compatible = warm_pool_compatible(&config);
     let (mut worker, warm_hit) = start_console_worker_by(
@@ -6017,6 +6019,61 @@ for line in sys.stdin:
             .collect()
     }
 
+    /// A turn started the moment the previous one reports its terminal must
+    /// not find the conversation still locked by the previous monitor, which
+    /// is still shutting its app-server down. Repeated, because the window
+    /// is short.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_started_right_after_the_last_one_ends_is_never_refused_for_the_lock() {
+        let _agent_state = crate::console_adapter::agent_state_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let longhouse_home = temp.path().join("longhouse");
+        let _home = IsolatedLonghouseHome::set(&longhouse_home);
+        let (fake_codex, _input_log) = fake_app_server_for_scenario(temp.path(), "Plain");
+        let (api_url, _received) = spawn_runtime_capture_server().await;
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let registry = crate::turn_claims::default_registry().unwrap();
+        let mut refused = Vec::new();
+        let mut previous: Option<String> = None;
+        for round in 0..8 {
+            if let Some(run_id) = previous.as_ref() {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+                while registry.read(run_id).unwrap().state != "terminal" {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "round {round} never ended"
+                    );
+                    tokio::task::yield_now().await;
+                }
+            }
+            let mut config = scenario_run_config(temp.path(), &api_url, &fake_codex, "plain turn");
+            config.session_id = session_id.clone();
+            claim_codex_test_run(&config);
+            match start_codex_exec_once(config.clone()).await {
+                Ok(_) => previous = Some(config.run_id),
+                Err(error) => {
+                    refused.push(format!("round {round}: {error:#}"));
+                    break;
+                }
+            }
+        }
+        if let Some(run_id) = previous {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                let claim = registry.read(&run_id).unwrap();
+                if claim.state == "terminal" {
+                    if let Some(launch_id) = claim.launch_id.as_deref() {
+                        wait_for_codex_invocation_closed(launch_id).await;
+                    }
+                    break;
+                }
+                assert!(tokio::time::Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }
+        assert!(refused.is_empty(), "{refused:?}");
+    }
+
     fn run_codex_scenario(
         scenario: crate::console_lifecycle::conformance::LifecycleScenario,
     ) -> crate::console_lifecycle::conformance::ScenarioFuture {
@@ -7831,15 +7888,24 @@ elif method == "turn/start":
         let mut sink = runtime_sink(None);
         sink.run_id = uuid::Uuid::new_v4().to_string();
         let mut projection = AppServerProjection::default();
+        // The fake logs each line as it reads it, and the handshake's last line
+        // (the `initialized` notification) has no reply, so the worker is ready
+        // before the fake has necessarily logged it. Counting a baseline then
+        // sometimes left `initialized` in the first turn's lines. Leave the
+        // handshake out instead: by the time a turn's reply arrives, the fake has
+        // read every line written before that turn's request.
         let sent = |since: usize| -> Vec<Value> {
             std::fs::read_to_string(&raw_log)
                 .unwrap()
                 .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|line| {
+                    !matches!(line["method"].as_str(), Some("initialize" | "initialized"))
+                })
                 .skip(since)
-                .map(|line| serde_json::from_str(line).unwrap())
                 .collect()
         };
-        let mut seen = sent(0).len();
+        let mut seen = 0;
         for (prompt, method) in [
             ("/rename Proof run", "thread/name/set"),
             ("/compact", "thread/compact/start"),
