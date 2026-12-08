@@ -170,9 +170,15 @@ class WorkflowTests(unittest.TestCase):
 
     def test_terminal_truth_is_its_own_workflow_not_a_ci_job_and_a_push_runs_the_cells_only(self):
         # As a CI job it was CI's 20-minute long pole and held CI's main concurrency group (2026-11-22 to 12-03).
-        ci = CI.read_text()
-        self.assertNotIn("terminal-truth", ci)
-        self.assertNotIn("terminal_truth", ci)
+        # Checked on what CI runs (uses: and run: lines), not on its prose: a comment naming the Terminal Truth
+        # action failed main for hours on 2026-12-08 without CI running any of it.
+        code = "\n".join(
+            line.split(" #", 1)[0]
+            for line in CI.read_text().splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        self.assertNotIn("./.github/actions/terminal-truth", code)
+        self.assertNotRegex(code, r"(?i)terminal[-_]truth")
         text = TT.read_text()
         self.assertIn("name: Terminal Truth\n", text)  # Sauron's ship watch and owned findings track runs by this name
         self.assertIn("    branches: [main]\n", text)

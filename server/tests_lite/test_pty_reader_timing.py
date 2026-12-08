@@ -27,7 +27,7 @@ def test_each_chunk_gets_a_monotonic_timestamp_and_joins_back_to_the_raw_bytes(t
     recording, timing = tmp_path / "t.raw", tmp_path / "t.timing"
     reader = OwnedPtyReader.start(master_fd, recording, mode="ab", timing_path=timing)
     pieces = [b"alpha", b"bravo", b"charlie"]
-    sent_at = []
+    sent_at, seen_at = [], []
     try:
         total = 0
         for piece in pieces:
@@ -35,6 +35,7 @@ def test_each_chunk_gets_a_monotonic_timestamp_and_joins_back_to_the_raw_bytes(t
             os.write(slave_fd, piece)
             total += len(piece)
             _wait_for(recording, total)
+            seen_at.append(time.monotonic())
             time.sleep(0.15)
     finally:
         os.close(slave_fd)
@@ -45,10 +46,11 @@ def test_each_chunk_gets_a_monotonic_timestamp_and_joins_back_to_the_raw_bytes(t
     assert [c.offset for c in chunks] == sorted(c.offset for c in chunks)
     times = [c.t for c in chunks]
     assert times == sorted(times)
-    # Each piece was read within a few ms of being written, on the same monotonic clock.
-    for piece, sent, chunk in zip(pieces, sent_at, chunks, strict=True):
+    # Each piece is stamped on the same monotonic clock between its write and the moment the recording showed it.
+    # (A fixed "within 0.1 s" failed a loaded CI shard, CI 47970962636: the stamp is right, the machine was slow.)
+    for piece, sent, seen, chunk in zip(pieces, sent_at, seen_at, chunks, strict=True):
         assert chunk.data == piece
-        assert 0 <= chunk.t - sent < 0.1
+        assert sent <= chunk.t <= seen
     assert times[2] - times[0] >= 0.28
 
 
