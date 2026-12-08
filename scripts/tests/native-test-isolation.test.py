@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -120,20 +121,38 @@ class DispatchTargetsTheCallerRevisionTests(unittest.TestCase):
 
 
 class NoHostedRunnerTests(unittest.TestCase):
-    # Workflows that need a fresh, never-used machine, which only a GitHub-hosted runner gives.
-    HOSTED_RUNNER_WORKFLOWS = {"verify-machine-upgrade.yml"}
+    # Workflows (None: every job) or single jobs that must run on a GitHub-hosted runner:
+    # verify-machine-upgrade needs fresh, never-used machines; pull requests from forks must
+    # never reach a self-hosted runner; release signing runs in the release-signing
+    # environment, the one place the signing key exists.
+    HOSTED_RUNNER_JOBS = {
+        "verify-machine-upgrade.yml": None,
+        "pull-request.yml": None,
+        "local-runtime-release.yml": {"sign-checksums"},
+    }
 
     def test_no_workflow_asks_for_a_hosted_runner(self):
         """macOS jobs run on wisp and Linux jobs on crunch or cube. The repository is public, so
-        hosted jobs now start, but only a workflow that needs a fresh machine may ask for one."""
+        hosted jobs now start, but only a job listed above may ask for one."""
 
         offenders = []
         for workflow in sorted((ROOT / ".github/workflows").glob("*.yml")):
-            if workflow.name in self.HOSTED_RUNNER_WORKFLOWS:
+            allowed = self.HOSTED_RUNNER_JOBS.get(workflow.name, set())
+            if allowed is None:
                 continue
+            job = None
+            in_jobs = False
             for number, line in enumerate(workflow.read_text().splitlines(), 1):
                 code = line.split("#", 1)[0]
+                if re.match(r"^jobs:\s*$", code):
+                    in_jobs = True
+                    continue
+                job_key = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", code)
+                if in_jobs and job_key:
+                    job = job_key.group(1)
                 if not ("runs-on" in code or "os:" in code):
+                    continue
+                if job in allowed:
                     continue
                 if "macos-" in code or "ubuntu-" in code or "windows-" in code:
                     offenders.append(f"{workflow.name}:{number}: {line.strip()}")
