@@ -31,6 +31,7 @@ def test_every_defect_of_2026_11_11_has_a_mutation_and_a_named_stage() -> None:
         "console-steer-dropped",
         "codex-helm-steer-as-follow-up",
         "opencode-host-publish",
+        "cursor-host-publish",
         "omp-session-dir-rule",
         "antigravity-message-chunk-arm",
         "antigravity-helm-reader",
