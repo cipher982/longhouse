@@ -70,6 +70,17 @@ class _ReadWorker:
     executor: ThreadPoolExecutor
 
 
+# FTS segment merging (store._FTS_TABLES). On a copy of david010's index, a
+# 64-page slice is well under a second; a merge of the 3.6 GB events index was
+# about 3,400 slices of 100 pages and 150 s of work.
+FTS_MERGE_PAGES = 64
+FTS_MERGE_PAUSE_SECONDS = 0.1
+FTS_MERGE_MIN_SEGMENTS = 8
+FTS_MERGE_INTERVAL_SECONDS = 86_400.0
+FTS_MERGE_RETRY_SECONDS = 300.0
+FTS_MERGE_MAX_SLICES = 20_000
+
+
 class SearchDaemon:
     def __init__(self, *, database_path: Path, socket_path: Path) -> None:
         self._e2e_reset_enabled = os.getenv("ENVIRONMENT", "").strip() == "test:e2e" and os.getenv("TESTING", "").strip().lower() in {
@@ -87,6 +98,7 @@ class SearchDaemon:
         self._store_identity: dict[str, str] | None = None
         self._dense_index: ResidentEpisodeIndex | None = None
         self._dense_refresh_task: asyncio.Task[None] | None = None
+        self._fts_merge_task: asyncio.Task[None] | None = None
         self._dense_refresh_generation = 0
         self._dense_refreshed_generation = 0
         self._dense_refresh_waiters: list[tuple[int, str | None, asyncio.Future[None]]] = []
@@ -168,6 +180,7 @@ class SearchDaemon:
             os.replace(temporary, self.socket_path)
             published = self.socket_path.stat()
             self._published_inode = (published.st_dev, published.st_ino)
+            self._fts_merge_task = asyncio.create_task(self._merge_fts_postings(), name="searchd-fts-merge")
         except BaseException:
             await self.close()
             raise
@@ -201,6 +214,10 @@ class SearchDaemon:
             if not waiter.done():
                 waiter.set_result(None)
         self._dense_refresh_waiters.clear()
+        if self._fts_merge_task is not None:
+            self._fts_merge_task.cancel()
+            await asyncio.gather(self._fts_merge_task, return_exceptions=True)
+            self._fts_merge_task = None
         if self._dense_refresh_task is not None:
             self._dense_refresh_task.cancel()
             await asyncio.gather(self._dense_refresh_task, return_exceptions=True)
@@ -541,6 +558,51 @@ class SearchDaemon:
             # and left nothing to diagnose from.
             logger.exception("searchd operation failed method=%s", request.method)
             return self._error(request, "internal", "searchd operation failed")
+
+    async def _merge_fts_postings(self) -> None:
+        """Keep each FTS index near one segment, in short writer slices.
+
+        Checked at start and then daily. A merge runs as FTS_MERGE_PAGES-page
+        slices with a pause between them, so publications interleave; a failed
+        slice waits and the merge resumes where FTS5 left it.
+        """
+
+        while not self._closing and self._store is not None:
+            for table in ("events_fts", "searchable_fts"):
+                try:
+                    segments = await self._run(self._store.fts_segment_count, table=table)
+                    if segments <= FTS_MERGE_MIN_SEGMENTS:
+                        continue
+                    started = time.monotonic()
+                    slices = 0
+                    worst = 0.0
+                    done = False
+                    # Publications landing mid-merge add small segments; the cap
+                    # ends a merge that keeps finding new work, and the next run
+                    # picks it up.
+                    while not done and not self._closing and slices < FTS_MERGE_MAX_SLICES:
+                        slice_started = time.monotonic()
+                        result = await self._run(self._store.merge_fts_step, table=table, pages=FTS_MERGE_PAGES, start=slices == 0)
+                        worst = max(worst, time.monotonic() - slice_started)
+                        slices += 1
+                        done = bool(result["done"])
+                        await asyncio.sleep(FTS_MERGE_PAUSE_SECONDS)
+                    after = await self._run(self._store.fts_segment_count, table=table)
+                    logger.info(
+                        "searchd merged %s segments=%d->%d slices=%d seconds=%.0f worst_slice=%.2f",
+                        table,
+                        segments,
+                        after,
+                        slices,
+                        time.monotonic() - started,
+                        worst,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("searchd FTS merge of %s failed; retrying later", table)
+                    await asyncio.sleep(FTS_MERGE_RETRY_SECONDS)
+            await asyncio.sleep(FTS_MERGE_INTERVAL_SECONDS)
 
     async def _run(self, function, **kwargs):
         assert self._executor is not None

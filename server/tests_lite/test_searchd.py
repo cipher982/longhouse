@@ -4143,3 +4143,29 @@ def test_reclassifying_an_indexed_object_updates_the_recent_lane_in_place(tmp_pa
 
 def _records_with_kind(records: list[dict], kind: str) -> list[dict]:
     return [{**records[0], "interaction_kind": kind}, *records[1:]]
+
+
+def test_bounded_fts_merge_reaches_one_segment_and_keeps_the_ranking(tmp_path):
+    """Slices of a segment merge must end in one segment with the same search page."""
+
+    connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
+    now_us = int(datetime.now(UTC).timestamp() * 1_000_000)
+    try:
+        connection.execute("INSERT INTO events_fts(events_fts, rank) VALUES('automerge', 0)")
+        _publish_needle_sessions(store, now_us=now_us, count=12)
+        assert store.fts_segment_count(table="events_fts") > 1
+        params = {**_search_params("needle"), "limit": 5, "include_snippets": False}
+        before = [(row["search_event_id"], row["rank"]) for row in store.search(**params)["results"]]
+        slices = 0
+        while not store.merge_fts_step(table="events_fts", pages=1, start=slices == 0)["done"]:
+            slices += 1
+            assert slices < 1000
+        assert slices >= 1
+        assert store.fts_segment_count(table="events_fts") == 1
+        after = [(row["search_event_id"], round(row["rank"], 9)) for row in store.search(**params)["results"]]
+        assert after == [(event_id, round(rank, 9)) for event_id, rank in before]
+        with pytest.raises(ValueError):
+            store.merge_fts_step(table="events; DROP TABLE events", pages=1, start=True)
+    finally:
+        connection.close()

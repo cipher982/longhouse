@@ -284,6 +284,14 @@ _SEARCHABLE_SEARCH_SQL = f"""
 
 _SEARCHABLE_SEARCH_WITHOUT_SNIPPETS_SQL = _SEARCHABLE_SEARCH_SQL
 
+# Contentless FTS5 indexes the walk reads postings from. A term's postings are
+# split across every segment, and a newest-first walk reads part of each one.
+# On a copy of david010's index (2026-12-08) events_fts held 27 segments; merged
+# into one, the recall eval's cold reads per lexical search fell from 25.7 MB
+# to 16.1 MB at p50 (54.0 to 43.4 at p95) and cold search time from 0.89 s to
+# 0.46 s at p50 (3.09 to 1.73 at p95). searchd merges in bounded slices.
+_FTS_TABLES = ("events_fts", "searchable_fts")
+
 # Most recent matching events considered before ranking. The old 50K window
 # looked cheap on a synthetic 5M-row corpus, but took 4.8s for the retained
 # dogfood query after a cold restart once search.db reached 19 GiB. A 10K
@@ -953,6 +961,27 @@ class SearchStore:
         self._last_optimize_mono = 0.0
         self._last_checkpoint_mono: float | None = None
         self._fts_analyzed_pages = 0
+
+    def fts_segment_count(self, *, table: str) -> int:
+        if table not in _FTS_TABLES:
+            raise ValueError(f"unknown FTS table {table!r}")
+        return int(self.connection.execute(f"SELECT COUNT(DISTINCT segid) FROM {table}_idx").fetchone()[0])
+
+    def merge_fts_step(self, *, table: str, pages: int, start: bool) -> dict[str, object]:
+        """Do one bounded slice of an FTS5 segment merge.
+
+        `start` begins a merge of every segment into one (a negative page
+        count); later slices continue it. Each call is one short transaction
+        that writes about `pages` leaf pages, so it never holds the writer the
+        way `optimize` does. FTS5 reports a finished merge by changing fewer
+        than two rows.
+        """
+
+        if table not in _FTS_TABLES:
+            raise ValueError(f"unknown FTS table {table!r}")
+        before = self.connection.total_changes
+        self.connection.execute(f"INSERT INTO {table}({table}, rank) VALUES('merge', ?)", (-pages if start else pages,))
+        return {"done": self.connection.total_changes - before < 2}
 
     def startup_maintenance(self) -> None:
         """Run SQLite's bounded planner refresh outside interactive requests."""
