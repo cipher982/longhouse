@@ -830,7 +830,12 @@ def start_render_shadow() -> bool:
         logger.info("Render shadow disabled by LONGHOUSE_RENDER_SHADOW")
         return False
     if normalizer_binary() is None:
-        logger.error("Render shadow cannot start: longhouse-normalizer is not installed in this image")
+        if os.getenv("LONGHOUSE_RENDER_SHADOW") is None and not os.getenv("LONGHOUSE_NORMALIZER_BIN"):
+            # Only the hosted runtime image ships the normalizer (and checks it at build time);
+            # a wheel or source install has none and nothing to compare.
+            logger.info("Render shadow is off: longhouse-normalizer is not installed")
+        else:
+            logger.error("Render shadow cannot start: longhouse-normalizer is not installed in this image")
         return False
     from zerg.services.catalogd_supervisor import get_catalogd_projector_client
     from zerg.services.raw_object_workers import get_raw_object_worker_pool

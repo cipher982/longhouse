@@ -1059,3 +1059,25 @@ def test_incremental_render_shadow_candidates_tracks_new_ingests_and_completions
         assert getattr(store, "_shadow_candidate_cache").revision == "rev-2"
     finally:
         engine.dispose()
+
+
+def test_a_wheel_install_without_the_normalizer_logs_no_error(monkeypatch, caplog):
+    """Only the hosted image ships the normalizer; every self-host start logged an ERROR for it."""
+    import logging
+
+    from zerg.services import render_shadow
+
+    monkeypatch.delenv("LONGHOUSE_RENDER_SHADOW", raising=False)
+    monkeypatch.delenv("LONGHOUSE_NORMALIZER_BIN", raising=False)
+    monkeypatch.setattr(render_shadow, "render_shadow_enabled", lambda: True)
+    monkeypatch.setattr(render_shadow, "normalizer_binary", lambda: None)
+
+    with caplog.at_level(logging.INFO, logger=render_shadow.logger.name):
+        assert render_shadow.start_render_shadow() is False
+    assert [r.levelno for r in caplog.records] == [logging.INFO]
+
+    caplog.clear()
+    monkeypatch.setenv("LONGHOUSE_RENDER_SHADOW", "1")
+    with caplog.at_level(logging.INFO, logger=render_shadow.logger.name):
+        assert render_shadow.start_render_shadow() is False
+    assert [r.levelno for r in caplog.records] == [logging.ERROR]

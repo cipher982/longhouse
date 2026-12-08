@@ -599,3 +599,48 @@ def test_onboard_topology_prompt_asks_again_on_a_wrong_answer(monkeypatch, tmp_p
     assert result.exit_code == 0, result.output
     assert "Type 1 or 2." in result.output
     assert _machine_state == {"url": "http://127.0.0.1:8080"}
+
+
+def test_onboard_shows_why_the_local_runtime_did_not_start(monkeypatch, tmp_path):
+    """`serve --daemon` runs captured, so its error and log tail used to be dropped."""
+    import subprocess
+
+    _local_trial_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(onboard_cli, "_is_server_running", lambda: (False, None))
+    monkeypatch.setattr(onboard_cli, "_check_server_health", lambda *args, **kwargs: False)
+    monkeypatch.setattr(onboard_cli, "_runtime_host_command", lambda: ["longhouse-server"])
+
+    def _fake_run(args, **kwargs):
+        if "--daemon" in args:
+            raise subprocess.CalledProcessError(
+                1, args, output=b"ERROR: The server did not start: the server process exited during startup.\n    boom\n"
+            )
+        return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+    monkeypatch.setattr(onboard_cli.subprocess, "run", _fake_run)
+
+    result = CliRunner().invoke(app, ["onboard", "--topology", "local", "--no-shipper"])
+
+    output = _strip_ansi(result.output)
+    assert "The local runtime did not start." in output
+    assert "the server process exited during startup" in output
+    assert "boom" in output
+    assert "Try starting manually: longhouse-server serve" in output
+
+
+def test_onboard_waits_as_long_as_a_first_start_takes(monkeypatch, tmp_path):
+    """A fresh `uv tool install` compiles its modules on first start, which took about 50 seconds."""
+    from zerg.cli.serve import DAEMON_START_TIMEOUT_SECONDS
+
+    _local_trial_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(onboard_cli, "_is_server_running", lambda: (False, None))
+    monkeypatch.setattr(onboard_cli, "_check_server_health", lambda *args, **kwargs: False)
+    monkeypatch.setattr(onboard_cli, "_runtime_host_command", lambda: ["longhouse-server"])
+    monkeypatch.setattr(onboard_cli.subprocess, "run", lambda args, **kwargs: SimpleNamespace(returncode=0))
+    waits: list[float] = []
+    monkeypatch.setattr(onboard_cli, "_wait_for_server", lambda host, port, timeout: waits.append(timeout) or True)
+
+    CliRunner().invoke(app, ["onboard", "--topology", "local", "--no-shipper"])
+
+    assert DAEMON_START_TIMEOUT_SECONDS >= 120
+    assert waits == [DAEMON_START_TIMEOUT_SECONDS]

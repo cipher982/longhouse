@@ -27,6 +27,7 @@ from zerg.cli.acquisition import first_run_notice
 from zerg.cli.config_file import get_config_path
 from zerg.cli.config_file import load_config
 from zerg.cli.config_file import save_loaded_config
+from zerg.cli.serve import DAEMON_START_TIMEOUT_SECONDS
 from zerg.cli.serve import _get_longhouse_home
 from zerg.cli.serve import _is_server_running
 from zerg.cli.serve import warn_plain_http_bind
@@ -657,7 +658,7 @@ def onboard(
             elif _check_server_health(host, port):
                 typer.secho(f"  [OK] Local runtime responding at {api_url}", fg=typer.colors.GREEN)
             else:
-                typer.echo("  Starting local runtime...")
+                typer.echo("  Starting local runtime (the first start can take a minute)...")
                 # `serve` runs captured below, so its first-run telemetry notice is printed here.
                 notice = first_run_notice("serve_started")
                 if notice:
@@ -673,13 +674,16 @@ def onboard(
                     )
 
                     typer.echo("  Waiting for local runtime...")
-                    if _wait_for_server(host, port, timeout=30):
+                    if _wait_for_server(host, port, timeout=DAEMON_START_TIMEOUT_SECONDS):
                         typer.secho(f"  [OK] Local runtime ready at {api_url}", fg=typer.colors.GREEN)
                     else:
                         typer.secho("  [WARN] Local runtime started but not responding", fg=typer.colors.YELLOW)
                         typer.echo(f"         Check logs: {_get_longhouse_home() / 'server.log'}")
                 except subprocess.CalledProcessError as e:
-                    typer.secho(f"  [ERROR] Failed to start local runtime: {e}", fg=typer.colors.RED)
+                    typer.secho("  [ERROR] The local runtime did not start.", fg=typer.colors.RED)
+                    output = (e.stdout or b"").decode(errors="replace").strip()
+                    for line in output.splitlines()[-14:]:
+                        typer.echo(f"         {line}")
                     typer.echo("         Try starting manually: longhouse-server serve")
 
         server_healthy = no_server or _check_server_health(host, port)

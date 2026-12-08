@@ -383,7 +383,14 @@ def _is_server_running() -> tuple[bool, int | None]:
         return False, None
 
 
-def _await_daemon_ready(host: str, port: int, *, timeout: float = 45.0) -> tuple[bool, str]:
+# The first start after `uv tool install` compiles every Python module it imports, which took
+# about 50 seconds on a fresh Ubuntu container; later starts take a few seconds.
+DAEMON_START_TIMEOUT_SECONDS = 120.0
+# Shutdown drains catalogd, searchd and the worker pools, which can outlast a few seconds.
+STOP_TIMEOUT_SECONDS = 30.0
+
+
+def _await_daemon_ready(host: str, port: int, *, timeout: float = DAEMON_START_TIMEOUT_SECONDS) -> tuple[bool, str]:
     """Wait for a just-forked daemon to answer, or to be seen dead.
 
     The daemon detaches before it imports the app, so a startup failure (a bad
@@ -613,7 +620,8 @@ def serve(
 
         try:
             os.kill(pid, signal.SIGTERM)
-            for _ in range(50):
+            deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
+            while time.monotonic() < deadline:
                 try:
                     os.kill(pid, 0)
                 except ProcessLookupError:
@@ -864,6 +872,7 @@ def serve(
             raise typer.Exit(code=1)
 
         typer.echo(f"Starting daemon... (log: {_get_log_file()})")
+        typer.echo("  The first start after an install or upgrade can take a minute.")
         _daemonize(host=host, port=port)
 
     uvicorn.run(
