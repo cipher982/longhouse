@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Do15Fl4hcN+ygcWqpXJtQfWkyA6OG9xXQMCHZMURn5c='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-AjvJl6tCP50eS8Yq8deij+dUeH7Wh8FZQSZYibFohzo='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -5626,7 +5626,9 @@ summary:has(> .run-dot) {
 		"agent",
 		"task",
 		"spawn_agent",
-		"subagent"
+		"subagent",
+		"invoke_subagent",
+		"swarm"
 	]);
 	/** True for a call that starts a subagent (Agent, Task, spawn_agent). */
 	function isAgentLaunchInteraction(interaction) {

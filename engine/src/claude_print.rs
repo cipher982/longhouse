@@ -4,6 +4,7 @@
 //! while Claude reports pending background work and resumes on user input or
 //! a provider-originated wake.
 
+use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
@@ -1279,7 +1280,7 @@ async fn monitor_recovered_claude_claim(
     let mut pending_bytes = Vec::new();
     let mut observed_run = invocation.latest_turn().run_id;
     let mut last_trigger = json!({"kind": "unknown", "task_ids": [], "summary": ""});
-    let mut last_progress_post: Option<Instant> = None;
+    let mut delegation_sync = DelegationSyncState::default();
 
     loop {
         if invocation.state() == InvocationState::Closed {
@@ -1372,7 +1373,7 @@ async fn monitor_recovered_claude_claim(
                 last_trigger = trigger;
             }
             if let Some(update) = registry_update(&event) {
-                apply_registry_update(&invocation, &sink, update, &mut last_progress_post).await;
+                apply_registry_update(&invocation, &sink, update, &mut delegation_sync).await;
             }
             if let Some((binding, event)) = invocation.route_stream_event(sequence, event) {
                 sink.for_binding(&binding)
@@ -1489,6 +1490,7 @@ async fn monitor_recovered_claude_claim(
             crate::console_lifecycle::unregister(&invocation.launch_id);
             return;
         }
+        flush_delegation_sync_if_due(&invocation, &sink, &mut delegation_sync).await;
         // Decided only after this pass read every line the provider wrote, so
         // a run it just started is seen before its process can be ended.
         if invocation.try_drain_close() {
@@ -1620,7 +1622,7 @@ async fn monitor_claude_print(
     let mut pending_bytes = Vec::new();
     let mut stream = StreamProgress::default();
     let mut last_trigger = json!({"kind": "unknown", "task_ids": [], "summary": ""});
-    let mut last_progress_post: Option<Instant> = None;
+    let mut delegation_sync = DelegationSyncState::default();
     let mut observed_run = invocation.latest_turn().run_id;
 
     loop {
@@ -1724,7 +1726,7 @@ async fn monitor_claude_print(
             }
             if let Some(update) = registry_update(&event) {
                 flush_batched_stream_events(&sink, &mut batched_stream_events).await;
-                apply_registry_update(&invocation, &sink, update, &mut last_progress_post).await;
+                apply_registry_update(&invocation, &sink, update, &mut delegation_sync).await;
             }
 
             if let Some((binding, event)) = invocation.route_stream_event(sequence, event) {
@@ -1834,6 +1836,7 @@ async fn monitor_claude_print(
             let run_id = invocation.latest_turn().run_id;
             persist_projection_checkpoint(&run_id, offset, pending_bytes.len(), stream.seq);
         }
+        flush_delegation_sync_if_due(&invocation, &sink, &mut delegation_sync).await;
         // Decided only after this pass read every line the provider wrote, so
         // a run it just started is seen before its process can be ended.
         if invocation.try_drain_close() {
@@ -2318,6 +2321,7 @@ fn claude_phase_from_event(event: &Value) -> Option<(&'static str, Option<String
 
 enum RegistryUpdate {
     Snapshot(Vec<PendingItem>, Vec<PendingItem>),
+    ForegroundStarted(String),
     Item {
         item: PendingItem,
         pending: bool,
@@ -2388,6 +2392,80 @@ fn provider_busy_report(event: &Value) -> Option<bool> {
 }
 
 const TASK_PROGRESS_POST_INTERVAL: Duration = Duration::from_millis(1500);
+const DELEGATION_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5 * 60);
+const MAX_TRACKED_FOREGROUND_TASK_IDS: usize = 256;
+
+#[derive(Default)]
+struct DelegationSyncState {
+    last_post: Option<Instant>,
+    progress_dirty: bool,
+    foreground_task_ids: VecDeque<String>,
+}
+
+impl DelegationSyncState {
+    fn record_foreground(&mut self, id: String) {
+        if self
+            .foreground_task_ids
+            .iter()
+            .any(|existing| existing == &id)
+        {
+            return;
+        }
+        if self.foreground_task_ids.len() >= MAX_TRACKED_FOREGROUND_TASK_IDS {
+            self.foreground_task_ids.pop_front();
+        }
+        self.foreground_task_ids.push_back(id);
+    }
+
+    fn take_foreground(&mut self, id: &str) -> bool {
+        if let Some(pos) = self
+            .foreground_task_ids
+            .iter()
+            .position(|existing| existing == id)
+        {
+            self.foreground_task_ids.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn should_flush(&self, now: Instant, pending_count: usize) -> bool {
+        if self.progress_dirty
+            && self
+                .last_post
+                .is_none_or(|last| now.duration_since(last) >= TASK_PROGRESS_POST_INTERVAL)
+        {
+            return true;
+        }
+        pending_count > 0
+            && self
+                .last_post
+                .is_some_and(|last| now.duration_since(last) >= DELEGATION_KEEPALIVE_INTERVAL)
+    }
+
+    fn mark_posted(&mut self, now: Instant) {
+        self.last_post = Some(now);
+        self.progress_dirty = false;
+    }
+}
+
+async fn flush_delegation_sync_if_due(
+    invocation: &ConsoleInvocation,
+    sink: &ClaudePrintSink,
+    sync: &mut DelegationSyncState,
+) {
+    let now = Instant::now();
+    if !sync.should_flush(now, invocation.pending_count()) {
+        return;
+    }
+    if let Some((binding, snapshot)) = invocation.delegation_snapshot() {
+        sync.mark_posted(now);
+        sink.for_binding(&binding)
+            .post_delegation_snapshot(snapshot)
+            .await;
+    }
+}
 
 /// Mirror Claude's background-task registry. The pending list is shown to the
 /// user and holds the invocation open; draining it never closes the process
@@ -2396,9 +2474,12 @@ async fn apply_registry_update(
     invocation: &ConsoleInvocation,
     sink: &ClaudePrintSink,
     update: RegistryUpdate,
-    last_progress_post: &mut Option<Instant>,
+    sync: &mut DelegationSyncState,
 ) {
     match update {
+        RegistryUpdate::ForegroundStarted(id) => {
+            sync.record_foreground(id);
+        }
         RegistryUpdate::Progress {
             id,
             parent_tool_call_id,
@@ -2411,24 +2492,31 @@ async fn apply_registry_update(
                 return;
             }
             let now = Instant::now();
-            if last_progress_post
+            if sync
+                .last_post
                 .is_some_and(|last| now.duration_since(last) < TASK_PROGRESS_POST_INTERVAL)
             {
+                sync.progress_dirty = true;
                 return;
             }
-            *last_progress_post = Some(now);
             if let Some((binding, snapshot)) = invocation.delegation_snapshot() {
+                sync.mark_posted(now);
                 sink.for_binding(&binding)
                     .post_delegation_snapshot(snapshot)
                     .await;
+            } else {
+                sync.progress_dirty = true;
             }
         }
         RegistryUpdate::Snapshot(items, recent) => {
+            for item in &items {
+                sync.take_foreground(&item.id);
+            }
             let (changed, _) = invocation.replace_pending(items, recent);
             if changed {
-                *last_progress_post = Some(Instant::now());
                 let _ = invocation.persist_pending_claim();
                 if let Some((binding, snapshot)) = invocation.delegation_snapshot() {
+                    sync.mark_posted(Instant::now());
                     sink.for_binding(&binding)
                         .post_delegation_snapshot(snapshot)
                         .await;
@@ -2440,15 +2528,20 @@ async fn apply_registry_update(
             pending,
             only_if_tracked,
         } => {
+            if pending {
+                sync.take_foreground(&item.id);
+            } else if sync.take_foreground(&item.id) {
+                return;
+            }
             let (changed, _) = if !pending && only_if_tracked {
                 invocation.retire_pending_item_if_tracked(item)
             } else {
                 invocation.update_pending_item(item, pending)
             };
             if changed {
-                *last_progress_post = Some(Instant::now());
                 let _ = invocation.persist_pending_claim();
                 if let Some((binding, snapshot)) = invocation.delegation_snapshot() {
+                    sync.mark_posted(Instant::now());
                     sink.for_binding(&binding)
                         .post_delegation_snapshot(snapshot)
                         .await;
@@ -2505,7 +2598,12 @@ fn registry_update(event: &Value) -> Option<RegistryUpdate> {
             "observed_at".to_string(),
             Value::String(Utc::now().to_rfc3339()),
         );
-        progress.insert("status".to_string(), Value::String("running".to_string()));
+        if let Some(status) = task_str(task, &["status"]) {
+            progress.insert(
+                "status".to_string(),
+                Value::String(status.to_ascii_lowercase()),
+            );
+        }
         if let Some(intent) = last_intent {
             progress.insert("last_intent".to_string(), Value::String(intent));
         }
@@ -2531,9 +2629,16 @@ fn registry_update(event: &Value) -> Option<RegistryUpdate> {
     if task_event == "task_started"
         && task.get("is_backgrounded").and_then(Value::as_bool) == Some(false)
     {
-        return None;
+        return task_str(task, &["id", "task_id"]).map(RegistryUpdate::ForegroundStarted);
     }
+    let backgrounded_patch = task_event == "task_updated"
+        && task
+            .get("is_backgrounded")
+            .or_else(|| task.pointer("/patch/is_backgrounded"))
+            .and_then(Value::as_bool)
+            == Some(true);
     if task_event == "task_updated"
+        && !backgrounded_patch
         && task
             .get("status")
             .or_else(|| task.pointer("/patch/status"))
@@ -2544,6 +2649,7 @@ fn registry_update(event: &Value) -> Option<RegistryUpdate> {
     }
     let fallback = match task_event {
         "task_started" => Some("running"),
+        "task_updated" if backgrounded_patch => Some("running"),
         "task_notification" => Some("completed"),
         _ => None,
     };
@@ -5051,7 +5157,7 @@ for _ in sys.stdin:
         assert_eq!(normalize_task_kind("local_bash"), "shell");
         assert_eq!(normalize_task_kind("in_process_teammate"), "teammate");
 
-        // Foreground bash inside a subagent must NOT enter pending background work.
+        // Foreground bash inside a subagent records a foreground ID rather than entering pending work.
         let fg_bash = json!({
             "type": "system",
             "subtype": "task_started",
@@ -5062,7 +5168,55 @@ for _ in sys.stdin:
             "task_type": "local_bash",
             "description": "Read repo status"
         });
-        assert!(registry_update(&fg_bash).is_none());
+        assert!(matches!(
+            registry_update(&fg_bash),
+            Some(RegistryUpdate::ForegroundStarted(ref id)) if id == "bfg123"
+        ));
+
+        // Promoting a foreground task to background via task_updated enters pending tracking.
+        let promoted = json!({
+            "type": "system",
+            "subtype": "task_updated",
+            "task_id": "bfg123",
+            "task_type": "local_bash",
+            "patch": {"is_backgrounded": true}
+        });
+        let Some(RegistryUpdate::Item {
+            item: promoted_item,
+            pending: promoted_pending,
+            ..
+        }) = registry_update(&promoted)
+        else {
+            panic!("expected Item update when task_updated sets is_backgrounded=true");
+        };
+        assert!(promoted_pending);
+        assert_eq!(promoted_item.id, "bfg123");
+        assert_eq!(promoted_item.kind, "shell");
+
+        // DelegationSyncState: dirty trailing progress flushes after throttle, keepalive fires while pending,
+        // and foreground task IDs are suppressed on completion.
+        let mut sync = DelegationSyncState::default();
+        let t0 = Instant::now();
+        sync.mark_posted(t0);
+        sync.progress_dirty = true;
+        assert!(!sync.should_flush(t0 + Duration::from_millis(500), 1));
+        assert!(sync.should_flush(t0 + TASK_PROGRESS_POST_INTERVAL, 1));
+        sync.mark_posted(t0 + TASK_PROGRESS_POST_INTERVAL);
+        assert!(!sync.should_flush(
+            t0 + TASK_PROGRESS_POST_INTERVAL + Duration::from_secs(60),
+            1
+        ));
+        assert!(sync.should_flush(
+            t0 + TASK_PROGRESS_POST_INTERVAL + DELEGATION_KEEPALIVE_INTERVAL,
+            1
+        ));
+        assert!(!sync.should_flush(
+            t0 + TASK_PROGRESS_POST_INTERVAL + DELEGATION_KEEPALIVE_INTERVAL,
+            0
+        ));
+        sync.record_foreground("bfg123".to_string());
+        assert!(sync.take_foreground("bfg123"));
+        assert!(!sync.take_foreground("bfg123"));
 
         // Depth-1 background local_agent carries tool_use_id, subagent_type, spawn_depth.
         let started = json!({

@@ -291,7 +291,7 @@ enum SessionDelegationCategory: String, CaseIterable, Hashable, Sendable {
 
     init(kind: String) {
         let normalized = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if normalized == "subagent" || normalized == "agent" {
+        if normalized == "subagent" || normalized == "agent" || normalized == "teammate" || normalized == "workflow" {
             self = .agents
         } else if normalized == "shell" || normalized == "bash" || normalized == "command" {
             self = .commands

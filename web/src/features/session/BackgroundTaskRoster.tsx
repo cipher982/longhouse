@@ -119,8 +119,9 @@ function buildRosterTree(items: readonly DelegationTask[]): RosterTreeNode[] {
   return flattened;
 }
 
-function taskStatusTone(task: DelegationTask): "running" | "waiting" {
+function taskStatusTone(task: DelegationTask): "running" | "waiting" | "failed" {
   const status = (task.native_progress?.status ?? task.status ?? "").trim().toLowerCase();
+  if (status === "failed" || status === "error") return "failed";
   return status === "waiting" ? "waiting" : "running";
 }
 
@@ -328,6 +329,17 @@ export function BackgroundTaskRosterList({
             </span>
           </div>
         ) : null}
+        {isDetailOpen ? (() => {
+          const detailParts: string[] = [];
+          if (task.model?.trim()) detailParts.push(task.model.trim());
+          if (progress?.current_tool?.trim()) detailParts.push(`tool: ${progress.current_tool.trim()}`);
+          if (task.id && task.id !== title) detailParts.push(`id: ${task.id}`);
+          return detailParts.length > 0 ? (
+            <div className="session-background-roster__detail-meta">
+              {detailParts.join(" · ")}
+            </div>
+          ) : null;
+        })() : null}
       </>
     );
 
@@ -546,9 +558,33 @@ export function BackgroundTaskRoster({
   );
 }
 
+function summarizeAggregateDelegation(
+  delegation: NonNullable<SessionStateFacts["delegation"]>,
+): string {
+  const kinds = delegation.kinds ?? {};
+  const agents =
+    (kinds.subagent ?? 0) +
+    (kinds.agent ?? 0) +
+    (kinds.teammate ?? 0) +
+    (kinds.workflow ?? 0);
+  const commands = (kinds.shell ?? 0) + (kinds.bash ?? 0) + (kinds.command ?? 0);
+  const monitors = Object.entries(kinds).reduce(
+    (sum, [key, value]) => (key.toLowerCase().includes("monitor") ? sum + (value ?? 0) : sum),
+    0,
+  );
+  const parts: string[] = [];
+  if (agents > 0) parts.push(`${agents} ${agents === 1 ? "agent" : "agents"}`);
+  if (commands > 0) parts.push(`${commands} ${commands === 1 ? "command" : "commands"}`);
+  if (monitors > 0) parts.push(`${monitors} ${monitors === 1 ? "monitor" : "monitors"}`);
+  if (parts.length > 0) return parts.join(" · ");
+  const count = delegation.count ?? 0;
+  return `${count} background ${count === 1 ? "task" : "tasks"}`;
+}
+
 /**
- * Live inline card at the tail of the timeline showing active background agents,
- * commands, and monitors without requiring the user to open the composer popover.
+ * Live floating card anchored at the bottom of the timeline showing active
+ * background agents, commands, and monitors without requiring the user to open
+ * the composer popover, and without shifting transcript scroll layout.
  */
 export function InlineBackgroundWorkCard({
   delegation,
@@ -561,44 +597,57 @@ export function InlineBackgroundWorkCard({
     () => (delegation?.items ?? []).filter((item) => !(item as { internal?: boolean | null }).internal),
     [delegation?.items],
   );
-  const hasCandidateWork = delegation?.state === "pending" && activeItems.length > 0;
+  const aggregateCount = delegation?.count ?? 0;
+  const hasCandidateWork = delegation?.state === "pending" && (activeItems.length > 0 || aggregateCount > 0);
   const nowMs = useWallClock(hasCandidateWork);
 
-  if (!hasCandidateWork || !delegationEvidenceIsLive(delegation, nowMs)) {
+  if (!hasCandidateWork || !delegation || !delegationEvidenceIsLive(delegation, nowMs)) {
     return null;
   }
 
-  const summary = summarizeBackgroundRoster(activeItems, 0);
-  const hasRunningAgent = activeItems.some(
-    (item) => classifyTaskCategory(item.kind) === "agent" && taskStatusTone(item) === "running",
-  );
+  const hasItems = activeItems.length > 0;
+  const summary = hasItems ? summarizeBackgroundRoster(activeItems, 0) : summarizeAggregateDelegation(delegation);
+  const hasRunningWork = hasItems
+    ? activeItems.some((item) => taskStatusTone(item) === "running")
+    : aggregateCount > 0;
+  const hasFailedWork = hasItems && activeItems.some((item) => taskStatusTone(item) === "failed");
 
   return (
     <section
-      className={`tl-bg-work${expanded ? " is-expanded" : ""}`}
+      className={`tl-bg-work${hasItems && expanded ? " is-expanded" : ""}`}
       data-testid="session-timeline-background-work"
       aria-label="Active background work"
     >
-      <button
-        type="button"
-        className="tl-bg-work__head"
-        data-testid="session-timeline-background-work-toggle"
-        aria-expanded={expanded}
-        aria-controls={listId}
-        onClick={() => setExpanded((prev) => !prev)}
-      >
-        {hasRunningAgent ? (
+      {hasItems ? (
+        <button
+          type="button"
+          className="tl-bg-work__head"
+          data-testid="session-timeline-background-work-toggle"
+          aria-expanded={expanded}
+          aria-controls={listId}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {hasFailedWork ? (
+            <span className="session-background-roster__dot session-background-roster__dot--failed" aria-hidden="true" />
+          ) : hasRunningWork ? (
+            <StatusBulb state="working" />
+          ) : (
+            <span className="session-background-roster__dot session-background-roster__dot--waiting" aria-hidden="true" />
+          )}
+          <span className="tl-bg-work__title">{summary}</span>
+          <span className="tl-bg-work__subtitle">running in background</span>
+          <span className={`session-background-roster__chev${expanded ? " is-open" : ""}`} aria-hidden="true">
+            ›
+          </span>
+        </button>
+      ) : (
+        <div className="tl-bg-work__head tl-bg-work__head--static">
           <StatusBulb state="working" />
-        ) : (
-          <span className="session-background-roster__dot session-background-roster__dot--waiting" aria-hidden="true" />
-        )}
-        <span className="tl-bg-work__title">{summary}</span>
-        <span className="tl-bg-work__subtitle">running in background</span>
-        <span className={`session-background-roster__chev${expanded ? " is-open" : ""}`} aria-hidden="true">
-          ›
-        </span>
-      </button>
-      {expanded ? (
+          <span className="tl-bg-work__title">{summary}</span>
+          <span className="tl-bg-work__subtitle">running in background</span>
+        </div>
+      )}
+      {hasItems && expanded ? (
         <div className="tl-bg-work__body">
           <BackgroundTaskRosterList
             id={listId}

@@ -489,7 +489,7 @@ def read_registry_lifecycle_heads(
                 continue
             ids, tool_ids = members.setdefault(session_id, {}).setdefault(run_id, (set(), set()))
             for item in [*(value.get("items") or []), *(value.get("recent_items") or [])]:
-                if not isinstance(item, dict) or item.get("kind") not in {"subagent", "other"}:
+                if not isinstance(item, dict) or item.get("kind") not in {"subagent", "agent", "teammate", "workflow", "other"}:
                     continue
                 if isinstance(item.get("id"), str) and item["id"]:
                     ids.add(item["id"])

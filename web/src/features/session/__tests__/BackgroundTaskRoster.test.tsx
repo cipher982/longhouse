@@ -225,4 +225,56 @@ describe("BackgroundTaskRoster", () => {
     fireEvent.click(screen.getByTestId("session-timeline-background-work-toggle"));
     expect(screen.queryByTestId("session-background-roster-list")).not.toBeInTheDocument();
   });
+
+  it("renders aggregate-only pending delegation when count > 0 without itemized tasks", () => {
+    const delegation: SessionStateFacts["delegation"] = {
+      state: "pending",
+      count: 3,
+      kinds: { subagent: 2, shell: 1 },
+      valid_until: new Date(Date.now() + 60_000).toISOString(),
+      items: [],
+    };
+    render(
+      <MemoryRouter>
+        <InlineBackgroundWorkCard delegation={delegation} />
+      </MemoryRouter>,
+    );
+    const card = screen.getByTestId("session-timeline-background-work");
+    expect(card).toHaveTextContent("2 agents · 1 command");
+    expect(card).toHaveTextContent("running in background");
+    expect(screen.queryByTestId("session-timeline-background-work-toggle")).not.toBeInTheDocument();
+  });
+
+  it("surfaces failed task status tone and expands metadata on unlinked rows", () => {
+    const delegation: SessionStateFacts["delegation"] = {
+      state: "pending",
+      count: 1,
+      valid_until: new Date(Date.now() + 60_000).toISOString(),
+      items: [
+        {
+          id: "task-err-1",
+          kind: "subagent",
+          status: "failed",
+          model: "claude-opus-4-6",
+          description: "Run billing audit",
+          native_progress: {
+            status: "failed",
+            current_tool: "Bash",
+            step_label: "Stripe webhook check failed",
+          },
+        },
+      ],
+    };
+    render(
+      <MemoryRouter>
+        <InlineBackgroundWorkCard delegation={delegation} />
+      </MemoryRouter>,
+    );
+    const row = screen.getByTestId("session-background-roster-item");
+    expect(row).toHaveAttribute("data-task-status", "failed");
+    fireEvent.click(row.querySelector("button")!);
+    expect(row).toHaveTextContent("claude-opus-4-6");
+    expect(row).toHaveTextContent("tool: Bash");
+    expect(row).toHaveTextContent("id: task-err-1");
+  });
 });

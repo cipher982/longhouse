@@ -1081,6 +1081,7 @@ def _working_set(
 
 _DELEGATION_NOUNS: dict[str, str] = {
     "subagent": "agent",
+    "agent": "agent",
     "shell": "command",
     "workflow": "workflow",
     "teammate": "teammate",
@@ -1100,9 +1101,12 @@ def _delegation_label(delegation: SessionDelegationFacts, *, blocked: bool = Fal
     """
     parts = []
     for kind in ("subagent", "shell", "monitor", "workflow", "teammate", "cloud_session", "mcp_task", "other"):
-        count = delegation.kinds.get(kind, 0)
-        if kind == "other":
+        if kind == "subagent":
+            count = delegation.kinds.get("subagent", 0) + delegation.kinds.get("agent", 0)
+        elif kind == "other":
             count = sum(amount for name, amount in delegation.kinds.items() if name not in _DELEGATION_NOUNS)
+        else:
+            count = delegation.kinds.get(kind, 0)
         if count:
             noun = _DELEGATION_NOUNS.get(kind, "task")
             parts.append(f"{count} {noun}{'' if count == 1 else 's'}")

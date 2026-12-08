@@ -1039,6 +1039,17 @@ impl ConsoleInvocation {
                 }
             }
         }
+        if !merged.contains_key("status") {
+            let fallback_status = if existing.status.trim().is_empty() {
+                "running"
+            } else {
+                existing.status.as_str()
+            };
+            merged.insert(
+                "status".to_string(),
+                Value::String(fallback_status.to_string()),
+            );
+        }
         let next = Value::Object(merged);
         if existing.native_progress.as_ref() != Some(&next) {
             existing.native_progress = Some(next);

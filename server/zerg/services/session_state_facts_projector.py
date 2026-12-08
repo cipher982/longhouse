@@ -39,6 +39,7 @@ from zerg.services.session_runtime import FAILED_RUN_END_REASONS
 from zerg.services.session_runtime import RUN_END_TERMINAL_STATES
 from zerg.services.session_runtime import RUN_TERMINAL_STATES
 from zerg.services.session_state_contract import STATE_CONTRACT_VERSION
+from zerg.services.session_state_contract import TERMINAL_DELEGATION_STATUSES
 from zerg.services.session_state_contract import SessionActionAvailability
 from zerg.services.session_state_contract import SessionActivityFacts
 from zerg.services.session_state_contract import SessionControlActions
@@ -1089,12 +1090,110 @@ def _project_activity(
     )
 
 
+_AGENT_DELEGATION_KINDS = frozenset({"subagent", "agent", "teammate", "workflow"})
+
+
+def _merge_native_progress(
+    existing: Mapping[str, Any] | None,
+    companion: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Merge two native_progress dicts, letting the newer observation win."""
+    if not isinstance(companion, Mapping):
+        return dict(existing) if isinstance(existing, Mapping) else None
+    if not isinstance(existing, Mapping):
+        return dict(companion)
+    existing_at = _optional_wire_datetime(existing.get("observed_at"), "native_progress.observed_at")
+    comp_at = _optional_wire_datetime(companion.get("observed_at"), "native_progress.observed_at")
+    if comp_at is not None and (existing_at is None or comp_at > existing_at):
+        merged = dict(existing)
+        merged.update({k: v for k, v in companion.items() if v is not None})
+        return merged
+    merged = dict(companion)
+    merged.update({k: v for k, v in existing.items() if v is not None})
+    return merged
+
+
+def _enrich_item_from_companion(item: Mapping[str, Any], companion: Mapping[str, Any]) -> dict[str, Any]:
+    updated = dict(item)
+    comp_kind = companion.get("kind")
+    if updated.get("kind") == "other" and isinstance(comp_kind, str) and comp_kind and comp_kind != "other":
+        updated["kind"] = comp_kind
+    for field in ("description", "parent_tool_call_id", "agent_type", "model", "is_fork", "parent_agent_id", "spawn_depth"):
+        if updated.get(field) is None and companion.get(field) is not None:
+            updated[field] = companion[field]
+    merged_progress = _merge_native_progress(
+        updated.get("native_progress") if isinstance(updated.get("native_progress"), Mapping) else None,
+        companion.get("native_progress") if isinstance(companion.get("native_progress"), Mapping) else None,
+    )
+    if merged_progress is not None:
+        updated["native_progress"] = merged_progress
+    return updated
+
+
+def _companion_delegation_heads(
+    *,
+    registry: Mapping[str, Any],
+    heads: Collection[Mapping[str, Any]],
+    now: datetime,
+) -> list[tuple[datetime, bool, Mapping[str, Any], Mapping[str, Any]]]:
+    """Return same-run companion delegation heads as (observed_at, is_fresh, head, value)."""
+    registry_source = registry.get("source")
+    registry_run_id = registry.get("run_id")
+    registry_provider = registry.get("provider")
+    registry_session_id = registry["session_id"]
+    companions: list[tuple[datetime, bool, Mapping[str, Any], Mapping[str, Any]]] = []
+    for head in heads:
+        if head.get("family") != "delegation" or head.get("source") == registry_source:
+            continue
+        try:
+            comp_value = _head_value(head, family="delegation", session_id=registry_session_id)
+            comp_at = _wire_datetime(comp_value.get("observed_at"), "observed_at")
+        except (ValueError, TypeError, KeyError):
+            continue
+        try:
+            comp_valid_until = _valid_until("delegation", head=head, value=comp_value, observed_at=comp_at)
+            is_fresh = comp_valid_until > now
+        except (ValueError, TypeError, KeyError):
+            is_fresh = False
+        if (
+            comp_value.get("run_id") == registry_run_id
+            and comp_value.get("provider") == registry_provider
+            and comp_value.get("authority_class") == "provider_runtime"
+            and head.get("source_epoch") == registry_run_id
+        ):
+            companions.append((comp_at, is_fresh, head, comp_value))
+    companions.sort(key=lambda entry: entry[0])
+    return companions
+
+
+def _enrich_recent_items_with_companions(
+    recent_items: list[dict[str, Any]],
+    *,
+    companions: Collection[tuple[datetime, bool, Mapping[str, Any], Mapping[str, Any]]],
+) -> list[dict[str, Any]]:
+    if not recent_items or not companions:
+        return [dict(it) for it in recent_items]
+    companion_by_id: dict[str, Mapping[str, Any]] = {}
+    for _comp_at, _fresh, _head, comp_value in companions:
+        for seq_key in ("items", "recent_items"):
+            for comp_item in comp_value.get(seq_key) or []:
+                if isinstance(comp_item, Mapping) and isinstance(comp_item.get("id"), str):
+                    companion_by_id[comp_item["id"]] = comp_item
+    enriched: list[dict[str, Any]] = []
+    for item in recent_items:
+        comp = companion_by_id.get(str(item.get("id") or ""))
+        enriched.append(_enrich_item_from_companion(item, comp) if comp else dict(item))
+    return enriched
+
+
 def _registry_items_with_lifecycle(
     items: list[dict[str, Any]],
     *,
     registry: Mapping[str, Any],
     observed_at: datetime,
     heads: Collection[Mapping[str, Any]],
+    now: datetime,
+    companions: Collection[tuple[datetime, bool, Mapping[str, Any], Mapping[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Fold exact child edges and companion same-run metadata without renewing membership."""
     registry_source = registry.get("source")
@@ -1104,28 +1203,16 @@ def _registry_items_with_lifecycle(
 
     # When two runtime producers observe the same run (e.g. `claude_console`
     # stdout snapshots and `claude_hook` Stop/task snapshots), the fresher
-    # snapshot owns membership while a companion snapshot for the same run may
-    # carry richer typing/lineage metadata (kind, parent_tool_call_id,
+    # snapshot owns agent membership while a companion snapshot for the same run
+    # may carry richer typing/lineage metadata (kind, parent_tool_call_id,
     # parent_agent_id, spawn_depth, agent_type, model, native_progress).
-    companion_heads: list[tuple[datetime, Mapping[str, Any]]] = []
+    # In addition, `claude_hook` only tracks agents (`sync_agents`), so when it
+    # wins over a fresh `claude_console` snapshot we preserve live non-agent
+    # items (commands, monitors) from `claude_console` unless retired.
+    companion_heads = list(companions) if companions is not None else _companion_delegation_heads(registry=registry, heads=heads, now=now)
     values = []
     for head in heads:
-        family = head.get("family")
-        if family == "delegation" and head.get("source") != registry_source:
-            try:
-                comp_value = _head_value(head, family="delegation", session_id=registry_session_id)
-                comp_at = _wire_datetime(comp_value.get("observed_at"), "observed_at")
-            except (ValueError, TypeError, KeyError):
-                continue
-            if (
-                comp_value.get("run_id") == registry_run_id
-                and comp_value.get("provider") == registry_provider
-                and comp_value.get("authority_class") == "provider_runtime"
-                and head.get("source_epoch") == registry_run_id
-            ):
-                companion_heads.append((comp_at, comp_value))
-            continue
-        if family != "delegation_lifecycle":
+        if head.get("family") != "delegation_lifecycle":
             continue
         try:
             value = _head_value(head, family="delegation_lifecycle", session_id=registry_session_id)
@@ -1142,43 +1229,60 @@ def _registry_items_with_lifecycle(
         values.append((edge_at, value))
 
     result = [dict(it) for it in items]
-    if companion_heads and result:
-        companion_by_id: dict[str, Mapping[str, Any]] = {}
-        for _comp_at, comp_value in sorted(companion_heads, key=lambda pair: pair[0]):
-            for comp_item in comp_value.get("items") or []:
-                if isinstance(comp_item, Mapping) and isinstance(comp_item.get("id"), str):
-                    companion_by_id[comp_item["id"]] = comp_item
-        for index, item in enumerate(result):
-            comp = companion_by_id.get(str(item.get("id") or ""))
-            if not comp:
-                continue
-            updated = dict(item)
-            comp_kind = comp.get("kind")
-            if updated.get("kind") == "other" and isinstance(comp_kind, str) and comp_kind and comp_kind != "other":
-                updated["kind"] = comp_kind
-            for field in ("description", "parent_tool_call_id", "agent_type", "model", "is_fork", "parent_agent_id", "spawn_depth"):
-                if updated.get(field) is None and comp.get(field) is not None:
-                    updated[field] = comp[field]
-            comp_progress = comp.get("native_progress")
-            if isinstance(comp_progress, Mapping) and updated.get("native_progress") is None:
-                updated["native_progress"] = dict(comp_progress)
-            result[index] = updated
+    if companion_heads:
+        if registry_source == "claude_hook":
+            existing_ids = {str(it.get("id") or "") for it in result}
+            retired_ids = {
+                str(it.get("id") or "") for it in (registry.get("recent_items") or []) if isinstance(it, Mapping) and it.get("id")
+            }
+            for _comp_at, is_fresh, comp_head, comp_value in companion_heads:
+                if not is_fresh or comp_head.get("source") != "claude_console":
+                    continue
+                for comp_item in comp_value.get("items") or []:
+                    if not isinstance(comp_item, Mapping):
+                        continue
+                    comp_id = str(comp_item.get("id") or "")
+                    comp_kind = str(comp_item.get("kind") or "").strip().lower()
+                    comp_status = str(comp_item.get("status") or "").strip().lower()
+                    if (
+                        not comp_id
+                        or comp_id in existing_ids
+                        or comp_id in retired_ids
+                        or comp_kind in _AGENT_DELEGATION_KINDS
+                        or comp_status in TERMINAL_DELEGATION_STATUSES
+                    ):
+                        continue
+                    result.append(dict(comp_item))
+                    existing_ids.add(comp_id)
+
+        if result:
+            companion_by_id: dict[str, Mapping[str, Any]] = {}
+            for _comp_at, _fresh, _head, comp_value in companion_heads:
+                for seq_key in ("items", "recent_items"):
+                    for comp_item in comp_value.get(seq_key) or []:
+                        if isinstance(comp_item, Mapping) and isinstance(comp_item.get("id"), str):
+                            companion_by_id[comp_item["id"]] = comp_item
+            for index, item in enumerate(result):
+                comp = companion_by_id.get(str(item.get("id") or ""))
+                if not comp:
+                    continue
+                result[index] = _enrich_item_from_companion(item, comp)
 
     for edge_at, value in sorted(values, key=lambda pair: pair[0]):
         edge = _mapping(value.get("item"))
-        if edge.get("kind") != "subagent":
+        if edge.get("kind") not in _AGENT_DELEGATION_KINDS:
             continue
         tool_id = edge.get("parent_tool_call_id")
         matches = [
             index
             for index, item in enumerate(result)
-            if item.get("kind") in {"subagent", "other"}
+            if item.get("kind") in (_AGENT_DELEGATION_KINDS | {"other"})
             and (
                 (
                     item.get("id") == edge.get("id")
                     and (not tool_id or not item.get("parent_tool_call_id") or item.get("parent_tool_call_id") == tool_id)
                 )
-                or (item.get("kind") == "subagent" and tool_id and item.get("parent_tool_call_id") == tool_id)
+                or (item.get("kind") in _AGENT_DELEGATION_KINDS and tool_id and item.get("parent_tool_call_id") == tool_id)
             )
         ]
         if len(matches) != 1:
@@ -1335,10 +1439,18 @@ def _project_delegation(
                 kinds[kind] = count
     raw_count = value.get("count")
     count = raw_count if type(raw_count) is int and raw_count >= 0 else sum(kinds.values())
+    companions = _companion_delegation_heads(registry=value, heads=heads, now=now) if heads else []
     raw_items = value.get("items")
     items = None
     if isinstance(raw_items, list):
-        raw_items = _registry_items_with_lifecycle(raw_items, registry=value, observed_at=observed_at, heads=heads)
+        raw_items = _registry_items_with_lifecycle(
+            raw_items,
+            registry=value,
+            observed_at=observed_at,
+            heads=heads,
+            now=now,
+            companions=companions,
+        )
         items = [_project_delegation_task(item, children) for item in raw_items]
         count = 0
         kinds = {}
@@ -1348,7 +1460,14 @@ def _project_delegation(
             count += 1
             kinds[item.kind] = kinds.get(item.kind, 0) + 1
     raw_recent = value.get("recent_items")
-    recent_items = [_project_delegation_task(item, children) for item in raw_recent] if isinstance(raw_recent, list) else None
+    if isinstance(raw_recent, list):
+        enriched_recent = _enrich_recent_items_with_companions(
+            [it for it in raw_recent if isinstance(it, Mapping)],
+            companions=companions,
+        )
+        recent_items = [_project_delegation_task(item, children) for item in enriched_recent]
+    else:
+        recent_items = None
     if count == 0 and valid_until <= now:
         return SessionDelegationFacts(
             state="unknown",

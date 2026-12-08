@@ -602,6 +602,200 @@ def test_export_session_replay_tape_produces_valid_workspace_snapshot_tape(live_
     assert tape["steps"][0]["step"]["subagents"][0]["title"] == "W2: first import experience"
 
 
+def test_claude_console_and_hook_cross_source_stamps_tail_turn_end(live_catalog, live_catalog_client):  # noqa: F811
+    """End-to-end Claude Console + Claude Hook scenario:
+    - Console reports nested depth-1/depth-2 agents plus a live monitor.
+    - A newer agents-only Hook snapshot does NOT drop the monitor.
+    - Tail stop_hook_summary turn_end gets pending_background_agents=2 (agents only, never monitor).
+    """
+    from datetime import UTC
+    from datetime import datetime
+    from datetime import timedelta
+    from uuid import uuid4
+
+    now = datetime.now(UTC)
+    owner = live_catalog.create_user("console-hook-cross@example.test")
+    token = live_catalog.create_device_token(owner_id=owner, device_id="witness-bench")
+    sid = uuid4()
+    tid = uuid4()
+
+    live_catalog.rpc(
+        "session.console.create.v2",
+        {
+            "session": {
+                "session_id": str(sid),
+                "thread_id": str(tid),
+                "owner_id": owner,
+                "provider": "claude",
+                "device_id": "witness-bench",
+                "cwd": "/workspace/console-hook-cross",
+                "started_at": (now - timedelta(minutes=5)).isoformat(),
+            }
+        },
+    )
+    enqueued = live_catalog.rpc(
+        "session.console.turn.enqueue.v2",
+        {
+            "turn": {
+                "session_id": str(sid),
+                "owner_id": owner,
+                "message": "Run parallel reviewers",
+                "client_request_id": f"chc-{sid}",
+                "report_id": None,
+                "attachments": [],
+                "attachments_digest": None,
+                "created_at": (now - timedelta(minutes=4)).isoformat(),
+            }
+        },
+    )
+    run_id = str(enqueued["turn"]["run_id"])
+    from tests_lite.fidelity_witness_harness import _commit_parsed_session
+
+    # Ingest a minimal turn with stop_hook_summary (duration_ms=0, no pending_background_agents).
+    _commit_parsed_session(
+        live_catalog,
+        owner_id=owner,
+        session_id=sid,
+        thread_id=str(tid),
+        provider="claude",
+        device_id="witness-bench",
+        project="console-hook-cross",
+        raw_lines=[b'{"type":"user"}\n', b'{"type":"assistant"}\n'],
+        engine_events=[
+            {"role": "user", "content_text": "Run parallel reviewers", "timestamp": -240, "source_offset": 0},
+            {
+                "role": "assistant",
+                "content_text": "Two reviewers are running in the background.",
+                "timestamp": -180,
+                "source_offset": 1,
+            },
+        ],
+        engine_facts=[
+            {
+                "kind": "turn.end",
+                "at": -179,
+                "source_offset": 1,
+                "payload": {"outcome": "completed", "source": "stop_hook_summary", "duration_ms": 0},
+            }
+        ],
+        base_now=now,
+    )
+    # 1. Console posts depth-1 agent, depth-2 nested agent, and a live monitor via real HTTP ingest.
+    from zerg.services.session_runtime import runtime_key_for_session
+
+    console_resp = live_catalog_client.post(
+        "/agents/runtime/events/batch",
+        headers={"X-Agents-Token": token},
+        json={
+            "events": [
+                {
+                    "runtime_key": runtime_key_for_session("claude", str(sid)),
+                    "kind": "delegation_signal",
+                    "provider": "claude",
+                    "device_id": "witness-bench",
+                    "source": "claude_console",
+                    "session_id": str(sid),
+                    "thread_id": str(tid),
+                    "run_id": run_id,
+                    "occurred_at": (now - timedelta(seconds=10)).isoformat(),
+                    "dedupe_key": f"console-snap-{sid}",
+                    "payload": {
+                        "delegation": {
+                            "observed_at": (now - timedelta(seconds=10)).isoformat(),
+                            "freshness_ms": 600_000,
+                            "count": 3,
+                            "kinds": {"subagent": 2, "monitor": 1},
+                            "items": [
+                                {
+                                    "id": "a-root",
+                                    "kind": "subagent",
+                                    "status": "running",
+                                    "description": "Security review",
+                                    "agent_type": "general-purpose",
+                                    "spawn_depth": 1,
+                                    "native_progress": {
+                                        "observed_at": (now - timedelta(seconds=1)).isoformat(),
+                                        "status": "running",
+                                        "current_tool": "Grep",
+                                        "last_intent": "Audit auth routes",
+                                        "tokens": 31000,
+                                        "tool_count": 4,
+                                    },
+                                },
+                                {
+                                    "id": "a-child",
+                                    "kind": "subagent",
+                                    "status": "running",
+                                    "description": "Secrets scan",
+                                    "parent_agent_id": "a-root",
+                                    "spawn_depth": 2,
+                                },
+                                {
+                                    "id": "mon-ci",
+                                    "kind": "monitor",
+                                    "status": "running",
+                                    "description": "Watch CI run",
+                                },
+                            ],
+                        }
+                    },
+                }
+            ]
+        },
+    )
+    assert console_resp.status_code == 200, console_resp.text
+    # 2. Newer claude_hook Stop snapshot reports only the two agents.
+    resp = live_catalog_client.post(
+        "/agents/presence",
+        headers={"X-Agents-Token": token},
+        json={
+            "session_id": str(sid),
+            "provider": "claude",
+            "run_id": run_id,
+            "occurred_at": (now - timedelta(seconds=2)).isoformat(),
+            "hook_event_name": "Stop",
+            "dedupe_key": f"hook-snap-{sid}",
+            "delegation": {
+                "observed_at": (now - timedelta(seconds=2)).isoformat(),
+                "freshness_ms": 600_000,
+                "count": 2,
+                "kinds": {"subagent": 2},
+                "items": [
+                    {"id": "a-root", "kind": "subagent", "status": "running", "description": "Security review"},
+                    {"id": "a-child", "kind": "subagent", "status": "running", "description": "Secrets scan"},
+                ],
+            },
+        },
+    )
+    assert resp.status_code == 204, resp.text
+
+    live_catalog_client.cookies.set(
+        "longhouse_session", live_catalog.browser_cookie(owner_id=owner, email="console-hook-cross@example.test")
+    )
+    ws_resp = live_catalog_client.get(f"/timeline/sessions/{sid}/workspace")
+    assert ws_resp.status_code == 200, ws_resp.text
+    ws = ws_resp.json()
+    deleg = ws["session"]["session_state"]["delegation"]
+    assert deleg["state"] == "pending"
+    assert deleg["count"] == 3
+    by_id = {it["id"]: it for it in deleg["items"]}
+    assert set(by_id) == {"a-root", "a-child", "mon-ci"}
+    assert by_id["mon-ci"]["kind"] == "monitor"
+    assert by_id["a-root"]["native_progress"]["current_tool"] == "Grep"
+    assert by_id["a-child"]["parent_agent_id"] == "a-root"
+    assert by_id["a-child"]["spawn_depth"] == 2
+
+    # Tail turn_end must be stamped with pending_background_agents == 2 (never counting monitor).
+    turn_ends = [
+        item["event"]["turn_end"]
+        for item in ws["projection"]["items"]
+        if isinstance(item.get("event"), dict) and item["event"].get("turn_end") is not None
+    ]
+    assert len(turn_ends) == 1
+    assert turn_ends[0]["pending_background_agents"] == 2
+    assert turn_ends[0]["source"] == "stop_hook_summary"
+
+
 def test_explicit_missing_engine_bin_raises_instead_of_falling_back(monkeypatch, tmp_path: Path):
     import pytest
 

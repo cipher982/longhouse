@@ -7,6 +7,7 @@ import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { ProviderNoticeRow } from "./ProviderNoticeRow";
 import { ReasoningRow } from "./ReasoningRow";
 import { InlineBackgroundWorkCard } from "./BackgroundTaskRoster";
+import { useWallClock } from "@/shared/hooks/useWallClock";
 import { delegationEvidenceIsLive } from "@/shared/session/activityEvidence";
 import {
   RunningCallRow,
@@ -2324,9 +2325,10 @@ export const TimelinePane = memo(function TimelinePane({
   flatRowsRef.current = !foldsWork;
 
   const liveDelegation = liveness?.facts?.delegation;
+  const delegationClockMs = useWallClock(liveDelegation?.state === "pending");
   const livePendingAgents = useMemo(() => {
     if (!liveDelegation || liveDelegation.state !== "pending") return 0;
-    if (!delegationEvidenceIsLive(liveDelegation, Date.now())) return 0;
+    if (!delegationEvidenceIsLive(liveDelegation, delegationClockMs)) return 0;
     const visible = (liveDelegation.items ?? []).filter((item) => !(item as { internal?: boolean | null }).internal);
     const agentItems = visible.filter((item) => {
       const k = (item.kind ?? "").trim().toLowerCase();
@@ -2336,10 +2338,17 @@ export const TimelinePane = memo(function TimelinePane({
     const kindAgentCount =
       (liveDelegation.kinds?.subagent ?? 0) +
       (liveDelegation.kinds?.agent ?? 0) +
-      (liveDelegation.kinds?.teammate ?? 0);
-    if (kindAgentCount > 0) return kindAgentCount;
-    return Math.max(visible.length, liveDelegation.count ?? 0);
-  }, [liveDelegation]);
+      (liveDelegation.kinds?.teammate ?? 0) +
+      (liveDelegation.kinds?.workflow ?? 0);
+    return kindAgentCount;
+  }, [liveDelegation, delegationClockMs]);
+
+  const hasInlineBackgroundWork = useMemo(() => {
+    if (!foldsWork || !liveDelegation || liveDelegation.state !== "pending") return false;
+    if (!delegationEvidenceIsLive(liveDelegation, delegationClockMs)) return false;
+    const visibleCount = (liveDelegation.items ?? []).filter((item) => !(item as { internal?: boolean | null }).internal).length;
+    return visibleCount > 0 || (liveDelegation.count ?? 0) > 0;
+  }, [foldsWork, liveDelegation, delegationClockMs]);
 
   function renderWork(stretch: WorkStretch, start: number, tail: boolean): ReactNode {
     const selected = stretch.items.some((item) => timelineItemContainsSelection(item, selectedKey));
@@ -2483,9 +2492,6 @@ export const TimelinePane = memo(function TimelinePane({
     flushTier3Run();
     // Every break starts a folded entry, so only sends after the last row are left.
     for (const send of splits.get(filteredItems.length) ?? []) rows.push(renderOutboxEntry(send));
-    if (foldsWork && liveDelegation?.state === "pending" && (liveDelegation.items?.length ?? 0) > 0) {
-      rows.push(<InlineBackgroundWorkCard key="inline-background-work" delegation={liveDelegation} />);
-    }
     return rows;
   }
 
@@ -2849,6 +2855,11 @@ export const TimelinePane = memo(function TimelinePane({
         )}
         {rail ? <div className="timeline-pane__rail-anchor">{rail}</div> : null}
         </div>
+        {hasInlineBackgroundWork ? (
+          <div className="timeline-pane__bg-work-layer">
+            <InlineBackgroundWorkCard delegation={liveDelegation} />
+          </div>
+        ) : null}
         {turnOverlay}
       </div>
 

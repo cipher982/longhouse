@@ -1738,6 +1738,76 @@ describe("TimelinePane turn footers", () => {
     expect(bgCard).toHaveTextContent("Audit ingest routes");
     expect(bgCard).toHaveTextContent("Billing review");
   });
+
+  it("does not mislabel a background shell command as a pending background agent on the tail turn-end", () => {
+    const shellTurn: TimelineItem = {
+      kind: "message",
+      event: {
+        id: 202,
+        role: "assistant",
+        content_text: "Started the dev server in the background.",
+        tool_name: null,
+        tool_input_json: null,
+        tool_output_text: null,
+        tool_call_id: null,
+        timestamp: "2026-12-07T23:34:00Z",
+        in_active_context: true,
+        turn_end: {
+          duration_ms: 4200,
+          source: "turn_duration",
+        },
+      },
+    };
+    const liveness = {
+      facts: {
+        activity: { state: "quiescent", observed_at: "2026-12-07T23:34:01Z" },
+        delegation: {
+          state: "pending",
+          count: 1,
+          kinds: { shell: 1 },
+          valid_until: new Date(Date.now() + 60_000).toISOString(),
+          items: [
+            {
+              id: "sh-1",
+              kind: "shell",
+              status: "running",
+              description: "bun run dev",
+            },
+          ],
+        },
+        control: { ownership: "owned", connection: "connected", actions: {} },
+        transcript: { convergence: "current" },
+        host: { state: "online" },
+        presentation: {
+          primary: { key: "delegated_work", label: "1 command still running", tone: "active" },
+          signal: { state: "working" },
+        },
+      },
+    } as unknown as Parameters<typeof TimelinePane>[0]["liveness"];
+
+    render(
+      <TimelinePane
+        items={[shellTurn]}
+        totalEntries={1}
+        loadedEntries={1}
+        abandonedEvents={0}
+        showAbandonedBranches={false}
+        onShowAbandonedBranchesChange={vi.fn()}
+        hasPreviousPage={false}
+        isFetchingPreviousPage={false}
+        onFetchPreviousPage={vi.fn()}
+        selectedKey={null}
+        onSelectKey={vi.fn()}
+        liveness={liveness}
+      />,
+    );
+
+    const turnEnd = screen.getByTestId("session-turn-end");
+    expect(turnEnd).toHaveAttribute("data-turn-tone", "completed");
+    expect(turnEnd.textContent).not.toContain("agent in background");
+    // The floating card still shows the running shell command.
+    expect(screen.getByTestId("session-timeline-background-work")).toHaveTextContent("bun run dev");
+  });
 });
 
 describe("TimelinePane outbox", () => {

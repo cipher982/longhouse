@@ -38,6 +38,7 @@ LEGACY_DELEGATION_NOUN_RE = re.compile(r"\b(?:subagents?|shells?)\b", re.IGNOREC
 
 MAX_ANOMALIES = 200
 MAX_KIND_CHARS = 80
+MAX_SEEN_SESSION_KEYS = 2048
 
 
 class FidelityCanary:
@@ -46,6 +47,7 @@ class FidelityCanary:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._rows: dict[tuple[str, str], dict[str, Any]] = {}
+        self._seen_session_anomalies: dict[tuple[str, str, str], None] = {}
         self.overflowed = 0
         self.observed = 0
 
@@ -81,7 +83,17 @@ class FidelityCanary:
             return []
         session = workspace.get("session") if isinstance(workspace.get("session"), Mapping) else {}
         provider = str(session.get("provider") or "unknown")
+        session_id = str(session.get("id") or "").strip()
         for kind in detected:
+            if session_id:
+                dedupe_key = (session_id, provider.strip().lower() or "unknown", kind)
+                with self._lock:
+                    if dedupe_key in self._seen_session_anomalies:
+                        continue
+                    if len(self._seen_session_anomalies) >= MAX_SEEN_SESSION_KEYS:
+                        oldest = next(iter(self._seen_session_anomalies))
+                        del self._seen_session_anomalies[oldest]
+                    self._seen_session_anomalies[dedupe_key] = None
             self.record(provider, kind)
         return detected
 
@@ -96,6 +108,7 @@ class FidelityCanary:
     def reset(self) -> None:
         with self._lock:
             self._rows.clear()
+            self._seen_session_anomalies.clear()
             self.overflowed = 0
             self.observed = 0
 
@@ -180,13 +193,13 @@ def detect_workspace_anomalies(workspace: Mapping[str, Any]) -> list[str]:
     ):
         found.append("legacy_delegation_noun")
 
-    # Claude Console emits local_agent / local_bash / monitor / workflow; seeing
-    # untyped `other` items on a live claude_console delegation means task_type
-    # normalization or cross-source hook enrichment regressed.
+    # Claude runtime producers emit typed task kinds (subagent / shell / monitor /
+    # teammate / workflow); seeing untyped `other` items on a live Claude delegation
+    # means task_type normalization or cross-source enrichment regressed.
     provider = str(session.get("provider") or "").strip().lower()
     if (
         provider == "claude"
-        and delegation.get("source") == "claude_console"
+        and delegation.get("source") in {"claude_console", "claude_hook"}
         and delegation.get("state") == "pending"
         and any(isinstance(it, Mapping) and not it.get("internal") and it.get("kind") == "other" for it in active_items)
     ):

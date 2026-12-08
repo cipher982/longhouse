@@ -5900,14 +5900,19 @@ def _attach_delegation_children(connection, *, facts: list[dict[str, Any]], head
                 if not isinstance(item, Mapping):
                     continue
                 tool_id = item.get("parent_tool_call_id")
-                if item.get("kind") in {"subagent", "other"} and isinstance(tool_id, str) and tool_id:
+                if item.get("kind") in {"subagent", "agent", "teammate", "workflow", "other"} and isinstance(tool_id, str) and tool_id:
                     requested.setdefault(session_id, set()).add(tool_id)
                 native_id = item.get("native_child_id")
                 native_path = item.get("native_child_source_path")
-                if item.get("kind") == "subagent" and isinstance(native_id, str) and native_id and isinstance(native_path, str):
+                if (
+                    item.get("kind") in {"subagent", "agent", "teammate", "workflow"}
+                    and isinstance(native_id, str)
+                    and native_id
+                    and isinstance(native_path, str)
+                ):
                     for opaque_id in _opaque_source_ids_for_path(native_path):
                         native_requested[(session_id, opaque_id)] = f"native:{native_id}"
-                elif item.get("kind") in {"subagent", "other"}:
+                elif item.get("kind") in {"subagent", "agent", "teammate", "workflow", "other"}:
                     for candidate_key in (native_id, item.get("id")):
                         if isinstance(candidate_key, str) and candidate_key.strip():
                             native_id_requested.setdefault(session_id, set()).add(candidate_key.strip())
@@ -6343,11 +6348,14 @@ def _item_live_anchor(item: Mapping[str, Any]) -> datetime | None:
 
 
 def _delegation_active_summary(items: Sequence[Mapping[str, Any]]) -> tuple[int, dict[str, int]]:
-    """Count non-internal active items and break down by kind."""
+    """Count non-internal, non-terminal active items and break down by kind."""
     count = 0
     kinds: dict[str, int] = {}
     for item in items:
         if item.get("internal") is True:
+            continue
+        status = str(item.get("status") or "").strip().lower()
+        if status in TERMINAL_DELEGATION_STATUSES:
             continue
         count += 1
         kind = str(item.get("kind") or "")
@@ -6615,7 +6623,7 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
         raw: Mapping[str, Any],
         *,
         occurred_at: datetime,
-        previous_items: Mapping[tuple[str, str], Mapping[str, Any]],
+        previous_items: Mapping[str, Mapping[str, Any]],
         allowed_kinds: frozenset[str] | None = None,
     ) -> dict[str, Any] | None:
         task_id, kind, task_status = raw.get("id"), raw.get("kind"), raw.get("status")
@@ -6633,7 +6641,7 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
             return None
         if allowed_kinds is not None and kind not in allowed_kinds:
             return None
-        previous_item = previous_items.get((kind, task_id), {})
+        previous_item = previous_items.get(task_id, {})
         registered_at = raw.get("registered_at")
         if registered_at != previous_item.get("registered_at") and registered_at is not None:
             previous_item = {}
@@ -6773,7 +6781,7 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
                 if prior_observed is not None and occurred_at == prior_observed:
                     occurred_at = prior_observed + timedelta(microseconds=1)
                 previous_items = {
-                    (item.get("kind"), item.get("id")): item for item in prior.get("items", []) or [] if isinstance(item, dict)
+                    item["id"]: item for item in prior.get("items", []) or [] if isinstance(item, dict) and isinstance(item.get("id"), str)
                 }
                 incoming_agents: list[dict[str, Any]] = []
                 retired_agents: list[dict[str, Any]] = []
@@ -7165,7 +7173,9 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
                 )
             )
             continue
-        previous_items = {(item.get("kind"), item.get("id")): item for item in prior.get("items", []) or [] if isinstance(item, dict)}
+        previous_items = {
+            item["id"]: item for item in prior.get("items", []) or [] if isinstance(item, dict) and isinstance(item.get("id"), str)
+        }
         kinds: dict[str, int] = {}
         items: list[dict[str, Any]] | None = None
         raw_items = snapshot.get("items")

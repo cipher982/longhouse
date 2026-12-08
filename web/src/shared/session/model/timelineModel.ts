@@ -267,7 +267,14 @@ export function getFailurePreview(interaction: ToolInteraction): string | null {
   return boundToolOutputPreview(text);
 }
 
-const AGENT_LAUNCH_TOOLS = new Set(["agent", "task", "spawn_agent", "subagent"]);
+const AGENT_LAUNCH_TOOLS = new Set([
+  "agent",
+  "task",
+  "spawn_agent",
+  "subagent",
+  "invoke_subagent",
+  "swarm",
+]);
 
 function isAgentLaunchBoilerplate(interaction: ToolInteraction, text: string): boolean {
   const names = [interaction.toolName, interaction.presentation?.tool_name]

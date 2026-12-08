@@ -788,3 +788,179 @@ def test_fidelity_canary_flags_untyped_claude_console_delegation():
         "projection": {"items": []},
     }
     assert "delegation_untyped_console_items" not in detect_workspace_anomalies(good)
+
+    # Also flags untyped `other` on claude_hook and deduplicates repeated polls of the same session.
+    from zerg.services.fidelity_canary import FidelityCanary
+
+    hook_bad = {
+        "session": {
+            "id": "sess-dedupe-1",
+            "provider": "claude",
+            "session_state": {
+                "delegation": {
+                    "state": "pending",
+                    "source": "claude_hook",
+                    "count": 1,
+                    "kinds": {"other": 1},
+                    "items": [{"id": "a1", "kind": "other", "status": "running", "description": "Untyped"}],
+                },
+            },
+        },
+        "projection": {"items": []},
+    }
+    canary = FidelityCanary()
+    assert "delegation_untyped_console_items" in canary.observe_workspace(hook_bad)
+    assert "delegation_untyped_console_items" in canary.observe_workspace(hook_bad)
+    snap = canary.snapshot()
+    assert len(snap) == 1
+    assert snap[0]["count"] == 1
+
+
+def test_cross_source_hook_preserves_console_monitors_and_picks_newer_progress():
+    """Fresh claude_hook sync_agents must not drop live claude_console commands/monitors,
+    must merge native_progress by newest observed_at, and must enrich recent_items too."""
+    import json
+
+    from zerg.services.session_state_facts_projector import _project_delegation
+
+    now = datetime(2026, 12, 8, 0, 30, 0, tzinfo=UTC)
+    console_at = now - timedelta(seconds=10)
+    hook_at = now - timedelta(seconds=2)
+
+    console_value = {
+        "session_id": "sess-cross",
+        "run_id": "run-1",
+        "provider": "claude",
+        "source": "claude_console",
+        "authority_class": "provider_runtime",
+        "observed_at": console_at.isoformat(),
+        "valid_until": (now + timedelta(minutes=10)).isoformat(),
+        "count": 2,
+        "kinds": {"subagent": 1, "monitor": 1},
+        "items": [
+            {
+                "id": "a1",
+                "kind": "subagent",
+                "status": "running",
+                "description": "Security review",
+                "agent_type": "general-purpose",
+                "spawn_depth": 1,
+                "native_progress": {
+                    "observed_at": (now - timedelta(seconds=1)).isoformat(),
+                    "status": "running",
+                    "current_tool": "Grep",
+                    "last_intent": "Check auth middleware",
+                    "tokens": 42000,
+                    "tool_count": 7,
+                },
+            },
+            {
+                "id": "mon-1",
+                "kind": "monitor",
+                "status": "running",
+                "description": "Watch CI run",
+            },
+        ],
+        "recent_items": [
+            {
+                "id": "a0",
+                "kind": "subagent",
+                "status": "completed",
+                "description": "Initial scan",
+                "agent_type": "Explore",
+            }
+        ],
+    }
+    hook_value = {
+        "session_id": "sess-cross",
+        "run_id": "run-1",
+        "provider": "claude",
+        "source": "claude_hook",
+        "authority_class": "provider_runtime",
+        "observed_at": hook_at.isoformat(),
+        "valid_until": (now + timedelta(minutes=10)).isoformat(),
+        "count": 1,
+        "kinds": {"subagent": 1},
+        "items": [
+            {
+                "id": "a1",
+                "kind": "subagent",
+                "status": "running",
+                "description": "Security review",
+                "native_progress": {
+                    "observed_at": (now - timedelta(seconds=15)).isoformat(),
+                    "status": "running",
+                    "current_tool": "Read",
+                    "tool_count": 2,
+                },
+            }
+        ],
+        "recent_items": [
+            {
+                "id": "a0",
+                "kind": "other",
+                "status": "completed",
+                "description": "Initial scan",
+            }
+        ],
+    }
+    console_head = {
+        "family": "delegation",
+        "session_id": "sess-cross",
+        "subject_key": "run:run-1",
+        "source": "claude_console",
+        "source_epoch": "run-1",
+        "value_json": json.dumps(console_value),
+    }
+    hook_head = {
+        "family": "delegation",
+        "session_id": "sess-cross",
+        "subject_key": "run:run-1",
+        "source": "claude_hook",
+        "source_epoch": "run-1",
+        "value_json": json.dumps(hook_value),
+    }
+
+    projected = _project_delegation(
+        (hook_head, hook_value, hook_at, hook_at + timedelta(minutes=10)),
+        now=now,
+        children={},
+        heads=[console_head, hook_head],
+    )
+    assert projected.state == "pending"
+    assert projected.count == 2
+    by_id = {it.id: it for it in (projected.items or [])}
+    assert set(by_id) == {"a1", "mon-1"}
+    assert by_id["mon-1"].kind == "monitor"
+    # Newer console progress wins over older hook progress.
+    assert by_id["a1"].native_progress is not None
+    assert by_id["a1"].native_progress.current_tool == "Grep"
+    assert by_id["a1"].native_progress.tokens == 42000
+    assert by_id["a1"].spawn_depth == 1
+    # Recent items are enriched too (`other` -> `subagent`, `agent_type` filled).
+    assert projected.recent_items is not None
+    assert projected.recent_items[0].kind == "subagent"
+    assert projected.recent_items[0].agent_type == "Explore"
+
+
+def test_delegation_active_summary_excludes_terminal_and_labels_agent_kind():
+    from zerg.catalogd.store import _delegation_active_summary
+    from zerg.services.session_state_contract import SessionDelegationFacts
+    from zerg.services.session_state_contract import _delegation_label
+
+    count, kinds = _delegation_active_summary(
+        [
+            {"id": "a1", "kind": "subagent", "status": "running"},
+            {"id": "a2", "kind": "subagent", "status": "completed"},
+            {"id": "a3", "kind": "shell", "status": "failed"},
+            {"id": "a4", "kind": "monitor", "status": "running", "internal": True},
+        ]
+    )
+    assert count == 1
+    assert kinds == {"subagent": 1}
+
+    label = _delegation_label(
+        SessionDelegationFacts(state="pending", count=3, kinds={"subagent": 2, "agent": 1}),
+        blocked=False,
+    )
+    assert label == "3 agents still running"
