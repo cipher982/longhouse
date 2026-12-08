@@ -30,7 +30,7 @@ DEFAULT_LIMIT_BYTES = 4 * _MIB
 
 # (path prefix, limit). First match wins; most specific first.
 # - storage v2 envelope: MAX_WIRE_BODY_BYTES 48 MiB, plus slack for framing.
-# - media blobs: MAX_MEDIA_BYTES 32 MiB (storage v2 and legacy store).
+# - media blobs: MAX_MEDIA_BYTES 32 MiB (storage v2).
 # - runtime event batch: 16 MiB wire and decoded cap.
 # - heartbeat: 8 MiB decoded cap; an identity-encoded body is the same size.
 # - multipart uploads: 4 files x 2 MiB (session attachments, bug reports) plus
@@ -38,7 +38,6 @@ DEFAULT_LIMIT_BYTES = 4 * _MIB
 _LIMITS: tuple[tuple[str, int], ...] = (
     ("/api/agents/storage/v2/envelopes", 50 * _MIB),
     ("/api/agents/storage/v2/media/", 34 * _MIB),
-    ("/api/agents/media/", 34 * _MIB),
     ("/api/agents/runtime/", 18 * _MIB),
     ("/api/agents/heartbeat", 10 * _MIB),
     ("/api/users/me/avatar", 4 * _MIB),

@@ -1275,13 +1275,6 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_agents_media.py",
-      "providers": [
-        "codex",
-        "opencode"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_agents_session_events_filter_window.py",
       "providers": [
         "claude",

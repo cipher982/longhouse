@@ -107,14 +107,12 @@ def test_limits_sit_above_the_largest_body_each_route_accepts():
     from zerg.routers.runtime import _MAX_BATCH_BYTES
     from zerg.services.bug_reports import MAX_REPORT_FILE_BYTES
     from zerg.services.bug_reports import MAX_REPORT_FILES
-    from zerg.services.media_store import MAX_MEDIA_BYTES as LEGACY_MEDIA
     from zerg.services.session_input_attachments import MAX_ATTACHMENT_BYTES
     from zerg.services.session_input_attachments import MAX_ATTACHMENTS_PER_INPUT
     from zerg.storage_v2.media_objects import MAX_MEDIA_BYTES
 
     assert limit_for("/api/agents/storage/v2/envelopes") > MAX_WIRE_BODY_BYTES
     assert limit_for("/api/agents/storage/v2/media/abc") > MAX_MEDIA_BYTES
-    assert limit_for("/api/agents/media/abc") > LEGACY_MEDIA
     assert limit_for("/api/agents/runtime/events/batch") > _MAX_BATCH_BYTES
     assert limit_for("/api/agents/heartbeat") > MAX_HEARTBEAT_DECODED_BYTES
     assert limit_for("/api/sessions/x/inputs-multipart/") == limit_for("/api/sessions/x/inputs-multipart")

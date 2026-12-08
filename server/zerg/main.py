@@ -112,7 +112,6 @@ from zerg.routers.agents_control import router as agents_control_router
 from zerg.routers.agents_machine_presence import router as agents_machine_presence_router
 from zerg.routers.agents_machines import router as agents_machines_router
 from zerg.routers.agents_media import browser_router as media_router
-from zerg.routers.agents_media import router as agents_media_router
 from zerg.routers.agents_providers import router as agents_providers_router
 from zerg.routers.agents_search import router as agents_search_router
 from zerg.routers.agents_sessions import router as agents_sessions_router
@@ -319,7 +318,6 @@ api_app.include_router(agents_bug_reports_router)
 api_app.include_router(observability_router)
 api_app.include_router(agents_observability_router)
 api_app.include_router(speed_router)
-api_app.include_router(agents_media_router)
 api_app.include_router(media_router)
 api_app.include_router(session_chat_router)
 api_app.include_router(agents_session_chat_router)

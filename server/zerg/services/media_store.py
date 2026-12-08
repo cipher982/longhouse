@@ -38,13 +38,6 @@ class StoredMediaObject:
     created: bool
 
 
-@dataclass(frozen=True)
-class MediaClaimResult:
-    needed: list[str]
-    present: list[str]
-    rejected: list[dict[str, str]]
-
-
 def media_blob_root() -> Path:
     """Return the root for content-addressed archive media blobs."""
 
@@ -189,67 +182,6 @@ def _first_seen_from_refs(
         query = query.filter(SessionMediaRef.session_id.in_(session_ids))
     ref = query.order_by(SessionMediaRef.created_at.asc(), SessionMediaRef.id.asc()).first()
     return ref.session_id if ref is not None else None
-
-
-def claim_media(
-    db: Session,
-    items: list[dict],
-    *,
-    present_hashes: frozenset[str] | None = None,
-) -> MediaClaimResult:
-    """Return which requested sha256 objects are missing from the server."""
-
-    needed: list[str] = []
-    present: list[str] = []
-    rejected: list[dict[str, str]] = []
-    seen_response: set[str] = set()
-    refs_changed = False
-
-    for item in items:
-        raw_sha = str(item.get("sha256") or "").strip().lower()
-
-        if not is_valid_sha256(raw_sha):
-            rejected.append({"sha256": raw_sha, "reason": "invalid_sha256"})
-            continue
-
-        byte_size = item.get("byte_size")
-        if byte_size is not None:
-            try:
-                size = int(byte_size)
-            except (TypeError, ValueError):
-                rejected.append({"sha256": raw_sha, "reason": "invalid_byte_size"})
-                continue
-            if size <= 0 or size > MAX_MEDIA_BYTES:
-                rejected.append({"sha256": raw_sha, "reason": "unsupported_byte_size"})
-                continue
-
-        mime_type = item.get("mime_type")
-        if mime_type and allowed_media_mime_type(str(mime_type)) is None:
-            rejected.append({"sha256": raw_sha, "reason": "unsupported_mime_type"})
-            continue
-
-        row = db.query(MediaObject).filter(MediaObject.sha256 == raw_sha).first()
-        is_present = media_row_is_present(row) and (present_hashes is None or raw_sha in present_hashes)
-        refs_changed = (
-            upsert_media_ref(
-                db,
-                item={**item, "sha256": raw_sha},
-                media_state="present" if is_present else "pending",
-            )
-            or refs_changed
-        )
-        if raw_sha in seen_response:
-            continue
-        seen_response.add(raw_sha)
-        if is_present:
-            present.append(raw_sha)
-        else:
-            needed.append(raw_sha)
-
-    if refs_changed:
-        db.commit()
-
-    return MediaClaimResult(needed=needed, present=present, rejected=rejected)
 
 
 def store_media_blob(
