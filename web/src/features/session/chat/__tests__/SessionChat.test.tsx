@@ -4160,6 +4160,8 @@ describe("SessionChat", () => {
               id: 81,
               live_input_id: "wake-input-1",
               client_request_id: "wake:invocation-1:1",
+              // The receipt records its own origin (the server backfilled old rows).
+              origin: "wake",
               text: wakeText,
               intent: "auto",
               status: "delivered",

@@ -64,6 +64,7 @@ HUMAN_ROOT_WORKER_FLAG_GENERATION = "human-root-worker-flag-v1"
 VOCABULARY_GENERATION = "turn-step-follow-up-v1"
 CONSOLE_DONE_GENERATION = "console-done-v1"
 CONSOLE_RUN_ORIGIN_GENERATION = "console-run-origin-v1"
+RECEIPT_ORIGIN_GENERATION = "receipt-origin-v1"
 
 
 class CatalogSchemaError(RuntimeError):
@@ -132,6 +133,8 @@ catalog_meta = Table(
     Column("console_done_generation", Text, nullable=True),
     # One-shot backfill of launch_origin='console_turn' on Console-turn runs; additive.
     Column("console_run_origin_generation", Text, nullable=True),
+    # One-shot backfill of live_session_input_receipts.origin; additive.
+    Column("receipt_origin_generation", Text, nullable=True),
     # JSON {table: ISO time} of each table's last statistics refresh.
     # Additive; startup refreshes only tables whose entry is old (server.py).
     Column("planner_statistics_json", Text, nullable=True),
@@ -1260,6 +1263,48 @@ def _reconcile_console_done_and_drop_user_state(engine: Engine) -> None:
         connection.commit()
 
 
+def _reconcile_receipt_origins(engine: Engine) -> None:
+    """One-shot backfill: give every input receipt the origin it was written without.
+
+    Receipts used to be written with origin NULL and reads took the origin of
+    the receipt's Console turn instead. Copy that onto the receipt once (a
+    `wake:` request without a turn is a wake too; anything else a person's
+    send), so reads can trust the receipt. Gated on
+    `catalog_meta.receipt_origin_generation`. Dogfood had 8,098 receipts on
+    2026-12-08, so one statement is bounded.
+    """
+
+    with engine.connect() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            meta_row = connection.execute(select(catalog_meta.c.receipt_origin_generation).where(catalog_meta.c.singleton == 1)).first()
+            if meta_row is None or meta_row[0] == RECEIPT_ORIGIN_GENERATION:
+                connection.rollback()
+                return
+
+            inspector = inspect(connection)
+            tables = set(inspector.get_table_names())
+            if "live_session_input_receipts" in tables and "live_console_turns" in tables:
+                connection.exec_driver_sql(
+                    "UPDATE live_session_input_receipts "
+                    "SET origin = COALESCE("
+                    "  (SELECT turn.origin FROM live_console_turns AS turn"
+                    "   WHERE turn.receipt_id = live_session_input_receipts.id AND turn.origin IS NOT NULL"
+                    "   LIMIT 1),"
+                    "  CASE WHEN client_request_id LIKE 'wake:%' THEN 'wake' ELSE 'user' END"
+                    ") "
+                    "WHERE origin IS NULL"
+                )
+
+            connection.execute(
+                catalog_meta.update().where(catalog_meta.c.singleton == 1).values(receipt_origin_generation=RECEIPT_ORIGIN_GENERATION)
+            )
+        except BaseException:
+            connection.rollback()
+            raise
+        connection.commit()
+
+
 def _reconcile_console_run_origins(engine: Engine) -> None:
     """One-shot backfill: mark runs owned by a Console turn with launch_origin='console_turn'.
 
@@ -1673,6 +1718,7 @@ def initialize_catalog_schema(engine: Engine) -> CatalogMeta:
         if has_meta_table:
             _reconcile_console_done_and_drop_user_state(engine)
             _reconcile_console_run_origins(engine)
+            _reconcile_receipt_origins(engine)
         retire_abandoned_console_turns(engine)
         mirror_user_hides_from_catalog(engine)
         retire_cursor_transcript_twins(engine)
@@ -1698,6 +1744,7 @@ def initialize_catalog_schema(engine: Engine) -> CatalogMeta:
                     fact_reducer_generation=FACT_REDUCER_GENERATION,
                     console_done_generation=CONSOLE_DONE_GENERATION,
                     console_run_origin_generation=CONSOLE_RUN_ORIGIN_GENERATION,
+                    receipt_origin_generation=RECEIPT_ORIGIN_GENERATION,
                 )
             )
             connection.exec_driver_sql(f"PRAGMA user_version={CATALOG_SCHEMA_VERSION}")

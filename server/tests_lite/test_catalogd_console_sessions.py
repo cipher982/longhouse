@@ -1415,6 +1415,8 @@ async def test_console_wake_signal_is_idempotent_fifo_and_dispatches_wake_payloa
         assert wake_turns[0].invocation_id == invocation_id
         receipt = db.get(LiveSessionInputReceipt, wake_turns[0].receipt_id)
         assert receipt.text == "Monitor event: the branch is ready"
+        # The receipt itself says it is a wake; reads no longer borrow the turn's.
+        assert receipt.origin == "wake"
 
     terminal = _console_runtime_terminal(
         session_id=session_id,

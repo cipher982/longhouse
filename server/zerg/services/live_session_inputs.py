@@ -727,7 +727,7 @@ def upsert_live_input_receipt(
     ):
         raise LiveInputPayloadConflict("client_request_id was reused with different content")
     if row is None:
-        row = LiveSessionInputReceipt(id=str(uuid4()))
+        row = LiveSessionInputReceipt(id=str(uuid4()), origin="user")
         db.add(row)
 
     row.owner_id = int(owner_id)

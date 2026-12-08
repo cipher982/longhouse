@@ -718,7 +718,13 @@ class LiveSessionInputReceipt(LiveBase):
     thread_id = Column(String(36), nullable=True, index=True)
     provider = Column(String(64), nullable=False, index=True)
     device_id = Column(String(255), nullable=True, index=True)
-    origin = Column(String(16), nullable=True)
+    # Who wrote it: "user" (a person's send), "wake" (a finished background
+    # task waking the session) or "longhouse" (a Longhouse notice). Every
+    # write sets it (the ORM default covers a send); rows from before
+    # 2026-12-08 were backfilled from their Console turn at startup
+    # (catalogd schema `_reconcile_receipt_origins`). Nullable only because
+    # SQLite cannot tighten a column without a table rebuild.
+    origin = Column(String(16), nullable=True, default="user")
     client_request_id = Column(String(255), nullable=True)
     intent = Column(String(32), nullable=False)
     status = Column(String(32), nullable=False, index=True)

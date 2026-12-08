@@ -744,7 +744,7 @@ function linkedReceiptBridgeEndsAt(
   now: number,
 ): number | null {
   if (!inTranscript(row) || !row.created_at) return null;
-  if (row.origin === "wake" || row.origin === "longhouse" || row.turn?.origin === "wake") {
+  if (row.origin === "wake" || row.origin === "longhouse") {
     return null;
   }
   const created = parseUTC(row.created_at).getTime();
@@ -1668,7 +1668,7 @@ export function SessionChat({
     (queuedInputsQuery.data ?? []).filter(
       (row) =>
         row.status === "queued" &&
-        row.turn?.origin !== "wake" &&
+        row.origin !== "wake" &&
         !(row.client_request_id && pendingInputIds.has(row.client_request_id)) &&
         !(row.client_request_id && dismissedInputIds.has(row.client_request_id)) &&
         !isEndedTurnSteer(row) &&
@@ -2927,8 +2927,7 @@ export function SessionChat({
         Boolean(row.created_at) &&
         Number.isFinite(newestLoadedMs) &&
         newestLoadedMs < parseUTC(row.created_at!).getTime() &&
-        (row.origin ?? "user") === "user" &&
-        row.turn?.origin !== "wake";
+        (row.origin ?? "user") === "user";
       const bridgeEndsAt = linkedReceiptBridgeEndsAt(row, firstSeenLinkedAtRef.current, now);
       if (
         (inTranscript(row) && !transcriptBehind && !(bridgeEndsAt != null && now < bridgeEndsAt)) ||
@@ -2948,12 +2947,7 @@ export function SessionChat({
         byteSize: attachment.byte_size,
         previewUrl: previews[index],
       }));
-      const origin =
-        row.origin === "wake" || row.origin === "longhouse"
-          ? row.origin
-          : row.turn?.origin === "wake"
-            ? "wake"
-            : "user";
+      const origin = row.origin === "wake" || row.origin === "longhouse" ? row.origin : "user";
       if (origin !== "user") {
         inFlight.push({
           key,

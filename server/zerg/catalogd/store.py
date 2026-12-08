@@ -1097,6 +1097,7 @@ def _create_console_turn_rows(
         thread_id=thread.id,
         provider=session.provider,
         device_id=thread.device_id,
+        origin=origin,
         client_request_id=client_request_id,
         intent=intent,
         status="queued",
@@ -1869,11 +1870,11 @@ def _input_receipt_dto(
     *,
     turn: Any | None = None,
     attachments: list[dict[str, Any]] | None = None,
-    origin: str | None = None,
     reporting_turn_ids: Collection[str] = (),
 ) -> dict[str, Any]:
     turn_identity = None
-    origin = str(origin or getattr(turn, "origin", None) or getattr(receipt, "origin", None) or "user")
+    # Every receipt records its origin (backfilled by _reconcile_receipt_origins).
+    origin = str(getattr(receipt, "origin", None) or "user")
     if turn is not None:
         turn_identity = {
             "turn_id": str(turn.id),
@@ -2244,7 +2245,7 @@ def _input_receipt_rows(connection: Connection, *, session_id: str, limit: int =
     turn_table = LiveConsoleTurn.__table__
     rows = (
         connection.execute(
-            select(table, turn_table.c.origin.label("turn_origin"), turn_table.c.state.label("turn_state"))
+            select(table, turn_table.c.state.label("turn_state"))
             .select_from(table.outerjoin(turn_table, turn_table.c.receipt_id == table.c.id))
             .where(table.c.session_id == session_id)
             .order_by(table.c.created_at.desc(), table.c.id.desc())
@@ -2273,7 +2274,7 @@ def _input_receipt_rows(connection: Connection, *, session_id: str, limit: int =
     # a transcript row was lost (its run failed before the provider read it).
     return [
         {
-            **_input_receipt_dto(_RowReceipt(row), origin=row["turn_origin"]),
+            **_input_receipt_dto(_RowReceipt(row)),
             "turn_state": row["turn_state"],
             "attachment_count": counts.get(str(row["id"]), 0),
         }

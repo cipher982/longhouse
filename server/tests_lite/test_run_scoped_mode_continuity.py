@@ -13,7 +13,9 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from zerg.catalogd.schema import CONSOLE_RUN_ORIGIN_GENERATION
+from zerg.catalogd.schema import RECEIPT_ORIGIN_GENERATION
 from zerg.catalogd.schema import _reconcile_console_run_origins
+from zerg.catalogd.schema import _reconcile_receipt_origins
 from zerg.catalogd.schema import catalog_meta
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
@@ -560,3 +562,82 @@ def test_reconcile_console_run_origins_backfills_legacy_console_runs_and_index_e
         gen = conn.execute(text("SELECT console_run_origin_generation FROM catalog_meta WHERE singleton = 1")).scalar_one()
         assert origin == "console_turn"
         assert gen == CONSOLE_RUN_ORIGIN_GENERATION
+
+
+def test_reconcile_receipt_origins_backfills_null_origins_from_the_turn(tmp_path):
+    store, engine = _make_store(tmp_path)
+    now = datetime.now(UTC)
+    ids = _seed_helm_session(store, provider="codex", ended=True, now=now)
+    user = store.enqueue_console_turn(
+        data={
+            "session_id": ids["session_id"],
+            "owner_id": 1,
+            "message": "hello",
+            "client_request_id": "web-user-send",
+            "created_at": now + timedelta(seconds=5),
+        }
+    )
+    user_receipt_id = user["turn"]["receipt_id"]
+    with Session(bind=engine) as orm:
+        # A wake receipt whose turn says wake, and a wake with no turn at all.
+        wake_receipt = LiveSessionInputReceipt(
+            id=str(uuid4()),
+            owner_id=1,
+            session_id=ids["session_id"],
+            provider="codex",
+            client_request_id="wake:abc:1",
+            intent="auto",
+            status="delivered",
+            text="Background task finished",
+            created_at=now,
+            updated_at=now,
+        )
+        bare_wake = LiveSessionInputReceipt(
+            id=str(uuid4()),
+            owner_id=1,
+            session_id=ids["session_id"],
+            provider="codex",
+            client_request_id="wake:def:2",
+            intent="auto",
+            status="delivered",
+            text="Background task finished",
+            created_at=now,
+            updated_at=now,
+        )
+        orm.add_all([wake_receipt, bare_wake])
+        orm.flush()
+        turn = orm.query(LiveConsoleTurn).filter_by(receipt_id=user_receipt_id).one()
+        orm.add(
+            LiveConsoleTurn(
+                id=str(uuid4()),
+                session_id=ids["session_id"],
+                thread_id=turn.thread_id,
+                receipt_id=wake_receipt.id,
+                origin="wake",
+                state="completed",
+                provider="codex",
+                device_id=turn.device_id,
+                cwd=turn.cwd,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        wake_id, bare_id = wake_receipt.id, bare_wake.id
+        orm.commit()
+    # Rows as they were written before receipts recorded their origin.
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE live_session_input_receipts SET origin = NULL"))
+        conn.execute(catalog_meta.update().where(catalog_meta.c.singleton == 1).values(receipt_origin_generation=None))
+
+    _reconcile_receipt_origins(engine)
+
+    with engine.connect() as conn:
+        origins = dict(conn.execute(text("SELECT id, origin FROM live_session_input_receipts")).all())
+        gen = conn.execute(text("SELECT receipt_origin_generation FROM catalog_meta WHERE singleton = 1")).scalar_one()
+    assert origins[user_receipt_id] == "user"
+    assert origins[wake_id] == "wake"
+    assert origins[bare_id] == "wake"
+    assert gen == RECEIPT_ORIGIN_GENERATION
+    # Reads serve the receipt's own origin.
+    served = {row["id"]: row["origin"] for row in store.list_session_input_receipts(session_id=ids["session_id"])["receipts"]}
+    assert served[wake_id] == "wake" and served[bare_id] == "wake" and served[user_receipt_id] == "user"
