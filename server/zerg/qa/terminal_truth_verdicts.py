@@ -125,6 +125,10 @@ class Observation:
     reasoning_word: str = REASONING_WORD
     scenario: str = "long_reply"
     provider: str = ""  # selects the cell's median budget; empty means the default budget
+    # Helm: every session listed under the cell's workspace once the reply is in, and which of them the launch made.
+    # None when not read (other modes).
+    listed_sessions: list[str] | None = None
+    launched_sessions: list[str] = field(default_factory=list)
 
 
 def preview_segments(texts: Sequence[str]) -> list[list[str]]:
@@ -193,6 +197,18 @@ def stream_checks(obs: Observation) -> list[tuple[str, bool, str]]:
             )
         )
         checks.append(("no_reasoning_in_preview", has and not one.get("reasoning_leaked"), "reasoning words absent from the reply preview"))
+    if obs.listed_sessions is not None:
+        listed = obs.listed_sessions
+        one = len(listed) == 1 and listed[0] in obs.launched_sessions
+        checks.append(
+            (
+                "one_session",
+                one,
+                f"the launch's session is the only one listed: {listed[0]}"
+                if one
+                else f"listed {listed} under the workspace; the launch made {obs.launched_sessions}",
+            )
+        )
     last = obs.reference.get(markers[-1]) if markers else None
     if last is not None:
         early = sum(1 for m in markers if m in obs.stream_first_seen and obs.stream_first_seen[m] < last)

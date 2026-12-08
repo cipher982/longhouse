@@ -224,6 +224,19 @@ def test_every_blocking_stream_check_fails_on_its_own_defect() -> None:
     assert "half_delivered_before_last_token" in failing(stream_first_seen={m: last + 0.1 for m in obs.markers})
 
 
+def test_a_helm_cell_fails_unless_its_launch_is_the_only_session_listed() -> None:
+    def failing(**changes) -> list[str]:
+        return [name for name, ok, _ in tt.stream_checks(_good_observation(**changes)) if not ok]
+
+    assert failing() == []  # not read (Console, Shadow): no check
+    assert failing(listed_sessions=["launched"], launched_sessions=["launched"]) == []
+    # The transcript's session listed beside the launch's: two sessions, not one.
+    assert failing(listed_sessions=["launched", "from-file"], launched_sessions=["launched"]) == ["one_session"]
+    # Only the session found from the file: the launch's never joined it.
+    assert failing(listed_sessions=["from-file"], launched_sessions=[]) == ["one_session"]
+    assert failing(listed_sessions=[], launched_sessions=[]) == ["one_session"]
+
+
 def test_the_worst_single_marker_never_blocks() -> None:
     obs = _good_observation()
     seen = dict(obs.stream_first_seen)

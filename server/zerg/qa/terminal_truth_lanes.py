@@ -500,6 +500,25 @@ class RuntimeApi:
             time.sleep(0.1)
         return False
 
+    def settled_sessions(self, timeout: float = 20.0) -> tuple[list[str], float | None]:
+        """The sessions listed under this cell's workspace once a launch's identity has settled: (listed, seconds to one).
+
+        A Helm launch's session is created at launch, and a session discovered from the transcript file can be listed beside it
+        until the Machine Agent ties the two together (see ``wait_for_launched_session``). One session is the settled answer; the
+        last listing is returned with ``None`` when it never came down to the launched session alone within ``timeout``.
+        """
+
+        started = time.monotonic()
+        listed: list[str] = []
+        while True:
+            with contextlib.suppress(Exception):
+                listed = self.session_ids(fresh=True)
+                if len(listed) == 1 and listed[0] in self.launched_sessions:
+                    return listed, time.monotonic() - started
+            if time.monotonic() - started >= timeout:
+                return listed, None
+            time.sleep(0.25)
+
     def wait_for_session_stream(self, timeout: float = 15.0) -> tuple[float | None, float | None]:
         """Wait for this cell's session to be listed and its workspace stream subscribed: (seconds to listed, seconds to subscribed).
 

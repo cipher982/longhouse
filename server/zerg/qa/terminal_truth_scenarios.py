@@ -607,6 +607,9 @@ def run_cell_in(
             "host_runtime_events_requests_pass_total": runtime_requests,
             "tee_runtime_posts_pass_total": pas.proxy.runtime_post_count,
         }
+        if mode == "helm":
+            obs.listed_sessions, result.diagnostics["one_session_s"] = api.settled_sessions()
+            obs.launched_sessions = sorted(api.launched_sessions)
         last = markers[-1]
         if reference.get(last) is not None:
             first_ref = next(reference[m] for m in markers if reference.get(m) is not None)
