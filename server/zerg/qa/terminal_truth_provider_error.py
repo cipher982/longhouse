@@ -113,6 +113,9 @@ class ErrorPlan:
 # Cursor's cells run a fake cursor-agent with no model behind it, so nothing can answer its turn with a vendor failure.
 # Its `turn_ended` error is read by the engine (pipeline::source tests) and shown like every provider's.
 NOT_MEASURABLE = {"cursor": "cursor-agent talks only to Cursor's servers; its cells run a fake with no model to fail"}
+# Longhouse runs no Shadow provider: it reads a transcript, so a provider killed mid-turn looks the same as a person
+# closing their terminal mid-turn. A crash is judged where Longhouse owns the process (Helm, Console).
+SHADOW_CRASH_NOT_MEASURABLE = "Longhouse does not run a Shadow provider, so it cannot tell a killed one from a closed terminal"
 
 
 def plan_error_cell(spec: CellSpec) -> ErrorPlan:
@@ -122,6 +125,8 @@ def plan_error_cell(spec: CellSpec) -> ErrorPlan:
         raise ValueError(f"unknown provider error scenario {spec.scenario!r}")
     if spec.provider in NOT_MEASURABLE:
         return ErrorPlan(spec, nonce, error, [], not_measured=NOT_MEASURABLE[spec.provider])
+    if error == CRASH and spec.mode == "shadow":
+        return ErrorPlan(spec, nonce, error, [], not_measured=SHADOW_CRASH_NOT_MEASURABLE)
     plan = ErrorPlan(spec, nonce, error, [])
     # agy appends its own context after the person's message (antigravity_scripted_lane.py).
     scope = "any_user" if spec.provider == "antigravity" else "latest"
@@ -139,8 +144,14 @@ def plan_error_cell(spec: CellSpec) -> ErrorPlan:
     return plan
 
 
-def provider_processes(folder: Path, *, exclude: Sequence[str]) -> list[tuple[int, str]]:
-    """The processes working in the cell's folder, other than Longhouse's own (the launcher, the engine)."""
+def provider_processes(
+    folder: Path, *, exclude: Sequence[str], home: Path | None = None, binary: str | None = None
+) -> list[tuple[int, str]]:
+    """The provider's processes, other than Longhouse's own (the launcher, the engine).
+
+    One working in the cell's folder, or the provider's own binary running under the cell's HOME (Codex's Console
+    app-server works from its own folder).
+    """
 
     found: list[tuple[int, str]] = []
     excluded = {Path(path).name for path in exclude} | {"longhouse", "longhouse-engine"}
@@ -148,20 +159,26 @@ def provider_processes(folder: Path, *, exclude: Sequence[str]) -> list[tuple[in
         if not entry.name.isdigit() or int(entry.name) == os.getpid():
             continue
         with contextlib.suppress(OSError):
-            if os.readlink(entry / "cwd") != str(folder):
-                continue
             argv = [part for part in (entry / "cmdline").read_bytes().split(b"\0") if part]
             if not argv or Path(argv[0].decode(errors="replace")).name in excluded:
                 continue
-            found.append((int(entry.name), " ".join(part.decode(errors="replace") for part in argv)[:300]))
+            in_folder = os.readlink(entry / "cwd") == str(folder)
+            in_home = (
+                home is not None
+                and binary is not None
+                and Path(argv[0].decode(errors="replace")).name == Path(binary).name
+                and f"HOME={home}".encode() in (entry / "environ").read_bytes().split(b"\0")
+            )
+            if in_folder or in_home:
+                found.append((int(entry.name), " ".join(part.decode(errors="replace") for part in argv)[:300]))
     return found
 
 
-def kill_provider(folder: Path, *, exclude: Sequence[str]) -> list[tuple[int, str]]:
-    """SIGKILL every provider process in the cell's folder: the provider crashed."""
+def kill_provider(folder: Path, *, exclude: Sequence[str], home: Path | None = None, binary: str | None = None) -> list[tuple[int, str]]:
+    """SIGKILL every provider process of the cell: the provider crashed."""
 
     killed = []
-    for pid, command in provider_processes(folder, exclude=exclude):
+    for pid, command in provider_processes(folder, exclude=exclude, home=home, binary=binary):
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGKILL)
             killed.append((pid, command))
@@ -182,7 +199,8 @@ def workspace(api: RuntimeApi, sid: str) -> dict[str, Any]:
 
     status, body = api.get(f"/api/timeline/sessions/{sid}/workspace", browser=True)
     if status != 200:
-        return {}
+        # Kept so a failed cell says why there was nothing to read.
+        return {"http_status": status, "http_body": str(body)[:300]}
     with contextlib.suppress(ValueError):
         value = json.loads(body)
         return value if isinstance(value, dict) else {}
@@ -206,6 +224,9 @@ def failure_rows(plan: ErrorPlan, view: dict[str, Any]) -> list[dict[str, Any]]:
     balance is too low"), and those words are the provider's own.
     """
 
+    if plan.error == CRASH:
+        # A crash has no vendor message: the row must say the provider crashed.
+        return [row for row in timeline_rows(view) if (row.get("api_error") or {}).get("failure_class") == CRASH]
     return [row for row in timeline_rows(view) if plan.marker in json.dumps(row) or row.get("api_error")]
 
 
@@ -223,6 +244,7 @@ def summary(view: dict[str, Any], plan: ErrorPlan) -> dict[str, Any]:
     state = (view.get("session") or {}).get("session_state") or {}
     rows = timeline_rows(view)
     return {
+        **({"http_status": view["http_status"], "http_body": view.get("http_body")} if "http_status" in view else {}),
         "primary": primary(view),
         "run": state.get("run"),
         "activity": {k: (state.get("activity") or {}).get(k) for k in ("state", "raw_kind", "source")},
@@ -335,7 +357,9 @@ def run_error_cell_in(pas: Any, plan: ErrorPlan, *, ready_timeout: float, driver
             raise RuntimeError("the first message never reached the model")
         out["model_requests"] = reached([plan.turn_id("fail")])
         if plan.error == CRASH:
-            killed = kill_provider(workspace_dir, exclude=[str(pas.engine), sys.executable])
+            killed = kill_provider(
+                workspace_dir, exclude=[str(pas.engine), sys.executable], home=pas.home, binary=str(pas.binaries[provider])
+            )
             out["killed"] = killed
             checks.append(("killed", "the provider is killed mid-turn", bool(killed), f"{len(killed)} process(es): {killed}"))
             if not killed:
