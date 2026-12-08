@@ -172,5 +172,34 @@ class NoHostedRunnerTests(unittest.TestCase):
         self.assertIn('RUNNER_NAME:-}" == "wisp"', body)
 
 
+
+class SetupUvPinTests(unittest.TestCase):
+    def test_every_setup_uv_step_names_one_uv_version(self):
+        """Without `version`, setup-uv asks raw.githubusercontent.com for the latest uv first; a failed fetch failed
+        the 2026-12-08 nightly and a Release archive job before any of their own work ran."""
+
+        versions, unpinned = set(), []
+        for path in sorted([*(ROOT / ".github/workflows").glob("*.yml"), *(ROOT / ".github/actions").glob("*/action.yml")]):
+            lines = path.read_text().splitlines()
+            for number, line in enumerate(lines):
+                match = re.match(r"^(\s*)(- )?uses: astral-sh/setup-uv@", line)
+                if not match:
+                    continue
+                indent = len(match.group(1)) + (2 if match.group(2) else 0)
+                step = []
+                for following in lines[number + 1 :]:
+                    if following.strip() and len(following) - len(following.lstrip()) < indent:
+                        break
+                    if following.strip().startswith("- ") and len(following) - len(following.lstrip()) == indent - 2:
+                        break
+                    step.append(following)
+                found = re.search(r'^\s*version:\s*"([^"]+)"', "\n".join(step), re.MULTILINE)
+                if found:
+                    versions.add(found.group(1))
+                else:
+                    unpinned.append(f"{path.relative_to(ROOT)}:{number + 1}")
+        self.assertEqual(unpinned, [])
+        self.assertEqual(len(versions), 1, versions)
+
 if __name__ == "__main__":
     unittest.main()

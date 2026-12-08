@@ -137,6 +137,8 @@ jobs:
           show-progress: false
       - uses: ./.github/actions/setup-gh
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: "0.13.13"  # explicit: no "latest" lookup on the network (see the terminal-truth action)
 
       # The canary is the newest active release-canary-* tenant (the Release workflow replaces it after an
       # infrastructure failure); the variable is only the fallback.
