@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { BackgroundTaskRoster, BackgroundTaskRosterList, summarizeBackgroundRoster } from "../BackgroundTaskRoster";
+import { BackgroundTaskRoster, BackgroundTaskRosterList, InlineBackgroundWorkCard, summarizeBackgroundRoster } from "../BackgroundTaskRoster";
 import type { SessionStateFacts } from "@/shared/api/agents";
 
 describe("BackgroundTaskRoster", () => {
@@ -169,6 +169,82 @@ describe("BackgroundTaskRoster", () => {
       { id: "a1", kind: "subagent", status: "running", description: "Security review" },
     ] as NonNullable<NonNullable<SessionStateFacts["delegation"]>["items"]>;
     expect(summarizeBackgroundRoster(items, 0)).toBe("1 agent · 1 task");
+  });
+
+  it("renders InlineBackgroundWorkCard expanded by default and collapses on toggle", () => {
+    const onUserToggle = vi.fn();
+    const delegation: SessionStateFacts["delegation"] = {
+      state: "pending",
+      count: 2,
+      valid_until: new Date(Date.now() + 60_000).toISOString(),
+      items: [
+        {
+          id: "a1",
+          kind: "subagent",
+          status: "running",
+          agent_type: "general-purpose",
+          description: "Security review of Longhouse",
+          session_id: "sess-sec",
+          native_progress: {
+            status: "thinking",
+            step_label: "Check run_id path joins",
+            tool_count: 64,
+            tokens: 180_000,
+          },
+        },
+        {
+          id: "a2",
+          kind: "subagent",
+          status: "running",
+          parent_agent_id: "a1",
+          spawn_depth: 2,
+          agent_type: "general-purpose",
+          description: "Secrets and supply chain scan",
+          native_progress: {
+            status: "running",
+            step_label: "Scan git history",
+            tool_count: 28,
+          },
+        },
+      ],
+    };
+
+    render(
+      <MemoryRouter>
+        <InlineBackgroundWorkCard delegation={delegation} onUserToggle={onUserToggle} />
+      </MemoryRouter>,
+    );
+
+    const card = screen.getByTestId("session-timeline-background-work");
+    expect(card).toHaveTextContent("2 agents");
+    expect(card).toHaveTextContent("Security review of Longhouse");
+    expect(card).toHaveTextContent("Check run_id path joins");
+    expect(card).toHaveTextContent("64 tools");
+    expect(card).toHaveTextContent("Secrets and supply chain scan");
+    expect(screen.getByTestId("session-background-roster-list")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("session-timeline-background-work-toggle"));
+    expect(onUserToggle).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("session-background-roster-list")).not.toBeInTheDocument();
+  });
+
+  it("renders aggregate-only pending delegation when count > 0 without itemized tasks", () => {
+    const delegation: SessionStateFacts["delegation"] = {
+      state: "pending",
+      count: 3,
+      kinds: { subagent: 2, shell: 1 },
+      valid_until: new Date(Date.now() + 60_000).toISOString(),
+      items: [],
+    };
+    render(
+      <MemoryRouter>
+        <InlineBackgroundWorkCard delegation={delegation} />
+      </MemoryRouter>,
+    );
+    const card = screen.getByTestId("session-timeline-background-work");
+    expect(card).toHaveTextContent("2 agents · 1 command");
+    expect(card).toHaveTextContent("running in background");
+    expect(screen.queryByTestId("session-timeline-background-work-toggle")).not.toBeInTheDocument();
   });
 
   it("surfaces failed task status tone and expands metadata on unlinked rows", () => {

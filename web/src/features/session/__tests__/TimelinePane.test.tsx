@@ -1732,7 +1732,13 @@ describe("TimelinePane turn footers", () => {
     expect(turnEnd).toHaveAttribute("data-turn-tone", "pending");
     expect(turnEnd.textContent).toContain("2 agents in background");
     expect(turnEnd.textContent).not.toContain("Worked for 0s");
-    expect(screen.queryByTestId("session-timeline-background-work")).not.toBeInTheDocument();
+
+    const bgCard = screen.getByTestId("session-timeline-background-work");
+    expect(bgCard.closest(".timeline-pane__bg-work-tail")).not.toBeNull();
+    expect(bgCard.closest(".timeline-pane__rows")).toBeNull();
+    expect(bgCard).toHaveTextContent("Security review");
+    expect(bgCard).toHaveTextContent("Audit ingest routes");
+    expect(bgCard).toHaveTextContent("Billing review");
   });
 
   it("does not mislabel a background shell command as a pending background agent on the tail turn-end", () => {
@@ -1801,7 +1807,7 @@ describe("TimelinePane turn footers", () => {
     const turnEnd = screen.getByTestId("session-turn-end");
     expect(turnEnd).toHaveAttribute("data-turn-tone", "completed");
     expect(turnEnd.textContent).not.toContain("agent in background");
-    expect(screen.queryByTestId("session-timeline-background-work")).not.toBeInTheDocument();
+    expect(screen.getByTestId("session-timeline-background-work")).toHaveTextContent("bun run dev");
   });
 });
 
