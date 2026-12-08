@@ -269,6 +269,8 @@ interface Scenario {
   againAt?: number;
   /** A reply is streaming when the user sends; it is saved at replyAt, timed after the send. */
   replyAt?: number;
+  /** A steer into a running turn: the session is executing and the receipt's intent is steer. */
+  steer?: boolean;
 }
 
 // Rows a pushed delta carries, as the server's PROJECTION_DELTA_WINDOW.
@@ -317,6 +319,13 @@ class Harness {
       projection.items.push(projectionEvent(makeEvent(this.nextEventId++, "user", ts, { content_text: MESSAGE } as never), this.sessionId) as never);
     }
     for (const item of projection.items) if (item.event) item.event.cursor = `c-${item.event.id}`;
+    if (scenario.steer) {
+      // The session route and the workspace each carry the session.
+      const activity = { state: "executing", raw_kind: "running", source: "claude_hook", observed_at: new Date().toISOString(), valid_until: null };
+      for (const session of [this.fixture.session, this.workspace.session] as Array<{ session_state: Record<string, unknown> }>) {
+        session.session_state.activity = activity;
+      }
+    }
     this.context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
     await this.context.addInitScript(INIT_SCRIPT);
     const base = `/api/timeline/sessions/${this.sessionId}`;
@@ -348,7 +357,7 @@ class Harness {
       if (p === `/api/sessions/${this.sessionId}/lock`) return this.json(route, { locked: false });
       if (p === `/api/sessions/${this.sessionId}/input` && method === "POST") {
         const body = JSON.parse(route.request().postData() ?? "{}");
-        const answer = postAnswer(body.client_request_id, scenario.postStatus);
+        const answer = postAnswer(body.client_request_id, scenario.postStatus, [], scenario.steer ? "steer" : "auto");
         this.posted(body.client_request_id, answer.receipt);
         answer.body.queued = this.sent.map((input) => input.receipt);
         this.note(`POST answered (${scenario.postStatus})`);
@@ -357,7 +366,7 @@ class Harness {
       if (p === `/api/sessions/${this.sessionId}/inputs-multipart` && method === "POST") {
         const form = route.request().postDataBuffer()?.toString("latin1") ?? "";
         const crid = /name="client_request_id"\r\n\r\n([^\r\n]+)/.exec(form)?.[1] ?? "missing";
-        const answer = postAnswer(crid, scenario.postStatus, this.image ? [{ filename: "qa.webp", mime_type: "image/webp", byte_size: 1024, url: `/api/sessions/${this.sessionId}/input-attachments/${crid}/0` }] : []);
+        const answer = postAnswer(crid, scenario.postStatus, this.image ? [{ filename: "qa.webp", mime_type: "image/webp", byte_size: 1024, url: `/api/sessions/${this.sessionId}/input-attachments/${crid}/0` }] : [], scenario.steer ? "steer" : "auto");
         this.posted(crid, answer.receipt);
         answer.body.queued = this.sent.map((input) => input.receipt);
         this.note(`POST multipart answered (${scenario.postStatus})`);
@@ -632,6 +641,7 @@ function postAnswer(
   clientRequestId: string,
   status: "delivered" | "delivering",
   attachments: Array<Record<string, unknown>> = [],
+  intent: "auto" | "steer" = "auto",
 ) {
   const receipt: Record<string, unknown> = {
     id: null,
@@ -640,7 +650,7 @@ function postAnswer(
     durable_event_id: null,
     origin: "user",
     text: MESSAGE,
-    intent: "auto",
+    intent,
     status,
     disposition: "accepted",
     delivery_status: status,
@@ -657,7 +667,7 @@ function postAnswer(
       input_id: null,
       live_input_id: "live-input-1",
       client_request_id: clientRequestId,
-      intent: "auto",
+      intent,
       turn: null,
       // The real POST answers with the session's recent receipts, this one
       // included (the route handler fills in the others).
@@ -758,6 +768,17 @@ const named: Scenario[] = [
     eventLagMs: 1400,
     fetchLatencyMs: 900,
     push: "none",
+  },
+  {
+    name: "stop_hook_steer_unlinked_while_running",
+    about:
+      "David's report 2026-12-08, before the row is written: a steer sent while the agent's last reply is still being written is delivered (queued for Claude's Stop hook) but has no row yet. The reply is saved at 700 ms; Claude reads the steer at Stop and its row is ingested, and linked, at 3000 ms. The session runs throughout, so the send waits below the reply and never at its send time above it.",
+    postStatus: "delivered",
+    steer: true,
+    replyAt: 700,
+    ingestAt: 3000,
+    eventLagMs: 2900,
+    fetchLatencyMs: 150,
   },
   {
     name: "identical_text_twice",
