@@ -986,6 +986,28 @@ FAILED_RUN_END_REASONS = frozenset(
 )
 
 
+# Signals that end a provider on purpose: the terminal closed (HUP), a person
+# pressed Ctrl-C (INT), the reader went away (PIPE), or something asked it to
+# stop (TERM, which is also how Longhouse stops one).
+DELIBERATE_SIGNALS = frozenset({1, 2, 13, 15})
+# Exit statuses that end a run without anything going wrong.
+CLEAN_EXIT_STATUSES = frozenset({"exit_0"} | {f"exit_{128 + signal}" for signal in DELIBERATE_SIGNALS})
+
+
+def run_end_is_failure(value: object) -> bool:
+    """Whether a run's end (its raw exit status or served end reason) says the provider failed.
+
+    A failure reason, or an exit code nobody asked for. A clean exit, a
+    deliberate signal, and an end that names no outcome (`process_gone`,
+    `user_closed`) are not.
+    """
+
+    text = str(value or "")
+    if text in FAILED_RUN_END_REASONS:
+        return True
+    return text.startswith("exit_") and text not in CLEAN_EXIT_STATUSES
+
+
 def provider_failure_end_reason(detail: object) -> str | None:
     """The end reason of a run whose provider failed, when its words say how (None when they do not)."""
 

@@ -359,6 +359,59 @@ def _empty_human_helm_is_open(
     return and_(session_id.in_(possibly_open_ids), live)
 
 
+def _empty_human_helm_failed(*, thread_id, prefix: str) -> Any:
+    """Whether a run of this empty human Helm ended because its provider failed.
+
+    A provider that crashes or fails before writing its first transcript record
+    leaves only the launch shell, and the failure is the one thing to show. The
+    shell is the session (same id the transcript would have attached to), so
+    admitting it creates nothing a later transcript could duplicate.
+    """
+
+    from zerg.services.session_runtime import CLEAN_EXIT_STATUSES
+    from zerg.services.session_runtime import FAILED_RUN_END_REASONS
+
+    run = LiveSessionRun.__table__.alias(f"{prefix}_failed_run")
+    return (
+        select(1)
+        .select_from(run)
+        .where(
+            run.c.thread_id == thread_id,
+            run.c.ended_at.is_not(None),
+            or_(
+                run.c.exit_status.in_(sorted(FAILED_RUN_END_REASONS)),
+                and_(run.c.exit_status.like("exit_%"), run.c.exit_status.notin_(sorted(CLEAN_EXIT_STATUSES))),
+            ),
+        )
+        .exists()
+    )
+
+
+def _empty_human_helm_is_shown(
+    *,
+    session_id,
+    thread_id,
+    observed_at: datetime,
+    possibly_open_ids: Any = None,
+    prefix: str,
+) -> Any:
+    """Admit an empty human Helm while it is open, or once its provider failed.
+
+    Empty shells are not history, except the one whose provider died before
+    its first reply: that failure is the session's whole record.
+    """
+
+    return or_(
+        _empty_human_helm_is_open(
+            session_id=session_id,
+            thread_id=thread_id,
+            observed_at=observed_at,
+            possibly_open_ids=possibly_open_ids,
+        ),
+        _empty_human_helm_failed(thread_id=thread_id, prefix=prefix),
+    )
+
+
 def _console_session_is_desk_open(*, session_id, prefix: str) -> Any:
     """Console sessions (born or continued via Console) stay in Open until Done covers the latest result."""
 

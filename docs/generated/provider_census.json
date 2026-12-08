@@ -1631,6 +1631,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_empty_helm_timeline_admission.py",
+      "providers": [
+        "claude",
+        "omp"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_fidelity_witness.py",
       "providers": [
         "claude",

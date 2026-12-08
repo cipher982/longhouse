@@ -58,7 +58,7 @@ from zerg.catalogd.store import _attach_delegation_children
 from zerg.catalogd.store import _decode_json_object
 from zerg.catalogd.store import _delegation_fact_rows
 from zerg.catalogd.store import _delegation_payload
-from zerg.catalogd.store import _empty_human_helm_is_open
+from zerg.catalogd.store import _empty_human_helm_is_shown
 from zerg.catalogd.store import _encode_datetime
 from zerg.catalogd.store import _enrich_subagent_child_stats
 from zerg.catalogd.store import _has_durable_timeline_content
@@ -284,31 +284,34 @@ def _timeline_statements(shape: _TimelineShape, v: _TimelineValues) -> _Timeline
     storage_device = func.coalesce(catalog.c.device_id, storage.c.machine_id)
     storage_launch_actor = func.coalesce(catalog.c.launch_actor, storage.c.launch_actor)
     storage_launch_surface = func.coalesce(catalog.c.launch_surface, storage.c.launch_surface)
-    legacy_empty_open = and_(
+    legacy_empty_shown = and_(
         catalog.c.launch_actor == "human_shell",
         catalog.c.launch_surface == "terminal",
-        _empty_human_helm_is_open(
+        _empty_human_helm_is_shown(
             session_id=card.c.session_id,
             thread_id=catalog.c.primary_thread_id,
             observed_at=v.observed_at,
             possibly_open_ids=v.possibly_open_ids,
+            prefix="legacy_empty",
         ),
     )
-    storage_empty_open = and_(
+    storage_empty_shown = and_(
         storage_launch_actor == "human_shell",
         storage_launch_surface == "terminal",
-        _empty_human_helm_is_open(
+        _empty_human_helm_is_shown(
             session_id=storage.c.session_id,
             thread_id=catalog.c.primary_thread_id,
             observed_at=v.observed_at,
             possibly_open_ids=v.possibly_open_ids,
+            prefix="storage_empty",
         ),
     )
     # Policy visibility is independent from shell readiness. Content
     # may enter history; a zero-content human Helm is admitted only
-    # while the canonical heads would place it in Open.
-    legacy_where.append(or_(_has_durable_timeline_content(card), legacy_empty_open))
-    storage_where.append(or_(_has_durable_timeline_content(storage), storage_empty_open))
+    # while the canonical heads would place it in Open, or once its
+    # provider failed before writing anything.
+    legacy_where.append(or_(_has_durable_timeline_content(card), legacy_empty_shown))
+    storage_where.append(or_(_has_durable_timeline_content(storage), storage_empty_shown))
     if shape.project:
         legacy_where.append(card.c.project == v.project)
         storage_where.append(storage_project == v.project)
@@ -331,7 +334,7 @@ def _timeline_statements(shape: _TimelineShape, v: _TimelineValues) -> _Timeline
                 card.c.archive_state == "pending",
                 card.c.launch_actor == "human_ui",
                 card.c.launch_surface.in_(("web", "ios", "api")),
-                legacy_empty_open,
+                legacy_empty_shown,
             )
         )
         storage_where.append(
@@ -339,7 +342,7 @@ def _timeline_statements(shape: _TimelineShape, v: _TimelineValues) -> _Timeline
                 storage.c.user_messages > 0,
                 storage_launch_actor == "human_ui",
                 storage_launch_surface.in_(("web", "ios", "api")),
-                storage_empty_open,
+                storage_empty_shown,
             )
         )
     if not shape.include_automation and not shape.include_hidden:

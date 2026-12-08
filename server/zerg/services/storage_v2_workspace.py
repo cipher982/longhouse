@@ -48,6 +48,7 @@ from zerg.services.session_provider_facts import provider_facts_from_rows
 from zerg.services.session_provider_facts import recap
 from zerg.services.session_provider_facts import session_provider_facts
 from zerg.services.session_provider_facts import turn_ends_by_event
+from zerg.services.session_runtime import run_end_is_failure
 from zerg.services.tool_presentation import DESCRIPTION_IS_INTENT
 from zerg.services.tool_presentation import project_tool_presentation
 from zerg.services.tool_presentation import resolve_call_text
@@ -1831,6 +1832,13 @@ async def _read_session_and_storage(
     return session, session_commit_seq, storage_result
 
 
+def _shell_run_failed(session) -> bool:
+    """Whether the session's run ended because its provider failed (crashed, signed out, ...)."""
+
+    run = getattr(getattr(session, "session_state", None), "run", None)
+    return getattr(run, "ended_at", None) is not None and run_end_is_failure(getattr(run, "end_reason", None))
+
+
 async def _resolve_storage_v2_session(
     catalogd,
     session_id: UUID,
@@ -1873,10 +1881,14 @@ async def _resolve_storage_v2_session(
         if session is None or retired:
             return None
         if storage is None:
+            # Nothing durable yet: serve the shell while it can be driven, or
+            # when its provider failed before writing anything, so the failure
+            # has somewhere to show.
             if not (
                 getattr(session, "origin_kind", None) == "console"
                 or session.capabilities.live_control_available
                 or session.capabilities.can_start_turn
+                or _shell_run_failed(session)
             ):
                 return None
         elif not isinstance(storage_session, dict) or str(storage_session.get("owner_id")) != str(owner_id):

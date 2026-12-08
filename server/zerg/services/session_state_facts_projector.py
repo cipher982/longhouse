@@ -36,6 +36,7 @@ from zerg.services.background_tasks import BackgroundTasks
 from zerg.services.console_control_projection import ConsoleControlProjection
 from zerg.services.provider_failure import failure_class_of_code
 from zerg.services.session_provider_facts import provider_facts_from_rows
+from zerg.services.session_runtime import DELIBERATE_SIGNALS
 from zerg.services.session_runtime import FAILED_RUN_END_REASONS
 from zerg.services.session_runtime import RUN_END_TERMINAL_STATES
 from zerg.services.session_runtime import RUN_TERMINAL_STATES
@@ -376,12 +377,6 @@ def project_served_session_state_facts(
 _SEND_CLOCK_SKEW = timedelta(seconds=5)
 
 
-# Signals that end a provider on purpose: the terminal closed (HUP), a person
-# pressed Ctrl-C (INT), the reader went away (PIPE), or something asked it to
-# stop (TERM, which is also how Longhouse stops one).
-_DELIBERATE_SIGNALS = frozenset({1, 2, 13, 15})
-
-
 def _exit_code(value: str | None) -> int | None:
     if value is None or not value.startswith("exit_"):
         return None
@@ -408,7 +403,7 @@ def _provider_crashed(end_reason: str | None, exit_status: str | None, terminal_
         return False
     # An exit code alone says the provider was killed only when it is a signal's.
     code = _exit_code(exit_status) if _exit_code(exit_status) is not None else _exit_code(end_reason)
-    return code is not None and code > 128 and code - 128 not in _DELIBERATE_SIGNALS
+    return code is not None and code > 128 and code - 128 not in DELIBERATE_SIGNALS
 
 
 def project_provider_failure(
