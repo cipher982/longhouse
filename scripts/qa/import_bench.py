@@ -755,11 +755,17 @@ def main() -> int:
             token = minted.get("token")
             if status != 201 or not isinstance(token, str) or not token.startswith("zdt_"):
                 raise RuntimeError(f"device-token mint failed: HTTP {status} {minted}")
-            status, minted, _headers = http("POST", f"{base_url}/api/devices/tokens", {"device_id": READER_DEVICE_ID, "name": f"{stamp}-reader"},
-                                            bearer=login["access_token"])
-            read_tokens = [minted.get("token")]
-            if status != 201 or not isinstance(read_tokens[0], str) or not read_tokens[0].startswith("zdt_"):
-                raise RuntimeError(f"reader device-token mint failed: HTTP {status} {minted}")
+            # Four reader devices, as the canary gate runs: one pages the
+            # manifest and runs the live probe, three carry readability probes.
+            read_tokens = []
+            for index in range(4):
+                reader_device = str(uuid.uuid5(uuid.UUID(READER_DEVICE_ID), str(index)))
+                status, minted, _headers = http("POST", f"{base_url}/api/devices/tokens", {"device_id": reader_device, "name": f"{stamp}-reader-{index}"},
+                                                bearer=login["access_token"])
+                read_token = minted.get("token")
+                if status != 201 or not isinstance(read_token, str) or not read_token.startswith("zdt_"):
+                    raise RuntimeError(f"reader device-token mint failed: HTTP {status} {minted}")
+                read_tokens.append(read_token)
         status, capabilities, _headers = http("GET", f"{base_url}/api/agents/storage/v2/capabilities", token=token)
         if status != 200:
             raise RuntimeError(f"storage-v2 capability negotiation failed: HTTP {status} {capabilities}")
