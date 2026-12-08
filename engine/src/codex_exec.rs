@@ -352,7 +352,23 @@ struct AppServerRpc {
     checkpoint_barrier: Option<(u64, u64)>,
     ids: RequestIds,
     seq: u64,
+    /// The worker's process group, when this engine started it: the reader
+    /// waits on a file, so only the group says whether anyone will write more.
+    process_group: Option<i32>,
 }
+
+/// The Codex app-server died before it finished the turn (killed, crashed):
+/// its output file ended with nothing more to come.
+#[derive(Debug)]
+struct CodexAppServerExited;
+
+impl std::fmt::Display for CodexAppServerExited {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Codex app-server exited before the turn ended")
+    }
+}
+
+impl std::error::Error for CodexAppServerExited {}
 
 struct InitializedCodexWorker {
     child: Child,
@@ -1268,6 +1284,7 @@ async fn spawn_initialized_codex_worker(
         checkpoint_barrier: None,
         ids: RequestIds::starting_at(1),
         seq: 0,
+        process_group: pgid,
     };
     let initialize_result = tokio::time::timeout(initialize_budget, async {
         let initialize_id = rpc.ids.allocate();
@@ -2701,8 +2718,15 @@ async fn run_codex_invocation(
                     .downcast_ref::<CodexTurnFailure>()
                     .and_then(|failure| failure.auth_reason)
             });
+            let exited = error
+                .chain()
+                .any(|cause| cause.is::<CodexAppServerExited>());
             let stderr_tail = (!interrupted).then(|| {
-                codex_stderr_tail(stderr_path)
+                // A worker that died wrote nothing about it; its last stderr
+                // line is about something else.
+                exited
+                    .then(|| CodexAppServerExited.to_string())
+                    .or_else(|| codex_stderr_tail(stderr_path))
                     .filter(|tail| !tail.is_empty())
                     .unwrap_or_else(|| error.to_string())
             });
@@ -3514,6 +3538,7 @@ impl AppServerRpc {
             checkpoint_barrier: None,
             ids,
             seq,
+            process_group: None,
         })
     }
 
@@ -3638,6 +3663,19 @@ impl AppServerRpc {
             let mut chunk = [0; 8192];
             let bytes_read = self.stdout.read(&mut chunk)?;
             if bytes_read == 0 {
+                if self
+                    .process_group
+                    .is_some_and(|pgid| !crate::process_group::group_has_running_member(pgid))
+                {
+                    // Read once more: the worker may have written its last
+                    // line just before it went.
+                    let bytes_read = self.stdout.read(&mut chunk)?;
+                    if bytes_read == 0 {
+                        return Err(CodexAppServerExited.into());
+                    }
+                    self.pending_bytes.extend_from_slice(&chunk[..bytes_read]);
+                    continue;
+                }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             } else {
                 self.pending_bytes.extend_from_slice(&chunk[..bytes_read]);
@@ -5895,6 +5933,9 @@ for line in sys.stdin:
             stream.write(input_text + "\n")
         emit({"id": msg["id"], "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
         emit({"method": "turn/started", "params": {"turn": {"id": turn_id, "status": "inProgress"}}})
+        if scenario == "DieMidTurn":
+            import os, signal
+            os.kill(os.getpid(), signal.SIGKILL)
         if scenario == "UserDuringPendingWake" and turn_count == 2:
             time.sleep(1)
         fresh_stop_resume = scenario == "StopWhileParked" and input_text == "fresh turn after stop"
@@ -6076,6 +6117,50 @@ for line in sys.stdin:
             }
         }
         assert!(refused.is_empty(), "{refused:?}");
+    }
+
+    /// The app-server killed mid-turn: the turn fails as a crash at once, not
+    /// after the turn timeout with "Thinking" on screen the whole time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_whose_app_server_dies_fails_as_a_crash() {
+        let _agent_state = crate::console_adapter::agent_state_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let longhouse_home = temp.path().join("longhouse");
+        let _home = IsolatedLonghouseHome::set(&longhouse_home);
+        let (fake_codex, _input_log) = fake_app_server_for_scenario(temp.path(), "DieMidTurn");
+        let (api_url, mut received) = spawn_runtime_capture_server().await;
+        let config = scenario_run_config(temp.path(), &api_url, &fake_codex, "say hello");
+        claim_codex_test_run(&config);
+        start_codex_exec_once(config.clone()).await.unwrap();
+        let registry = crate::turn_claims::default_registry().unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let claim = loop {
+            let claim = registry.read(&config.run_id).unwrap();
+            if claim.state == "terminal" {
+                break claim;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the turn of a dead app-server never ended"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        let result = claim.result.unwrap();
+        assert_eq!(result["terminal_state"], "run_failed", "{result}");
+        let mut events = Vec::new();
+        let terminal = wait_for_captured_event(&mut received, &mut events, |event| {
+            event["kind"] == "terminal_signal"
+        })
+        .await;
+        assert!(
+            terminal
+                .to_string()
+                .contains("exited before the turn ended"),
+            "{terminal}"
+        );
+        if let Some(launch_id) = claim.launch_id.as_deref() {
+            wait_for_codex_invocation_closed(launch_id).await;
+        }
     }
 
     fn run_codex_scenario(

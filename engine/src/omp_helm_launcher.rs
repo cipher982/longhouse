@@ -3288,8 +3288,14 @@ fn run_provider(
             "OMP process group {pid} survived owned cleanup"
         ));
     }
+    // A signal death reads as 128 plus the signal, as a shell reports it, so
+    // the host can tell a killed OMP from one asked to stop.
     let exit = status
-        .map(|status| status.code().unwrap_or(128))
+        .map(|status| {
+            status.code().unwrap_or_else(|| {
+                128 + std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0)
+            })
+        })
         .unwrap_or(1);
     Ok(exit)
 }
