@@ -47,6 +47,16 @@ async def _run(
         done, _pending = await asyncio.wait({serve_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
         if serve_task in done:
             await serve_task
+    except Exception as exc:
+        if reader:
+            from zerg.catalogd.reader import CatalogReaderFenced
+
+            if isinstance(exc, CatalogReaderFenced):
+                # Exit at the fence, before the graceful close below: that
+                # waits for every client connection, and one a client leaves
+                # unread never closes (CI, 2026-12-04: fenced, never exited).
+                _exit_stopped_reader(exc)
+        raise
     finally:
         daemon.drop_idle_connections()
         for task in (serve_task, stop_task):
@@ -55,6 +65,21 @@ async def _run(
             with suppress(asyncio.CancelledError):
                 await task
         await daemon.close()
+
+
+def _exit_stopped_reader(exc: BaseException) -> None:
+    """End a fenced or schema-refused reader now: an expected stop, not a crash.
+
+    The supervisor restarts the reader, and a restart against an unknown schema
+    stops here again. The reader holds no writes, so nothing needs a graceful
+    close: a normal exit joins leftover worker threads and waits on client
+    connections, and in CI fenced readers logged their fence and never exited,
+    which stalls every background read until the supervisor kills them.
+    """
+
+    print(f"catalog reader stopped: {exc}", file=sys.stderr)
+    sys.stderr.flush()
+    os._exit(READER_SCHEMA_FENCED_EXIT_CODE)
 
 
 def _serve_parser() -> argparse.ArgumentParser:
@@ -144,14 +169,7 @@ def main() -> int:
         from zerg.catalogd.schema import CatalogSchemaMismatchError
 
         if args.reader and isinstance(exc, (CatalogReaderFenced, CatalogSchemaMismatchError)):
-            # An expected stop, not a crash: the supervisor restarts the
-            # reader, and a restart against an unknown schema stops here again.
-            print(f"catalog reader stopped: {exc}", file=sys.stderr)
-            # Exit now. The reader holds no writes, and a normal exit joins
-            # leftover worker threads: in CI one fenced reader logged this line
-            # and then never exited, which stalls every background read.
-            sys.stderr.flush()
-            os._exit(READER_SCHEMA_FENCED_EXIT_CODE)
+            _exit_stopped_reader(exc)
         raise
     return 0
 

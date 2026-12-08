@@ -16,7 +16,9 @@ import json
 import os
 import shutil
 import signal
+import socket
 import sqlite3
+import sys
 import uuid
 from datetime import UTC
 from datetime import datetime
@@ -28,9 +30,12 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
 from tests_lite.test_search_projector_catalog_load import _Session
+from zerg.catalogd.__main__ import READER_SCHEMA_FENCED_EXIT_CODE
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.client import CatalogUnavailable
+from zerg.catalogd.protocol import CatalogRpcRequest
+from zerg.catalogd.protocol import encode_frame
 from zerg.catalogd.reader import CatalogReaderDaemon
 from zerg.catalogd.reader import CatalogReaderFenced
 from zerg.catalogd.routing import READER_METHODS
@@ -236,6 +241,65 @@ async def test_reader_fences_itself_when_a_newer_catalogd_migrates(root):
     with pytest.raises(CatalogSchemaMismatchError):
         await CatalogReaderDaemon(database_path=database, socket_path=root / "reader.sock").start()
     assert not (root / "reader.sock").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_fenced_reader_process_exits_even_while_a_client_stalls_a_connection(root):
+    """A fenced reader logged its fence and never exited (CI, 2026-12-04): its exit
+    waited on connections. It holds no writes, so it must exit at the fence
+    whatever its clients do; here one pipelines pings and never reads the answers,
+    which parks that connection's handler on a full socket."""
+
+    database = root / "live.db"
+    catalogd = CatalogDaemon(database_path=database, socket_path=root / "catalogd.sock")
+    await catalogd.start()
+    await catalogd.close()
+    reader_socket = root / "reader.sock"
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "zerg.catalogd", "--reader", "--database", str(database), "--socket", str(reader_socket)
+    )
+    stalled = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        client = CatalogClient(reader_socket, default_timeout_seconds=RPC_TIMEOUT_SECONDS)
+
+        async def answering():
+            try:
+                return (await client.call("ping.v2", timeout_seconds=1.0))["ready"]
+            except (CatalogUnavailable, CatalogRemoteError):
+                return None
+
+        assert await _eventually(answering)
+        await client.close()
+
+        stalled.connect(str(reader_socket))
+        stalled.setblocking(False)
+        ping = encode_frame(CatalogRpcRequest(id=uuid4().hex, method="ping.v2", deadline_mono_ns=str(2**62), params={}))
+        # Send until the reader stops taking requests: its answers have filled
+        # the socket this client never reads, and that handler waits on it.
+        sent = 0
+        blocked_polls = 0
+        loop = asyncio.get_running_loop()
+        give_up = loop.time() + 20.0
+        while blocked_polls < 25 and loop.time() < give_up:
+            try:
+                sent += stalled.send(ping)
+                blocked_polls = 0
+            except BlockingIOError:
+                blocked_polls += 1
+                await asyncio.sleep(0.02)
+        assert blocked_polls >= 25 and sent > 200_000, f"the reader kept reading ({sent} bytes sent)"
+
+        connection = sqlite3.connect(database)
+        connection.execute("UPDATE catalog_meta SET catalog_id = ?", (str(uuid.uuid4()),))
+        connection.commit()
+        connection.close()
+
+        assert await asyncio.wait_for(process.wait(), timeout=10.0) == READER_SCHEMA_FENCED_EXIT_CODE
+    finally:
+        stalled.close()
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
 
 
 @pytest.mark.asyncio

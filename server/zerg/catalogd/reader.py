@@ -110,17 +110,24 @@ class CatalogReaderDaemon(CatalogDaemon):
         if self._server is None or self._fence_task is None:
             raise CatalogDaemonError("catalog reader is not started")
         serve = asyncio.create_task(super().serve_forever(), name="catalog-reader-serve")
+        fenced = False
         try:
             await asyncio.wait({serve, self._fence_task}, return_when=asyncio.FIRST_COMPLETED)
             if serve.done():
                 await serve
                 return
+            fenced = True
             raise CatalogReaderFenced(self._fenced or "catalog reader fence stopped")
         finally:
             self.drop_idle_connections()
             serve.cancel()
-            with suppress(asyncio.CancelledError):
-                await serve
+            # A fenced reader stops now. Awaiting the cancelled server waits for
+            # every client connection to close, and a client that leaves its
+            # answers unread keeps one open forever; close() still drains for
+            # an in-process owner that wants it.
+            if not fenced:
+                with suppress(asyncio.CancelledError):
+                    await serve
 
     async def close(self) -> None:
         if self._fence_task is not None:
