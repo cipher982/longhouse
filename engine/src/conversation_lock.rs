@@ -230,25 +230,38 @@ fn try_flock(path: &Path, busy_message: impl FnOnce() -> String) -> Result<HeldF
     #[cfg(unix)]
     {
         use std::os::unix::io::AsRawFd;
-        // SAFETY: `file` is an open descriptor owned by this process; non-blocking exclusive flock.
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc != 0 {
+        let mut retried = false;
+        loop {
+            // SAFETY: `file` is an open descriptor owned by this process; non-blocking exclusive flock.
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc == 0 {
+                break;
+            }
             let err = std::io::Error::last_os_error();
-            if matches!(
+            if !matches!(
                 err.raw_os_error(),
                 Some(code) if code == libc::EWOULDBLOCK || code == libc::EAGAIN
             ) {
-                return Err(ConversationLockBusy {
-                    message: busy_message(),
-                    held_in_process: held_in_process()
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .contains(path),
-                }
-                .into());
+                return Err(err)
+                    .with_context(|| format!("locking conversation file {}", path.display()));
             }
-            return Err(err)
-                .with_context(|| format!("locking conversation file {}", path.display()));
+            let own = held_in_process()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .contains(path);
+            // A guard in this process unlocks the file before it leaves the
+            // held set, so a busy lock that is no longer in the set may be one
+            // this process let go of between the flock and the lookup. Try once
+            // more before calling the holder another process.
+            if !own && !retried {
+                retried = true;
+                continue;
+            }
+            return Err(ConversationLockBusy {
+                message: busy_message(),
+                held_in_process: own,
+            }
+            .into());
         }
     }
     held_in_process()
