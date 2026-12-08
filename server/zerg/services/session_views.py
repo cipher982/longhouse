@@ -2245,8 +2245,12 @@ class RecallCoverage(BaseModel):
             raise ValueError("nonzero catalog lag requires its oldest age")
         if self.published_sessions > self.expected_sessions:
             raise ValueError("published sessions cannot exceed expected sessions")
-        if self.current_episodes > self.expected_episodes:
-            raise ValueError("current episodes cannot exceed expected episodes")
+        # More current than expected episodes is lag, not a contradiction: the
+        # projector writes a session's vectors in batches before it publishes
+        # the session's expected count, and a re-cut session keeps its old
+        # vectors until they are replaced. searchd's payload accepts it
+        # (agents_search._EmbeddingCoveragePayload); rejecting it here turned
+        # recall into a 500 while an overloaded embedder caught up.
         if self.unpublished_sessions != self.expected_sessions - self.published_sessions:
             raise ValueError("unpublished session count must match the publication shortfall")
         if len(self.missing_session_ids) > self.unpublished_sessions:

@@ -666,3 +666,59 @@ def test_resident_coverage_with_stale_excess_episodes_is_lag_not_an_error():
     )
 
     assert coverage.complete is False
+
+
+@pytest.mark.asyncio
+async def test_recall_serves_while_resident_episodes_outnumber_published_ones(monkeypatch):
+    """An embedder that is catching up leaves vectors of sessions it has not
+    published yet. The response reports that lag instead of failing with a 500
+    (Release Hosted Live QA, run 48004075278)."""
+    monkeypatch.setenv("TESTING", "0")
+    fake_config = type("Cfg", (), {"model": "test-model", "dims": 2})()
+    monkeypatch.setattr("zerg.models_config.get_embedding_space_config", lambda: fake_config)
+
+    async def fake_generate_embedding(_text):
+        return np.array([1, 0], dtype=np.float32)
+
+    lagging = agents_search._EmbeddingCoveragePayload(
+        integrity_ready=True,
+        complete=False,
+        unpublished_sessions=1,
+        expected_sessions=2,
+        published_sessions=1,
+        expected_episodes=3,
+        current_episodes=5,
+        invalid_vectors=0,
+        unnormalized_vectors=0,
+        unlocatable_episodes=0,
+        episode_count_mismatches=0,
+        missing_session_ids=[str(uuid4())],
+        stale=False,
+    )
+
+    async def fake_query(**_kwargs):
+        return agents_search._DenseQueryPayload(
+            results=[],
+            coverage=lagging,
+            store_id=_STORE_ID,
+            schema_generation=_SCHEMA_GENERATION,
+        )
+
+    import zerg.services.local_embedder as local_embedder_module
+
+    monkeypatch.setattr(local_embedder_module, "embed_query", fake_generate_embedding)
+    monkeypatch.setattr(agents_search, "search_storage_v2_episode_embeddings", fake_query)
+    result = await agents_search._semantic_recall(
+        query="important answer",
+        project=None,
+        provider=None,
+        since_days=90,
+        include_test=False,
+        include_automation=False,
+        max_results=5,
+        timeout_seconds=5.0,
+        owner_id=42,
+    )
+    assert result.coverage.current_episodes == 5
+    assert result.coverage.expected_episodes == 3
+    assert result.coverage.unpublished_sessions == 1
