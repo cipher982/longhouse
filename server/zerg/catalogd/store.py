@@ -4821,6 +4821,8 @@ def _delete_bounded_live_session_state(connection, *, session_key: str, deleted_
         LiveLaunchReadiness.__table__,
         LiveSessionLivePreview.__table__,
         LiveMachineControlOperation.__table__,
+        # Sent images first, then the sends: both hold what the user typed or attached.
+        LiveSessionInputAttachment.__table__,
         LiveSessionInputReceipt.__table__,
     ):
         removed += int(connection.execute(delete(table).where(table.c.session_id == session_key)).rowcount or 0)

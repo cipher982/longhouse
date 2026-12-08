@@ -223,6 +223,19 @@ async def _send_input_with_image(catalog: CatalogClient, *, session_id: UUID, at
     return receipt_id, attachment_id
 
 
+def _sent_rows(catalog_db: Path, session_id: UUID) -> dict[str, int]:
+    """Rows on disk that hold what the user sent to one session."""
+
+    connection = sqlite3.connect(f"file:{catalog_db}?mode=ro", uri=True)
+    try:
+        return {
+            table: connection.execute(f"SELECT COUNT(*) FROM {table} WHERE session_id = ?", (str(session_id),)).fetchone()[0]
+            for table in ("live_session_input_receipts", "live_session_input_attachments")
+        }
+    finally:
+        connection.close()
+
+
 async def _search_hits(search: CatalogClient, query: str) -> int:
     result = await search.call(
         "search.query.v2",
@@ -356,9 +369,21 @@ async def test_export_then_delete_session_then_account_empties_every_tier(tmp_pa
         assert await _search_hits(search, "needle-victim") == 0
         assert await _search_hits(search, "needle-keeper") == 1
         assert await _embedded_sessions(search, search_db) == {str(keeper)}
+        # What the user sent to the deleted session is gone, and a new export cannot bring it back.
+        catalog_db = catalog_root / "live.db"
+        assert _sent_rows(catalog_db, victim) == {"live_session_input_receipts": 0, "live_session_input_attachments": 0}
+        assert _sent_rows(catalog_db, keeper) == {"live_session_input_receipts": 1, "live_session_input_attachments": 1}
+        after = data_export.start_export(OWNER)
+        after_done = await _wait_for_export(OWNER, after.export_id)
+        assert after_done.state == "ready", after_done.error
+        with zipfile.ZipFile(data_export.export_file(OWNER, after.export_id)) as archive:
+            names = set(archive.namelist())
+            assert not [n for n in names if n.startswith(f"sessions/{victim}/")]
+            assert f"sessions/{keeper}/inputs.jsonl" in names
+            assert f"web-sent {victim}".encode() not in b"".join(archive.read(n) for n in names if not n.endswith("/"))
         assert not (tier.attachment_root / str(victim)).exists() or not list((tier.attachment_root / str(victim)).iterdir())
         assert tier.counts()["sessions"] == 1 and tier.counts()["events"] == 1
-        assert data_export.delete_all_exports(OWNER) == 1  # the route does this; the zip held the victim
+        assert data_export.delete_all_exports(OWNER) == 2  # the route does this; the first zip held the victim
         assert data_export.export_file(OWNER, started.export_id) is None
 
         # 3. Delete the account: nothing is left anywhere.
@@ -369,6 +394,7 @@ async def test_export_then_delete_session_then_account_empties_every_tier(tmp_pa
             assert key == "sent" or not path.exists(), key
         assert await _search_hits(search, "needle") == 0
         assert await _embedded_sessions(search, search_db) == set()
+        assert _sent_rows(catalog_db, keeper) == {"live_session_input_receipts": 0, "live_session_input_attachments": 0}
         assert tier.counts() == {"sessions": 0, "events": 0, "source_lines": 0, "archive_chunks": 0, "media_objects": 0, "media_refs": 0}
         assert not (tier.archive_root / "tenants").exists()
         assert list(tier.attachment_root.iterdir()) == []
