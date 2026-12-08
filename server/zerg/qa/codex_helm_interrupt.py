@@ -212,7 +212,7 @@ def _probe_engine_build_identity(engine: Path, request_sha: str, secrets: tuple[
             isinstance(identity.get(key), str) and bool(identity[key].strip())
             for key in ("version", "commit", "commit_short", "built_at", "channel")
         )
-        and identity.get("channel") in {"dev", "release"}
+        and identity.get("channel") in {"dev", "main", "release"}
         and isinstance(identity.get("dirty"), bool)
         and _FULL_GIT_SHA.fullmatch(str(identity.get("commit") or ""))
         and _SHORT_GIT_SHA.fullmatch(str(identity.get("commit_short") or ""))
