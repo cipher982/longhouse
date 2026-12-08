@@ -291,23 +291,63 @@ def readable(base_url: str, token: str, session_id: str) -> bool:
     )
 
 
-def mark_readable(base_url: str, token: str, session_ids: set[str], confirmed: set[str]) -> float | None:
-    """Add newly readable sessions to `confirmed`; once every one is, the
-    monotonic time the last of them was confirmed, else None.
+class RecentReadability:
+    """Asks for each recent session by id, off the main poll, until all are open-able.
 
-    A session stays readable once it is, so each poll asks only about the
-    ones not yet confirmed, and the poll gets cheaper as the import advances.
-    Timing the confirming request, not the end of the poll, keeps a slow poll
-    of hundreds of sessions out of the measurement.
+    One sequential pass over 288 not-yet-shipped sessions through Cloudflare took
+    76 s on 2026-12-08 and held the main poll, so the first timeline read 77 s
+    when it was there within seconds. Probes now run on their own thread, a pool
+    at a time, and each session is stamped with the time the request that
+    confirmed it returned. A session stays readable once it is, so each pass asks
+    only about the ones not yet confirmed.
     """
-    last = None
-    for session_id in session_ids - confirmed:
-        if readable(base_url, token, session_id):
-            confirmed.add(session_id)
-            last = time.monotonic()
-    if not session_ids <= confirmed:
-        return None
-    return last if last is not None else time.monotonic()
+
+    WORKERS = 16
+
+    def __init__(self, base_url: str, token: str) -> None:
+        self._base_url = base_url
+        self._token = token
+        self._lock = threading.Lock()
+        self._session_ids: set[str] = set()
+        self._confirmed: dict[str, float] = {}
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="recent-readability", daemon=True)
+        self._thread.start()
+
+    def track(self, session_ids: set[str]) -> None:
+        with self._lock:
+            self._session_ids = set(session_ids)
+
+    def confirmed(self) -> set[str]:
+        with self._lock:
+            return set(self._confirmed)
+
+    def all_confirmed_at(self, session_ids: set[str]) -> float | None:
+        """When the last of `session_ids` was confirmed, once every one is."""
+        with self._lock:
+            if not session_ids or not session_ids <= self._confirmed.keys():
+                return None
+            return max(self._confirmed[session_id] for session_id in session_ids)
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=30)
+
+    def _probe(self, session_id: str) -> tuple[str, float | None]:
+        return session_id, time.monotonic() if readable(self._base_url, self._token, session_id) else None
+
+    def _run(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=self.WORKERS) as pool:
+            while not self._stop.is_set():
+                with self._lock:
+                    pending = sorted(self._session_ids - self._confirmed.keys())
+                for session_id, confirmed_at in pool.map(self._probe, pending):
+                    if confirmed_at is not None:
+                        with self._lock:
+                            self._confirmed[session_id] = confirmed_at
+                self._stop.wait(1.0)
 
 
 def container_anon_bytes(container: str) -> int | None:
@@ -734,6 +774,7 @@ def main() -> int:
         status_path = home / ".longhouse" / "agent" / "engine-status.json"
         ack_samples: list[tuple[float, int]] = []
         scheduler_samples: list[dict[str, int]] = []
+        recent_probe = RecentReadability(base_url, token) if recent_ids and not args.seed_data else None
         recent_readable: set[str] = set()
         recent_session_ids: set[str] = set()
         recent_progress: list[list[float]] = []
@@ -773,9 +814,11 @@ def main() -> int:
             # they were open-able. Imported Claude transcripts keep their UUID.
             recent_session_ids = {visible.get(provider_id, provider_id) for provider_id in recent_ids}
             all_session_ids = {visible[provider_id] for provider_id in all_ids if provider_id in visible}
-            if recent is None and recent_ids:
-                confirmed_at = mark_readable(base_url, token, recent_session_ids, recent_readable)
-                if confirmed_at is not None and len(recent_session_ids) == len(recent_ids):
+            if recent_probe is not None:
+                recent_probe.track(recent_session_ids)
+                recent_readable = recent_probe.confirmed() & recent_session_ids
+                confirmed_at = recent_probe.all_confirmed_at(recent_session_ids)
+                if recent is None and confirmed_at is not None and len(recent_session_ids) == len(recent_ids):
                     recent = round(confirmed_at - import_started, 3)
             visible_recent = sum(1 for provider_id in recent_ids if provider_id in visible)
             if recent_ids and (not recent_progress or recent_progress[-1][1:] != [visible_recent, len(recent_readable)]):
@@ -790,6 +833,8 @@ def main() -> int:
             if complete is not None and (recent is not None or not recent_ids or time.monotonic() - import_started > complete + RECENT_AFTER_COMPLETE_SECONDS):
                 break
             time.sleep(1)
+        if recent_probe is not None:
+            recent_probe.stop()
         if recent_progress:
             step = max(1, len(recent_progress) // 30)
             result["recent_progress"] = recent_progress[::step] + recent_progress[-1:]
