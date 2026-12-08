@@ -64,11 +64,20 @@ const distAssetsDir = path.join(distDir, 'assets');
 // No dependency added since the last re-measure. Same margin rule:
 // jsTotalGzip 524.0 + 16.6 = 540.6 -> 545 KiB; totalGzip 587.0 + 16.6 =
 // 603.6 -> 605 KiB.
+//
+// Re-measured 2026-12-08 (CI run 48092681422, 65ef9fef5): 539.7 KiB JS total
+// gzip (+15.7 KiB since 2026-12-06), 148.9 KiB entry JS (+0.7 KiB), 66.0 KiB
+// CSS (+3.0 KiB), 605.7 KiB combined (+18.7 KiB, 0.7 KiB over the 605 KiB
+// cap). Last green run 48088031015 (4582b9db7) read 604.8 combined; the
+// reply-image viewer (0c5445af3) added 0.9. No web/package.json or bun.lock
+// change since the last re-measure; growth is feature code across 52 web
+// commits. Same margin rule: jsTotalGzip 539.7 + 16.6 = 556.3 -> 560 KiB;
+// totalGzip 605.7 + 16.6 = 622.3 -> 625 KiB.
 const budgets = {
-  jsTotalGzip: 545 * 1024,
+  jsTotalGzip: 560 * 1024,
   entryGzip: 160 * 1024,
   cssTotalGzip: 70 * 1024,
-  totalGzip: 605 * 1024,
+  totalGzip: 625 * 1024,
   largestJsGzip: 280 * 1024,
 };
 
