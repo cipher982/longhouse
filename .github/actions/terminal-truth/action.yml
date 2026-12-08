@@ -127,6 +127,10 @@ runs:
 
     - name: Setup uv
       uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      with:
+        # An explicit version is found in the runner's tool cache. Without one, setup-uv first asks
+        # raw.githubusercontent.com for the latest, and a failed fetch failed the 2026-12-08 nightly before any cell ran.
+        version: "0.13.13"
 
     - name: Setup Node
       uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
