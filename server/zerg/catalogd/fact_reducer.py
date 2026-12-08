@@ -475,7 +475,7 @@ def read_registry_lifecycle_heads(
     instead of by session age.
     """
 
-    members: dict[str, dict[tuple[str, str], tuple[set[str], set[str]]]] = {}
+    members: dict[str, dict[str, tuple[set[str], set[str]]]] = {}
     for session_id, heads in heads_by_session.items():
         for head in heads:
             if head.get("family") != "delegation":
@@ -487,9 +487,9 @@ def read_registry_lifecycle_heads(
             run_id = str(head.get("source_epoch") or "")
             if not isinstance(value, dict) or not run_id:
                 continue
-            ids, tool_ids = members.setdefault(session_id, {}).setdefault((str(head["source"]), run_id), (set(), set()))
+            ids, tool_ids = members.setdefault(session_id, {}).setdefault(run_id, (set(), set()))
             for item in [*(value.get("items") or []), *(value.get("recent_items") or [])]:
-                if not isinstance(item, dict) or item.get("kind") != "subagent":
+                if not isinstance(item, dict) or item.get("kind") not in {"subagent", "other"}:
                     continue
                 if isinstance(item.get("id"), str) and item["id"]:
                     ids.add(item["id"])
@@ -506,7 +506,7 @@ def read_registry_lifecycle_heads(
     ).mappings()
     for row in rows:
         session_id = str(row["session_id"])
-        coordinate = members.get(session_id, {}).get((str(row["source"]), str(row["source_epoch"])))
+        coordinate = members.get(session_id, {}).get(str(row["source_epoch"]))
         if coordinate is None:
             continue
         try:

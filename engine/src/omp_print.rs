@@ -711,6 +711,7 @@ fn async_work_placeholder_item() -> PendingItem {
         kind: "other".to_string(),
         status: "running".to_string(),
         description: Some("OMP reports pending asynchronous work".to_string()),
+        ..Default::default()
     }
 }
 fn should_replace_async_placeholder(
@@ -3132,6 +3133,7 @@ fn omp_pending_item(
             kind: normalized.kind.to_string(),
             status: normalized.status.to_string(),
             description,
+            ..Default::default()
         },
         normalized.running,
     ))
@@ -4621,12 +4623,14 @@ mod tests {
             kind: "shell".to_string(),
             status: "running".to_string(),
             description: Some("first background command".to_string()),
+            ..Default::default()
         };
         let job2 = PendingItem {
             id: "job-2".to_string(),
             kind: "shell".to_string(),
             status: "running".to_string(),
             description: Some("second background command".to_string()),
+            ..Default::default()
         };
         let updates = vec![(job1.clone(), true), (job2.clone(), true)];
 

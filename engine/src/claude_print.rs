@@ -11,7 +11,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -1279,6 +1279,7 @@ async fn monitor_recovered_claude_claim(
     let mut pending_bytes = Vec::new();
     let mut observed_run = invocation.latest_turn().run_id;
     let mut last_trigger = json!({"kind": "unknown", "task_ids": [], "summary": ""});
+    let mut last_progress_post: Option<Instant> = None;
 
     loop {
         if invocation.state() == InvocationState::Closed {
@@ -1350,7 +1351,8 @@ async fn monitor_recovered_claude_claim(
                 stream.begin_turn();
             }
             stream.observe(&event);
-            let is_result = event.get("type").and_then(Value::as_str) == Some("result");
+            let is_result = !has_parent_tool_use_id(&event)
+                && event.get("type").and_then(Value::as_str) == Some("result");
             if is_response_start(&event) && invocation.state() == InvocationState::Parked {
                 stream.begin_turn();
                 if let Some(wake) = invocation.response_started(last_trigger.clone()) {
@@ -1370,7 +1372,7 @@ async fn monitor_recovered_claude_claim(
                 last_trigger = trigger;
             }
             if let Some(update) = registry_update(&event) {
-                apply_registry_update(&invocation, &sink, update).await;
+                apply_registry_update(&invocation, &sink, update, &mut last_progress_post).await;
             }
             if let Some((binding, event)) = invocation.route_stream_event(sequence, event) {
                 sink.for_binding(&binding)
@@ -1618,6 +1620,7 @@ async fn monitor_claude_print(
     let mut pending_bytes = Vec::new();
     let mut stream = StreamProgress::default();
     let mut last_trigger = json!({"kind": "unknown", "task_ids": [], "summary": ""});
+    let mut last_progress_post: Option<Instant> = None;
     let mut observed_run = invocation.latest_turn().run_id;
 
     loop {
@@ -1721,7 +1724,7 @@ async fn monitor_claude_print(
             }
             if let Some(update) = registry_update(&event) {
                 flush_batched_stream_events(&sink, &mut batched_stream_events).await;
-                apply_registry_update(&invocation, &sink, update).await;
+                apply_registry_update(&invocation, &sink, update, &mut last_progress_post).await;
             }
 
             if let Some((binding, event)) = invocation.route_stream_event(sequence, event) {
@@ -2315,7 +2318,17 @@ fn claude_phase_from_event(event: &Value) -> Option<(&'static str, Option<String
 
 enum RegistryUpdate {
     Snapshot(Vec<PendingItem>, Vec<PendingItem>),
-    Item(PendingItem, bool),
+    Item {
+        item: PendingItem,
+        pending: bool,
+        only_if_tracked: bool,
+    },
+    Progress {
+        id: String,
+        parent_tool_call_id: Option<String>,
+        agent_type: Option<String>,
+        progress: Value,
+    },
 }
 
 fn is_response_start(event: &Value) -> bool {
@@ -2374,6 +2387,8 @@ fn provider_busy_report(event: &Value) -> Option<bool> {
     }
 }
 
+const TASK_PROGRESS_POST_INTERVAL: Duration = Duration::from_millis(1500);
+
 /// Mirror Claude's background-task registry. The pending list is shown to the
 /// user and holds the invocation open; draining it never closes the process
 /// (Claude is self-starting, so it is about to read what finished).
@@ -2381,17 +2396,64 @@ async fn apply_registry_update(
     invocation: &ConsoleInvocation,
     sink: &ClaudePrintSink,
     update: RegistryUpdate,
+    last_progress_post: &mut Option<Instant>,
 ) {
-    let (changed, _) = match update {
-        RegistryUpdate::Snapshot(items, recent) => invocation.replace_pending(items, recent),
-        RegistryUpdate::Item(item, pending) => invocation.update_pending_item(item, pending),
-    };
-    if changed {
-        let _ = invocation.persist_pending_claim();
-        if let Some((binding, snapshot)) = invocation.delegation_snapshot() {
-            sink.for_binding(&binding)
-                .post_delegation_snapshot(snapshot)
-                .await;
+    match update {
+        RegistryUpdate::Progress {
+            id,
+            parent_tool_call_id,
+            agent_type,
+            progress,
+        } => {
+            let changed =
+                invocation.update_pending_progress(&id, parent_tool_call_id, agent_type, progress);
+            if !changed {
+                return;
+            }
+            let now = Instant::now();
+            if last_progress_post
+                .is_some_and(|last| now.duration_since(last) < TASK_PROGRESS_POST_INTERVAL)
+            {
+                return;
+            }
+            *last_progress_post = Some(now);
+            if let Some((binding, snapshot)) = invocation.delegation_snapshot() {
+                sink.for_binding(&binding)
+                    .post_delegation_snapshot(snapshot)
+                    .await;
+            }
+        }
+        RegistryUpdate::Snapshot(items, recent) => {
+            let (changed, _) = invocation.replace_pending(items, recent);
+            if changed {
+                *last_progress_post = Some(Instant::now());
+                let _ = invocation.persist_pending_claim();
+                if let Some((binding, snapshot)) = invocation.delegation_snapshot() {
+                    sink.for_binding(&binding)
+                        .post_delegation_snapshot(snapshot)
+                        .await;
+                }
+            }
+        }
+        RegistryUpdate::Item {
+            item,
+            pending,
+            only_if_tracked,
+        } => {
+            let (changed, _) = if !pending && only_if_tracked {
+                invocation.retire_pending_item_if_tracked(item)
+            } else {
+                invocation.update_pending_item(item, pending)
+            };
+            if changed {
+                *last_progress_post = Some(Instant::now());
+                let _ = invocation.persist_pending_claim();
+                if let Some((binding, snapshot)) = invocation.delegation_snapshot() {
+                    sink.for_binding(&binding)
+                        .post_delegation_snapshot(snapshot)
+                        .await;
+                }
+            }
         }
     }
 }
@@ -2415,20 +2477,99 @@ fn registry_update(event: &Value) -> Option<RegistryUpdate> {
         }
         return Some(RegistryUpdate::Snapshot(pending, recent));
     }
-    let task_event = subtype
-        .or(kind)
-        .filter(|kind| matches!(*kind, "task_started" | "task_updated" | "task_notification"))?;
+    let task_event = subtype.or(kind).filter(|kind| {
+        matches!(
+            *kind,
+            "task_started" | "task_progress" | "task_updated" | "task_notification"
+        )
+    })?;
     let task = event.get("task").unwrap_or(event);
+    if task_event == "task_progress" {
+        let id = task_str(task, &["id", "task_id"])?;
+        let parent_tool_call_id = task_str(task, &["tool_use_id", "parent_tool_call_id"]);
+        let agent_type = task_str(task, &["subagent_type", "agent_type"]);
+        let last_intent = task_str(task, &["description", "summary"]);
+        let current_tool = task_str(task, &["last_tool_name", "current_tool"]);
+        let usage = task.get("usage").and_then(Value::as_object);
+        let tokens = usage
+            .and_then(|u| u.get("total_tokens"))
+            .and_then(Value::as_u64);
+        let tool_count = usage
+            .and_then(|u| u.get("tool_uses"))
+            .and_then(Value::as_u64);
+        let duration_ms = usage
+            .and_then(|u| u.get("duration_ms"))
+            .and_then(Value::as_u64);
+        let mut progress = serde_json::Map::new();
+        progress.insert(
+            "observed_at".to_string(),
+            Value::String(Utc::now().to_rfc3339()),
+        );
+        progress.insert("status".to_string(), Value::String("running".to_string()));
+        if let Some(intent) = last_intent {
+            progress.insert("last_intent".to_string(), Value::String(intent));
+        }
+        if let Some(tool) = current_tool {
+            progress.insert("current_tool".to_string(), Value::String(tool));
+        }
+        if let Some(tokens) = tokens {
+            progress.insert("tokens".to_string(), Value::from(tokens));
+        }
+        if let Some(tool_count) = tool_count {
+            progress.insert("tool_count".to_string(), Value::from(tool_count));
+        }
+        if let Some(duration_ms) = duration_ms {
+            progress.insert("duration_ms".to_string(), Value::from(duration_ms));
+        }
+        return Some(RegistryUpdate::Progress {
+            id,
+            parent_tool_call_id,
+            agent_type,
+            progress: Value::Object(progress),
+        });
+    }
+    if task_event == "task_started"
+        && task.get("is_backgrounded").and_then(Value::as_bool) == Some(false)
+    {
+        return None;
+    }
+    if task_event == "task_updated"
+        && task
+            .get("status")
+            .or_else(|| task.pointer("/patch/status"))
+            .and_then(Value::as_str)
+            .is_none()
+    {
+        return None;
+    }
     let fallback = match task_event {
         "task_started" => Some("running"),
         "task_notification" => Some("completed"),
         _ => None,
     };
     let item = pending_item(task, fallback)?;
-    Some(RegistryUpdate::Item(
-        item.clone(),
-        is_pending_status(&item.status),
-    ))
+    let pending = is_pending_status(&item.status);
+    let owned_by_subagent = task.get("owned_by_subagent").and_then(Value::as_bool) == Some(true);
+    let only_if_tracked = !pending && (owned_by_subagent || task_event == "task_updated");
+    Some(RegistryUpdate::Item {
+        item,
+        pending,
+        only_if_tracked,
+    })
+}
+
+fn task_str(task: &Value, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(value) = task
+            .get(*key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            return Some(value.to_string());
+        }
+    }
+    None
 }
 
 fn pending_item(task: &Value, fallback_status: Option<&str>) -> Option<PendingItem> {
@@ -2440,29 +2581,39 @@ fn pending_item(task: &Value, fallback_status: Option<&str>) -> Option<PendingIt
         .to_string();
     let status = task
         .get("status")
+        .or_else(|| task.pointer("/patch/status"))
         .and_then(Value::as_str)
         .or(fallback_status)
         .unwrap_or("running")
         .to_ascii_lowercase();
     let kind = normalize_task_kind(
         task.get("kind")
-            .or_else(|| task.get("type"))
             .or_else(|| task.get("task_type"))
+            .or_else(|| {
+                task.get("type")
+                    .filter(|value| value.as_str() != Some("system"))
+            })
             .and_then(Value::as_str)
             .unwrap_or("other"),
     );
-    let description = task
-        .get("description")
-        .or_else(|| task.get("summary"))
-        .or_else(|| task.get("subject"))
-        .or_else(|| task.get("name"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let description = task_str(task, &["description", "summary", "subject", "name"]);
+    let parent_tool_call_id = task_str(task, &["tool_use_id", "parent_tool_call_id"]);
+    let agent_type = task_str(task, &["subagent_type", "agent_type"]);
+    let parent_agent_id = task_str(task, &["parent_task_id", "parent_agent_id"]);
+    let spawn_depth = task
+        .get("spawn_depth")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
     Some(PendingItem {
         id,
         kind,
         status,
         description,
+        parent_tool_call_id,
+        agent_type,
+        parent_agent_id,
+        spawn_depth,
+        native_progress: None,
     })
 }
 
@@ -2474,10 +2625,19 @@ fn is_pending_status(status: &str) -> bool {
 }
 
 fn normalize_task_kind(kind: &str) -> String {
-    match kind.to_ascii_lowercase().as_str() {
-        "monitor" | "watch" => "monitor".to_string(),
-        "bash" | "shell" | "command" => "shell".to_string(),
-        "agent" | "subagent" | "task" => "subagent".to_string(),
+    match kind
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "_")
+        .as_str()
+    {
+        "monitor" | "watch" | "monitor_task" => "monitor".to_string(),
+        "bash" | "shell" | "command" | "local_bash" | "local_shell" => "shell".to_string(),
+        "agent" | "subagent" | "task" | "local_agent" | "remote_agent" => "subagent".to_string(),
+        "teammate" | "in_process_teammate" => "teammate".to_string(),
+        "workflow" => "workflow".to_string(),
+        "cloud_session" => "cloud_session".to_string(),
+        "mcp_task" => "mcp_task".to_string(),
         "cron" | "schedule" | "scheduled" => "scheduled".to_string(),
         _ => "other".to_string(),
     }
@@ -2494,8 +2654,11 @@ fn task_trigger(event: &Value) -> Option<Value> {
     let task = event.get("task").unwrap_or(event);
     let kind = normalize_task_kind(
         task.get("kind")
-            .or_else(|| task.get("type"))
             .or_else(|| task.get("task_type"))
+            .or_else(|| {
+                task.get("type")
+                    .filter(|value| value.as_str() != Some("system"))
+            })
             .and_then(Value::as_str)
             .unwrap_or("other"),
     );
@@ -4879,5 +5042,151 @@ for _ in sys.stdin:
                     .any(|slot| slot.session_id == session_id && slot.run_id == successor_run_id));
             });
         });
+    }
+
+    #[test]
+    fn claude_console_stream_json_background_tasks_preserve_kind_progress_and_retire() {
+        assert_eq!(normalize_task_kind("local_agent"), "subagent");
+        assert_eq!(normalize_task_kind("remote_agent"), "subagent");
+        assert_eq!(normalize_task_kind("local_bash"), "shell");
+        assert_eq!(normalize_task_kind("in_process_teammate"), "teammate");
+
+        // Foreground bash inside a subagent must NOT enter pending background work.
+        let fg_bash = json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "bfg123",
+            "owned_by_subagent": true,
+            "is_backgrounded": false,
+            "parent_task_id": "a0f81ee611cd93c2f",
+            "task_type": "local_bash",
+            "description": "Read repo status"
+        });
+        assert!(registry_update(&fg_bash).is_none());
+
+        // Depth-1 background local_agent carries tool_use_id, subagent_type, spawn_depth.
+        let started = json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "a0f81ee611cd93c2f",
+            "tool_use_id": "toolu_01EvUGLSn8UJQGTCuWUoBzWt",
+            "description": "Security review",
+            "subagent_type": "general-purpose",
+            "is_backgrounded": true,
+            "spawn_depth": 1,
+            "task_type": "local_agent"
+        });
+        let Some(RegistryUpdate::Item { item, pending, .. }) = registry_update(&started) else {
+            panic!("expected Item update for task_started");
+        };
+        assert!(pending);
+        assert_eq!(item.kind, "subagent");
+        assert_eq!(
+            item.parent_tool_call_id.as_deref(),
+            Some("toolu_01EvUGLSn8UJQGTCuWUoBzWt")
+        );
+        assert_eq!(item.agent_type.as_deref(), Some("general-purpose"));
+        assert_eq!(item.spawn_depth, Some(1));
+
+        // Depth-2 agent carries parent_task_id and spawn_depth=2.
+        let nested = json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "af23443369ab8198b",
+            "tool_use_id": "toolu_0157mrLtZcm4KmSyizPx2E7r",
+            "description": "Secrets scan",
+            "subagent_type": "general-purpose",
+            "is_backgrounded": true,
+            "spawn_depth": 2,
+            "parent_task_id": "a0f81ee611cd93c2f",
+            "task_type": "local_agent"
+        });
+        let Some(RegistryUpdate::Item {
+            item: nested_item, ..
+        }) = registry_update(&nested)
+        else {
+            panic!("expected Item update for nested task_started");
+        };
+        assert_eq!(nested_item.kind, "subagent");
+        assert_eq!(
+            nested_item.parent_agent_id.as_deref(),
+            Some("a0f81ee611cd93c2f")
+        );
+        assert_eq!(nested_item.spawn_depth, Some(2));
+
+        // task_progress maps into Progress with tokens, tool_count, current_tool, last_intent.
+        let progress_ev = json!({
+            "type": "system",
+            "subtype": "task_progress",
+            "task_id": "a0f81ee611cd93c2f",
+            "tool_use_id": "toolu_01EvUGLSn8UJQGTCuWUoBzWt",
+            "description": "Reading SECURITY.md",
+            "subagent_type": "general-purpose",
+            "last_tool_name": "Read",
+            "usage": {"total_tokens": 31624, "tool_uses": 3, "duration_ms": 5746}
+        });
+        let Some(RegistryUpdate::Progress {
+            id,
+            parent_tool_call_id,
+            progress,
+            ..
+        }) = registry_update(&progress_ev)
+        else {
+            panic!("expected Progress update for task_progress");
+        };
+        assert_eq!(id, "a0f81ee611cd93c2f");
+        assert_eq!(
+            parent_tool_call_id.as_deref(),
+            Some("toolu_01EvUGLSn8UJQGTCuWUoBzWt")
+        );
+        assert_eq!(progress["last_intent"], "Reading SECURITY.md");
+        assert_eq!(progress["current_tool"], "Read");
+        assert_eq!(progress["tokens"], 31624);
+        assert_eq!(progress["tool_count"], 3);
+        assert_eq!(progress["duration_ms"], 5746);
+
+        // task_updated reads patch.status == "completed" instead of defaulting to "running".
+        let updated_done = json!({
+            "type": "system",
+            "subtype": "task_updated",
+            "task_id": "af23443369ab8198b",
+            "patch": {"status": "completed", "end_time": 1796686751568_u64}
+        });
+        let Some(RegistryUpdate::Item {
+            item: done_item,
+            pending: done_pending,
+            only_if_tracked,
+        }) = registry_update(&updated_done)
+        else {
+            panic!("expected Item update for task_updated");
+        };
+        assert!(!done_pending);
+        assert!(only_if_tracked);
+        assert_eq!(done_item.status, "completed");
+
+        // background_tasks_changed preserves tool_use_id, spawn_depth, and native_progress across replacement.
+        let mut fresh_from_bg = pending_item(
+            &json!({
+                "task_id": "a0f81ee611cd93c2f",
+                "task_type": "local_agent",
+                "subagent_type": "general-purpose",
+                "description": "Security review"
+            }),
+            None,
+        )
+        .unwrap();
+        let mut prior = item.clone();
+        prior.native_progress = Some(progress);
+        fresh_from_bg.merge_from(&prior);
+        assert_eq!(fresh_from_bg.kind, "subagent");
+        assert_eq!(
+            fresh_from_bg.parent_tool_call_id.as_deref(),
+            Some("toolu_01EvUGLSn8UJQGTCuWUoBzWt")
+        );
+        assert_eq!(fresh_from_bg.spawn_depth, Some(1));
+        assert_eq!(
+            fresh_from_bg.native_progress.as_ref().unwrap()["last_intent"],
+            "Reading SECURITY.md"
+        );
     }
 }

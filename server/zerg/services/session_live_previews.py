@@ -398,6 +398,8 @@ def reasoning_step(event: Any) -> tuple[str, str | None, bool, int | None] | Non
     )
     seq = _coerce_seq(payload.get("seq"))
     if provider == "claude" and source == "claude_print" and progress_kind == "claude_print_stream" and raw.get("type") == "stream_event":
+        if raw.get("parent_tool_use_id") is not None:
+            return None
         inner = raw.get("event")
         if not isinstance(inner, dict):
             return None
@@ -427,6 +429,8 @@ def _claude_print_item_candidate(event: Any, payload: dict[str, Any], *, observa
 
     raw = payload.get("event")
     if not isinstance(raw, dict) or event.session_id is None:
+        return None
+    if raw.get("parent_tool_use_id") is not None:
         return None
     raw_type = raw.get("type")
     seq = _coerce_seq(payload.get("seq"))

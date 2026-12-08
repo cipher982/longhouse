@@ -538,6 +538,8 @@ export interface AgentEventTurnEnd {
   /** Codex and Claude report how the turn ended. */
   outcome?: "completed" | "aborted" | "interrupted" | "error" | (string & {});
   stop_hook_summary?: string | null;
+  /** Signal source that closed the turn (e.g. turn_duration, stop_hook_summary). */
+  source?: string | null;
   /** Background agents still running when this turn ended, when reported. */
   pending_background_agents?: number | null;
 }

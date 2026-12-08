@@ -2151,6 +2151,7 @@ mod tests {
                     kind: "monitor".to_string(),
                     status: "running".to_string(),
                     description: Some("watch files".to_string()),
+                    ..Default::default()
                 };
                 registry
                     .record_invocation_pending_items(&run_id, vec![pending.clone()])

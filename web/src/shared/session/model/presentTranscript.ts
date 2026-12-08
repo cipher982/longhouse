@@ -289,6 +289,11 @@ export function formatTurnEndPresentation(
 
   const verb = failed ? "Failed after" : stopped ? "Interrupted after" : "Worked for";
   const hook = turnEnd.stop_hook_summary?.trim();
+  const omitZeroStopHookDuration =
+    turnEnd.duration_ms <= 0 && turnEnd.source === "stop_hook_summary";
+  const durationLabel = omitZeroStopHookDuration
+    ? ""
+    : `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`;
 
   if (pendingAgents !== null) {
     const endedLabel = doneAt(turnEnd.ended_at, "Turn ended", clock);
@@ -297,17 +302,21 @@ export function formatTurnEndPresentation(
     if (hook) parts.push(hook);
     return {
       tone: "pending",
-      label: `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`,
+      label: durationLabel,
       doneAt: parts.join(" · "),
       pendingAgents,
     };
   }
 
-  const timeVerb = failed ? "error" : stopped ? "stopped" : (clock.completedVerb ?? "done");
+  const timeVerb = failed
+    ? "error"
+    : stopped
+      ? "stopped"
+      : (clock.completedVerb ?? (omitZeroStopHookDuration ? "Turn finished" : "done"));
   const base = doneAt(turnEnd.ended_at, timeVerb, clock);
   return {
     tone: failed ? "error" : stopped ? "stopped" : "completed",
-    label: `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`,
+    label: durationLabel,
     doneAt: hook ? `${base} · ${hook}` : base,
     pendingAgents: null,
   };

@@ -765,6 +765,7 @@ fn pending_command_items(projection: &AppServerProjection, response: &Value) -> 
                 kind: "shell".to_string(),
                 status: "running".to_string(),
                 description: Some(command.clone()),
+                ..Default::default()
             },
         );
     }
@@ -784,6 +785,7 @@ fn pending_command_items(projection: &AppServerProjection, response: &Value) -> 
                     kind: "shell".to_string(),
                     status: "running".to_string(),
                     description: Some(command.to_string()),
+                    ..Default::default()
                 },
             );
         }
@@ -2290,6 +2292,7 @@ fn settle_codex_restart_claim(
                     kind: "invocation".to_string(),
                     status: "stopped".to_string(),
                     description: Some("Codex app-server invocation".to_string()),
+                    ..Default::default()
                 });
             }
             match crate::console_lifecycle::publish_invocation_closed(
@@ -2747,6 +2750,7 @@ async fn run_codex_invocation(
                 kind: "shell".to_string(),
                 status: "running".to_string(),
                 description: Some(command.clone()),
+                ..Default::default()
             })
             .collect::<Vec<_>>();
         let terminal_response = rpc
@@ -2976,6 +2980,7 @@ async fn trigger_codex_wake(
                 kind: "shell".to_string(),
                 status: completion.status,
                 description: Some(completion.command),
+                ..Default::default()
             },
             false,
         );

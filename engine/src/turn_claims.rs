@@ -1476,6 +1476,7 @@ mod tests {
                     kind: "monitor".to_string(),
                     status: "running".to_string(),
                     description: Some("watch files".to_string()),
+                    ..Default::default()
                 }],
             )
             .unwrap();

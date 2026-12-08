@@ -180,6 +180,18 @@ def detect_workspace_anomalies(workspace: Mapping[str, Any]) -> list[str]:
     ):
         found.append("legacy_delegation_noun")
 
+    # Claude Console emits local_agent / local_bash / monitor / workflow; seeing
+    # untyped `other` items on a live claude_console delegation means task_type
+    # normalization or cross-source hook enrichment regressed.
+    provider = str(session.get("provider") or "").strip().lower()
+    if (
+        provider == "claude"
+        and delegation.get("source") == "claude_console"
+        and delegation.get("state") == "pending"
+        and any(isinstance(it, Mapping) and not it.get("internal") and it.get("kind") == "other" for it in active_items)
+    ):
+        found.append("delegation_untyped_console_items")
+
     return found
 
 

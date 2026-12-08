@@ -172,12 +172,22 @@ pub struct TurnBinding {
     pub origin: TurnOrigin,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PendingItem {
     pub id: String,
     pub kind: String,
     pub status: String,
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_depth: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_progress: Option<Value>,
 }
 
 impl PendingItem {
@@ -190,7 +200,46 @@ impl PendingItem {
         if let Some(description) = &self.description {
             value["description"] = Value::String(description.clone());
         }
+        if let Some(parent_tool_call_id) = &self.parent_tool_call_id {
+            value["parent_tool_call_id"] = Value::String(parent_tool_call_id.clone());
+        }
+        if let Some(agent_type) = &self.agent_type {
+            value["agent_type"] = Value::String(agent_type.clone());
+        }
+        if let Some(parent_agent_id) = &self.parent_agent_id {
+            value["parent_agent_id"] = Value::String(parent_agent_id.clone());
+        }
+        if let Some(spawn_depth) = self.spawn_depth {
+            value["spawn_depth"] = Value::from(spawn_depth);
+        }
+        if let Some(native_progress) = &self.native_progress {
+            value["native_progress"] = native_progress.clone();
+        }
         value
+    }
+
+    pub fn merge_from(&mut self, previous: &PendingItem) {
+        if self.kind == "other" && previous.kind != "other" {
+            self.kind = previous.kind.clone();
+        }
+        if self.description.is_none() {
+            self.description = previous.description.clone();
+        }
+        if self.parent_tool_call_id.is_none() {
+            self.parent_tool_call_id = previous.parent_tool_call_id.clone();
+        }
+        if self.agent_type.is_none() {
+            self.agent_type = previous.agent_type.clone();
+        }
+        if self.parent_agent_id.is_none() {
+            self.parent_agent_id = previous.parent_agent_id.clone();
+        }
+        if self.spawn_depth.is_none() {
+            self.spawn_depth = previous.spawn_depth;
+        }
+        if self.native_progress.is_none() {
+            self.native_progress = previous.native_progress.clone();
+        }
     }
 }
 
@@ -864,12 +913,28 @@ impl ConsoleInvocation {
             return (false, false);
         }
         let mut pending = BTreeMap::new();
-        for item in items {
+        for mut item in items {
+            if let Some(previous) = state.pending.get(&item.id) {
+                item.merge_from(previous);
+            }
             pending.insert(item.id.clone(), item);
         }
-        let changed = pending != state.pending || recent_items != state.recent_items;
+        let merged_recent: Vec<PendingItem> = recent_items
+            .into_iter()
+            .map(|mut item| {
+                if let Some(previous) = state
+                    .pending
+                    .get(&item.id)
+                    .or_else(|| state.recent_items.iter().find(|r| r.id == item.id))
+                {
+                    item.merge_from(previous);
+                }
+                item
+            })
+            .collect();
+        let changed = pending != state.pending || merged_recent != state.recent_items;
         state.pending = pending;
-        state.recent_items = recent_items;
+        state.recent_items = merged_recent;
         let close = settle_drained_pending(&mut state);
         (changed, close)
     }
@@ -912,6 +977,60 @@ impl ConsoleInvocation {
         let changed = update_pending_item(&mut state, item, is_pending);
         let close = settle_drained_pending(&mut state);
         (changed, close)
+    }
+
+    pub fn retire_pending_item_if_tracked(&self, item: PendingItem) -> (bool, bool) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if state.closing || !state.pending.contains_key(&item.id) {
+            return (false, false);
+        }
+        let changed = update_pending_item(&mut state, item, false);
+        let close = settle_drained_pending(&mut state);
+        (changed, close)
+    }
+
+    pub fn update_pending_progress(
+        &self,
+        id: &str,
+        parent_tool_call_id: Option<String>,
+        agent_type: Option<String>,
+        progress: Value,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if state.closing {
+            return false;
+        }
+        let Some(existing) = state.pending.get_mut(id) else {
+            return false;
+        };
+        let mut changed = false;
+        if existing.parent_tool_call_id.is_none() && parent_tool_call_id.is_some() {
+            existing.parent_tool_call_id = parent_tool_call_id;
+            changed = true;
+        }
+        if existing.agent_type.is_none() && agent_type.is_some() {
+            existing.agent_type = agent_type;
+            changed = true;
+        }
+        let mut merged = existing
+            .native_progress
+            .as_ref()
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(incoming) = progress.as_object() {
+            for (k, v) in incoming {
+                if !v.is_null() {
+                    merged.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        let next = Value::Object(merged);
+        if existing.native_progress.as_ref() != Some(&next) {
+            existing.native_progress = Some(next);
+            changed = true;
+        }
+        changed
     }
 
     pub fn delegation_snapshot(&self) -> Option<(TurnBinding, Value)> {
@@ -1083,16 +1202,23 @@ impl ConsoleInvocation {
         }
     }
 }
-fn update_pending_item(state: &mut State, item: PendingItem, is_pending: bool) -> bool {
+fn update_pending_item(state: &mut State, mut item: PendingItem, is_pending: bool) -> bool {
     if is_pending {
         state.recent_items.retain(|recent| recent.id != item.id);
+        if let Some(previous) = state.pending.get(&item.id) {
+            item.merge_from(previous);
+        }
         let id = item.id.clone();
         state
             .pending
             .insert(id, item.clone())
             .is_none_or(|previous| previous != item)
     } else {
-        let was_pending = state.pending.remove(&item.id).is_some();
+        let removed = state.pending.remove(&item.id);
+        let was_pending = removed.is_some();
+        if let Some(previous) = removed.as_ref() {
+            item.merge_from(previous);
+        }
         let previous = state
             .recent_items
             .iter()
@@ -1447,6 +1573,7 @@ pub fn stopped_items_for_claim(claim: &crate::turn_claims::TurnClaim) -> Vec<Pen
             "{} background task(s); task details were not recorded",
             claim.pending_count
         )),
+        ..Default::default()
     }]
 }
 
@@ -1613,6 +1740,7 @@ mod tests {
             kind: "shell".to_string(),
             status: "running".to_string(),
             description: Some("sleep".to_string()),
+            ..Default::default()
         };
         invocation.restore_after_restart(true, vec![pending.clone()]);
 
@@ -1629,6 +1757,7 @@ mod tests {
                 kind: "monitor".to_string(),
                 status: "running".to_string(),
                 description: Some("watch files".to_string()),
+                ..Default::default()
             }],
             vec![],
         );
@@ -1654,6 +1783,7 @@ mod tests {
             kind: "subagent".to_string(),
             status: "running".to_string(),
             description: Some("audit".to_string()),
+            ..Default::default()
         }
     }
 
@@ -1876,6 +2006,7 @@ mod tests {
                 kind: "monitor".to_string(),
                 status: "running".to_string(),
                 description: None,
+                ..Default::default()
             }],
             vec![],
         );
@@ -1913,6 +2044,7 @@ mod tests {
                 kind: "subagent".to_string(),
                 status: "running".to_string(),
                 description: None,
+                ..Default::default()
             }],
             vec![],
         );
@@ -1956,12 +2088,14 @@ mod tests {
                     kind: "monitor".to_string(),
                     status: "running".to_string(),
                     description: None,
+                    ..Default::default()
                 },
                 PendingItem {
                     id: "task-2".to_string(),
                     kind: "monitor".to_string(),
                     status: "running".to_string(),
                     description: None,
+                    ..Default::default()
                 },
             ],
             vec![],
@@ -1983,6 +2117,7 @@ mod tests {
                 kind: "monitor".to_string(),
                 status: "completed".to_string(),
                 description: None,
+                ..Default::default()
             },
             false,
         );
@@ -2011,6 +2146,7 @@ mod tests {
                 kind: "monitor".to_string(),
                 status: "completed".to_string(),
                 description: None,
+                ..Default::default()
             },
             false,
         );
@@ -2038,6 +2174,7 @@ mod tests {
                 kind: "monitor".to_string(),
                 status: "running".to_string(),
                 description: None,
+                ..Default::default()
             }],
             vec![],
         );
@@ -2124,6 +2261,7 @@ mod tests {
             kind: "monitor".to_string(),
             status: "running".to_string(),
             description: None,
+            ..Default::default()
         }];
         invocation.replace_pending(pending, vec![]);
         invocation.idle(IdleSignal {
@@ -2172,6 +2310,7 @@ mod tests {
                 kind: "monitor".to_string(),
                 status: "running".to_string(),
                 description: None,
+                ..Default::default()
             }],
             vec![],
         );
@@ -2216,6 +2355,7 @@ mod tests {
                 kind: "shell".to_string(),
                 status: "running".to_string(),
                 description: None,
+                ..Default::default()
             }],
             vec![],
         );
@@ -2251,6 +2391,7 @@ mod tests {
                 kind: "monitor".to_string(),
                 status: "running".to_string(),
                 description: None,
+                ..Default::default()
             }],
             vec![],
         );
@@ -2297,6 +2438,7 @@ mod tests {
                 kind: "monitor".to_string(),
                 status: "running".to_string(),
                 description: None,
+                ..Default::default()
             }],
             vec![],
         );
@@ -2393,6 +2535,7 @@ mod tests {
             kind: "monitor".to_string(),
             status: "running".to_string(),
             description: Some("watch files".to_string()),
+            ..Default::default()
         }];
 
         let error = publish_invocation_closed(
@@ -2568,6 +2711,7 @@ mod tests {
                 kind: "monitor".to_string(),
                 status: "running".to_string(),
                 description: None,
+                ..Default::default()
             }],
             vec![],
         );

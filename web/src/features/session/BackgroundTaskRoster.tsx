@@ -3,12 +3,15 @@ import { Link, useInRouterContext } from "react-router";
 import type { SessionStateFacts } from "@/shared/api/agents";
 import { useDismiss } from "@/shared/hooks/useDismiss";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
+import { useWallClock } from "@/shared/hooks/useWallClock";
+import { StatusBulb } from "@/shared/instruments/StatusLamp";
+import { delegationEvidenceIsLive } from "@/shared/session/activityEvidence";
 import { formatCompactTokens, formatTurnDuration } from "@/shared/session/model";
 import { parseUTC } from "@/shared/lib/dateUtils";
 
 type DelegationTask = NonNullable<NonNullable<SessionStateFacts["delegation"]>["items"]>[number];
 
-type TaskCategory = "agent" | "command" | "monitor";
+type TaskCategory = "agent" | "command" | "monitor" | "task";
 
 interface RosterTreeNode {
   task: DelegationTask;
@@ -23,7 +26,15 @@ function classifyTaskCategory(kind: string | null | undefined): TaskCategory {
   const normalized = (kind ?? "").trim().toLowerCase();
   if (normalized.includes("monitor")) return "monitor";
   if (normalized === "shell" || normalized === "bash" || normalized === "command") return "command";
-  return "agent";
+  if (
+    normalized === "subagent" ||
+    normalized === "agent" ||
+    normalized === "teammate" ||
+    normalized === "workflow"
+  ) {
+    return "agent";
+  }
+  return "task";
 }
 
 function normalizeTaskAgentKey(id: string | null | undefined): string | null {
@@ -101,8 +112,10 @@ function buildRosterTree(items: readonly DelegationTask[]): RosterTreeNode[] {
   }
   const topCommands = topLevelNonAgents.filter((item) => classifyTaskCategory(item.kind) === "command");
   const topMonitors = topLevelNonAgents.filter((item) => classifyTaskCategory(item.kind) === "monitor");
+  const topTasks = topLevelNonAgents.filter((item) => classifyTaskCategory(item.kind) === "task");
   for (const item of topCommands) flattened.push({ task: item, depth: 0, ownedCommands: 0 });
   for (const item of topMonitors) flattened.push({ task: item, depth: 0, ownedCommands: 0 });
+  for (const item of topTasks) flattened.push({ task: item, depth: 0, ownedCommands: 0 });
   return flattened;
 }
 
@@ -164,6 +177,11 @@ export function summarizeBackgroundRoster(
       classifyTaskCategory(item.kind) === "monitor" &&
       !agentKeys.has(normalizeTaskAgentKey(item.parent_agent_id)),
   );
+  const tasks = visible.filter(
+    (item) =>
+      classifyTaskCategory(item.kind) === "task" &&
+      !agentKeys.has(normalizeTaskAgentKey(item.parent_agent_id)),
+  );
 
   const parts: string[] = [];
   if (agents.length > 0) {
@@ -186,6 +204,9 @@ export function summarizeBackgroundRoster(
   }
   if (monitors.length > 0) {
     parts.push(`${monitors.length} ${monitors.length === 1 ? "monitor" : "monitors"}`);
+  }
+  if (tasks.length > 0) {
+    parts.push(`${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}`);
   }
   return parts.join(" · ");
 }
@@ -211,6 +232,9 @@ export function BackgroundTaskRosterList({
   const agentRows = rows.filter(({ task, depth }) => classifyTaskCategory(task.kind) === "agent" || depth > 0);
   const otherRows = rows.filter(({ task, depth }) => classifyTaskCategory(task.kind) !== "agent" && depth === 0);
   const hasBothGroups = agentRows.length > 0 && otherRows.length > 0;
+  const otherGroupHeading = otherRows.some(({ task }) => classifyTaskCategory(task.kind) === "task")
+    ? "Background Tasks"
+    : "Commands & Monitors";
   const allSameNonAgentCategory =
     agentRows.length === 0 &&
     otherRows.length > 0 &&
@@ -244,7 +268,9 @@ export function BackgroundTaskRosterList({
         ? "monitor"
         : category === "command"
           ? "command"
-          : task.agent_type?.trim() || "agent";
+          : category === "task"
+            ? "task"
+            : task.agent_type?.trim() || "agent";
     const metaParts: string[] = [];
     if (progress?.tool_count != null && progress.tool_count > 0) {
       metaParts.push(`${progress.tool_count} ${progress.tool_count === 1 ? "tool" : "tools"}`);
@@ -359,7 +385,7 @@ export function BackgroundTaskRosterList({
     >
       {hasBothGroups ? <li className="session-background-roster__section-head">Agents</li> : null}
       {agentRows.map(renderRow)}
-      {hasBothGroups ? <li className="session-background-roster__section-head">Commands &amp; Monitors</li> : null}
+      {hasBothGroups ? <li className="session-background-roster__section-head">{otherGroupHeading}</li> : null}
       {otherRows.map(renderRow)}
     </ul>
   );
@@ -517,5 +543,70 @@ export function BackgroundTaskRoster({
         </dialog>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * Live inline card at the tail of the timeline showing active background agents,
+ * commands, and monitors without requiring the user to open the composer popover.
+ */
+export function InlineBackgroundWorkCard({
+  delegation,
+}: {
+  delegation: SessionStateFacts["delegation"] | null | undefined;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  const listId = useId();
+  const activeItems = useMemo(
+    () => (delegation?.items ?? []).filter((item) => !(item as { internal?: boolean | null }).internal),
+    [delegation?.items],
+  );
+  const hasCandidateWork = delegation?.state === "pending" && activeItems.length > 0;
+  const nowMs = useWallClock(hasCandidateWork);
+
+  if (!hasCandidateWork || !delegationEvidenceIsLive(delegation, nowMs)) {
+    return null;
+  }
+
+  const summary = summarizeBackgroundRoster(activeItems, 0);
+  const hasRunningAgent = activeItems.some(
+    (item) => classifyTaskCategory(item.kind) === "agent" && taskStatusTone(item) === "running",
+  );
+
+  return (
+    <section
+      className={`tl-bg-work${expanded ? " is-expanded" : ""}`}
+      data-testid="session-timeline-background-work"
+      aria-label="Active background work"
+    >
+      <button
+        type="button"
+        className="tl-bg-work__head"
+        data-testid="session-timeline-background-work-toggle"
+        aria-expanded={expanded}
+        aria-controls={listId}
+        onClick={() => setExpanded((prev) => !prev)}
+      >
+        {hasRunningAgent ? (
+          <StatusBulb state="working" />
+        ) : (
+          <span className="session-background-roster__dot session-background-roster__dot--waiting" aria-hidden="true" />
+        )}
+        <span className="tl-bg-work__title">{summary}</span>
+        <span className="tl-bg-work__subtitle">running in background</span>
+        <span className={`session-background-roster__chev${expanded ? " is-open" : ""}`} aria-hidden="true">
+          ›
+        </span>
+      </button>
+      {expanded ? (
+        <div className="tl-bg-work__body">
+          <BackgroundTaskRosterList
+            id={listId}
+            delegation={delegation}
+            nowMs={nowMs}
+          />
+        </div>
+      ) : null}
+    </section>
   );
 }

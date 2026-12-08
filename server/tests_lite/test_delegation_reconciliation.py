@@ -535,3 +535,256 @@ def test_sync_agents_reversible_retirement_and_stale_monitor_expiry(live_catalog
     resumed = _workspace_state(live_catalog_client, live=live_catalog, owner_id=owner, email=email, session_id=session_id)
     assert {it["id"] for it in resumed["delegation"]["items"]} == {"agent-1", "mon-fresh"}
     assert all(it["id"] != "agent-1" for it in (resumed["delegation"].get("recent_items") or []))
+
+
+def test_claude_console_untyped_delegation_enriched_by_claude_hook_lifecycle(live_catalog, live_catalog_client):
+    """When claude_console writes a fresher bare snapshot than claude_hook, hook lifecycle + snapshot metadata must survive."""
+    from tests_lite.test_delegation_lifecycle import DEVICE_ID
+    from tests_lite.test_delegation_lifecycle import PROVIDER
+    from tests_lite.test_delegation_lifecycle import _post_event
+    from tests_lite.test_delegation_lifecycle import _seed_running_session
+    from tests_lite.test_delegation_lifecycle import _workspace_state
+    from zerg.services.session_runtime import runtime_key_for_session
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    email = "console-hook-merge@example.test"
+    owner = live_catalog.create_user(email)
+    token = live_catalog.create_device_token(owner_id=owner, device_id=DEVICE_ID)
+    session_id, thread_id, run_id = _seed_running_session(live_catalog, owner_id=owner)
+
+    # 1. claude_hook writes a typed delegation snapshot + live PostToolUse lifecycle update.
+    _post_event(
+        live_catalog_client,
+        token=token,
+        event={
+            "runtime_key": runtime_key_for_session(PROVIDER, str(session_id)),
+            "session_id": str(session_id),
+            "thread_id": str(thread_id),
+            "run_id": run_id,
+            "provider": PROVIDER,
+            "device_id": DEVICE_ID,
+            "source": "claude_hook",
+            "kind": "phase_signal",
+            "phase": "idle",
+            "tool_name": None,
+            "occurred_at": (now - timedelta(seconds=20)).isoformat(),
+            "freshness_ms": 120_000,
+            "dedupe_key": "hook-stop-snapshot",
+            "payload": {
+                "delegation": {
+                    "observed_at": (now - timedelta(seconds=20)).isoformat(),
+                    "count": 1,
+                    "kinds": {"subagent": 1},
+                    "items": [
+                        {
+                            "id": "a0f81ee611cd93c2f",
+                            "kind": "subagent",
+                            "status": "running",
+                            "description": "Security review of Longhouse",
+                            "agent_type": "general-purpose",
+                            "model": "claude-opus-5-5",
+                            "parent_tool_call_id": "toolu_sec_1",
+                            "spawn_depth": 1,
+                        }
+                    ],
+                }
+            },
+        },
+    )
+    # Console turn finishes and parks while the background subagent keeps running.
+    _post_event(
+        live_catalog_client,
+        token=token,
+        event={
+            "runtime_key": runtime_key_for_session(PROVIDER, str(session_id)),
+            "session_id": str(session_id),
+            "thread_id": str(thread_id),
+            "run_id": run_id,
+            "provider": PROVIDER,
+            "device_id": DEVICE_ID,
+            "source": "claude_print",
+            "kind": "terminal_signal",
+            "occurred_at": (now - timedelta(seconds=19)).isoformat(),
+            "dedupe_key": "console-turn-parked",
+            "payload": {"terminal_state": "run_completed", "invocation_state": "parked", "pending_count": 1},
+        },
+    )
+    _post_event(
+        live_catalog_client,
+        token=token,
+        event={
+            "runtime_key": runtime_key_for_session(PROVIDER, str(session_id)),
+            "session_id": str(session_id),
+            "thread_id": str(thread_id),
+            "run_id": run_id,
+            "provider": PROVIDER,
+            "device_id": DEVICE_ID,
+            "source": "claude_hook",
+            "kind": "delegation_signal",
+            "occurred_at": (now - timedelta(seconds=5)).isoformat(),
+            "dedupe_key": "hook-subagent-post-tool",
+            "payload": {
+                "delegation_update": {
+                    "membership": "existing_exact_link_only",
+                    "operation": "observe",
+                    "source_event": "PostToolUse",
+                    "source_agent_id": "a0f81ee611cd93c2f",
+                    "observed_at": (now - timedelta(seconds=5)).isoformat(),
+                    "item": {
+                        "id": "a0f81ee611cd93c2f",
+                        "kind": "subagent",
+                        "status": "running",
+                        "description": "Security review of Longhouse",
+                        "agent_type": "general-purpose",
+                        "model": "claude-opus-5-5",
+                        "parent_tool_call_id": "toolu_sec_1",
+                        "spawn_depth": 1,
+                        "native_progress": {
+                            "observed_at": (now - timedelta(seconds=5)).isoformat(),
+                            "status": "thinking",
+                            "last_intent": "Check run_id path joins",
+                            "tool_count": 42,
+                        },
+                    },
+                }
+            },
+        },
+    )
+
+    # 2. Older claude_console engine writes a fresher bare `kind: "other"` snapshot.
+    _post_event(
+        live_catalog_client,
+        token=token,
+        event={
+            "runtime_key": runtime_key_for_session(PROVIDER, str(session_id)),
+            "session_id": str(session_id),
+            "thread_id": str(thread_id),
+            "run_id": run_id,
+            "provider": PROVIDER,
+            "device_id": DEVICE_ID,
+            "source": "claude_console",
+            "kind": "delegation_signal",
+            "occurred_at": now.isoformat(),
+            "dedupe_key": "console-bare-snapshot",
+            "payload": {
+                "delegation": {
+                    "observed_at": now.isoformat(),
+                    "count": 1,
+                    "kinds": {"other": 1},
+                    "items": [
+                        {
+                            "id": "a0f81ee611cd93c2f",
+                            "kind": "other",
+                            "status": "running",
+                            "description": "Security review of Longhouse",
+                        }
+                    ],
+                }
+            },
+        },
+    )
+
+    state = _workspace_state(live_catalog_client, live=live_catalog, owner_id=owner, email=email, session_id=session_id)
+    assert state["delegation"]["state"] == "pending"
+    assert state["delegation"]["kinds"] == {"subagent": 1}
+    assert len(state["delegation"]["items"]) == 1
+    item = state["delegation"]["items"][0]
+    assert item["kind"] == "subagent"
+    assert item["agent_type"] == "general-purpose"
+    assert item["model"] == "claude-opus-5-5"
+    assert item["spawn_depth"] == 1
+    assert item["native_progress"]["step_label"] == "Check run_id path joins"
+    assert item["native_progress"]["tool_count"] == 42
+    # Must read as active/working, NOT idle/quiet "1 task still running"!
+    assert state["presentation"]["primary"]["key"] == "delegated_work"
+    assert state["presentation"]["primary"]["tone"] == "active"
+    assert "agent" in state["presentation"]["primary"]["label"]
+    assert "task" not in state["presentation"]["primary"]["label"]
+    assert state["presentation"]["signal"]["state"] == "working"
+
+
+def test_claude_print_live_preview_ignores_subagent_parent_tool_use_id():
+    """Subagent assistant tool_use and thinking deltas must never hijack the parent session's live preview."""
+    from types import SimpleNamespace
+
+    from zerg.services.session_live_previews import live_preview_candidate_from_runtime_event
+    from zerg.services.session_live_previews import reasoning_step
+
+    sid = uuid4()
+    sub_tool_ev = SimpleNamespace(
+        kind="progress_signal",
+        provider="claude",
+        source="claude_print",
+        session_id=sid,
+        thread_id=uuid4(),
+        occurred_at=datetime.now(UTC),
+        payload={
+            "progress_kind": "claude_print_stream",
+            "seq": 10,
+            "event": {
+                "type": "assistant",
+                "parent_tool_use_id": "toolu_parent_agent",
+                "message": {"content": [{"type": "tool_use", "id": "toolu_child_bash", "name": "Bash", "input": {"command": "ls"}}]},
+            },
+        },
+    )
+    assert live_preview_candidate_from_runtime_event(sub_tool_ev, observation_id="obs-1") is None
+
+    sub_think_ev = SimpleNamespace(
+        kind="progress_signal",
+        provider="claude",
+        source="claude_print",
+        session_id=sid,
+        thread_id=uuid4(),
+        occurred_at=datetime.now(UTC),
+        payload={
+            "progress_kind": "claude_print_stream",
+            "seq": 11,
+            "event": {
+                "type": "stream_event",
+                "parent_tool_use_id": "toolu_parent_agent",
+                "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "subagent thought"}},
+            },
+        },
+    )
+    assert reasoning_step(sub_think_ev) is None
+
+
+def test_fidelity_canary_flags_untyped_claude_console_delegation():
+    from zerg.services.fidelity_canary import detect_workspace_anomalies
+
+    bad = {
+        "session": {
+            "provider": "claude",
+            "session_state": {
+                "delegation": {
+                    "state": "pending",
+                    "source": "claude_console",
+                    "count": 1,
+                    "kinds": {"other": 1},
+                    "items": [{"id": "a1", "kind": "other", "status": "running", "description": "Security review"}],
+                },
+                "presentation": {"primary": {"key": "delegated_work", "label": "1 task still running"}},
+            },
+        },
+        "projection": {"items": []},
+    }
+    assert "delegation_untyped_console_items" in detect_workspace_anomalies(bad)
+
+    good = {
+        "session": {
+            "provider": "claude",
+            "session_state": {
+                "delegation": {
+                    "state": "pending",
+                    "source": "claude_console",
+                    "count": 1,
+                    "kinds": {"subagent": 1},
+                    "items": [{"id": "a1", "kind": "subagent", "status": "running", "description": "Security review"}],
+                },
+                "presentation": {"primary": {"key": "delegated_work", "label": "1 agent still running"}},
+            },
+        },
+        "projection": {"items": []},
+    }
+    assert "delegation_untyped_console_items" not in detect_workspace_anomalies(good)

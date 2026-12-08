@@ -61,15 +61,16 @@ function joinMessageParts(previous: string | null | undefined, next: string | nu
   return `${left}\n\n${right}`;
 }
 
-type ActivityCategory = "search" | "read" | "list" | "view" | "edit" | "call" | "run" | "wait";
+type ActivityCategory = "search" | "read" | "list" | "view" | "edit" | "agent" | "call" | "run" | "wait";
 
-const ACTIVITY_SUMMARY_ORDER: ActivityCategory[] = ["search", "read", "list", "view", "edit", "call", "run", "wait"];
+const ACTIVITY_SUMMARY_ORDER: ActivityCategory[] = ["search", "read", "list", "view", "edit", "agent", "call", "run", "wait"];
 const ACTIVITY_SUMMARY_LABEL: Record<ActivityCategory, string> = {
   search: "Searched",
   read: "Read",
   list: "Listed",
   view: "Viewed",
   edit: "Edited",
+  agent: "Started",
   call: "Made",
   run: "Ran",
   wait: "Waited",
@@ -82,6 +83,7 @@ const ACTIVITY_SUMMARY_NOUN: Record<ActivityCategory, [string, string]> = {
   list: ["directory", "directories"],
   view: ["page", "pages"],
   edit: ["file", "files"],
+  agent: ["agent", "agents"],
   call: ["call", "calls"],
   run: ["command", "commands"],
   wait: ["time", "times"],
@@ -374,6 +376,7 @@ export function isActivityEligible(interaction: ToolInteraction): boolean {
 }
 
 function activityCategory(interaction: ToolInteraction): ActivityCategory {
+  if (isAgentLaunchInteraction(interaction)) return "agent";
   const aggregate = getShellSalience(interaction)?.aggregate ?? interactionAggregate(interaction);
   if (aggregate) return aggregate;
   const identity = normalizedInteractionIdentity(interaction);

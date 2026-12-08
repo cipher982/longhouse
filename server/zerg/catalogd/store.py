@@ -5600,14 +5600,14 @@ def _attach_delegation_children(connection, *, facts: list[dict[str, Any]], head
                 if not isinstance(item, Mapping):
                     continue
                 tool_id = item.get("parent_tool_call_id")
-                if item.get("kind") == "subagent" and isinstance(tool_id, str) and tool_id:
+                if item.get("kind") in {"subagent", "other"} and isinstance(tool_id, str) and tool_id:
                     requested.setdefault(session_id, set()).add(tool_id)
                 native_id = item.get("native_child_id")
                 native_path = item.get("native_child_source_path")
                 if item.get("kind") == "subagent" and isinstance(native_id, str) and native_id and isinstance(native_path, str):
                     for opaque_id in _opaque_source_ids_for_path(native_path):
                         native_requested[(session_id, opaque_id)] = f"native:{native_id}"
-                elif item.get("kind") == "subagent":
+                elif item.get("kind") in {"subagent", "other"}:
                     for candidate_key in (native_id, item.get("id")):
                         if isinstance(candidate_key, str) and candidate_key.strip():
                             native_id_requested.setdefault(session_id, set()).add(candidate_key.strip())
@@ -6350,7 +6350,7 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
         if raw.get("internal") is True or (raw.get("internal") is None and previous_item.get("internal") is True):
             item["internal"] = True
         _copy_delegation_item_metadata(item, raw, previous_item)
-        tool_call_id = raw.get("parent_tool_call_id")
+        tool_call_id = raw.get("parent_tool_call_id") or previous_item.get("parent_tool_call_id")
         if isinstance(tool_call_id, str) and 0 < len(tool_call_id) <= 256:
             item["parent_tool_call_id"] = tool_call_id
         native_child_id = raw.get("native_child_id")

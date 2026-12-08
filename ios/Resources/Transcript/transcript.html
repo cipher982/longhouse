@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-clyMKirQjThlgFMUwmr1zHedtBuB7P4qkAOIKV2OUhc='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-rVablIlIPzgofsmLEh/zXu34S5kO/nBaJZeL9bH41yk='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -2902,8 +2902,7 @@ summary:has(> .run-dot) {
 		if (!root) return html;
 		const isPending = item.turnEnd.tone === "pending";
 		const prefix = isPending ? "<span class=\"turn-end-dot\" aria-hidden=\"true\"></span>" : "✻ ";
-		const parts = [escapeHtml(item.turnEnd.label)];
-		if (item.turnEnd.doneAt) parts.push(escapeHtml(item.turnEnd.doneAt));
+		const parts = [item.turnEnd.label, item.turnEnd.doneAt].filter((part) => Boolean(part && part.trim())).map((part) => escapeHtml(part));
 		const turnEndHtml = `<div class="turn-end${isPending ? " turn-end--pending" : ""}" data-testid="session-turn-end">${prefix}${parts.join(" · ")}</div>`;
 		if (root.tagName === "DETAILS" || template.content.children.length > 1) {
 			const footerTemplate = document.createElement("template");
@@ -5457,6 +5456,7 @@ summary:has(> .run-dot) {
 		"list",
 		"view",
 		"edit",
+		"agent",
 		"call",
 		"run",
 		"wait"
@@ -5467,6 +5467,7 @@ summary:has(> .run-dot) {
 		list: "Listed",
 		view: "Viewed",
 		edit: "Edited",
+		agent: "Started",
 		call: "Made",
 		run: "Ran",
 		wait: "Waited"
@@ -5477,6 +5478,7 @@ summary:has(> .run-dot) {
 		list: ["directory", "directories"],
 		view: ["page", "pages"],
 		edit: ["file", "files"],
+		agent: ["agent", "agents"],
 		call: ["call", "calls"],
 		run: ["command", "commands"],
 		wait: ["time", "times"]
@@ -5609,6 +5611,16 @@ summary:has(> .run-dot) {
 		if (!text) return null;
 		return boundToolOutputPreview(text);
 	}
+	var AGENT_LAUNCH_TOOLS = /* @__PURE__ */ new Set([
+		"agent",
+		"task",
+		"spawn_agent",
+		"subagent"
+	]);
+	/** True for a call that starts a subagent (Agent, Task, spawn_agent). */
+	function isAgentLaunchInteraction(interaction) {
+		return [interaction.toolName, interaction.presentation?.tool_name].filter((n) => typeof n === "string").map((n) => n.toLowerCase()).some((n) => AGENT_LAUNCH_TOOLS.has(n));
+	}
 	function getToolIntentLabel(interaction) {
 		const callIntent = interaction.callEvent?.tool_intent;
 		return typeof callIntent === "string" && callIntent.trim() ? callIntent.trim() : null;
@@ -5638,6 +5650,7 @@ summary:has(> .run-dot) {
 		return true;
 	}
 	function activityCategory(interaction) {
+		if (isAgentLaunchInteraction(interaction)) return "agent";
 		const aggregate = getShellSalience(interaction)?.aggregate ?? interactionAggregate(interaction);
 		if (aggregate) return aggregate;
 		const identity = normalizedInteractionIdentity(interaction);
@@ -6783,21 +6796,23 @@ summary:has(> .run-dot) {
 		const pendingAgents = !stopped && typeof turnEnd.pending_background_agents === "number" && Number.isFinite(turnEnd.pending_background_agents) && turnEnd.pending_background_agents > 0 ? Math.round(turnEnd.pending_background_agents) : null;
 		const verb = failed ? "Failed after" : stopped ? "Interrupted after" : "Worked for";
 		const hook = turnEnd.stop_hook_summary?.trim();
+		const omitZeroStopHookDuration = turnEnd.duration_ms <= 0 && turnEnd.source === "stop_hook_summary";
+		const durationLabel = omitZeroStopHookDuration ? "" : `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`;
 		if (pendingAgents !== null) {
 			const parts = [doneAt(turnEnd.ended_at, "Turn ended", clock), `${pendingAgents} ${pendingAgents === 1 ? "agent" : "agents"} in background`];
 			if (hook) parts.push(hook);
 			return {
 				tone: "pending",
-				label: `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`,
+				label: durationLabel,
 				doneAt: parts.join(" · "),
 				pendingAgents
 			};
 		}
-		const timeVerb = failed ? "error" : stopped ? "stopped" : clock.completedVerb ?? "done";
+		const timeVerb = failed ? "error" : stopped ? "stopped" : clock.completedVerb ?? (omitZeroStopHookDuration ? "Turn finished" : "done");
 		const base = doneAt(turnEnd.ended_at, timeVerb, clock);
 		return {
 			tone: failed ? "error" : stopped ? "stopped" : "completed",
-			label: `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`,
+			label: durationLabel,
 			doneAt: hook ? `${base} · ${hook}` : base,
 			pendingAgents: null
 		};

@@ -1096,25 +1096,74 @@ def _registry_items_with_lifecycle(
     observed_at: datetime,
     heads: Collection[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Fold exact child edges, including late delivery, without renewing membership."""
+    """Fold exact child edges and companion same-run metadata without renewing membership."""
+    registry_source = registry.get("source")
+    registry_run_id = registry.get("run_id")
+    registry_provider = registry.get("provider")
+    registry_session_id = registry["session_id"]
+
+    # When two runtime producers observe the same run (e.g. `claude_console`
+    # stdout snapshots and `claude_hook` Stop/task snapshots), the fresher
+    # snapshot owns membership while a companion snapshot for the same run may
+    # carry richer typing/lineage metadata (kind, parent_tool_call_id,
+    # parent_agent_id, spawn_depth, agent_type, model, native_progress).
+    companion_heads: list[tuple[datetime, Mapping[str, Any]]] = []
     values = []
     for head in heads:
-        if head.get("family") != "delegation_lifecycle" or head.get("source") != registry.get("source"):
+        family = head.get("family")
+        if family == "delegation" and head.get("source") != registry_source:
+            try:
+                comp_value = _head_value(head, family="delegation", session_id=registry_session_id)
+                comp_at = _wire_datetime(comp_value.get("observed_at"), "observed_at")
+            except (ValueError, TypeError, KeyError):
+                continue
+            if (
+                comp_value.get("run_id") == registry_run_id
+                and comp_value.get("provider") == registry_provider
+                and comp_value.get("authority_class") == "provider_runtime"
+                and head.get("source_epoch") == registry_run_id
+            ):
+                companion_heads.append((comp_at, comp_value))
+            continue
+        if family != "delegation_lifecycle":
             continue
         try:
-            value = _head_value(head, family="delegation_lifecycle", session_id=registry["session_id"])
+            value = _head_value(head, family="delegation_lifecycle", session_id=registry_session_id)
             edge_at = _wire_datetime(value.get("observed_at"), "observed_at")
         except (ValueError, TypeError, KeyError):
             continue
         if (
-            value.get("run_id") != registry.get("run_id")
-            or value.get("provider") != registry.get("provider")
+            value.get("run_id") != registry_run_id
+            or value.get("provider") != registry_provider
             or value.get("authority_class") != "provider_runtime"
-            or head.get("source_epoch") != registry.get("run_id")
+            or head.get("source_epoch") != registry_run_id
         ):
             continue
         values.append((edge_at, value))
-    result = list(items)
+
+    result = [dict(it) for it in items]
+    if companion_heads and result:
+        companion_by_id: dict[str, Mapping[str, Any]] = {}
+        for _comp_at, comp_value in sorted(companion_heads, key=lambda pair: pair[0]):
+            for comp_item in comp_value.get("items") or []:
+                if isinstance(comp_item, Mapping) and isinstance(comp_item.get("id"), str):
+                    companion_by_id[comp_item["id"]] = comp_item
+        for index, item in enumerate(result):
+            comp = companion_by_id.get(str(item.get("id") or ""))
+            if not comp:
+                continue
+            updated = dict(item)
+            comp_kind = comp.get("kind")
+            if updated.get("kind") == "other" and isinstance(comp_kind, str) and comp_kind and comp_kind != "other":
+                updated["kind"] = comp_kind
+            for field in ("description", "parent_tool_call_id", "agent_type", "model", "is_fork", "parent_agent_id", "spawn_depth"):
+                if updated.get(field) is None and comp.get(field) is not None:
+                    updated[field] = comp[field]
+            comp_progress = comp.get("native_progress")
+            if isinstance(comp_progress, Mapping) and updated.get("native_progress") is None:
+                updated["native_progress"] = dict(comp_progress)
+            result[index] = updated
+
     for edge_at, value in sorted(values, key=lambda pair: pair[0]):
         edge = _mapping(value.get("item"))
         if edge.get("kind") != "subagent":
@@ -1123,13 +1172,13 @@ def _registry_items_with_lifecycle(
         matches = [
             index
             for index, item in enumerate(result)
-            if item.get("kind") == "subagent"
+            if item.get("kind") in {"subagent", "other"}
             and (
                 (
                     item.get("id") == edge.get("id")
                     and (not tool_id or not item.get("parent_tool_call_id") or item.get("parent_tool_call_id") == tool_id)
                 )
-                or (tool_id and item.get("parent_tool_call_id") == tool_id)
+                or (item.get("kind") == "subagent" and tool_id and item.get("parent_tool_call_id") == tool_id)
             )
         ]
         if len(matches) != 1:
@@ -1144,6 +1193,10 @@ def _registry_items_with_lifecycle(
             if registered_at is not None and edge_at < registered_at:
                 continue
             item = dict(result[index])
+            if item.get("kind") == "other":
+                item["kind"] = "subagent"
+            if not item.get("description") and isinstance(edge.get("description"), str) and edge["description"].strip():
+                item["description"] = edge["description"]
             if tool_id and (edge_at >= observed_at or not item.get("parent_tool_call_id")):
                 item["parent_tool_call_id"] = tool_id
             if edge_at >= observed_at:
@@ -1215,9 +1268,10 @@ def _project_delegation_task(item: Mapping[str, Any], children: Mapping[str, Any
         is_fork_val = child.get("is_fork") if isinstance(child.get("is_fork"), bool) else None
     spawn_depth_raw = item.get("spawn_depth") if item.get("spawn_depth") is not None else child.get("spawn_depth")
     spawn_depth_val = int(spawn_depth_raw) if isinstance(spawn_depth_raw, int) and not isinstance(spawn_depth_raw, bool) else None
+    resolved_kind = "subagent" if item["kind"] == "other" and _text(child.get("session_id")) else item["kind"]
     return SessionDelegationTaskResponse(
         id=item["id"],
-        kind=item["kind"],
+        kind=resolved_kind,
         status=item["status"],
         description=item.get("description") or _text(child.get("description")),
         agent_type=_text(item.get("agent_type")) or _text(child.get("agent_type")),

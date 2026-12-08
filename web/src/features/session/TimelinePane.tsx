@@ -6,6 +6,8 @@ import { FunnelIcon } from "@/shared/ui/icons";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { ProviderNoticeRow } from "./ProviderNoticeRow";
 import { ReasoningRow } from "./ReasoningRow";
+import { InlineBackgroundWorkCard } from "./BackgroundTaskRoster";
+import { delegationEvidenceIsLive } from "@/shared/session/activityEvidence";
 import {
   RunningCallRow,
   TimelineLivenessProvider,
@@ -511,9 +513,20 @@ function truncateMarkdown(text: string, balanceFences = true): string {
   ].join("\n");
 }
 
-function TurnEndRow({ turnEnd }: { turnEnd: AgentEventTurnEnd | null | undefined }) {
+function TurnEndRow({
+  turnEnd,
+  livePendingAgents = 0,
+}: {
+  turnEnd: AgentEventTurnEnd | null | undefined;
+  livePendingAgents?: number;
+}) {
   if (!turnEnd) return null;
-  const formatted = formatTurnEndPresentation(turnEnd);
+  const effectiveTurnEnd =
+    livePendingAgents > 0 && !(turnEnd.pending_background_agents && turnEnd.pending_background_agents > 0)
+      ? { ...turnEnd, pending_background_agents: livePendingAgents }
+      : turnEnd;
+  const formatted = formatTurnEndPresentation(effectiveTurnEnd);
+  const text = [formatted.label, formatted.doneAt].filter(Boolean).join(" · ");
   const modifier =
     formatted.tone === "error"
       ? " tl-turn-end--error"
@@ -526,7 +539,7 @@ function TurnEndRow({ turnEnd }: { turnEnd: AgentEventTurnEnd | null | undefined
     <div
       className={`tl-turn-end${modifier}`}
       data-testid="session-turn-end"
-      data-turn-outcome={turnEnd.outcome ?? "completed"}
+      data-turn-outcome={effectiveTurnEnd.outcome ?? "completed"}
       data-turn-tone={formatted.tone}
     >
       <span className="tl-turn-end__icon" aria-hidden="true">
@@ -545,7 +558,7 @@ function TurnEndRow({ turnEnd }: { turnEnd: AgentEventTurnEnd | null | undefined
         )}
       </span>
       <span className="tl-turn-end__text">
-        {formatted.label} · {formatted.doneAt}
+        {text}
       </span>
     </div>
   );
@@ -604,6 +617,7 @@ const MessageRow = memo(function MessageRow({
   send = null,
   viaLonghouse = false,
   apiErrorRecovered = false,
+  livePendingAgents = 0,
 }: {
   event: Extract<TimelineItem, { kind: "message" }>["event"];
   renderMedia: boolean;
@@ -613,6 +627,7 @@ const MessageRow = memo(function MessageRow({
   /** The row echoes a Longhouse send the server did not stamp with its origin. */
   viaLonghouse?: boolean;
   apiErrorRecovered?: boolean;
+  livePendingAgents?: number;
 }) {
   const isUser = event.role === "user";
   const split = isUser ? splitAttachmentsBlock(getTimelineMessagePreview(event)) : null;
@@ -766,7 +781,7 @@ const MessageRow = memo(function MessageRow({
           <span className="tl-api-error__title">{inlineApiError.title}</span>
         </div>
       ) : null}
-      <TurnEndRow turnEnd={event.turn_end} />
+      <TurnEndRow turnEnd={event.turn_end} livePendingAgents={livePendingAgents} />
     </div>
   );
 });
@@ -2308,6 +2323,24 @@ export const TimelinePane = memo(function TimelinePane({
   const foldsWork = eventFilter === "all" && !debouncedSearch.trim();
   flatRowsRef.current = !foldsWork;
 
+  const liveDelegation = liveness?.facts?.delegation;
+  const livePendingAgents = useMemo(() => {
+    if (!liveDelegation || liveDelegation.state !== "pending") return 0;
+    if (!delegationEvidenceIsLive(liveDelegation, Date.now())) return 0;
+    const visible = (liveDelegation.items ?? []).filter((item) => !(item as { internal?: boolean | null }).internal);
+    const agentItems = visible.filter((item) => {
+      const k = (item.kind ?? "").trim().toLowerCase();
+      return k === "subagent" || k === "agent" || k === "teammate" || k === "workflow";
+    });
+    if (agentItems.length > 0) return agentItems.length;
+    const kindAgentCount =
+      (liveDelegation.kinds?.subagent ?? 0) +
+      (liveDelegation.kinds?.agent ?? 0) +
+      (liveDelegation.kinds?.teammate ?? 0);
+    if (kindAgentCount > 0) return kindAgentCount;
+    return Math.max(visible.length, liveDelegation.count ?? 0);
+  }, [liveDelegation]);
+
   function renderWork(stretch: WorkStretch, start: number, tail: boolean): ReactNode {
     const selected = stretch.items.some((item) => timelineItemContainsSelection(item, selectedKey));
     const last = stretch.calls[stretch.calls.length - 1];
@@ -2324,6 +2357,7 @@ export const TimelinePane = memo(function TimelinePane({
     const failedFirst = [...stretch.items].sort(
       (a, b) => Number(b.kind === "tool" && isToolInteractionFailed(b.interaction)) - Number(a.kind === "tool" && isToolInteractionFailed(a.interaction)),
     );
+    const tailPending = tail ? livePendingAgents : 0;
     return (
       <Fragment key={stretch.key}>
         <WorkRow
@@ -2337,11 +2371,13 @@ export const TimelinePane = memo(function TimelinePane({
           {failedFirst.map((item) => renderTimelineItem(item, bodies.get(item)!, last))}
         </WorkRow>
         {(() => {
-          if (stretch.calls.length > 0) return <TurnEndRow turnEnd={turnEndForInteraction(last)} />;
+          if (stretch.calls.length > 0) {
+            return <TurnEndRow turnEnd={turnEndForInteraction(last)} livePendingAgents={tailPending} />;
+          }
           const tailEvent = stretch.items[stretch.items.length - 1];
           const noticeTurnEnd =
             tailEvent && "event" in tailEvent ? tailEvent.event.turn_end : null;
-          return <TurnEndRow turnEnd={noticeTurnEnd} />;
+          return <TurnEndRow turnEnd={noticeTurnEnd} livePendingAgents={tailPending} />;
         })()}
       </Fragment>
     );
@@ -2422,11 +2458,13 @@ export const TimelinePane = memo(function TimelinePane({
           isMechanical: (item, index) => isTier3MechanicalItem(item, index, lastProgressIndex),
         })
       : filteredItems.map((item, index) => ({ kind: "item", item, index }));
-    const tailStretch = folded.at(-1)?.kind === "work" ? folded.at(-1) : null;
+    const tailEntry = folded.at(-1) ?? null;
+    const tailStretch = tailEntry?.kind === "work" ? tailEntry : null;
 
     for (const entry of folded) {
       const item = entry.kind === "work" ? entry.stretch.items[0] : entry.item;
       const idx = entry.index;
+      const isTailEntry = entry === tailEntry;
       const sends = splits.get(idx);
       if (sends) {
         flushTier3Run();
@@ -2439,12 +2477,15 @@ export const TimelinePane = memo(function TimelinePane({
         tier3Run.push({ item, index: idx });
       } else {
         flushTier3Run();
-        rows.push(renderTimelineItem(item, idx));
+        rows.push(renderTimelineItem(item, idx, null, isTailEntry ? livePendingAgents : 0));
       }
     }
     flushTier3Run();
     // Every break starts a folded entry, so only sends after the last row are left.
     for (const send of splits.get(filteredItems.length) ?? []) rows.push(renderOutboxEntry(send));
+    if (foldsWork && liveDelegation?.state === "pending" && (liveDelegation.items?.length ?? 0) > 0) {
+      rows.push(<InlineBackgroundWorkCard key="inline-background-work" delegation={liveDelegation} />);
+    }
     return rows;
   }
 
@@ -2498,6 +2539,7 @@ export const TimelinePane = memo(function TimelinePane({
     itemIndex: number,
     /** The call whose turn footer its work row already draws. */
     footed: ToolInteraction | null = null,
+    tailPendingAgents = 0,
   ) => {
     const apiErrorRecovered = itemIndex < lastProgressIndex;
     if (item.kind === "seam") {
@@ -2561,6 +2603,7 @@ export const TimelinePane = memo(function TimelinePane({
           provider={provider}
           viaLonghouse={typeof key === "string" && key.startsWith("send:")}
           apiErrorRecovered={apiErrorRecovered}
+          livePendingAgents={tailPendingAgents}
         />
       );
     }
@@ -2579,7 +2622,9 @@ export const TimelinePane = memo(function TimelinePane({
   renderMedia={renderMedia}
   trail={narration.trail.has(timelineItemIdentity(item))}
           />
-          {item.interaction === footed ? null : <TurnEndRow turnEnd={turnEndForInteraction(item.interaction)} />}
+          {item.interaction === footed ? null : (
+            <TurnEndRow turnEnd={turnEndForInteraction(item.interaction)} livePendingAgents={tailPendingAgents} />
+          )}
         </Fragment>
       );
     }
@@ -2599,7 +2644,9 @@ export const TimelinePane = memo(function TimelinePane({
           renderMedia={renderMedia}
           trail={narration.trail.has(timelineItemIdentity(item))}
         />
-        {footed && item.group.interactions.includes(footed) ? null : <TurnEndRow turnEnd={turnEndForGroup(item.group)} />}
+        {footed && item.group.interactions.includes(footed) ? null : (
+          <TurnEndRow turnEnd={turnEndForGroup(item.group)} livePendingAgents={tailPendingAgents} />
+        )}
       </Fragment>
     );
   };

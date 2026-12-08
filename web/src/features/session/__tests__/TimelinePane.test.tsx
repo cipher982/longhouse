@@ -1653,6 +1653,91 @@ describe("TimelinePane turn footers", () => {
     expect(footer).toContain("stopped ");
     expect(footer).not.toContain("Worked for");
   });
+
+  it("shows pending background agents and inline active work card when stop_hook_summary closes a turn while agents run", () => {
+    const waitingTurn: TimelineItem = {
+      kind: "message",
+      event: {
+        ...messageItem.event,
+        id: 42,
+        content_text: "The reviewers are still running in the background.",
+        turn_end: {
+          duration_ms: 0,
+          ended_at: "2026-12-07T23:34:07Z",
+          outcome: "completed",
+          source: "stop_hook_summary",
+        },
+      },
+    };
+    const liveness = {
+      host: "dev-box",
+      facts: {
+        state_contract_version: 4,
+        presentation_policy_version: 9,
+        mode: "console",
+        disposition: { state: "open" },
+        activity: { state: "quiescent", raw_kind: "idle" },
+        delegation: {
+          state: "pending",
+          count: 2,
+          kinds: { subagent: 2 },
+          valid_until: new Date(Date.now() + 60_000).toISOString(),
+          items: [
+            {
+              id: "a1",
+              kind: "subagent",
+              status: "running",
+              agent_type: "general-purpose",
+              description: "Security review",
+              native_progress: { status: "thinking", step_label: "Audit ingest routes", tool_count: 14 },
+            },
+            {
+              id: "a2",
+              kind: "subagent",
+              status: "running",
+              agent_type: "general-purpose",
+              description: "Billing review",
+              native_progress: { status: "running", step_label: "Verify Stripe webhooks", tool_count: 9 },
+            },
+          ],
+        },
+        control: { ownership: "owned", connection: "connected", actions: {} },
+        transcript: { convergence: "current" },
+        host: { state: "online" },
+        presentation: {
+          primary: { key: "delegated_work", label: "2 agents still running", tone: "active" },
+          signal: { state: "working" },
+        },
+      },
+    } as unknown as Parameters<typeof TimelinePane>[0]["liveness"];
+
+    render(
+      <TimelinePane
+        items={[waitingTurn]}
+        totalEntries={1}
+        loadedEntries={1}
+        abandonedEvents={0}
+        showAbandonedBranches={false}
+        onShowAbandonedBranchesChange={vi.fn()}
+        hasPreviousPage={false}
+        isFetchingPreviousPage={false}
+        onFetchPreviousPage={vi.fn()}
+        selectedKey={null}
+        onSelectKey={vi.fn()}
+        liveness={liveness}
+      />,
+    );
+
+    const turnEnd = screen.getByTestId("session-turn-end");
+    expect(turnEnd).toHaveAttribute("data-turn-tone", "pending");
+    expect(turnEnd.textContent).toContain("2 agents in background");
+    expect(turnEnd.textContent).not.toContain("Worked for 0s");
+
+    const bgCard = screen.getByTestId("session-timeline-background-work");
+    expect(bgCard).toHaveTextContent("Security review");
+    expect(bgCard).toHaveTextContent("Audit ingest routes");
+    expect(bgCard).toHaveTextContent("Billing review");
+  });
 });
 
 describe("TimelinePane outbox", () => {

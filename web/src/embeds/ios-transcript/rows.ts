@@ -312,10 +312,9 @@ export function renderItem(item: TranscriptItem, index: number, recovered = fals
   const prefix = isPending
     ? '<span class="turn-end-dot" aria-hidden="true"></span>'
     : "✻ ";
-  const parts = [escapeHtml(item.turnEnd.label)];
-  if (item.turnEnd.doneAt) {
-    parts.push(escapeHtml(item.turnEnd.doneAt));
-  }
+  const parts = [item.turnEnd.label, item.turnEnd.doneAt]
+    .filter((part): part is string => Boolean(part && part.trim()))
+    .map((part) => escapeHtml(part));
   const pendingClass = isPending ? " turn-end--pending" : "";
   const turnEndHtml = `<div class="turn-end${pendingClass}" data-testid="session-turn-end">${prefix}${parts.join(" · ")}</div>`;
   // Never bury .turn-end inside <details>, otherwise a collapsed tool or
