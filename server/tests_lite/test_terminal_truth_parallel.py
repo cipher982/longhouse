@@ -1081,6 +1081,54 @@ def test_claude_is_onboarded_once_a_run_and_later_passes_copy_the_profile_under_
     assert a_pass("c3003")[2] == "onboarded" and len(onboarded) == 4
 
 
+def test_opencode_starts_with_its_plugin_package_already_in_its_config_directory(monkeypatch, tmp_path) -> None:
+    from zerg.qa import terminal_truth_providers as providers
+
+    # A fake npm: records each call and leaves what npm leaves (package.json, the lock file, node_modules).
+    bin_dir, calls = tmp_path / "bin", tmp_path / "npm-calls"
+    bin_dir.mkdir()
+    (bin_dir / "npm").write_text(
+        "#!/bin/sh\n"
+        f'echo "$PWD $*" >> {calls}\n'
+        'spec="$(eval echo \\${$#})"\n'
+        "mkdir -p node_modules/@opencode-ai/plugin\n"
+        'printf \'{"dependencies":{"@opencode-ai/plugin":"%s"}}\' "${spec##*@}" > package.json\n'
+        'printf \'{"packages":{"":{"dependencies":{"@opencode-ai/plugin":"%s"}}}}\' "${spec##*@}" > package-lock.json\n'
+    )
+    (bin_dir / "npm").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(providers, "_version", lambda _binary: "1.19.6")
+
+    def a_pass(name: str) -> tuple[Path, str]:
+        config = tmp_path / name / "h" / ".config" / "opencode"
+        config.mkdir(parents=True)
+        (config / "opencode.json").write_text('{"model": "longhouse-mock/mock-model"}')
+        return config, providers.preinstall_opencode_plugin("opencode", config)
+
+    def installed(config: Path) -> bool:
+        lock = json.loads((config / "package-lock.json").read_text())
+        return (
+            (config / "node_modules" / "@opencode-ai" / "plugin").is_dir()
+            and lock["packages"][""]["dependencies"] == {"@opencode-ai/plugin": "1.19.6"}
+            and json.loads((config / "opencode.json").read_text()) == {"model": "longhouse-mock/mock-model"}
+        )
+
+    monkeypatch.delenv(providers.PROFILE_CACHE_ENV, raising=False)
+    config, how = a_pass("solo")
+    assert how == "installed" and installed(config)
+    assert calls.read_text().split("\n")[0].startswith(f"{config} install ") and "@opencode-ai/plugin@1.19.6" in calls.read_text()
+
+    monkeypatch.setenv(providers.PROFILE_CACHE_ENV, str(tmp_path / "profiles"))
+    first, how = a_pass("a1001")
+    assert how == "installed" and installed(first)
+    second, how = a_pass("b2002")
+    assert how == "copied" and installed(second) and len(calls.read_text().splitlines()) == 2  # solo and the first cached
+
+    monkeypatch.setattr(providers, "_version", lambda _binary: "opencode: command not found")
+    with pytest.raises(RuntimeError, match="cannot tell which @opencode-ai/plugin"):
+        a_pass("c3003")
+
+
 def test_a_pass_attaches_to_the_runs_host_unless_it_has_a_host_environment_of_its_own(monkeypatch, tmp_path) -> None:
     from zerg.qa import terminal_truth_providers as providers
     from zerg.qa import terminal_truth_scenarios as scenarios

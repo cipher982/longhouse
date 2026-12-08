@@ -6,6 +6,7 @@ import contextlib
 import functools
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -431,9 +432,61 @@ def _prepare_provider(
         # The state that made the launcher pick a session directory OMP does not write: XDG_DATA_HOME unset and
         # ~/.local/share/omp present. Linux runners have it; the harness HOME must too, or the gate cannot see that defect.
         (home / ".local" / "share" / "omp").mkdir(parents=True, exist_ok=True)
+    if provider == "opencode":
+        preinstall_opencode_plugin(binary, home / ".config" / "opencode")
 
 
 PROFILE_CACHE_ENV = "TT_PROFILE_CACHE"
+OPENCODE_PLUGIN = "@opencode-ai/plugin"
+
+
+def _npm_install_opencode_plugin(version: str, directory: Path) -> None:
+    npm = shutil.which("npm")
+    if npm is None:
+        raise RuntimeError(f"npm is needed to put {OPENCODE_PLUGIN} in the OpenCode config directory")
+    directory.mkdir(parents=True, exist_ok=True)
+    argv = [npm, "install", "--no-audit", "--no-fund", "--ignore-scripts", "--save-exact", "--loglevel=error"]
+    done = subprocess.run(
+        [*argv, f"{OPENCODE_PLUGIN}@{version}"], cwd=directory, env=clean_environ(), capture_output=True, text=True, timeout=180
+    )
+    if done.returncode != 0:
+        raise RuntimeError(f"npm could not install {OPENCODE_PLUGIN}@{version}: {(done.stderr or done.stdout).strip()[-400:]}")
+
+
+def preinstall_opencode_plugin(binary: str, config_dir: Path) -> str:
+    """OpenCode's plugin package in its config directory before OpenCode first starts, as on a machine that ran it before.
+
+    On a config directory without it, OpenCode (1.19) adds ``@opencode-ai/plugin`` there at startup with npm's Arborist,
+    inside the server process, and holds the first prompt until that finishes. On the proof host it held the server's
+    JavaScript thread for over 90 s (2026-12-08: 3 GB resident, a whole core): the bridge's health checks timed out so
+    the Runtime Host never offered send_input, a send timed out, or the first prompt waited and the scripted model got
+    no request. Every pass is a fresh HOME, so every OpenCode cell paid for a first run that a user pays once. OpenCode
+    skips the install when the directory has ``node_modules`` and a lock file naming every package.json dependency.
+
+    With ``TT_PROFILE_CACHE`` set, the first pass installs into the cache and later passes copy it. Returns which.
+    """
+
+    version = _version(binary) or ""
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", version):
+        raise RuntimeError(f"cannot tell which {OPENCODE_PLUGIN} to install: {binary} --version said {version!r}")
+    cache = os.environ.get(PROFILE_CACHE_ENV)
+    if not cache:
+        _npm_install_opencode_plugin(version, config_dir)
+        return "installed"
+    import fcntl
+
+    kept = Path(cache) / f"opencode-plugin-{version}"
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    how = "copied"
+    with (kept.parent / "opencode-plugin.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not (kept / "made").exists():
+            shutil.rmtree(kept, ignore_errors=True)
+            _npm_install_opencode_plugin(version, kept / "dir")
+            (kept / "made").write_text(version)  # last: an install that was cut short is made again
+            how = "installed"
+    shutil.copytree(kept / "dir", config_dir, symlinks=True, dirs_exist_ok=True)
+    return how
 
 
 def onboard_claude(binary: Path, *, home: Path, root: Path, penv: dict[str, str], workspace_root: Path) -> str:
