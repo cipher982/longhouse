@@ -8,12 +8,17 @@ GitHub Actions from start to finish; nobody keeps a laptop open for it. RELEASE.
   cut_release.py launch-gate --sha SHA --ref BRANCH
   cut_release.py publish --version vX.Y.Z --sha SHA [--prev-tag vA.B.C] [--rerun-failed]
   cut_release.py verify --version vX.Y.Z
+  cut_release.py finalize --version vX.Y.Z
   cut_release.py release-check --version vX.Y.Z [--rerun-failed]
   cut_release.py upgrade-check --version vX.Y.Z [--rerun-failed]
   cut_release.py record-version --version vX.Y.Z [--dry-run]
   cut_release.py dispatch [--version vX.Y.Z] [--sha SHA] [--dry-run] [--watch]     (make release)
 
-A release is created as a GitHub prerelease: the installer and stable Machine Agents keep the previous one until
+A release is created as a draft prerelease. The publish runs attach every asset to the draft, the release's
+signing job (local-runtime-release.yml, sign-checksums) signs the checksum manifest, `verify` checks the assets,
+the signature and notarization, and only then does `finalize` publish it. Releases are immutable once published
+(repository setting), so nothing attaches or replaces an asset afterwards; the install and upgrade checks run
+against the published release. The installer and stable Machine Agents keep the previous release until
 promote_machine_release.py (Promote Machine Release) makes it the latest after a soak and a compatibility check.
 
 The version comes from the tag. Main's manifests are not bumped before a release: that bump commit
@@ -67,6 +72,9 @@ PUBLISH_WORKFLOWS = (
 # Its other lanes already ran for the candidate commit before the tag.
 RELEASE_CHECK = ("launch-gate.yml", 90 * 60,
                  ("release_tag={v}", "run_extended_hosted_matrix=false", "run_ci_self_hosted=false"))
+# Installs the published wheel and fetches the engine through it (Linux and wisp). It used to run inside
+# local-runtime-release.yml, which now finishes while the release is still a draft that nobody can install.
+INSTALL_CHECK = ("verify-release-install.yml", 30 * 60, ("tag_name={v}",))
 # The Machine Agent's own self-update from the previous stable release to this candidate, on fresh macOS and Linux
 # runners (verify-machine-upgrade.yml). Its receipts are what Promote Machine Release requires.
 UPGRADE_CHECK = ("verify-machine-upgrade.yml", 60 * 60, ("to_tag={v}",))
@@ -76,7 +84,11 @@ REQUIRED_ASSETS = (
     "longhouse-engine-linux-x64",
     "Longhouse-macos-arm64.dmg",
     "local-runtime-macos-packaging.json",
+    "local-runtime-checksums.txt",
+    "local-runtime-checksums.txt.sig",
 )
+CHECKSUMS = "local-runtime-checksums.txt"
+SIGNING_PUBLIC_KEY = ROOT / "config/release-signing-public-key.pem"
 POLL_SECONDS = 60  # every personal token shares one 5000/h budget (zerg-ship: "Waiting on GitHub")
 
 
@@ -287,10 +299,13 @@ def ensure_release(version: str, sha: str, prev_tag: str, run_url: str) -> None:
     notes = f"Cut by {run_url}"
     if prev_tag:
         notes = f"**Full Changelog**: https://github.com/{REPO}/compare/{prev_tag}...{version}\n\n{notes}"
-    # A prerelease: `releases/latest` (the installer, every stable Machine Agent) does not name it. Machines on the
-    # candidate channel take it at once; promote-machine-release.yml makes it the latest after the soak.
-    gh_retry("release", "create", version, "-R", REPO, "--verify-tag", "--prerelease", "--title", version, "--notes", notes)
-    print(f"Created prerelease https://github.com/{REPO}/releases/tag/{version}")
+    # A draft until `finalize`: nobody can download it, and every asset is attached before it becomes immutable.
+    # A prerelease after that: `releases/latest` (the installer, every stable Machine Agent) does not name it.
+    # Machines on the candidate channel take it once published; promote-machine-release.yml makes it the latest
+    # after the soak.
+    gh_retry("release", "create", version, "-R", REPO, "--verify-tag", "--draft", "--prerelease", "--title", version,
+             "--notes", notes)
+    print(f"Created draft prerelease {version}")
 
 
 def wait_for_run(
@@ -348,8 +363,8 @@ def publish(version: str, sha: str, prev_tag: str, *, rerun_failed: bool) -> Non
 
 
 def release_check(version: str, *, rerun_failed: bool) -> None:
-    workflow, timeout, fields = RELEASE_CHECK
-    wait_for_run(workflow, version, timeout, fields, rerun_failed=rerun_failed)
+    for workflow, timeout, fields in (RELEASE_CHECK, INSTALL_CHECK):
+        wait_for_run(workflow, version, timeout, fields, rerun_failed=rerun_failed)
 
 
 def upgrade_check(version: str, *, rerun_failed: bool) -> None:
@@ -383,10 +398,42 @@ def verify(version: str) -> None:
     with tempfile.TemporaryDirectory(prefix="cut-release-verify-") as scratch:
         gh_retry("release", "download", version, "-R", REPO, "--pattern", "local-runtime-macos-packaging.json", "--dir", scratch)
         manifest = json.loads((Path(scratch) / "local-runtime-macos-packaging.json").read_text(encoding="utf-8"))
+        signature_problem = checksums_signature_problem(Path(scratch), version)
     problems = notarization_problems(manifest)
     if problems:
         raise Refused(f"release {version} is not notarized: {', '.join(problems)}")
-    print(f"{version}: every asset present; the app and the DMG are notarized")
+    if signature_problem:
+        raise Refused(signature_problem)
+    print(f"{version}: every asset present; the checksums carry the release signature; the app and the DMG are notarized")
+
+
+def checksums_signature_problem(scratch: Path, version: str, public_key: Path = SIGNING_PUBLIC_KEY) -> str:
+    """Why the release's checksum manifest does not verify against the pinned release key, or ""."""
+    for name in (CHECKSUMS, f"{CHECKSUMS}.sig"):
+        gh_retry("release", "download", version, "-R", REPO, "--pattern", name, "--dir", str(scratch), "--clobber")
+    checked = subprocess.run(
+        ["openssl", "dgst", "-sha256", "-verify", str(public_key), "-signature", str(scratch / f"{CHECKSUMS}.sig"),
+         str(scratch / CHECKSUMS)],
+        capture_output=True, text=True,
+    )
+    if checked.returncode != 0:
+        return f"release {version}: {CHECKSUMS} is not signed by the release key ({(checked.stdout + checked.stderr).strip()})"
+    return ""
+
+
+# --- finalize ------------------------------------------------------------------------------------------------------
+
+
+def finalize(version: str) -> None:
+    """Publish the verified draft. With immutable releases on, its assets and tag are fixed from here."""
+    release = json.loads(gh_retry("release", "view", version, "-R", REPO, "--json", "isDraft,isPrerelease,url"))
+    if release["isDraft"]:
+        gh_retry("release", "edit", version, "-R", REPO, "--draft=false", "--prerelease")
+        release = json.loads(gh_retry("release", "view", version, "-R", REPO, "--json", "isDraft,isPrerelease,url"))
+    if release["isDraft"]:
+        raise Refused(f"{version} is still a draft after publishing it")
+    immutable = json.loads(gh_retry("api", f"repos/{REPO}/releases/tags/{version}")).get("immutable")
+    print(f"Published {release['url']} (prerelease={release['isPrerelease']}, immutable={immutable})")
 
 
 # --- record-version ------------------------------------------------------------------------------------------------
@@ -521,6 +568,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--rerun-failed", action="store_true")
     p = sub.add_parser("verify")
     p.add_argument("--version", required=True)
+    p = sub.add_parser("finalize")
+    p.add_argument("--version", required=True)
     p = sub.add_parser("record-version")
     p.add_argument("--version", required=True)
     p.add_argument("--dry-run", action="store_true")
@@ -546,6 +595,8 @@ def main(argv: list[str] | None = None) -> int:
             upgrade_check(args.version, rerun_failed=args.rerun_failed)
         elif args.command == "verify":
             verify(args.version)
+        elif args.command == "finalize":
+            finalize(args.version)
         elif args.command == "record-version":
             record_version(args.version, dry_run=args.dry_run)
         elif args.command == "dispatch":

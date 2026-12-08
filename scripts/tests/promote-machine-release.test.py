@@ -34,11 +34,13 @@ SHA = "a" * 40
 OLD_SERVER = "b" * 40
 
 
-def release(tag: str, *, pre: bool, draft: bool = False, built_hours_ago: float | None = 30) -> dict:
+def release(tag: str, *, pre: bool, draft: bool = False, built_hours_ago: float | None = 30,
+            published_hours_ago: float = 40) -> dict:
     assets = []
     if built_hours_ago is not None:
         assets = [{"name": promote.COMPLETE_MARKER, "createdAt": (NOW - timedelta(hours=built_hours_ago)).isoformat()}]
-    return {"tagName": tag, "isPrerelease": pre, "isDraft": draft, "publishedAt": (NOW - timedelta(hours=40)).isoformat(), "assets": assets}
+    return {"tagName": tag, "isPrerelease": pre, "isDraft": draft,
+            "publishedAt": (NOW - timedelta(hours=published_hours_ago)).isoformat(), "assets": assets}
 
 
 def machine(name: str, *, status="healthy", stale=False, age=60, update=None) -> dict:
@@ -84,6 +86,15 @@ class Soak(unittest.TestCase):
 
     def test_a_release_still_being_built_has_not_started_soaking(self):
         (problem,) = promote.soak_problems(release("v1.0.1", pre=True, built_hours_ago=None), NOW, 24)
+        self.assertIn("still being built", problem)
+
+    def test_a_release_published_after_it_was_built_soaks_from_publication(self):
+        # Cut Release builds a draft and publishes it once complete: the draft hours do not count.
+        self.assertTrue(promote.soak_problems(release("v1.0.1", pre=True, built_hours_ago=30, published_hours_ago=3), NOW, 24))
+        self.assertEqual(promote.soak_problems(release("v1.0.1", pre=True, built_hours_ago=30, published_hours_ago=25), NOW, 24), [])
+
+    def test_a_draft_has_not_started_soaking(self):
+        (problem,) = promote.soak_problems(release("v1.0.1", pre=True, draft=True), NOW, 24)
         self.assertIn("still being built", problem)
 
 
@@ -345,7 +356,7 @@ class Gate(unittest.TestCase):
 class Workflows(unittest.TestCase):
     def test_cut_release_publishes_a_prerelease(self):
         source = (ROOT / "scripts/ops/cut_release.py").read_text()
-        self.assertIn('"--verify-tag", "--prerelease"', source)
+        self.assertIn('"--verify-tag", "--draft", "--prerelease"', source)
 
     def test_the_final_readiness_check_names_the_prerelease_instead_of_asking_for_latest(self):
         text = (ROOT / ".github/workflows/cut-release.yml").read_text()

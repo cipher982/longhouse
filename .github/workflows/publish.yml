@@ -1,8 +1,8 @@
 name: Publish to PyPI
 
+# Cut Release dispatches this on the tag while the GitHub release is still a draft; it never runs on a published
+# release, which is immutable (scripts/ops/cut_release.py).
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag_name:
@@ -16,7 +16,7 @@ jobs:
     runs-on: ci-fast
     environment: pypi
     env:
-      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag_name }}
+      RELEASE_TAG: ${{ inputs.tag_name }}
     permissions:
       contents: write
       id-token: write  # Required for trusted publishing
@@ -32,7 +32,7 @@ jobs:
       - name: Build frontend
         working-directory: web
         run: |
-          bun install
+          bun install --frozen-lockfile
           bun run build
 
       - name: Install uv

@@ -184,10 +184,15 @@ jobs:
           [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || args+=(--rerun-failed)
           python3 scripts/ops/cut_release.py "${args[@]}"
 
-      - name: Verify assets and notarization
+      - name: Verify assets, the checksum signature and notarization
         env:
           VERIFY_TAG: ${{ inputs.dry_run == true && (inputs.verify_tag || needs.plan.outputs.prev_tag) || needs.plan.outputs.version }}
         run: python3 scripts/ops/cut_release.py verify --version "$VERIFY_TAG"
+
+      # The release was a draft until here, so every asset is in place before it becomes immutable.
+      - name: Publish the release
+        if: env.DRY_RUN != 'true'
+        run: python3 scripts/ops/cut_release.py finalize --version "$VERSION"
 
       # Launch Gate's install and upgrade check against the published release, started only now that every
       # artifact exists (on the `release` event it gave up while notarization ran, v0.1.87).

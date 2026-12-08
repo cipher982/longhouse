@@ -65,7 +65,7 @@ PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 .PHONY: test-opencode-console-steer-live-canary
 .PHONY: test-antigravity-conversation-reset test-claude-conversation-reset test-codex-conversation-reset test-cursor-conversation-reset test-opencode-conversation-reset
 .PHONY: provider-fidelity-coverage test-provider-fidelity-coverage fidelity-coverage-gate fidelity-matrix
-.PHONY: validate-dogfood-runtime validate-actions-storage validate-workflow-fork-guard validate-terminal-truth-ci test-storage-v2-b2 test-shipper-synthetic-live-bench
+.PHONY: validate-dogfood-runtime validate-actions-storage validate-workflow-fork-guard validate-release-signing-key validate-terminal-truth-ci test-storage-v2-b2 test-shipper-synthetic-live-bench
 .PHONY: phone-shot phone-deploy phone-logs sim-deploy sim-shot sim-logs simlab-run ios-ui-shot ios-previews
 .PHONY: validate-playwright-install
 .PHONY: validate-deploy-window-probe
@@ -687,6 +687,7 @@ test-install: ## Installer syntax + first-run smoke
 	@bash scripts/ci/native-installer-smoke.sh
 	@bash scripts/tests/native-installer-conversion.test.sh
 	@bash scripts/tests/installer-first-run.test.sh
+	@bash scripts/tests/installer-release-signature.test.sh
 
 test-hosted-instance: ## @internal Hosted-instance helper tests
 	@bash scripts/tests/hosted-instance-auth.test.sh
@@ -791,6 +792,7 @@ VALIDATE_MEMBERS := \
 	validate-dogfood-runtime \
 	validate-actions-storage \
 	validate-workflow-fork-guard \
+	validate-release-signing-key \
 	validate-terminal-truth-ci \
 	validate-web-layout \
 	validate-web-polls \
@@ -899,8 +901,11 @@ validate-actions-storage: ## @internal No GitHub Actions artifact/cache storage;
 	@python3 scripts/tests/check-actions-storage.test.py
 	@python3 scripts/ci/check-actions-storage.py
 
-validate-workflow-fork-guard: ## @internal A pull request from a fork never reaches a self-hosted runner
+validate-workflow-fork-guard: ## @internal A pull request never reaches a self-hosted runner
 	@uv run --no-project --with pyyaml python scripts/tests/workflow-fork-guard.test.py
+
+validate-release-signing-key: ## @internal Every pinned copy of the release signing key is the canonical one
+	@python3 scripts/tests/release-signing-key.test.py
 
 validate-build-identity: ## @internal Build identity freshness check
 	@python3 scripts/build/generate_build_identity.py >/dev/null

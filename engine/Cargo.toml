@@ -74,6 +74,9 @@ unicode-normalization = "0.1"
 
 # Hashing (attachment sha256 verify)
 sha2 = "0.10"
+# Release signature verification (update.rs): ECDSA P-256 over the release checksums. Already in the
+# tree through rustls.
+ring = "0.17"
 # Preview derivation only: decode the provider's screenshots and re-encode a
 # small JPEG. Decode-only formats keep the binary from carrying encoders the
 # engine never uses.

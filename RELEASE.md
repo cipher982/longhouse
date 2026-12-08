@@ -47,19 +47,35 @@ What the run does (steps and reasons in `scripts/ops/cut_release.py`):
    cancelled run counts when a descendant's run covers it, an uncovered one is
    rerun at most twice, and a skipped Release behind a superseded CI waits for
    its cover).
-3. **Tag and release.** Pushes the tag, creates the GitHub release, and
-   dispatches `publish.yml` (PyPI wheel) and `local-runtime-release.yml` (engine
-   and CLI binaries, signed and notarized DMG; notarization runs on `wisp`) on
-   the tag. A release made with the workflow's own token fires no `release`
-   event, so the dispatch is the normal path. It waits for both.
-4. **Verify.** Every expected asset is on the release and both notarization
-   fields read `notarized`; then Launch Gate installs the published release
-   (and upgrades to it from the previous one) on Linux and `wisp`, started only
-   now that the artifacts exist; then launch readiness of the published
-   release (PyPI package and runtime artifacts carry this version and commit).
+3. **Tag and release.** Pushes the tag, creates the GitHub release as a
+   draft, and dispatches `publish.yml` (PyPI wheel) and
+   `local-runtime-release.yml` (engine and CLI binaries, signed and notarized
+   DMG; notarization runs on `wisp`) on the tag. Both attach their assets to
+   the draft. The last job, `sign-checksums`, checks every binary against
+   `local-runtime-checksums.txt` and signs it with the release key
+   (`local-runtime-checksums.txt.sig`). It waits for both.
+4. **Verify and publish.** Every expected asset is on the release, the
+   checksums signature verifies against `config/release-signing-public-key.pem`
+   and both notarization fields read `notarized`; only then is the draft
+   published. Releases are immutable once published (repository setting), so
+   no asset or tag changes after this. Then Launch Gate and
+   `verify-release-install.yml` install the published release (and upgrade to
+   it from the previous one) on Linux and `wisp`; then launch readiness of the
+   published release (PyPI package and runtime artifacts carry this version and
+   commit).
 5. **Record the version.** Pushes "Record released version X.Y.Z" to main,
    replaying it when another push wins the race, so development builds, the
    hosted runtime and the iOS app report the released version.
+
+**Release signature.** The installer, the engine's self-update and the wheel's
+runtime-artifact fetcher trust a release's checksums only with a valid ECDSA
+P-256 signature from the release key, whose public half each of them pins
+(canonical copy `config/release-signing-public-key.pem`). The private key is
+the `RELEASE_SIGNING_KEY` secret of the `release-signing` environment (`v*` tags
+only), read only by `sign-checksums` on a GitHub-hosted runner; its backup is
+Infisical `ops-infra/prod` `LONGHOUSE_RELEASE_SIGNING_KEY`. To rotate it, change
+all four pinned copies (`scripts/tests/release-signing-key.test.py`) and the
+secret together; releases signed by the old key stop installing.
 
 One release runs at a time (a concurrency group, never cancelled). Rerunning a
 failed run, or dispatching again with the same `VERSION`, finishes that release:

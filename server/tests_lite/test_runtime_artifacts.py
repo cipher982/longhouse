@@ -368,3 +368,81 @@ def test_verify_download_checksum_skips_non_release_urls(monkeypatch, tmp_path: 
     )
 
     runtime_artifacts._verify_download_checksum("https://example.com/custom.zip", artifact_path)
+
+
+# v0.1.95's published checksums, signed with openssl by the release key (local-runtime-checksums.txt.sig on that
+# release): proves the wheel accepts what the release job's openssl produces.
+SIGNED_V0_1_95_CHECKSUMS = b"""6f8f438d26b3c03872a6a86d04a64784a6e658d5219c3bf2ab4ce4c93e927a96  Longhouse-macos-arm64.dmg
+997d0cd4287b3532cca37ebbe0445eb1aa7c4e615b7140dfbc64d850a8510d01  Longhouse-macos-arm64.zip
+2d47dadb12f33544f9f4682cbd6663876e4ff04ae2122d80ab865180cc19cd4a  local-runtime-macos-packaging.json
+1a7fc131542e36fec129ba9edb3803b48ae8530db6dc2c77eaa2b8284a1dbfb2  longhouse-darwin-arm64
+882679a1bd6a8235f8d00b9de996f83d856889e6a8fc47e469800af34cd12d96  longhouse-engine-darwin-arm64
+62d2e2d3b73906f35f88c3a7675ef5197260fce039657b2c8c3bf3d730723ff7  longhouse-engine-linux-x64
+c96f89698d4c6a86d7c9055dfcaaf595801259c6f710125313576b6d794797cf  longhouse-linux-x64
+98c2e73dfa751e0b52c3983250acf57fda3b3203e6aed82fad5525709ad373a4  longhouse-sqlite3-darwin-arm64
+1294740647d9662016ec9b426ee7ef3707c1e74beb0faa1a7d69877252d68fda  longhouse-sqlite3-linux-x64
+13a33458c34adc6d697361a7e1dbd255409f650b9374668a083eaeab64c2b423  longhouse-linux-arm64
+64b0cf1f0d93a5f8ee328ab9d2dc1df5f9bad98194066fda974cd27307df199f  longhouse-engine-linux-arm64
+6e1558a28deefdbf989ab702f31fa4cbd03fe232d4904a9a3672e72426e51c34  longhouse-sqlite3-linux-arm64
+"""
+SIGNED_V0_1_95_SIGNATURE = bytes.fromhex(
+    "3045022100ea266ac488f8698ce2e3819e14ccd68d901818f5dc3c8b91499a18fcc2b0852a022004c15df3b8081a28a4c159333b0f0a049e52a4ee5c5d4c8f724ad1c07869bb78"
+)
+
+
+def _serve_release(monkeypatch, files: dict[str, bytes]) -> list[str]:
+    requested: list[str] = []
+
+    def fake_get(url, **kwargs):
+        requested.append(url)
+        request = runtime_artifacts.httpx.Request("GET", url)
+        name = url.rsplit("/", 1)[-1]
+        if name not in files:
+            return runtime_artifacts.httpx.Response(404, request=request)
+        return runtime_artifacts.httpx.Response(200, request=request, content=files[name])
+
+    runtime_artifacts._load_release_checksums.cache_clear()
+    monkeypatch.setattr(runtime_artifacts.httpx, "get", fake_get)
+    return requested
+
+
+def test_release_checksums_load_only_with_the_release_signature(monkeypatch):
+    _serve_release(
+        monkeypatch,
+        {"local-runtime-checksums.txt": SIGNED_V0_1_95_CHECKSUMS, "local-runtime-checksums.txt.sig": SIGNED_V0_1_95_SIGNATURE},
+    )
+    checksums = runtime_artifacts._load_release_checksums("v0.1.95")
+    assert checksums["longhouse-engine-linux-x64"] == "62d2e2d3b73906f35f88c3a7675ef5197260fce039657b2c8c3bf3d730723ff7"
+    runtime_artifacts._load_release_checksums.cache_clear()
+
+
+def test_tampered_release_checksums_are_refused(monkeypatch):
+    tampered = SIGNED_V0_1_95_CHECKSUMS.replace(b"62d2e2d3b73906f35f88c3a7675ef5197260fce039657b2c8c3bf3d730723ff7", b"0" * 64)
+    assert tampered != SIGNED_V0_1_95_CHECKSUMS
+    _serve_release(
+        monkeypatch,
+        {"local-runtime-checksums.txt": tampered, "local-runtime-checksums.txt.sig": SIGNED_V0_1_95_SIGNATURE},
+    )
+    with pytest.raises(RuntimeError, match="not signed by the Longhouse release key"):
+        runtime_artifacts._load_release_checksums("v0.1.95")
+    runtime_artifacts._load_release_checksums.cache_clear()
+
+
+def test_release_checksums_without_a_signature_are_refused(monkeypatch):
+    _serve_release(monkeypatch, {"local-runtime-checksums.txt": SIGNED_V0_1_95_CHECKSUMS})
+    with pytest.raises(runtime_artifacts.httpx.HTTPStatusError):
+        runtime_artifacts._load_release_checksums("v0.1.95")
+    runtime_artifacts._load_release_checksums.cache_clear()
+
+
+def test_a_signature_from_another_key_is_refused():
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    other = ec.generate_private_key(ec.SECP256R1())
+    signature = other.sign(SIGNED_V0_1_95_CHECKSUMS, ec.ECDSA(hashes.SHA256()))
+    other_pem = other.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    runtime_artifacts._verify_release_checksums_signature(SIGNED_V0_1_95_CHECKSUMS, signature, other_pem)
+    with pytest.raises(RuntimeError, match="not signed"):
+        runtime_artifacts._verify_release_checksums_signature(SIGNED_V0_1_95_CHECKSUMS, signature)

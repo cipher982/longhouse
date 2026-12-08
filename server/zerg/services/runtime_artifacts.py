@@ -36,6 +36,17 @@ RELEASE_TAG_PREFIX = "v"
 # Runtime artifacts can exceed tens of MB; keep onboarding tolerant of slower links.
 DOWNLOAD_TIMEOUT_SECONDS = 120.0
 RELEASE_CHECKSUMS_FILENAME = "local-runtime-checksums.txt"
+RELEASE_CHECKSUMS_SIGNATURE_FILENAME = f"{RELEASE_CHECKSUMS_FILENAME}.sig"
+# The public half of the key that signs every release's checksums file (ECDSA P-256 over SHA-256, a DER signature
+# in local-runtime-checksums.txt.sig). Only the release workflow's signing job holds the private half, so a
+# release asset changed after publication, the checksums included, is refused. The installer and the engine pin
+# the same key; config/release-signing-public-key.pem is the canonical copy and
+# scripts/tests/release-signing-key.test.py keeps the copies equal.
+RELEASE_SIGNING_PUBLIC_KEY_PEM = b"""-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEn3j33x3m5td020kwXvyetwQ02AEZ
+/wdLet7tlupiG6iRQDfpzQB7JXouK4uwq0l18qODyh+tsYWMbvQhZSXNzQ==
+-----END PUBLIC KEY-----
+"""
 
 
 class RuntimeComponent(str, Enum):
@@ -253,14 +264,38 @@ def _release_download_info(url: str) -> tuple[str, str] | None:
     return tag, asset_name
 
 
+def _verify_release_checksums_signature(checksums: bytes, signature: bytes, public_key_pem: bytes = RELEASE_SIGNING_PUBLIC_KEY_PEM) -> None:
+    """Refuse a checksums file that the release key did not sign."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+
+    key = load_pem_public_key(public_key_pem)
+    if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
+        raise RuntimeError("The release signing key is not a P-256 public key")
+    try:
+        key.verify(signature, checksums, ec.ECDSA(hashes.SHA256()))
+    except InvalidSignature:
+        raise RuntimeError("Release checksums are not signed by the Longhouse release key") from None
+
+
 @lru_cache(maxsize=8)
 def _load_release_checksums(tag: str) -> dict[str, str]:
-    url = f"https://github.com/{RELEASE_REPO}/releases/download/{tag}/{RELEASE_CHECKSUMS_FILENAME}"
-    response = httpx.get(url, follow_redirects=True, timeout=DOWNLOAD_TIMEOUT_SECONDS)
-    response.raise_for_status()
+    base = f"https://github.com/{RELEASE_REPO}/releases/download/{tag}"
+    files = {}
+    for name in (RELEASE_CHECKSUMS_FILENAME, RELEASE_CHECKSUMS_SIGNATURE_FILENAME):
+        response = httpx.get(f"{base}/{name}", follow_redirects=True, timeout=DOWNLOAD_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        files[name] = response.content
+    # The checksums vouch for the artifacts only once the release key vouches for the checksums.
+    try:
+        _verify_release_checksums_signature(files[RELEASE_CHECKSUMS_FILENAME], files[RELEASE_CHECKSUMS_SIGNATURE_FILENAME])
+    except RuntimeError as exc:
+        raise RuntimeError(f"Refusing runtime artifacts from release {tag}: {exc}") from None
 
     checksums: dict[str, str] = {}
-    for raw_line in response.text.splitlines():
+    for raw_line in files[RELEASE_CHECKSUMS_FILENAME].decode("utf-8").splitlines():
         line = raw_line.strip()
         if not line:
             continue

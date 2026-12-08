@@ -1,8 +1,8 @@
 name: Verify Release Install
 
-# Installs a published release the way a user would and checks its identity. Called by the
-# release workflow after publishing; dispatch it by hand to re-verify an existing tag
-# without rebuilding or re-notarizing anything.
+# Installs a published release the way a user would and checks its identity. Cut Release
+# dispatches it after publishing the release (scripts/ops/cut_release.py, INSTALL_CHECK);
+# dispatch it by hand to re-verify an existing tag without rebuilding or re-notarizing anything.
 on:
   workflow_call:
     inputs:

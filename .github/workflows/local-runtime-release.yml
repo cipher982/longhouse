@@ -1,8 +1,9 @@
 name: Local Runtime Binary Release
 
+# Cut Release dispatches this on the tag while the GitHub release is still a draft: every job attaches its assets
+# to the draft, sign-checksums signs the finished manifest, and Cut Release publishes the release only after
+# that. A published release is immutable, so this never runs against one (scripts/ops/cut_release.py).
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       tag_name:
@@ -799,10 +800,57 @@ jobs:
             binaries/longhouse-sqlite3-linux-arm64
             binaries/local-runtime-checksums.txt
 
-  verify-install-from-release:
+  # Signs the finished checksum manifest with the release key, the trust root that the installer, the engine's
+  # self-update and the wheel verify against their pinned public key (config/release-signing-public-key.pem). It
+  # runs on a GitHub-hosted runner in the release-signing environment (v* tags only), the one place the private key
+  # exists, after every binary is attached to the draft release, and signs only a manifest that every one of them
+  # matches. Cut Release checks the signature and publishes the draft; the install check runs after that
+  # (verify-release-install.yml, dispatched by scripts/ops/cut_release.py).
+  sign-checksums:
+    timeout-minutes: 20
     needs:
       - release
-    if: ${{ github.event.release.tag_name != '' || inputs.tag_name != '' }}
-    uses: ./.github/workflows/verify-release-install.yml
-    with:
-      tag_name: ${{ github.event.release.tag_name || inputs.tag_name }}
+      - release-attach-arm64
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.release-attach-arm64.result != 'failure' }}
+    runs-on: ubuntu-latest
+    environment: release-signing
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.tag_name }}
+          sparse-checkout: config
+          persist-credentials: false
+
+      - name: Check every attached binary against the manifest
+        run: |
+          set -euo pipefail
+          mkdir assets
+          gh release download "$RELEASE_TAG" --dir assets --repo "$GITHUB_REPOSITORY"
+          cd assets
+          rm -f local-runtime-checksums.txt.sig
+          sha256sum --strict --check local-runtime-checksums.txt
+          for name in *; do
+            case "$name" in local-runtime-checksums.txt | *.whl) continue ;; esac
+            grep -q "  $name\$" local-runtime-checksums.txt || echo "::warning::$name is attached but not in the manifest; nothing installs it"
+          done
+
+      - name: Sign the manifest
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/release-signing.pem"
+          (umask 077 && printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key")
+          openssl dgst -sha256 -sign "$key" -out assets/local-runtime-checksums.txt.sig assets/local-runtime-checksums.txt
+          rm -f "$key"
+          openssl dgst -sha256 -verify config/release-signing-public-key.pem \
+            -signature assets/local-runtime-checksums.txt.sig assets/local-runtime-checksums.txt
+
+      - name: Attach the signature to the draft release
+        run: gh release upload "$RELEASE_TAG" assets/local-runtime-checksums.txt.sig --clobber --repo "$GITHUB_REPOSITORY"

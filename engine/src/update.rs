@@ -1151,6 +1151,60 @@ pub fn native_target() -> Option<&'static str> {
     }
 }
 
+/// The public half of the key that signs every release's `local-runtime-checksums.txt` (ECDSA P-256 over
+/// SHA-256, a DER signature in `local-runtime-checksums.txt.sig`). The private half exists only as a secret of the
+/// release workflow's `release-signing` environment, so whoever can change a release's assets still cannot make
+/// this engine install a binary: the checksums are trusted only with a valid signature. The installer and the
+/// wheel pin the same key; `config/release-signing-public-key.pem` is the canonical copy and
+/// scripts/tests/release-signing-key.test.py keeps the copies equal.
+const RELEASE_SIGNING_PUBLIC_KEY_PEM: &str = "-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEn3j33x3m5td020kwXvyetwQ02AEZ
+/wdLet7tlupiG6iRQDfpzQB7JXouK4uwq0l18qODyh+tsYWMbvQhZSXNzQ==
+-----END PUBLIC KEY-----
+";
+
+/// A signature is about 72 bytes; anything larger is not one.
+const MAX_SIGNATURE_BYTES: usize = 1024;
+
+/// DER prefix of a P-256 SubjectPublicKeyInfo; the 65-byte uncompressed point follows it.
+const P256_SPKI_PREFIX: [u8; 26] = [
+    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
+    0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+];
+
+fn p256_point_from_pem(pem: &str) -> Result<Vec<u8>> {
+    use base64::Engine as _;
+    let body: String = pem
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(body.trim())
+        .context("decode the release signing key")?;
+    let point = der
+        .strip_prefix(&P256_SPKI_PREFIX[..])
+        .context("the release signing key is not a P-256 public key")?;
+    anyhow::ensure!(
+        point.len() == 65 && point[0] == 0x04,
+        "the release signing key is not an uncompressed P-256 point"
+    );
+    Ok(point.to_vec())
+}
+
+/// Refuse a checksums file that the release key did not sign.
+fn verify_checksums_signature(
+    checksums: &[u8],
+    signature: &[u8],
+    public_key_pem: &str,
+) -> Result<()> {
+    let point = p256_point_from_pem(public_key_pem)?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_ASN1, point)
+        .verify(checksums, signature)
+        .map_err(|_| {
+            anyhow::anyhow!("release checksums are not signed by the Longhouse release key")
+        })
+}
+
 /// Parse a `sha256  filename` checksums file into the digest for one asset.
 ///
 /// Accepts the `*name` binary-mode marker that `sha256sum` emits, matching
@@ -1283,16 +1337,33 @@ pub async fn stage_release(client: &reqwest::Client, version: &str) -> Result<st
     let engine_asset = format!("longhouse-engine-{target}");
     let base = format!("https://github.com/cipher982/longhouse/releases/download/v{version}");
 
-    let checksums = client
-        .get(format!("{base}/local-runtime-checksums.txt"))
-        .timeout(DOWNLOAD_TIMEOUT)
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .context("download release checksums")?
-        .text()
-        .await
-        .context("read release checksums")?;
+    let mut manifest = Vec::new();
+    for name in [
+        "local-runtime-checksums.txt",
+        "local-runtime-checksums.txt.sig",
+    ] {
+        let bytes = client
+            .get(format!("{base}/{name}"))
+            .timeout(DOWNLOAD_TIMEOUT)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .with_context(|| format!("download {name}"))?
+            .bytes()
+            .await
+            .with_context(|| format!("read {name}"))?;
+        manifest.push(bytes);
+    }
+    anyhow::ensure!(
+        manifest[1].len() <= MAX_SIGNATURE_BYTES,
+        "local-runtime-checksums.txt.sig is {} bytes, not a signature",
+        manifest[1].len()
+    );
+    // The checksums vouch for the binaries only once the release key vouches for the checksums.
+    verify_checksums_signature(&manifest[0], &manifest[1], RELEASE_SIGNING_PUBLIC_KEY_PEM)
+        .with_context(|| format!("refusing v{version}"))?;
+    let checksums =
+        String::from_utf8(manifest[0].to_vec()).context("release checksums are not UTF-8")?;
 
     let release_dir = native_release_root()?.join(version);
     let staging = release_dir.with_extension("staging");
@@ -2438,5 +2509,117 @@ mod tests {
         let message = format!("{error:#}");
         assert!(message.contains("99.99.99"), "{message}");
         assert!(message.contains("available:"), "{message}");
+    }
+
+    /// v0.1.95's published checksums, signed with openssl by the release key (local-runtime-checksums.txt.sig on
+    /// that release). Proves the engine accepts what the release job's openssl produces.
+    const SIGNED_V0_1_95_CHECKSUMS: &str = "6f8f438d26b3c03872a6a86d04a64784a6e658d5219c3bf2ab4ce4c93e927a96  Longhouse-macos-arm64.dmg
+997d0cd4287b3532cca37ebbe0445eb1aa7c4e615b7140dfbc64d850a8510d01  Longhouse-macos-arm64.zip
+2d47dadb12f33544f9f4682cbd6663876e4ff04ae2122d80ab865180cc19cd4a  local-runtime-macos-packaging.json
+1a7fc131542e36fec129ba9edb3803b48ae8530db6dc2c77eaa2b8284a1dbfb2  longhouse-darwin-arm64
+882679a1bd6a8235f8d00b9de996f83d856889e6a8fc47e469800af34cd12d96  longhouse-engine-darwin-arm64
+62d2e2d3b73906f35f88c3a7675ef5197260fce039657b2c8c3bf3d730723ff7  longhouse-engine-linux-x64
+c96f89698d4c6a86d7c9055dfcaaf595801259c6f710125313576b6d794797cf  longhouse-linux-x64
+98c2e73dfa751e0b52c3983250acf57fda3b3203e6aed82fad5525709ad373a4  longhouse-sqlite3-darwin-arm64
+1294740647d9662016ec9b426ee7ef3707c1e74beb0faa1a7d69877252d68fda  longhouse-sqlite3-linux-x64
+13a33458c34adc6d697361a7e1dbd255409f650b9374668a083eaeab64c2b423  longhouse-linux-arm64
+64b0cf1f0d93a5f8ee328ab9d2dc1df5f9bad98194066fda974cd27307df199f  longhouse-engine-linux-arm64
+6e1558a28deefdbf989ab702f31fa4cbd03fe232d4904a9a3672e72426e51c34  longhouse-sqlite3-linux-arm64
+";
+    const SIGNED_V0_1_95_SIGNATURE_HEX: &str = "3045022100ea266ac488f8698ce2e3819e14ccd68d901818f5dc3c8b91499a18fcc2b0852a022004c15df3b8081a28a4c159333b0f0a049e52a4ee5c5d4c8f724ad1c07869bb78";
+
+    fn hex_bytes(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn test_signing_key() -> (ring::signature::EcdsaKeyPair, String) {
+        use base64::Engine as _;
+        use ring::signature::KeyPair as _;
+        let rng = ring::rand::SystemRandom::new();
+        let alg = &ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING;
+        let pkcs8 = ring::signature::EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();
+        let pair = ring::signature::EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref(), &rng).unwrap();
+        let mut spki = P256_SPKI_PREFIX.to_vec();
+        spki.extend_from_slice(pair.public_key().as_ref());
+        let body = base64::engine::general_purpose::STANDARD.encode(spki);
+        (
+            pair,
+            format!("-----BEGIN PUBLIC KEY-----\n{body}\n-----END PUBLIC KEY-----\n"),
+        )
+    }
+
+    #[test]
+    fn the_pinned_release_key_verifies_a_real_openssl_signature() {
+        let signature = hex_bytes(SIGNED_V0_1_95_SIGNATURE_HEX);
+        verify_checksums_signature(
+            SIGNED_V0_1_95_CHECKSUMS.as_bytes(),
+            &signature,
+            RELEASE_SIGNING_PUBLIC_KEY_PEM,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_tampered_checksum_line_fails_the_signature() {
+        let signature = hex_bytes(SIGNED_V0_1_95_SIGNATURE_HEX);
+        let tampered = SIGNED_V0_1_95_CHECKSUMS.replacen(
+            "62d2e2d3b73906f35f88c3a7675ef5197260fce039657b2c8c3bf3d730723ff7",
+            &"0".repeat(64),
+            1,
+        );
+        assert_ne!(tampered, SIGNED_V0_1_95_CHECKSUMS);
+        let error = verify_checksums_signature(
+            tampered.as_bytes(),
+            &signature,
+            RELEASE_SIGNING_PUBLIC_KEY_PEM,
+        )
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("not signed by the Longhouse release key"));
+    }
+
+    #[test]
+    fn a_signature_from_another_key_or_a_mangled_one_fails() {
+        let (pair, other_pem) = test_signing_key();
+        let rng = ring::rand::SystemRandom::new();
+        let checksums = SIGNED_V0_1_95_CHECKSUMS.as_bytes();
+        let own = pair.sign(&rng, checksums).unwrap();
+        // The test key's own signature verifies with the test key ...
+        verify_checksums_signature(checksums, own.as_ref(), &other_pem).unwrap();
+        // ... and never with the pinned release key.
+        assert!(verify_checksums_signature(
+            checksums,
+            own.as_ref(),
+            RELEASE_SIGNING_PUBLIC_KEY_PEM
+        )
+        .is_err());
+        let mut mangled = hex_bytes(SIGNED_V0_1_95_SIGNATURE_HEX);
+        let last = mangled.len() - 1;
+        mangled[last] ^= 0x01;
+        assert!(
+            verify_checksums_signature(checksums, &mangled, RELEASE_SIGNING_PUBLIC_KEY_PEM)
+                .is_err()
+        );
+        assert!(
+            verify_checksums_signature(checksums, b"", RELEASE_SIGNING_PUBLIC_KEY_PEM).is_err()
+        );
+    }
+
+    #[test]
+    fn a_key_that_is_not_p256_is_refused() {
+        assert!(p256_point_from_pem(
+            "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n"
+        )
+        .is_err());
+        assert_eq!(
+            p256_point_from_pem(RELEASE_SIGNING_PUBLIC_KEY_PEM)
+                .unwrap()
+                .len(),
+            65
+        );
     }
 }

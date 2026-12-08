@@ -55,7 +55,7 @@ RECEIPT_KIND = "engine-compat-candidate"
 UPGRADE_WORKFLOW_PATH = ".github/workflows/verify-machine-upgrade.yml"
 UPGRADE_PLATFORMS = ("linux", "macos")
 STABLE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
-COMPLETE_MARKER = "local-runtime-checksums.txt"  # uploaded last by local-runtime-release.yml
+COMPLETE_MARKER = "local-runtime-checksums.txt"  # present once local-runtime-release.yml built everything
 DEFAULT_SOAK_HOURS = 24.0
 # A machine that has not reported for this long is not evidence of anything.
 MAX_REPORT_AGE_SECONDS = 3600
@@ -106,13 +106,21 @@ def pick_candidate(releases: list[dict[str, Any]], version: str = "") -> tuple[d
 
 
 def complete_since(release: dict[str, Any]) -> str | None:
-    """When the release became installable: its checksum manifest is uploaded last, so that asset's creation time.
-    The prerelease exists hours earlier (macOS notarization), and a machine on the candidate channel cannot take it
-    before this moment, so the soak starts here. None while it is still being built."""
+    """When the release became installable, so the soak starts here; None while it is still being built.
+
+    Cut Release publishes a release only once it is complete (a draft until then), so that is its publication time.
+    Releases cut before that were published first and built for hours after (macOS notarization); for those it is
+    the checksum manifest, which was uploaded last. The later of the two covers both."""
+    if release.get("isDraft"):
+        return None
     for asset in release.get("assets") or []:
         if asset.get("name") == COMPLETE_MARKER:
             # updatedAt: a rebuilt manifest uploaded with --clobber restarts the soak.
-            return asset.get("updatedAt") or asset.get("createdAt")
+            built = asset.get("updatedAt") or asset.get("createdAt")
+            published = release.get("publishedAt")
+            if built and published and parse_time(published) > parse_time(built):
+                return published
+            return built
     return None
 
 

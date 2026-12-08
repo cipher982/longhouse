@@ -263,7 +263,9 @@ def test_the_launch_gate_release_check_runs_only_after_the_artifacts_exist() -> 
     wait(fake, fields=fields)
     assert fake.calls[0][-6:] == ["-f", "release_tag=v0.1.2", "-f", "run_extended_hosted_matrix=false",
                                   "-f", "run_ci_self_hosted=false"]
-    order = [WORKFLOW.index(step) for step in ("Tag, release and publish", "Verify assets and notarization",
+    order = [WORKFLOW.index(step) for step in ("Tag, release and publish",
+                                               "Verify assets, the checksum signature and notarization",
+                                               "Publish the release",
                                                "Install the published release (Launch Gate)")]
     assert order == sorted(order)
     gate = (ROOT / ".github" / "workflows" / "launch-gate.yml").read_text()
@@ -298,9 +300,11 @@ def _raises(call):
 
 def test_verification_names_missing_assets_and_unnotarized_builds() -> None:
     assets = ["longhouse-0.1.2-py3-none-any.whl", "longhouse-engine-darwin-arm64", "longhouse-engine-linux-x64",
-              "Longhouse-macos-arm64.dmg", "local-runtime-macos-packaging.json"]
+              "Longhouse-macos-arm64.dmg", "local-runtime-macos-packaging.json", "local-runtime-checksums.txt",
+              "local-runtime-checksums.txt.sig"]
     assert cr.missing_assets("v0.1.2", assets) == []
     assert cr.missing_assets("v0.1.3", assets) == ["longhouse-0.1.3-py3-none-any.whl"]
+    assert cr.missing_assets("v0.1.2", assets[:-1]) == ["local-runtime-checksums.txt.sig"]
     assert cr.notarization_problems({"notarization_status": "notarized", "public_download_notarization_status": "notarized"}) == []
     assert cr.notarization_problems({"notarization_status": "notarized"}) == ["public_download_notarization_status=None"]
 
@@ -421,6 +425,85 @@ def test_heavy_build_lock_reports_holder_and_times_out() -> None:
         finally:
             holder.terminate()
             holder.wait(timeout=5)
+
+
+
+def test_a_release_is_a_draft_until_every_asset_is_signed_and_verified() -> None:
+    # Releases are immutable once published, so every asset lands on the draft first (cut_release.ensure_release).
+    source = (ROOT / "scripts" / "ops" / "cut_release.py").read_text(encoding="utf-8")
+    assert '"--verify-tag", "--draft", "--prerelease"' in source
+    assert "local-runtime-checksums.txt.sig" in cr.REQUIRED_ASSETS and "local-runtime-checksums.txt" in cr.REQUIRED_ASSETS
+    # The install check moved out of local-runtime-release.yml (a draft cannot be installed) to after publishing.
+    assert cr.INSTALL_CHECK[0] == "verify-release-install.yml"
+    calls: list[str] = []
+    original = cr.wait_for_run
+    cr.wait_for_run = lambda workflow, *args, **kwargs: calls.append(workflow)
+    try:
+        cr.release_check("v0.1.2", rerun_failed=False)
+    finally:
+        cr.wait_for_run = original
+    assert calls == ["launch-gate.yml", "verify-release-install.yml"]
+
+
+def test_the_release_workflows_never_upload_to_a_published_release() -> None:
+    workflows = ROOT / ".github" / "workflows"
+    for name in ("publish.yml", "local-runtime-release.yml"):
+        text = (workflows / name).read_text(encoding="utf-8")
+        triggers = "\n" + text.split("\non:\n", 1)[1].split("\njobs:", 1)[0]
+        assert "\n  release:" not in triggers, name  # only Cut Release starts them, on the draft
+    publish = (workflows / "publish.yml").read_text(encoding="utf-8")
+    assert "github.event.release" not in publish
+    assert "bun install --frozen-lockfile" in publish
+    runtime = (workflows / "local-runtime-release.yml").read_text(encoding="utf-8")
+    assert "verify-install-from-release" not in runtime
+    sign = runtime[runtime.index("  sign-checksums:"):]
+    assert "runs-on: ubuntu-latest" in sign and "environment: release-signing" in sign
+    assert "secrets.RELEASE_SIGNING_KEY" in sign and "sha256sum --strict --check" in sign
+
+
+def test_verify_refuses_a_manifest_the_release_key_did_not_sign() -> None:
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        key, pub = root / "key.pem", root / "pub.pem"
+        subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key)],
+                       check=True, capture_output=True)
+        subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout", "-out", str(pub)], check=True, capture_output=True)
+        manifest = root / "local-runtime-checksums.txt"
+        manifest.write_text(f"{'a' * 64}  longhouse-engine-linux-x64\n", encoding="utf-8")
+        subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key), "-out", f"{manifest}.sig", str(manifest)],
+                       check=True, capture_output=True)
+        original = cr.gh_retry
+        cr.gh_retry = lambda *args, **kwargs: ""  # the files are already in scratch
+        try:
+            assert cr.checksums_signature_problem(root, "v0.1.2", pub) == ""
+            manifest.write_text(f"{'b' * 64}  longhouse-engine-linux-x64\n", encoding="utf-8")
+            assert "not signed by the release key" in cr.checksums_signature_problem(root, "v0.1.2", pub)
+            # The pinned key never verifies a manifest signed by another key.
+            manifest.write_text(f"{'a' * 64}  longhouse-engine-linux-x64\n", encoding="utf-8")
+            assert "not signed by the release key" in cr.checksums_signature_problem(root, "v0.1.2")
+        finally:
+            cr.gh_retry = original
+
+
+def test_finalize_publishes_the_draft_and_keeps_it_a_prerelease() -> None:
+    views = iter(['{"isDraft": true, "isPrerelease": true, "url": "u"}', '{"isDraft": false, "isPrerelease": true, "url": "u"}'])
+    calls: list[list[str]] = []
+
+    def fake(*args: str, **_: object) -> str:
+        calls.append(list(args))
+        if args[:2] == ("release", "view"):
+            return next(views)
+        if args[0] == "api":
+            return '{"immutable": true}'
+        return ""
+
+    original = cr.gh_retry
+    cr.gh_retry = fake
+    try:
+        cr.finalize("v0.1.2")
+    finally:
+        cr.gh_retry = original
+    assert ["release", "edit", "v0.1.2", "-R", cr.REPO, "--draft=false", "--prerelease"] in calls
 
 
 if __name__ == "__main__":
