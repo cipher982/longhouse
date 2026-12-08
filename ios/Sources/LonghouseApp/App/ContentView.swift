@@ -118,10 +118,15 @@ struct ServerConfigSheet: View {
     @State private var optInAddress: String?
     @State private var widgetProbeResult: WidgetLoadResult?
     @State private var isRunningWidgetProbe = false
+    /// The verdict for the typed address once a .ts.net name in it was looked up.
+    @State private var resolvedTransport: (address: String, outcome: PlaintextHTTP.Outcome)?
 
-    /// Plain http to a LAN address is the one case the user can opt into.
+    /// Plain http to a LAN address is the one case the user can opt into. A
+    /// .ts.net name that resolves outside the tailnet counts as LAN.
     private var offersInsecureHTTPOptIn: Bool {
-        PlaintextHTTP.check(urlText, allowInsecureHTTP: false) == .refusedLAN
+        let outcome = resolvedTransport.flatMap { $0.address == urlText ? $0.outcome : nil }
+            ?? PlaintextHTTP.check(urlText, allowInsecureHTTP: false)
+        return outcome == .refusedLAN
     }
 
     /// Saved only when the switch is on and was turned on for this very address.
@@ -181,6 +186,15 @@ struct ServerConfigSheet: View {
                 urlText = appState.serverURL
                 allowInsecureHTTP = appState.allowsInsecureHTTP
                 optInAddress = allowInsecureHTTP ? urlText : nil
+            }
+            .task(id: urlText) {
+                // Look the typed name up once typing pauses, off the main thread.
+                let address = urlText
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled else { return }
+                let outcome = await PlaintextHTTP.checkResolving(address, allowInsecureHTTP: false)
+                guard !Task.isCancelled else { return }
+                resolvedTransport = (address, outcome)
             }
             .onChange(of: allowInsecureHTTP) { _, isOn in
                 optInAddress = isOn ? urlText : nil

@@ -361,7 +361,11 @@ enum SessionProjectionStream {
         // judged by the same rule as every other native client. (https needs
         // no judgement; any other scheme is a test URLProtocol.)
         if baseURL.scheme?.lowercased() == "http" {
-            let transport = PlaintextHTTP.check(rawURL, allowInsecureHTTP: connection.allowInsecureHttp == true)
+            // A .ts.net name is looked up here, off the main thread, before the token goes out.
+            let transport = await PlaintextHTTP.checkResolving(
+                rawURL,
+                allowInsecureHTTP: connection.allowInsecureHttp == true
+            )
             guard transport.isUsable else {
                 throw PlaintextHTTPRefusal(message: PlaintextHTTP.refusalMessage(rawURL, outcome: transport))
             }

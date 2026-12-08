@@ -14,10 +14,15 @@ import Foundation
 /// `schemas/plaintext-http-vectors.json` is the shared case list all four read
 /// in their tests; change the rule there first.
 ///
-/// Names are trusted by their suffix, not resolved: `*.ts.net` (MagicDNS) counts
-/// as Tailscale and `*.local` as LAN. On a network whose DNS an attacker
-/// controls, a poisoned answer for such a name could point a client at a host
-/// outside the tailnet. Use the 100.x address where that matters.
+/// `*.local` is LAN by its suffix. A `*.ts.net` (MagicDNS) name is Tailscale only
+/// if every address it resolves to is a Tailscale address; otherwise (no
+/// answer, or a LAN or public address, as a poisoned DNS answer would give) it
+/// is judged as a LAN host and needs the opt-in. Looking a name up blocks, so:
+/// - before sending anything, call `checkResolving`, which looks the name up
+///   off the calling thread and remembers the answer;
+/// - `check(_:allowInsecureHTTP:)` never looks anything up. It uses the last
+///   remembered answer, or judges the name alone when there is none, so use it
+///   only for what a view shows.
 public enum PlaintextHTTP {
     public static let optInFlag = "--allow-insecure-http"
     public static let optInEnvironment = "LONGHOUSE_ALLOW_INSECURE_HTTP"
@@ -39,8 +44,57 @@ public enum PlaintextHTTP {
         public var isUsable: Bool { self == .allowed || self == .allowedWarn }
     }
 
-    /// Judge a Runtime Host address under the plaintext-http rule.
+    /// Judge a Runtime Host address without looking anything up: a `.ts.net`
+    /// name gets its last remembered answer, or is judged by its suffix when
+    /// none is remembered yet. For display; gate a request on `checkResolving`.
     public static func check(_ url: String, allowInsecureHTTP: Bool) -> Outcome {
+        judge(url, allowInsecureHTTP: allowInsecureHTTP) { nameVerdicts.get($0) }
+    }
+
+    /// Judge a Runtime Host address, looking a `.ts.net` name up with `resolve`
+    /// (which blocks). Tests pass a fake resolver.
+    public static func check(_ url: String, allowInsecureHTTP: Bool, resolve: Resolver) -> Outcome {
+        judge(url, allowInsecureHTTP: allowInsecureHTTP) { resolvesOnlyToTailscale(resolve($0)) }
+    }
+
+    /// Judge a Runtime Host address before sending anything to it. A `.ts.net`
+    /// name is looked up off the calling thread, and the answer is remembered
+    /// for `check(_:allowInsecureHTTP:)`.
+    public static func checkResolving(_ url: String, allowInsecureHTTP: Bool) async -> Outcome {
+        if let name = tailscaleName(in: url) {
+            let addresses = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(returning: systemResolve(name))
+                }
+            }
+            nameVerdicts.set(name, resolvesOnlyToTailscale(addresses))
+        }
+        return check(url, allowInsecureHTTP: allowInsecureHTTP)
+    }
+
+    /// A name's numeric addresses; empty when it does not resolve.
+    public typealias Resolver = @Sendable (String) -> [String]
+
+    /// Whether a lookup answered, and only with Tailscale addresses.
+    public static func resolvesOnlyToTailscale(_ addresses: [String]) -> Bool {
+        !addresses.isEmpty && addresses.allSatisfy { address in
+            let host = address.lowercased()
+            if host.contains(":") {
+                guard !host.contains("%"), let bytes = ipv6Bytes(host) else { return false }
+                return classify(ipv6: bytes) == .tailscale
+            }
+            guard let octets = ipv4Octets(host) else { return false }
+            return classify(ipv4: octets) == .tailscale
+        }
+    }
+
+    /// `nameReachesOnlyTailnet` answers for a `.ts.net` name: true or false
+    /// from a lookup, nil when there is no answer to go on (judge the name alone).
+    private static func judge(
+        _ url: String,
+        allowInsecureHTTP: Bool,
+        nameReachesOnlyTailnet: (String) -> Bool?
+    ) -> Outcome {
         let text = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty,
               let components = URLComponents(string: text),
@@ -56,7 +110,11 @@ public enum PlaintextHTTP {
         if host.hasPrefix("["), host.hasSuffix("]") {
             host = String(host.dropFirst().dropLast())
         }
-        switch classify(host: host) {
+        var hostClass = classify(host: host)
+        if hostClass == .tailscale, let name = tailscaleName(host: host), nameReachesOnlyTailnet(name) == false {
+            hostClass = .lan
+        }
+        switch hostClass {
         case .loopback, .tailscale:
             return .allowed
         case .lan:
@@ -89,7 +147,8 @@ public enum PlaintextHTTP {
         let text = url.trimmingCharacters(in: .whitespacesAndNewlines)
         switch outcome {
         case .refusedLAN:
-            return "Refusing plaintext \(text): http:// to a LAN address sends the device token and every transcript "
+            return "Refusing plaintext \(text): http:// to a LAN address (or a .ts.net name that does not resolve "
+                + "only to Tailscale addresses) sends the device token and every transcript "
                 + "unencrypted. If you trust this network, opt in with \(optInFlag) (or \(optInEnvironment)=1). "
                 + "Otherwise use https://, or reach the box over Tailscale, where http:// is allowed "
                 + "(a 100.x address or a .ts.net name)."
@@ -105,6 +164,69 @@ public enum PlaintextHTTP {
     public static func insecureWarning(_ url: String) -> String {
         "WARNING: \(url.trimmingCharacters(in: .whitespacesAndNewlines)) is plain http, allowed by \(optInFlag): "
             + "the device token and every transcript cross this network unencrypted."
+    }
+
+    // MARK: - Tailscale names
+
+    /// The `.ts.net` name a plain-http URL points at, case-folded with one
+    /// trailing dot removed; nil for any other URL or host.
+    private static func tailscaleName(in url: String) -> String? {
+        let text = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: text),
+              components.scheme?.lowercased() == "http",
+              let host = components.host
+        else { return nil }
+        return tailscaleName(host: host)
+    }
+
+    private static func tailscaleName(host raw: String) -> String? {
+        var host = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if host.hasSuffix(".") { host.removeLast() }
+        guard !host.contains(":"), ipv4Octets(host) == nil, classify(host: host) == .tailscale else { return nil }
+        return host
+    }
+
+    /// The last answer `checkResolving` got for each `.ts.net` name.
+    private final class NameVerdicts: @unchecked Sendable {
+        private let lock = NSLock()
+        private var verdicts: [String: Bool] = [:]
+
+        func get(_ name: String) -> Bool? {
+            lock.lock()
+            defer { lock.unlock() }
+            return verdicts[name]
+        }
+
+        func set(_ name: String, _ reachesOnlyTailnet: Bool) {
+            lock.lock()
+            defer { lock.unlock() }
+            verdicts[name] = reachesOnlyTailnet
+        }
+    }
+
+    private static let nameVerdicts = NameVerdicts()
+
+    /// The system resolver's numeric answers for a name. Blocks.
+    private static func systemResolve(_ name: String) -> [String] {
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var list: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(name, nil, &hints, &list) == 0, let first = list else { return [] }
+        defer { freeaddrinfo(first) }
+        var addresses: [String] = []
+        var cursor: UnsafeMutablePointer<addrinfo>? = first
+        while let entry = cursor {
+            var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let status = getnameinfo(
+                entry.pointee.ai_addr, entry.pointee.ai_addrlen, &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST
+            )
+            if status == 0 {
+                addresses.append(buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
+            }
+            cursor = entry.pointee.ai_next
+        }
+        return addresses
     }
 
     // MARK: - Address parsing

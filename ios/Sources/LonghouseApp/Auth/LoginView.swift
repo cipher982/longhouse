@@ -299,8 +299,12 @@ struct LoginView: View {
         }
 
         // Plain http follows the rule every native client shares (PlaintextHTTP):
-        // loopback and Tailscale, plus a LAN address the user opted into.
-        let transport = PlaintextHTTP.check(appState.serverURL, allowInsecureHTTP: appState.allowsInsecureHTTP)
+        // loopback and Tailscale, plus a LAN address the user opted into. A
+        // .ts.net name is looked up first and must resolve only into the tailnet.
+        let transport = await PlaintextHTTP.checkResolving(
+            appState.serverURL,
+            allowInsecureHTTP: appState.allowsInsecureHTTP
+        )
         guard transport.isUsable else {
             await MainActor.run {
                 isLoadingAuthMethods = false

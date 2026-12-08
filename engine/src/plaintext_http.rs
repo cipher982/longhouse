@@ -18,8 +18,8 @@
 //! token is sent: the machine has a Tailscale interface up, and a name resolves
 //! only to Tailscale addresses. Without that, plain http to a Tailscale
 //! destination is refused like any other. The `tailscale_names` vectors pin
-//! the name half; the Python check applies it too (a name that resolves
-//! outside the tailnet is treated as LAN).
+//! the name half; the Python and Swift checks apply it too (a name that
+//! resolves outside the tailnet is treated as LAN).
 //!
 //! Self-contained on purpose: both the `longhouse` facade and the engine
 //! include this file.

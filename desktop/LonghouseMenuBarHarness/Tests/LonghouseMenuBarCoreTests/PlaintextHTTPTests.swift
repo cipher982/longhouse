@@ -20,8 +20,17 @@ struct PlaintextHTTPTests {
             var testDescription: String { "\(url.debugDescription) optIn=\(allowInsecureHttp)" }
         }
 
+        struct NameCase: Decodable, CustomTestStringConvertible {
+            let url: String
+            let resolvesTo: [String]
+            let allowInsecureHttp: Bool
+            let verdict: String
+            var testDescription: String { "\(url) -> \(resolvesTo) optIn=\(allowInsecureHttp)" }
+        }
+
         let hosts: [Host]
         let urls: [URLCase]
+        let tailscaleNames: [NameCase]
     }
 
     static let vectors: Vectors = {
@@ -45,10 +54,43 @@ struct PlaintextHTTPTests {
         #expect(PlaintextHTTP.classify(host: vector.host).rawValue == vector.`class`)
     }
 
+    /// The url cases judge a name alone, so a .ts.net name here resolves into the tailnet.
     @Test(arguments: vectors.urls)
     func urlVerdictsMatchTheSharedVectors(_ vector: Vectors.URLCase) {
-        let outcome = PlaintextHTTP.check(vector.url, allowInsecureHTTP: vector.allowInsecureHttp)
+        let outcome = PlaintextHTTP.check(
+            vector.url,
+            allowInsecureHTTP: vector.allowInsecureHttp,
+            resolve: { _ in ["100.101.102.103"] }
+        )
         #expect(outcome.rawValue == vector.verdict)
+    }
+
+    @Test
+    func theTailscaleNameVectorsWereRead() {
+        #expect(Self.vectors.tailscaleNames.count >= 9)
+    }
+
+    @Test(arguments: vectors.tailscaleNames)
+    func aTailscaleNameMustResolveOnlyIntoTheTailnet(_ vector: Vectors.NameCase) {
+        let answer = vector.resolvesTo
+        let outcome = PlaintextHTTP.check(
+            vector.url,
+            allowInsecureHTTP: vector.allowInsecureHttp,
+            resolve: { _ in answer }
+        )
+        #expect(outcome.rawValue == vector.verdict)
+    }
+
+    /// The real lookup runs before connecting and is remembered for what views show.
+    @Test
+    func aNameThatDoesNotResolveIsRefusedAndRemembered() async {
+        let url = "http://longhouse-plaintext-test-\(UUID().uuidString.lowercased()).invalid.ts.net:8080"
+        #expect(PlaintextHTTP.check(url, allowInsecureHTTP: false) == .allowed)
+        #expect(await PlaintextHTTP.checkResolving(url, allowInsecureHTTP: false) == .refusedLAN)
+        #expect(PlaintextHTTP.check(url, allowInsecureHTTP: false) == .refusedLAN)
+        #expect(await PlaintextHTTP.checkResolving(url, allowInsecureHTTP: true) == .allowedWarn)
+        // An address is never looked up.
+        #expect(await PlaintextHTTP.checkResolving("http://100.101.102.103:8080", allowInsecureHTTP: false) == .allowed)
     }
 
     @Test
