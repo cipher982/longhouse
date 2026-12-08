@@ -812,9 +812,11 @@
       "path": "ios/Tests/LonghouseIOSTests/API/MachinesTests.swift",
       "providers": [
         "claude",
+        "codex",
         "cursor",
         "omp",
-        "opencode"
+        "opencode",
+        "pi"
       ]
     },
     {

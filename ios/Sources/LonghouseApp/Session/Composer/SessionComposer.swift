@@ -113,11 +113,10 @@ enum SessionComposerControlState {
     }
 }
 
-/// What the composer hands its action menu. The menu owns the attachment,
-/// model and Stop entry points, but the composer owns the gates behind them.
+/// What the composer hands its action menu. The menu owns the attachment
+/// and Stop entry points, but the composer owns the gates behind them. The
+/// model has its own chip above the input.
 struct SessionComposerMenuContext {
-    let model: String?
-    let onModelTap: (() -> Void)?
     let stopLabel: String?
     /// Arms the two-step Stop in the send slot; it never stops on its own.
     let armStop: () -> Void
@@ -135,8 +134,6 @@ struct SessionComposerActionMenu: View {
     /// Set when the clipboard holds an image. The composer's text field only
     /// pastes text, so a copied screenshot is attached from here instead.
     var onPasteImage: (() -> Void)? = nil
-    var model: String? = nil
-    var onModelTap: (() -> Void)? = nil
     var stopLabel: String? = nil
     var onArmStop: (() -> Void)? = nil
 
@@ -175,13 +172,6 @@ struct SessionComposerActionMenu: View {
                 .accessibilityIdentifier("session-chat-paste-image")
             }
 
-            if let onModelTap {
-                Button(action: onModelTap) {
-                    Label("Model \(model ?? "Default")", systemImage: "cpu")
-                }
-                .accessibilityIdentifier("session-chat-model-picker")
-            }
-
             if let stopLabel, let onArmStop {
                 Button(role: .destructive, action: onArmStop) {
                     Label(stopLabel, systemImage: "stop.fill")
@@ -214,8 +204,14 @@ struct SessionComposerActionMenu: View {
 /// the same visibility and capability decisions in every surface.
 struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     let detail: SessionDetail
-    let model: String?
+    /// The model chip's text; nil hides the chip. Shown only where a send can
+    /// carry a model (Console sessions and a relocated continuation).
+    let modelChip: ModelChipDisplay?
     let onModelTap: () -> Void
+    /// "Run failed" when the session's last run failed; the composer then
+    /// offers another model.
+    let failedRunLabel: String?
+    let onTryAnotherModel: () -> Void
     @Binding var text: String
     @FocusState.Binding var focused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -275,8 +271,10 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         detail: SessionDetail,
         text: Binding<String>,
         focused: FocusState<Bool>.Binding,
-        model: String? = nil,
+        modelChip: ModelChipDisplay? = nil,
         onModelTap: @escaping () -> Void = {},
+        failedRunLabel: String? = nil,
+        onTryAnotherModel: @escaping () -> Void = {},
         failedInputCount: Int = 0,
         queuedInputCount: Int = 0,
         queuedElsewhereCount: Int = 0,
@@ -314,8 +312,10 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         @ViewBuilder attachmentTray: () -> AttachmentTray
     ) {
         self.detail = detail
-        self.model = model
+        self.modelChip = modelChip
         self.onModelTap = onModelTap
+        self.failedRunLabel = failedRunLabel
+        self.onTryAnotherModel = onTryAnotherModel
         _text = text
         _focused = focused
         self.failedInputCount = failedInputCount
@@ -395,9 +395,19 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                 attachmentTray
             }
 
+            let visibleModelChip = (detail.sendsViaConsole || isRelocated) ? modelChip : nil
+            if inputRowVisible, visibleModelChip != nil, let failedRunLabel {
+                failedRunRow(failedRunLabel)
+            }
+
             if inputRowVisible {
                 if continuationTargets.count > 1 || isRelocated {
-                    continuationMachineBar
+                    continuationMachineBar(modelChip: visibleModelChip)
+                } else if let visibleModelChip {
+                    HStack(spacing: 8) {
+                        ModelChip(display: visibleModelChip, action: onModelTap)
+                        Spacer(minLength: 0)
+                    }
                 }
                 if let unavailable = relocatedTargetUnavailableReason {
                     Text("\(unavailable). Pick another machine or Reset.")
@@ -425,8 +435,6 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                     && !attachmentIsProcessing
                     && !isLoadingPickerItems
                 let menu = SessionComposerMenuContext(
-                    model: model,
-                    onModelTap: (detail.sendsViaConsole || isRelocated) ? onModelTap : nil,
                     stopLabel: stopLabel,
                     armStop: armStop
                 )
@@ -702,8 +710,41 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             && approvalConfirmedSessionId != detail.id
     }
 
+    private func failedRunRow(_ label: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.octagon.fill")
+                .font(.footnote)
+                .foregroundStyle(Ember.signalFault)
+                .accessibilityHidden(true)
+            Text(label == "Run failed" ? "Last run failed" : label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Ember.signalFaultText)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Button(action: onTryAnotherModel) {
+                Label("Try another model", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption.weight(.semibold))
+                    .labelStyle(.titleAndIcon)
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
+            .tint(Ember.gold)
+            .accessibilityIdentifier("session-chat-try-another-model")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Ember.signalFault.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Ember.signalFault.opacity(0.25), lineWidth: 0.75)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("session-chat-run-failed")
+    }
+
     @ViewBuilder
-    private var continuationMachineBar: some View {
+    private func continuationMachineBar(modelChip: ModelChipDisplay?) -> some View {
         let isRelocated = selectedContinuationTarget != nil || selectedContinuationTargetId != nil
         let activeName = selectedContinuationTarget?.machineName
             ?? (isRelocated
@@ -761,6 +802,10 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                 }
             }
             .accessibilityIdentifier("session-machine-chip")
+
+            if let modelChip {
+                ModelChip(display: modelChip, action: onModelTap)
+            }
 
             if let target = selectedContinuationTarget {
                 let effectiveCwd = selectedContinuationCwd.isEmpty ? target.defaultCwd : selectedContinuationCwd

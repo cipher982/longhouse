@@ -150,50 +150,113 @@ struct MachinesTests {
     }
 
     @Test
-    func machineModelsDecodeDefaultSourcesAndBorrowedHistory() throws {
+    func machineModelCatalogDecodesEveryProviderFromOneResponse() throws {
         let data = try #require("""
         {
           "device_id": "workbench",
-          "provider": "cursor",
-          "default": {"model": "kimi-k3", "label": "Kimi K3 Max"},
-          "models": [
-            {"model": "kimi-k3", "label": "Kimi K3 Max", "source": "machine", "device_id": "workbench", "last_used_at": null},
-            {"model": "grok-4.7", "label": "grok 4.7", "source": "history", "device_id": "laptop", "last_used_at": "2026-11-23T19:05:00Z"},
-            {"model": "composer-2.5", "label": "composer-2.5", "source": "history", "device_id": "workbench", "last_used_at": null}
+          "providers": [
+            {
+              "provider": "cursor",
+              "default": {"model": "kimi-k3", "label": "Kimi K3 Max"},
+              "models": [
+                {"model": "kimi-k3", "label": "Kimi K3 Max", "source": "machine", "device_id": "workbench", "last_used_at": null},
+                {"model": "grok-4.7", "label": "grok 4.7", "source": "history", "device_id": "laptop", "last_used_at": "2026-11-23T19:05:00Z"},
+                {"model": "composer-2.5", "label": "composer-2.5", "source": "history", "device_id": "workbench", "last_used_at": null}
+              ]
+            },
+            {"provider": "codex", "default": null, "models": [
+              {"model": "gpt-6.2-sol", "label": "GPT-6.2-Sol", "source": "machine", "device_id": "workbench", "last_used_at": null}
+            ]}
           ]
         }
         """.data(using: .utf8))
 
-        let response = try JSONDecoder.snakeCase.decode(MachineModelsResponse.self, from: data)
+        let catalog = try JSONDecoder.snakeCase.decode(MachineModelCatalog.self, from: data)
+        #expect(catalog.deviceId == "workbench")
+        let response = catalog.choices(for: "cursor")
         #expect(response.configuredDefault == MachineModelDefault(model: "kimi-k3", label: "Kimi K3 Max"))
         #expect(response.listed.map(\.model) == ["kimi-k3"])
         #expect(response.history.map(\.model) == ["grok-4.7", "composer-2.5"])
+        #expect(catalog.choices(for: "codex").models.map(\.model) == ["gpt-6.2-sol"])
+        #expect(catalog.choices(for: "pi") == .empty)
         // A named default is the starting choice: the launch sends no model.
         #expect(response.launchStartModel == nil)
         #expect(MachineModelsResponse(configuredDefault: nil, models: response.models).launchStartModel == "grok-4.7")
 
         #expect(
-            ModelSelectionView.modelSubtitle(
+            ModelPickerView.rowDetail(
                 for: response.models[1],
                 currentDeviceId: "workbench",
-                machineNamesByDeviceId: ["laptop": "MacBook Pro"],
-                relativeLastUsed: "2h ago"
-            ) == "grok-4.7 · On MacBook Pro · Last used 2h ago"
+                machineNamesByDeviceId: ["laptop": "MacBook Pro"]
+            ) == "grok-4.7 · on MacBook Pro"
         )
-        #expect(
-            ModelSelectionView.modelSubtitle(
-                for: response.models[0],
-                currentDeviceId: "workbench",
-                relativeLastUsed: nil
-            ) == "kimi-k3"
+        #expect(ModelPickerView.rowDetail(for: response.models[0], currentDeviceId: "workbench") == "kimi-k3")
+        #expect(ModelPickerView.rowDetail(for: response.models[2], currentDeviceId: "workbench") == nil)
+    }
+
+    @Test
+    func machineModelsURLAsksOncePerMachine() throws {
+        let base = try #require(URL(string: "https://david.longhouse.ai"))
+        let url = LonghouseAPI.machineModelsURL(baseURL: base, deviceId: "cube-ws")
+        #expect(url.absoluteString == "https://david.longhouse.ai/api/timeline/machines/cube-ws/models?limit=12")
+    }
+
+    private func claudeChoices() -> MachineModelsResponse {
+        MachineModelsResponse(
+            configuredDefault: MachineModelDefault(model: "opus", label: "Opus 5.5"),
+            models: [
+                MachineModel(model: "claude-opus-5-5", label: "Opus 5.5", source: .machine, deviceId: "cube-ws"),
+                MachineModel(model: "claude-sonnet-5-5", label: "Sonnet 5.5", source: .machine, deviceId: "cube-ws"),
+                MachineModel(model: "claude-opus-4-8", label: "opus 4.8", source: .history, deviceId: "cinder"),
+            ]
         )
-        #expect(
-            ModelSelectionView.modelSubtitle(
-                for: response.models[2],
-                currentDeviceId: "workbench",
-                relativeLastUsed: nil
-            ) == nil
-        )
+    }
+
+    @Test
+    func modelPickerNormalizesSeparatorsAndCase() {
+        #expect(ModelPickerQuery.normalize("Claude Opus_5.5") == "claude-opus-5-5")
+        #expect(ModelPickerQuery.normalize("vendor//model..x") == "vendor-model-x")
+    }
+
+    @Test
+    func aTypoSuggestsTheListedIdAndStillOffersTheTypedOne() {
+        let result = ModelPickerQuery.filter(claudeChoices(), query: " claude-opus-5.5 ")
+        #expect(result.didYouMean?.model == "claude-opus-5-5")
+        #expect(result.listed.isEmpty)
+        #expect(result.custom == "claude-opus-5.5")
+    }
+
+    @Test
+    func anExactIdOffersNoCustomRowAndNoSuggestion() {
+        let result = ModelPickerQuery.filter(claudeChoices(), query: "CLAUDE-SONNET-5-5")
+        #expect(result.didYouMean == nil)
+        #expect(result.listed.map(\.model) == ["claude-sonnet-5-5"])
+        #expect(result.custom == nil)
+    }
+
+    @Test
+    func searchMatchesLabelsAndIdsAcrossSections() {
+        let result = ModelPickerQuery.filter(claudeChoices(), query: "opus")
+        #expect(result.listed.map(\.model) == ["claude-opus-5-5"])
+        #expect(result.history.map(\.model) == ["claude-opus-4-8"])
+        #expect(result.custom == "opus")
+        let empty = ModelPickerQuery.filter(claudeChoices(), query: "")
+        #expect(empty.listed.count == 2 && empty.history.count == 1 && empty.custom == nil)
+    }
+
+    @Test
+    func theChipNamesTheRowAndFlagsAnIdTheMachineDoesNotList() {
+        let choices = claudeChoices()
+        #expect(ModelChipDisplay.resolve(model: "claude-opus-5-5", choices: choices, noModelTitle: "Default")
+            == ModelChipDisplay(title: "Opus 5.5", isUnlisted: false))
+        #expect(ModelChipDisplay.resolve(model: "claude-opus-5.5", choices: choices, noModelTitle: "Default")
+            == ModelChipDisplay(title: "claude-opus-5.5", isUnlisted: true))
+        #expect(ModelChipDisplay.resolve(model: nil, choices: choices, noModelTitle: "Default")
+            == ModelChipDisplay(title: "Opus 5.5", isUnlisted: false))
+        // Before any list arrives there is nothing to doubt a typed id against.
+        #expect(ModelChipDisplay.resolve(model: "claude-opus-5.5", choices: .empty, noModelTitle: "Default")
+            == ModelChipDisplay(title: "claude-opus-5.5", isUnlisted: false))
+        #expect(ModelChipDisplay.resolve(model: nil, choices: .empty, noModelTitle: "Default").title == "Default")
     }
 
     private func machine(

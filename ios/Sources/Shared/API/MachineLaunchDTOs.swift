@@ -237,6 +237,43 @@ public struct MachineModelDefault: Codable, Sendable, Hashable {
     }
 }
 
+/// One provider's picker rows inside a machine's model catalog.
+public struct MachineProviderModels: Codable, Sendable, Hashable {
+    public let provider: String
+    public let configuredDefault: MachineModelDefault?
+    public let models: [MachineModel]
+
+    enum CodingKeys: String, CodingKey {
+        case provider
+        case configuredDefault = "default"
+        case models
+    }
+
+    public init(provider: String, configuredDefault: MachineModelDefault?, models: [MachineModel]) {
+        self.provider = provider
+        self.configuredDefault = configuredDefault
+        self.models = models
+    }
+}
+
+/// Every provider's models for one machine, from one request
+/// (`GET /api/timeline/machines/{device_id}/models`). The app keeps it per
+/// machine and switches agents without asking the server again.
+public struct MachineModelCatalog: Codable, Sendable, Hashable {
+    public let deviceId: String
+    public let providers: [MachineProviderModels]
+
+    public init(deviceId: String, providers: [MachineProviderModels]) {
+        self.deviceId = deviceId
+        self.providers = providers
+    }
+
+    public func choices(for provider: String) -> MachineModelsResponse {
+        guard let entry = providers.first(where: { $0.provider == provider }) else { return .empty }
+        return MachineModelsResponse(configuredDefault: entry.configuredDefault, models: entry.models)
+    }
+}
+
 /// The server's merged model list for one machine and provider, rendered in order.
 public struct MachineModelsResponse: Codable, Sendable, Hashable {
     public var configuredDefault: MachineModelDefault?

@@ -70,7 +70,7 @@ final class LaunchProviderPickerTests: FixtureUITestCase {
         )
         attachScreenshot(app, named: "launch-model-row")
 
-        open(picker: "launch-model-picker", pushed: "Choose Model", in: app)
+        open(picker: "launch-model-picker", pushed: "Model", in: app)
         let recent = app.buttons["launch-model-row-gpt-5.6-luna"]
         XCTAssertTrue(recent.waitToExist(timeout: 5), "Model chooser did not list the recent model.")
         XCTAssertTrue(recent.isSelected, "The newest recent model is not the one chosen.")
@@ -79,7 +79,7 @@ final class LaunchProviderPickerTests: FixtureUITestCase {
             "The launch chooser still offers a Default that hides which model will run."
         )
         XCTAssertTrue(
-            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Last used '")).firstMatch.waitToExist(timeout: 3),
+            app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' ago'")).firstMatch.waitToExist(timeout: 3),
             "Recent model did not render a relative last-used label."
         )
         attachScreenshot(app, named: "model-chooser")

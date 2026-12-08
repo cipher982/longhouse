@@ -25,9 +25,12 @@ struct SessionView: View {
     @State private var composerModel: String?
     @State private var composerModelSessionId: String?
     @State private var composerModelWasChosen = false
-    @State private var composerModelChoices: MachineModelsResponse = .empty
-    @State private var loadingComposerModels = false
-    @State private var composerModelError: String?
+    @ObservedObject private var modelCatalogs = MachineModelCatalogStore.shared
+    /// The failed run whose "Try another model" was answered; its row hides.
+    @State private var anotherModelChosenForRunId: String?
+    /// Set when the picker opened from the failed-run row: a pick also puts
+    /// the last message back in an empty composer.
+    @State private var modelPickerRefillsLastMessage = false
     @FocusState private var composerFocused: Bool
     @StateObject private var attachmentStore = ComposerAttachmentStore()
     @State private var pickerSelection: [PhotosPickerItem] = []
@@ -153,6 +156,9 @@ struct SessionView: View {
         .onChange(of: viewModel.detail?.selectedModel) { _, _ in
             synchronizeComposerModelFromSessionIfUnchosen()
         }
+        // Prefetch the machine's model catalog so the chip names the model
+        // and the picker opens on rows, not a spinner.
+        .task(id: composerModelDeviceId) { await refreshComposerModels() }
         .onChange(of: scenePhase) { _, newPhase in
             // SSE over URLSession is foreground-only per Apple's contract.
             // Pause (not stop) on background/inactive so we drop the dead
@@ -268,22 +274,24 @@ struct SessionView: View {
                 )
             )
         }
-        .sheet(isPresented: $isShowingModelPicker) {
+        .sheet(isPresented: $isShowingModelPicker, onDismiss: { modelPickerRefillsLastMessage = false }) {
             NavigationStack {
-                ModelSelectionView(
-                    choices: $composerModelChoices,
+                ModelPickerView(
+                    choices: composerModelChoices,
                     selectedModel: composerModel,
-                    currentDeviceId: viewModel.selectedContinuationTarget?.deviceId ?? viewModel.detail?.deviceId,
-                    loading: $loadingComposerModels,
-                    errorMessage: $composerModelError
+                    providerName: ProviderBrands.displayName(viewModel.detail?.provider ?? ""),
+                    currentDeviceId: composerModelDeviceId,
+                    machineNamesByDeviceId: composerMachineNames,
+                    loading: composerModelEntry?.loading ?? false,
+                    failed: composerModelEntry?.failed ?? false
                 ) { model in
-                    composerModel = model
-                    composerModelSessionId = sessionId
-                    composerModelWasChosen = true
-                    isShowingModelPicker = false
+                    chooseComposerModel(model)
                 }
             }
-            .task { await loadComposerModelChoices() }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(Ember.page)
+            .task { await refreshComposerModels() }
         }
         .sheet(isPresented: $isShowingBugReport, onDismiss: finishBugReportDismissal) {
             BugReportSheet(
@@ -348,29 +356,78 @@ struct SessionView: View {
         }
     }
 
-    private func loadComposerModelChoices() async {
+    /// The machine the next send runs on: a picked continuation target, else
+    /// the session's own. Nil where a send carries no model.
+    private var composerModelDeviceId: String? {
         guard let detail = viewModel.detail,
-              (detail.sendsViaConsole || viewModel.selectedContinuationTarget != nil),
-              let deviceId = viewModel.selectedContinuationTarget?.deviceId ?? detail.deviceId,
-              !deviceId.isEmpty,
-              !detail.provider.isEmpty,
-              let api = LonghouseAPI(host: appState.serverURL)
-        else {
-            composerModelChoices = .empty
-            return
+              detail.sendsViaConsole || viewModel.selectedContinuationTarget != nil
+        else { return nil }
+        let deviceId = viewModel.selectedContinuationTarget?.deviceId ?? detail.deviceId ?? ""
+        return deviceId.isEmpty ? nil : deviceId
+    }
+
+    private var composerModelEntry: MachineModelCatalogStore.Entry? {
+        composerModelDeviceId.map { modelCatalogs.entry(serverURL: appState.serverURL, deviceId: $0) }
+    }
+
+    private var composerModelChoices: MachineModelsResponse {
+        guard let provider = viewModel.detail?.provider, !provider.isEmpty else { return .empty }
+        return composerModelEntry?.catalog?.choices(for: provider) ?? .empty
+    }
+
+    private var composerMachineNames: [String: String] {
+        var names: [String: String] = [:]
+        for target in viewModel.continuationTargets where !target.machineName.isEmpty {
+            names[target.deviceId] = target.machineName
         }
-        loadingComposerModels = true
-        composerModelError = nil
-        defer { loadingComposerModels = false }
-        do {
-            composerModelChoices = try await api.machineModels(
-                deviceId: deviceId,
-                provider: detail.provider
-            )
-        } catch {
-            composerModelChoices = .empty
-            composerModelError = "Models unavailable."
+        if let detail = viewModel.detail, let deviceId = detail.deviceId, let name = detail.targetMachineName, !name.isEmpty {
+            names[deviceId] = name
         }
+        return names
+    }
+
+    private var composerModelChip: ModelChipDisplay? {
+        guard composerModelDeviceId != nil else { return nil }
+        return ModelChipDisplay.resolve(model: composerModel, choices: composerModelChoices, noModelTitle: "Default")
+    }
+
+    /// "Run failed" while the last run failed and no other model was chosen
+    /// for it yet.
+    private var composerFailedRunLabel: String? {
+        guard let facts = viewModel.detail?.stateFacts, let label = facts.terminalFailureLabel else { return nil }
+        if let runId = facts.runId, runId == anotherModelChosenForRunId { return nil }
+        return label
+    }
+
+    /// The newest user message this client has text for: the transcript's,
+    /// else one this phone sent. Photos are not restored.
+    private var lastUserMessageText: String? {
+        let transcript = viewModel.items.last { item in
+            item.kind == "event" && item.event?.role == "user"
+                && !(item.event?.contentText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }?.event?.contentText
+        let text = transcript ?? viewModel.submittedInputs.last?.text
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func chooseComposerModel(_ model: String?) {
+        composerModel = model
+        composerModelSessionId = sessionId
+        composerModelWasChosen = true
+        if modelPickerRefillsLastMessage {
+            anotherModelChosenForRunId = viewModel.detail?.stateFacts.runId
+            if composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let last = lastUserMessageText {
+                composerText = last
+            }
+        }
+        modelPickerRefillsLastMessage = false
+        isShowingModelPicker = false
+    }
+
+    private func refreshComposerModels() async {
+        guard let deviceId = composerModelDeviceId else { return }
+        await modelCatalogs.refresh(serverURL: appState.serverURL, deviceId: deviceId)
     }
 
 
@@ -815,10 +872,14 @@ struct SessionView: View {
             detail: detail,
             text: $composerText,
             focused: $composerFocused,
-            model: composerModel,
+            modelChip: composerModelChip,
             onModelTap: {
-                composerModelChoices = .empty
-                composerModelError = nil
+                modelPickerRefillsLastMessage = false
+                isShowingModelPicker = true
+            },
+            failedRunLabel: composerFailedRunLabel,
+            onTryAnotherModel: {
+                modelPickerRefillsLastMessage = true
                 isShowingModelPicker = true
             },
             failedInputCount: viewModel.failedInputCount,
@@ -895,8 +956,6 @@ struct SessionView: View {
                     isSending: viewModel.isSending || viewModel.isContinuing,
                     onAttach: { isShowingPhotoPicker = true },
                     onPasteImage: clipboardHasImages ? { pasteClipboardImages() } : nil,
-                    model: menu.model,
-                    onModelTap: menu.onModelTap,
                     stopLabel: menu.stopLabel,
                     onArmStop: menu.armStop
                 )

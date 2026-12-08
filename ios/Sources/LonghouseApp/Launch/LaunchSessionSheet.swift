@@ -55,9 +55,7 @@ struct LaunchSessionSheet: View {
     // to its own default, and the next machine that can gets it back.
     @State private var preferredProvider: String = ""
     @State private var selectedModel: String?
-    @State private var modelChoices: MachineModelsResponse
-    @State private var loadingModels = false
-    @State private var modelError: String?
+    @ObservedObject private var modelCatalogs = MachineModelCatalogStore.shared
     @State private var workspaces: [WorkspaceSuggestion]
     @State private var loadingWorkspaces = false
     @State private var workspaceError: String?
@@ -83,7 +81,6 @@ struct LaunchSessionSheet: View {
         self.onLaunchSelection = onLaunchSelection
         self.onLaunched = onLaunched
         _machines = State(initialValue: previewMachines ?? [])
-        _modelChoices = State(initialValue: previewModelChoices ?? .empty)
         _selectedModel = State(initialValue: previewModelChoices?.launchStartModel)
         _workspaces = State(initialValue: previewWorkspaces ?? [])
         if let selected = preselectedDeviceId,
@@ -126,12 +123,37 @@ struct LaunchSessionSheet: View {
         return value.isEmpty ? nil : value
     }
 
+    /// This machine's catalog, from memory or disk at once; the network only
+    /// revalidates it. Switching agents reads the same catalog.
+    private var modelEntry: MachineModelCatalogStore.Entry {
+        modelCatalogs.entry(serverURL: appState.serverURL, deviceId: selectedDeviceId)
+    }
+
+    private var modelChoices: MachineModelsResponse {
+        if let previewModelChoices { return previewModelChoices }
+        return modelEntry.catalog?.choices(for: selectedProvider) ?? .empty
+    }
+
     // "Default" only when the machine named the model its CLI would run; a
     // default the reader cannot see is never the starting choice.
-    private var selectedModelTitle: String {
-        if let normalizedModel { return normalizedModel }
-        if let configured = modelChoices.configuredDefault { return configured.label }
-        return loadingModels ? "Loading models…" : "Choose a model"
+    private var selectedModelDisplay: ModelChipDisplay {
+        ModelChipDisplay.resolve(
+            model: normalizedModel,
+            choices: modelChoices,
+            noModelTitle: modelEntry.loading ? "Loading models…" : "Choose a model"
+        )
+    }
+
+    private var selectedModelSubtitle: String {
+        if selectedModelDisplay.isUnlisted { return "Not on this machine's list" }
+        return normalizedModel == nil ? "Model" : "Model · set for this session"
+    }
+
+    /// A new session starts on the machine's default when it named one, else
+    /// on the model last run. A model already picked stays.
+    private func applyStartModelIfUnset() {
+        guard normalizedModel == nil, let start = modelChoices.launchStartModel else { return }
+        selectedModel = start
     }
 
     private var availableProviders: [String] {
@@ -194,9 +216,14 @@ struct LaunchSessionSheet: View {
         .task(id: selectedDeviceId) {
             await loadWorkspaceSuggestions(for: selectedDeviceId)
         }
-        .task(id: "\(selectedDeviceId)|\(selectedProvider)") {
-            await loadModelChoices(for: selectedDeviceId, provider: selectedProvider)
+        // One catalog per machine: switching agents never asks the server.
+        .task(id: selectedDeviceId) {
+            applyStartModelIfUnset()
+            guard !usesPreviewData, !selectedDeviceId.isEmpty else { return }
+            await modelCatalogs.refresh(serverURL: appState.serverURL, deviceId: selectedDeviceId)
+            applyStartModelIfUnset()
         }
+        .onChange(of: selectedProvider) { _, _ in applyStartModelIfUnset() }
     }
 
     private var formView: some View {
@@ -237,8 +264,6 @@ struct LaunchSessionSheet: View {
                                 preferredProvider = provider
                                 selectedProvider = provider
                                 selectedModel = nil
-                                modelChoices = .empty
-                                modelError = nil
                                 submitError = nil
                             }
                         } label: {
@@ -273,27 +298,30 @@ struct LaunchSessionSheet: View {
                     }
 
                     NavigationLink {
-                        ModelSelectionView(
-                            choices: $modelChoices,
+                        ModelPickerView(
+                            choices: modelChoices,
                             selectedModel: normalizedModel,
+                            providerName: providerDisplayName(selectedProvider),
                             currentDeviceId: selectedDeviceId,
                             machineNamesByDeviceId: Dictionary(
-                                uniqueKeysWithValues: machines.map { ($0.deviceId, $0.machineName) }
+                                machines.map { ($0.deviceId, $0.machineName) },
+                                uniquingKeysWith: { first, _ in first }
                             ),
                             allowsDefault: false,
-                            loading: $loadingModels,
-                            errorMessage: $modelError
+                            loading: modelEntry.loading,
+                            failed: modelEntry.failed
                         ) { model in
                             selectedModel = model
                             submitError = nil
                         }
                     } label: {
                         LaunchSummaryRow(
-                            title: selectedModelTitle,
+                            title: selectedModelDisplay.title,
                             // The provider row directly above already says
                             // "Coding agent", so "Coding model" here read as a
                             // near-duplicate label rather than as an answer.
-                            subtitle: normalizedModel == nil ? "Model" : "Model · set for this session",
+                            subtitle: selectedModelSubtitle,
+                            status: selectedModelDisplay.isUnlisted ? .warning : nil,
                             showsChevron: true
                         )
                     }
@@ -423,8 +451,6 @@ struct LaunchSessionSheet: View {
                 selectedDeviceId = first.deviceId
                 selectedProvider = first.defaultProvider ?? ""
                 selectedModel = nil
-                modelChoices = .empty
-                modelError = nil
                 cwd = ""
                 workspaceSelectionSource = .implicitDefault
             } else if selectedProvider.isEmpty,
@@ -448,8 +474,6 @@ struct LaunchSessionSheet: View {
             selectedProvider = nextProvider
             selectedModel = nil
         }
-        modelChoices = .empty
-        modelError = nil
         cwd = ""
         workspaceSelectionSource = .implicitDefault
         workspaceError = nil
@@ -510,34 +534,6 @@ struct LaunchSessionSheet: View {
             logger.error("workspace suggestions load failed device=\(deviceId, privacy: .public) elapsed_ms=\(Int(Date().timeIntervalSince(startedAt) * 1000), privacy: .public) error=\(error.localizedDescription, privacy: .public)")
         }
     }
-    private func loadModelChoices(for deviceId: String, provider: String) async {
-        guard !usesPreviewData, !deviceId.isEmpty, !provider.isEmpty,
-              let api = LonghouseAPI(host: appState.serverURL)
-        else {
-            return
-        }
-        guard deviceId == selectedDeviceId, provider == selectedProvider else { return }
-        loadingModels = true
-        modelError = nil
-        defer {
-            if deviceId == selectedDeviceId, provider == selectedProvider {
-                loadingModels = false
-            }
-        }
-        do {
-            let choices = try await api.machineModels(deviceId: deviceId, provider: provider)
-            guard !Task.isCancelled, deviceId == selectedDeviceId, provider == selectedProvider else { return }
-            modelChoices = choices
-            if normalizedModel == nil, let start = choices.launchStartModel {
-                selectedModel = start
-            }
-        } catch {
-            guard deviceId == selectedDeviceId, provider == selectedProvider else { return }
-            modelChoices = .empty
-            modelError = "Models unavailable."
-        }
-    }
-
     private func submit() async {
         guard canSubmit, let api = LonghouseAPI(host: appState.serverURL) else { return }
         submitting = true
@@ -604,8 +600,6 @@ struct LaunchSessionSheet: View {
                 ? preferredProvider
                 : machine.defaultProvider ?? ""
             selectedModel = nil
-            modelChoices = .empty
-            modelError = nil
         }
     }
 
@@ -785,25 +779,6 @@ private func previewModelChoices(
             MachineModel(model: "gpt-5.5", source: .history, deviceId: "other-mac", lastUsedAt: formatter.string(from: now.addingTimeInterval(-26 * 60 * 60))),
         ]
     )
-}
-
-#Preview("Model picker · borrowed") {
-    NavigationStack {
-        ModelSelectionView(
-            choices: .constant(previewModelChoices(
-                localDeviceId: "preview-dev",
-                configuredDefault: MachineModelDefault(model: "gpt-5.6-luna", label: "GPT-5.6-Luna")
-            )),
-            selectedModel: nil,
-            currentDeviceId: "preview-dev",
-            machineNamesByDeviceId: ["preview-dev": "Workbench", "other-mac": "MacBook"],
-            loading: .constant(false),
-            errorMessage: .constant(nil),
-            onSelect: { _ in }
-        )
-    }
-    .preferredColorScheme(.dark)
-    .emberChrome()
 }
 
 #Preview("Launch session · sign-in required") {

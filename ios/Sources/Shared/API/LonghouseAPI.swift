@@ -1660,30 +1660,24 @@ extension LonghouseAPI {
     }
     /// The launch picker's models for one machine and provider: what the CLI
     /// there lists, then what Longhouse saw run. The CLI stays the authority.
-    static func machineModelsURL(baseURL: URL, deviceId: String, provider: String, limit: Int = 12) -> URL {
+    static func machineModelsURL(baseURL: URL, deviceId: String, limit: Int = 12) -> URL {
         var components = URLComponents(
-            url: baseURL.appendingPathComponent("/api/timeline/machines/\(deviceId)/providers/\(provider)/models"),
+            url: baseURL.appendingPathComponent("/api/timeline/machines/\(deviceId)/models"),
             resolvingAgainstBaseURL: false
         )!
         components.queryItems = [URLQueryItem(name: "limit", value: String(limit))]
         return components.url!
     }
 
-    func machineModels(deviceId: String, provider: String, limit: Int = 12) async throws -> MachineModelsResponse {
-        var request = URLRequest(
-            url: Self.machineModelsURL(
-                baseURL: baseURL,
-                deviceId: deviceId,
-                provider: provider,
-                limit: limit
-            )
-        )
+    /// Every provider's models for one machine in one request.
+    func machineModels(deviceId: String, limit: Int = 12) async throws -> MachineModelCatalog {
+        var request = URLRequest(url: Self.machineModelsURL(baseURL: baseURL, deviceId: deviceId, limit: limit))
         request.addValue("application/json", forHTTPHeaderField: "Accept")
         let (data, httpResponse) = try await data(for: request)
         guard (200..<300).contains(httpResponse.statusCode) else {
             throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
         }
-        return try JSONDecoder.snakeCase.decode(MachineModelsResponse.self, from: data)
+        return try JSONDecoder.snakeCase.decode(MachineModelCatalog.self, from: data)
     }
 
 

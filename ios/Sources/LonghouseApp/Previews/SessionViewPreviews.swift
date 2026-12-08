@@ -256,6 +256,8 @@ private struct SessionScreenPreview: View {
     var isSending: Bool = false
     var queuedInputCount: Int = 0
     var queuedElsewhereCount: Int = 0
+    var modelChip: ModelChipDisplay? = nil
+    var failedRunLabel: String? = nil
     @State private var text: String
     @FocusState private var composerFocused: Bool
 
@@ -271,9 +273,13 @@ private struct SessionScreenPreview: View {
         isSending: Bool = false,
         queuedInputCount: Int = 0,
         queuedElsewhereCount: Int = 0,
+        modelChip: ModelChipDisplay? = nil,
+        failedRunLabel: String? = nil,
         hostUpdateState: HostUpdateState = HostUpdateState(),
         hostUpdateNow: Date = Date()
     ) {
+        self.modelChip = modelChip
+        self.failedRunLabel = failedRunLabel
         self.detail = detail
         self.activity = activity
         self.transcript = transcript
@@ -331,6 +337,8 @@ private struct SessionScreenPreview: View {
                                 detail: detail,
                                 text: $text,
                                 focused: $composerFocused,
+                                modelChip: modelChip,
+                                failedRunLabel: failedRunLabel,
                                 queuedInputCount: queuedInputCount,
                                 queuedElsewhereCount: queuedElsewhereCount,
                                 isSending: isSending,
@@ -345,8 +353,6 @@ private struct SessionScreenPreview: View {
                                         isProcessing: false,
                                         isSending: isSending,
                                         onAttach: {},
-                                        model: menu.model,
-                                        onModelTap: menu.onModelTap,
                                         stopLabel: menu.stopLabel,
                                         onArmStop: menu.armStop
                                     )
@@ -497,6 +503,70 @@ private struct PreviewConnectionDrop: View {
         transcript: ["The session is running."]
     )
     .preferredColorScheme(.dark)
+    .emberChrome()
+}
+
+private func consoleIdleFacts(failed: Bool) -> String {
+    factsJSON(
+        mode: "console",
+        runLifecycle: "ended",
+        activity: "quiescent",
+        observedAt: isoDate(secondsAgo: 40),
+        sendInput: "unavailable",
+        sendInputReason: "use_start_turn",
+        reattachReason: "not_helm",
+        primaryKey: failed ? "ended" : "idle",
+        primaryLabel: failed ? "Run failed" : "Idle",
+        primaryTone: failed ? "blocked" : "idle",
+        access: ("live_control", "Live control", "success"),
+        startTurnState: "available",
+        startTurnReason: nil
+    )
+}
+
+#Preview("Console · model chip · Dark") {
+    SessionScreenPreview(
+        detail: .mock(provider: "claude", canFollowUp: true, stateFactsJSON: consoleIdleFacts(failed: false)),
+        activity: ActivityPulseStore(),
+        transcript: ["Opus finished the refactor and the tests pass."],
+        modelChip: ModelChipDisplay(title: "Opus 5.5", isUnlisted: false)
+    )
+    .preferredColorScheme(.dark)
+    .emberChrome()
+}
+
+#Preview("Console · model chip · Light") {
+    SessionScreenPreview(
+        detail: .mock(provider: "claude", canFollowUp: true, stateFactsJSON: consoleIdleFacts(failed: false)),
+        activity: ActivityPulseStore(),
+        transcript: ["Opus finished the refactor and the tests pass."],
+        modelChip: ModelChipDisplay(title: "claude-opus-5.5", isUnlisted: true)
+    )
+    .preferredColorScheme(.light)
+    .emberChrome()
+}
+
+#Preview("Console · run failed · Dark") {
+    SessionScreenPreview(
+        detail: .mock(provider: "claude", canFollowUp: true, stateFactsJSON: consoleIdleFacts(failed: true)),
+        activity: ActivityPulseStore(),
+        transcript: ["There's an issue with the selected model (claude-opus-5.5). It may not exist or you may not have access to it."],
+        modelChip: ModelChipDisplay(title: "claude-opus-5.5", isUnlisted: true),
+        failedRunLabel: "Run failed"
+    )
+    .preferredColorScheme(.dark)
+    .emberChrome()
+}
+
+#Preview("Console · run failed · Light") {
+    SessionScreenPreview(
+        detail: .mock(provider: "claude", canFollowUp: true, stateFactsJSON: consoleIdleFacts(failed: true)),
+        activity: ActivityPulseStore(),
+        transcript: ["There's an issue with the selected model (claude-opus-5.5). It may not exist or you may not have access to it."],
+        modelChip: ModelChipDisplay(title: "claude-opus-5.5", isUnlisted: true),
+        failedRunLabel: "Run failed"
+    )
+    .preferredColorScheme(.light)
     .emberChrome()
 }
 

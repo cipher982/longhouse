@@ -97,15 +97,16 @@ final class HTTPOutboxUITests: XCTestCase {
         XCTAssertTrue(composer.waitToExist(timeout: Self.timeout), "real composer did not load")
         XCTAssertTrue(actions.waitToExist(timeout: Self.timeout), "real composer action menu did not load")
 
-        // The model lives in the + menu now, not a chip above the input.
-        actions.tap()
+        // The model is a chip above the input, named by the machine's row
+        // when it lists the id.
         let selectedModel = app.buttons.matching(
-            NSPredicate(format: "identifier == %@ AND label == %@", "session-chat-model-picker", "Model gpt-5.6-luna")
+            NSPredicate(format: "identifier == %@ AND label BEGINSWITH 'Model ' AND label CONTAINS[c] %@", "session-model-chip", "5.6-luna")
         ).firstMatch
         XCTAssertTrue(
             selectedModel.waitToExist(timeout: Self.timeout),
             "the session's selected model did not hydrate in the composer before sending"
         )
+        actions.tap()
 
         let attach = app.buttons["session-chat-attach"]
         XCTAssertTrue(attach.waitToExist(timeout: 5), "real attachment action is not available")
