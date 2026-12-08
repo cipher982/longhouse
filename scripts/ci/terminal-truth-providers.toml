@@ -11,6 +11,9 @@
 # kind = "agy":   the versioned tarball and sha512 named here, fetched straight from the vendor's release
 #                 bucket. Its installer has no version option and always takes the newest, and agy
 #                 updates itself in the background, so the lane never runs the installer.
+# kind = "cursor": the versioned package and sha512 named here, the one https://cursor.com/install
+#                 fetches (it names the newest release in its body, so the lane never runs it). Only the
+#                 nightly's live job installs it; Terminal Truth and `make prove` run fake_cursor.
 #
 # `reports` is the exact first line of `<binary> --version`.
 # The nightly (provider-nightly.yml) tests every provider's newest release and moves a pin only when
@@ -57,3 +60,11 @@ binary = "agy"
 reports = "1.5.6"
 url = "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.6-6212266538958848/linux-x64/cli_linux_x64.tar.gz"
 sha512 = "0c67824908caf9cc3156699802b8097f2fd02c4608ae9293c9aa7f17e1bcd342c4b9c2e158388253a37804ef6bd9c6b1d25cfaca3c07bbb7587378fc91839bb4"
+
+[cursor]
+kind = "cursor"
+version = "2026.12.04-3564be9"
+binary = "cursor-agent"
+reports = "2026.12.04-3564be9"
+url = "https://downloads.cursor.com/lab/2026.12.04-3564be9/linux/x64/agent-cli-package.tar.gz"
+sha512 = "8aae342a41c7b49c1c376c47863236750532ce8c01be75db813954714d87354fa9ba7fa30dc20eccf84840bcb256eb47a10654f735682ac6881aa366d69c3393"

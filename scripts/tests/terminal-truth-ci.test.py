@@ -38,16 +38,61 @@ def row(cell: str, outcome: str = "pass", median: float | None = 0.2, requests: 
 class PinsTests(unittest.TestCase):
     def test_every_provider_the_lane_installs_has_an_exact_pin(self):
         pins = tomllib.loads(PINS.read_text())
-        self.assertEqual(set(pins), PROVIDERS)
+        # Cursor is pinned for the nightly's real turn only; the lane's cells run fake_cursor.
+        self.assertEqual(set(pins), PROVIDERS | {"cursor"})
         for name, pin in pins.items():
-            self.assertRegex(pin["version"], r"^\d+\.\d+\.\d+$", name)
+            # Cursor versions its CLI by date and build (2026.12.04-3564be9).
+            self.assertRegex(pin["version"], r"^\d+\.\d+\.\d+(-[0-9a-f]+)?$", name)
             self.assertIn(pin["version"], pin["reports"], name)
-            self.assertIn(pin["kind"], {"npm", "omp", "agy"}, name)
+            self.assertIn(pin["kind"], {"npm", "omp", "agy", "cursor"}, name)
             if pin["kind"] == "npm":
                 self.assertTrue(pin["package"], name)
-            if pin["kind"] == "agy":
+            if pin["kind"] in {"agy", "cursor"}:
                 self.assertRegex(pin["sha512"], r"^[0-9a-f]{128}$")
                 self.assertIn(pin["version"], pin["url"])
+
+    def test_cursor_installs_from_its_pinned_package_and_refuses_another(self):
+        import hashlib
+        import io
+        import tarfile
+
+        sys.path.insert(0, str(ROOT / "scripts" / "ci"))
+        import terminal_truth_providers as providers
+
+        package = io.BytesIO()
+        with tarfile.open(fileobj=package, mode="w:gz") as tar:
+            body = b"#!/bin/sh\necho 2026.12.04-abc\n"
+            info = tarfile.TarInfo("dist-package/cursor-agent")
+            info.size, info.mode = len(body), 0o755
+            tar.addfile(info, io.BytesIO(body))
+        data = package.getvalue()
+        pin = {"kind": "cursor", "version": "2026.12.04-abc", "binary": "cursor-agent", "reports": "2026.12.04-abc",
+               "url": "https://example.invalid/2026.12.04-abc/agent-cli-package.tar.gz", "sha512": hashlib.sha512(data).hexdigest()}
+        original = providers.fetch
+        providers.fetch = lambda _url, target: target.write_bytes(data)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp) / "home"
+                providers.install({"cursor": pin}, ["cursor"], Path(tmp) / "root", home)
+                for name in ("cursor-agent", "agent"):
+                    link = home / ".local" / "bin" / name
+                    self.assertEqual(link.resolve(), (home / ".local/share/cursor-agent/versions/2026.12.04-abc/cursor-agent").resolve())
+                    self.assertEqual(link.read_bytes(), body)
+                with self.assertRaisesRegex(SystemExit, "does not match the pinned"):
+                    providers.install({"cursor": {**pin, "sha512": "0" * 128}}, ["cursor"], Path(tmp) / "root", Path(tmp) / "other")
+        finally:
+            providers.fetch = original
+
+    def test_the_nightly_gives_antigravity_a_real_turn_and_cursor_one_only_with_its_key(self):
+        nightly = NIGHTLY.read_text()
+        live = nightly[nightly.index("  live:"):nightly.index("  suite:")]
+        self.assertIn("GEMINI_API_KEY: ${{ secrets.LONGHOUSE_CI_GEMINI_API_KEY }}", live)
+        self.assertIn("CONSOLE_QA_ANTIGRAVITY_MODEL: ${{ vars.CONSOLE_QA_ANTIGRAVITY_MODEL }}", live)
+        self.assertIn("CURSOR_API_KEY: ${{ secrets.LONGHOUSE_CI_CURSOR_API_KEY }}", live)
+        self.assertIn("providers=codex,claude,opencode,pi,omp,antigravity\n", live)
+        guard = live[live.index('if [[ -n "${CURSOR_API_KEY:-}" ]]; then'):]
+        self.assertIn('providers+=",cursor"', guard)
+        self.assertIn("::warning title=Cursor real turn skipped::LONGHOUSE_CI_CURSOR_API_KEY is not set", guard)
 
     def test_the_workflow_installs_and_verifies_through_the_pins_and_never_the_unpinned_installers(self):
         text = WORKFLOW.read_text()
@@ -58,11 +103,11 @@ class PinsTests(unittest.TestCase):
 
     def test_install_refuses_an_unpinned_provider(self):
         result = subprocess.run(
-            [sys.executable, str(ROOT / "scripts/ci/terminal_truth_providers.py"), "verify", "--providers", "cursor"],
+            [sys.executable, str(ROOT / "scripts/ci/terminal_truth_providers.py"), "verify", "--providers", "kilo"],
             capture_output=True, text=True,
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("no pinned version for: cursor", result.stderr)
+        self.assertIn("no pinned version for: kilo", result.stderr)
 
     def test_a_cached_install_is_unpacked_instead_of_installed_and_new_pins_or_paths_miss(self):
         sys.path.insert(0, str(ROOT / "scripts" / "ci"))
@@ -130,8 +175,9 @@ class PinsTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 base = Path(tmp).resolve()
                 cache = base / "cache"
-                subsets = [[name] for name in pins] + [list(pins)]  # seven keys, more than the cache keeps
-                self.assertGreater(len(subsets), providers.KEEP_ARCHIVES)
+                # One key more than the cache keeps, however many providers are pinned.
+                subsets = [[name] for name in list(pins)[: providers.KEEP_ARCHIVES]] + [list(pins)]
+                self.assertEqual(len(subsets), providers.KEEP_ARCHIVES + 1)
                 archives: list[Path] = []
                 for age, names in enumerate(subsets):
                     root, home = base / "providers" / "root", base / "providers" / "home"

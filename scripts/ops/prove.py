@@ -518,12 +518,14 @@ class ProofRun:
         pins = dict(tomllib.loads((self.tree / "scripts/ci/terminal-truth-providers.toml").read_text()))
         root, home, cache = self.base / "providers" / "root", self.base / "providers" / "home", self.base / "providers" / "cache"
         if providers:
-            # Every pinned CLI, whatever this run needs: runs share ROOT, and an npm install of one subset removes the
-            # packages another subset installed, so a run proving pi lost `pi` mid-cell when a concurrent run installed
-            # only claude, codex and opencode (2026-12-08).
+            # Every pinned CLI a cell can run, whatever this run needs: runs share ROOT, and an npm install of one subset
+            # removes the packages another subset installed, so a run proving pi lost `pi` mid-cell when a concurrent run
+            # installed only claude, codex and opencode (2026-12-08). A fake provider's cells never run its real CLI, so
+            # its pin (cursor, for the nightly's live turn) is not installed here.
             with file_lock(self.base / "providers.lock"):
                 done = subprocess.run(
-                    [sys.executable, str(self.tree / "scripts/ci/terminal_truth_providers.py"), "install", "--providers", ",".join(sorted(pins)),
+                    [sys.executable, str(self.tree / "scripts/ci/terminal_truth_providers.py"), "install",
+                     "--providers", ",".join(sorted(set(pins) - set(TT_FAKE_PROVIDERS))),
                      "--root", str(root), "--home", str(home), "--cache", str(cache)],
                     capture_output=True, text=True, check=False,
                 )  # fmt: skip

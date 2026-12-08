@@ -5,7 +5,7 @@
   terminal_truth_providers.py verify  --providers codex,pi
   terminal_truth_providers.py list
 
-`install` puts npm packages under ROOT/node_modules/.bin and omp and agy under HOME/.local/bin. `verify` runs each
+`install` puts npm packages under ROOT/node_modules/.bin and omp, agy and cursor-agent under HOME/.local/bin. `verify` runs each
 binary found on PATH with --version and exits 1 unless the first line is exactly the pinned `reports` value. Standard
 library only. Linux x86_64 is the lane's platform (the agy tarball is the Linux one).
 
@@ -102,6 +102,38 @@ def install(pins: dict[str, dict[str, str]], names: list[str], root: Path, home:
                     os.replace(staging, target)
             # the vendor installer's last step; it absorbs non-fatal exits
             subprocess.run([str(bin_dir / pin["binary"]), "install", "--dir", str(bin_dir)], env=env, check=False)
+        elif pin["kind"] == "cursor":
+            install_cursor(pin, home)
+
+
+def install_cursor(pin: dict[str, str], home: Path) -> None:
+    """The versioned package https://cursor.com/install fetches, checked against the pinned sha512 and laid out as that
+    installer does: HOME/.local/share/cursor-agent/versions/<version>, linked as HOME/.local/bin/cursor-agent. The
+    installer itself always takes the newest release, so the lane never runs it."""
+
+    versions = home / ".local" / "share" / "cursor-agent" / "versions"
+    versions.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=versions) as tmp:
+        archive = Path(tmp) / "agent-cli-package.tar.gz"
+        fetch(pin["url"], archive)
+        digest = hashlib.sha512(archive.read_bytes()).hexdigest()
+        if digest != pin["sha512"]:
+            raise SystemExit(f"cursor {pin['version']}: sha512 {digest[:16]}... does not match the pinned {pin['sha512'][:16]}...")
+        staging = Path(tmp) / "package"
+        staging.mkdir()
+        # --strip-components=1, as the vendor installer extracts it (the package's one top directory is dist-package/)
+        subprocess.run(["tar", "--strip-components=1", "-xzf", str(archive), "-C", str(staging)], check=True)
+        if not (staging / pin["binary"]).is_file():
+            raise SystemExit(f"cursor {pin['version']}: the package has no {pin['binary']}")
+        final = versions / pin["version"]
+        if final.exists():
+            shutil.rmtree(final)
+        os.replace(staging, final)
+    bin_dir = home / ".local" / "bin"
+    for name in (pin["binary"], "agent"):
+        link = bin_dir / name
+        link.unlink(missing_ok=True)
+        link.symlink_to(final / pin["binary"])
 
 
 def cache_key(names: list[str], root: Path, home: Path) -> str:

@@ -23,7 +23,8 @@
 #   readme-tests, perf         weekly (readme-tests Wednesday, perf Tuesday)
 #   perf-macos                 by hand only: workflow_dispatch with perf_macos=true
 # Real turns: Claude on LONGHOUSE_CI_ANTHROPIC_API_KEY; Codex, OpenCode, Pi and OMP through OpenRouter on
-# LONGHOUSE_CI_OPENCODE_OPENROUTER_API_KEY. Models are the CONSOLE_QA_*_MODEL repo variables. Antigravity stays scripted-only.
+# LONGHOUSE_CI_OPENCODE_OPENROUTER_API_KEY; Antigravity on LONGHOUSE_CI_GEMINI_API_KEY; Cursor on LONGHOUSE_CI_CURSOR_API_KEY,
+# skipped with a warning while that secret is unset. Models are the CONSOLE_QA_*_MODEL repo variables.
 # GitHub starts this repository's schedules 7 to 10 hours late, so 02:43 UTC lands at about 10:00 to 13:00 UTC.
 name: Provider Nightly
 on:
@@ -739,6 +740,10 @@ jobs:
       CONSOLE_QA_OPENCODE_MODEL: ${{ vars.CONSOLE_QA_OPENCODE_MODEL }}
       CONSOLE_QA_PI_MODEL: ${{ vars.CONSOLE_QA_PI_MODEL }}
       CONSOLE_QA_OMP_MODEL: ${{ vars.CONSOLE_QA_OMP_MODEL }}
+      GEMINI_API_KEY: ${{ secrets.LONGHOUSE_CI_GEMINI_API_KEY }}
+      CONSOLE_QA_ANTIGRAVITY_MODEL: ${{ vars.CONSOLE_QA_ANTIGRAVITY_MODEL }}
+      CURSOR_API_KEY: ${{ secrets.LONGHOUSE_CI_CURSOR_API_KEY }}
+      CONSOLE_QA_CURSOR_MODEL: ${{ vars.CONSOLE_QA_CURSOR_MODEL }}
       CI_RECEIPTS_S3_ENDPOINT: ${{ secrets.CI_RECEIPTS_S3_ENDPOINT }}
       CI_RECEIPTS_S3_BUCKET: ${{ secrets.CI_RECEIPTS_S3_BUCKET }}
       CI_RECEIPTS_S3_PREFIX: ${{ secrets.CI_RECEIPTS_S3_PREFIX }}
@@ -756,7 +761,14 @@ jobs:
           root="$RUNNER_TEMP/live-turns"
           mkdir -p "$root"
           trap 'rm -rf -- "$root"' EXIT
-          providers=codex,claude,opencode,pi,omp
+          providers=codex,claude,opencode,pi,omp,antigravity
+          # Cursor's CLI reaches only Cursor's servers and bills the account its key belongs to. Which account pays is
+          # the owner's decision; until LONGHOUSE_CI_CURSOR_API_KEY exists the turn is skipped, visibly.
+          if [[ -n "${CURSOR_API_KEY:-}" ]]; then
+            providers+=",cursor"
+          else
+            echo "::warning title=Cursor real turn skipped::LONGHOUSE_CI_CURSOR_API_KEY is not set, so Cursor gets no real turn tonight (fixture tests still cover it)."
+          fi
           python3 scripts/ci/terminal_truth_providers.py install --providers "$providers" --root "$root/providers" --home "$root/home"
           export PATH="$root/providers/node_modules/.bin:$root/home/.local/bin:$PATH"
           python3 scripts/ci/terminal_truth_providers.py verify --providers "$providers"

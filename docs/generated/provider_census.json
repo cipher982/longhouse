@@ -911,6 +911,7 @@
       "path": "scripts/ci/terminal_truth_providers.py",
       "providers": [
         "antigravity",
+        "cursor",
         "omp"
       ]
     },
