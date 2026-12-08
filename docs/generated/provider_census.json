@@ -885,6 +885,7 @@
     {
       "path": "scripts/ci/provider_live_turns.py",
       "providers": [
+        "antigravity",
         "claude",
         "codex",
         "cursor",

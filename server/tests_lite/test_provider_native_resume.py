@@ -2268,6 +2268,19 @@ def test_native_resume_accepts_disposable_provider_home(tmp_path: Path, monkeypa
     assert isolated_provider_home() == home
 
 
+def test_native_resume_accepts_the_prove_scratch_home_and_no_other_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # `make prove` names its own isolation (a fresh HOME in the run's scratch on a disposable host), never the factory's.
+    home = tmp_path / "provider-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("LONGHOUSE_QUALIFICATION_HOME", str(home))
+    monkeypatch.setenv("LONGHOUSE_QUALIFICATION_SANDBOX", "longhouse-prove-scratch-v1")
+    assert isolated_provider_home() == home
+    monkeypatch.setenv("LONGHOUSE_QUALIFICATION_SANDBOX", "anything-else")
+    with pytest.raises(RuntimeError, match="qualification sandbox"):
+        isolated_provider_home()
+
+
 def test_cursor_native_resume_preserves_storage_capability_failure_before_transcript_judgment() -> None:
     with pytest.raises(
         RuntimeError,

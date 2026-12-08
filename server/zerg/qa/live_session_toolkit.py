@@ -68,6 +68,8 @@ QUALIFICATION_HOME_ENV = "LONGHOUSE_QUALIFICATION_HOME"
 
 
 QUALIFICATION_SANDBOX_PROFILE = "provider-qualification-bwrap-v3"
+# `make prove` on its disposable proof host: no bwrap, a fresh HOME in the run's own scratch (scripts/ops/prove.py).
+PROVE_SCRATCH_SANDBOX_PROFILE = "longhouse-prove-scratch-v1"
 
 
 def new_qualification_isolation_root(prefix: str) -> Path:
@@ -3480,7 +3482,7 @@ def isolated_provider_home() -> Path:
 
     raw_home = os.environ.get("HOME", "").strip()
     home = Path(raw_home)
-    if os.environ.get(QUALIFICATION_SANDBOX_ENV) != QUALIFICATION_SANDBOX_PROFILE:
+    if os.environ.get(QUALIFICATION_SANDBOX_ENV) not in {QUALIFICATION_SANDBOX_PROFILE, PROVE_SCRATCH_SANDBOX_PROFILE}:
         raise RuntimeError("native Resume producer requires the qualification sandbox")
     if os.environ.get(QUALIFICATION_HOME_ENV) != raw_home:
         raise RuntimeError("native Resume producer HOME is not bound to the qualification sandbox")

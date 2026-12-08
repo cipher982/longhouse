@@ -8,10 +8,10 @@ shell command whose output it cannot guess (a hash of a fresh nonce) and reply w
 and its reply holds the hash. Then `transcript_census.py check` runs on that provider's transcript directory. This catches what the
 scripted fake model cannot: a provider API change, a changed model reply format, a transcript shape the fake never writes.
 
-Claude uses ANTHROPIC_API_KEY directly. Codex, OpenCode, Pi and OMP go through OpenRouter (OPENROUTER_API_KEY). Cursor's CLI
-reaches only Cursor's servers, so it signs in with a Cursor user API key (CURSOR_API_KEY) and uses that account's default model
-unless CONSOLE_QA_CURSOR_MODEL names one. Other models come from the environment (the repo's CONSOLE_QA_*_MODEL variables); a
-provider whose key or model is unset or blank is a failure, not a skip.
+Claude uses ANTHROPIC_API_KEY directly and Antigravity GEMINI_API_KEY (agy's own API-key sign-in). Codex, OpenCode, Pi and OMP
+go through OpenRouter (OPENROUTER_API_KEY). Cursor's CLI reaches only Cursor's servers, so it signs in with a Cursor user API key
+(CURSOR_API_KEY) and uses that account's default model unless CONSOLE_QA_CURSOR_MODEL names one. Other models come from the
+environment (the repo's CONSOLE_QA_*_MODEL variables); a provider whose key or model is unset or blank is a failure, not a skip.
 `--report` writes {provider: "ok" | why it failed} as JSON for scripts/ci/provider_bump.py. A key a release added to a
 classified shape passes the census; with `--accepted-keys-dir` its shapes go to `census-keys-live-<provider>.json` there,
 which the nightly's bump records in the shape catalog when that provider's pin moves.
@@ -36,6 +36,8 @@ TRANSCRIPTS = {
     "pi": ".pi",
     "omp": ".omp",
     "cursor": ".cursor",  # chats/<hash>/<id>/store.db and projects/<slug>/agent-transcripts
+    # The census keeps transcript_full.jsonl and skips the truncated transcript.jsonl beside it.
+    "antigravity": ".gemini/antigravity-cli/brain",
 }
 
 
@@ -66,6 +68,13 @@ def command(provider: str, prompt: str, home: Path) -> tuple[list[str], dict[str
         # by environment so it never shows in a process list.
         argv = ["cursor-agent", "--print", "--output-format", "text", "--force", "--trust", "--sandbox", "disabled"]
         return [*argv, *(["--model", model] if model else []), prompt], {"CURSOR_API_KEY": key}
+    if provider == "antigravity":
+        key, model = required("GEMINI_API_KEY"), required("CONSOLE_QA_ANTIGRAVITY_MODEL")
+        # agy signs in with the key only when its own settings name the provider; otherwise it falls back to browser OAuth.
+        (home / ".gemini" / "antigravity-cli").mkdir(parents=True)
+        (home / ".gemini" / "antigravity-cli" / "settings.json").write_text('{"modelProvider": "gemini"}\n')
+        # Print mode shows no first-run consent screen; without the bypass flag it denies the shell tool instead of asking.
+        return ["agy", "-p", prompt, "--model", model, "--dangerously-skip-permissions"], {"GEMINI_API_KEY": key}
     key = {"OPENROUTER_API_KEY": required("OPENROUTER_API_KEY")}
     if provider == "codex":
         model = openrouter_model("CONSOLE_QA_OPENCODE_MODEL")
@@ -110,7 +119,15 @@ def run_provider(provider: str, scratch: Path, accepted_keys_dir: Path | None = 
         return f"the reply does not hold the command's output {expected}: the tool call did not happen or its result was lost"
     accept = ["--accept-new-keys", str(accepted_keys_dir / f"census-keys-live-{provider}.json")] if accepted_keys_dir else []
     check = subprocess.run(
-        [sys.executable, str(ROOT / "scripts/qa/transcript_census.py"), "check", "--provider", provider, *accept, str(home / TRANSCRIPTS[provider])],
+        [
+            sys.executable,
+            str(ROOT / "scripts/qa/transcript_census.py"),
+            "check",
+            "--provider",
+            provider,
+            *accept,
+            str(home / TRANSCRIPTS[provider]),
+        ],
         capture_output=True,
         text=True,
     )

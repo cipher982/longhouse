@@ -110,6 +110,11 @@ PROOF_PRODUCERS = {
     # agy reaches the scripted Gemini endpoint through its own profile; the model only has to be one agy offers.
     "antigravity.helm_lifecycle.v1": ("antigravity", "gemini-4-hydrogen-low"),
 }
+# Producers that take the provider HOME from their runner (live_session_toolkit.isolated_provider_home) instead of making
+# their own. The factory gives them a bwrap sandbox; here the driver gives them a fresh HOME in the run's own scratch on
+# this disposable host, and names that isolation (PROVE_SCRATCH_SANDBOX) rather than claiming the factory's.
+SCRATCH_HOME_PRODUCERS = frozenset({"antigravity.helm_lifecycle.v1"})
+PROVE_SCRATCH_SANDBOX = "longhouse-prove-scratch-v1"
 
 CELL_TIMEOUT_S = 420  # one Terminal Truth cell is 20 to 75 s; a hung provider must not hold the proof host
 PRODUCER_TIMEOUT_S = 600  # a Pi Helm lifecycle is about 110 s
@@ -774,6 +779,8 @@ class ProofRun:
             "--provider-bin", shutil.which(pins[provider].get("binary") or provider, path=self.env_base["PATH"]) or provider,
             "--provider-version", pins[provider]["version"], "--model", model,
         ]  # fmt: skip
+        if producer_id in SCRATCH_HOME_PRODUCERS:
+            argv.append("--scratch-home")
         timeout = self.cell_timeout or PRODUCER_TIMEOUT_S
         env = self.py_env()
         receipts = evidence.parent / "fault-receipts.jsonl"
@@ -1148,7 +1155,17 @@ def producer_driver(args: argparse.Namespace) -> int:
             "--provider-version", args.provider_version, "--evidence-class", "scripted_model", "--api-url", host.url,
             "--agents-token", host.token, "--model", args.model,
         ]  # fmt: skip
-        proc = subprocess.run(argv, check=False)
+        env = None
+        if args.scratch_home:
+            home = scratch / "provider-home"
+            home.mkdir(mode=0o700)
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "LONGHOUSE_QUALIFICATION_HOME": str(home),
+                "LONGHOUSE_QUALIFICATION_SANDBOX": PROVE_SCRATCH_SANDBOX,
+            }
+        proc = subprocess.run(argv, check=False, env=env)
         return proc.returncode
     finally:
         host.stop()
@@ -1185,6 +1202,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--on-host", action="store_true", help="internal: the proof host half")
     parser.add_argument("--run-id")
     parser.add_argument("--producer-driver", action="store_true", help="internal")
+    parser.add_argument("--scratch-home", action="store_true", help=argparse.SUPPRESS)
     for name in (
         "scratch",
         "evidence-root",
