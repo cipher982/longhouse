@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from dataclasses import dataclass
 from dataclasses import replace
@@ -157,6 +158,10 @@ class MachineControlChannelRegistry:
         self._pending: dict[str, _PendingCommand] = {}
         self._lock = asyncio.Lock()
         self._changed = asyncio.Event()
+        # When each device's channel last dropped (monotonic). A command for a
+        # device that dropped moments ago waits out its reconnect; one offline
+        # for longer than the grace fails at once.
+        self._disconnected_at: dict[tuple[int, str], float] = {}
 
     def _notify_changed(self) -> None:
         changed, self._changed = self._changed, asyncio.Event()
@@ -284,7 +289,9 @@ class MachineControlChannelRegistry:
             if connection is None or connection.websocket is not websocket:
                 return False
             del self._connections[key]
+            self._disconnected_at[key] = time.monotonic()
             self._fail_pending_for_key(key, "Machine control channel disconnected")
+        self._notify_changed()
         logger.info("Unregistered machine control channel for owner=%s device=%s", owner_id, device_id)
         publish_machines_update(owner_id=owner_id, device_id=device_id, reason="disconnected")
         return True
@@ -361,31 +368,82 @@ class MachineControlChannelRegistry:
     ) -> MachineControlCommandResponse:
         key = (owner_id, device_id)
         command_id = command_id or str(uuid.uuid4())
+        failed_websocket: WebSocket | None = None
+        while True:
+            response = await self._send_command_once(
+                key=key,
+                session_id=session_id,
+                command_type=command_type,
+                payload=payload,
+                timeout_secs=timeout_secs,
+                command_id=command_id,
+                failed_websocket=failed_websocket,
+            )
+            if isinstance(response, MachineControlCommandResponse):
+                return response
+            # Not sent: the channel was mid-reconnect. Nothing reached the
+            # engine, so trying the next connection cannot deliver it twice.
+            failed_websocket = response
+
+    async def _wait_for_reconnect(self, key: tuple[int, str], changed: asyncio.Event) -> bool:
+        """Wait for a channel change if ``key`` dropped within the grace; False when it is simply offline."""
+        dropped_at = self._disconnected_at.get(key)
+        if dropped_at is None:
+            return False
+        remaining = CAPABILITY_RECONNECT_GRACE_SECONDS - (time.monotonic() - dropped_at)
+        if remaining <= 0:
+            return False
+        try:
+            await asyncio.wait_for(changed.wait(), remaining)
+        except TimeoutError:
+            pass
+        return True
+
+    async def _send_command_once(
+        self,
+        *,
+        key: tuple[int, str],
+        session_id: str | None,
+        command_type: str,
+        payload: Mapping[str, Any] | None,
+        timeout_secs: int,
+        command_id: str,
+        failed_websocket: WebSocket | None,
+    ) -> MachineControlCommandResponse | WebSocket:
+        """One delivery attempt; returns the websocket a frame could not be written to, to retry on the next one."""
         loop = asyncio.get_running_loop()
         future: asyncio.Future[Mapping[str, Any]] = loop.create_future()
         should_send = True
-        async with self._lock:
-            connection = self._connections.get(key)
-            if connection is None:
+        while True:
+            async with self._lock:
+                connection = self._connections.get(key)
+                changed = self._changed
+                if connection is not None and connection.websocket is not failed_websocket:
+                    pending = self._pending.get(command_id)
+                    if pending is not None:
+                        if pending.key != key:
+                            return MachineControlCommandResponse(
+                                transport_ok=False,
+                                delivery_certainty="not_sent",
+                                error="Machine Agent control command id is already in flight for another connection",
+                            )
+                        future = pending.future
+                        should_send = False
+                    else:
+                        self._pending[command_id] = _PendingCommand(key=key, future=future)
+                    websocket = connection.websocket
+                    send_lock = connection.send_lock
+                    break
+            # A Machine Agent reconnects within about a second of a drop (a
+            # Runtime Host restart, or its own reconnect after hello). A command
+            # that lands in that gap waits for it instead of failing the user's
+            # send with "offline" (engine-compat, 2026-12-07).
+            if not await self._wait_for_reconnect(key, changed):
                 return MachineControlCommandResponse(
                     transport_ok=False,
                     delivery_certainty="not_sent",
                     error="Machine Agent control channel is offline",
                 )
-            pending = self._pending.get(command_id)
-            if pending is not None:
-                if pending.key != key:
-                    return MachineControlCommandResponse(
-                        transport_ok=False,
-                        delivery_certainty="not_sent",
-                        error="Machine Agent control command id is already in flight for another connection",
-                    )
-                future = pending.future
-                should_send = False
-            else:
-                self._pending[command_id] = _PendingCommand(key=key, future=future)
-            websocket = connection.websocket
-            send_lock = connection.send_lock
 
         frame = {
             "type": "command",
@@ -408,10 +466,15 @@ class MachineControlChannelRegistry:
                 logger.warning(
                     "Failed to send machine control command %s to owner=%s device=%s: %s",
                     command_id,
-                    owner_id,
-                    device_id,
+                    key[0],
+                    key[1],
                     exc,
                 )
+                if failed_websocket is None:
+                    # The socket broke under this frame, so the engine is about
+                    # to reconnect: try the next connection once, within the grace.
+                    self._disconnected_at[key] = time.monotonic()
+                    return websocket
                 return MachineControlCommandResponse(
                     transport_ok=False,
                     delivery_certainty="not_sent",
@@ -477,6 +540,7 @@ class MachineControlChannelRegistry:
                     pending.future.set_exception(RuntimeError("Machine control registry reset"))
             self._pending.clear()
             self._connections.clear()
+            self._disconnected_at.clear()
 
     def _fail_pending_for_key(self, key: tuple[int, str], message: str) -> None:
         for command_id, pending in list(self._pending.items()):

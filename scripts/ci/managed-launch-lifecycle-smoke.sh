@@ -195,8 +195,19 @@ fail() {
   # a run that never ends is a delivery question before it is a server one.
   echo "--- engine log tail ---" >&2
   tail -60 "$ENGINE_LOG" >&2 2>/dev/null || true
+  # `connect` writes its tracing to the daily file, not stdout: that file is
+  # where a stuck outbox POST or a control-channel reconnect shows up.
+  for file in "$HOME_DIR/.longhouse/logs"/engine.log.*; do
+    [[ -f "$file" ]] || continue
+    echo "--- $(basename "$file") (last 80 lines) ---" >&2
+    tail -80 "$file" >&2 || true
+  done
   echo "--- runtime-events outbox (pending, dead-letter) ---" >&2
   ls -la --time-style=full-iso "$HOME_DIR/.longhouse/agent/runtime-events-outbox" >&2 2>/dev/null || true
+  for file in "$HOME_DIR/.longhouse/agent/runtime-events-outbox"/*.json; do
+    [[ -f "$file" ]] || continue
+    echo "$(basename "$file"): $(head -c 600 "$file")" >&2
+  done
   ls -la --time-style=full-iso "$HOME_DIR/.longhouse/agent/runtime-events-outbox/dead-letter" >&2 2>/dev/null || true
   echo "--- live runs and connections ---" >&2
   sqlite3 "$TEST_ROOT/longhouse-live.db" \
@@ -1171,6 +1182,26 @@ echo "ok: OpenCode server startup failure aborts its exact registered launch"
 #     catalog authority, the machine WebSocket, native provider control, and
 #     back again before the HTTP response succeeds.
 # ---------------------------------------------------------------------------
+# The observation flood above left this device token's observation lane at its
+# limit for the rest of the server's 60 s window. An older released Machine
+# Agent sleeps a throttled observation out inside its outbox pass, and
+# a session's terminal written meanwhile waited behind it past the 20 s checks
+# below (Release run 47880390448). The control cycle starts once the lane is
+# open again. A refused request does not count against the window, so asking
+# costs nothing; the probe repeats an observation the flood already applied.
+wait_for_observation_lane_open() {
+  local deadline=$((SECONDS + 90)) code body
+  body="$(python3 -c 'import json,sys; print(json.dumps({"events":[{"runtime_key":"cursor:"+sys.argv[1],"session_id":sys.argv[1],"provider":"cursor","source":"cursor_helm","kind":"phase_signal","phase":"thinking","payload":{},"dedupe_key":"lifecycle-admission-0"}]}))' "$cursor_session_id")"
+  while ((SECONDS < deadline)); do
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -X POST "$BASE_URL/api/agents/runtime/events/batch" \
+      -H "X-Agents-Token: $DEVICE_TOKEN" -H 'content-type: application/json' -d "$body" || true)"
+    [[ "$code" == "429" ]] || return 0
+    sleep 1
+  done
+  fail "the observation lane stayed rate limited after the flood"
+}
+wait_for_observation_lane_open
+
 "$BIN_DIR/longhouse" codex --no-attach --cwd "$HOME_DIR" --codex-bin "$BIN_DIR/codex" \
   >"$TEST_ROOT/codex-control-launch.out" 2>&1 \
   || fail "Codex control-cycle launch failed"

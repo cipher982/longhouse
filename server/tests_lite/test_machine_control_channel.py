@@ -370,3 +370,94 @@ def test_capability_wait_rides_out_a_machine_agent_reconnect():
         assert await registry.wait_supports(owner_id=7, device_id="cube-ws", capability="pi.turn_start", timeout=0.05) is False
 
     asyncio.run(_run())
+
+
+def _register(registry: MachineControlChannelRegistry, websocket) -> object:
+    return registry.register(
+        owner_id=7,
+        device_id="cube-ws",
+        machine_name="cube-ws",
+        engine_build="abc123",
+        supports=["codex.send"],
+        websocket=websocket,
+    )
+
+
+def _send(registry: MachineControlChannelRegistry, command_id: str):
+    return registry.send_command(
+        owner_id=7,
+        device_id="cube-ws",
+        session_id="session-1",
+        command_type="session.send_text",
+        payload={"text": "continue"},
+        timeout_secs=1,
+        command_id=command_id,
+    )
+
+
+def test_command_in_a_reconnect_gap_waits_for_the_next_channel():
+    # engine-compat 2026-12-07 (Release run 47940169637): the send landed while
+    # the Machine Agent was between two control channels and failed "offline",
+    # although the engine was back a moment later.
+    async def _run():
+        registry = MachineControlChannelRegistry()
+        first = _FakeWebSocket()
+        await _register(registry, first)
+        assert await registry.unregister(owner_id=7, device_id="cube-ws", websocket=first) is True
+
+        second = _FakeWebSocket()
+        sending = asyncio.create_task(_send(registry, "cmd-gap"))
+        await asyncio.sleep(0.05)
+        assert not sending.done()
+        await _register(registry, second)
+        frame = await _wait_for_sent(second)
+        assert frame["command_id"] == "cmd-gap"
+        await registry.complete_command({"type": "command_result", "command_id": "cmd-gap", "ok": True}, owner_id=7, device_id="cube-ws")
+        response = await sending
+        assert response.transport_ok is True
+        assert first.sent == []
+
+    asyncio.run(_run())
+
+
+def test_command_whose_frame_hits_a_closing_socket_goes_to_the_next_channel():
+    class _ClosingWebSocket(_FakeWebSocket):
+        async def send_json(self, message):
+            raise RuntimeError("socket closed")
+
+    async def _run():
+        registry = MachineControlChannelRegistry()
+        closing = _ClosingWebSocket()
+        await _register(registry, closing)
+        sending = asyncio.create_task(_send(registry, "cmd-closing"))
+        await asyncio.sleep(0.05)
+        assert not sending.done()
+        await registry.unregister(owner_id=7, device_id="cube-ws", websocket=closing)
+        second = _FakeWebSocket()
+        await _register(registry, second)
+        frame = await _wait_for_sent(second)
+        assert frame["command_id"] == "cmd-closing"
+        await registry.complete_command(
+            {"type": "command_result", "command_id": "cmd-closing", "ok": True}, owner_id=7, device_id="cube-ws"
+        )
+        assert (await sending).transport_ok is True
+
+    asyncio.run(_run())
+
+
+def test_command_for_a_machine_that_stays_away_fails_after_the_grace(monkeypatch):
+    import zerg.services.machine_control_channel as channel
+
+    monkeypatch.setattr(channel, "CAPABILITY_RECONNECT_GRACE_SECONDS", 0.1)
+
+    async def _run():
+        registry = MachineControlChannelRegistry()
+        websocket = _FakeWebSocket()
+        await _register(registry, websocket)
+        await registry.unregister(owner_id=7, device_id="cube-ws", websocket=websocket)
+        response = await asyncio.wait_for(_send(registry, "cmd-away"), timeout=2)
+        assert response.transport_ok is False
+        assert response.delivery_certainty == "not_sent"
+        assert response.error == "Machine Agent control channel is offline"
+
+    asyncio.run(_run())

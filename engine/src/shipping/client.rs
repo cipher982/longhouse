@@ -458,6 +458,19 @@ impl ShipperClient {
     /// Wait out both the host-wide restart pause and this lane's cooldown.
     /// Both are re-read after every sleep, so a pause or a longer cooldown
     /// recorded by a concurrent request while this one waits still applies.
+    /// How long `lane` is still asked to wait after a 429/503, if it is.
+    /// The runtime-event outbox checks this instead of sleeping inside its
+    /// pass: a pass asleep on a throttled observation held every later event
+    /// behind it, a session's terminal included (engine-compat, 2026-12-07).
+    pub fn lane_retry_remaining(&self, lane: &str) -> Option<Duration> {
+        let now = Instant::now();
+        self.lane_retry_after
+            .lock()
+            .get(lane)
+            .map(|until| until.saturating_duration_since(now))
+            .filter(|remaining| !remaining.is_zero())
+    }
+
     async fn wait_for_retry_after(&self, lane: &str) {
         loop {
             if self.import_history && crate::import_history::hold_remaining().is_some() {

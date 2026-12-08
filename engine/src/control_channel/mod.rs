@@ -1177,6 +1177,118 @@ mod tests {
             });
         });
     }
+    /// A serving host that announces `runtime-a` on every control socket and
+    /// counts the sockets it accepted.
+    async fn spawn_serving_control_host() -> (
+        String,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = connections.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let Ok(mut websocket) = tokio_tungstenite::accept_async(stream).await else {
+                        return;
+                    };
+                    let Some(Ok(Message::Text(_hello))) = websocket.next().await else {
+                        return;
+                    };
+                    let serving = json!({"type": "host.lifecycle", "state": "serving", "runtime_epoch": "runtime-a"});
+                    let ack = json!({"type": "hello_ack", "runtime_epoch": "runtime-a", "admission": "open"});
+                    let _ = websocket
+                        .send(Message::Text(serving.to_string().into()))
+                        .await;
+                    let _ = websocket.send(Message::Text(ack.to_string().into())).await;
+                    while let Some(message) = websocket.next().await {
+                        if matches!(message, Ok(Message::Close(_)) | Err(_)) {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        (format!("http://{addr}"), connections, task)
+    }
+
+    #[test]
+    fn fresh_control_channel_survives_serving_evidence_from_its_own_host() {
+        // engine-compat 2026-12-07 (Release run 47940169637): the first sight
+        // of a serving host made every fresh connection drop itself and
+        // reconnect, and a send landing in that gap failed "offline".
+        let _guard = crate::console_adapter::agent_state_guard();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let empty_path = tempfile::tempdir().unwrap();
+        let vars = [
+            ("HOME", Some(temp.path().as_os_str())),
+            ("LONGHOUSE_HOME", Some(temp.path().as_os_str())),
+            ("PATH", Some(empty_path.path().as_os_str())),
+            ("LONGHOUSE_CODEX_BIN", None::<&std::ffi::OsStr>),
+            ("LONGHOUSE_CLAUDE_BIN", None::<&std::ffi::OsStr>),
+            ("LONGHOUSE_OPENCODE_BIN", None::<&std::ffi::OsStr>),
+            ("LONGHOUSE_ANTIGRAVITY_BIN", None::<&std::ffi::OsStr>),
+            ("LONGHOUSE_CURSOR_BIN", None::<&std::ffi::OsStr>),
+            ("LONGHOUSE_PI_BIN", None::<&std::ffi::OsStr>),
+            ("LONGHOUSE_OMP_BIN", None::<&std::ffi::OsStr>),
+        ];
+        temp_env::with_vars(vars, || {
+            runtime.block_on(async {
+                use std::sync::atomic::Ordering;
+                let (api_url, connections, host_task) = spawn_serving_control_host().await;
+                let config = ShipperConfig {
+                    api_url,
+                    api_token: Some("fake-device-token".to_string()),
+                    machine_name: "fake-machine".to_string(),
+                    db_path: Some(temp.path().join("control.sqlite")),
+                    ..ShipperConfig::default()
+                };
+                let host_link = crate::host_link::HostLink::new();
+                let status = new_control_channel_status();
+                let reconnect_task = tokio::spawn(run_reconnect_loop(
+                    config,
+                    status.clone(),
+                    host_link.clone(),
+                ));
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while status.snapshot().last_connected_at.is_none() {
+                    assert!(Instant::now() < deadline, "control channel never connected");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                // The shipper's HTTP replies report the same host serving.
+                host_link.observe_serving_evidence(Some("runtime-a"));
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                assert_eq!(
+                    connections.load(Ordering::SeqCst),
+                    1,
+                    "a fresh control channel reconnected on its own host's serving evidence"
+                );
+
+                // A different host serving means this socket reached the old one.
+                host_link.observe_serving_evidence(Some("runtime-b"));
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while connections.load(Ordering::SeqCst) < 2 {
+                    assert!(
+                        Instant::now() < deadline,
+                        "control channel did not move to the newly serving Runtime Host"
+                    );
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                reconnect_task.abort();
+                host_task.abort();
+            });
+        });
+    }
+
     async fn spawn_single_http_request_server() -> (String, RecordedHttpRequestRx) {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await

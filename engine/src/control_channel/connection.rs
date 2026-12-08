@@ -306,6 +306,14 @@ pub(super) async fn run_once(
     let mut capabilities_probe_in_flight = false;
     let mut host_link_changed = host_link.subscribe();
     let mut last_serving_generation = host_link.serving_generation();
+    // Serving evidence means "reconnect" only when it names a Runtime Host
+    // other than the one this socket reached. The host announces its epoch
+    // right after hello; until then, evidence from elsewhere (the shipper's
+    // HTTP replies) waits for that announcement instead of dropping a channel
+    // that was just made, which put every fresh connect through a second one
+    // and failed sends landing in the gap (engine-compat, 2026-12-07).
+    let mut connection_epoch: Option<String> = None;
+    let mut unconfirmed_serving_epoch: Option<Option<String>> = None;
 
     loop {
         tokio::select! {
@@ -342,8 +350,30 @@ pub(super) async fn run_once(
                 };
                 let frame: Value = serde_json::from_str(&text).context("parsing machine control frame")?;
                 match frame.get("type").and_then(Value::as_str) {
-                    Some("host.lifecycle") => {
-                        host_link.observe_lifecycle_value(&frame);
+                    Some(kind @ ("host.lifecycle" | "hello_ack")) => {
+                        let serving = if kind == "host.lifecycle" {
+                            host_link.observe_lifecycle_value(&frame);
+                            frame.get("state").and_then(Value::as_str) == Some("serving")
+                        } else {
+                            frame.get("admission").and_then(Value::as_str) == Some("open")
+                        };
+                        let epoch = frame
+                            .get("runtime_epoch")
+                            .and_then(Value::as_str)
+                            .filter(|epoch| !epoch.is_empty());
+                        if let (true, Some(epoch)) = (serving, epoch) {
+                            let seen = unconfirmed_serving_epoch.take().flatten();
+                            if seen.as_deref().is_some_and(|seen| seen != epoch) {
+                                tracing::info!(
+                                    socket_epoch = epoch,
+                                    serving_epoch = ?seen,
+                                    "Machine control channel reached a Runtime Host that is no longer serving; reconnecting"
+                                );
+                                break;
+                            }
+                            connection_epoch = Some(epoch.to_string());
+                            last_serving_generation = host_link.serving_generation();
+                        }
                         continue;
                     }
                     Some("command") => {}
@@ -438,6 +468,11 @@ pub(super) async fn run_once(
                 }
             }
             _ = heartbeat.tick() => {
+                if unconfirmed_serving_epoch.is_some() {
+                    // The host never named its epoch on this socket, so the
+                    // serving evidence cannot be matched to it: reconnect.
+                    break;
+                }
                 let now = Instant::now();
                 let lateness = now.saturating_duration_since(next_heartbeat_due);
                 status.record_heartbeat_lateness(lateness);
@@ -463,7 +498,13 @@ pub(super) async fn run_once(
                 }
                 let serving_generation = host_link.serving_generation();
                 if serving_generation > last_serving_generation {
-                    break;
+                    let serving_epoch = host_link.snapshot().runtime_epoch;
+                    match connection_epoch.as_deref() {
+                        Some(epoch) if serving_epoch.as_deref() == Some(epoch) => {}
+                        Some(_) => break,
+                        None => unconfirmed_serving_epoch = Some(serving_epoch),
+                    }
+                    last_serving_generation = serving_generation;
                 }
             }
             _ = async {

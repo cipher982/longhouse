@@ -1795,10 +1795,24 @@ async fn post_runtime_event_batch(
     body: Vec<u8>,
 ) -> RuntimeEventPostOutcome {
     let mut outcome = RuntimeEventPostOutcome::default();
+    let lane = runtime_event_retry_lane(batch);
+    if let Some(remaining) = client.lane_retry_remaining(lane) {
+        // Keep it for a later pass rather than sleeping in this one: the
+        // pass would hold back events that arrive meanwhile, and a later pass
+        // that batches this with a lifecycle event goes on the open lane.
+        tracing::debug!(
+            lane,
+            remaining_ms = remaining.as_millis() as u64,
+            event_count = batch.len(),
+            "Runtime event batch waits for its lane's Retry-After"
+        );
+        outcome.kept += batch.len();
+        return outcome;
+    }
     match client
         .post_runtime_event_batch(
             "/api/agents/runtime/events/batch",
-            runtime_event_retry_lane(batch),
+            lane,
             body,
             // One event goes however large it is: no smaller request exists.
             if batch.len() == 1 {
@@ -3991,6 +4005,85 @@ mod tests {
             delivered.expect("terminal must not wait on the 30s observation cooldown"),
             (1, 0)
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn throttled_observation_pass_does_not_sleep_and_hold_back_a_later_terminal() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // engine-compat 2026-12-07 (Release run 47880390448): a pass that held
+        // only a throttled observation slept out its 30 s Retry-After, and the
+        // session's terminal, written a moment later, waited behind that pass.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = requests.clone();
+        let server = tokio::spawn(async move {
+            for response in [
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 30\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 4096];
+                loop {
+                    let read = socket.read(&mut buffer).await.unwrap();
+                    assert!(read > 0);
+                    request.extend_from_slice(&buffer[..read]);
+                    if let Some(end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                        let length = String::from_utf8_lossy(&request[..end])
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if request.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                counted.fetch_add(1, Ordering::SeqCst);
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let client = runtime_test_client(address);
+        let observed = || {
+            PendingRuntimeEventPost::from_event(json!({
+                "session_id": "session", "kind": "phase_signal", "dedupe_key": "observed",
+            }))
+        };
+        assert_eq!(
+            post_pending_runtime_event_files(&client, vec![observed()]).await,
+            (0, 1)
+        );
+        let waited = tokio::time::timeout(
+            Duration::from_secs(1),
+            post_pending_runtime_event_files(&client, vec![observed()]),
+        )
+        .await
+        .expect("a throttled observation pass must return, not sleep out its Retry-After");
+        assert_eq!(waited, (0, 1));
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            1,
+            "nothing is sent on a throttled lane"
+        );
+
+        let terminal = PendingRuntimeEventPost::from_event(json!({
+            "session_id": "session", "kind": "terminal_signal", "dedupe_key": "terminal",
+        }));
+        let delivered = tokio::time::timeout(
+            Duration::from_secs(5),
+            post_pending_runtime_event_files(&client, vec![observed(), terminal]),
+        )
+        .await
+        .expect("the observation and its terminal go together on the lifecycle lane");
+        server.abort();
+        let _ = server.await;
+        assert_eq!(delivered, (2, 0));
     }
 
     #[tokio::test(flavor = "current_thread")]
