@@ -407,27 +407,38 @@ def _marker(kind: str) -> str:
     return f"{PREFIX}_{kind}_{uuid4().hex}"
 
 
-def _turn_end_served(events: Mapping[str, Any] | None, marker: str) -> bool:
-    """The turn that answered ``marker`` ends with a served completed turn end after the reply."""
-
+def _reply_and_after(events: Mapping[str, Any] | None, marker: str) -> list[dict[str, Any]]:
     rows = [row for row in ((events or {}).get("events") or []) if isinstance(row, dict)]
     reply = next(
         (index for index, row in enumerate(rows) if row.get("role") == "assistant" and marker in str(row.get("content_text") or "")),
         None,
     )
-    if reply is None:
+    return [] if reply is None else rows[reply:]
+
+
+def _turn_end_served(events: Mapping[str, Any] | None, marker: str) -> bool:
+    """The turn that answered ``marker`` reads ended: its reply carries the served turn-end footer, or a completed
+    turn-end row follows it."""
+
+    rows = _reply_and_after(events, marker)
+    if not rows:
         return False
+    footer = rows[0].get("turn_end")
+    if isinstance(footer, dict) and footer.get("outcome") == "completed":
+        return True
     return any(
         isinstance(row.get("item"), dict) and row["item"].get("kind") == "turn_end" and row["item"].get("end_reason") == "completed"
-        for row in rows[reply:]
+        for row in rows
     )
 
 
-def _resume_state(state: Mapping[str, Any] | None) -> str | None:
-    control = (state or {}).get("control")
-    actions = control.get("actions") if isinstance(control, dict) else None
-    resume = actions.get("resume") if isinstance(actions, dict) else None
-    return resume.get("state") if isinstance(resume, dict) else None
+def _rows_after_reply(events: Mapping[str, Any] | None, marker: str) -> list[dict[str, Any]]:
+    """What the served page holds from the reply on, for a reader of a failed turn-end check."""
+
+    return [
+        {key: row.get(key) for key in ("role", "item", "turn_end", "interaction_kind")} | {"text": str(row.get("content_text") or "")[:60]}
+        for row in _reply_and_after(events, marker)[:6]
+    ]
 
 
 # The child process imports it; it lives in the neutral package.
@@ -651,6 +662,7 @@ def _reach(run: Run, args: argparse.Namespace) -> None:
             # agy writes no turn-end record; the parser reads it from the answer-only planner step.
             "turn_end_served": bool(poll(lambda: _turn_end_served(hosted_events(), launch_marker), timeout=30, interval=0.5)),
         }
+        lifecycle["launch_turn_rows"] = _rows_after_reply(hosted_events(), launch_marker)
 
         # Idle send: nothing is running, so no hook fires; the launcher must claim the message and start a turn.
         # Emit a terminal OSC 11 background-color reply without a trailing Enter first so pty_relay proves control
@@ -809,14 +821,23 @@ def _reach(run: Run, args: argparse.Namespace) -> None:
 
         # Cold resume: the person runs the Resume command the ended session offers.
         before_resume = hook_state()
-        resume_offered = bool(
-            poll(
-                lambda: (_resume_state(current) == "available") if (current := served_state()) else False,
-                timeout=min(timeout, 60.0),
-                interval=0.5,
-            )
+
+        def resume_intent() -> dict[str, Any] | None:
+            # What the app asks before it shows Resume: the exact command, or why there is none.
+            try:
+                response = httpx.post(f"{api_url}/api/agents/sessions/{session_id}/resume-intent", headers=headers, timeout=10)
+            except httpx.TransportError:
+                return None
+            return response.json() if response.status_code == 200 else {"status_code": response.status_code, "body": response.text[:300]}
+
+        intent = poll(
+            lambda: current if (current := resume_intent()) and current.get("available") is True else None,
+            timeout=min(timeout, 60.0),
+            interval=1.0,
         )
-        lifecycle["resume_offered_state"] = {"resume": _resume_state(served_state())}
+        intent = intent or resume_intent() or {}
+        lifecycle["resume_intent"] = {key: intent.get(key) for key in ("available", "reason", "command", "status_code", "body")}
+        resume_offered = intent.get("available") is True and f"--resume-session {session_id}" in str(intent.get("command") or "")
         terminal.close()
         terminal = ProviderPtySession.start(
             argv=[*launch_argv, "--resume-session", session_id, "--", "--dangerously-skip-permissions"],

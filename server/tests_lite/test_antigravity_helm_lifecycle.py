@@ -344,3 +344,5 @@ def test_the_launch_turn_end_is_read_after_its_reply() -> None:
     assert helm._turn_end_served({"events": [{"role": "user", "content_text": marker}, reply, end]}, marker) is True
     assert helm._turn_end_served({"events": [end, reply]}, marker) is False
     assert helm._turn_end_served({"events": [reply]}, marker) is False
+    footed = {**reply, "turn_end": {"outcome": "completed", "duration_ms": 0}}
+    assert helm._turn_end_served({"events": [footed]}, marker) is True
