@@ -378,6 +378,21 @@ def _verify_managed_session_lifecycle(token: ManagedSessionToken) -> bool:
 
 
 def _resolve_managed_session_token_for_request(provided_token: str) -> ManagedSessionToken | None:
+    """Resolve a ``zst_`` token, accepting one past its 72 h expiry while its session lives.
+
+    Decision (2026-12-07 review): this stays open-ended rather than becoming
+    a sliding renewal. The token is baked into the provider process
+    environment at launch (``LONGHOUSE_HOOK_TOKEN``, the coordination token),
+    and every hook inherits it from there; a running provider cannot pick up a
+    renewed token, so a renewal or a hard ceiling would break hooks in any
+    session that outlives it, and managed sessions routinely sit open for days.
+    Past expiry the token is accepted only while (re-checked every 5 s) the
+    signed session is open, still bound to the signed device, and that
+    device's token is not revoked. Closing the session or revoking the device
+    ends it. The device token on the same machine already carries broader
+    authority (its idle expiry slides with every heartbeat), so a leaked
+    ``zst_`` adds no reach beyond what that machine already holds.
+    """
     session_token = validate_managed_session_token(provided_token)
     if session_token is not None:
         return session_token
