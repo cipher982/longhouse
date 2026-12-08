@@ -452,7 +452,7 @@ class ReadinessEvidenceIn(UTCBaseModel):
 
 class ContinuationEvidenceIn(UTCBaseModel):
     authority_class: Literal["retained_launch_contract"] | None = None
-    provider: Literal["codex", "claude", "cursor", "opencode", "pi", "omp"]
+    provider: Literal["codex", "claude", "cursor", "opencode", "pi", "omp", "antigravity"]
     session_id: str = Field(..., min_length=1, max_length=255)
     provider_session_id: str | None = Field(None, min_length=1, max_length=255)
     cwd: str | None = Field(None, min_length=1, max_length=1024)

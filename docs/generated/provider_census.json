@@ -1776,6 +1776,18 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_machine_evidence_continuation.py",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_machine_status.py",
       "providers": [
         "antigravity",

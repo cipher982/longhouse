@@ -13,11 +13,15 @@ from zerg.machine_evidence import validate_machine_evidence_identities
 from zerg.routers.heartbeat import MachineEvidenceIn
 
 
-def test_retained_contract_is_reducer_grade_continuation_evidence() -> None:
+# Every provider whose launch contract the engine's resume scan retains
+# (engine/src/managed_resume_scan.rs); a provider missing here is a Resume the
+# server silently refuses.
+@pytest.mark.parametrize("provider", ["codex", "claude", "cursor", "opencode", "pi", "omp", "antigravity"])
+def test_retained_contract_is_reducer_grade_continuation_evidence(provider: str) -> None:
     now = datetime(2026, 8, 2, 12, 0, tzinfo=UTC)
     value = {
         "authority_class": "retained_launch_contract",
-        "provider": "claude",
+        "provider": provider,
         "session_id": "11111111-1111-4111-8111-111111111111",
         "provider_session_id": "22222222-2222-4222-8222-222222222222",
         "cwd": "/repo",
@@ -58,6 +62,7 @@ def test_retained_contract_is_reducer_grade_continuation_evidence() -> None:
     [identity] = validate_machine_evidence_identities(parsed.model_dump(mode="json", exclude_none=True))
     assert identity.family == "continuation"
     assert identity.value["contract_state"] == "valid"
+    assert identity.value["provider"] == provider
 
 
 def test_ingest_refuses_a_fact_whose_hash_does_not_match_its_content() -> None:
