@@ -84,6 +84,13 @@ TT_SCENARIOS = (
     "slash_command",
     "steer",
     "repeat_message",
+    # A provider-side failure shown as one, with the provider's own message (zerg.qa.terminal_truth_provider_error).
+    "error_auth",
+    "error_quota",
+    "error_rate_limit",
+    "error_model",
+    "error_server",
+    "error_network",
 )
 KIND_SCENARIOS = ("thinking", "tool", "subagent")
 TT_PROVIDERS = ("claude", "codex", "opencode", "pi", "omp", "antigravity", "cursor")
@@ -504,13 +511,19 @@ class ProofRun:
         return json.loads(done.stdout.strip().splitlines()[-1])
 
     def provider_bins(self, providers: set[str]) -> dict[str, str]:
-        """Install the CI-pinned provider CLIs (cached as one archive per set); returns the PATH entries to prepend."""
+        """Install the CI-pinned provider CLIs (cached as one archive); returns the pins."""
 
+        import tomllib
+
+        pins = dict(tomllib.loads((self.tree / "scripts/ci/terminal-truth-providers.toml").read_text()))
         root, home, cache = self.base / "providers" / "root", self.base / "providers" / "home", self.base / "providers" / "cache"
         if providers:
+            # Every pinned CLI, whatever this run needs: runs share ROOT, and an npm install of one subset removes the
+            # packages another subset installed, so a run proving pi lost `pi` mid-cell when a concurrent run installed
+            # only claude, codex and opencode (2026-12-08).
             with file_lock(self.base / "providers.lock"):
                 done = subprocess.run(
-                    [sys.executable, str(self.tree / "scripts/ci/terminal_truth_providers.py"), "install", "--providers", ",".join(sorted(providers)),
+                    [sys.executable, str(self.tree / "scripts/ci/terminal_truth_providers.py"), "install", "--providers", ",".join(sorted(pins)),
                      "--root", str(root), "--home", str(home), "--cache", str(cache)],
                     capture_output=True, text=True, check=False,
                 )  # fmt: skip
@@ -525,11 +538,6 @@ class ProofRun:
             )  # fmt: skip
             if verify.returncode != 0:
                 raise StepFailed(f"provider versions differ from the pins: {(verify.stdout + verify.stderr).strip()[-400:]}")
-        pins = {}
-        import tomllib
-
-        for name, entry in tomllib.loads((self.tree / "scripts/ci/terminal-truth-providers.toml").read_text()).items():
-            pins[name] = entry
         return pins
 
     def engine(self) -> tuple[Path, Path]:

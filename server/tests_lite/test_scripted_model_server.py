@@ -147,8 +147,7 @@ def _tool_definitions(protocol: str) -> list[dict]:
     return [{"functionDeclarations": [{"name": "run_command", "parametersJsonSchema": SHELL_SCHEMA}]}]
 
 
-def _request(
-    endpoint: str,
+def _request_parts(
     protocol: str,
     messages: list[dict],
     *,
@@ -177,6 +176,18 @@ def _request(
         body["contents"] = messages
         if tools:
             body["tools"] = _tool_definitions(protocol)
+    return path, body
+
+
+def _request(
+    endpoint: str,
+    protocol: str,
+    messages: list[dict],
+    *,
+    streaming: bool,
+    tools: bool = False,
+):
+    path, body = _request_parts(protocol, messages, streaming=streaming, tools=tools)
     content_type, raw = _http(endpoint, path, body)
     return _response_values(content_type, raw)
 
@@ -685,3 +696,53 @@ def test_failed_response_write_marks_the_receipt_failed() -> None:
 
 def test_server_module_is_importable():
     assert callable(scripted_model_server.main)
+
+
+@pytest.mark.parametrize("protocol", PROTOCOLS)
+@pytest.mark.parametrize("error", [e for e in scripted_model_server.PROVIDER_ERRORS if e != "network"])
+def test_a_turn_scripted_to_fail_answers_as_the_vendor_fails(tmp_path, protocol, error):
+    """Provider-failure cells: the CLI gets its vendor's own error shape, and the message a person must read."""
+
+    script = tmp_path / "script.json"
+    script.write_text(
+        json.dumps({"turns": [{"id": "fail", "match": "TTERR42", "error": error, "error_message": "TTERRMSG42 out of luck"}]})
+    )
+    with _running_server(tmp_path, script_path=script) as (endpoint, receipt_file):
+        path, body = _request_parts(protocol, [_message(protocol, "TTERR42 hello")], streaming=True)
+        parsed = urlsplit(endpoint)
+        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+        try:
+            connection.request("POST", path, json.dumps(body).encode("utf-8"), {"Content-Type": "application/json"})
+            response = connection.getresponse()
+            raw = response.read().decode("utf-8")
+        finally:
+            connection.close()
+        assert response.status >= 400
+        assert "TTERRMSG42 out of luck" in raw
+        receipt = json.loads(receipt_file.read_text())
+        assert [(r["matched_turn_id"], r["status"], r.get("scripted_error")) for r in receipt["requests"]] == [("fail", "served", error)]
+
+
+def test_a_turn_scripted_to_drop_the_connection_sends_nothing(tmp_path):
+    script = tmp_path / "script.json"
+    script.write_text(json.dumps({"turns": [{"id": "net", "match": "TTERR43", "error": "network", "error_message": "TTERRMSG43 gone"}]}))
+    with _running_server(tmp_path, script_path=script) as (endpoint, _receipt_file):
+        path, body = _request_parts("chat", [_message("chat", "TTERR43 hello")], streaming=True)
+        parsed = urlsplit(endpoint)
+        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+        try:
+            connection.request("POST", path, json.dumps(body).encode("utf-8"), {"Content-Type": "application/json"})
+            with pytest.raises((http.client.RemoteDisconnected, ConnectionError)):
+                connection.getresponse()
+        finally:
+            connection.close()
+
+
+def test_a_scripted_error_needs_a_known_class_and_a_message(tmp_path):
+    script = tmp_path / "script.json"
+    script.write_text(json.dumps({"turns": [{"id": "x", "match": "M", "error": "nope", "error_message": "m"}]}))
+    with pytest.raises(ValueError, match="error must be one of"):
+        scripted_model_server.load_script(script)
+    script.write_text(json.dumps({"turns": [{"id": "x", "match": "M", "error": "quota"}]}))
+    with pytest.raises(ValueError, match="needs an error_message"):
+        scripted_model_server.load_script(script)

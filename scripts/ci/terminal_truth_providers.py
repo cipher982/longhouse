@@ -93,9 +93,13 @@ def install(pins: dict[str, dict[str, str]], names: list[str], root: Path, home:
                     source = tar.extractfile(member)
                     assert source is not None
                     target = bin_dir / pin["binary"]
-                    with target.open("wb") as out:
+                    # Beside it, then renamed over it: a concurrent proof run may be executing the old binary, and
+                    # opening a running executable for writing fails with ETXTBSY (cube-proof, 2026-12-08).
+                    staging = target.with_name(f".{target.name}.{os.getpid()}")
+                    with staging.open("wb") as out:
                         shutil.copyfileobj(source, out)
-                    target.chmod(0o755)
+                    staging.chmod(0o755)
+                    os.replace(staging, target)
             # the vendor installer's last step; it absorbs non-fatal exits
             subprocess.run([str(bin_dir / pin["binary"]), "install", "--dir", str(bin_dir)], env=env, check=False)
 

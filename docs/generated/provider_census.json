@@ -2856,6 +2856,13 @@
       ]
     },
     {
+      "path": "server/zerg/qa/terminal_truth_provider_error.py",
+      "providers": [
+        "antigravity",
+        "cursor"
+      ]
+    },
+    {
       "path": "server/zerg/qa/terminal_truth_providers.py",
       "providers": [
         "antigravity",

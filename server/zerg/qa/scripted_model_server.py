@@ -9,10 +9,12 @@ the Console served-state behavior remains request-derived.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 import re
+import socket
 import threading
 import time
 from dataclasses import dataclass
@@ -67,6 +69,10 @@ class GenerationPlan:
     wait_gate: str | None = None
     gate_timeout_s: float = 30.0
     open_gate: str | None = None
+    # A provider-side failure instead of a reply (``PROVIDER_ERRORS``), and the
+    # message the provider would get, so a harness can find it downstream.
+    error: str | None = None
+    error_message: str | None = None
 
     def effective_tool_calls(self) -> tuple[tuple[str, dict], ...]:
         if self.tool_calls:
@@ -249,6 +255,50 @@ def _text_chunks(text: str, pace: Pacing | None = None) -> list[tuple[str, float
     return [(token, pace.initial_delay + index / pace.rate) for index, token in enumerate(tokens)]
 
 
+# A provider-side failure a turn can answer with instead of a reply, as each wire API's own vendor sends it: the
+# status, the error body and any retry header. `network` drops the connection without an answer. A harness puts a
+# marker in `error_message` and looks for it where a person would read the failure.
+PROVIDER_ERRORS = ("auth", "quota", "rate_limit", "model", "server", "network")
+
+
+def provider_error_response(flavor: str, error: str, message: str) -> tuple[int, dict, dict[str, str]]:
+    """(status, JSON body, headers) for ``error`` on the ``flavor`` wire (openai, anthropic or gemini)."""
+
+    if error not in PROVIDER_ERRORS or error == "network":
+        raise ValueError(f"no HTTP answer for provider error {error!r}")
+    retry = {"retry-after": "0", "retry-after-ms": "10"} if error in ("rate_limit", "server") else {}
+    if flavor == "anthropic":
+        status, kind = {
+            "auth": (401, "authentication_error"),
+            # Anthropic answers an empty credit balance with a 400, not a 429.
+            "quota": (400, "invalid_request_error"),
+            "rate_limit": (429, "rate_limit_error"),
+            "model": (404, "not_found_error"),
+            "server": (529, "overloaded_error"),
+        }[error]
+        if error == "quota":
+            message = f"Your credit balance is too low to access the Anthropic API. {message}"
+        return status, {"type": "error", "error": {"type": kind, "message": message}}, retry
+    if flavor == "gemini":
+        status, code, reason = {
+            "auth": (400, "INVALID_ARGUMENT", "API_KEY_INVALID"),
+            "quota": (429, "RESOURCE_EXHAUSTED", "QUOTA_EXCEEDED"),
+            "rate_limit": (429, "RESOURCE_EXHAUSTED", "RATE_LIMIT_EXCEEDED"),
+            "model": (404, "NOT_FOUND", "MODEL_NOT_FOUND"),
+            "server": (503, "UNAVAILABLE", "SERVICE_UNAVAILABLE"),
+        }[error]
+        detail = {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason, "domain": "googleapis.com"}
+        return status, {"error": {"code": status, "message": message, "status": code, "details": [detail]}}, retry
+    status, kind, code = {
+        "auth": (401, "invalid_request_error", "invalid_api_key"),
+        "quota": (429, "insufficient_quota", "insufficient_quota"),
+        "rate_limit": (429, "requests", "rate_limit_exceeded"),
+        "model": (404, "invalid_request_error", "model_not_found"),
+        "server": (500, "server_error", None),
+    }[error]
+    return status, {"error": {"message": message, "type": kind, "param": None, "code": code}}, retry
+
+
 def load_script(path: Path) -> tuple[list[dict], str]:
     raw = path.read_bytes()
     try:
@@ -312,6 +362,13 @@ def load_script(path: Path) -> tuple[list[dict], str]:
                 raise ValueError(f"turn {turn_id!r} history group is not present")
             if isinstance(group, str) and group not in pattern.groupindex:
                 raise ValueError(f"turn {turn_id!r} history group is not present")
+        error = turn.get("error")
+        if error is not None:
+            if error not in PROVIDER_ERRORS:
+                raise ValueError(f"turn {turn_id!r} error must be one of {PROVIDER_ERRORS}")
+            if not isinstance(turn.get("error_message"), str) or not turn["error_message"]:
+                raise ValueError(f"turn {turn_id!r} error needs an error_message")
+            continue
         pace = turn.get("pace")
         if pace is not None:
             parsed = parse_pacing(pace, where=f"turn {turn_id!r} pace")
@@ -736,6 +793,8 @@ def _scripted_plan(payload: dict, turns: list[dict]) -> GenerationPlan | None:
             haystack = any_user if scope == "any_user" else _all_input_text(payload) if scope == "any_input" else latest
         if turn["match"] not in haystack:
             continue
+        if turn.get("error") is not None:
+            return GenerationPlan(None, None, turn["id"], error=turn["error"], error_message=turn["error_message"])
         # A marker that is not the cell's own (a provider's tool result, the same for every cell in the script) names
         # the cell with a second one that must be somewhere in the request.
         if turn.get("match_also") and turn["match_also"] not in _all_input_text(payload):
@@ -954,6 +1013,34 @@ class MockHandler(BaseHTTPRequestHandler):
             self.server.wait_gate(plan.wait_gate, timeout_s=plan.gate_timeout_s)
         return plan
 
+    def _answered_with_error(self, plan: GenerationPlan, flavor: str) -> bool:
+        """Answer a turn scripted to fail the way the provider's vendor fails; True when it was one."""
+
+        if plan.error is None:
+            return False
+        request_id = self.server.begin_model_request(plan.turn_id)
+        # The scripted answer was given: a harness counts it with the replies it served.
+        self.server.mark_model_request_served(request_id, error=plan.error)
+        print(f"POST {flavor} -> scripted {plan.error} error", flush=True)
+        if plan.error == "network":
+            # No answer at all: the connection closes under the request.
+            self.close_connection = True
+            with contextlib.suppress(OSError):
+                self.connection.shutdown(socket.SHUT_RDWR)
+            return True
+        status, body, headers = provider_error_response(flavor, plan.error, plan.error_message or "")
+        encoded = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(encoded)))
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(encoded)
+        self.close_connection = True
+        return True
+
     def _finish_plan(
         self,
         plan: GenerationPlan,
@@ -1083,6 +1170,8 @@ class MockHandler(BaseHTTPRequestHandler):
 
     def _responses(self, payload: dict) -> None:
         plan = self._generation_plan(payload)
+        if self._answered_with_error(plan, "openai"):
+            return
         calls = plan.effective_tool_calls()
         kind = "tool" if calls else "text"
         print(
@@ -1209,6 +1298,8 @@ class MockHandler(BaseHTTPRequestHandler):
 
     def _anthropic(self, payload: dict) -> None:
         plan = self._generation_plan(payload)
+        if self._answered_with_error(plan, "anthropic"):
+            return
         calls = plan.effective_tool_calls()
         kind = "tool" if calls else "text"
         print(
@@ -1294,6 +1385,8 @@ class MockHandler(BaseHTTPRequestHandler):
 
     def _chat_completions(self, payload: dict) -> None:
         plan = self._generation_plan(payload)
+        if self._answered_with_error(plan, "openai"):
+            return
         calls = plan.effective_tool_calls()
         kind = "tool" if calls else "text"
         print(
@@ -1876,6 +1969,8 @@ class MockHandler(BaseHTTPRequestHandler):
 
     def _gemini(self, payload: dict, model: str, *, stream: bool) -> None:
         plan = self._generation_plan(payload)
+        if self._answered_with_error(plan, "gemini"):
+            return
         calls = plan.effective_tool_calls()
         kind = "tool" if calls else "text"
         print(
@@ -2061,13 +2156,13 @@ class ThreadedServer(ThreadingHTTPServer):
             self._write_receipt_locked()
             return request_id
 
-    def mark_model_request_served(self, request_id: int) -> None:
-        self._set_model_request_status(request_id, "served")
+    def mark_model_request_served(self, request_id: int, *, error: str | None = None) -> None:
+        self._set_model_request_status(request_id, "served", error=error)
 
     def mark_model_request_failed(self, request_id: int) -> None:
         self._set_model_request_status(request_id, "failed")
 
-    def _set_model_request_status(self, request_id: int, status: str) -> None:
+    def _set_model_request_status(self, request_id: int, status: str, *, error: str | None = None) -> None:
         with self._receipt_lock:
             if request_id < 1 or request_id > len(self._requests):
                 raise RuntimeError(f"unknown scripted model request id: {request_id}")
@@ -2075,6 +2170,8 @@ class ThreadedServer(ThreadingHTTPServer):
             if request["status"] == "failed":
                 return
             request["status"] = status
+            if error is not None:
+                request["scripted_error"] = error
             self._write_receipt_locked()
 
     def _write_receipt_locked(self) -> None:
