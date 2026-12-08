@@ -56,6 +56,9 @@
   "golden/codex/turn_interrupted.jsonl@start": [
     "git_info"
   ],
+  "golden/omp/background-job-result.jsonl@start": [
+    "git_info"
+  ],
   "golden/omp/basic.jsonl@resume": [
     "git_info"
   ],
