@@ -4817,7 +4817,9 @@ for _ in sys.stdin:
             .join(format!("{session_id}.steers"));
         let queued: Vec<Value> = std::fs::read_dir(&queue)
             .unwrap()
-            .map(|entry| serde_json::from_slice(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap())
+            .map(|entry| {
+                serde_json::from_slice(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap()
+            })
             .collect();
         assert_eq!(queued.len(), 1, "{queued:?}");
         assert_eq!(queued[0]["text"], "early steer");
