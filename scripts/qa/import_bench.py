@@ -57,6 +57,13 @@ DEVICE_ID = "8e447278-31b2-42e2-9518-3713dc9ef6cc"
 # The bench's own reads (manifest, readability, live probe) stand in for a person
 # reading in a browser, so they use their own token and rate bucket.
 READER_DEVICE_ID = "5f0c7c1e-3b9a-4d0e-9c1a-6a2f1d8b7e40"
+# One reader token pages the manifest and runs the live probe; the rest carry
+# the readability probes. Each request asks about one session and each token is
+# paced under the host's 600 reads a minute, so the probe tokens set a floor on
+# recent-readable: 288 recent sessions on one token at 5 a second cannot all be
+# confirmed in under 58 s however fast the host is (2026-12-08, CPX31 and cube
+# both read 68 s that way). Three probe tokens at 8 a second take 12 s.
+READER_TOKENS = 4
 LIVE_PROBE_INTERVAL_SECONDS = 5.0
 MANIFEST_PAGES_PER_SECOND = 3.0
 LIVE_PROBE_TIMEOUT_SECONDS = 60.0
@@ -319,9 +326,9 @@ class RecentReadability:
     OTHERS_EVERY_SECONDS = 15.0
     OTHERS_PER_PASS = 20
 
-    def __init__(self, base_url: str, tokens: list[str], *, rate_per_token: float | None = None) -> None:
+    def __init__(self, base_url: str, tokens: list[str]) -> None:
         self._base_url = base_url
-        self._rate = rate_per_token or self.RATE_PER_TOKEN
+        self._rate = self.RATE_PER_TOKEN
         self._tokens = list(tokens)
         self._lock = threading.Lock()
         self._session_ids: set[str] = set()
@@ -656,8 +663,8 @@ def main() -> int:
     parser.add_argument("--remote-url", help="existing disposable Runtime Host URL; skips local Docker and Toxiproxy")
     parser.add_argument("--token-file", type=Path, help="device token for --remote-url")
     parser.add_argument("--read-token-file", type=Path, action="append", default=[],
-                        help="device token(s) of other devices for the bench's own reads, so they do not spend the Machine Agent's"
-                             " read limit (600 a minute per token); repeat to spread readability probes; default: --token-file")
+                        help=f"device token of another device for the bench's own reads; give it {READER_TOKENS} times with"
+                             " --remote-url (four devices), since the probes' own rate limit otherwise sets recent-readable")
     parser.add_argument("--shaped", action="store_true", help="apply 25ms each-way latency and 2500 KB/s upload")
     parser.add_argument("--corpus-root", type=Path, default=Path.home() / ".claude" / "projects")
     parser.add_argument("--corpus-bytes", type=int, default=1_500_000_000)
@@ -684,6 +691,14 @@ def main() -> int:
         raise SystemExit("--remote-url and --token-file must be supplied together")
     if not args.remote_url and not args.image:
         raise SystemExit("--image is required without --remote-url")
+    if args.remote_url and len(args.read_token_file) < READER_TOKENS:
+        raise SystemExit(
+            f"--remote-url needs --read-token-file at least {READER_TOKENS} times, one per other device (got {len(args.read_token_file)}): "
+            "with fewer, the readability probes' own rate limit, not the host, sets recent-readable "
+            "(mint them with scripts/ops/canary_tenant.py mint --device-id <new uuid>)"
+        )
+    if args.read_token_file and not args.remote_url:
+        raise SystemExit("--read-token-file applies only to --remote-url; a local run mints its own")
     if args.remote_url and args.shaped:
         raise SystemExit("--shaped cannot be used with --remote-url")
     if args.seed_data and args.remote_url:
@@ -722,7 +737,7 @@ def main() -> int:
             token = args.token_file.read_text(encoding="utf-8").strip()
             if not token.startswith("zdt_"):
                 raise RuntimeError("token file does not contain a device token")
-            read_tokens = [path.read_text(encoding="utf-8").strip() for path in args.read_token_file] or [token]
+            read_tokens = [path.read_text(encoding="utf-8").strip() for path in args.read_token_file]
             if not all(value.startswith("zdt_") for value in read_tokens):
                 raise RuntimeError("a read token file does not contain a device token")
         else:
@@ -758,7 +773,7 @@ def main() -> int:
             # Four reader devices, as the canary gate runs: one pages the
             # manifest and runs the live probe, three carry readability probes.
             read_tokens = []
-            for index in range(4):
+            for index in range(READER_TOKENS):
                 reader_device = str(uuid.uuid5(uuid.UUID(READER_DEVICE_ID), str(index)))
                 status, minted, _headers = http("POST", f"{base_url}/api/devices/tokens", {"device_id": reader_device, "name": f"{stamp}-reader-{index}"},
                                                 bearer=login["access_token"])
@@ -824,8 +839,8 @@ def main() -> int:
         # probe measures the live path, so it starts once the watcher is up;
         # the deferral shows separately as time to first timeline.
         result["engine_watching_s"] = wait_for_engine_watching(log_dir, engine)
-        # The first read token also pages the manifest and runs the live probe;
-        # readability probes take the others when there are any.
+        # The first read token pages the manifest and runs the live probe;
+        # readability probes take the others.
         read_token = read_tokens[0]
         probe = LiveProbe(home, base_url, read_token)
         probe.start()
@@ -840,8 +855,7 @@ def main() -> int:
         ack_samples: list[tuple[float, int]] = []
         scheduler_samples: list[dict[str, int]] = []
         recent_probe = (
-            # A lone read token also pages the manifest and runs the live probe.
-            RecentReadability(base_url, read_tokens[1:] or read_tokens, rate_per_token=None if read_tokens[1:] else 5.0)
+            RecentReadability(base_url, read_tokens[1:])
             if recent_ids and not args.seed_data
             else None
         )
@@ -912,7 +926,7 @@ def main() -> int:
             time.sleep(1)
         if recent_probe is not None:
             recent_probe.stop()
-            result["readability_probe"] = {"tokens": len(read_tokens[1:] or read_tokens), "throttled": recent_probe.throttled}
+            result["readability_probe"] = {"tokens": len(read_tokens[1:]), "throttled": recent_probe.throttled}
         if recent_progress:
             step = max(1, len(recent_progress) // 30)
             result["recent_progress"] = recent_progress[::step] + recent_progress[-1:]
