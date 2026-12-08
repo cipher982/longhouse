@@ -3297,6 +3297,14 @@ fn run_provider(
             })
         })
         .unwrap_or(1);
+    // A hangup (on this launcher or on OMP) means the terminal closed; the run
+    // then ends as a closed terminal and nothing more is written to it.
+    let hung_up = signal.load(Ordering::Acquire) == libc::SIGHUP as usize;
+    crate::managed_terminal::observe_terminal_after_provider_exit(Some(if hung_up {
+        129
+    } else {
+        exit
+    }));
     Ok(exit)
 }
 

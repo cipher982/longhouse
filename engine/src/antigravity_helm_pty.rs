@@ -484,6 +484,12 @@ pub fn run(
         std::thread::spawn(move || pump(session_id, cwd, project, writer, stop))
     };
     let reaped_status = pty_relay::relay(&child, &writer, 0, 1, &stop, &resized);
+    if crate::managed_terminal::observe_terminal_after_provider_exit(None) {
+        // The user's terminal is gone; agy on its own PTY would never hear it.
+        unsafe {
+            libc::kill(-child.pid, libc::SIGHUP);
+        }
+    }
     let requested_stop = stop.load(Ordering::Relaxed);
     pump_stop.store(true, Ordering::Relaxed);
     let _ = pump_thread.join();

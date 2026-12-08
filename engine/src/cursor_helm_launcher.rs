@@ -1823,6 +1823,14 @@ pub fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
             }
         });
     let run_elapsed = run_started.elapsed();
+    if crate::managed_terminal::observe_terminal_after_provider_exit(None) {
+        // The user's terminal is gone. cursor-agent sits on its own PTY and
+        // would never hear about it, so hang up on it the way a terminal
+        // would; `reap` below kills it if it does not leave in time.
+        unsafe {
+            libc::kill(-child.pid, libc::SIGHUP);
+        }
+    }
     let launcher_requested_stop = stop.load(Ordering::Relaxed);
     if let Some(registration) = &degraded_registration {
         registration.provider_alive.store(false, Ordering::Release);

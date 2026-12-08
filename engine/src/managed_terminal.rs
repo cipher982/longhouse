@@ -49,6 +49,11 @@ pub fn helm_terminal_classification(
     if remote_terminate {
         return ("session_ended", "remote_terminate");
     }
+    // Closing the terminal window is how a person ends a Helm session, not a
+    // crash, however the provider died of the hangup.
+    if terminal_closed() {
+        return ("session_ended", TERMINAL_REASON_TERMINAL_CLOSED);
+    }
     match exit_code {
         Some(0) => ("session_ended", "user_closed"),
         Some(code) if code >= 128 => ("process_gone", "provider_signal"),
@@ -56,6 +61,77 @@ pub fn helm_terminal_classification(
         None => ("process_gone", "process_gone"),
     }
 }
+
+/// Terminal reason for a Helm session whose terminal went away (a closed
+/// window, a killed terminal app, a dropped SSH connection).
+pub const TERMINAL_REASON_TERMINAL_CLOSED: &str = "terminal_closed";
+
+static TERMINAL_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process has seen its controlling terminal hang up.
+pub fn terminal_closed() -> bool {
+    TERMINAL_CLOSED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Whether standard input is a terminal that has hung up: its other end was
+/// closed. A pipe or file on stdin is never a hung-up terminal.
+#[cfg(unix)]
+pub fn stdin_terminal_hung_up() -> bool {
+    // A hung-up terminal answers terminal ioctls with EIO, so it no longer
+    // passes isatty; that answer is itself the evidence.
+    let is_terminal = unsafe { libc::isatty(0) } == 1
+        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EIO);
+    if !is_terminal {
+        return false;
+    }
+    let mut poll = libc::pollfd {
+        fd: 0,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ready = unsafe { libc::poll(&mut poll, 1, 0) };
+    ready > 0 && poll.revents & libc::POLLHUP != 0
+}
+
+#[cfg(not(unix))]
+pub fn stdin_terminal_hung_up() -> bool {
+    false
+}
+
+/// Record that the terminal is gone if the evidence says so: the provider or
+/// this process ended on SIGHUP (exit status 129), or stdin reports a hangup.
+/// Once it is gone, standard streams are pointed at /dev/null, because every
+/// later notice would otherwise fail with EIO, and a failed `eprintln!`
+/// panics, which skipped the cleanup that was supposed to stop the session.
+/// Returns whether the terminal is gone.
+pub fn observe_terminal_after_provider_exit(exit_code: Option<i32>) -> bool {
+    if terminal_closed() {
+        return true;
+    }
+    // 129 = 128 + SIGHUP, the status of a provider (or this wait) ended by it.
+    let hung_up = exit_code == Some(129) || stdin_terminal_hung_up();
+    if hung_up {
+        TERMINAL_CLOSED.store(true, std::sync::atomic::Ordering::Release);
+        release_dead_terminal();
+    }
+    hung_up
+}
+
+#[cfg(unix)]
+fn release_dead_terminal() {
+    let Ok(null) = OpenOptions::new().read(true).write(true).open("/dev/null") else {
+        return;
+    };
+    use std::os::unix::io::AsRawFd;
+    for fd in 0..=2 {
+        unsafe {
+            libc::dup2(null.as_raw_fd(), fd);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn release_dead_terminal() {}
 
 /// Format a run duration compactly for the terminal exit receipt.
 pub fn format_duration_compact(elapsed: Duration) -> String {

@@ -305,6 +305,8 @@ pub enum Outcome {
     Planned(String),
     /// Left alone on purpose.
     Kept(String),
+    /// A running process that was ended.
+    Stopped(String),
     Failed(String),
 }
 
@@ -315,6 +317,7 @@ impl Outcome {
             Self::Absent(text) => format!("  not found {text}"),
             Self::Planned(text) => format!("  would     {text}"),
             Self::Kept(text) => format!("  kept      {text}"),
+            Self::Stopped(text) => format!("  stopped   {text}"),
             Self::Failed(text) => format!("  FAILED    {text}"),
         }
     }
@@ -385,8 +388,10 @@ or run `longhouse uninstall --local-only` to remove Longhouse and revoke the tok
         }
     }
 
-    // 2. Stop the Machine Agent before its files go.
+    // 2. Stop the Machine Agent before its files go, then every session it
+    // or a terminal started: bridges, Helm launchers, providers, MCP servers.
     outcomes.extend(remove_services(layout, apply, effects));
+    outcomes.extend(stop_managed_processes(layout, apply));
     // 3. Provider hooks that call the binaries being removed.
     outcomes.extend(remove_provider_hooks(layout, apply));
     // 4. Binaries.
@@ -768,6 +773,305 @@ fn remove_state(layout: &Layout, options: &Options, apply: bool) -> Vec<Outcome>
         Ok(()) => Outcome::Done(format!("local state ({})", home.display())),
         Err(error) => Outcome::Failed(format!("{}: {error}", home.display())),
     }]
+}
+
+/// One row of the machine's process table.
+#[derive(Debug, Clone)]
+struct RunningProcess {
+    pid: u32,
+    ppid: u32,
+    pgid: u32,
+    stat: String,
+    /// `ps` `lstart`, e.g. `Tue Dec  8 11:13:20 2026`.
+    started: String,
+    command: String,
+}
+
+/// The whole process table from `ps`, which reads the same on macOS and
+/// Linux. `None` is a failed listing, never an empty machine.
+#[cfg(unix)]
+fn process_table() -> Option<Vec<RunningProcess>> {
+    let output = Command::new("ps")
+        .args(["-axo", "pid=,ppid=,pgid=,stat=,lstart=,command="])
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let table: Vec<RunningProcess> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(parse_process_row)
+        .collect();
+    table
+        .iter()
+        .any(|process| process.pid == std::process::id())
+        .then_some(table)
+}
+
+fn parse_process_row(line: &str) -> Option<RunningProcess> {
+    let mut words = line.split_whitespace();
+    let pid = words.next()?.parse().ok()?;
+    let ppid = words.next()?.parse().ok()?;
+    let pgid = words.next()?.parse().ok()?;
+    let stat = words.next()?.to_string();
+    let started = words.by_ref().take(5).collect::<Vec<_>>().join(" ");
+    let command = words.collect::<Vec<_>>().join(" ");
+    (!command.is_empty()).then_some(RunningProcess {
+        pid,
+        ppid,
+        pgid,
+        stat,
+        started,
+        command,
+    })
+}
+
+/// Whether a recorded `lstart` names this process's start. Spacing differs
+/// between writers and the recorder may round the second the other way.
+fn same_start(recorded: &str, started: &str) -> bool {
+    let parse = |text: &str| {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        chrono::NaiveDateTime::parse_from_str(&text, "%a %b %d %H:%M:%S %Y").ok()
+    };
+    match (parse(recorded), parse(started)) {
+        (Some(recorded), Some(started)) => (recorded - started).num_seconds().abs() <= 1,
+        _ => false,
+    }
+}
+
+/// How long a process gets to end on SIGTERM before it is killed.
+const PROCESS_STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// Stop every process a Longhouse session left on this machine: Codex and
+/// OpenCode bridges, Helm launchers, providers, app-servers and the MCP
+/// servers they run. Two places name them, and both are read so a lost state
+/// file or a process that never wrote one is still found: the pids the
+/// session state files under `managed-local` record (checked against the
+/// start time recorded with them, so a recycled pid is left alone), and any
+/// process running a binary this uninstall deletes. Each brings its
+/// descendants and, when it leads one, its process group. The uninstall
+/// itself and the processes that started it are never touched.
+#[cfg(unix)]
+fn stop_managed_processes(layout: &Layout, apply: bool) -> Vec<Outcome> {
+    use std::collections::{BTreeMap, HashSet};
+
+    let Some(table) = process_table() else {
+        return vec![Outcome::Failed(
+            "could not list running processes, so running Longhouse sessions were not stopped"
+                .to_string(),
+        )];
+    };
+    let by_pid: BTreeMap<u32, &RunningProcess> =
+        table.iter().map(|process| (process.pid, process)).collect();
+    let mut spared = HashSet::from([0, 1]);
+    let mut cursor = std::process::id();
+    while spared.insert(cursor) {
+        match by_pid.get(&cursor) {
+            Some(process) => cursor = process.ppid,
+            None => break,
+        }
+    }
+
+    let installed = installed_paths(layout);
+    let mut owned: HashSet<u32> = recorded_session_pids(&layout.longhouse_home, &table)
+        .into_iter()
+        .chain(
+            table
+                .iter()
+                .filter(|process| runs_installed_binary(&process.command, &installed))
+                .map(|process| process.pid),
+        )
+        .collect();
+    let groups: HashSet<u32> = owned
+        .iter()
+        .filter(|pid| by_pid.get(pid).is_some_and(|process| process.pgid == **pid))
+        .copied()
+        .collect();
+    // Descendants and group members, to a fixed point: a provider can outlive
+    // its launcher and be reparented, but not leave its process group.
+    loop {
+        let before = owned.len();
+        for process in &table {
+            if owned.contains(&process.ppid) || groups.contains(&process.pgid) {
+                owned.insert(process.pid);
+            }
+        }
+        if owned.len() == before {
+            break;
+        }
+    }
+    let targets: BTreeMap<u32, String> = owned
+        .into_iter()
+        .filter(|pid| !spared.contains(pid))
+        .filter_map(|pid| by_pid.get(&pid))
+        .filter(|process| !process.stat.starts_with('Z'))
+        .map(|process| (process.pid, process.command.clone()))
+        .collect();
+    if targets.is_empty() {
+        return vec![Outcome::Absent("running Longhouse sessions".to_string())];
+    }
+    let describe = |pid: &u32, command: &str| {
+        let mut command = command.to_string();
+        if command.chars().count() > 120 {
+            command = command.chars().take(117).collect::<String>() + "...";
+        }
+        format!("{command} (pid {pid})")
+    };
+    if !apply {
+        return targets
+            .iter()
+            .map(|(pid, command)| Outcome::Planned(format!("stop {}", describe(pid, command))))
+            .collect();
+    }
+
+    let running = |pids: &[u32]| -> Vec<u32> {
+        // A zombie only waits for its parent to collect it; it runs nothing.
+        let zombies: HashSet<u32> = process_table()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|process| process.stat.starts_with('Z'))
+            .map(|process| process.pid)
+            .collect();
+        pids.iter()
+            .copied()
+            .filter(|pid| unsafe { libc::kill(*pid as libc::pid_t, 0) } == 0)
+            .filter(|pid| !zombies.contains(pid))
+            .collect()
+    };
+    let wait_for_exit = |pids: &[u32], grace: Duration| {
+        let deadline = std::time::Instant::now() + grace;
+        loop {
+            let left = running(pids);
+            if left.is_empty() || std::time::Instant::now() >= deadline {
+                return left;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let pids: Vec<u32> = targets.keys().copied().collect();
+    for pid in &pids {
+        unsafe {
+            libc::kill(*pid as libc::pid_t, libc::SIGTERM);
+        }
+    }
+    let mut left = wait_for_exit(&pids, PROCESS_STOP_GRACE);
+    if !left.is_empty() {
+        for pid in &left {
+            unsafe {
+                libc::kill(*pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+        left = wait_for_exit(&left, Duration::from_secs(2));
+    }
+    targets
+        .iter()
+        .map(|(pid, command)| {
+            if left.contains(pid) {
+                Outcome::Failed(format!("could not stop {}", describe(pid, command)))
+            } else {
+                Outcome::Stopped(describe(pid, command))
+            }
+        })
+        .collect()
+}
+
+#[cfg(not(unix))]
+fn stop_managed_processes(_layout: &Layout, _apply: bool) -> Vec<Outcome> {
+    Vec::new()
+}
+
+/// Paths whose binaries this uninstall deletes; a process running one of them
+/// is Longhouse's.
+fn installed_paths(layout: &Layout) -> Vec<PathBuf> {
+    let mut paths = vec![
+        layout.native_bin_dir.join("longhouse"),
+        layout.native_bin_dir.join("longhouse-engine"),
+        layout.native_root.clone(),
+    ];
+    if layout.platform == Platform::Macos {
+        paths.push(layout.apps_dir.join("Longhouse.app"));
+    }
+    paths
+}
+
+fn runs_installed_binary(command: &str, installed: &[PathBuf]) -> bool {
+    let Some(program) = command.split_whitespace().next() else {
+        return false;
+    };
+    let program = Path::new(program);
+    installed.iter().any(|path| program.starts_with(path))
+}
+
+/// Pids that the session state files under `managed-local` record and that
+/// still name the process they recorded: `pid`, `launcher_pid`,
+/// `provider_pid`, `owner_pid`, `app_server_pid` and the like, each checked
+/// against the start time recorded beside it. A pid recorded without a start
+/// time counts only while it still runs a Longhouse binary.
+fn recorded_session_pids(longhouse_home: &Path, table: &[RunningProcess]) -> Vec<u32> {
+    let mut recorded: Vec<(u32, Option<String>)> = Vec::new();
+    let mut pending = vec![(longhouse_home.join("managed-local"), 0)];
+    while let Some((dir, depth)) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if depth < 3 {
+                    pending.push((path, depth + 1));
+                }
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let Some(Value::Object(record)) = std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            else {
+                continue;
+            };
+            for (key, value) in &record {
+                let Some(prefix) = key.strip_suffix("pid") else {
+                    continue;
+                };
+                if !(prefix.is_empty() || prefix.ends_with('_')) {
+                    continue;
+                }
+                let Some(pid) = value.as_u64().and_then(|pid| u32::try_from(pid).ok()) else {
+                    continue;
+                };
+                let mut start_keys = vec![format!("{prefix}process_start_time")];
+                if prefix.is_empty() {
+                    // The Codex bridge records its own pid as `pid`.
+                    start_keys.push("bridge_process_start_time".to_string());
+                }
+                let start = start_keys
+                    .iter()
+                    .find_map(|name| record.get(name).and_then(Value::as_str).map(str::to_string));
+                recorded.push((pid, start));
+            }
+        }
+    }
+    let mut live: Vec<u32> = recorded
+        .into_iter()
+        .filter(|(pid, _)| *pid > 1)
+        .filter(|(pid, start)| {
+            table
+                .iter()
+                .find(|process| process.pid == *pid)
+                .is_some_and(|process| match start {
+                    Some(start) => same_start(start, &process.started),
+                    None => process.command.contains("longhouse"),
+                })
+        })
+        .map(|(pid, _)| pid)
+        .collect();
+    live.sort_unstable();
+    live.dedup();
+    live
 }
 
 // ---------------------------------------------------------------------------
@@ -1245,6 +1549,68 @@ mod tests {
             .outcomes
             .iter()
             .any(|outcome| matches!(outcome, Outcome::Kept(text) if text.contains("does not look like a Longhouse state directory"))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recorded_pid_counts_only_while_it_names_the_process_recorded() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("managed-local").join("pi-helm");
+        fs::create_dir_all(&state).unwrap();
+        let table = process_table().expect("process table");
+        let me = std::process::id();
+        let started = table
+            .iter()
+            .find(|process| process.pid == me)
+            .expect("this test in the table")
+            .started
+            .clone();
+        // Recorders write two spaces before a one-digit day; `ps` may not.
+        let recorded = started.replacen(' ', "  ", 2);
+        fs::write(
+            state.join("live.json"),
+            serde_json::json!({"launcher_pid": me, "launcher_process_start_time": recorded})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(recorded_session_pids(root.path(), &table), vec![me]);
+
+        // Same pid, another start: a recycled pid belongs to someone else.
+        fs::write(
+            state.join("live.json"),
+            serde_json::json!({
+                "launcher_pid": me,
+                "launcher_process_start_time": "Mon Jan  1 00:00:00 2001",
+                "provider_pid": 999_999_999u32,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(recorded_session_pids(root.path(), &table).is_empty());
+    }
+
+    #[test]
+    fn a_process_runs_an_installed_binary_only_from_an_installed_path() {
+        let installed = vec![
+            PathBuf::from("/home/u/.local/bin/longhouse-engine"),
+            PathBuf::from("/home/u/.local/share/longhouse"),
+        ];
+        assert!(runs_installed_binary(
+            "/home/u/.local/bin/longhouse-engine codex-bridge run --session-id x",
+            &installed
+        ));
+        assert!(runs_installed_binary(
+            "/home/u/.local/share/longhouse/0.1.97/longhouse-engine claude-channel serve",
+            &installed
+        ));
+        assert!(!runs_installed_binary(
+            "/opt/other/longhouse-engine connect",
+            &installed
+        ));
+        assert!(!runs_installed_binary(
+            "/usr/bin/vim /home/u/.local/bin/longhouse-engine",
+            &installed
+        ));
     }
 
     #[test]

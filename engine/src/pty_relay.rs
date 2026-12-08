@@ -567,6 +567,13 @@ pub fn relay_observed(
     let master = child.master;
     let mut input_buffer = [0u8; 8192];
     let mut output_buffer = [0u8; 65536];
+    // The user's terminal hanging up (a closed window, a killed terminal app)
+    // ends the relay: nothing can reach the provider or see it again. Input
+    // that is not a terminal and reaches its end only stops being read.
+    // A terminal that has already hung up fails isatty with EIO, not ENOTTY.
+    let input_is_terminal = unsafe { libc::isatty(input) } == 1
+        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EIO);
+    let mut input_open = true;
     loop {
         if stop.load(Ordering::Relaxed) {
             return None;
@@ -576,7 +583,8 @@ pub fn relay_observed(
         }
         let mut fds = [
             libc::pollfd {
-                fd: input,
+                // poll skips a negative descriptor.
+                fd: if input_open { input } else { -1 },
                 events: libc::POLLIN,
                 revents: 0,
             },
@@ -592,16 +600,28 @@ pub fn relay_observed(
             }
             return None;
         }
-        if fds[0].revents & libc::POLLIN != 0 {
+        let input_events = fds[0].revents;
+        if input_events & libc::POLLIN != 0 {
             let count =
                 unsafe { libc::read(input, input_buffer.as_mut_ptr().cast(), input_buffer.len()) };
-            if count > 0
-                && writer
+            if count > 0 {
+                if writer
                     .relay_local_input(&input_buffer[..count as usize])
                     .is_err()
-            {
+                {
+                    return None;
+                }
+            } else if input_is_terminal {
+                // A terminal reads 0 or fails with EIO only once it has hung up.
+                return None;
+            } else if count == 0 {
+                input_open = false;
+            }
+        } else if input_events & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+            if input_is_terminal {
                 return None;
             }
+            input_open = false;
         }
         if fds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
             let count = unsafe {
@@ -806,6 +826,84 @@ mod tests {
             ] {
                 libc::close(fd);
             }
+        }
+    }
+
+    /// Run `relay` on a `cat` child with `input` as the user's side, and
+    /// report whether it returned within `within`.
+    fn relay_returns_within(input: RawFd, within: Duration) -> bool {
+        let child = cat_child();
+        let writer = PtyWriter::new(child.master);
+        let (output_read, output_write) = pipe();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let relay_stop = stop.clone();
+        let relay_pid = child.pid;
+        let relay_master = child.master;
+        let handle = std::thread::spawn(move || {
+            let child = PtyChild {
+                pid: relay_pid,
+                master: relay_master,
+                slave_hold: -1,
+            };
+            let resized = AtomicBool::new(false);
+            relay(&child, &writer, input, output_write, &relay_stop, &resized);
+            let _ = done_tx.send(());
+        });
+        let returned = done_rx.recv_timeout(within).is_ok();
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+        child.release_slave_hold();
+        unsafe {
+            libc::kill(child.pid, libc::SIGKILL);
+        }
+        let _ = reap(&child, None, true);
+        unsafe {
+            for fd in [output_read, output_write, child.master] {
+                libc::close(fd);
+            }
+        }
+        returned
+    }
+
+    /// The user's terminal hanging up (its window closed, its app killed) ends
+    /// the relay; it used to spin on the dead terminal forever.
+    #[test]
+    fn a_hung_up_user_terminal_ends_the_relay() {
+        let (mut master, mut slave) = (-1, -1);
+        let rc = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(rc, 0, "openpty: {}", std::io::Error::last_os_error());
+        unsafe {
+            libc::close(master);
+        }
+        assert!(relay_returns_within(slave, Duration::from_secs(5)));
+        unsafe {
+            libc::close(slave);
+        }
+    }
+
+    /// Input that is not a terminal reaching its end (`< /dev/null`, a closed
+    /// pipe) only stops being read: the provider keeps running and relaying.
+    #[test]
+    fn input_that_is_not_a_terminal_ending_keeps_the_relay_running() {
+        let (input_read, input_write) = pipe();
+        unsafe {
+            libc::close(input_write);
+        }
+        assert!(!relay_returns_within(
+            input_read,
+            Duration::from_millis(500)
+        ));
+        unsafe {
+            libc::close(input_read);
         }
     }
 

@@ -4872,7 +4872,7 @@ fn run_codex_tui_with_recovery(
         effort,
         bypass,
     )?;
-    if exit != 1 || !codex_bridge_reattachable(session_id) {
+    if exit != 1 || managed_terminal::terminal_closed() || !codex_bridge_reattachable(session_id) {
         return Ok(exit);
     }
     eprintln!("Codex terminal exited with code 1; reattaching to the healthy managed session…");
@@ -4902,6 +4902,23 @@ fn finish_codex_tui_session(
     expected_run_id: Option<&str>,
     exit_receipt: Option<CodexExitReceiptContext<'_>>,
 ) -> anyhow::Result<()> {
+    if managed_terminal::terminal_closed() {
+        // The terminal that held this Helm session is gone. Keeping the bridge
+        // for a reattach would leave it, its app-server and their MCP server
+        // running with no terminal and no owner (the bridge does not reap a
+        // detached session), so the session ends here, as a closed terminal.
+        let exit = tui_result.as_ref().map(|exit| *exit).unwrap_or(1);
+        let outcome = stop_codex_bridge(
+            session_id,
+            expected_run_id,
+            managed_terminal::TERMINAL_REASON_TERMINAL_CLOSED,
+        )?;
+        let exit = finish_codex_teardown(outcome, session_id, exit_receipt, exit)?;
+        if exit != 0 {
+            std::process::exit(exit);
+        }
+        return Ok(());
+    }
     match tui_result {
         Ok(0) => {
             let outcome = stop_codex_bridge(session_id, expected_run_id, "user_closed")?;
@@ -5478,6 +5495,12 @@ fn run_foreground_command_after_spawn(
                 libc::signal(libc::SIGTTOU, old_sigttou);
             }
             let status = wait_for_child_or_signal(&mut child, &signal, Some(child_pgrp), &notices);
+            if managed_terminal::observe_terminal_after_provider_exit(status.as_ref().ok().copied())
+            {
+                // Nothing to restore on a terminal that is gone, and nobody to
+                // tell: the caller ends the session as a closed terminal.
+                return status;
+            }
             if let Some(termios) = saved_termios {
                 if unsafe { libc::tcsetattr(stdin_fd, libc::TCSANOW, &termios) } != 0 {
                     eprintln!(
@@ -5512,6 +5535,15 @@ fn run_foreground_command_after_spawn(
         libc::close(release_fds[1]);
     }
     let status = wait_for_child_or_signal(&mut child, &signal, Some(child_pgrp), &notices);
+    if managed_terminal::observe_terminal_after_provider_exit(status.as_ref().ok().copied()) {
+        // The terminal hung up (a closed window or a killed terminal app):
+        // there is no foreground or mode to give back, and any notice would
+        // go nowhere. The caller ends the session as a closed terminal.
+        unsafe {
+            libc::signal(libc::SIGTTOU, old_sigttou);
+        }
+        return status;
+    }
     if handed_off {
         if unsafe { libc::tcsetpgrp(stdin_fd, parent_pgrp) } != 0 {
             eprintln!(

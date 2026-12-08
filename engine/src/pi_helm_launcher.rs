@@ -32,7 +32,7 @@ use crate::managed_launch_lifecycle::{
 use crate::managed_launch_payload::{
     ManagedLaunchProvenance, ManagedLaunchRegistration, PermissionMode,
 };
-use crate::managed_terminal::{terminal_state_for_exit, ManagedTerminalEvent};
+use crate::managed_terminal::ManagedTerminalEvent;
 use crate::pi_helm_control::PI_HELM_TRANSPORT;
 
 const STATE_DIR_NAME: &str = "managed-local/pi-helm";
@@ -960,17 +960,17 @@ impl PiHelmServer {
             .ready
     }
 
-    fn mark_stopped(&self, exit_code: Option<i32>, reason: &str) -> Result<()> {
+    fn mark_stopped(
+        &self,
+        exit_code: Option<i32>,
+        terminal_state: &str,
+        reason: &str,
+    ) -> Result<()> {
         let mut guard = self.shared.lock().expect("Pi Helm state mutex poisoned");
         guard.state.status = "stopped".into();
         guard.state.ready = false;
         guard.state.phase = "idle".into();
-        guard.state.terminal_state = Some(
-            exit_code
-                .map(terminal_state_for_exit)
-                .unwrap_or("process_gone")
-                .into(),
-        );
+        guard.state.terminal_state = Some(terminal_state.into());
         guard.state.terminal_reason = Some(reason.into());
         guard.state.exit_code = exit_code;
         guard.state.updated_at = Utc::now().to_rfc3339();
@@ -1336,13 +1336,22 @@ fn run_pi_provider(
     }
 
     let _ = child.try_wait();
-    if libc::WIFEXITED(raw_status) {
-        Ok(libc::WEXITSTATUS(raw_status) as i32)
+    let exit = if libc::WIFEXITED(raw_status) {
+        libc::WEXITSTATUS(raw_status) as i32
     } else if libc::WIFSIGNALED(raw_status) {
-        Ok(128 + libc::WTERMSIG(raw_status) as i32)
+        128 + libc::WTERMSIG(raw_status) as i32
     } else {
-        Ok(1)
-    }
+        1
+    };
+    // A hangup (on this launcher or on Pi) means the terminal closed; the run
+    // then ends as a closed terminal and nothing more is written to it.
+    let hung_up = signal.load(Ordering::Acquire) == libc::SIGHUP as usize;
+    crate::managed_terminal::observe_terminal_after_provider_exit(Some(if hung_up {
+        129
+    } else {
+        exit
+    }));
+    Ok(exit)
 }
 
 fn terminate_pi_group_term(pgid: libc::pid_t) {
@@ -1748,7 +1757,7 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
     }) {
         Ok(exit_code) => exit_code,
         Err(error) => {
-            let _ = server.mark_stopped(None, "launch_failed");
+            let _ = server.mark_stopped(None, "process_gone", "launch_failed");
             server.shutdown();
             return Err(error);
         }
@@ -1758,7 +1767,7 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
     let remote_terminated = server.terminate_requested.load(Ordering::Acquire);
     let (terminal_state, reason) =
         crate::managed_terminal::helm_terminal_classification(exit_code, remote_terminated);
-    server.mark_stopped(exit_code, reason)?;
+    server.mark_stopped(exit_code, terminal_state, reason)?;
     let final_state = server.current_state();
     crate::warp_cli_agent::emit_session_event(
         "pi",

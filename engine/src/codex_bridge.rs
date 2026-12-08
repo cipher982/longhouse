@@ -708,6 +708,8 @@ const TERMINAL_REASON_PROVIDER_EXIT: &str = "provider_exit";
 const TERMINAL_REASON_PROCESS_GONE: &str = "process_gone";
 const TERMINAL_REASON_OWNER_GONE: &str = crate::codex_bridge_ownership::TERMINAL_REASON_OWNER_GONE;
 const TERMINAL_REASON_PROVIDER_SIGNAL: &str = "provider_signal";
+const TERMINAL_REASON_TERMINAL_CLOSED: &str =
+    crate::managed_terminal::TERMINAL_REASON_TERMINAL_CLOSED;
 const TERMINAL_REASON_UNKNOWN: &str = "unknown";
 const FAILURE_PROVIDER_TRANSPORT_LOST: &str = "provider_transport_lost";
 
@@ -719,6 +721,7 @@ fn normalize_bridge_terminal_reason(value: Option<&str>) -> String {
         Some(TERMINAL_REASON_PROCESS_GONE) => TERMINAL_REASON_PROCESS_GONE.to_string(),
         Some(TERMINAL_REASON_OWNER_GONE) => TERMINAL_REASON_OWNER_GONE.to_string(),
         Some(TERMINAL_REASON_PROVIDER_SIGNAL) => TERMINAL_REASON_PROVIDER_SIGNAL.to_string(),
+        Some(TERMINAL_REASON_TERMINAL_CLOSED) => TERMINAL_REASON_TERMINAL_CLOSED.to_string(),
         Some(_) => TERMINAL_REASON_UNKNOWN.to_string(),
         None => TERMINAL_REASON_BRIDGE_STOP.to_string(),
     }
