@@ -16,10 +16,14 @@ from jwt.algorithms import RSAAlgorithm
 from zerg.config import get_settings
 
 JWKS_CACHE_TTL_SECONDS = 300
-# Runtime access tokens live for ten minutes. Stale JWKS beyond one token
-# lifetime plus skew makes key rotation fail closed while still tolerating a
-# short control-plane outage.
-JWKS_STALE_IF_ERROR_SECONDS = 15 * 60
+# Keys stay usable this long after the last successful fetch, but only while the
+# control plane cannot be reached: any successful fetch replaces them, so a key
+# the CP stops publishing is dropped as soon as the CP answers. It matches the
+# outage continuation window (zerg.auth.cp_continuation), which keeps signed-in
+# sessions working through a control-plane outage. The keys are also written to
+# the data directory so a tenant restarted mid-outage still has them.
+JWKS_STALE_IF_ERROR_SECONDS = 24 * 60 * 60
+JWKS_PERSIST_FILENAME = "cp-jwks.json"
 JWKS_CACHE_MAX_ENTRIES = 8
 JWKS_UNKNOWN_KID_BACKOFF_SECONDS = 5
 JWKS_UNKNOWN_KID_MAX_ENTRIES = 256
@@ -32,6 +36,19 @@ class CPTokenError(ValueError):
 
 class CPAuthorityUnavailable(CPTokenError):
     """The issuer could not be reached or did not return usable keys."""
+
+
+class CPTokenExpired(CPTokenError):
+    """A correctly signed token for this tenant whose ``exp`` has passed.
+
+    Carries the verified claims so the caller can apply the control-plane
+    outage grant (zerg.auth.cp_continuation); everyone else treats it as any
+    other invalid token.
+    """
+
+    def __init__(self, claims: "CPTokenClaims") -> None:
+        super().__init__("CP runtime token has expired")
+        self.claims = claims
 
 
 @dataclass(frozen=True)
@@ -64,6 +81,35 @@ def _control_plane_url() -> str:
     if not settings.control_plane_url:
         raise CPAuthorityUnavailable("CONTROL_PLANE_URL is not configured")
     return settings.control_plane_url.rstrip("/")
+
+
+def _jwks_persist_path():
+    from pathlib import Path
+
+    return Path(get_settings().data_dir) / JWKS_PERSIST_FILENAME
+
+
+def _persist_jwks(base: str, by_kid: dict[str, dict[str, Any]]) -> None:
+    try:
+        import os
+
+        path = _jwks_persist_path()
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"issuer": base, "fetched_at": time.time(), "keys": by_kid}, sort_keys=True))
+        os.replace(tmp, path)
+    except Exception:  # noqa: BLE001 - persistence is a fallback for cold starts only
+        logger.warning("could not persist CP JWKS", exc_info=True)
+
+
+def _load_persisted_jwks(base: str) -> tuple[float, dict[str, dict[str, Any]]] | None:
+    """The keys last fetched for ``base`` as a cache entry, for a cold start while the CP is down."""
+    try:
+        raw = json.loads(_jwks_persist_path().read_text())
+        if raw.get("issuer") != base or not isinstance(raw.get("keys"), dict) or not raw["keys"]:
+            return None
+        return float(raw["fetched_at"]) + JWKS_CACHE_TTL_SECONDS, {str(k): v for k, v in raw["keys"].items()}
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _fetch_jwks(*, force: bool = False) -> dict[str, dict[str, Any]]:
@@ -123,6 +169,10 @@ def _fetch_jwks(*, force: bool = False) -> dict[str, dict[str, Any]]:
             _jwks_fetch_events.pop(base, None)
             inflight.set()
             cached = _jwks_cache.get(base)
+            if cached is None and allow_stale:
+                cached = _load_persisted_jwks(base)
+                if cached is not None:
+                    _jwks_cache[base] = cached
             now = time.time()
             if allow_stale and cached and cached[0] + JWKS_STALE_IF_ERROR_SECONDS > now:
                 logger.warning("using stale CP JWKS while control plane is unavailable")
@@ -138,6 +188,7 @@ def _fetch_jwks(*, force: bool = False) -> dict[str, dict[str, Any]]:
         inflight.set()
         while len(_jwks_cache) > JWKS_CACHE_MAX_ENTRIES:
             _jwks_cache.popitem(last=False)
+    _persist_jwks(base, by_kid)
     return by_kid
 
 
@@ -204,6 +255,9 @@ def verify_runtime_token(token: str, *, audience: str) -> CPTokenClaims:
             audience=audience,
             issuer=issuer,
             options={
+                # Expiry is checked below, after every other claim, so an expired
+                # token can carry its verified claims to the outage grant check.
+                "verify_exp": False,
                 "require": [
                     "iss",
                     "aud",
@@ -215,7 +269,7 @@ def verify_runtime_token(token: str, *, audience: str) -> CPTokenClaims:
                     "jti",
                     "sid",
                     "typ",
-                ]
+                ],
             },
         )
     except (PyJWTError, TypeError, ValueError) as exc:
@@ -244,7 +298,7 @@ def verify_runtime_token(token: str, *, audience: str) -> CPTokenClaims:
     if not isinstance(auth_time, int) or isinstance(auth_time, bool):
         auth_time = None
 
-    return CPTokenClaims(
+    claims = CPTokenClaims(
         cp_user_id=int(sub),
         email=email,
         email_verified=email_verified,
@@ -257,3 +311,9 @@ def verify_runtime_token(token: str, *, audience: str) -> CPTokenClaims:
         device_session_id=device_session_id,
         auth_time=auth_time,
     )
+    exp = payload.get("exp")
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+        raise CPTokenError("CP token exp is invalid")
+    if exp <= time.time():
+        raise CPTokenExpired(claims)
+    return claims

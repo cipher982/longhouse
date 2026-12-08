@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 from zerg.auth.cp_jwks import CPAuthorityUnavailable
 from zerg.auth.cp_jwks import CPTokenClaims
 from zerg.auth.cp_jwks import CPTokenError
+from zerg.auth.cp_jwks import CPTokenExpired
 from zerg.auth.cp_jwks import verify_runtime_token
 from zerg.auth.hosted import request_cookie_secure
 from zerg.auth.hosted import session_cookie_name
@@ -469,6 +470,17 @@ class HostedCPAuthStrategy(AuthStrategy):
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail={"code": "cp_unavailable", "message": "Control plane authentication is temporarily unavailable."},
             ) from exc
+        except CPTokenExpired as exc:
+            # Accepted only as its session's live control-plane outage grant.
+            from zerg.auth import cp_continuation
+
+            if not cp_continuation.grant_allows(
+                session_id=exc.claims.device_session_id,
+                token_id=exc.claims.token_id,
+                cp_user_id=exc.claims.cp_user_id,
+            ):
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+            claims = exc.claims
         except CPTokenError:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
         if request is not None:

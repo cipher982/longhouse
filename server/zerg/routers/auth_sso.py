@@ -24,6 +24,7 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
 
+from zerg.auth import cp_continuation
 from zerg.auth.client_ip import get_client_ip
 from zerg.auth.cp_jwks import CPAuthorityUnavailable
 from zerg.auth.cp_jwks import CPTokenError
@@ -276,6 +277,15 @@ def _validate_runtime_payload(payload: dict, *, audience: str) -> dict:
     # rotated refresh family solely because that relative value is stale.
     payload["expires_in"] = min(payload["expires_in"], remaining)
     payload["device_session_id"] = claims.device_session_id
+    # What the CP just vouched for: lets this session continue through a CP outage.
+    cp_continuation.remember(
+        refresh_token=payload["refresh_token"],
+        runtime_token=runtime_token,
+        session_id=claims.device_session_id,
+        token_id=claims.token_id,
+        cp_user_id=claims.cp_user_id,
+        refresh_expires_at=payload.get("refresh_token_expires_at"),
+    )
     return payload
 
 
@@ -382,7 +392,30 @@ async def _exchange_handoff_with_retry(**kwargs) -> dict:
     raise RuntimeError("handoff exchange retry loop exhausted")
 
 
+def _is_control_plane_outage(exc: HTTPException) -> bool:
+    """The CP could not answer (network error or 5xx), as opposed to answering no."""
+    detail = exc.detail if isinstance(exc.detail, dict) else {}
+    if detail.get("code") == "cp_contract_invalid":
+        return False
+    return exc.status_code >= 500 or detail.get("code") == "cp_unavailable"
+
+
 def _refresh_native_session_payload(*, settings, refresh_token: str, transaction_id: str | None = None) -> dict:
+    """Refresh through the CP; while the CP is unreachable, continue a recently vouched session."""
+    try:
+        return _refresh_through_control_plane(settings=settings, refresh_token=refresh_token, transaction_id=transaction_id)
+    except HTTPException as exc:
+        if _is_control_plane_outage(exc):
+            continued = cp_continuation.continue_session(refresh_token)
+            if continued is not None:
+                return continued
+        elif 400 <= exc.status_code < 500 and exc.status_code != status.HTTP_404_NOT_FOUND:
+            # The CP answered: this refresh token is revoked, expired or reused.
+            cp_continuation.forget(refresh_token=refresh_token)
+        raise
+
+
+def _refresh_through_control_plane(*, settings, refresh_token: str, transaction_id: str | None = None) -> dict:
     control_plane_url = getattr(settings, "control_plane_url", None)
     if not control_plane_url:
         raise HTTPException(
@@ -423,6 +456,9 @@ def _revoke_native_session_payload(
     transaction_id: str | None = None,
 ) -> bool:
     control_plane_url = getattr(settings, "control_plane_url", None)
+    if refresh_token:
+        # Logout ends outage continuation at once, even when the CP is down.
+        cp_continuation.forget(refresh_token=refresh_token)
     if not control_plane_url or not refresh_token:
         if strict and control_plane_url is None:
             raise HTTPException(
