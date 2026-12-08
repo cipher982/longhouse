@@ -22,7 +22,10 @@ Fields:
                 have WIP in the same directory.
 - built_at:     UTC ISO 8601 timestamp
 - channel:      "release" for tagged CI builds (GITHUB_REF=refs/tags/v*),
-                "dev" for everything else.
+                "main" for the hosted runtime image Release builds from an
+                exact main commit (LONGHOUSE_BUILD_CHANNEL=main, set only by
+                .github/workflows/release.yml), "dev" for everything else.
+                Display strings treat "main" like "dev" (0.2.0-dev+b672fcca).
 
 Exit non-zero if we cannot determine any field — fail loudly, never
 paper over a broken provenance.
@@ -107,6 +110,11 @@ def resolve_channel(env: dict[str, str]) -> str:
     ref = env.get("GITHUB_REF", "")
     if TAG_REF_RE.match(ref):
         return "release"
+    requested = env.get("LONGHOUSE_BUILD_CHANNEL", "")
+    if requested == "main":
+        return "main"
+    if requested:
+        raise RuntimeError(f"LONGHOUSE_BUILD_CHANNEL={requested!r} is not supported (only 'main')")
     return "dev"
 
 

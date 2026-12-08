@@ -110,9 +110,11 @@ fn main() {
     // qualified format drifts (e.g. an "rc" channel would silently fall
     // into the dev branch and emit "-dev+..." for a real release).
     let channel = fields.get("channel").expect("channel missing").as_str();
-    if channel != "release" && channel != "dev" {
+    // "main" is the hosted runtime image built from an exact main commit; it
+    // formats like "dev".
+    if channel != "release" && channel != "dev" && channel != "main" {
         fail(&format!(
-            "build identity at {} has invalid channel {:?} (expected \"dev\" or \"release\")",
+            "build identity at {} has invalid channel {:?} (expected \"dev\", \"main\" or \"release\")",
             path.display(),
             channel
         ));

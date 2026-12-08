@@ -12,7 +12,8 @@ no guessing, no env-var override.
 
 Display format (see docs/specs/release-and-build-identity.md):
 - release channel:    "0.2.0 (b672fcca)"
-- dev channel, clean: "0.2.0-dev+b672fcca"
+- dev or main channel, clean: "0.2.0-dev+b672fcca" ("main" is the hosted
+  runtime image built from an exact main commit)
 - dev channel, dirty: "0.2.0-dev+b672fcca.dirty"
 """
 
@@ -52,7 +53,7 @@ class BuildIdentity:
         return asdict(self)
 
 
-_ALLOWED_CHANNELS = ("dev", "release")
+_ALLOWED_CHANNELS = ("dev", "main", "release")
 
 
 def _parse(raw: str, source: str) -> BuildIdentity:

@@ -79,6 +79,12 @@ class TestResourceMode:
         assert identity.commit_short == "b672fcca"
         assert identity.channel == "release"
 
+    def test_hosted_main_build_loads_and_formats_like_dev(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _install_resource(monkeypatch, {**VALID_PAYLOAD, "channel": "main"})
+        identity = build_info.load()
+        assert identity.channel == "main"
+        assert identity.qualified_version == "0.2.0-dev+b672fcca"
+
     def test_missing_resource_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_resource(monkeypatch, None)
         with pytest.raises(BuildIdentityMissing, match="missing"):

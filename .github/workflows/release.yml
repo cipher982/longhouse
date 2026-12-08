@@ -208,6 +208,8 @@ jobs:
         env:
           # A run started by CI completing has main's head in GITHUB_SHA, and Actions ignores a step's override of it.
           LONGHOUSE_BUILD_COMMIT: ${{ needs.plan.outputs.sha }}
+          # Hosted tenants report "main" in /api/health build.channel, not "dev".
+          LONGHOUSE_BUILD_CHANNEL: main
         # The deploy jobs read the identity from this label in the image config (scripts/ops/image-build-identity.py)
         # instead of pulling the whole image to read the file. Base64 keeps the file's exact bytes: it spans several
         # lines, and the labels input below is split on newlines and parsed as CSV.

@@ -132,7 +132,7 @@ def _is_complete_build_identity(identity: Mapping[str, Any] | None) -> bool:
     string_fields_valid = all(isinstance(identity[field], str) and identity[field].strip() for field in required_fields if field != "dirty")
     if not string_fields_valid or not isinstance(identity["dirty"], bool):
         return False
-    if identity["channel"] not in {"dev", "release"}:
+    if identity["channel"] not in {"dev", "main", "release"}:
         return False
     commit = identity["commit"].strip().lower()
     commit_short = identity["commit_short"].strip().lower()

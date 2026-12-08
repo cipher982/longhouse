@@ -202,6 +202,26 @@ class TestBuildIdentity:
         assert identity["version"] == "0.1.88"
         assert identity["channel"] == "dev"
 
+    def test_hosted_image_build_names_the_main_channel(self, tmp_path: Path) -> None:
+        repo = _init_repo(tmp_path)
+        pyproject = _write_pyproject(repo, "0.1.88")
+
+        identity = gbi.build_identity(
+            repo_root=repo,
+            pyproject_path=pyproject,
+            env={"GITHUB_REF": "refs/heads/main", "LONGHOUSE_BUILD_CHANNEL": "main"},
+        )
+
+        assert identity["version"] == "0.1.88"
+        assert identity["channel"] == "main"
+
+    def test_unknown_requested_channel_fails_loudly(self, tmp_path: Path) -> None:
+        repo = _init_repo(tmp_path)
+        pyproject = _write_pyproject(repo, "0.1.88")
+
+        with pytest.raises(RuntimeError, match="LONGHOUSE_BUILD_CHANNEL"):
+            gbi.build_identity(repo_root=repo, pyproject_path=pyproject, env={"LONGHOUSE_BUILD_CHANNEL": "prod"})
+
     def test_dirty_local_build(self, tmp_path: Path) -> None:
         repo = _init_repo(tmp_path)
         pyproject = _write_pyproject(repo, "0.2.0")
