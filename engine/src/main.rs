@@ -1,5 +1,6 @@
 mod antigravity_acp;
 mod antigravity_channel_control;
+mod antigravity_failure_watch;
 mod antigravity_helm_live;
 mod antigravity_step_errors;
 mod antigravity_subagents;

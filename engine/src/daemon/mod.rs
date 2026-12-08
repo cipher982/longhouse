@@ -1412,6 +1412,11 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
     // touches agy beyond a read-only connection.
     let antigravity_helm_live = crate::antigravity_helm_live::HelmLiveConfig::for_this_machine()
         .and_then(crate::antigravity_helm_live::spawn);
+    // Model failures agy records only in its conversation database (a rejected
+    // key, a model that does not exist), reported for Helm and Shadow sessions.
+    let _antigravity_failure_watch =
+        crate::antigravity_failure_watch::FailureWatchConfig::for_this_machine()
+            .and_then(crate::antigravity_failure_watch::spawn);
     let status_path = config::get_agent_status_path()?;
     if let Some(parent) = status_path.parent() {
         std::fs::create_dir_all(parent)?;
