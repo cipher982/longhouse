@@ -22,6 +22,9 @@ struct ModelChipDisplay: Equatable {
 /// The picker's filter. Pure, so the "did you mean" and custom-id rules are
 /// tested without a view.
 struct ModelPickerQuery: Equatable {
+    /// With no search typed: the selected id when no row has it (the one a
+    /// failed run just used), shown first with a caution.
+    var current: String? = nil
     var didYouMean: MachineModel?
     var listed: [MachineModel]
     var history: [MachineModel]
@@ -45,10 +48,23 @@ struct ModelPickerQuery: Equatable {
         return out
     }
 
-    static func filter(_ choices: MachineModelsResponse, query: String) -> ModelPickerQuery {
+    static func filter(_ choices: MachineModelsResponse, query: String, selectedModel: String? = nil) -> ModelPickerQuery {
         let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !typed.isEmpty else {
-            return ModelPickerQuery(didYouMean: nil, listed: choices.listed, history: choices.history, custom: nil)
+            // An id no row has leads the list, and a row it misspells sits
+            // right under it.
+            let selected = selectedModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let unlisted = !selected.isEmpty
+                && !choices.models.contains { $0.model.caseInsensitiveCompare(selected) == .orderedSame }
+            let current = unlisted ? selected : nil
+            let suggestion = current.flatMap { id in choices.models.first { normalize($0.model) == normalize(id) } }
+            return ModelPickerQuery(
+                current: current,
+                didYouMean: suggestion,
+                listed: choices.listed.filter { $0.model != suggestion?.model },
+                history: choices.history.filter { $0.model != suggestion?.model },
+                custom: nil
+            )
         }
         let needle = normalize(typed)
         let exact = choices.models.contains { $0.model.caseInsensitiveCompare(typed) == .orderedSame }
@@ -112,7 +128,9 @@ struct ModelPickerView: View {
 
     private var machineName: String { Self.machineName(currentDeviceId, names: machineNamesByDeviceId) }
     private var showsDefault: Bool { allowsDefault || choices.configuredDefault != nil }
-    private var filtered: ModelPickerQuery { ModelPickerQuery.filter(choices, query: query) }
+    private var filtered: ModelPickerQuery {
+        ModelPickerQuery.filter(choices, query: query, selectedModel: selectedModel)
+    }
     private var isSearching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     nonisolated static func machineName(_ deviceId: String?, names: [String: String]) -> String {
@@ -164,68 +182,95 @@ struct ModelPickerView: View {
 
     var body: some View {
         let result = filtered
-        List {
-            if showsDefault && !isSearching {
-                Section {
-                    pickerRow(
-                        name: "Default",
-                        detail: defaultDetail,
-                        monospacedDetail: false,
-                        recency: nil,
-                        selected: selectedModel == nil,
-                        identifier: "launch-model-row-default"
-                    ) { pick(nil) }
-                }
-                .listRowBackground(Ember.card)
-            }
-
-            if choices.models.isEmpty && !isSearching {
-                if loading {
-                    statusRow {
-                        HStack(spacing: 10) {
-                            ProgressView().controlSize(.small)
-                            Text("Loading models…")
-                        }
+        ScrollViewReader { proxy in
+            List {
+                if let current = result.current {
+                    Section {
+                        currentRow(current)
+                    } header: {
+                        sectionHeader("Current")
                     }
-                } else if failed {
-                    statusRow { Text("Couldn't load models. You can still enter an id.") }
+                    .listRowBackground(Ember.signalAttention.opacity(0.10))
                 }
-            }
+                if let suggestion = result.didYouMean, result.current != nil {
+                    Section {
+                        modelRow(suggestion, highlighted: true)
+                    } header: {
+                        sectionHeader("Did you mean")
+                    }
+                    .listRowBackground(Ember.gold.opacity(0.10))
+                }
 
-            if let suggestion = result.didYouMean {
-                Section {
-                    modelRow(suggestion, highlighted: true)
-                } header: {
-                    sectionHeader("Did you mean")
+                if showsDefault && !isSearching {
+                    Section {
+                        pickerRow(
+                            name: "Default",
+                            detail: defaultDetail,
+                            monospacedDetail: false,
+                            recency: nil,
+                            selected: selectedModel == nil,
+                            identifier: "launch-model-row-default"
+                        ) { pick(nil) }
+                        .id(Self.defaultRowId)
+                    }
+                    .listRowBackground(Ember.card)
                 }
-                .listRowBackground(Ember.gold.opacity(0.10))
+
+                if choices.models.isEmpty && !isSearching {
+                    if loading {
+                        statusRow {
+                            HStack(spacing: 10) {
+                                ProgressView().controlSize(.small)
+                                Text("Loading models…")
+                            }
+                        }
+                    } else if failed {
+                        statusRow { Text("Couldn't load models. You can still enter an id.") }
+                    }
+                }
+
+                if let suggestion = result.didYouMean, result.current == nil {
+                    Section {
+                        modelRow(suggestion, highlighted: true)
+                    } header: {
+                        sectionHeader("Did you mean")
+                    }
+                    .listRowBackground(Ember.gold.opacity(0.10))
+                }
+                if !result.listed.isEmpty {
+                    Section {
+                        ForEach(result.listed) { modelRow($0) }
+                    } header: {
+                        sectionHeader(listedHeading)
+                    }
+                    .listRowBackground(Ember.card)
+                }
+                if !result.history.isEmpty {
+                    Section {
+                        ForEach(result.history) { modelRow($0) }
+                    } header: {
+                        sectionHeader("Used before")
+                    }
+                    .listRowBackground(Ember.card)
+                }
+                if let custom = result.custom {
+                    Section {
+                        customRow(custom)
+                    }
+                    .listRowBackground(Ember.card)
+                }
             }
-            if !result.listed.isEmpty {
-                Section {
-                    ForEach(result.listed) { modelRow($0) }
-                } header: {
-                    sectionHeader(listedHeading)
-                }
-                .listRowBackground(Ember.card)
-            }
-            if !result.history.isEmpty {
-                Section {
-                    ForEach(result.history) { modelRow($0) }
-                } header: {
-                    sectionHeader("Used before")
-                }
-                .listRowBackground(Ember.card)
-            }
-            if let custom = result.custom {
-                Section {
-                    customRow(custom)
-                }
-                .listRowBackground(Ember.card)
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(14)
+            .emberListGround()
+            // Open on the current choice, not the top of a long list. An
+            // unlisted current id already leads the list.
+            .onAppear {
+                guard !isSearching, result.current == nil else { return }
+                let target: String = selectedModel.map(Self.rowId) ?? Self.defaultRowId
+                DispatchQueue.main.async { proxy.scrollTo(target, anchor: .center) }
             }
         }
-        .listStyle(.insetGrouped)
-        .listSectionSpacing(14)
-        .emberListGround()
         .searchable(
             text: $query,
             placement: .navigationBarDrawer(displayMode: .always),
@@ -263,6 +308,42 @@ struct ModelPickerView: View {
         }
     }
 
+    private static let defaultRowId = "model-row-default"
+    private static func rowId(_ model: String) -> String { "model-row-\(model.lowercased())" }
+
+    private func currentRow(_ id: String) -> some View {
+        Button { pick(id) } label: {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(id)
+                        .font(.body.monospaced().weight(.semibold))
+                        .foregroundStyle(Ember.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .accessibilityHidden(true)
+                        Text("Not on \(machineName)'s list. \(providerName) may reject it.")
+                            .font(.caption)
+                    }
+                    .foregroundStyle(Ember.signalAttentionText)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "checkmark")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(Ember.gold)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("launch-model-row-current")
+        .accessibilityAddTraits(.isSelected)
+    }
+
     private func pick(_ model: String?) {
         onSelect(model)
         dismiss()
@@ -292,6 +373,7 @@ struct ModelPickerView: View {
             highlighted: highlighted,
             identifier: "launch-model-row-\(row.model)"
         ) { pick(row.model) }
+        .id(Self.rowId(row.model))
     }
 
     private func pickerRow(

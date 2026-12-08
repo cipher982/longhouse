@@ -50,15 +50,21 @@ private struct ModelPickerSheetPreview: View {
         .emberChrome()
 }
 
-#Preview("Model picker · did you mean · Dark") {
-    ModelPickerSheetPreview(query: "claude-opus-5.5", selected: nil)
+#Preview("Model picker · failed id is current · Dark") {
+    ModelPickerSheetPreview(selected: "claude-opus-5.5")
         .preferredColorScheme(.dark)
         .emberChrome()
 }
 
-#Preview("Model picker · did you mean · Light") {
-    ModelPickerSheetPreview(query: "claude-opus-5.5", selected: nil)
+#Preview("Model picker · failed id is current · Light") {
+    ModelPickerSheetPreview(selected: "claude-opus-5.5")
         .preferredColorScheme(.light)
+        .emberChrome()
+}
+
+#Preview("Model picker · did you mean · Dark") {
+    ModelPickerSheetPreview(query: "claude-opus-5.5", selected: nil)
+        .preferredColorScheme(.dark)
         .emberChrome()
 }
 

@@ -711,33 +711,43 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     }
 
     private func failedRunRow(_ label: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.octagon.fill")
-                .font(.footnote)
-                .foregroundStyle(Ember.signalFault)
-                .accessibilityHidden(true)
-            Text(label == "Run failed" ? "Last run failed" : label)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Ember.signalFaultText)
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            Button(action: onTryAnotherModel) {
-                Label("Try another model", systemImage: "arrow.triangle.2.circlepath")
+        let headline = label == "Run failed" ? "The last run failed." : "\(label)."
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .center, spacing: 8) {
+                Circle()
+                    .fill(Ember.flame)
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+                Text(headline)
                     .font(.caption.weight(.semibold))
-                    .labelStyle(.titleAndIcon)
+                    .foregroundStyle(Ember.signalAttentionText)
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                Button(action: onTryAnotherModel) {
+                    Text("Try another model")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Ember.signalAttentionText)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(Ember.signalAttention.opacity(0.14), in: Capsule())
+                        .overlay { Capsule().strokeBorder(Ember.signalAttention.opacity(0.45), lineWidth: 1) }
+                        .fixedSize()
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("session-chat-try-another-model")
             }
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
-            .controlSize(.small)
-            .tint(Ember.gold)
-            .accessibilityIdentifier("session-chat-try-another-model")
+            Text("If the model was the problem, pick another and send again.")
+                .font(.caption)
+                .foregroundStyle(Ember.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 15)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(Ember.signalFault.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .background(Ember.signalAttention.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Ember.signalFault.opacity(0.25), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Ember.signalAttention.opacity(0.28), lineWidth: 0.75)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session-chat-run-failed")

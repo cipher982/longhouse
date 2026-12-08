@@ -227,6 +227,19 @@ struct MachinesTests {
     }
 
     @Test
+    func anUnlistedCurrentIdLeadsWithItsListedSpellingBelow() {
+        let result = ModelPickerQuery.filter(claudeChoices(), query: "", selectedModel: "claude-opus-5.5")
+        #expect(result.current == "claude-opus-5.5")
+        #expect(result.didYouMean?.model == "claude-opus-5-5")
+        #expect(result.listed.map(\.model) == ["claude-sonnet-5-5"])
+        #expect(result.custom == nil)
+        let listed = ModelPickerQuery.filter(claudeChoices(), query: "", selectedModel: "Claude-Sonnet-5-5")
+        #expect(listed.current == nil && listed.didYouMean == nil && listed.listed.count == 2)
+        let unknown = ModelPickerQuery.filter(claudeChoices(), query: "", selectedModel: "gpt-6")
+        #expect(unknown.current == "gpt-6" && unknown.didYouMean == nil)
+    }
+
+    @Test
     func anExactIdOffersNoCustomRowAndNoSuggestion() {
         let result = ModelPickerQuery.filter(claudeChoices(), query: "CLAUDE-SONNET-5-5")
         #expect(result.didYouMean == nil)

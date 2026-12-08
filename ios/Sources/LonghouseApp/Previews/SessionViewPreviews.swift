@@ -512,6 +512,7 @@ private func consoleIdleFacts(failed: Bool) -> String {
         runLifecycle: "ended",
         activity: "quiescent",
         observedAt: isoDate(secondsAgo: 40),
+        validUntil: isoDate(secondsAgo: -600),
         sendInput: "unavailable",
         sendInputReason: "use_start_turn",
         reattachReason: "not_helm",
