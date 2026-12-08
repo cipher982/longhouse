@@ -130,7 +130,7 @@ describe("providers launch support", () => {
       launchAndSend: true,
       interrupt: true,
       steerMidTurn: true,
-      resume: false,
+      resume: true,
       cloudSessionStart: "live",
       hooksSupport: "none",
     });

@@ -440,7 +440,8 @@ def test_the_run_reads_whether_the_model_loaded_from_the_host_log_of_the_shard(t
 
 def test_the_log_line_the_run_looks_for_is_the_one_the_embedder_writes() -> None:
     source = (parallel.SERVER_ROOT / "zerg" / "services" / "local_embedder.py").read_text()
-    assert f'logger.info("{parallel.EMBEDDING_LOADED} ' in source
+    # The call may wrap its arguments onto the next line; the message is what matters.
+    assert re.search(r'logger\.info\(\s*"' + re.escape(parallel.EMBEDDING_LOADED) + " ", source)
 
 
 GIB = 2**30

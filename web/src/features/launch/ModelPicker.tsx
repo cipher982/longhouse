@@ -86,7 +86,7 @@ export default function ModelPicker({
       requestAnimationFrame(() => {
         if (!details.open) return;
         searchRef.current?.focus();
-        details.querySelector(".model-chip__option.is-active")?.scrollIntoView({ block: "nearest" });
+        details.querySelector(".model-chip__option.is-active")?.scrollIntoView?.({ block: "nearest" });
       });
     };
     details.addEventListener("toggle", onToggle);
