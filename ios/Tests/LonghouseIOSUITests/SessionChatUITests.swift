@@ -742,10 +742,16 @@ final class SessionChatComposerUITests: SessionChatUITestCase {
 
         app.buttons["Done"].tap()
         XCTAssertFalse(app.textFields["session-chat-composer"].exists)
+        // The ended footer is a strip; the branch prompt opens in a sheet.
+        XCTAssertFalse(app.textFields["session-branch-input"].exists)
+        let openBranch = app.buttons["session-branch-open"]
+        XCTAssertTrue(openBranch.waitToExist(timeout: Self.webTranscriptTimeout))
+        openBranch.tap()
         let branchInput = app.textFields["session-branch-input"]
         XCTAssertTrue(branchInput.waitToExist(timeout: Self.webTranscriptTimeout))
         branchInput.tap()
         branchInput.typeText("continue with the migration")
+        attachScreenshot(app, named: "ended-codex-helm-branch-sheet")
         app.buttons["session-branch-button"].tap()
 
         XCTAssertTrue(app.navigationBars["Codex Helm branch"].waitToExist(timeout: Self.webTranscriptTimeout))

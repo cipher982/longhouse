@@ -581,6 +581,12 @@ function summarizeAggregateDelegation(
   return `${count} background ${count === 1 ? "task" : "tasks"}`;
 }
 
+function isPhoneWidth(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(max-width: 720px)").matches
+    : false;
+}
+
 /**
  * Live floating card anchored at the bottom of the timeline showing active
  * background agents, commands, and monitors without requiring the user to open
@@ -591,7 +597,10 @@ export function InlineBackgroundWorkCard({
 }: {
   delegation: SessionStateFacts["delegation"] | null | undefined;
 }) {
-  const [expanded, setExpanded] = useState(true);
+  // Open on a wide screen, where it sits beside the transcript's margin. On a
+  // phone the open list covers most of the transcript, so it starts as its
+  // one-line head and opens on a tap.
+  const [expanded, setExpanded] = useState(() => !isPhoneWidth());
   const listId = useId();
   const activeItems = useMemo(
     () => (delegation?.items ?? []).filter((item) => !(item as { internal?: boolean | null }).internal),

@@ -2699,6 +2699,36 @@ export const TimelinePane = memo(function TimelinePane({
     </div>
   );
 
+  const jumpPill = (
+    unreadCount > 0 ? (
+      <button
+        type="button"
+        className="timeline-pane__unread-pill"
+        data-testid="timeline-unread-pill"
+        onClick={() => {
+          const container = scrollContainerRef.current;
+          if (!container) return;
+          jumpToBottomSmooth(container);
+        }}
+      >
+        ↓ {unreadCount} new
+      </button>
+    ) : isScrolledAway && liveness?.facts?.disposition?.state === "open" ? (
+      <button
+        type="button"
+        className="timeline-pane__unread-pill timeline-pane__unread-pill--jump"
+        data-testid="timeline-jump-live-pill"
+        onClick={() => {
+          const container = scrollContainerRef.current;
+          if (!container) return;
+          jumpToBottomSmooth(container);
+        }}
+      >
+        ↓ Jump to live
+      </button>
+    ) : null
+  );
+
   const paneContent = (
     <div
       ref={paneRef}
@@ -2857,39 +2887,15 @@ export const TimelinePane = memo(function TimelinePane({
         </div>
         {hasInlineBackgroundWork ? (
           <div className="timeline-pane__bg-work-layer">
+            {/* The pill stacks above the card instead of landing on it. */}
+            {jumpPill}
             <InlineBackgroundWorkCard delegation={liveDelegation} />
           </div>
         ) : null}
         {turnOverlay}
       </div>
 
-      {unreadCount > 0 ? (
-        <button
-          type="button"
-          className="timeline-pane__unread-pill"
-          data-testid="timeline-unread-pill"
-          onClick={() => {
-            const container = scrollContainerRef.current;
-            if (!container) return;
-            jumpToBottomSmooth(container);
-          }}
-        >
-          ↓ {unreadCount} new
-        </button>
-      ) : isScrolledAway && liveness?.facts?.disposition?.state === "open" ? (
-        <button
-          type="button"
-          className="timeline-pane__unread-pill timeline-pane__unread-pill--jump"
-          data-testid="timeline-jump-live-pill"
-          onClick={() => {
-            const container = scrollContainerRef.current;
-            if (!container) return;
-            jumpToBottomSmooth(container);
-          }}
-        >
-          ↓ Jump to live
-        </button>
-      ) : null}
+      {hasInlineBackgroundWork ? null : jumpPill}
 
       {dock ? <div ref={dockRef} className="timeline-pane__dock">{dock}</div> : null}
     </div>

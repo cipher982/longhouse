@@ -3,7 +3,7 @@ import SwiftUI
 /// Pick up an ended session from the phone.
 ///
 /// Resume hands back a shell command, which is the right answer standing at the
-/// machine and useless everywhere else — including the device this app runs on.
+/// machine and useless everywhere else, including the device this app runs on.
 /// Branching is the same continuation shaped as a text box: it starts a new
 /// session that forks the provider's conversation, leaving the original exactly
 /// as it was.
@@ -22,8 +22,9 @@ struct BranchComposerCard: View {
     var body: some View {
         if available {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Pick up where this left off")
-                    .font(.subheadline.weight(.semibold))
+                Text("Starts a new session on the same machine that continues this conversation. This one stays as it is.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 TextField("What should it do next?", text: $message, axis: .vertical)
                     .lineLimit(2...5)
                     .textFieldStyle(.roundedBorder)

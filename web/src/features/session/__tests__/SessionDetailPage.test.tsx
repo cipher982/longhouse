@@ -719,7 +719,7 @@ describe("SessionDetailPage", () => {
       };
     }
 
-    it("offers the prompt form inside the Run ended notice, beside Resume", () => {
+    it("keeps the Run ended notice a strip and opens the prompt in a sheet", () => {
       mockWorkspaceState({
         session: endedHelmSession({ state: "available" }),
         model: buildTimelineModel([]),
@@ -729,7 +729,12 @@ describe("SessionDetailPage", () => {
 
       const notice = screen.getByTestId("session-chat");
       expect(within(notice).getByTestId("session-resume-button")).toBeInTheDocument();
-      expect(within(notice).getByTestId("branch-session-card")).toBeInTheDocument();
+      // No form in the dock: on a phone it pushed the transcript off screen.
+      expect(within(notice).queryByTestId("branch-session-card")).not.toBeInTheDocument();
+      fireEvent.click(within(notice).getByTestId("session-branch-open"));
+      const sheet = screen.getByTestId("session-branch-modal");
+      expect(within(sheet).getByTestId("branch-session-card")).toBeInTheDocument();
+      expect(within(sheet).getByTestId("branch-session-input")).toBeInTheDocument();
     });
 
     it("stays out of the way when the provider cannot fork", () => {

@@ -419,10 +419,14 @@
   background: rgba(228, 87, 46, 0.08);
 }
 
+/* One strip: what happened on the left, what you can do on the right. It
+   never grows into a form, so the transcript above keeps the screen. */
 .session-chat-composer-unavailable {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-3);
+  row-gap: 2px;
   padding: var(--space-2) var(--space-3);
   border: 1px solid rgba(201, 166, 107, 0.22);
   border-radius: var(--radius-md);
@@ -430,20 +434,48 @@
 }
 
 .session-chat-composer-unavailable__title {
+  flex: 0 0 auto;
   font-size: var(--font-size-xs);
   font-weight: var(--font-weight-semibold);
   color: rgba(243, 234, 217, 0.9);
 }
 
 .session-chat-composer-unavailable__copy {
+  flex: 1 1 16rem;
+  min-width: 0;
   font-size: var(--font-size-xs);
   line-height: 1.45;
   color: rgba(181, 164, 142, 0.78);
 }
 
 .session-chat-composer-unavailable__action {
-  align-self: flex-start;
-  margin-top: var(--space-2);
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+@media (max-width: 720px) {
+  /* Title over two lines of reason, then the buttons side by side. The full
+     reason stays on the composer's title attribute. */
+  .session-chat-composer-unavailable {
+    row-gap: var(--space-1);
+  }
+
+  .session-chat-composer-unavailable__copy {
+    flex-basis: 100%;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+
+  .session-chat-composer-unavailable__action {
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
 }
 
 .session-chat-confirmation {

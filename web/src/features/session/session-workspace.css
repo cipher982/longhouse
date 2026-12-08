@@ -4207,13 +4207,28 @@ button.timeline-pane__status-chip:hover {
 .session-branch-modal {
   width: min(520px, 100%);
   background: var(--color-surface-overlay);
-  border: 1px solid var(--color-border-default);
+  border: 1px solid var(--color-border-primary);
   border-radius: 12px;
   padding: var(--space-4);
   box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+}
+
+/* On a phone the branch prompt is a bottom sheet over the transcript. */
+@media (max-width: 720px) {
+  .session-branch-modal-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .session-branch-modal {
+    width: 100%;
+    border-radius: 14px 14px 0 0;
+    border-bottom: 0;
+    padding-bottom: calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 .session-branch-modal__top {
@@ -4252,10 +4267,15 @@ button.timeline-pane__status-chip:hover {
   resize: vertical;
   padding: var(--space-3);
   border-radius: var(--radius-md);
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-surface-well, var(--color-surface));
   color: var(--color-text-primary);
   font: inherit;
+}
+
+/* The sheet's own heading names the card; do not say it twice. */
+.session-branch-modal .branch-session-card__header strong {
+  display: none;
 }
 
 .branch-session-card__error {
@@ -4863,7 +4883,18 @@ button.timeline-pane__status-chip:hover {
   padding: 0 var(--space-4) 0 calc(var(--space-4) + 12px);
   pointer-events: none;
   display: flex;
-  justify-content: flex-start;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+/* With background work on screen the jump pill rides above the card in the
+   same stack, so neither covers the other. */
+.timeline-pane__bg-work-layer > .timeline-pane__unread-pill {
+  position: static;
+  transform: none;
+  align-self: center;
+  pointer-events: auto;
 }
 
 .tl-bg-work {

@@ -1446,10 +1446,26 @@ function SessionDetailWorkspaceRoute({
                     composerDisabledAction={
                       resumeAvailable || showBranchCard ? (
                         <>
-                          {resumeAvailable ? (
+                          {/* A strip, not a form: the prompt for a branch
+                              opens in a sheet, so an ended session keeps its
+                              transcript on screen, phone included. */}
+                          {showBranchCard && branchAvailable ? (
                             <Button
                               type="button"
                               variant="primary"
+                              size="sm"
+                              onClick={() => setBranchModalOpen(true)}
+                              aria-haspopup="dialog"
+                              title={`Start a new ${interaction.providerLabel} session on ${runtimeHostLabel} that continues this conversation`}
+                              data-testid="session-branch-open"
+                            >
+                              Continue here
+                            </Button>
+                          ) : null}
+                          {resumeAvailable ? (
+                            <Button
+                              type="button"
+                              variant={showBranchCard && branchAvailable ? "secondary" : "primary"}
                               size="sm"
                               onClick={() => void handleResume()}
                               disabled={resumeLoading}
@@ -1459,12 +1475,12 @@ function SessionDetailWorkspaceRoute({
                               {resumeLoading ? "Checking…" : "Show resume command"}
                             </Button>
                           ) : null}
-                          {showBranchCard ? (
+                          {showBranchCard && !branchAvailable ? (
                             <BranchSessionCard
                               sessionId={branchSourceSession.id}
                               providerLabel={interaction.providerLabel}
                               machineLabel={runtimeHostLabel}
-                              available={branchAvailable}
+                              available={false}
                               unavailableReason={branchAction?.reason}
                               onBranched={navigateToSession}
                             />
@@ -1553,7 +1569,7 @@ function SessionDetailWorkspaceRoute({
           className="session-branch-modal-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="Branch conversation"
+          aria-label="Pick up where this left off"
           data-testid="session-branch-modal"
           onClick={() => setBranchModalOpen(false)}
         >
@@ -1562,7 +1578,7 @@ function SessionDetailWorkspaceRoute({
             onClick={(event) => event.stopPropagation()}
           >
             <div className="session-branch-modal__top">
-              <h3>Branch conversation</h3>
+              <h3>Pick up where this left off</h3>
               <Button
                 type="button"
                 variant="ghost"

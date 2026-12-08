@@ -39,6 +39,7 @@ struct SessionView: View {
     @State private var bugReportSavedPending = false
     @State private var bugReportSessionToOpen: String?
     @State private var branchedSessionRoute: SessionRoute?
+    @State private var isShowingBranchSheet = false
     @State private var bugReportScreenshot: Data?
     @State private var bugReportContextJSON = Data("{}".utf8)
     @State private var editingClientRequestId: String?
@@ -1018,65 +1019,41 @@ struct SessionView: View {
     }
 
     // Degraded/observe-only/offline/ended: composer is replaced by an
-    // explanatory row. Copy comes straight from the capability model — no
+    // explanatory row. Copy comes straight from the capability model, with no
     // invented state strings (canSendLive remains the hard gate upstream).
+    //
+    // It is a strip, not a form: two lines of reason and a row of small
+    // buttons. The branch prompt opens in a sheet, so an ended session keeps
+    // its transcript on screen.
     private func unavailableComposerFooter(detail: SessionDetail) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             // The dock directly above already names this state. Repeating that
-            // label here as a heading said the same words twice and left the
-            // sentence — the only line that explains anything — as a subtitle.
+            // label here as a heading said the same words twice.
             if let message = detail.controlHealthMessage {
-                HStack(alignment: .top, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: detail.controlBlockIcon)
-                        .font(.body)
+                        .font(.footnote)
                         .foregroundStyle(detail.isControlOffline ? Ember.ember : Ember.textSecondary)
                     Text(message)
-                        .font(.subheadline)
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
+                        .lineLimit(2)
                     Spacer(minLength: 0)
                 }
             }
-            if !viewModel.otherAvailableContinuationTargets.isEmpty {
-                ForEach(viewModel.otherAvailableContinuationTargets) { target in
-                    Button {
-                        viewModel.selectContinuationTarget(target)
-                        composerModel = nil
-                        composerModelWasChosen = true
-                        composerFocused = true
-                    } label: {
-                        Label(
-                            "Continue on \(target.machineName)",
-                            systemImage: "arrow.right.circle.fill"
-                        )
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Ember.gold)
-                    .accessibilityIdentifier("session-continue-on-\(target.deviceId)")
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { footerActions(detail: detail) }
+                VStack(alignment: .leading, spacing: 6) { footerActions(detail: detail) }
             }
-            if detail.stateFacts.resume.isAvailable {
-                Button {
-                    Task {
-                        await viewModel.prepareResume(sessionId: detail.id, appState: appState)
-                    }
-                } label: {
-                    Label(
-                        "Show resume command",
-                        systemImage: "terminal"
-                    )
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .disabled(viewModel.isPreparingResume)
-                .accessibilityIdentifier("session-resume-button")
+            .controlSize(.small)
             // Gate on the run, not the disposition. Exiting a terminal ends the
             // run but never closes the session, so this line was suppressed for
             // exactly the sessions that needed it: an ended Helm session showed
             // no Resume button and no reason why.
-            } else if (detail.isClosed || detail.stateFacts.runLifecycle == "ended"),
-                      detail.stateFacts.mode == "helm",
-                      let reason = detail.stateFacts.resume.reason {
+            if !detail.stateFacts.resume.isAvailable,
+               detail.isClosed || detail.stateFacts.runLifecycle == "ended",
+               detail.stateFacts.mode == "helm",
+               let reason = detail.stateFacts.resume.reason {
                 Text("Resume unavailable: \(resumeReasonLabel(reason)).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -1086,16 +1063,75 @@ struct SessionView: View {
                     .font(.caption)
                     .foregroundStyle(Ember.ember)
             }
-            // Resume hands back a command to type on the laptop, which is the
-            // wrong shape for the device this app runs on. Branching is the
-            // same continuation as a text box: it starts a new session that
-            // forks the provider's conversation and leaves this one alone.
-            if detail.stateFacts.runLifecycle == "ended" || detail.isClosed {
+            // A branch that is not on offer says why only for the approval
+            // reasons (`branchReasonLabel`); the card renders just that note.
+            if isRunEnded(detail), !detail.stateFacts.branch.isAvailable {
                 branchComposer(detail: detail)
             }
         }
         .padding(.horizontal, 4)
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
+        .sheet(isPresented: $isShowingBranchSheet) {
+            NavigationStack {
+                branchComposer(detail: detail)
+                    .padding()
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .navigationTitle("Pick up where this left off")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") { isShowingBranchSheet = false }
+                        }
+                    }
+            }
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    private func isRunEnded(_ detail: SessionDetail) -> Bool {
+        detail.stateFacts.runLifecycle == "ended" || detail.isClosed
+    }
+
+    @ViewBuilder
+    private func footerActions(detail: SessionDetail) -> some View {
+        ForEach(viewModel.otherAvailableContinuationTargets) { target in
+            Button {
+                viewModel.selectContinuationTarget(target)
+                composerModel = nil
+                composerModelWasChosen = true
+                composerFocused = true
+            } label: {
+                Label("Continue on \(target.machineName)", systemImage: "arrow.right.circle.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Ember.gold)
+            .accessibilityIdentifier("session-continue-on-\(target.deviceId)")
+        }
+        // Resume hands back a command to type on the laptop, the wrong shape
+        // for a phone. Branching starts a new session that forks the provider's
+        // conversation and leaves this one alone.
+        if isRunEnded(detail), detail.stateFacts.branch.isAvailable {
+            Button {
+                isShowingBranchSheet = true
+            } label: {
+                Label("Continue here", systemImage: "arrow.branch")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Ember.gold)
+            .accessibilityIdentifier("session-branch-open")
+        }
+        if detail.stateFacts.resume.isAvailable {
+            Button {
+                Task {
+                    await viewModel.prepareResume(sessionId: detail.id, appState: appState)
+                }
+            } label: {
+                Label("Show resume command", systemImage: "terminal")
+            }
+            .buttonStyle(.bordered)
+            .disabled(viewModel.isPreparingResume)
+            .accessibilityIdentifier("session-resume-button")
+        }
     }
 
     @ViewBuilder
@@ -1107,7 +1143,14 @@ struct SessionView: View {
             isSubmitting: viewModel.isBranching,
             errorMessage: viewModel.branchErrorMessage,
             submit: {
-                Task { await viewModel.startBranch(sessionId: detail.id, appState: appState) }
+                Task {
+                    await viewModel.startBranch(sessionId: detail.id, appState: appState)
+                    // The new session opens behind the sheet; a failure keeps
+                    // the sheet and the draft.
+                    if viewModel.branchErrorMessage == nil, viewModel.branchMessage.isEmpty {
+                        isShowingBranchSheet = false
+                    }
+                }
             }
         )
     }
