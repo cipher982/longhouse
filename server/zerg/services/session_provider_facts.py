@@ -497,6 +497,10 @@ def usage_latest(facts: list[dict[str, Any]]) -> dict[str, Any] | None:
     for fact in facts:
         if fact.get("kind") != STEP_USAGE or type(fact["payload"].get("output_tokens")) is not int:
             continue
+        # Claude stamps its own error and system messages "<synthetic>": no
+        # model answered, so it must not name the session's model or context.
+        if str(fact["payload"].get("model") or "").startswith("<"):
+            continue
         if latest is None or fact["at"] > latest["at"]:
             latest = fact
     if latest is None:

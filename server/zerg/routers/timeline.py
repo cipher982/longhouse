@@ -322,16 +322,13 @@ def list_browser_machine_models(
 ) -> MachineModelsResponse:
     """Browser launch-picker models. Same body shape as the agents route."""
     owner_id = int(current_user.owner_id)
-    try:
-        return machine_model_choices(
-            get_machine_control_channel_registry(),
-            owner_id=owner_id,
-            device_id=device_id,
-            provider=provider,
-            limit=limit,
-        )
-    except CatalogReadError as exc:
-        raise catalog_read_unavailable(exc) from exc
+    return machine_model_choices(
+        get_machine_control_channel_registry(),
+        owner_id=owner_id,
+        device_id=device_id,
+        provider=provider,
+        limit=limit,
+    )
 
 
 @router.get(

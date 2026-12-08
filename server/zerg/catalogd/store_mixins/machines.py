@@ -66,6 +66,10 @@ HEARTBEAT_PRUNE_BATCH = 500
 # Recent sessions searched for usage facts; a model last used further back
 # than this many sessions is not "recent" for a picker.
 _MODEL_HISTORY_SESSION_CAP = 200
+# Usage facts read per session, newest first. A Claude session writes one per
+# step, so reading all of them parsed 76k JSON payloads on david010 (3.2 s) and
+# the picker timed out. The newest few still catch a mid-session model switch.
+_MODEL_HISTORY_FACTS_PER_SESSION = 20
 
 
 class MachinesMixin:
@@ -756,19 +760,17 @@ class MachinesMixin:
                     .order_by(func.coalesce(catalog.c.last_activity_at, catalog.c.started_at).desc())
                     .limit(_MODEL_HISTORY_SESSION_CAP)
                 ).all()
-                session_devices = {str(row.session_id): str(row.device_id) for row in session_rows}
-                if session_devices:
-                    model_expr = func.json_extract(facts.c.payload_json, "$.model")
-                    for row in connection.execute(
-                        select(model_expr.label("model"), func.max(facts.c.at).label("last_at"), facts.c.session_id)
-                        .where(
-                            facts.c.session_id.in_(list(session_devices)),
-                            facts.c.kind == "step.usage",
-                            func.typeof(model_expr) == "text",
-                        )
-                        .group_by(model_expr, facts.c.session_id)
+                model_expr = func.json_extract(facts.c.payload_json, "$.model")
+                for row in session_rows:
+                    # One index seek per session on (session_id, kind, at).
+                    for fact in connection.execute(
+                        select(model_expr.label("model"), facts.c.at)
+                        .where(facts.c.session_id == row.session_id, facts.c.kind == "step.usage")
+                        .order_by(facts.c.at.desc())
+                        .limit(_MODEL_HISTORY_FACTS_PER_SESSION)
                     ).all():
-                        used.append((row.model, _as_aware_utc(row.last_at), session_devices[str(row.session_id)]))
+                        if isinstance(fact.model, str):
+                            used.append((fact.model, _as_aware_utc(fact.at), str(row.device_id)))
                 for row in connection.execute(
                     select(turns.c.model, func.max(turns.c.created_at).label("last_at"), turns.c.device_id)
                     .where(

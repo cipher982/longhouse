@@ -660,6 +660,20 @@ def test_usage_latest_is_the_newest_step_usage_with_context_size():
     assert usage_latest([]) is None
 
 
+def test_usage_latest_skips_claudes_synthetic_error_messages():
+    """A failed launch (bad model id) leaves only a "<synthetic>" usage row; it names no model."""
+    t0 = datetime(2026, 12, 7, 22, 20, tzinfo=UTC)
+    real = {"kind": "step.usage", "at": t0, "payload": {"model": "claude-opus-5-5", "input_tokens": 10, "output_tokens": 5}}
+    synthetic = {
+        "kind": "step.usage",
+        "at": t0 + timedelta(minutes=1),
+        "payload": {"model": "<synthetic>", "input_tokens": 0, "output_tokens": 0},
+    }
+    assert usage_latest([synthetic]) is None
+    latest = usage_latest([real, synthetic])
+    assert latest is not None and latest["model"] == "claude-opus-5-5"
+
+
 def test_usage_latest_trusts_the_providers_own_context_accounting():
     """Codex names its context size and window; its input classes overlap, so a sum would be wrong."""
     t0 = datetime(2026, 9, 3, 11, 25, 31, tzinfo=UTC)

@@ -188,15 +188,15 @@ def list_machine_models(
     """The launch picker's models for one machine and provider (see services/machine_models.py)."""
     try:
         owner_id = _request_owner_id(db, device_token)
-        return machine_model_choices(
-            get_machine_control_channel_registry(),
-            owner_id=owner_id,
-            device_id=device_id,
-            provider=provider,
-            limit=limit,
-        )
     except CatalogReadError as exc:
         raise catalog_read_unavailable(exc) from exc
+    return machine_model_choices(
+        get_machine_control_channel_registry(),
+        owner_id=owner_id,
+        device_id=device_id,
+        provider=provider,
+        limit=limit,
+    )
 
 
 @router.get("/{device_id}/archive-backlog", response_model=ArchiveBacklogResponse)

@@ -501,6 +501,21 @@ def test_a_machine_without_a_list_borrows_one_but_never_another_machines_default
     assert nothing.default is None and nothing.models == []
 
 
+def test_slow_history_still_serves_the_machines_own_list(monkeypatch):
+    """History only ranks the list; a catalog timeout must not blank the picker."""
+    from zerg.services import machine_models
+    from zerg.services.catalog_read_gateway import CatalogReadError
+
+    def unavailable(**_kwargs):
+        raise CatalogReadError("catalog_unavailable", "deadline exceeded")
+
+    registry = _ReportRegistry({"cube-ws": {"claude": {"default": {"model": "opus"}, "models": [{"model": "claude-opus-5-5"}]}}})
+    monkeypatch.setattr(machine_models, "machine_model_history", unavailable)
+    result = machine_models.machine_model_choices(registry, owner_id=1, device_id="cube-ws", provider="claude", limit=12)
+    assert result.default is not None and result.default.model == "opus"
+    assert [(row.model, row.source, row.last_used_at) for row in result.models] == [("claude-opus-5-5", "machine", None)]
+
+
 def test_reported_models_are_normalized_from_an_engine_we_do_not_control():
     from zerg.services.machine_control_channel import _normalized_provider_models
 

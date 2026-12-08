@@ -15,15 +15,19 @@ Clients render the result in order and hold no provider knowledge.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from typing import Mapping
 
 from zerg.schemas.machines import MachineModel
 from zerg.schemas.machines import MachineModelDefault
 from zerg.schemas.machines import MachineModelsResponse
+from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.catalog_read_gateway import machine_models as machine_model_history
 from zerg.services.machine_control_channel import MachineControlChannelRegistry
 from zerg.services.session_provider_facts import short_model_name
+
+logger = logging.getLogger(__name__)
 
 
 def _borrowed_list(
@@ -50,12 +54,18 @@ def machine_model_choices(
     provider: str,
     limit: int,
 ) -> MachineModelsResponse:
-    history = machine_model_history(
-        owner_id=owner_id,
-        device_id=device_id,
-        provider=provider,
-        limit=limit,
-    ).get("models", [])
+    # History only ranks and extends the machine's own list, so a slow or
+    # unavailable catalog must not hide the models the machine reported.
+    try:
+        history = machine_model_history(
+            owner_id=owner_id,
+            device_id=device_id,
+            provider=provider,
+            limit=limit,
+        ).get("models", [])
+    except CatalogReadError as exc:
+        logger.warning("Model history unavailable device=%s provider=%s code=%s", device_id, provider, exc.code)
+        history = []
     last_used = {str(row["model"]).casefold(): row for row in history}
 
     own = registry.provider_models(owner_id=owner_id, device_id=device_id, provider=provider) or {}
