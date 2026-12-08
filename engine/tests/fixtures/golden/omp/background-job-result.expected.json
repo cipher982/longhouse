@@ -1,0 +1,57 @@
+{
+  "event_count": 6,
+  "events": [
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "omp_model_change",
+      "content_text": "Model changed to unknown/openai/gpt-6-astra"
+    },
+    {
+      "kind": "event",
+      "role": "user",
+      "raw_type": "omp_user",
+      "content_text": "Run exactly these bash steps in order, printing each result verbatim: sleep 60; echo SMOKE-STEP-1; sleep 60; echo SMOKE-STEP-2; sleep 60; echo SMOKE-STEP-3. Then reply with exactly SMOKE-DONE and stop."
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "omp_tool_call",
+      "tool_name": "bash",
+      "tool_input_json": {
+        "command": "sleep 60; echo SMOKE-STEP-1; sleep 60; echo SMOKE-STEP-2; sleep 60; echo SMOKE-STEP-3",
+        "cwd": "/tmp/agents/smoke",
+        "i": "Running ordered smoke steps",
+        "timeout": 240
+      },
+      "item": {
+        "intent": "Running ordered smoke steps"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "omp_tool_execution_start",
+      "tool_name": "bash",
+      "tool_input_json": {
+        "command": "sleep 60; echo SMOKE-STEP-1; sleep 60; echo SMOKE-STEP-2; sleep 60; echo SMOKE-STEP-3"
+      },
+      "item": {
+        "intent": "Running ordered smoke steps",
+        "kind": "tool_start"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "omp_tool_result",
+      "tool_name": "bash"
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "omp_job_result",
+      "tool_name": "bash"
+    }
+  ]
+}

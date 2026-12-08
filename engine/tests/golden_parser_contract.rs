@@ -86,7 +86,9 @@ fn parse_to_snapshot(input_path: &Path) -> Snapshot {
     parse_to_snapshot_with_provider(input_path, None)
 }
 
-fn parse_to_snapshot_with_provider(input_path: &Path, provider: Option<&str>) -> Snapshot {
+/// The engine's parsed events for a transcript, one JSON value each, exactly
+/// as `longhouse-engine parse --dump-events` prints them.
+fn dump_events(input_path: &Path, provider: Option<&str>) -> Vec<Value> {
     let bin = engine_bin();
     assert!(
         bin.exists(),
@@ -112,17 +114,21 @@ fn parse_to_snapshot_with_provider(input_path: &Path, provider: Option<&str>) ->
     );
 
     // stderr has human-readable summary; stdout has one JSON event per line
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|e| panic!("Invalid event JSON: {}\nLine: {}", e, line))
+        })
+        .collect()
+}
 
+fn parse_to_snapshot_with_provider(input_path: &Path, provider: Option<&str>) -> Snapshot {
     let mut events: Vec<SnapshotEvent> = Vec::new();
 
-    for line in stdout.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let v: Value = serde_json::from_str(line)
-            .unwrap_or_else(|e| panic!("Invalid event JSON: {}\nLine: {}", e, line));
+    for v in dump_events(input_path, provider) {
         let raw_type = v["raw_type"].as_str().unwrap_or("").to_string();
         let action_kind = action_kind_for_raw_type(&raw_type);
 
@@ -832,6 +838,39 @@ fn golden_omp_goal_live_turn_facts() {
     let expected: FactsSnapshot =
         serde_json::from_str(&expected_json).expect("parse golden facts file");
     assert_eq!(expected, actual);
+}
+
+/// OMP 19.4.9 records a background job's last frame as `custom/job_result`
+/// after the call's own result said only that the job started. The frame is a
+/// second tool result on the same call id, so the card settles with the job's
+/// output, as it does in OMP's own transcript.
+#[test]
+fn golden_omp_background_job_result() {
+    let base = fixtures_dir().join("golden").join("omp");
+    run_golden_test_with_provider(
+        &base.join("background-job-result.jsonl"),
+        &base.join("background-job-result.expected.json"),
+        Some("omp"),
+    );
+    let events = dump_events(&base.join("background-job-result.jsonl"), Some("omp"));
+    let results: Vec<_> = events
+        .iter()
+        .filter(|event| event["role"] == "tool")
+        .collect();
+    assert_eq!(results.len(), 2);
+    assert!(results[0]["tool_call_id"]
+        .as_str()
+        .is_some_and(|id| id.starts_with("call_1zp5")));
+    assert_eq!(results[0]["tool_call_id"], results[1]["tool_call_id"]);
+    assert!(results[0]["tool_output_text"]
+        .as_str()
+        .is_some_and(|text| text.starts_with("Backgrounded early")));
+    assert_eq!(results[1]["raw_type"], "omp_job_result");
+    assert_eq!(results[1]["tool_name"], "bash");
+    assert_eq!(
+        results[1]["tool_output_text"],
+        "SMOKE-STEP-1\nSMOKE-STEP-2\nSMOKE-STEP-3"
+    );
 }
 
 #[test]

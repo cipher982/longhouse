@@ -4827,6 +4827,28 @@ fn strip_omp_image_file_tags(text: &str) -> String {
     out
 }
 
+/// A tool result's text as the timeline shows it: its text blocks, an image
+/// placeholder per image, or a marker when it has neither.
+fn pi_tool_result_output(blocks: Vec<Value>, is_error: bool) -> String {
+    let mut parts = Vec::new();
+    for block in blocks {
+        if let Some(text) = block.get("text").and_then(Value::as_str) {
+            if !text.trim().is_empty() {
+                parts.push(text.to_string());
+            }
+        } else if let Some(placeholder) = pi_image_placeholder(&block, true) {
+            parts.push(placeholder);
+        }
+    }
+    if !parts.is_empty() {
+        parts.join("\n")
+    } else if is_error {
+        "[tool error]".to_string()
+    } else {
+        EMPTY_TOOL_RESULT_PLACEHOLDER.to_string()
+    }
+}
+
 fn pi_image_placeholder(value: &Value, result: bool) -> Option<String> {
     if value.get("type").and_then(Value::as_str) != Some("image") {
         return None;
@@ -5090,26 +5112,8 @@ fn extract_pi_message_events(
             }
         }
         "toolResult" => {
-            let blocks = pi_blocks(&message.content);
-            let mut parts = Vec::new();
-            for block in blocks {
-                if let Some(text) = block.get("text").and_then(Value::as_str) {
-                    if !text.trim().is_empty() {
-                        parts.push(text.to_string());
-                    }
-                } else if let Some(placeholder) = pi_image_placeholder(&block, true) {
-                    parts.push(placeholder);
-                }
-            }
-            let output = if parts.is_empty() {
-                if message.is_error == Some(true) {
-                    "[tool error]".to_string()
-                } else {
-                    EMPTY_TOOL_RESULT_PLACEHOLDER.to_string()
-                }
-            } else {
-                parts.join("\n")
-            };
+            let output =
+                pi_tool_result_output(pi_blocks(&message.content), message.is_error == Some(true));
             push_pi_event(
                 obj,
                 session_id,
@@ -5480,6 +5484,8 @@ fn extract_omp_events(
     let known = is_omp_line(obj);
     if known && push_omp_tool_start_event(obj, session_id, line_offset, raw_line, events) {
         // Announced tool call; the shared rename below still applies.
+    } else if known && push_omp_job_result_event(obj, session_id, line_offset, raw_line, events) {
+        // A background job's last frame settles its call's result.
     } else if known {
         if obj.r#type.as_deref() == Some("model_change") {
             let mut first_raw_line = true;
@@ -5614,6 +5620,69 @@ fn push_omp_tool_start_event(
             ..ItemFacts::intent(non_blank("intent").as_deref())
         };
     }
+    true
+}
+
+/// OMP 19.4.9 writes `{type:"custom", customType:"job_result",
+/// data:{toolCallId, toolName, result:{content, details, isError}}}` when a
+/// call that went to the background settles after it returned. The call's own
+/// `toolResult` only says the job started ("Backgrounded early ..."); OMP's
+/// transcript settles the call's card with this frame instead. The row is a
+/// tool result on the same call id, so it replaces the earlier one wherever
+/// results pair by id. Returns false when the record is not a usable result.
+fn push_omp_job_result_event(
+    obj: &RawLine,
+    session_id: &str,
+    line_offset: u64,
+    raw_line: &str,
+    events: &mut Vec<ParsedEvent>,
+) -> bool {
+    if obj.r#type.as_deref() != Some("custom") || obj.custom_type.as_deref() != Some("job_result") {
+        return false;
+    }
+    let Some(data) = obj
+        .data
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok())
+    else {
+        return false;
+    };
+    let non_blank = |key: &str| {
+        data.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let (Some(tool_name), Some(call_id)) = (non_blank("toolName"), non_blank("toolCallId")) else {
+        return false;
+    };
+    let Some(result) = data.get("result").filter(|result| result.is_object()) else {
+        return false;
+    };
+    let Some(blocks) = result.get("content").and_then(Value::as_array) else {
+        return false;
+    };
+    let is_error = result.get("isError").and_then(Value::as_bool) == Some(true);
+    let output = pi_tool_result_output(blocks.clone(), is_error);
+    let mut first_raw_line = true;
+    push_pi_event(
+        obj,
+        session_id,
+        pi_timestamp(obj),
+        line_offset,
+        raw_line,
+        &mut first_raw_line,
+        "",
+        Role::Tool,
+        None,
+        Some(tool_name),
+        None,
+        Some(output),
+        Some(call_id),
+        "pi_job_result",
+        events,
+    );
     true
 }
 

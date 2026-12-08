@@ -1597,6 +1597,10 @@
       "classification": "transcript:tool_call_provisional (engine push_omp_tool_start_event; replaced by the final message's call)",
       "keys": []
      },
+     "job_result": {
+      "classification": "transcript:tool_result_final (engine push_omp_job_result_event; a background job's last frame replaces the call's 'Backgrounded' result on the same call id)",
+      "keys": []
+     },
      "user_todo_edit": {
       "classification": "fact:session.checklist (live todo snapshot, data.phases)",
       "keys": []
