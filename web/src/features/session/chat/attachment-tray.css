@@ -17,6 +17,21 @@
   background: var(--color-surface-2, #f3f3f3);
 }
 
+.session-chat-attachment-tray__open {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+.session-chat-attachment-tray__open:focus-visible {
+  outline: 2px solid var(--color-brand-accent, #d4b87a);
+  outline-offset: -2px;
+}
+
 .session-chat-attachment-tray__thumb {
   width: 100%;
   height: 100%;

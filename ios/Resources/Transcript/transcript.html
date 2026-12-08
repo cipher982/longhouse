@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-A8s8rmFZywhiau2dMTsRyEmRyazn1CewFRMM8/wQbqA='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-iqnOZdiUmMTSdWjLES+GagVAaDOMqfC5+5ShqxxECno='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -873,6 +873,12 @@ summary::-webkit-details-marker {
   justify-content: flex-end;
   margin-bottom: 4px;
 }
+/* `pointer`, not `zoom-in`: iOS WebKit sends a tap on a plain element to a
+   document click listener only when the element shows a pointer cursor. */
+.attached-thumb,
+.media-item {
+  cursor: pointer;
+}
 .attached-thumb img {
   display: block;
   max-width: 140px;
@@ -1338,6 +1344,38 @@ summary:has(> .run-dot) {
 .plan-step--failed .plan-title {
   color: var(--diff-remove);
 }
+
+/* An image opened full screen (delegates.ts openImage). */
+.image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  background: rgb(0 0 0 / 0.92);
+  cursor: pointer;
+}
+.image-lightbox__image {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+.image-lightbox__close {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  width: 40px;
+  height: 40px;
+  border: 1px solid rgb(255 255 255 / 0.3);
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.6);
+  color: #fff;
+  font-size: 24px;
+  line-height: 1;
+}
   </style>
 </head>
 <body>
@@ -1360,9 +1398,52 @@ summary:has(> .run-dot) {
 		if (fallback === "media") image.replaceWith(placeholder("media-placeholder", "Media unavailable"));
 		else if (fallback === "attachment") (image.parentElement ?? image).replaceWith(placeholder("attached-chip", "Image expired"));
 	}
+	function openImage(thumb) {
+		const image = thumb.querySelector("img");
+		if (!(image instanceof HTMLImageElement) || !image.src) return false;
+		closeImage();
+		const overlay = document.createElement("div");
+		overlay.className = "image-lightbox";
+		overlay.setAttribute("role", "dialog");
+		overlay.setAttribute("aria-modal", "true");
+		overlay.setAttribute("aria-label", image.alt || "Image");
+		overlay.setAttribute("data-testid", "image-lightbox");
+		const full = document.createElement("img");
+		full.className = "image-lightbox__image";
+		full.alt = image.alt || "Image";
+		const href = thumb instanceof HTMLAnchorElement ? thumb.href : "";
+		const shown = image.currentSrc || image.src;
+		full.src = href && href !== shown ? href : shown;
+		full.addEventListener("error", () => {
+			if (full.src !== shown) full.src = shown;
+		});
+		const close = document.createElement("button");
+		close.type = "button";
+		close.className = "image-lightbox__close";
+		close.setAttribute("aria-label", "Close image");
+		close.textContent = "×";
+		overlay.append(full, close);
+		document.body.append(overlay);
+		return true;
+	}
+	function closeImage() {
+		const open = document.querySelectorAll(".image-lightbox");
+		open.forEach((overlay) => overlay.remove());
+		return open.length > 0;
+	}
 	function clicked(event) {
 		const target = event.target;
 		if (!(target instanceof Element)) return;
+		if (target.closest(".image-lightbox")) {
+			event.preventDefault();
+			closeImage();
+			return;
+		}
+		const thumb = target.closest(".attached-thumb, .media-item");
+		if (thumb && openImage(thumb)) {
+			event.preventDefault();
+			return;
+		}
 		const earlier = target.closest(".passive-earlier-btn");
 		if (earlier) {
 			const hidden = earlier.nextElementSibling;
@@ -1373,6 +1454,9 @@ summary:has(> .run-dot) {
 	function installDocumentDelegates(doc = document) {
 		doc.addEventListener("error", imageFailed, true);
 		doc.addEventListener("click", clicked);
+		doc.addEventListener("keydown", (event) => {
+			if (event.key === "Escape" && closeImage()) event.preventDefault();
+		});
 	}
 	//#endregion
 	//#region src/embeds/ios-transcript/escape.ts

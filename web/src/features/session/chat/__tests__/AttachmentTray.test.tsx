@@ -69,3 +69,22 @@ describe("AttachmentTray", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("too big");
   });
 });
+
+describe("AttachmentTray full-screen preview", () => {
+  it("opens a draft image full screen and leaves the draft alone", () => {
+    render(
+      <>
+        <textarea aria-label="Message" defaultValue="half a thought" />
+        <AttachmentTray attachments={[attach("1")]} onAddFiles={vi.fn()} onRemove={vi.fn()} />
+      </>,
+    );
+    const textarea = screen.getByLabelText("Message") as HTMLTextAreaElement;
+    textarea.focus();
+    fireEvent.click(screen.getByLabelText("View 1.png"));
+    const lightbox = screen.getByTestId("image-lightbox");
+    expect(lightbox.querySelector("img")?.getAttribute("src")).toBe("blob://1");
+    fireEvent.click(lightbox);
+    expect(screen.queryByTestId("image-lightbox")).toBeNull();
+    expect(textarea.value).toBe("half a thought");
+  });
+});

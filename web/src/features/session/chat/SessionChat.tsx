@@ -58,6 +58,7 @@ import {
 import { useComposerAttachments } from "./useComposerAttachments";
 import { Button } from "@/shared/ui";
 import { AttachmentTray } from "./AttachmentTray";
+import { rememberSendPreviews, sendPreviewUrls } from "./sendPreviews";
 import { isSessionClosed, sessionHasFailedRun } from "@/shared/session/sessionRuntime";
 import { copyToClipboard } from "@/shared/lib/clipboard";
 import { ManagedLaunchHintCard } from "../ManagedLaunchHintCard";
@@ -1734,6 +1735,11 @@ export function SessionChat({
       // caller puts the draft back.
       const isNewSend = !options.existingClientRequestId;
       const sentAt = new Date().toISOString();
+      // The row draws the images from these bytes in the frame it appears.
+      rememberSendPreviews(
+        clientRequestId,
+        attachments.map((attachment) => attachment.blob),
+      );
       const pendingFields = {
         text: message,
         clientRequestId,
@@ -2935,10 +2941,12 @@ export function SessionChat({
       }
       const key = `receipt:${clientRequestId ?? row.live_input_id ?? row.id ?? "unknown"}`;
       const turnState = row.turn?.state;
-      const attachments = (row.attachments ?? []).map((attachment) => ({
+      const previews = sendPreviewUrls(session.id, clientRequestId, row.attachments?.length ?? 0);
+      const attachments = (row.attachments ?? []).map((attachment, index) => ({
         filename: attachment.filename,
         mimeType: attachment.mime_type,
         byteSize: attachment.byte_size,
+        previewUrl: previews[index],
       }));
       const origin =
         row.origin === "wake" || row.origin === "longhouse"
@@ -3080,14 +3088,24 @@ export function SessionChat({
     for (const pending of pendingManagedLocalInputs) {
       const key = `pending:${pending.clientRequestId}`;
       const receipt = receiptFor(pending.clientRequestId);
+      // A send restored from storage after a reload brings its bytes back.
+      rememberSendPreviews(
+        pending.clientRequestId,
+        pending.attachments.map((attachment) => attachment.blob),
+      );
+      const summaries =
+        pending.attachmentSummaries ??
+        summarizeInputAttachments(pending.attachments);
+      const previews = sendPreviewUrls(session.id, pending.clientRequestId, summaries.length);
       const base = {
         key,
         clientRequestId: pending.clientRequestId,
         sentAt: pending.sentAt,
         text: pending.text,
-        attachments:
-          pending.attachmentSummaries ??
-          summarizeInputAttachments(pending.attachments),
+        attachments: summaries.map((summary, index) => ({
+          ...summary,
+          previewUrl: previews[index],
+        })),
         warning: pending.legacyModelMissing ? LEGACY_MODEL_WARNING : null,
       };
       // The intent the server applied (`steer` when an `auto` entered a

@@ -2289,6 +2289,9 @@ button.timeline-pane__status-chip:hover {
   background: rgba(12, 10, 8, 0.72);
   transition: border-color 120ms ease, transform 120ms ease;
 }
+.tl-media__item {
+  cursor: zoom-in;
+}
 .tl-media__item:hover {
   border-color: rgba(212, 184, 122, 0.42);
   transform: translateY(-1px);

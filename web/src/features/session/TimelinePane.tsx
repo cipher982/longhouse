@@ -86,7 +86,9 @@ import { PlanStepList } from "./SessionChecklistStrip";
 import { planFromToolInput } from "@/shared/session/model/planSteps";
 import { MarkdownBody } from "./MarkdownBody";
 import { PlainTextBody } from "./PlainTextBody";
-import { OUTBOX_STATE_LABEL, OutboxRow, type OutboxEntry } from "./OutboxRow";
+import { OUTBOX_STATE_LABEL, OutboxRow, type OutboxAttachmentSummary, type OutboxEntry } from "./OutboxRow";
+import { localSendPreviews } from "./chat/sendPreviews";
+import { opensFullScreen, useImageLightbox } from "@/shared/ui/ImageLightbox";
 import { matchSendsToTranscript, type SendForMatch } from "./chat/unrecordedInputs";
 import { hasLiteBodies, useFullToolInteraction, useToolBodyPrefetch } from "./liteBodies";
 import type { AgentEvent, AgentEventMediaRef, AgentEventTurnEnd } from "@/shared/api/agents";
@@ -429,6 +431,7 @@ function MediaStrip({
   // A preview that cannot load is a state the row has to show, not a broken
   // image glyph. Keyed per rendering, so a re-render retries once.
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const { open, lightbox } = useImageLightbox();
   if (mediaRefs.length === 0) return null;
   return (
     <div className={`tl-media tl-media--${variant}`} data-testid="session-event-media">
@@ -452,6 +455,7 @@ function MediaStrip({
             href={ref.blob_url}
             target="_blank"
             rel="noreferrer noopener"
+            {...opensFullScreen(open, ref.blob_url, `Session media ${ref.sha256.slice(0, 12)}`)}
           >
             <img
               className="tl-media__image"
@@ -468,6 +472,7 @@ function MediaStrip({
           </a>
         );
       })}
+      {lightbox}
     </div>
   );
 }
@@ -579,8 +584,9 @@ function turnEndForGroup(group: ActivityGroup): AgentEventTurnEnd | null | undef
   return null;
 }
 
-function AttachedImages({ urls, count }: { urls: string[]; count: number }) {
+function AttachedImages({ urls, count }: { urls: readonly string[]; count: number }) {
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const { open, lightbox } = useImageLightbox();
   const live = urls.filter((url) => !failed.has(url));
   if (live.length === 0) {
     return (
@@ -592,7 +598,14 @@ function AttachedImages({ urls, count }: { urls: string[]; count: number }) {
   return (
     <div className="tl-media tl-media--message" data-testid="session-attached-thumbs">
       {live.map((url) => (
-        <a key={url} className="tl-media__item" href={url} target="_blank" rel="noreferrer noopener">
+        <a
+          key={url}
+          className="tl-media__item"
+          href={url}
+          target="_blank"
+          rel="noreferrer noopener"
+          {...opensFullScreen(open, url, "Attached image")}
+        >
           <img
             className="tl-media__image"
             src={url}
@@ -603,6 +616,52 @@ function AttachedImages({ urls, count }: { urls: string[]; count: number }) {
           />
         </a>
       ))}
+      {lightbox}
+    </div>
+  );
+}
+
+/**
+ * The images of a send the transcript has not echoed yet, drawn the way the
+ * echo will draw them: from this page's own bytes while it has them, else
+ * from the server's copy of the upload. An image with no URL, or one that
+ * will not load, falls back to its name.
+ */
+function SendAttachments({ attachments }: { attachments: readonly OutboxAttachmentSummary[] }) {
+  const [failed, setFailed] = useState<ReadonlySet<number>>(() => new Set());
+  const { open, lightbox } = useImageLightbox();
+  return (
+    <div className="tl-media tl-media--message tl-msg__outbox-attachments" aria-label="Attachments" data-testid="session-outbox-attachments">
+      {attachments.map((attachment, index) => {
+        const url = attachment.previewUrl;
+        const key = `${index}:${attachment.filename}:${attachment.byteSize ?? ""}`;
+        if (!url || failed.has(index)) {
+          return (
+            <span key={key} className="tl-msg__outbox-attachment-name">
+              {attachment.filename}
+            </span>
+          );
+        }
+        return (
+          <a
+            key={key}
+            className="tl-media__item"
+            href={url}
+            target="_blank"
+            rel="noreferrer noopener"
+            {...opensFullScreen(open, url, attachment.filename || "Attached image")}
+          >
+            <img
+              className="tl-media__image"
+              src={url}
+              alt={attachment.filename || "Attached image"}
+              decoding="async"
+              onError={() => setFailed((prev) => new Set(prev).add(index))}
+            />
+          </a>
+        );
+      })}
+      {lightbox}
     </div>
   );
 }
@@ -639,7 +698,14 @@ const MessageRow = memo(function MessageRow({
   // gives the row a durable media copy; Longhouse's upload link is then the
   // same image a second time, so it is drawn only when no media copy exists.
   const hasMediaCopy = mediaRefs.some((ref) => ref.media_state === "present");
-  const attachmentUrls = (isUser && !hasMediaCopy && event.input_origin?.attachment_urls) || [];
+  const servedAttachmentUrls = (isUser && !hasMediaCopy && event.input_origin?.attachment_urls) || [];
+  // This page's own send: keep drawing the bytes it already showed, so the
+  // picture does not blank and reload when the echo replaces the send row.
+  const localAttachmentUrls = localSendPreviews(event.input_origin?.client_request_id);
+  const attachmentUrls =
+    servedAttachmentUrls.length > 0 && localAttachmentUrls && localAttachmentUrls.length >= servedAttachmentUrls.length
+      ? localAttachmentUrls.slice(0, servedAttachmentUrls.length)
+      : servedAttachmentUrls;
   const basePreview = split && split.imageCount > 0 ? split.text.trim() : getTimelineMessagePreview(event);
   const showsImages = mediaRefs.length > 0 || attachmentUrls.length > 0;
   const preview = isUser && showsImages ? withoutImageTokenLines(basePreview) : basePreview;
@@ -720,13 +786,7 @@ const MessageRow = memo(function MessageRow({
           <AttachedImages urls={attachmentUrls} count={Math.max(split?.imageCount ?? 0, attachmentUrls.length)} />
         ) : null}
         {send?.attachments && send.attachments.length > 0 ? (
-          <div className="tl-msg__outbox-attachments" aria-label="Attachments">
-            {send.attachments.map((attachment) => (
-              <span key={`${attachment.filename}:${attachment.byteSize ?? ""}`}>
-                {attachment.filename}
-              </span>
-            ))}
-          </div>
+          <SendAttachments attachments={send.attachments} />
         ) : null}
         <MediaStrip mediaRefs={mediaRefs} />
         {isLong ? (

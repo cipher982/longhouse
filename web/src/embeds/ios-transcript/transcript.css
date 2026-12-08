@@ -866,6 +866,12 @@ summary::-webkit-details-marker {
   justify-content: flex-end;
   margin-bottom: 4px;
 }
+/* `pointer`, not `zoom-in`: iOS WebKit sends a tap on a plain element to a
+   document click listener only when the element shows a pointer cursor. */
+.attached-thumb,
+.media-item {
+  cursor: pointer;
+}
 .attached-thumb img {
   display: block;
   max-width: 140px;
@@ -1330,4 +1336,36 @@ summary:has(> .run-dot) {
 }
 .plan-step--failed .plan-title {
   color: var(--diff-remove);
+}
+
+/* An image opened full screen (delegates.ts openImage). */
+.image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  background: rgb(0 0 0 / 0.92);
+  cursor: pointer;
+}
+.image-lightbox__image {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+.image-lightbox__close {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  width: 40px;
+  height: 40px;
+  border: 1px solid rgb(255 255 255 / 0.3);
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.6);
+  color: #fff;
+  font-size: 24px;
+  line-height: 1;
 }

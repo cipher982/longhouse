@@ -25,9 +25,59 @@ function imageFailed(event: Event): void {
   }
 }
 
+/// Any image the transcript draws (a sent attachment, one still sending, tool
+/// or message media) opens full screen in the document itself: the app pane
+/// cannot follow the thumbnail's link (Safari could not authenticate it), and
+/// the bytes are already loaded here. A tap anywhere closes it.
+function openImage(thumb: Element): boolean {
+  const image = thumb.querySelector("img");
+  if (!(image instanceof HTMLImageElement) || !image.src) return false;
+  closeImage();
+  const overlay = document.createElement("div");
+  overlay.className = "image-lightbox";
+  overlay.setAttribute("role", "dialog");
+  overlay.setAttribute("aria-modal", "true");
+  overlay.setAttribute("aria-label", image.alt || "Image");
+  overlay.setAttribute("data-testid", "image-lightbox");
+  const full = document.createElement("img");
+  full.className = "image-lightbox__image";
+  full.alt = image.alt || "Image";
+  // The original where the row links one (media), else the picture shown.
+  const href = thumb instanceof HTMLAnchorElement ? thumb.href : "";
+  const shown = image.currentSrc || image.src;
+  full.src = href && href !== shown ? href : shown;
+  full.addEventListener("error", () => {
+    if (full.src !== shown) full.src = shown;
+  });
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "image-lightbox__close";
+  close.setAttribute("aria-label", "Close image");
+  close.textContent = "\u00d7";
+  overlay.append(full, close);
+  document.body.append(overlay);
+  return true;
+}
+
+function closeImage(): boolean {
+  const open = document.querySelectorAll(".image-lightbox");
+  open.forEach((overlay) => overlay.remove());
+  return open.length > 0;
+}
+
 function clicked(event: Event): void {
   const target = event.target;
   if (!(target instanceof Element)) return;
+  if (target.closest(".image-lightbox")) {
+    event.preventDefault();
+    closeImage();
+    return;
+  }
+  const thumb = target.closest(".attached-thumb, .media-item");
+  if (thumb && openImage(thumb)) {
+    event.preventDefault();
+    return;
+  }
   const earlier = target.closest(".passive-earlier-btn");
   if (earlier) {
     const hidden = earlier.nextElementSibling;
@@ -41,4 +91,7 @@ function clicked(event: Event): void {
 export function installDocumentDelegates(doc: Document = document): void {
   doc.addEventListener("error", imageFailed, true);
   doc.addEventListener("click", clicked);
+  doc.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && closeImage()) event.preventDefault();
+  });
 }

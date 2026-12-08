@@ -150,3 +150,66 @@ describe("the generated document's Content-Security-Policy", () => {
     expect(html).not.toMatch(/\son[a-z]+="/);
   });
 });
+
+describe("images open full screen", () => {
+  const lightbox = () => document.querySelector<HTMLElement>(".image-lightbox");
+
+  it("opens a sent attachment's thumbnail and closes on tap", () => {
+    render({
+      items: [
+        { id: "u", kind: "message", role: "user", body: "see", attachmentThumbs: ["https://host.example/api/attachment/x"] },
+      ],
+    });
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    root().querySelector(".attached-thumb img")!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(lightbox()?.querySelector("img")?.getAttribute("src")).toBe("https://host.example/api/attachment/x");
+    lightbox()!.click();
+    expect(lightbox()).toBeNull();
+  });
+
+  it("opens media at its original, not the preview", () => {
+    render({
+      items: [
+        {
+          id: "m",
+          kind: "message",
+          role: "assistant",
+          body: "",
+          media: [
+            {
+              sha256: "c".repeat(64),
+              url: "https://host.example/api/media/c/thumb",
+              blobUrl: "https://host.example/api/media/c/blob",
+              mediaState: "present",
+            },
+          ],
+        },
+      ],
+    });
+    root().querySelector<HTMLElement>(".media-item img")!.click();
+    expect(lightbox()?.querySelector("img")?.getAttribute("src")).toBe("https://host.example/api/media/c/blob");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(lightbox()).toBeNull();
+  });
+
+  it("opens an image that is still sending", () => {
+    const dataUrl = "data:image/png;base64,iVBORw0KGgo=";
+    render({
+      items: [
+        {
+          id: "s",
+          kind: "submitted",
+          role: "user",
+          body: "look",
+          status: "sending",
+          attachments: [{ filename: "a.png", thumbDataUrl: dataUrl }],
+        },
+      ],
+    });
+    root().querySelector<HTMLElement>(".attached-thumb img")!.click();
+    expect(lightbox()?.querySelector("img")?.getAttribute("src")).toBe(dataUrl);
+    lightbox()!.querySelector<HTMLButtonElement>(".image-lightbox__close")!.click();
+    expect(lightbox()).toBeNull();
+  });
+});

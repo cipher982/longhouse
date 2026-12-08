@@ -32,6 +32,8 @@ export interface OutboxAttachmentSummary {
   filename: string;
   mimeType?: string | null;
   byteSize?: number | null;
+  /** Where the row draws the image: this page's bytes, else the server's copy. */
+  previewUrl?: string | null;
 }
 
 export interface OutboxEntryAction {

@@ -1,5 +1,7 @@
 import { useRef } from "react";
 
+import { useImageLightbox } from "@/shared/ui/ImageLightbox";
+
 import { COMPOSER_ATTACHMENT_LIMITS, type ComposerAttachment } from "./useComposerAttachments";
 import "./attachment-tray.css";
 
@@ -34,6 +36,7 @@ export function AttachmentTray({
   showThumbs = true,
 }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const { open, lightbox } = useImageLightbox();
   const slotsLeft = COMPOSER_ATTACHMENT_LIMITS.maxAttachments - attachments.length;
   const canAdd = showAdd && !disabled && !addDisabled && slotsLeft > 0;
 
@@ -44,7 +47,15 @@ export function AttachmentTray({
     >
       {(showThumbs ? attachments : []).map((a) => (
         <div key={a.clientId} className="session-chat-attachment-tray__item">
-          <img src={a.previewUrl} alt={a.filename} className="session-chat-attachment-tray__thumb" />
+          <button
+            type="button"
+            className="session-chat-attachment-tray__open"
+            onClick={() => open(a.previewUrl, a.filename)}
+            aria-label={`View ${a.filename}`}
+            data-testid="attachment-tray-open"
+          >
+            <img src={a.previewUrl} alt={a.filename} className="session-chat-attachment-tray__thumb" />
+          </button>
           <button
             type="button"
             className="session-chat-attachment-tray__remove"
@@ -78,6 +89,7 @@ export function AttachmentTray({
           e.target.value = "";
         }}
       />
+      {lightbox}
       {showThumbs && error ? (
         <div
           className="session-chat-attachment-tray__error"

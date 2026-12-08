@@ -228,6 +228,11 @@ interface Scenario {
   push?: "push" | "lost" | "none";
   /** The same words were typed in the terminal a few seconds before the send. */
   repeatOfTypedRow?: boolean;
+  /**
+   * The send carries one image: attached in the composer, opened full screen
+   * while typing, then followed as a thumbnail from the send row to the echo.
+   */
+  image?: boolean;
 }
 
 // Rows a pushed delta carries, as the server's PROJECTION_DELTA_WINDOW.
@@ -243,6 +248,10 @@ class Harness {
   state: ServerState = { receipt: null, projectionHasUserRow: false };
   clientRequestId: string | null = null;
   postedAt = 0;
+  image = false;
+  imageBytes: Buffer | null = null;
+  /** What the image checks saw, outside the per-frame measurement. */
+  imageChecks: Check[] = [];
   nextEventId = 990_000;
   log: Array<{ t: number; what: string }> = [];
   requested: string[] = [];
@@ -309,6 +318,20 @@ class Harness {
         this.postedAt = Date.now();
         this.note(`POST answered (${scenario.postStatus})`);
         return this.json(route, answer.body);
+      }
+      if (p === `/api/sessions/${this.sessionId}/inputs-multipart` && method === "POST") {
+        const form = route.request().postDataBuffer()?.toString("latin1") ?? "";
+        const crid = /name="client_request_id"\r\n\r\n([^\r\n]+)/.exec(form)?.[1] ?? "missing";
+        this.clientRequestId = crid;
+        const answer = postAnswer(crid, scenario.postStatus, this.image ? [{ filename: "qa.webp", mime_type: "image/webp", byte_size: 1024 }] : []);
+        this.state.receipt = answer.receipt;
+        this.postedAt = Date.now();
+        this.note(`POST multipart answered (${scenario.postStatus})`);
+        return this.json(route, answer.body);
+      }
+      if (p.startsWith(`/api/sessions/${this.sessionId}/input-attachments/`)) {
+        this.note("GET server copy of the attachment");
+        return route.fulfill({ status: 200, contentType: "image/png", body: this.imageBytes ?? Buffer.alloc(0) });
       }
       if (p === `/api/sessions/${this.sessionId}/inputs`) {
         const wanted = url.searchParams.get("client_request_id");
@@ -383,7 +406,15 @@ class Harness {
     const event = makeEvent(id, "user", ts, {
       content_text: MESSAGE,
       ...(withOrigin
-        ? { input_origin: { authored_via: "longhouse", origin: "user", client_request_id: this.clientRequestId, session_input_id: null } }
+        ? {
+            input_origin: {
+              authored_via: "longhouse",
+              origin: "user",
+              client_request_id: this.clientRequestId,
+              session_input_id: null,
+              ...(this.image ? { attachment_urls: [`/api/sessions/${this.sessionId}/input-attachments/${this.clientRequestId}/0`] } : {}),
+            },
+          }
         : {}),
     } as never);
     (event as { cursor?: string }).cursor = `c-${id}`;
@@ -417,6 +448,51 @@ class Harness {
     }, this.fetchLatencyMs);
   }
 
+  /** Attach one image in the composer and open it full screen while typing. */
+  async attachImage(outDir: string, name: string) {
+    const b64 = await this.page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 640;
+      canvas.height = 400;
+      const g = canvas.getContext("2d")!;
+      g.fillStyle = "#e07a2f";
+      g.fillRect(0, 0, 640, 400);
+      g.fillStyle = "#fff";
+      g.font = "bold 64px sans-serif";
+      g.fillText("QA image", 170, 220);
+      return canvas.toDataURL("image/png").split(",")[1];
+    });
+    this.imageBytes = Buffer.from(b64, "base64");
+    const box = this.page.locator(".session-chat-composer textarea");
+    await box.fill("half typed");
+    await this.page.locator('input[type="file"]').first().setInputFiles({ name: "qa.png", mimeType: "image/png", buffer: this.imageBytes });
+    const open = this.page.locator('[data-testid="attachment-tray-open"]').first();
+    await open.waitFor({ state: "visible", timeout: 10_000 });
+    await open.click();
+    const lightbox = this.page.locator('[data-testid="image-lightbox"]');
+    const opened = await shownFullScreen(this.page);
+    await this.page.screenshot({ path: path.join(outDir, `${name}-draft-lightbox.png`) });
+    await this.page.keyboard.press("Escape");
+    const closed = await lightbox.waitFor({ state: "detached", timeout: 3_000 }).then(() => true, () => false);
+    const draftKept = (await box.inputValue()) === "half typed";
+    this.imageChecks.push(
+      le("draft opens full screen", opened ? 0 : 1, 0, "bool"),
+      le("Escape closes it", closed ? 0 : 1, 0, "bool"),
+      le("draft text kept", draftKept ? 0 : 1, 0, "bool"),
+    );
+  }
+
+  /** Which images the rows showing the token draw, and where from. */
+  async thumbs(): Promise<Array<{ kind: string; srcs: string[] }>> {
+    return this.page.evaluate((token) =>
+      Array.from(document.querySelectorAll(".timeline-pane__rows > *"))
+        .filter((el) => (el.textContent || "").includes(token))
+        .map((el) => ({
+          kind: el.matches("[data-testid=session-outbox-row]") ? "outbox" : "transcript",
+          srcs: Array.from(el.querySelectorAll("img")).map((img) => (img as HTMLImageElement).complete && (img as HTMLImageElement).naturalWidth > 0 ? img.getAttribute("src") ?? "" : `unloaded:${img.getAttribute("src")}`),
+        })), TOKEN);
+  }
+
   async send() {
     await this.page.locator(".session-chat-composer textarea").fill(MESSAGE);
     await this.page.evaluate((t) => (window as unknown as { __handoff: { start: (t: string) => void } }).__handoff.start(t), TOKEN);
@@ -432,7 +508,36 @@ class Harness {
   }
 }
 
-function postAnswer(clientRequestId: string, status: "delivered" | "delivering") {
+/** The full-screen viewer is open and its picture has loaded and has a size on screen. */
+async function shownFullScreen(page: Page): Promise<boolean> {
+  return page
+    .waitForFunction(
+      () => {
+        const img = document.querySelector('[data-testid="image-lightbox"] img') as HTMLImageElement | null;
+        if (!img || !img.complete || img.naturalWidth === 0) return false;
+        const box = img.getBoundingClientRect();
+        return box.width > 100 && box.height > 100 && getComputedStyle(img).visibility !== "hidden";
+      },
+      undefined,
+      { timeout: 3_000 },
+    )
+    .then(() => true, async () => {
+      const seen = await page.evaluate(() => {
+        const img = document.querySelector('[data-testid="image-lightbox"] img') as HTMLImageElement | null;
+        if (!img) return "no lightbox image";
+        const box = img.getBoundingClientRect();
+        return `src=${img.getAttribute("src")} complete=${img.complete} natural=${img.naturalWidth}x${img.naturalHeight} box=${Math.round(box.width)}x${Math.round(box.height)} opacity=${getComputedStyle(img).opacity}`;
+      });
+      console.error(`[image] lightbox picture not shown: ${seen}`);
+      return false;
+    });
+}
+
+function postAnswer(
+  clientRequestId: string,
+  status: "delivered" | "delivering",
+  attachments: Array<Record<string, unknown>> = [],
+) {
   const receipt: Record<string, unknown> = {
     id: null,
     live_input_id: "live-input-1",
@@ -446,7 +551,7 @@ function postAnswer(clientRequestId: string, status: "delivered" | "delivering")
     delivery_status: status,
     last_error: null,
     created_at: new Date().toISOString(),
-    attachments: [],
+    attachments,
     turn: null,
   };
   return {
@@ -537,6 +642,18 @@ const named: Scenario[] = [
     ingestOrigin: true,
     fetchLatencyMs: 150,
     push: "lost",
+  },
+  {
+    name: "image_send",
+    about:
+      "A send with one image: the draft thumbnail opens full screen mid-typing; the send row draws the picture at once, and the echo keeps the same bytes instead of reloading them.",
+    postStatus: "delivered",
+    linkAt: 300,
+    thinkingAt: 400,
+    ingestAt: 1600,
+    ingestOrigin: true,
+    fetchLatencyMs: 150,
+    image: true,
   },
 ];
 
@@ -639,7 +756,9 @@ try {
     const h = new Harness();
     try {
       h.fetchLatencyMs = scenario.fetchLatencyMs;
+      h.image = Boolean(scenario.image);
       await h.open(browser, scenario);
+      if (h.image) await h.attachImage(outDir, scenario.name);
       await h.send();
       const deadline = Date.now() + 5_000;
       while (!h.postedAt && Date.now() < deadline) await sleep(5);
@@ -648,6 +767,12 @@ try {
         // A frame of the send before the transcript has it, to look at.
         await sleep(120);
         await h.page.screenshot({ path: path.join(outDir, `${scenario.name}-pending.png`) });
+      }
+      if (h.image) {
+        const pending = await h.thumbs();
+        const row = pending.find((r) => r.kind === "outbox");
+        h.imageChecks.push(le("send row draws image", row?.srcs.some((s) => s.startsWith("blob:")) ? 0 : 1, 0, "bool"));
+        h.note(`send row images: ${JSON.stringify(pending)}`);
       }
       for (const step of steps(scenario)) {
         const wait = h.postedAt + step.at - Date.now();
@@ -658,9 +783,21 @@ try {
       await sleep(3_000);
       const frames = await h.stop();
       await h.page.screenshot({ path: path.join(outDir, `${scenario.name}-final.png`) });
+      if (h.image) {
+        const final = await h.thumbs();
+        h.note(`echo row images: ${JSON.stringify(final)}`);
+        const echo = final.find((r) => r.kind === "transcript");
+        h.imageChecks.push(le("echo keeps local bytes", echo?.srcs.length && echo.srcs.every((s) => s.startsWith("blob:")) ? 0 : 1, 0, "bool"));
+        const thumb = h.page.locator(".timeline-pane__rows .tl-media__item").last();
+        await thumb.click();
+        const opened = await shownFullScreen(h.page);
+        await h.page.screenshot({ path: path.join(outDir, `${scenario.name}-echo-lightbox.png`) });
+        h.imageChecks.push(le("echo opens full screen", opened ? 0 : 1, 0, "bool"));
+        await h.page.keyboard.press("Escape");
+      }
       writeFileSync(path.join(outDir, `frames-${scenario.name}.json`), JSON.stringify(frames));
       const { checks, story } = judge(frames);
-      results.push({ name: scenario.name, about: scenario.about, checks, story, server: h.log });
+      results.push({ name: scenario.name, about: scenario.about, checks: [...checks, ...h.imageChecks], story, server: h.log });
     } catch (error) {
       results.push({ name: scenario.name, about: scenario.about, checks: [], story: [], server: h.log, error: String((error as Error).stack ?? error) });
     } finally {
