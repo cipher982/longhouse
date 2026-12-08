@@ -3,9 +3,6 @@ import { Link, useInRouterContext } from "react-router";
 import type { SessionStateFacts } from "@/shared/api/agents";
 import { useDismiss } from "@/shared/hooks/useDismiss";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
-import { useWallClock } from "@/shared/hooks/useWallClock";
-import { StatusBulb } from "@/shared/instruments/StatusLamp";
-import { delegationEvidenceIsLive } from "@/shared/session/activityEvidence";
 import { formatCompactTokens, formatTurnDuration } from "@/shared/session/model";
 import { parseUTC } from "@/shared/lib/dateUtils";
 
@@ -555,116 +552,5 @@ export function BackgroundTaskRoster({
         </dialog>
       ) : null}
     </div>
-  );
-}
-
-function summarizeAggregateDelegation(
-  delegation: NonNullable<SessionStateFacts["delegation"]>,
-): string {
-  const kinds = delegation.kinds ?? {};
-  const agents =
-    (kinds.subagent ?? 0) +
-    (kinds.agent ?? 0) +
-    (kinds.teammate ?? 0) +
-    (kinds.workflow ?? 0);
-  const commands = (kinds.shell ?? 0) + (kinds.bash ?? 0) + (kinds.command ?? 0);
-  const monitors = Object.entries(kinds).reduce(
-    (sum, [key, value]) => (key.toLowerCase().includes("monitor") ? sum + (value ?? 0) : sum),
-    0,
-  );
-  const parts: string[] = [];
-  if (agents > 0) parts.push(`${agents} ${agents === 1 ? "agent" : "agents"}`);
-  if (commands > 0) parts.push(`${commands} ${commands === 1 ? "command" : "commands"}`);
-  if (monitors > 0) parts.push(`${monitors} ${monitors === 1 ? "monitor" : "monitors"}`);
-  if (parts.length > 0) return parts.join(" · ");
-  const count = delegation.count ?? 0;
-  return `${count} background ${count === 1 ? "task" : "tasks"}`;
-}
-
-function isPhoneWidth(): boolean {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function"
-    ? window.matchMedia("(max-width: 720px)").matches
-    : false;
-}
-
-/**
- * Live floating card anchored at the bottom of the timeline showing active
- * background agents, commands, and monitors without requiring the user to open
- * the composer popover, and without shifting transcript scroll layout.
- */
-export function InlineBackgroundWorkCard({
-  delegation,
-}: {
-  delegation: SessionStateFacts["delegation"] | null | undefined;
-}) {
-  // Open on a wide screen, where it sits beside the transcript's margin. On a
-  // phone the open list covers most of the transcript, so it starts as its
-  // one-line head and opens on a tap.
-  const [expanded, setExpanded] = useState(() => !isPhoneWidth());
-  const listId = useId();
-  const activeItems = useMemo(
-    () => (delegation?.items ?? []).filter((item) => !(item as { internal?: boolean | null }).internal),
-    [delegation?.items],
-  );
-  const aggregateCount = delegation?.count ?? 0;
-  const hasCandidateWork = delegation?.state === "pending" && (activeItems.length > 0 || aggregateCount > 0);
-  const nowMs = useWallClock(hasCandidateWork);
-
-  if (!hasCandidateWork || !delegation || !delegationEvidenceIsLive(delegation, nowMs)) {
-    return null;
-  }
-
-  const hasItems = activeItems.length > 0;
-  const summary = hasItems ? summarizeBackgroundRoster(activeItems, 0) : summarizeAggregateDelegation(delegation);
-  const hasRunningWork = hasItems
-    ? activeItems.some((item) => taskStatusTone(item) === "running")
-    : aggregateCount > 0;
-  const hasFailedWork = hasItems && activeItems.some((item) => taskStatusTone(item) === "failed");
-
-  return (
-    <section
-      className={`tl-bg-work${hasItems && expanded ? " is-expanded" : ""}`}
-      data-testid="session-timeline-background-work"
-      aria-label="Active background work"
-    >
-      {hasItems ? (
-        <button
-          type="button"
-          className="tl-bg-work__head"
-          data-testid="session-timeline-background-work-toggle"
-          aria-expanded={expanded}
-          aria-controls={listId}
-          onClick={() => setExpanded((prev) => !prev)}
-        >
-          {hasFailedWork ? (
-            <span className="session-background-roster__dot session-background-roster__dot--failed" aria-hidden="true" />
-          ) : hasRunningWork ? (
-            <StatusBulb state="working" />
-          ) : (
-            <span className="session-background-roster__dot session-background-roster__dot--waiting" aria-hidden="true" />
-          )}
-          <span className="tl-bg-work__title">{summary}</span>
-          <span className="tl-bg-work__subtitle">running in background</span>
-          <span className={`session-background-roster__chev${expanded ? " is-open" : ""}`} aria-hidden="true">
-            ›
-          </span>
-        </button>
-      ) : (
-        <div className="tl-bg-work__head tl-bg-work__head--static">
-          <StatusBulb state="working" />
-          <span className="tl-bg-work__title">{summary}</span>
-          <span className="tl-bg-work__subtitle">running in background</span>
-        </div>
-      )}
-      {hasItems && expanded ? (
-        <div className="tl-bg-work__body">
-          <BackgroundTaskRosterList
-            id={listId}
-            delegation={delegation}
-            nowMs={nowMs}
-          />
-        </div>
-      ) : null}
-    </section>
   );
 }

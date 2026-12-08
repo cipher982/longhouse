@@ -6,7 +6,6 @@ import { FunnelIcon } from "@/shared/ui/icons";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { ProviderNoticeRow } from "./ProviderNoticeRow";
 import { ReasoningRow } from "./ReasoningRow";
-import { InlineBackgroundWorkCard } from "./BackgroundTaskRoster";
 import { useWallClock } from "@/shared/hooks/useWallClock";
 import { delegationEvidenceIsLive } from "@/shared/session/activityEvidence";
 import {
@@ -2343,13 +2342,6 @@ export const TimelinePane = memo(function TimelinePane({
     return kindAgentCount;
   }, [liveDelegation, delegationClockMs]);
 
-  const hasInlineBackgroundWork = useMemo(() => {
-    if (!foldsWork || !liveDelegation || liveDelegation.state !== "pending") return false;
-    if (!delegationEvidenceIsLive(liveDelegation, delegationClockMs)) return false;
-    const visibleCount = (liveDelegation.items ?? []).filter((item) => !(item as { internal?: boolean | null }).internal).length;
-    return visibleCount > 0 || (liveDelegation.count ?? 0) > 0;
-  }, [foldsWork, liveDelegation, delegationClockMs]);
-
   function renderWork(stretch: WorkStretch, start: number, tail: boolean): ReactNode {
     const selected = stretch.items.some((item) => timelineItemContainsSelection(item, selectedKey));
     const last = stretch.calls[stretch.calls.length - 1];
@@ -2885,17 +2877,10 @@ export const TimelinePane = memo(function TimelinePane({
         )}
         {rail ? <div className="timeline-pane__rail-anchor">{rail}</div> : null}
         </div>
-        {hasInlineBackgroundWork ? (
-          <div className="timeline-pane__bg-work-layer">
-            {/* The pill stacks above the card instead of landing on it. */}
-            {jumpPill}
-            <InlineBackgroundWorkCard delegation={liveDelegation} />
-          </div>
-        ) : null}
         {turnOverlay}
       </div>
 
-      {hasInlineBackgroundWork ? null : jumpPill}
+      {jumpPill}
 
       {dock ? <div ref={dockRef} className="timeline-pane__dock">{dock}</div> : null}
     </div>
