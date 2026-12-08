@@ -295,3 +295,159 @@ def test_a_whole_import_from_first_report_through_sleep_to_done(live_catalog, li
     report(TOTAL_BYTES, SESSIONS, state="current")
     body, machine = read()
     assert body["active"] is False and machine["state"] == "current" and machine["percent"] == 100.0
+
+
+def test_drained_unknown_unit_import_resolves_to_current_and_never_exceeds_found(pinned):
+    """An older engine pinned in state='importing' with zero remaining work and
+    more historical epochs than current files on disk (e.g. rotated files plus
+    multi-session SQLite DBs) must resolve to current and never report
+    sessions_shipped > sessions_found."""
+    at = pinned - timedelta(seconds=20)
+    cinder_like = {
+        "state": "importing",
+        "inventory": {
+            "schema_version": 1,
+            "generation": 10,
+            "content_sha256": "b" * 64,
+            "observed_at": "2026-12-06T10:00:00Z",
+            "scan_duration_ms": 500,
+            "scan_error_count": 0,
+            "source_count": 10_443,
+            "source_bytes": 10_000,
+            "wal_bytes": 0,
+            "footprint_bytes": 10_000,
+            "providers": [
+                {"provider": "claude", "source_count": 8_503, "source_bytes": 7_000, "wal_bytes": 0, "footprint_bytes": 7_000},
+                {"provider": "omp", "source_count": 1_939, "source_bytes": 2_000, "wal_bytes": 0, "footprint_bytes": 2_000},
+                {"provider": "opencode", "source_count": 1, "source_bytes": 1_000, "wal_bytes": 0, "footprint_bytes": 1_000},
+            ],
+        },
+        "progress": {
+            "acknowledged_source_bytes": 7_000,
+            "remaining_source_bytes": 0,
+            "acknowledged_records": 1_837,
+            "remaining_records": 0,
+            "pending_outbox_count": 0,
+            "pending_outbox_bytes": 0,
+            "blocked_source_count": 0,
+            "blocked_bytes": 0,
+            "latest_block_kind": None,
+            "providers": [
+                {
+                    "provider": "claude",
+                    "unit": "bytes",
+                    "inventory_source_count": 8_503,
+                    "inventory_source_bytes": 7_000,
+                    "tracked_source_count": 16_654,
+                    "complete_source_count": 16_654,
+                    "observed_units": 7_000,
+                    "acknowledged_units": 7_000,
+                    "remaining_units": 0,
+                    "exact_total": True,
+                    "inventory_coverage_complete": True,
+                },
+                {
+                    "provider": "omp",
+                    "unit": "unknown",
+                    "inventory_source_count": 1_939,
+                    "inventory_source_bytes": 2_000,
+                    "tracked_source_count": 1_972,
+                    "complete_source_count": 1_972,
+                    "observed_units": 2_000,
+                    "acknowledged_units": 2_000,
+                    "remaining_units": 0,
+                    "exact_total": False,
+                    "inventory_coverage_complete": False,
+                },
+                {
+                    "provider": "opencode",
+                    "unit": "records",
+                    "inventory_source_count": 1,
+                    "inventory_source_bytes": 1_000,
+                    "tracked_source_count": 1_837,
+                    "complete_source_count": 1_837,
+                    "observed_units": 1_837,
+                    "acknowledged_units": 1_837,
+                    "remaining_units": 0,
+                    "exact_total": False,
+                    "inventory_coverage_complete": True,
+                },
+            ],
+        },
+    }
+    res = _status(_row("cinder", at, cinder_like), now=pinned)
+    assert res.state == "current"
+    assert res.sessions_shipped == 20_463
+    assert res.sessions_found == 20_463
+    assert res.sessions_shipped <= res.sessions_found
+    assert res.percent == 100.0
+
+
+def test_active_record_backfill_at_zero_bytes_remaining_caps_percent_below_100(pinned):
+    """When byte providers reach 0 B remaining while SQLite record providers
+    still have work left, state stays running and percent stays below 100."""
+    at = pinned - timedelta(seconds=20)
+    partial_records = {
+        "state": "importing",
+        "inventory": {
+            "schema_version": 1,
+            "generation": 1,
+            "content_sha256": "c" * 64,
+            "observed_at": "2026-12-06T10:00:00Z",
+            "scan_duration_ms": 100,
+            "scan_error_count": 0,
+            "source_count": 11,
+            "source_bytes": 5_000,
+            "wal_bytes": 0,
+            "footprint_bytes": 5_000,
+            "providers": [
+                {"provider": "claude", "source_count": 10, "source_bytes": 4_000, "wal_bytes": 0, "footprint_bytes": 4_000},
+                {"provider": "cursor", "source_count": 1, "source_bytes": 1_000, "wal_bytes": 0, "footprint_bytes": 1_000},
+            ],
+        },
+        "progress": {
+            "acknowledged_source_bytes": 4_000,
+            "remaining_source_bytes": 0,
+            "acknowledged_records": 50,
+            "remaining_records": 50,
+            "pending_outbox_count": 0,
+            "pending_outbox_bytes": 0,
+            "blocked_source_count": 0,
+            "blocked_bytes": 0,
+            "latest_block_kind": None,
+            "providers": [
+                {
+                    "provider": "claude",
+                    "unit": "bytes",
+                    "inventory_source_count": 10,
+                    "inventory_source_bytes": 4_000,
+                    "tracked_source_count": 10,
+                    "complete_source_count": 10,
+                    "observed_units": 4_000,
+                    "acknowledged_units": 4_000,
+                    "remaining_units": 0,
+                    "exact_total": True,
+                    "inventory_coverage_complete": True,
+                },
+                {
+                    "provider": "cursor",
+                    "unit": "records",
+                    "inventory_source_count": 1,
+                    "inventory_source_bytes": 1_000,
+                    "tracked_source_count": 100,
+                    "complete_source_count": 50,
+                    "observed_units": 100,
+                    "acknowledged_units": 50,
+                    "remaining_units": 50,
+                    "exact_total": False,
+                    "inventory_coverage_complete": False,
+                },
+            ],
+        },
+    }
+    res = _status(_row("cinder", at, partial_records), now=pinned)
+    assert res.state == "running"
+    assert res.bytes_remaining == 0
+    assert res.percent == 99.9
+    assert res.sessions_shipped == 60
+    assert res.sessions_found == 110

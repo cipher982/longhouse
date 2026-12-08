@@ -127,4 +127,50 @@ describe("ImportPanel", () => {
     await vi.waitFor(() => expect(api.getImportStatus).toHaveBeenCalled());
     expect(screen.queryByTestId("import-panel")).toBeNull();
   });
+
+  it("says Finishing up instead of 0 B to go and never renders shipped above found", async () => {
+    api.getImportStatus.mockResolvedValue(
+      status([
+        machine({
+          sessions_found: 10_443,
+          sessions_shipped: 20_463,
+          bytes_remaining: 0,
+          percent: 99.9,
+          eta_seconds: null,
+          rate_bytes_per_second: null,
+        }),
+      ]),
+    );
+    renderPanel();
+    const row = await screen.findByTestId("import-machine-cinder");
+    expect(within(row).getByText("10,443 of 10,443 sessions")).toBeInTheDocument();
+    expect(within(row).getByText("Finishing up")).toBeInTheDocument();
+    expect(row).not.toHaveTextContent("0 B to go");
+    expect(row).not.toHaveTextContent("Estimating");
+  });
+
+  it("keeps the timeline quiet during tiny live-turn tail chatter on an already-synced machine", async () => {
+    api.getImportStatus.mockResolvedValue(
+      status([
+        machine({
+          device_id: "cube-ws",
+          machine_name: "cube-ws",
+          bytes_shipped: 1.7 * GB,
+          bytes_total: 1.7 * GB + 84_000,
+          bytes_remaining: 84_000,
+          percent: 99.9,
+          eta_seconds: null,
+          rate_bytes_per_second: null,
+        }),
+      ]),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ImportPanel variant="inline" />
+      </QueryClientProvider>,
+    );
+    await vi.waitFor(() => expect(api.getImportStatus).toHaveBeenCalled());
+    expect(screen.queryByTestId("import-panel")).toBeNull();
+  });
 });

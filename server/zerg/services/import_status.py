@@ -23,6 +23,7 @@ from datetime import timezone
 from typing import Any
 
 from zerg.schemas.history_import import HistoryImportSnapshot
+from zerg.schemas.history_import import effective_history_import_state
 from zerg.schemas.machines import ImportIndexing
 from zerg.schemas.machines import ImportState
 from zerg.schemas.machines import ImportStatusResponse
@@ -77,7 +78,18 @@ def machine_import_status(
 ) -> MachineImportStatus:
     history: HistoryImportSnapshot = item.history_import
     inventory, progress = history.inventory, history.progress
-    shipped_sessions = sum(p.complete_source_count for p in progress.providers) if progress is not None else None
+    if progress is not None and progress.providers:
+        # Match numerator and denominator per provider: tracked epochs can
+        # exceed current files on disk (rotated/deleted files, or many SQLite
+        # sessions inside one DB file), so comparing complete epochs against
+        # raw inventory.source_count produced impossible "20,463 of 10,443" counts.
+        sessions_found = sum(max(p.inventory_source_count, p.tracked_source_count) for p in progress.providers)
+        shipped_sessions = sum(
+            min(p.complete_source_count, max(p.inventory_source_count, p.tracked_source_count)) for p in progress.providers
+        )
+    else:
+        sessions_found = inventory.source_count if inventory is not None else None
+        shipped_sessions = 0 if progress is not None else None
     shipped = progress.acknowledged_source_bytes if progress is not None else None
     remaining = progress.remaining_source_bytes if progress is not None else None
     total = shipped + remaining if shipped is not None and remaining is not None else None
@@ -87,7 +99,7 @@ def machine_import_status(
         rate = rate_tracker.observe(owner_id, item.device_id, reported_at=item.last_heartbeat_at.timestamp(), shipped_bytes=shipped)
     # A machine that stopped reporting is not shipping, whatever its last report said.
     away = item.is_stale or item.is_offline
-    state = _state(history.state, away=away)
+    state = _state(effective_history_import_state(history), away=away)
     if budget_reached and state in {"running", "paused", "backpressured"} and remaining:
         # The Machine Agent holds history once the host stops it at the import
         # budget, and reports that as paused; here the host knows why.
@@ -95,16 +107,25 @@ def machine_import_status(
     if state != "running":
         rate = None
     eta = int(remaining / rate) if rate and rate > 0 and remaining else None
+    raw_percent = round(100.0 * shipped / total, 1) if total else None
+    if state == "current":
+        percent = 100.0 if total else raw_percent
+    elif raw_percent is not None and raw_percent >= 100.0:
+        # Never claim a full 100% bar while an import is still active
+        # (for example, SQLite records or reconciliation still finishing after byte sources reach 0 B).
+        percent = 99.9
+    else:
+        percent = raw_percent
     return MachineImportStatus(
         device_id=item.device_id,
         machine_name=machine_name,
         state=state,
-        sessions_found=inventory.source_count if inventory is not None else None,
+        sessions_found=sessions_found,
         sessions_shipped=shipped_sessions,
         bytes_total=total,
         bytes_shipped=shipped,
         bytes_remaining=remaining,
-        percent=round(100.0 * shipped / total, 1) if total else None,
+        percent=percent,
         rate_bytes_per_second=round(rate, 1) if rate else None,
         eta_seconds=eta,
         last_error=_last_error(item, state),

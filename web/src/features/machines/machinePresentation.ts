@@ -132,7 +132,10 @@ export function historyLine(sync: MachineSync | null | undefined): { text: strin
   }
   if (history.state === "discovering") return { text: "Discovering history", tone: "plain" };
   if (IMPORTING_STATES[history.state]) {
-    return { text: remaining > 0 ? `Importing · ${formatBytes(remaining)} left` : "Importing", tone: "plain" };
+    if (remaining > 0) return { text: `Importing · ${formatBytes(remaining)} left`, tone: "plain" };
+    const remainingRecords = history.remaining_records ?? 0;
+    if (remainingRecords > 0) return { text: `Importing · ${remainingRecords.toLocaleString()} records left`, tone: "plain" };
+    return { text: "Finishing import", tone: "plain" };
   }
   if (history.state === "paused") return { text: "Paused", tone: "plain" };
   if (history.state === "blocked_source") return { text: "Blocked on a source file", tone: "attention" };

@@ -19,6 +19,7 @@ from zerg.catalogd.client import CatalogUnavailable
 from zerg.embedding_space import EMBEDDING_PROJECTOR_ID
 from zerg.provider_contract.internal_sessions import SYNTHETIC_BENCH_PROJECTS
 from zerg.runtime_boot import RUNTIME_BOOT_ID
+from zerg.schemas.history_import import history_import_is_drained
 from zerg.services.agent_heartbeat_health import DEFAULT_MACHINE_HEARTBEAT_STALE_AFTER_SECONDS
 from zerg.services.agent_heartbeat_health import machine_transport_health_from_catalog_rows
 from zerg.services.local_embedder import LocalEmbedderUnavailable
@@ -78,7 +79,7 @@ def _machine_has_active_import_work(summary: object) -> bool:
     indefinitely.
     """
     history = getattr(summary, "history_import", None)
-    if history is None or history.state not in IMPORT_YIELD_STATES:
+    if history is None or history.state not in IMPORT_YIELD_STATES or history_import_is_drained(history):
         return False
     progress = history.progress
     if progress is None:

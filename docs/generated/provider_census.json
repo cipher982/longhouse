@@ -1656,6 +1656,15 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_import_status.py",
+      "providers": [
+        "claude",
+        "cursor",
+        "omp",
+        "opencode"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_input_attachments_support.py",
       "providers": [
         "antigravity",

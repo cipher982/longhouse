@@ -17,6 +17,7 @@ from datetime import timezone
 from typing import Any
 from uuid import UUID
 
+from zerg.schemas.history_import import effective_history_import_state
 from zerg.schemas.machines import MachineActivity
 from zerg.schemas.machines import MachineActivityDay
 from zerg.schemas.machines import MachineHistorySync
@@ -201,7 +202,7 @@ def _sync(item: MachineTransportHealthSummary | None) -> MachineSync | None:
         waiting_uploads=item.spool_pending,
         failed_uploads=item.spool_dead,
         history=MachineHistorySync(
-            state=history.state,
+            state=effective_history_import_state(history),
             source_count=inventory.source_count if inventory is not None else None,
             remaining_bytes=progress.remaining_source_bytes if progress is not None else None,
             remaining_records=progress.remaining_records if progress is not None else None,

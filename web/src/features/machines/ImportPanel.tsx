@@ -4,6 +4,23 @@ import { useImportStatus } from "./useImportStatus";
 import "./ImportPanel.css";
 
 const count = (value: number) => value.toLocaleString();
+const INLINE_LIVE_TAIL_MIN_SHIPPED_BYTES = 10 * 1024 * 1024;
+const INLINE_LIVE_TAIL_MAX_REMAINING_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Ordinary live turns on an already-synced machine briefly leave a few KB
+ * unacknowledged between heartbeats. Keep the Timeline homepage calm during
+ * live chatter; show the inline banner only for real historical backfills.
+ */
+export function isLiveSyncTail(item: MachineImportStatus): boolean {
+  return (
+    item.state === "running" &&
+    item.bytes_shipped != null &&
+    item.bytes_shipped >= INLINE_LIVE_TAIL_MIN_SHIPPED_BYTES &&
+    item.bytes_remaining != null &&
+    item.bytes_remaining < INLINE_LIVE_TAIL_MAX_REMAINING_BYTES
+  );
+}
 
 /** What this machine's import is doing, in one sentence a person can act on or ignore. */
 export function importStateLine(item: MachineImportStatus): string {
@@ -11,6 +28,9 @@ export function importStateLine(item: MachineImportStatus): string {
     case "discovering":
       return `Looking through ${item.machine_name}'s history`;
     case "running": {
+      if (item.bytes_remaining === 0) {
+        return "Finishing up";
+      }
       const left = item.eta_seconds != null ? `${formatEta(item.eta_seconds)} left` : "Estimating the time left";
       return item.bytes_remaining != null ? `${formatBytes(item.bytes_remaining)} to go · ${left}` : left;
     }
@@ -44,7 +64,7 @@ function indexingLine(indexing: ImportIndexing | null | undefined): string | nul
 function MachineImport({ item }: { item: MachineImportStatus }) {
   const percent = item.percent ?? null;
   const found = item.sessions_found;
-  const shipped = item.sessions_shipped;
+  const shipped = found != null && item.sessions_shipped != null ? Math.min(item.sessions_shipped, found) : item.sessions_shipped;
   const label =
     found != null && shipped != null ? `${count(shipped)} of ${count(found)} sessions` : found != null ? `${count(found)} sessions found` : "Counting sessions";
   return (
@@ -79,8 +99,12 @@ export default function ImportPanel({ variant = "page" }: { variant?: "page" | "
   const { data } = useImportStatus();
   if (!data?.active) return null;
   // A spent budget is settled, not in progress: the Machines page says so, the timeline stays quiet.
+  // Live-turn tail chatter on an already-synced machine also stays off the timeline homepage.
   const machines = data.machines.filter(
-    (item) => item.state !== "current" && item.state !== "unknown" && (variant === "page" || item.state !== "limit_reached"),
+    (item) =>
+      item.state !== "current" &&
+      item.state !== "unknown" &&
+      (variant === "page" || (item.state !== "limit_reached" && !isLiveSyncTail(item))),
   );
   if (machines.length === 0) return null;
   // The timeline already says when search is behind; the Machines page does not.

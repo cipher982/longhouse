@@ -168,3 +168,47 @@ class HistoryImportSnapshot(UTCBaseModel):
     @classmethod
     def unavailable(cls) -> HistoryImportSnapshot:
         return cls(state="unavailable")
+
+
+_ACTIVE_IMPORT_STATES = frozenset({"importing", "inventory_ready", "backpressured"})
+
+
+def history_import_is_drained(history: HistoryImportSnapshot) -> bool:
+    """Whether a machine's history import has zero remaining work.
+
+    Returns True for `state == "current"`, and also when an older engine left
+    `state` in an active import state solely because an unrecognized provider
+    progress unit (e.g. `omp`/`pi` before byte-unit support) prevented
+    `inventory_coverage_complete` from sealing, while every provider has zero
+    remaining work and all discovered sources are tracked and complete.
+    """
+    if history.state == "current":
+        return True
+    if history.state not in _ACTIVE_IMPORT_STATES:
+        return False
+    inventory = history.inventory
+    progress = history.progress
+    if inventory is None or inventory.scan_error_count > 0 or progress is None:
+        return False
+    if (
+        progress.remaining_source_bytes > 0
+        or progress.remaining_records > 0
+        or progress.pending_outbox_count > 0
+        or progress.blocked_source_count > 0
+    ):
+        return False
+    for provider in progress.providers:
+        if provider.remaining_units > 0:
+            return False
+        if provider.complete_source_count < provider.tracked_source_count:
+            return False
+        if provider.tracked_source_count < provider.inventory_source_count:
+            return False
+        if not provider.inventory_coverage_complete and provider.unit != "unknown":
+            return False
+    return True
+
+
+def effective_history_import_state(history: HistoryImportSnapshot) -> str:
+    """Canonical history-import state with zero-work unknown-unit drift resolved."""
+    return "current" if history_import_is_drained(history) else history.state
