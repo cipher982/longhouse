@@ -1155,7 +1155,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", action="append", choices=["console", "helm"], help="repeatable; default both")
     parser.add_argument("--no-mutations", dest="mutations", action="store_false", help="unmutated cells only")
     parser.add_argument("--only", action="append", help="mutation name, 'reworded-ready-string' or 'half-speed'; repeatable")
-    parser.add_argument("--no-rerun", dest="rerun", action="store_false", help="judge the first try only (the nightly's raw rate)")
+    parser.add_argument("--no-rerun", dest="rerun", action="store_false", help="judge the first try only (the raw first-try rate)")
     parser.add_argument(
         "--fault-engine",
         type=Path,

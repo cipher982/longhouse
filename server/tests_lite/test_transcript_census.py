@@ -249,6 +249,67 @@ def test_a_new_key_on_a_known_shape_is_reported_until_seeded(tmp_path: Path):
     assert "event_msg/task_complete  +brand_new_field" in result.stdout
 
 
+def test_the_nightly_accepts_a_new_key_on_a_known_shape_and_records_it(tmp_path: Path, monkeypatch):
+    """A vendor adding a field must not hold the nightly red until someone seeds it; the bump records it instead."""
+    widened = tmp_path / "widened.jsonl"
+    widened.write_text(
+        '{"timestamp":"2026-09-03T11:25:31.445Z","type":"event_msg","payload":{"type":"task_complete",'
+        '"turn_id":"t-1","last_agent_message":"ok","started_at":1,"completed_at":2,"duration_ms":18391,'
+        '"time_to_first_token_ms":8662,"brand_new_field":true}}\n'
+    )
+    accepted = tmp_path / "accepted.json"
+    result = subprocess.run(
+        [sys.executable, str(TOOL), "check", "--provider", "codex", "--accept-new-keys", str(accepted), str(widened)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "event_msg/task_complete  +brand_new_field" in result.stdout
+    assert list(json.loads(accepted.read_text())["shapes"]) == ["event_msg/task_complete"]
+
+    from tests_lite.test_transcript_census_families import _tool
+
+    tool = _tool()
+    catalog_dir = tmp_path / "catalog"
+    catalog_dir.mkdir()
+    (catalog_dir / "codex.json").write_text(tool.catalog_path("codex").read_text())
+    monkeypatch.setattr(tool, "CATALOG_DIR", catalog_dir)
+    assert tool.accept("codex", [accepted]) == 0
+    assert "brand_new_field" in tool.catalog_row(tool.load_catalog("codex"), "event_msg/task_complete")["keys"]
+    assert not tool.widened(tool.load_catalog("codex"), tool.census([widened], "codex"))
+
+
+def test_accepting_new_keys_never_hides_an_unclassified_shape_or_a_dropped_required_key(tmp_path: Path):
+    novel = tmp_path / "novel.jsonl"
+    novel.write_text('{"type":"system","subtype":"brand_new_thing","timestamp":"2026-09-03T00:00:00Z","version":"9.9.9"}\n')
+    renamed = tmp_path / "renamed.jsonl"
+    renamed.write_text(
+        '{"type":"system","subtype":"turn_duration","duration":129299,"messageCount":898,'
+        '"timestamp":"2026-09-03T14:20:39.100Z","version":"9.9.9","uuid":"u","sessionId":"s","cwd":"/","gitBranch":"main"}\n'
+    )
+    for path in (novel, renamed):
+        accepted = tmp_path / f"{path.stem}.accepted.json"
+        result = subprocess.run(
+            [sys.executable, str(TOOL), "check", "--provider", "claude", "--accept-new-keys", str(accepted), str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 1, result.stdout
+        assert "system/brand_new_thing" not in json.loads(accepted.read_text())["shapes"]
+
+
+def test_accept_refuses_a_shape_the_catalog_does_not_classify(tmp_path: Path):
+    forged = tmp_path / "forged.json"
+    forged.write_text(json.dumps({"provider": "claude", "shapes": {"system/brand_new_thing": {"keys": ["type"]}}}))
+    result = subprocess.run(
+        [sys.executable, str(TOOL), "accept", "--provider", "claude", str(forged)], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 1
+    assert "refusing unclassified" in result.stderr
+
+
 def test_required_keys_name_what_the_parser_reads():
     for provider, expected in {
         "claude": {"system/turn_duration": ["durationMs"], "ai-title": ["aiTitle"], "system/away_summary": ["content"]},

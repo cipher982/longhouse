@@ -22,7 +22,7 @@ rows), ``kinds.json`` and ``mutations.json``. The run's own exit status is not t
 
 Reported and not failed: a cell that came out wrong beside the others and right when run again alone (``reruns`` in
 fleet.json, ``passed_on_rerun`` in gate.json, a warning each), and a state shown late on a cell where that is declared
-known (``finding``). The nightly runs with reruns off, so its red runs are the raw rate.
+known (``finding``). The first-try rate is the ``reruns`` list; ``--no-rerun`` on the run gives it as the verdict.
 
 Writes DIR/gate.json and DIR/summary.md, prints the summary, and exits 1 on failure. ``--previous`` is the last nightly's
 gate.json: a failing cell that was not failing then is annotated as a NEW failure. Standard library only.

@@ -216,14 +216,17 @@ class WorkflowTests(unittest.TestCase):
         # The run's exit status and the verdict script must both be good.
         self.assertIn('if [[ "$rc" != 0 || "${TT_RC:-1}" != 0 ]]; then', text)
 
-    def test_the_nightly_runs_the_mutation_checks_without_reruns_and_the_candidate_runs_the_cells(self):
+    def test_the_nightly_runs_the_mutation_checks_with_reruns_and_the_candidate_runs_the_cells(self):
         text = NIGHTLY.read_text()
         crons = re.findall(r'^\s+- cron: "([^"]+)"$', text, re.M)
         self.assertEqual(len(crons), 1, crons)
         self.assertEqual(crons[0].split()[2:], ["*", "*", "*"])
         job = text.split("\n  terminal-truth-mutations:\n", 1)[1].split("\n  live:", 1)[0] if "\n  live:" in text else text.split("\n  terminal-truth-mutations:\n", 1)[1]
-        for line in ('mutations: "true"', 'rerun: "false"', 'nightly: "true"'):
-            self.assertIn(line, job.split("\n  hosted-live-qa:", 1)[0])
+        job = job.split("\n  hosted-live-qa:", 1)[0]
+        for line in ('mutations: "true"', 'nightly: "true"'):
+            self.assertIn(line, job)
+        # A flaky row is run again alone, as on a push: one slow cell among 130 must not turn the night red.
+        self.assertNotIn("rerun:", job.split("uses: ./.github/actions/terminal-truth", 1)[1].split("\n  bump:", 1)[0])
         suite = text.split("\n  suite:\n", 1)[1].split("\n  terminal-truth-mutations:", 1)[0]
         self.assertIn("pins: ${{ needs.detect.outputs.pins }}", suite)
         self.assertNotIn("mutations:", suite.split("uses:", 1)[1])  # a candidate run has no mutation checks

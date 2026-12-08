@@ -5,9 +5,12 @@
 #                              latest versions, one real-model turn per provider. Each provider whose own checks pass
 #                              moves to its new release; one that fails stays at its pin, is tested again every night,
 #                              and keeps the bump job red with a "Provider drift" annotation (Sauron emails it).
+#                              A key a release only added to a classified transcript shape is not drift: the census
+#                              passes it and the bump records it in schemas/transcript_shapes/ with the pin it moves.
 #                              live also probes the upstream API each upstream_absent feature waits on, and stays
 #                              red with a "Provider watch" annotation when a release changes it
-#   terminal-truth-mutations   the 43 checks that put each known defect back and require the Terminal Truth gate to fail it
+#   terminal-truth-mutations   the 43 checks that put each known defect back and require the Terminal Truth gate to fail it,
+#                              a wrong row run once more alone as on a push
 #                              (only here and on a manual terminal-truth.yml run); the cells themselves run on every push
 #                              that changes what they measure (terminal-truth.yml)
 #   hosted-live-qa             Hosted Live QA of the newest published runtime image on its own disposable rh-* tenant of the
@@ -754,13 +757,16 @@ jobs:
           # The upstream APIs refused features wait on (upstream_watches): red until a change is reviewed.
           watch=0
           python3 scripts/ci/provider_api_watch.py --report "$RUNNER_TEMP/watch.json" || watch=$?
-          python3 scripts/ci/provider_live_turns.py "$root/runs" --providers "$providers" --report "$RUNNER_TEMP/live.json"
+          mkdir -p "$RUNNER_TEMP/live-keys"
+          python3 scripts/ci/provider_live_turns.py "$root/runs" --providers "$providers" --report "$RUNNER_TEMP/live.json" \
+            --accepted-keys-dir "$RUNNER_TEMP/live-keys"
           exit "$watch"
       - name: Keep each provider's result for the bump
         if: always()
         run: |
           [[ -f "$RUNNER_TEMP/live.json" ]] || { echo "::warning::no live-turn results"; exit 0; }
-          python3 scripts/ops/ci_receipts.py put provider-nightly-live "$GITHUB_RUN_ID" "$RUNNER_TEMP/live.json" || echo "::warning::live-turn results not stored"
+          shopt -s nullglob
+          python3 scripts/ops/ci_receipts.py put provider-nightly-live "$GITHUB_RUN_ID" "$RUNNER_TEMP/live.json" "$RUNNER_TEMP"/live-keys/*.json || echo "::warning::live-turn results not stored"
   suite:
     # Terminal Truth on the candidate pins: every cell, no mutation checks, then the transcript census.
     needs: detect
@@ -785,12 +791,15 @@ jobs:
         if: always()
         run: |
           files=()
-          for f in "$TT_OUT/gate.json" "$TT_OUT/census.json"; do [[ -f "$f" ]] && files+=("$f"); done
+          for f in "$TT_OUT/gate.json" "$TT_OUT/census.json" "$TT_OUT"/census-keys-*.json; do [[ -f "$f" ]] && files+=("$f"); done
           [[ "${#files[@]}" != 0 ]] || { echo "::warning::no candidate results"; exit 0; }
           python3 scripts/ops/ci_receipts.py put provider-nightly-suite "$GITHUB_RUN_ID" "${files[@]}" || echo "::warning::candidate results not stored"
   terminal-truth-mutations:
-    # The whole gate with reruns off, so a red night is the raw rate; new failing cells are marked against the previous
-    # night's verdict. Sauron's ci-scheduled-red pages after three red nights in a row.
+    # The whole gate, mutation checks included. A row that came out wrong beside the others is run once more alone, as on
+    # a push: a defect fails both times, and a row that only failed under the load of 75 shards is a warning with its
+    # first try kept (fleet.json `reruns`, gate.json `passed_on_rerun`). Run with reruns off, one flaky cell among 130
+    # turned 3 of 11 nights red (Nov 30 to Dec 7), each time a different cell. New failing cells are marked against the
+    # previous night's verdict. Sauron's ci-scheduled-red pages after three red nights in a row.
     if: github.repository == 'cipher982/longhouse'
     runs-on: ci-browser
     timeout-minutes: 45
@@ -808,7 +817,6 @@ jobs:
       - uses: ./.github/actions/terminal-truth
         with:
           mutations: "true"
-          rerun: "false"
           nightly: "true"
   bump:
     # Each provider moves to its new release only when its own Terminal Truth cells, census and real turn passed. One
@@ -850,11 +858,25 @@ jobs:
           set -euo pipefail
           file=scripts/ci/terminal-truth-providers.toml
           if cmp -s "$RUNNER_TEMP/pins.toml" "$file"; then echo "no provider moved"; exit 0; fi
+          # The keys a moved provider's new release added to classified shapes go into the shape catalog with its pin.
+          moved="$(python3 -c 'import sys,tomllib; a,b=(tomllib.load(open(p,"rb")) for p in sys.argv[1:]); print(" ".join(k for k in b if a.get(k)!=b[k]))' "$file" "$RUNNER_TEMP/pins.toml")"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           for attempt in 1 2 3; do
             cp "$RUNNER_TEMP/pins.toml" "$file"
-            git commit -q -m "ci: bump provider pins to latest releases" -- "$file"
+            paths=("$file")
+            accepted=""
+            for p in $moved; do
+              keys=("$RUNNER_TEMP/results/census-keys-$p.json" "$RUNNER_TEMP/results/census-keys-live-$p.json")
+              present=(); for k in "${keys[@]}"; do [[ -f "$k" ]] && present+=("$k"); done
+              [[ "${#present[@]}" != 0 ]] || continue
+              python3 scripts/qa/transcript_census.py accept --provider "$p" "${present[@]}"
+              paths+=("schemas/transcript_shapes/$p.json")
+              git diff --quiet -- "schemas/transcript_shapes/$p.json" || accepted+=" $p"
+            done
+            message="ci: bump provider pins to latest releases"
+            [[ -z "$accepted" ]] || message+=$'\n\nRecords the transcript keys these releases added to classified shapes:'"$accepted"
+            git commit -q -m "$message" -- "${paths[@]}"
             git push origin HEAD:main && break
             [[ "$attempt" != 3 ]] || { echo "::error::main kept moving; pins not pushed"; exit 1; }
             # main moved during the run: put the pins change on its new tip, unless the pins file moved too

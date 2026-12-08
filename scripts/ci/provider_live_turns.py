@@ -10,7 +10,9 @@ scripted fake model cannot: a provider API change, a changed model reply format,
 
 Claude uses ANTHROPIC_API_KEY directly. Codex, OpenCode, Pi and OMP go through OpenRouter (OPENROUTER_API_KEY). Models come from the
 environment (the repo's CONSOLE_QA_*_MODEL variables); a provider whose key or model is unset is a failure, not a skip.
-`--report` writes {provider: "ok" | why it failed} as JSON for scripts/ci/provider_bump.py.
+`--report` writes {provider: "ok" | why it failed} as JSON for scripts/ci/provider_bump.py. A key a release added to a
+classified shape passes the census; with `--accepted-keys-dir` its shapes go to `census-keys-live-<provider>.json` there,
+which the nightly's bump records in the shape catalog when that provider's pin moves.
 """
 
 import argparse
@@ -60,7 +62,7 @@ def command(provider: str, prompt: str, home: Path) -> tuple[list[str], dict[str
     return ["omp", "-p", prompt, "--model", os.environ["CONSOLE_QA_OMP_MODEL"]], {**key, "OMP_SKIP_SETUP": "1"}
 
 
-def run_provider(provider: str, scratch: Path) -> str | None:
+def run_provider(provider: str, scratch: Path, accepted_keys_dir: Path | None = None) -> str | None:
     """Returns None when the turn and the census passed, else why not."""
     nonce = secrets.token_hex(8)
     expected = hashlib.sha1(nonce.encode()).hexdigest()[:10]
@@ -85,8 +87,9 @@ def run_provider(provider: str, scratch: Path) -> str | None:
         return f"exit {done.returncode}"
     if expected not in done.stdout:
         return f"the reply does not hold the command's output {expected}: the tool call did not happen or its result was lost"
+    accept = ["--accept-new-keys", str(accepted_keys_dir / f"census-keys-live-{provider}.json")] if accepted_keys_dir else []
     check = subprocess.run(
-        [sys.executable, str(ROOT / "scripts/qa/transcript_census.py"), "check", "--provider", provider, str(home / TRANSCRIPTS[provider])],
+        [sys.executable, str(ROOT / "scripts/qa/transcript_census.py"), "check", "--provider", provider, *accept, str(home / TRANSCRIPTS[provider])],
         capture_output=True,
         text=True,
     )
@@ -99,11 +102,12 @@ def main() -> int:
     parser.add_argument("scratch", type=Path)
     parser.add_argument("--providers", default=",".join(TRANSCRIPTS))
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--accepted-keys-dir", type=Path)
     args = parser.parse_args()
     results = {}
     for provider in args.providers.split(","):
         try:
-            why = run_provider(provider, args.scratch)
+            why = run_provider(provider, args.scratch, args.accepted_keys_dir)
         except KeyError as exc:
             why = f"{exc} is not set"
         print(f"{provider}: {'ok' if why is None else 'FAILED: ' + why}", flush=True)

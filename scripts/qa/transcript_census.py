@@ -16,6 +16,14 @@ discriminator is a finding, not a silently ignored line.
         Exit 1 if any observed shape is not classified in the catalog, if a
         shape lacks a key the parser requires (`required_keys`), or if a
         shape carries a key the catalog has never seen.
+        With `--accept-new-keys FILE`, a new key on a classified shape is not
+        a failure: those shapes are written to FILE for `accept`. The nightly
+        does this, and its bump commit records them with the pin that moved,
+        so a vendor adding a field does not hold the nightly red until someone
+        seeds it. An unclassified shape or a missing required key still fails.
+    transcript_census.py accept  --provider claude FILE [FILE ...]
+        Record the shapes `check --accept-new-keys` wrote, as `seed` would.
+        Refuses a shape the catalog does not classify.
     transcript_census.py seed    --provider claude PATH [PATH ...]
         Add every unseen shape to the catalog as `unclassified`, widen each
         shape's key set and version range. Rows and keys are never removed;
@@ -1064,17 +1072,47 @@ def seed(
     return added, widened_rows
 
 
+def accept(provider: str, files: list[Path]) -> int:
+    """Record what `check --accept-new-keys` wrote: widen key sets and version ranges, as `seed` does."""
+
+    catalog = load_catalog(provider)
+    records: dict[str, dict[str, Any]] = {}
+    for path in files:
+        data = json.loads(path.read_text())
+        if data.get("provider") != provider:
+            print(f"{path}: written for {data.get('provider')!r}, not {provider!r}", file=sys.stderr)
+            return 2
+        records.update(data.get("shapes") or {})
+    refused = unclassified(catalog, records)
+    if refused:
+        print(f"{provider}: refusing unclassified shape(s): {', '.join(refused)}", file=sys.stderr)
+        return 1
+    added, widened_rows = seed(catalog, records)
+    save_catalog(provider, catalog)
+    print(f"{provider}: accepted {len(records)} shape(s): {added} rows added, {widened_rows} rows widened")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("command", choices=("census", "check", "seed"))
+    parser.add_argument("command", choices=("census", "check", "seed", "accept"))
     parser.add_argument("--provider", choices=SUPPORTED_PROVIDERS, required=True)
     parser.add_argument("paths", nargs="+")
     parser.add_argument(
         "--json", action="store_true", help="census: emit JSON instead of a table"
     )
+    parser.add_argument(
+        "--accept-new-keys",
+        type=Path,
+        metavar="FILE",
+        help="check: write shapes that only gained keys to FILE instead of failing on them",
+    )
     args = parser.parse_args(argv)
+
+    if args.command == "accept":
+        return accept(args.provider, [Path(path) for path in args.paths])
 
     files = iter_files(args.paths, args.provider)
     if not files:
@@ -1137,14 +1175,27 @@ def main(argv: list[str] | None = None) -> int:
                 for key, count in report["missing"].items()
             )
             print(f"  {shape}  {gaps}")
+    accepting = args.accept_new_keys is not None
+    if accepting:
+        # Only classified shapes: an unclassified one is already a failure above.
+        accepted = {shape: observed[shape] for shape in new_keys if shape not in missing}
+        args.accept_new_keys.write_text(
+            json.dumps({"provider": args.provider, "shapes": accepted}, indent=1) + "\n"
+        )
     if new_keys:
+        verdict = f"accepted, recorded in {args.accept_new_keys}" if accepting else "seed to accept"
         print(
-            f"{args.provider}: {len(new_keys)} shape(s) carry keys the catalog has never seen (seed to accept):"
+            f"{args.provider}: {len(new_keys)} shape(s) carry keys the catalog has never seen ({verdict}):"
         )
         for shape, keys in new_keys.items():
             print(f"  {shape}  +{','.join(keys)}")
-    if missing or drifted or new_keys:
+    if missing or drifted or (new_keys and not accepting):
         return 1
+    if new_keys:
+        print(
+            f"{args.provider}: {len(observed)} shapes, all classified, every required key present"
+        )
+        return 0
     print(
         f"{args.provider}: {len(observed)} shapes, all classified, every required key present, no new keys"
     )
