@@ -22,7 +22,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TOOL = REPO_ROOT / "scripts" / "qa" / "transcript_census.py"
 ENGINE = REPO_ROOT / "engine" / "src"
-PARSER = "pipeline/parser.rs"
 
 # What stands for a message's content when it is not a list of typed blocks.
 STRING, EMPTY = "string", "?"
@@ -47,22 +46,41 @@ def _catalog(provider: str) -> dict:
 _ARM = re.compile(r'^\s*((?:Some\()?"[^"\n]*"\)?(?:\s*\|\s*(?:Some\()?"[^"\n]*"\)?)*)\s*=>', re.MULTILINE)
 
 
-def _rust_function(path: str, name: str) -> str:
-    text = (ENGINE / path).read_text()
-    start = re.search(rf"^(?:pub(?:\([a-z]+\))? )?fn {name}\b", text, re.MULTILINE)
-    assert start is not None, f"{path} no longer has fn {name}; point this test at the parser's new arms"
-    end = re.search(r"^}$", text[start.start() :], re.MULTILINE)
-    assert end is not None
-    return text[start.start() : start.start() + end.end()]
+def _rust_source(name: str) -> str:
+    """The source of the one engine function called ``name``, wherever under engine/src it lives.
+
+    Found by name, not by file: moving a parser between modules (the normalizer move, 2026-12-06) must not
+    fail this test.
+    """
+    found = []
+    pattern = re.compile(rf"^(?:pub(?:\([a-z]+\))? )?fn {name}\b", re.MULTILINE)
+    for path in sorted(ENGINE.rglob("*.rs")):
+        text = path.read_text()
+        for start in pattern.finditer(text):
+            end = re.search(r"^}$", text[start.start() :], re.MULTILINE)
+            assert end is not None, f"{path}: fn {name} has no closing brace at column 0"
+            found.append(text[start.start() : start.start() + end.end()])
+    assert len(found) == 1, f"expected one fn {name} under engine/src, found {len(found)}; point this test at the parser's arms"
+    return found[0]
 
 
-def _arms(path: str, name: str) -> set[str]:
+def _rust_function(name: str) -> str:
+    """``_rust_source`` with whitespace collapsed, so rustfmt reflowing a line does not fail a snippet check."""
+    return _code(_rust_source(name))
+
+
+def _code(text: str) -> str:
+    """Rust source with every run of whitespace collapsed to one space."""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _arms(name: str) -> set[str]:
     """The string literals a function's `match` arms name."""
-    return {literal for arm in _ARM.findall(_rust_function(path, name)) for literal in re.findall(r'"([^"]*)"', arm)}
+    return {literal for arm in _ARM.findall(_rust_source(name)) for literal in re.findall(r'"([^"]*)"', arm)}
 
 
-def _literals(path: str, name: str) -> set[str]:
-    return set(re.findall(r'"([^"]*)"', _rust_function(path, name)))
+def _literals(name: str) -> set[str]:
+    return set(re.findall(r'"([^"]*)"', _rust_source(name)))
 
 
 def _record_rows(catalog: dict) -> set[str]:
@@ -112,7 +130,7 @@ def test_claude_assistant_family_names_every_block_the_parser_has_an_arm_for():
     names = family["segments"][1]
 
     # An arm makes a transcript event from its block, so the catalog names the block and calls it that.
-    arms = _arms(PARSER, "extract_assistant_events")
+    arms = _arms("extract_assistant_events")
     assert arms, "extract_assistant_events no longer dispatches on string arms; point this test at its new shape"
     assert arms <= set(names), f"the Claude assistant family does not name {sorted(arms - set(names))}"
     assert {names[arm]["classification"] for arm in arms} == {"transcript"}
@@ -121,7 +139,7 @@ def test_claude_assistant_family_names_every_block_the_parser_has_an_arm_for():
     # catalog joins that list or gets an arm. A listed block that gains an arm leaves the list, and by the
     # assertion above its catalog entry must then read `transcript`: an arm for a block the catalog calls a
     # signal fails until the catalog says the parser makes a transcript event from it.
-    assert re.search(r"^\s*_ => \{$", _rust_function(PARSER, "extract_assistant_events"), re.MULTILINE)
+    assert re.search(r"^\s*_ => \{$", _rust_source("extract_assistant_events"), re.MULTILINE)
     assert set(names) - arms == CLAUDE_BLOCKS_WITHOUT_AN_ARM
 
     # Every combination of those blocks on one line is a shape the catalog classifies: 31 from five.
@@ -153,18 +171,18 @@ def test_pi_and_omp_catalogs_hold_every_shape_the_parser_has_a_path_for(provider
     catalog = _catalog(provider)
 
     # A line type the parser recognizes is a row; `message` is the families below.
-    assert _literals(PARSER, line_types) - {"message"} == _record_rows(catalog)
-    assert _arms(PARSER, "extract_pi_events") <= _literals(PARSER, line_types)
+    assert _literals(line_types) - {"message"} == _record_rows(catalog)
+    assert _arms("extract_pi_events") <= _literals(line_types)
 
     # The message arms are exactly the roles and blocks this test enumerates.
     blocks = {name for names in PI_MESSAGE_ARMS.values() for name in names} - {STRING, EMPTY}
-    assert _arms(PARSER, "extract_pi_message_events") == set(PI_MESSAGE_ARMS) | blocks
+    assert _arms("extract_pi_message_events") == set(PI_MESSAGE_ARMS) | blocks
 
     # A user message with no content yields no event, and neither does a system message, whatever it
     # carries: it is the prompt and the tools the model was given. Pi leaves both at that; for OMP a line
     # that yields nothing is recorded as an unknown record (`extract_omp_events`), so there they stay findings.
-    assert "push_omp_record_event(obj, session_id, line_offset, raw_line, true, events)" in _rust_function(PARSER, "extract_omp_events")
-    assert re.search(r'^\s*"system" => \{\}$', _rust_function(PARSER, "extract_pi_message_events"), re.MULTILINE)
+    assert _code("push_omp_record_event(obj, session_id, line_offset, raw_line, true, events)") in _rust_function("extract_omp_events")
+    assert re.search(r'^\s*"system" => \{\}$', _rust_source("extract_pi_message_events"), re.MULTILINE)
     without_an_event = {"user": [EMPTY], "system": PI_MESSAGE_ARMS["system"]}
     records = [{"type": line_type} for line_type in _record_rows(catalog)]
     for role, names in PI_MESSAGE_ARMS.items():
@@ -196,8 +214,8 @@ def test_pi_and_omp_catalogs_hold_every_shape_the_parser_has_a_path_for(provider
 
 
 def test_opencode_catalog_holds_every_part_type_and_role_the_parser_has_a_path_for():
-    part_types = _arms("opencode_db.rs", "extract_events_from_part")
-    roles = _arms("opencode_db.rs", "event_role")
+    part_types = _arms("extract_events_from_part")
+    roles = _arms("event_role")
     assert part_types == {"text", "tool", "file", "patch", "reasoning", "step-start", "step-finish"}
     assert roles == {"user", "assistant", "system", "developer", "tool"}
 
@@ -215,7 +233,7 @@ def test_opencode_catalog_holds_every_part_type_and_role_the_parser_has_a_path_f
 
 
 def test_cursor_projection_catalog_holds_every_block_spelling_the_parser_has_a_path_for():
-    arms = _arms(PARSER, "extract_cursor_events")
+    arms = _arms("extract_cursor_events")
     roles = {"user", "assistant", "tool", "system"}
     blocks = arms - roles
     assert blocks == {
@@ -241,8 +259,8 @@ def test_cursor_projection_catalog_holds_every_block_spelling_the_parser_has_a_p
             for text in texts.values() if role == "user" else ["hello"]:
                 records.append({"role": role, "message": {"content": _content(combo, text)}})
     # A line with a role and no message, or a message with no content, yields no event.
-    cursor_events = _rust_function(PARSER, "extract_cursor_events")
-    assert "let Some(message) = obj.message.as_ref() else {\n        return;" in cursor_events
+    cursor_events = _rust_function("extract_cursor_events")
+    assert _code("let Some(message) = obj.message.as_ref() else { return;") in cursor_events
     for role in roles:
         records += [{"role": role}, {"role": role, "message": {"content": []}}, {"role": role, "message": {}}]
     # 511 block combinations and a string, for each role; three ways to wrap a user's text; the empty line.
@@ -256,13 +274,13 @@ def test_cursor_projection_catalog_holds_every_block_spelling_the_parser_has_a_p
 
 def test_a_cursor_projection_line_is_named_by_the_precedence_the_engine_parses_it_by():
     # A line with a role goes to the Cursor arm before its `type` is looked at.
-    dispatch = _rust_function(PARSER, "extract_events")
-    by_role = dispatch.index("if obj.role.is_some() {\n        extract_cursor_events(")
+    dispatch = _rust_function("extract_events")
+    by_role = dispatch.index(_code("if obj.role.is_some() { extract_cursor_events("))
     by_type = dispatch.index("let effective_role = match event_type {")
     assert by_role < by_type
     # A line that reaches the typed path is a message only if it has one, and is rendered for these types.
     assert "None => return," in dispatch[by_role:by_type]
-    assert _arms(PARSER, "extract_events") >= {"message", "user", "assistant"}
+    assert _arms("extract_events") >= {"message", "user", "assistant"}
 
     tool = _tool()
     catalog = _catalog("cursor")
@@ -316,7 +334,7 @@ def test_cursor_store_catalog_holds_every_block_combination_both_readers_have_a_
     from tests_lite.test_cursor_transcript import _write_store
     from zerg.services.cursor_transcript import decode_store_db
 
-    engine_arms = _arms("normalize/cursor.rs", "render_cursor_records")
+    engine_arms = _arms("render_cursor_records")
     assert engine_arms == set(CURSOR_STORE_BLOCKS)
     assert _store_reader_arms() == engine_arms
     family = _catalog("cursor")["families"][0]
@@ -325,7 +343,7 @@ def test_cursor_store_catalog_holds_every_block_combination_both_readers_have_a_
     assert set(family["segments"][2]) == engine_arms | {STRING}
 
     # A message with no content has no blocks, and both readers then render nothing.
-    assert "_ => Vec::new()," in _rust_function("normalize/cursor.rs", "cursor_message_blocks")
+    assert "_ => Vec::new()," in _rust_function("cursor_message_blocks")
     assert set(_catalog("cursor")["families"][2]["segments"][1]) == roles
 
     messages = []

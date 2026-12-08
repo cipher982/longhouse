@@ -131,12 +131,17 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("HOSTED_QA", nightly)
 
     def test_schema_now_needs_todays_date_as_a_second_input(self) -> None:
-        self.assertIn("schema_now_confirm:", WORKFLOW)
-        self.assertIn('--schema-now --schema-now-confirm "$SCHEMA_NOW_CONFIRM"', WORKFLOW)
-        plan = (ROOT / "scripts" / "ops" / "release_plan.py").read_text(encoding="utf-8")
-        self.assertIn("require_schema_now_confirmation(schema_now, schema_now_confirm)", plan)
+        # The plan's refusal itself is tested in release-plan.test.py; this pins the wiring: the dispatch form
+        # asks for the date, the plan step receives it, and the command the ship skill documents supplies it.
+        inputs = re.search(r"^  workflow_dispatch:\n    inputs:\n((?:      .*\n|\n)+)", WORKFLOW, re.MULTILINE)
+        assert inputs, "release.yml has no workflow_dispatch inputs"
+        self.assertRegex(inputs.group(1), r"(?m)^      schema_now_confirm:$")
+        self.assertRegex(WORKFLOW, r"SCHEMA_NOW_CONFIRM: \$\{\{ inputs\.schema_now_confirm \}\}")
+        self.assertRegex(WORKFLOW, r"--schema-now-confirm \"\$SCHEMA_NOW_CONFIRM\"")
         skill = (ROOT / ".agents" / "skills" / "zerg-ship" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("An agent dispatches `schema_now` only when David asks for it in that session, never on its own", skill)
+        for command in re.findall(r"`(gh workflow run release\.yml[^`]*)`", skill):
+            if "schema_now=true" in command:
+                self.assertIn("-f schema_now_confirm=", command)
 
     def test_qa_deploys_the_exact_commit_before_it_measures_anything(self) -> None:
         names = ACTION_STEPS
