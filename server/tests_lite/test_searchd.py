@@ -26,6 +26,9 @@ from zerg.searchd.hydration import RenderHydrator
 from zerg.searchd.server import SearchDaemon
 from zerg.searchd.server import _embedding_write_params
 from zerg.searchd.store import _CANDIDATE_CEILING
+from zerg.searchd.store import _CONTEXT_AFTER_SQL
+from zerg.searchd.store import _CONTEXT_BEFORE_SQL
+from zerg.searchd.store import _CONTEXT_TARGET_SQL
 from zerg.searchd.store import _PUBLISH_AGGREGATES_SQL
 from zerg.searchd.store import _SEARCH_SQL
 from zerg.searchd.store import _SEARCHABLE_SEARCH_SQL
@@ -1461,6 +1464,32 @@ def test_publish_aggregate_uses_session_generation_index(tmp_path):
         details = [str(row[3]) for row in plan]
         assert not any(detail == "SCAN e" for detail in details)
         assert any("ix_search_events_session_generation_order" in detail for detail in details)
+    finally:
+        connection.close()
+
+
+def test_recall_context_walks_the_session_order_index_without_a_sort(tmp_path):
+    """A card's anchor and neighbours are one index range, not a sort of the session's later events.
+
+    The OR-spelled position predicate planned a MULTI-INDEX OR plus a temp B-tree over every later event, which took
+    7-11 s per card on large david010 sessions and pushed every recall past the 5 s route fuse.
+    """
+
+    connection = open_search_database(tmp_path / "search.db")
+    try:
+        statements = {
+            "target": (_CONTEXT_TARGET_SQL, (1, "session", "generation", "42")),
+            "before": (_CONTEXT_BEFORE_SQL, ("session", "generation", "42", 0, "key", 3)),
+            "after": (_CONTEXT_AFTER_SQL, ("session", "generation", "42", 0, "key", 3)),
+        }
+        for name, (sql, params) in statements.items():
+            details = [str(row[3]) for row in connection.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()]
+            assert not any("TEMP B-TREE" in detail or "MULTI-INDEX OR" in detail for detail in details), (name, details)
+            # The position must bound the index range itself; without it the walk covers the whole session.
+            assert any("ix_search_events_session_generation_order" in detail and "order_time_us" in detail for detail in details), (
+                name,
+                details,
+            )
     finally:
         connection.close()
 

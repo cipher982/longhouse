@@ -302,7 +302,7 @@ _CONTEXT_TARGET_SQL = f"""
     JOIN events e ON e.session_id = hit.session_id AND e.generation_id = hit.generation_id
     JOIN {_published_member_join("m", "hit.indexed_through")}
     WHERE {_CLEAN_RECALL_TURN_PREDICATE}
-      AND (e.order_time_us > hit.order_time_us OR (e.order_time_us = hit.order_time_us AND e.event_key >= hit.event_key))
+      AND (e.order_time_us, e.event_key) >= (hit.order_time_us, hit.event_key)
     ORDER BY e.order_time_us ASC, e.event_key ASC
     LIMIT 1
 """
@@ -330,6 +330,14 @@ _CONTEXT_TARGET_BY_POSITION_SQL = f"""
 # numbered them, so reproducing this order here reproduces its clean indices.
 # `source_position` is stored zero-padded, which sorts identically to the
 # projector's integer compare.
+#
+# Positions compare as row values, `(order_time_us, event_key) > (?, ?)`. The
+# spelled-out `t > ? OR (t = ? AND k > ?)` form made SQLite plan a MULTI-INDEX
+# OR plus a temp B-tree sort over every later event of the session; on
+# david010 (2026-12-08) one recall card took 7-11 s on a large session and
+# every recall hit the 5 s route fuse. The row value is one range on
+# ix_search_events_session_generation_order, already in ORDER BY order: 0 ms,
+# same rows.
 _CONTEXT_ROWS_SQL = f"""
      SELECT e.id AS search_event_id, e.event_id, e.source_object_id, e.record_ordinal,
             e.order_time_us, e.role, e.tool_name
@@ -342,6 +350,8 @@ _CONTEXT_ROWS_SQL = f"""
     ORDER BY e.order_time_us {{direction}}, e.event_key {{direction}}
     LIMIT ?
 """
+_CONTEXT_BEFORE_SQL = _CONTEXT_ROWS_SQL.format(position_predicate="(e.order_time_us, e.event_key) <= (?, ?)", direction="DESC")
+_CONTEXT_AFTER_SQL = _CONTEXT_ROWS_SQL.format(position_predicate="(e.order_time_us, e.event_key) > (?, ?)", direction="ASC")
 
 
 class WorklogPageTooLarge(RuntimeError):
@@ -2265,17 +2275,9 @@ class SearchStore:
                 "total_events": 0,
             }
         total_events = int(target["event_count"])
-        before_sql = _CONTEXT_ROWS_SQL.format(
-            position_predicate="(e.order_time_us < ? OR (e.order_time_us = ? AND e.event_key <= ?))",
-            direction="DESC",
-        )
-        after_sql = _CONTEXT_ROWS_SQL.format(
-            position_predicate="(e.order_time_us > ? OR (e.order_time_us = ? AND e.event_key > ?))",
-            direction="ASC",
-        )
-        position = (int(target["order_time_us"]), int(target["order_time_us"]), str(target["event_key"]))
-        before = self.connection.execute(before_sql, (session_id, generation_id, owner_id, *position, before_turns + 1)).fetchall()
-        after = self.connection.execute(after_sql, (session_id, generation_id, owner_id, *position, after_turns)).fetchall()
+        position = (int(target["order_time_us"]), str(target["event_key"]))
+        before = self.connection.execute(_CONTEXT_BEFORE_SQL, (session_id, generation_id, owner_id, *position, before_turns + 1)).fetchall()
+        after = self.connection.execute(_CONTEXT_AFTER_SQL, (session_id, generation_id, owner_id, *position, after_turns)).fetchall()
         hydration = self._hydrator.hydrate(
             [dict(row) for row in reversed(before)] + [dict(row) for row in after],
             byte_budget=max_content_bytes * (before_turns + after_turns + 1),
